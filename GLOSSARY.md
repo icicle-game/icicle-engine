@@ -64,6 +64,100 @@ _Avoid_: Arena, Heap, Block, Chunk（chunk 是 ECS 存储里的概念）
 Step 末尾在 App Thread 上的阶段：渲染侧只在这里读取 World，把本帧需要的数据上传到 GPU 或复制成自己的对象。
 _Avoid_: Snapshot, Render sync, Render prep, Frame copy
 
+### ECS
+
+**World**:
+一个 App 里所有 Entity、Component、Resource 和 Message 的总和。
+_Avoid_: Scene（Scene 是数据描述）, Registry, Database
+
+**Entity**:
+一个由 index 和世代组成的标识，本身不带数据；index 被回收再用后，旧的 Entity 就失效了。
+_Avoid_: GameObject, Actor, Node, eid, Handle
+
+**Component**:
+挂在 Entity 上的一类数据，以带命名空间的注册名加版本号标识。
+_Avoid_: Property, Attribute, Trait
+
+**Component Schema**:
+一个 Component 的字段声明，是它的内存布局、TS 类型和 JSON Schema 的唯一来源。
+_Avoid_: Struct, Type definition, Descriptor
+
+**Tag**:
+没有字段的 Component，只表示"有"或"没有"。
+_Avoid_: Marker, Flag（Flag 指字段里的标志位）
+
+**Object Component**:
+值为任意 JS 对象的 Component，只存在于 App Thread 上。
+_Avoid_: Managed component, Non-POD component, Ref component
+
+**Required Component**:
+插入某个 Component 时必须随之存在的另一个 Component；如果缺少，会以默认值自动补上。
+_Avoid_: Dependency, Bundle
+
+**Archetype**:
+一个 Component 集合，以及拥有恰好这个集合的所有 Entity 的存储。
+_Avoid_: Table, Signature, Type
+
+**Chunk**:
+Archetype 存储中行数固定的一段，每个 Component 占一列，位于某个 Page 里。
+_Avoid_: Block, Page, Batch
+
+**Resource**:
+不属于任何 Entity 的全局单例数据。
+_Avoid_: Singleton, Global, Service
+
+**Message**:
+System 之间按类型缓冲传递的数据。从写入那一刻起到下一次 Step 结束前，读者都可以读到。
+_Avoid_: Event, Signal
+
+**Lifecycle Message**:
+回放 Commands 时为声明了跟踪的 Component 产生的"已添加"或"已移除"Message。
+_Avoid_: Hook, Observer, Trigger
+
+**Hierarchy**:
+由 ChildOf Component 和它的反向 Children 索引构成的父子关系；销毁父 Entity 时连同其后代一起销毁。
+_Avoid_: Scene graph, Parenting, Tree
+
+**System**:
+声明了 Access 的一段逻辑，由 Executor 在某个 Schedule 里运行；以注册名标识。
+_Avoid_: Job, Behavior, Script, Processor
+
+**Access**:
+一个 System 读写哪些 Component、Resource 和 Message，以及它是否必须是 Pinned System 或 Exclusive System。
+_Avoid_: Dependencies, Permissions, Entitlement
+
+**Query**:
+System 的一种参数，按 Component 组合和过滤条件匹配 Entity，并给出对它们的读或写。
+_Avoid_: View, Filter, Selector
+
+**Exclusive System**:
+运行时不与任何其他 System 并发、可以直接修改 World 结构的 System；总是 Pinned System。
+_Avoid_: World system, Blocking system
+
+**Commands**:
+System 记录下来的延后结构变更（生成或销毁 Entity、增删 Component），在 Sync Point 按确定顺序回放。
+_Avoid_: Command buffer, ECB, Deferred ops, Staging
+
+**Sync Point**:
+回放 Commands、改变 World 结构的时刻；只出现在每次 Schedule 运行结束时，以及 Exclusive System 的前后。
+_Avoid_: Barrier, Flush, ApplyDeferred, Merge point
+
+**Schedule**:
+有名字的一组 System 及其顺序约束，在一次 Step 里作为整体运行零到多次，例如 fixed update 和 update。
+_Avoid_: Stage, Phase, Pipeline, Loop
+
+**System Set**:
+有名字的一组 System，用来统一施加顺序约束，也供其他 Plugin 作为排序的锚点。
+_Avoid_: Group, Label, Tag（Tag 是 Component）
+
+**Schedule Report**:
+App 构建后导出的调度记录，可以序列化：每个 Schedule 的线性顺序、Access、冲突、仅靠注册顺序定序的 ambiguity，以及结构 hash。
+_Avoid_: Schedule graph, Schedule dump, Plan
+
+**World Hash**:
+对 World 中属于状态的部分所做的规范化 hash；不受 Entity 重新分配的影响，也不包含派生数据。
+_Avoid_: Checksum, State hash, Snapshot hash
+
 ### 游戏内容
 
 **Game**:
