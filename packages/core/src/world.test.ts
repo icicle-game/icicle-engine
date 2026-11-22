@@ -15,7 +15,7 @@ import {
   u32,
   vec3f,
 } from "./component.ts";
-import { createRegistryBuilder } from "./registry.ts";
+import { AppBuildError, createRegistryBuilder } from "./registry.ts";
 import { type Archetype, type Chunk, type Column, createWorld, type World } from "./world.ts";
 
 function registryOf(...components: AnyComponent[]) {
@@ -203,4 +203,53 @@ test("a Chunk exposes each Component as typed views over its WGSL-laid-out words
     { mood: "calm" },
     { mood: "angry" },
   ]);
+});
+
+const Slot = component("game.Slot", 1, { slot: u32 });
+const Global = component("game.Global", 1, { x: f32 }, { requires: [Slot] });
+const Local = component("game.Local", 1, { x: f32 }, { requires: [Global] });
+
+test("Required Components come along with their defaults in the same move, unless already given", () => {
+  const world = createWorld(registryOf(Slot, Global, Local, Player));
+  const a = world.spawn([Local, { x: 1 }]);
+  expect([world.get(a, Local), world.get(a, Global), world.get(a, Slot)]).toEqual([
+    { x: 1 },
+    { x: 0 },
+    { slot: 0 },
+  ]);
+
+  const b = world.spawn([Player], [Global, { x: 5 }]);
+  world.insert(b, Slot, { slot: 7 });
+  world.insert(b, Local, { x: 2 });
+  expect([world.get(b, Local), world.get(b, Global), world.get(b, Slot)]).toEqual([
+    { x: 2 },
+    { x: 5 },
+    { slot: 7 },
+  ]);
+
+  const c = world.spawn([Player]);
+  world.insert(c, Local);
+  expect(world.get(c, Slot)).toEqual({ slot: 0 });
+  expect(world.archetypes.map((x) => x.components.map((y) => y.id))).toEqual([
+    ["game.Slot", "game.Global", "game.Local"],
+    ["game.Slot", "game.Global", "game.Player"],
+    ["game.Slot", "game.Global", "game.Local", "game.Player"],
+    ["game.Player"],
+  ]);
+});
+
+test("a Required Component that is not registered fails the build", () => {
+  expect(() => createWorld(registryOf(Global))).toThrow(
+    expect.objectContaining({
+      constructor: AppBuildError,
+      issues: [
+        expect.objectContaining({
+          code: "component/unregistered-required",
+          kind: "icicle.component",
+          id: "game.Global",
+          message: 'Component "game.Global" requires "game.Slot", which is not registered.',
+        }),
+      ],
+    }),
+  );
 });

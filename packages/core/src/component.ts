@@ -35,14 +35,27 @@ export interface Layout {
   readonly offsets: Readonly<Record<string, number>>;
 }
 
-export interface Component<F extends Fields = Fields> {
+/** Turns a value saved at one version into the value of the next version. */
+export type Migration = (old: never) => unknown;
+
+/** What every kind of Component declares besides its value. */
+export interface ComponentTraits {
   readonly id: string;
   readonly version: number;
+  /** Derived data is recomputed from state, so the World Hash and Scenes leave it out. */
+  readonly derived: boolean;
+  /** Required Components: inserting this one adds any of them the Entity lacks, with default values. */
+  readonly requires: readonly AnyComponent[];
+  /** Whether adding and removing this Component produces Lifecycle Messages. */
+  readonly track: boolean;
+  /** Keyed by the version each Migration upgrades from. */
+  readonly migrate: Readonly<Record<number, Migration>>;
+}
+
+export interface Component<F extends Fields = Fields> extends ComponentTraits {
   readonly object: false;
   readonly fields: F;
   readonly layout: Layout;
-  /** Derived data is recomputed from state, so the World Hash and Scenes leave it out. */
-  readonly derived: boolean;
 }
 
 /** Saves an Object Component value as JSON and loads it back. */
@@ -52,11 +65,8 @@ export interface Serializer<T> {
 }
 
 /** A Component whose value is any JS object, kept only on the App Thread. */
-export interface ObjectComponent<T> {
-  readonly id: string;
-  readonly version: number;
+export interface ObjectComponent<T> extends ComponentTraits {
   readonly object: true;
-  readonly derived: boolean;
   /** Without it, the World Hash and Scenes list this Component as uncovered. */
   readonly serialize: Serializer<T> | undefined;
 }
@@ -65,7 +75,19 @@ export type AnyComponent = Component | ObjectComponent<unknown>;
 
 export interface ComponentOptions {
   readonly derived?: boolean;
+  readonly requires?: readonly AnyComponent[];
+  readonly track?: boolean;
+  readonly migrate?: Readonly<Record<number, Migration>>;
 }
+
+const traits = (id: string, version: number, options: ComponentOptions): ComponentTraits => ({
+  id,
+  version,
+  derived: options.derived ?? false,
+  requires: options.requires ?? [],
+  track: options.track ?? false,
+  migrate: options.migrate ?? {},
+});
 
 export interface ObjectComponentOptions<T> extends ComponentOptions {
   readonly serialize?: Serializer<T>;
@@ -204,13 +226,12 @@ export function component<const F extends Fields>(
   fields: F,
   options: ComponentOptions = {},
 ): Component<F> {
-  const derived = options.derived ?? false;
-  return { id, version, object: false, fields, layout: layoutOf(fields), derived };
+  return { ...traits(id, version, options), object: false, fields, layout: layoutOf(fields) };
 }
 
 /** A Component without fields: it takes no column. */
-export function tag(id: string): Component<Record<never, never>> {
-  return component(id, 1, {});
+export function tag(id: string, options: ComponentOptions = {}): Component<Record<never, never>> {
+  return component(id, 1, {}, options);
 }
 
 export function objectComponent<T>(
@@ -218,8 +239,7 @@ export function objectComponent<T>(
   version: number,
   options: ObjectComponentOptions<T> = {},
 ): ObjectComponent<T> {
-  const derived = options.derived ?? false;
-  return { id, version, object: true, derived, serialize: options.serialize };
+  return { ...traits(id, version, options), object: true, serialize: options.serialize };
 }
 
 /** Components are data contracts: only their owner changes them, by raising the version. */

@@ -216,3 +216,21 @@ test("the value type of a Component is inferred from its schema", () => {
     mode: "idle" | "run";
   }>();
 });
+
+test("a Component declares its Required Components, Lifecycle tracking and Migrations; all default to none", () => {
+  const Max = component("game.Max", 1, { max: f32 });
+  const Health = component(
+    "game.Health",
+    2,
+    { hp: f32 },
+    { requires: [Max], track: true, migrate: { 1: (v1: { life: number }) => ({ hp: v1.life }) } },
+  );
+  expect([Health.requires, Health.track, Health.migrate[1]?.({ life: 3 } as never)]).toEqual([
+    [Max],
+    true,
+    { hp: 3 },
+  ]);
+  for (const c of [Max, tag("game.Player"), objectComponent("game.Brain", 1)]) {
+    expect([c.requires, c.track, c.migrate]).toEqual([[], false, {}]);
+  }
+});

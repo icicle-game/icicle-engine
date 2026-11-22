@@ -7,7 +7,7 @@ import {
   type ObjectComponent,
   type Words,
 } from "./component.ts";
-import type { Registry } from "./registry.ts";
+import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
 
 export interface WorldOptions {
   /** Rows per Chunk; a power of two. */
@@ -115,17 +115,42 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const rows = options.chunkRows ?? 256;
   const pageBytes = options.pageBytes ?? 2 ** 20;
 
+  const entries = registry.entries(ComponentKind);
   const infos = new Map<AnyComponent, Info>();
-  registry.entries(ComponentKind).forEach(({ value: c }, dense) => {
+  entries.forEach(({ value: c }, dense) => {
     const at: Record<string, number> = {};
     if (!c.object)
       for (const [name, bytes] of Object.entries(c.layout.offsets)) at[name] = bytes / 4;
     infos.set(c, { c, dense, stride: c.object ? 0 : c.layout.size / 4, at });
   });
+  const issues: BuildIssue[] = entries.flatMap(({ value: c, plugin }) =>
+    c.requires
+      .filter((r) => !infos.has(r))
+      .map((r) => ({
+        code: "component/unregistered-required",
+        kind: ComponentKind.id,
+        id: c.id,
+        plugins: [plugin],
+        message: `Component "${c.id}" requires "${r.id}", which is not registered.`,
+      })),
+  );
+  if (issues.length > 0) throw new AppBuildError(issues);
   const infoOf = (c: AnyComponent): Info => {
     const info = infos.get(c);
     if (!info) throw new Error(`Component "${c.id}" is not registered.`);
     return info;
+  };
+  /** The given Components plus every Component they require, directly or not. */
+  const withRequired = (components: Iterable<AnyComponent>): Info[] => {
+    const all = new Set<Info>();
+    const visit = (c: AnyComponent): void => {
+      const info = infoOf(c);
+      if (all.has(info)) return;
+      all.add(info);
+      for (const r of c.requires) visit(r);
+    };
+    for (const c of components) visit(c);
+    return [...all];
   };
 
   const pages: Page[] = [];
@@ -336,7 +361,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   return {
     archetypes,
     spawn(...inits) {
-      const archetype = archetypeOf(inits.map(([c]) => infoOf(c)));
+      const archetype = archetypeOf(withRequired(inits.map(([c]) => c)));
       const index = head < free.length ? (free[head++] as number) : indices++;
       if (head > 1024 && head * 2 > free.length) {
         free = free.slice(head);
@@ -344,13 +369,19 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       }
       const [words, at] = loc(index);
       const row = place(archetype, index + (words[at] as number) * INDEX);
+      for (const { c } of archetype.infos) write(row, c, undefined);
       for (const [c, value] of inits) write(row, c, value);
       return row[1].entities[row[2]] as Entity;
     },
     insert(e: Entity, c: AnyComponent, value?: unknown) {
       let row = locate(e);
-      const [archetype] = row;
-      if (!archetype.slots.has(c)) row = move(e, row, archetypeOf([...archetype.infos, infoOf(c)]));
+      const [from] = row;
+      const to = archetypeOf([...from.infos, ...withRequired([c])]);
+      if (to !== from) {
+        row = move(e, row, to);
+        for (const { c: added } of to.infos)
+          if (!from.slots.has(added)) write(row, added, undefined);
+      }
       write(row, c, value);
     },
     remove(e: Entity, c: AnyComponent) {
