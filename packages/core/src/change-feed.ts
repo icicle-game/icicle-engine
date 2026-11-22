@@ -62,9 +62,12 @@ function createChangeFeed(w: WorldData): ChangeFeed {
         );
       }
       const wanted = (c: AnyComponent) => !components || components.includes(c);
-      const structural = records.slice(from - dropped).flatMap(({ kind, entity, components }) => {
-        const ids = components.filter(wanted).map((c) => c.id);
-        return ids.length > 0 ? [{ kind, entity, components: ids }] : [];
+      const structural = records.slice(from - dropped).flatMap((r) => {
+        const ids = r.components.filter(wanted).map((c) => c.id);
+        // Unfiltered, an Entity spawned or despawned without Components still shows.
+        return ids.length > 0 || !components
+          ? [{ kind: r.kind, entity: r.entity, components: ids }]
+          : [];
       });
       const changed = [];
       for (const archetype of w.archetypes) {

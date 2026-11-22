@@ -79,6 +79,23 @@ test("the Change Feed gives the structural and value changes since a cursor, and
   ]);
 });
 
+test("spawning and despawning an Entity without Components shows in the Change Feed, unless it filters by Component", async () => {
+  const { client } = await connect();
+  const start = await client.call("world.changes", {});
+  const { entity } = await client.call("world.spawn_entity", { components: {} });
+  await client.call("world.despawn_entity", { entity });
+  const all = await client.call("world.changes", { since: start.cursor });
+  expect(all.structural).toEqual([
+    { kind: "spawn", entity, components: [] },
+    { kind: "despawn", entity, components: [] },
+  ]);
+  const moods = await client.call("world.changes", {
+    since: start.cursor,
+    components: ["game.Mood"],
+  });
+  expect(moods.structural).toEqual([]);
+});
+
 test("a cursor from elsewhere fails with icicle.invalid_params", async () => {
   const { client } = await connect();
   const error = await client.call("world.changes", { since: "nope" }).catch((e: unknown) => e);
