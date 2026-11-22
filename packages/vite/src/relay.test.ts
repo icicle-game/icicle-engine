@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type ViteDevServer } from "vite";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { icicle } from "./index.ts";
+import { type IcicleOptions, icicle } from "./index.ts";
 
 let dir: string;
 let root: string;
-let server: ViteDevServer;
+let server: ViteDevServer | undefined;
 let base: string;
 
 beforeEach(async () => {
@@ -16,19 +16,25 @@ beforeEach(async () => {
   root = join(dir, "project");
   await writeFile(join(dir, "outside.txt"), "keep");
   await mkdir(root);
+  await serve();
+});
+
+async function serve(options?: IcicleOptions) {
+  await server?.close();
   server = await createServer({
     root,
     configFile: false,
     logLevel: "silent",
-    plugins: [icicle()],
+    plugins: [icicle(options)],
     server: { host: "127.0.0.1", port: 0 },
   });
   await server.listen();
   base = server.resolvedUrls?.local[0]?.replace(/\/$/, "") as string;
-});
+}
 
 afterEach(async () => {
-  await server.close();
+  await server?.close();
+  server = undefined;
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -40,7 +46,7 @@ interface Custom {
 
 /** A page's end of the HMR channel, as the Page Bridge uses it. */
 async function page() {
-  const url = `${base.replace("http", "ws")}/?token=${server.config.webSocketToken}`;
+  const url = `${base.replace("http", "ws")}/?token=${server?.config.webSocketToken}`;
   const ws = new WebSocket(url, "vite-hmr");
   const inbox: Custom[] = [];
   const waiters: (() => void)[] = [];
@@ -62,18 +68,19 @@ async function page() {
   return { ws, send, next };
 }
 
-/** Announces apps and answers every request with the appId it was routed to. */
+/** Announces apps and answers every request with the appId it was routed to, or `read-only:<appId>`. */
 async function pageWithApps(apps: string[]) {
   const p = await page();
   p.send("icicle:apps", { apps });
   await expect.poll(() => listedApps()).toEqual(expect.arrayContaining(apps));
   void (async () => {
     for (;;) {
-      const { id, appId, message } = await p.next("icicle:rpc");
+      const { id, appId, message, readOnly } = await p.next("icicle:rpc");
       const { id: rpcId } = JSON.parse(message as string);
+      const result = readOnly ? `read-only:${appId}` : appId;
       p.send("icicle:rpc", {
         id,
-        response: JSON.stringify({ jsonrpc: "2.0", id: rpcId, result: appId }),
+        response: JSON.stringify({ jsonrpc: "2.0", id: rpcId, result }),
       });
     }
   })();
@@ -172,4 +179,24 @@ test("a write that would leave the Project root is refused and writes nothing", 
     });
   }
   expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
+});
+
+test("a read-only Relay asks the page for a read-only connection to the App", async () => {
+  await serve({ readOnly: true });
+  await pageWithApps(["main"]);
+  expect((await (await rpc("/__icicle/rpc/main")).json()).result).toBe("read-only:main");
+});
+
+test("a request the App does not answer in time fails with icicle.timeout", async () => {
+  await serve({ timeout: 50 });
+  const p = await page();
+  p.send("icicle:apps", { apps: ["stuck"] });
+  await expect.poll(() => listedApps()).toEqual(["stuck"]);
+  const response = await rpc("/__icicle/rpc/stuck");
+  expect(response.status).toBe(504);
+  expect(await response.json()).toMatchObject({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32010, data: { kind: "icicle.timeout" } },
+  });
 });

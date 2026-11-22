@@ -1,10 +1,12 @@
+import type { IcicleOptions } from "@icicle-engine/vite";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
-    openRelayPage(apps: string[]): Promise<string>;
+    openRelayPage(apps: string[], options?: IcicleOptions): Promise<string>;
     relayCall(url: string, message: object): Promise<{ status: number; body: RpcResponse }>;
+    relayPageWrite(path: string, text: string): Promise<string>;
     closeRelayPage(): Promise<void>;
   }
 }
@@ -27,6 +29,9 @@ test("an agent outside the browser calls rpc.discover on an App in the page thro
   expect(status).toBe(200);
   expect(body.result?.methods?.map((m) => m.name)).toEqual([
     "app.info",
+    "app.pause",
+    "app.resume",
+    "app.step",
     "fixture.host",
     "fixture.name",
     "log.read",
@@ -38,6 +43,21 @@ test("an agent outside the browser calls rpc.discover on an App in the page thro
 test("the Relay routes by appId to the right one of the page's two Apps", async () => {
   expect((await call("/__icicle/rpc/a", "fixture.name")).body.result).toBe("a");
   expect((await call("/__icicle/rpc/b", "fixture.name")).body.result).toBe("b");
+});
+
+test("the page writes a file under the Project root through the Relay", async () => {
+  expect(await commands.relayPageWrite(".icicle/out/note.txt", "written by the page")).toBe(
+    "written by the page",
+  );
+});
+
+test("a read-only Relay refuses write and control methods with icicle.forbidden and answers reads", async () => {
+  base = await commands.openRelayPage(["a", "b"], { readOnly: true });
+  const paused = await call("/__icicle/rpc/a", "app.pause");
+  expect(paused.body).toMatchObject({
+    error: { code: -32003, data: { kind: "icicle.forbidden" } },
+  });
+  expect((await call("/__icicle/rpc/a", "fixture.name")).body.result).toBe("a");
 });
 
 test("the plugin's headers make the page cross-origin isolated, so the App gets shared memory", async () => {

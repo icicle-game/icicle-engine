@@ -4,6 +4,7 @@ export {
   type MountedApp,
   type MountOptions,
   mount,
+  writeProjectFile,
 } from "./page-bridge.ts";
 
 // The real-time Driver in each App Worker adds these.

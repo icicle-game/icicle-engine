@@ -30,8 +30,15 @@ const hot = (
     };
   }
 ).hot;
-/** The Relay's own client of each App. */
-const relayClients = new Map<string, Send>();
+/** The Relay's own client of each App; read-only when the Relay is. */
+const relayClients = new Map<string, { readonly readOnly: boolean; readonly send: Send }>();
+
+interface RelayRequest {
+  readonly id: number;
+  readonly appId: string;
+  readonly message: string;
+  readonly readOnly?: boolean;
+}
 
 /** Tells the Relay which Apps on this page it may route to. */
 function announce(): void {
@@ -40,18 +47,43 @@ function announce(): void {
 }
 
 hot?.on("vite:ws:connect", announce);
-hot?.on(
-  "icicle:rpc",
-  async ({ id, appId, message }: { id: number; appId: string; message: string }) => {
-    try {
-      const send = relayClients.get(appId) ?? connect(appId);
-      relayClients.set(appId, send);
-      hot.send("icicle:rpc", { id, response: await send(message) });
-    } catch (e) {
-      hot.send("icicle:rpc", { id, error: (e as Error).message });
+hot?.on("icicle:rpc", async ({ id, appId, message, readOnly = false }: RelayRequest) => {
+  try {
+    let client = relayClients.get(appId);
+    if (client?.readOnly !== readOnly) {
+      client = { readOnly, send: connect(appId, { readOnly }) };
+      relayClients.set(appId, client);
     }
-  },
-);
+    hot.send("icicle:rpc", { id, response: await client.send(message) });
+  } catch (e) {
+    hot.send("icicle:rpc", { id, error: (e as Error).message });
+  }
+});
+
+const writes = new Map<number, (error: string | undefined) => void>();
+let nextWrite = 0;
+hot?.on("icicle:write", ({ id, error }: { id: number; error?: string }) => {
+  writes.get(id)?.(error);
+  writes.delete(id);
+});
+
+/** Writes `data` to `path`, relative to the Project root, through the dev server's Relay. */
+export async function writeProjectFile(path: string, data: Uint8Array | string): Promise<void> {
+  if (!hot)
+    throw new Error(`Cannot write "${path}": only a page on the dev server can write files.`);
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  let binary = "";
+  // In chunks, so a large file does not overflow the argument list.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  const id = ++nextWrite;
+  const error = await new Promise<string | undefined>((done) => {
+    writes.set(id, done);
+    hot.send("icicle:write", { id, path, base64: btoa(binary) });
+  });
+  if (error !== undefined) throw new Error(error);
+}
 
 /**
  * Starts the Game (a module whose default export is its Plugin) in a new App Worker and steps it

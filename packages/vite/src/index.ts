@@ -12,12 +12,19 @@ const isolation = {
   "Cross-Origin-Embedder-Policy": "require-corp",
 };
 
+export interface IcicleOptions {
+  /** Lets agents call only `read` methods; the others fail with `icicle.forbidden`. */
+  readonly readOnly?: boolean;
+  /** Milliseconds the Relay waits for an App's answer before failing with `icicle.timeout`; 30 s by default. */
+  readonly timeout?: number;
+}
+
 /**
  * The icicle dev server plugin: cross-origin isolation headers, and the Relay that lets agents
  * call the page's Apps at `POST /__icicle/rpc[/<appId>]`, list them at `GET /__icicle/apps`, and
  * lets the page write files under the Project root (the Vite root).
  */
-export function icicle(): Plugin {
+export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {}): Plugin {
   return {
     name: "icicle",
     config: () => ({ server: { headers: isolation }, preview: { headers: isolation } }),
@@ -87,10 +94,24 @@ export function icicle(): Plugin {
         }
         const message = await body(req);
         const id = ++next;
-        const answer = await new Promise<RpcReply>((done) => {
-          pending.set(id, { page, done });
-          page.send("icicle:rpc", { id, appId, message });
+        const answer = await new Promise<RpcReply | undefined>((done) => {
+          const timer = setTimeout(() => {
+            pending.delete(id);
+            done(undefined);
+          }, timeout);
+          pending.set(id, {
+            page,
+            done(answer) {
+              clearTimeout(timer);
+              done(answer);
+            },
+          });
+          page.send("icicle:rpc", { id, appId, message, readOnly });
         });
+        if (answer === undefined) {
+          const message = `The App "${appId}" did not answer within ${timeout} ms; it may be stuck in a Step.`;
+          return reply(res, 504, rpcError(-32010, "icicle.timeout", message, []));
+        }
         if (answer.error !== undefined) {
           return reply(res, 502, rpcError(-32010, "icicle.method_failed", answer.error, []));
         }
