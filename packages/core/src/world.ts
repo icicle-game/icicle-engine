@@ -52,7 +52,9 @@ export type Init<C extends AnyComponent = AnyComponent> = C extends Component
 
 /** Entities and their Components; this API changes structure directly and runs between Steps. */
 export interface World {
-  spawn(...components: Init[]): Entity;
+  spawn<const T extends readonly AnyComponent[]>(
+    ...components: { [K in keyof T]: Init<T[K]> }
+  ): Entity;
   /** Adds the Component, or replaces its value if the Entity has it. */
   insert<C extends AnyComponent>(e: Entity, ...init: Init<C>): void;
   /** Does nothing if the Entity lacks the Component. */
@@ -114,6 +116,12 @@ const LOC = 4;
 export function createWorld(registry: Registry, options: WorldOptions = {}): World {
   const rows = options.chunkRows ?? 256;
   const pageBytes = options.pageBytes ?? 2 ** 20;
+  if (!Number.isInteger(rows) || rows < 1 || (rows & (rows - 1)) !== 0) {
+    throw new RangeError(`chunkRows must be a power of two, not ${rows}.`);
+  }
+  if (!Number.isInteger(pageBytes) || pageBytes < 16 || pageBytes % 16 !== 0) {
+    throw new RangeError(`pageBytes must be a positive multiple of 16, not ${pageBytes}.`);
+  }
 
   const entries = registry.entries(ComponentKind);
   const infos = new Map<AnyComponent, Info>();

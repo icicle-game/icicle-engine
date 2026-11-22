@@ -1,8 +1,9 @@
-import { expect, test } from "vitest";
+import { expect, expectTypeOf, test } from "vitest";
 import {
   type AnyComponent,
   array,
   ComponentKind,
+  type ComponentValue,
   component,
   type Entity,
   entity,
@@ -36,7 +37,7 @@ const Path = component("game.Path", 1, {
 
 test("a spawned Entity reads back every field it was given", () => {
   const world = createWorld(registryOf(Path));
-  const value = {
+  const value: ComponentValue<typeof Path> = {
     speed: 1.5,
     offset: -7,
     ids: [3, 4_000_000_000],
@@ -47,7 +48,7 @@ test("a spawned Entity reads back every field it was given", () => {
     xform: [1, 0, 0, 1],
     target: 5 * 2 ** 32 + 9,
     mode: "run",
-  } as const;
+  };
   const e = world.spawn([Path, value]);
   expect(world.get(e, Path)).toEqual(value);
 });
@@ -167,14 +168,14 @@ test("iteration follows Archetype creation, then Chunk allocation, then row", ()
 
 test("a Chunk exposes each Component as typed views over its WGSL-laid-out words", () => {
   const world = createWorld(registryOf(Path, Player, Brain));
-  const far = {
+  const far: Partial<ComponentValue<typeof Path>> = {
     speed: 1,
     points: [
       [0, 0, 0],
       [7, 8, 9],
     ],
     target: 2 ** 32 + 5,
-  } as const;
+  };
   world.spawn([Path, far], [Player], [Brain, { mood: "calm" }]);
   world.spawn([Path, { speed: 2, mode: "run" }], [Player], [Brain, { mood: "angry" }]);
   const [archetype] = world.archetypes as [Archetype];
@@ -252,4 +253,36 @@ test("a Required Component that is not registered fails the build", () => {
       ],
     }),
   );
+});
+
+test("World methods take and give values typed by the Component Schema", () => {
+  const world = createWorld(registryOf(Velocity, Brain, Player));
+  const e = world.spawn([Velocity, { v: [1, 2, 3] }], [Brain, { mood: "calm" }], [Player]);
+  expectTypeOf(world.get(e, Velocity)).toEqualTypeOf<{ v: [number, number, number] } | undefined>();
+  expectTypeOf(world.get(e, Brain)).toEqualTypeOf<{ mood: string } | undefined>();
+  // @ts-expect-error a field Velocity lacks
+  world.spawn([Velocity, { w: 1 }]);
+  // @ts-expect-error a value that is not a Brain
+  world.insert(e, Brain, 3);
+  // @ts-expect-error Velocity's value is a vec3
+  world.insert(e, Velocity, { v: [1, 2] });
+});
+
+test("an unregistered Component or a bad Chunk or Page size is rejected", () => {
+  const world = createWorld(registryOf(Player));
+  expect(() => world.spawn([Velocity])).toThrow('Component "game.Velocity" is not registered.');
+  for (const chunkRows of [0, 3, 1.5]) {
+    expect(() => createWorld(registryOf(Player), { chunkRows })).toThrow(
+      `chunkRows must be a power of two, not ${chunkRows}.`,
+    );
+  }
+  expect(() => createWorld(registryOf(Player), { pageBytes: 100 })).toThrow(
+    "pageBytes must be a positive multiple of 16, not 100.",
+  );
+});
+
+test("a Chunk larger than a Page gets a Page of its own", () => {
+  const world = createWorld(registryOf(Path), { chunkRows: 4, pageBytes: 64 });
+  const e = world.spawn([Path, { speed: 4 }]);
+  expect(world.get(e, Path)?.speed).toBe(4);
 });

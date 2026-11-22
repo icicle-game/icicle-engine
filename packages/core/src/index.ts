@@ -4,6 +4,7 @@ export {
   type Component,
   ComponentKind,
   type ComponentOptions,
+  type ComponentTraits,
   type ComponentValue,
   component,
   type Entity,
@@ -17,6 +18,7 @@ export {
   type JsonValue,
   jsonSchema,
   type Layout,
+  type Migration,
   mat2x2f,
   mat2x3f,
   mat2x4f,
@@ -42,6 +44,7 @@ export {
   vec4f,
   vec4i,
   vec4u,
+  type Words,
 } from "./component.ts";
 export {
   type Anchors,
@@ -57,3 +60,12 @@ export {
   type RegistryOptions,
   type Verb,
 } from "./registry.ts";
+export {
+  type Archetype,
+  type Chunk,
+  type Column,
+  createWorld,
+  type Init,
+  type World,
+  type WorldOptions,
+} from "./world.ts";
