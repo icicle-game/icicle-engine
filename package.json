@@ -32,6 +32,8 @@
     "@icicle-engine/gpu": "workspace:^",
     "@icicle-engine/host-browser": "workspace:^",
     "@icicle-engine/host-node": "workspace:^",
+    "@icicle-engine/physics": "workspace:^",
+    "@icicle-engine/physics-jolt": "workspace:^",
     "@icicle-engine/render": "workspace:^",
     "@icicle-engine/vite": "workspace:^",
     "@types/node": "catalog:",

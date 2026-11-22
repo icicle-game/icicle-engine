@@ -54,7 +54,12 @@ function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolea
 export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {}): Plugin {
   return {
     name: "icicle",
-    config: () => ({ server: { headers: isolation }, preview: { headers: isolation } }),
+    config: () => ({
+      server: { headers: isolation },
+      preview: { headers: isolation },
+      // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
+      optimizeDeps: { exclude: ["jolt-physics"] },
+    }),
     hotUpdate({ file, modules, timestamp, server }) {
       if (this.environment.name !== "client") return;
       const game = gameOf(server.config.root);

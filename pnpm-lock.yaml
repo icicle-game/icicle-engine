@@ -244,6 +244,12 @@ importers:
       '@icicle-engine/host-node':
         specifier: workspace:^
         version: link:packages/host-node
+      '@icicle-engine/physics':
+        specifier: workspace:^
+        version: link:packages/physics
+      '@icicle-engine/physics-jolt':
+        specifier: workspace:^
+        version: link:packages/physics-jolt
       '@icicle-engine/render':
         specifier: workspace:^
         version: link:packages/render
