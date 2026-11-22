@@ -58,13 +58,16 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     name: "icicle",
     // Ahead of Vite's own Worker and asset handling of `new URL(..., import.meta.url)`.
     enforce: "pre",
-    config: (_, { command }) => {
+    config: ({ root = "" }, { command }) => {
       building = command === "build";
       return {
         server: { headers: isolation },
         preview: { headers: isolation },
-        // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
-        optimizeDeps: { exclude: ["jolt-physics"] },
+        optimizeDeps: {
+          // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
+          exclude: ["jolt-physics"],
+          rolldownOptions: { plugins: [scanThreads(resolve(root))] },
+        },
         // Vite's preload helper reads `document`, which Workers lack.
         build: { modulePreload: false },
       };
@@ -199,6 +202,36 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
   };
 }
 
+/** `new URL("<path>", import.meta.url)`, or else a module's own `import.meta.url`. */
+const urlPattern =
+  /new\s+URL\(\s*(["'`])([^"'`]+)\1\s*,\s*import\.meta\.url\s*\)|import\.meta\.url/g;
+
+/** Whether `path`, from `new URL(path, import.meta.url)`, names a module beside the code. */
+const isModule = (path: string) =>
+  /\.[mc]?[jt]s$/.test(path) && !/^\/|^[a-z][\w+.-]*:|\$\{/i.test(path);
+
+/**
+ * Leads the dev server's dependency scan to every thread's modules: the Workers and Games that
+ * code finds by `new URL(..., import.meta.url)`, and the Project's Game, as if the page imported
+ * them. Otherwise a Worker's first import of a dependency nobody pre-bundled re-bundles them all
+ * mid-run, and the imports already on their way fail.
+ */
+function scanThreads(root: string): Rolldown.Plugin {
+  return {
+    name: "icicle:scan-threads",
+    transform(code, id) {
+      const game = id.endsWith(".html") ? gameOf(root) : undefined;
+      const modules = [...code.matchAll(urlPattern)]
+        .map(([, , path]) => path)
+        .filter((path) => path !== undefined && isModule(path));
+      // The scan does not resolve absolute paths.
+      if (game !== undefined) modules.push(`./${normalizePath(relative(dirname(id), game))}`);
+      if (modules.length === 0) return;
+      return `${code}\n${modules.map((m) => `import ${JSON.stringify(m)};`).join("\n")}`;
+    },
+  };
+}
+
 /**
  * Threads find modules by URL: a Worker's entry, a Game given to `mount`, a Plugin's address (its
  * module's own `import.meta.url`). In a build, each such module becomes a chunk of its own that
@@ -216,19 +249,16 @@ function oneModuleGraph(
     return `new URL(import.meta.ROLLUP_FILE_URL_${ref}, import.meta.url)`;
   };
   let own: string | undefined;
-  return code.replace(
-    /new\s+URL\(\s*(["'`])([^"'`]+)\1\s*,\s*import\.meta\.url\s*\)|import\.meta\.url/g,
-    (match, _quote, path?: string) => {
-      // The module's own URL: its chunk exports its names, even when its code lands in a shared chunk.
-      if (path === undefined) {
-        own ??= `${chunkUrl(id)}.href`;
-        return own;
-      }
-      // Other files, such as Wasm, are Vite's assets; root-relative and absolute URLs stay as they are.
-      if (!/\.[mc]?[jt]s$/.test(path) || /^\/|^[a-z][\w+.-]*:|\$\{/i.test(path)) return match;
-      return chunkUrl(resolve(dirname(id), path));
-    },
-  );
+  return code.replace(urlPattern, (match, _quote, path?: string) => {
+    // The module's own URL: its chunk exports its names, even when its code lands in a shared chunk.
+    if (path === undefined) {
+      own ??= `${chunkUrl(id)}.href`;
+      return own;
+    }
+    // Other files, such as Wasm, are Vite's assets; root-relative and absolute URLs stay as they are.
+    if (!isModule(path)) return match;
+    return chunkUrl(resolve(dirname(id), path));
+  });
 }
 
 interface RpcReply {
