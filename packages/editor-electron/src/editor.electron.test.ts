@@ -200,6 +200,10 @@ test("Components are added and removed in the inspector", async () => {
     sceneId: "barrel",
   });
   await treeRow("barrel").click();
+  // Selecting is a read away; adding before it lands would add to the Entity selected before.
+  await expect
+    .poll(() => page.locator("[data-panel=inspector] h2").textContent())
+    .toBe("Inspector · barrel");
   await page.getByLabel("Add Component").selectOption("fixture.Spin");
   await expect
     .poll(async () => (await componentsOf("barrel"))["fixture.Spin"])
