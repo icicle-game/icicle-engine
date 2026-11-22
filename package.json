@@ -24,6 +24,7 @@
     "test": "vitest run --project unit --project gpu-node",
     "test:browser": "vitest run --project browser",
     "test:electron": "vitest run --project electron",
+    "test:showcase": "vitest run --project gpu-node --project browser showcase",
     "verify": "pnpm check && pnpm typecheck && pnpm test && pnpm test:browser"
   },
   "devDependencies": {
@@ -42,6 +43,7 @@
     "@types/node": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@webgpu/types": "catalog:",
+    "fast-png": "catalog:",
     "playwright": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

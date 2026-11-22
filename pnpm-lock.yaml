@@ -280,6 +280,9 @@ importers:
       '@webgpu/types':
         specifier: 'catalog:'
         version: 0.1.74
+      fast-png:
+        specifier: 'catalog:'
+        version: 8.0.0
       playwright:
         specifier: 'catalog:'
         version: 1.65.1
@@ -298,6 +301,43 @@ importers:
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:../../packages/vite
+      vite:
+        specifier: 'catalog:'
+        version: 8.3.8(@types/node@24.19.2)
+
+  examples/showcase:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../../packages/core
+      '@icicle-engine/host-browser':
+        specifier: workspace:^
+        version: link:../../packages/host-browser
+      '@icicle-engine/importers':
+        specifier: workspace:^
+        version: link:../../packages/importers
+      '@icicle-engine/physics':
+        specifier: workspace:^
+        version: link:../../packages/physics
+      '@icicle-engine/physics-jolt':
+        specifier: workspace:^
+        version: link:../../packages/physics-jolt
+      '@icicle-engine/render':
+        specifier: workspace:^
+        version: link:../../packages/render
+    devDependencies:
+      '@gltf-transform/core':
+        specifier: 'catalog:'
+        version: 4.5.1
+      '@icicle-engine/vite':
+        specifier: workspace:^
+        version: link:../../packages/vite
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      fast-png:
+        specifier: 'catalog:'
+        version: 8.0.0
       vite:
         specifier: 'catalog:'
         version: 8.3.8(@types/node@24.19.2)
