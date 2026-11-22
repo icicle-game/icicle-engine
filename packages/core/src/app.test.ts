@@ -110,7 +110,7 @@ test("every System run gets a strictly greater World tick, so its Queries see ch
   app.step(1);
   app.step(0.5);
   // Each Schedule's Sync Point takes a tick too, even with no Systems: startup takes 1, first runs the Assets System at 2 and syncs at 3.
-  expect(ticks).toEqual([4, 6, 8, 9, 17, 19, 20]);
+  expect(ticks).toEqual([5, 7, 9, 10, 19, 21, 22]);
 });
 
 test("a write between Steps is seen as changed by the next run of the last System", async () => {
@@ -374,6 +374,24 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.SceneInstance",
+          "kind": "icicle.component",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.SpawnedScene",
+          "kind": "icicle.component",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "game.Position",
           "kind": "icicle.component",
           "overriddenBy": null,
@@ -392,7 +410,27 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.scene",
+          "kind": "icicle.assetKind",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "icicle.applyAssetLoads",
+          "kind": "icicle.system",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.applyAssetLoads",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.spawnSceneInstances",
           "kind": "icicle.system",
           "overriddenBy": null,
           "plugin": "icicle.app",
@@ -421,7 +459,7 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
         "kind": "single",
         "reason": "The Host cannot share memory between threads.",
       },
-      "hash": "8c94c3823b17ecc2",
+      "hash": "f6c44c36a89e59da",
       "kinds": [
         {
           "id": "icicle.schedule",
@@ -446,6 +484,14 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "id": "icicle.message",
           "verbs": [
             "add",
+          ],
+        },
+        {
+          "id": "icicle.assetKind",
+          "verbs": [
+            "add",
+            "replace",
+            "disable",
           ],
         },
         {

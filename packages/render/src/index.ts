@@ -1,4 +1,11 @@
 export {
+  MaterialAssetKind,
+  MeshAssetKind,
+  RenderAssetsPlugin,
+  TextureAssetKind,
+} from "./extract/asset-kinds.ts";
+export { AssetResidency, type AssetResidencyOptions } from "./extract/asset-residency.ts";
+export {
   Camera,
   CameraPlugin,
   type CameraView,
@@ -81,6 +88,7 @@ export {
   type TextureUsage,
 } from "./textures/baked-texture.ts";
 export {
+  defaultTexturePageGroups,
   type TexturePageGroup,
   TexturePages,
   type TexturePagesOptions,

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { AssetKindKind, asset } from "./asset.ts";
+import { AssetKindKind, AssetSourceKind, asset, memoryAssetSource } from "./asset.ts";
 import { ComponentKind, component, entity, enumOf, f32, u32, vec3f } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { MessageKind, message } from "./message.ts";
@@ -328,4 +328,47 @@ test("asset fields travel as reference strings, which load the Asset", async () 
     kind: "icicle.invalid_params",
     path: "components.game.Label.text",
   });
+});
+
+test("undoing a despawn of a Scene Instance respawns only the instance, which spawns its subtree again", async () => {
+  const scene = {
+    format: "icicle.scene@1",
+    components: { "game.Health": 1 },
+    entities: [{ id: "Crate", components: { "game.Health": { hp: 5 } } }],
+  };
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, Health);
+      app.add(
+        AssetSourceKind,
+        memoryAssetSource("game.files", { "crate.scene.json": JSON.stringify(scene) }),
+      );
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.spawn_entity", {
+    sceneId: "box",
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+  });
+  await app.assets.settled();
+  app.step(0);
+  const crates = async () => (await client.call("world.query", { with: ["game.Health"] })).total;
+  expect(await crates()).toBe(1);
+
+  const { inverse } = await client.call("world.despawn_entity", { entity: "box" });
+  expect(inverse).toEqual([
+    {
+      op: "spawn",
+      components: {
+        "icicle.SceneId": "box",
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" },
+      },
+    },
+  ]);
+  await client.call("world.apply", { ops: inverse });
+  app.step(0);
+  expect(await crates()).toBe(1);
 });

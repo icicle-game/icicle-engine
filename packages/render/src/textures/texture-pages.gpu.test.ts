@@ -1,28 +1,34 @@
 import { createGpuSession, type GpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import type { BakedTexture, TextureUsage } from "./baked-texture.ts";
 import { TexturePages } from "./texture-pages.ts";
-import { TextureTable } from "./texture-table.ts";
+import { type SamplerKind, TextureTable } from "./texture-table.ts";
 
 const group = { format: "rgba8unorm", size: 4, layers: 2 } as const;
 
-/** Fills a layer of a page group with the color of each pixel. */
-function fill(
-  session: GpuSession,
-  page: GPUTexture,
-  layer: number,
+/** Linear RGBA8 Baked Data of one level with the color of each pixel. */
+function baked(
+  usage: TextureUsage,
+  sampler: SamplerKind,
+  [width, height]: readonly [number, number],
   color: (x: number, y: number) => number[],
-): void {
-  const data = new Uint8Array(4 * page.width * page.height);
-  for (let y = 0; y < page.height; y++) {
-    for (let x = 0; x < page.width; x++) data.set(color(x, y), 4 * (y * page.width + x));
+): BakedTexture {
+  const data = new Uint8Array(4 * width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) data.set(color(x, y), 4 * (y * width + x));
   }
-  session.device.queue.writeTexture(
-    { texture: page, origin: [0, 0, layer] },
-    data,
-    { bytesPerRow: 4 * page.width },
-    [page.width, page.height],
-  );
+  return {
+    colorSpace: "linear",
+    usage,
+    sampler,
+    sourceSize: [width, height],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width,
+    height,
+    levels: [data],
+  };
 }
 
 /** Samples `[handle, u, v]` with zero gradients in a compute shader and reads the colors back as bytes. */
@@ -115,17 +121,17 @@ test("a Texture Handle with a UV rectangle samples only that region of its page"
     renderTargets: { ...group, layers: 1 },
     bindGroup: 0,
   });
-  const [page] = pages.groups;
-  if (!page) throw new Error("no asset page group");
-  fill(session, page, 0, () => [10, 20, 30, 255]);
-  fill(session, page, 1, (x, y) => [60 * x, 60 * y, 200, 255]);
   const table = new TextureTable();
-  table.place("icicle.texture:whole.png", { group: 0, layer: 0, sampler: "linear-clamp" });
-  // Pixels 2..3 across and 1..2 down of the second layer.
+  table.place(
+    "icicle.texture:whole.png",
+    pages.add(baked("wrap", "linear-clamp", [4, 4], () => [10, 20, 30, 255])),
+  );
+  const gradient = pages.add(
+    baked("wrap", "nearest-clamp", [4, 4], (x, y) => [60 * x, 60 * y, 200, 255]),
+  );
+  // Pixels 2..3 across and 1..2 down of the page.
   table.place("icicle.texture:frame.png", {
-    group: 0,
-    layer: 1,
-    sampler: "nearest-clamp",
+    ...gradient,
     rect: { x: 0.5, y: 0.25, width: 0.5, height: 0.5 },
   });
   const whole = table.handleOf("icicle.texture:whole.png");
@@ -155,11 +161,13 @@ test("a pass renders into a render-target page while sampling asset pages, and a
     renderTargets: { ...group, layers: 1 },
     bindGroup: 0,
   });
-  const [page, target] = [pages.groups[0], pages.groups[pages.renderTargetGroup]];
-  if (!page || !target) throw new Error("missing page group");
-  fill(session, page, 1, (x, y) => [60 * x, 60 * y, 200, 255]);
+  const target = pages.groups[pages.renderTargetGroup];
+  if (!target) throw new Error("missing render-target group");
   const table = new TextureTable();
-  table.place("icicle.texture:asset.png", { group: 0, layer: 1, sampler: "nearest-clamp" });
+  table.place(
+    "icicle.texture:asset.png",
+    pages.add(baked("wrap", "nearest-clamp", [4, 4], (x, y) => [60 * x, 60 * y, 200, 255])),
+  );
   table.place("icicle.view:minimap", {
     group: pages.renderTargetGroup,
     layer: 0,
@@ -223,4 +231,70 @@ import icicle_texture::sample;
 
   expect(error?.message).toBeUndefined();
   expect(colors).toEqual([[120, 60, 200, 255]]); // pixel (2, 1)
+});
+
+test("full page groups grow by moving their pages, and every Texture Handle samples as it did before", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pages = new TexturePages(session, {
+    groups: [
+      { format: "rgba8unorm", size: 4, layers: 1 },
+      { format: "rgba8unorm", size: 8, layers: 1, usage: "atlas" },
+    ],
+    renderTargets: { ...group, layers: 1 },
+    bindGroup: 0,
+  });
+  const table = new TextureTable();
+  const gradient = (x: number, y: number) => [60 * x, 60 * y, 7, 255];
+  table.place("wrap/a", pages.add(baked("wrap", "nearest-clamp", [4, 4], gradient)));
+  // A 4×2 nearest image takes 6×4 with its 1-pixel border, so the second opens a shelf below the first.
+  table.place("atlas/a", pages.add(baked("atlas", "nearest-clamp", [4, 2], gradient)));
+  table.place("atlas/b", pages.add(baked("atlas", "nearest-clamp", [4, 2], () => [9, 9, 9, 255])));
+  const handles = ["wrap/a", "atlas/a", "atlas/b"].map((ref) => table.handleOf(ref));
+  const probes = handles.flatMap((handle): [number, number, number][] => [
+    [handle, 0.125, 0.375],
+    [handle, 0.875, 0.625],
+    // Outside its region, an atlas image samples its border: copies of its edge pixels.
+    [handle, -0.1, 1.1],
+  ]);
+  const before = await sampleAll(session, pages, table, probes);
+
+  // Both groups are full, so these move what is there into twice the layers.
+  table.place("wrap/b", pages.add(baked("wrap", "nearest-clamp", [4, 4], () => [1, 2, 3, 255])));
+  table.place("atlas/c", pages.add(baked("atlas", "nearest-clamp", [6, 6], () => [5, 5, 5, 255])));
+  const after = await sampleAll(session, pages, table, [
+    ...probes,
+    [table.handleOf("wrap/b"), 0.5, 0.5],
+    [table.handleOf("atlas/c"), 0.5, 0.5],
+  ]);
+  session.device.destroy();
+
+  expect(before).toEqual([
+    [0, 60, 7, 255],
+    [180, 120, 7, 255],
+    [0, 180, 7, 255], // clamped to the page's edge
+    [0, 0, 7, 255],
+    [180, 60, 7, 255],
+    [0, 60, 7, 255],
+    [9, 9, 9, 255],
+    [9, 9, 9, 255],
+    [9, 9, 9, 255],
+  ]);
+  expect(after).toEqual([...before, [1, 2, 3, 255], [5, 5, 5, 255]]);
+  expect(handles).toEqual([1, 2, 3]);
+});
+
+test("a page group at the device's layer limit throws instead of growing", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pages = new TexturePages(session, {
+    groups: [{ format: "rgba8unorm", size: 4, layers: 1 }],
+    renderTargets: { ...group, layers: 1 },
+    bindGroup: 0,
+  });
+  const white = baked("wrap", "nearest-clamp", [4, 4], () => [255, 255, 255, 255]);
+  const max = session.device.limits.maxTextureArrayLayers;
+  for (let i = 0; i < max; i++) pages.add(white);
+  expect(() => pages.add(white)).toThrow(
+    `Texture Page Group 0 is full: it has ${max} layers, the most the device allows.`,
+  );
+  session.device.destroy();
 });

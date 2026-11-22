@@ -1,4 +1,11 @@
-import { AssetEvent, type Assets, AssetsResource, applyAssetLoads, createAssets } from "./asset.ts";
+import {
+  AssetEvent,
+  AssetKindKind,
+  type Assets,
+  AssetsResource,
+  applyAssetLoads,
+  createAssets,
+} from "./asset.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
 import { createExecutor, type Executor, type ExecutorFactory } from "./executor.ts";
 import { hash64 } from "./hash.ts";
@@ -23,6 +30,12 @@ import type { ExecutorChoice, RegistryReport } from "./protocol-client.ts";
 import { AppBuildError, createRegistryBuilder, type Registry } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene.ts";
+import {
+  SceneAssetKind,
+  SceneInstance,
+  SpawnedScene,
+  spawnSceneInstances,
+} from "./scene-instance.ts";
 import {
   type AmbiguityPolicy,
   buildSchedules,
@@ -110,7 +123,10 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
     app.add(ComponentKind, ChildOf).add(ResourceKind, Hierarchy).add(ComponentKind, SceneId);
     app.add(ResourceKind, AssetsResource).add(MessageKind, AssetEvent);
+    app.add(AssetKindKind, SceneAssetKind);
+    app.add(ComponentKind, SceneInstance).add(ComponentKind, SpawnedScene);
     app.addSystems(First, [applyAssetLoads]);
+    app.addSystems(First, [spawnSceneInstances], { after: [applyAssetLoads.id] });
   },
 });
 

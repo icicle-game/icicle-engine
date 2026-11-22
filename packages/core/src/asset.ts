@@ -16,6 +16,8 @@ export interface AssetContext {
   readonly path: string;
   /** Requests an Asset this one depends on; `settled()` waits for it too. */
   load(ref: string): AssetHandle;
+  /** The App's Registry, e.g. for the Shading Models a Material names. */
+  readonly registry: Registry;
 }
 
 /** A kind of Asset: how a source file's bytes become the Asset's data. */
@@ -164,6 +166,8 @@ export interface AssetStore extends Assets {
   write(path: string, bytes: Uint8Array): Promise<void>;
   /** The enabled Importers. */
   importers(): readonly Importer[];
+  /** Replaces a ready Asset's data in place, as an upload does to drop the CPU copy. */
+  replace(handle: AssetHandle, data: unknown): void;
   /** Applies finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: "loaded" | "failed" | "reloaded" }[];
 }
@@ -257,7 +261,7 @@ export function createAssets(registry: Registry): AssetStore {
     if (entry.state === "released") entry.state = "loading";
     const r: Request = { entry, generation: entry.generation, reload };
     requests.push(r);
-    const ctx: AssetContext = { path: entry.path, load: (ref) => store.load(ref) };
+    const ctx: AssetContext = { path: entry.path, load: (ref) => store.load(ref), registry };
     const done: Promise<void> = (async () => {
       try {
         const [bytes, imported] = await baked(entry);
@@ -322,6 +326,9 @@ export function createAssets(registry: Registry): AssetStore {
       return { ref, state, ...(error !== undefined && { error }), ...imported };
     },
     get: (handle) => entryOf(handle).data,
+    replace(handle, data) {
+      entryOf(handle).data = data;
+    },
     canonical: (ref) => parse(ref).ref,
     importers: () => importers,
     refs: () => entries.map((e) => e.ref),

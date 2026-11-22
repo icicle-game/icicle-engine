@@ -371,13 +371,20 @@ export function sceneIds(world: World): Map<string, Entity> {
  * file order. `replace` despawns every Entity first, which restores the World Hash the Scene was
  * saved with; `additive` keeps them, and a Scene Id the World already has is an error.
  * The whole Scene is checked before the World changes; a SceneError says where it is wrong.
+ * `under` spawns the Scene as that Entity's subtree, as a Scene Instance does: its Resources are
+ * left out, and its Scene Ids are prefixed with `under`'s and `/`, or dropped when it has none.
  */
 export function loadScene(
   world: World,
   scene: Scene,
   mode: "replace" | "additive" = "additive",
+  under?: Entity,
 ): Entity[] {
   const w = world as WorldData;
+  const prefix =
+    under === undefined ? "" : w.locate(under)[0].has(SceneId) ? `${w.get(under, SceneId)}/` : null;
+  const sceneIdOf = (id: string) =>
+    id.startsWith("~") || prefix === null ? undefined : prefix + id;
   if (!isObject(scene) || scene.format !== "icicle.scene@1") {
     fail("format", 'must be "icicle.scene@1"');
   }
@@ -418,7 +425,7 @@ export function loadScene(
       fail(`entities[${i}].id`, "must be a Scene Id of [A-Za-z0-9_.:/-] or ~<n>");
     }
     if (positions.has(id as string)) fail(`entities[${i}].id`, `repeats "${id}"`);
-    const owner = taken.get(id as string);
+    const owner = taken.get(sceneIdOf(id as string) ?? "");
     if (owner !== undefined) fail(`entities[${i}].id`, `already names Entity ${owner}`);
     positions.set(id as string, i);
   });
@@ -455,7 +462,8 @@ export function loadScene(
 
   const refers = (c: AnyComponent) => !c.object && Object.values(c.fields).some(refersToEntities);
   const plans = scene.entities.map((e, i) => {
-    const now: [AnyComponent, unknown][] = e.id.startsWith("~") ? [] : [[SceneId, e.id]];
+    const sceneId = sceneIdOf(e.id);
+    const now: [AnyComponent, unknown][] = sceneId === undefined ? [] : [[SceneId, sceneId]];
     const later: [AnyComponent, unknown][] = [];
     if (!isObject(e.components)) fail(`entities[${i}].components`, "must be an object");
     for (const [id, raw] of Object.entries(e.components)) {
@@ -465,13 +473,12 @@ export function loadScene(
     }
     return { now, later };
   });
-  const values = Object.entries(isObject(scene.resources) ? scene.resources : {}).map(
-    ([id, raw]): [AnyResource, unknown] => {
-      const path = `resources.${id}`;
-      const found = resourceVersions.get(id) ?? fail(path, "is not in the resourceVersions table");
-      return [found[0], decode(found, raw, path)];
-    },
-  );
+  const resourcesJson = under === undefined && isObject(scene.resources) ? scene.resources : {};
+  const values = Object.entries(resourcesJson).map(([id, raw]): [AnyResource, unknown] => {
+    const path = `resources.${id}`;
+    const found = resourceVersions.get(id) ?? fail(path, "is not in the resourceVersions table");
+    return [found[0], decode(found, raw, path)];
+  });
 
   if (mode === "replace") {
     const all = w.archetypes.flatMap((a) =>
@@ -501,6 +508,9 @@ export function loadScene(
   plans.forEach(({ later }, i) => {
     for (const [c, value] of later)
       w.insert(spawned[i] as Entity, c as Component, resolve(c, value) as never);
+    if (under !== undefined && !later.some(([c]) => c === ChildOf)) {
+      w.insert(spawned[i] as Entity, ChildOf, { parent: under });
+    }
   });
   for (const [r, value] of values) w.insertResource(r as never, resolve(r, value) as never);
   return spawned;

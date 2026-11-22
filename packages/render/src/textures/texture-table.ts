@@ -40,10 +40,16 @@ const wholePage: UvRect = { x: 0, y: 0, width: 1, height: 1 };
  */
 export class TextureTable {
   readonly #handles = new Map<string, number>();
+  readonly #unplaced: TextureTableEntry | undefined;
   // Rows of handle 0, which means no texture.
   #words = new Uint32Array(4 * rows);
   #dirty = true;
   #buffer: GPUBuffer | undefined;
+
+  /** A texture not placed yet samples as `unplaced`, such as a white pixel; by default as nothing. */
+  constructor(unplaced?: TextureTableEntry) {
+    this.#unplaced = unplaced;
+  }
 
   /** The texture's Texture Handle, allocated on first use and kept for the texture's lifetime. */
   handleOf(ref: string): number {
@@ -55,6 +61,7 @@ export class TextureTable {
       words.set(this.#words);
       this.#words = words;
       this.#dirty = true;
+      if (this.#unplaced) this.place(ref, this.#unplaced);
     }
     return handle;
   }

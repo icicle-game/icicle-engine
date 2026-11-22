@@ -1,5 +1,7 @@
 import {
+  AssetEvent,
   added,
+  asset,
   type Chunk,
   type Component,
   ComponentKind,
@@ -21,20 +23,20 @@ import {
   system,
   Transform,
   TransformPlugin,
-  u32,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
+import { RenderAssetsPlugin } from "./asset-kinds.ts";
 
-/** Draws a Mesh at the Entity's GlobalTransform; both fields are Asset Handles, 0 being none. */
+/** Draws a Mesh at the Entity's GlobalTransform; `material` 0 draws each Section with its default Material. */
 export const MeshRenderer: Component<{
   readonly mesh: Field<number>;
   readonly material: Field<number>;
 }> = component(
   "icicle.MeshRenderer",
   1,
-  { mesh: u32, material: u32 },
+  { mesh: asset("icicle.mesh"), material: asset("icicle.material") },
   { track: true, requires: [Transform] },
 );
 
@@ -48,8 +50,13 @@ export interface ResolvedMesh {
 export interface MeshExtractTarget {
   readonly session: GpuSession;
   readonly instances: InstancePool;
-  /** Undefined while the Mesh is not resident; such an Entity gets slots when its Chunk next changes. */
+  /** Undefined while the Mesh or a Material is not resident; such an Entity gets no slots. */
   resolve(mesh: number, material: number): ResolvedMesh | undefined;
+  /**
+   * Makes resident the Assets that took effect this Step, in request order. Extract calls it
+   * first when there are any, then places every Entity again.
+   */
+  apply?(events: readonly { readonly asset: number; readonly event: string }[]): void;
 }
 
 export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<MeshExtractTarget>(
@@ -62,13 +69,14 @@ const terms = [read(GlobalTransform), read(MeshRenderer)] as const;
 
 /** Writes one Entity's records, first taking a slot per Section if its slot count does not match. */
 function place(
-  { instances, resolve }: MeshExtractTarget,
+  target: MeshExtractTarget,
   entity: number,
   world: ArrayLike<number>,
   mesh: number,
   material: number,
 ): void {
-  const resolved = resolve(mesh, material);
+  const { instances } = target;
+  const resolved = target.resolve(mesh, material);
   const count = resolved?.mesh.sections.length ?? 0;
   if (instances.slotsOf(entity)?.count !== count) {
     instances.free(entity);
@@ -96,13 +104,16 @@ const extractMeshRenderers: System = system(
   "icicle.meshRenderer.extract",
   {
     target: res(MeshExtract),
+    loaded: readMessages(AssetEvent),
     added: readMessages(added(MeshRenderer)),
     removed: readMessages(removed(MeshRenderer)),
     all: query(terms),
     moved: query(terms, { changed: [GlobalTransform] }),
     edited: query(terms, { changed: [MeshRenderer] }),
   },
-  ({ target, added, removed, all, moved, edited }) => {
+  ({ target, loaded, added, removed, all, moved, edited }) => {
+    const events = [...loaded];
+    if (events.length > 0) target.apply?.(events);
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.
     for (const { entity } of removed) target.instances.free(entity);
     for (const { entity } of added) {
@@ -110,7 +121,8 @@ const extractMeshRenderers: System = system(
       if (row) place(target, entity, row[0].matrix, row[1].mesh, row[1].material);
     }
     const done = new Set<Chunk>();
-    for (const chunk of [...moved.chunks(), ...edited.chunks()]) {
+    const changed = events.length > 0 ? all.chunks() : [...moved.chunks(), ...edited.chunks()];
+    for (const chunk of changed) {
       if (done.has(chunk)) continue;
       done.add(chunk);
       const g = chunk.column(GlobalTransform);
@@ -130,7 +142,7 @@ const extractMeshRenderers: System = system(
 /** MeshRenderer and the Extract System that keeps the Instance Pool in step with it. */
 export const MeshRendererPlugin: Plugin = definePlugin({
   name: "icicle.meshRenderer",
-  requires: [TransformPlugin],
+  requires: [TransformPlugin, RenderAssetsPlugin],
   build(app) {
     app
       .add(ComponentKind, MeshRenderer)

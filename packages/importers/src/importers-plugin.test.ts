@@ -2,13 +2,20 @@ import { Document, WebIO } from "@gltf-transform/core";
 import {
   AssetKindKind,
   AssetSourceKind,
+  ComponentKind,
   createApp,
   definePlugin,
+  type Entity,
+  Hierarchy,
   importAsset,
   type MaterialMapper,
   MaterialMapperKind,
   memoryAssetSource,
+  SceneInstance,
+  Transform,
+  TransformPlugin,
 } from "@icicle-engine/core";
+import { MeshRenderer, RenderAssetsPlugin } from "@icicle-engine/render";
 import { encode as encodePng } from "fast-png";
 import { expect, test } from "vitest";
 import { imageImporter } from "./image-importer.ts";
@@ -69,5 +76,48 @@ test("a Plugin that replaces a Material Mapper changes the Materials a glTF impo
   expect(app.assets.get(red)).toEqual({
     shadingModel: "game.flat@1",
     params: { color: { baseColorFactor: [1, 0, 0, 1] } },
+  });
+});
+
+test("a glTF's #scene spawns under a Scene Instance, its MeshRenderers referring to its Meshes", async () => {
+  const doc = new Document();
+  const buffer = doc.createBuffer();
+  const positions = doc
+    .createAccessor()
+    .setType("VEC3")
+    .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+    .setBuffer(buffer);
+  const mesh = doc
+    .createMesh("Tri")
+    .addPrimitive(doc.createPrimitive().setAttribute("POSITION", positions));
+  doc.createScene().addChild(doc.createNode("Body").setMesh(mesh).setTranslation([1, 0, 0]));
+  const files = { "tri.glb": await new WebIO().writeBinary(doc) };
+  const game = definePlugin({
+    name: "icicle.testScene",
+    // MeshRenderer without its Extract, which needs a GPU.
+    requires: [ImportersPlugin, RenderAssetsPlugin, TransformPlugin],
+    build: (app) =>
+      app
+        .add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files))
+        .add(ComponentKind, MeshRenderer),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const tri = app.world.spawn([
+    SceneInstance,
+    { scene: app.assets.load("icicle.scene:tri.glb#scene") },
+  ]);
+  await app.assets.settled();
+  app.step(0);
+  // The subtree's Meshes start loading once it spawns.
+  await app.assets.settled();
+  app.step(0);
+
+  const [body] = app.world.resource(Hierarchy)?.children(tri) ?? [];
+  expect(app.world.get(body as Entity, Transform)?.translation).toEqual([1, 0, 0]);
+  const renderer = app.world.get(body as Entity, MeshRenderer);
+  expect(app.assets.info(renderer?.mesh as number)).toMatchObject({
+    ref: "icicle.mesh:tri.glb#mesh/Tri",
+    state: "ready",
   });
 });

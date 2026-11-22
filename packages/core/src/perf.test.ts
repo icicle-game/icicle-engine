@@ -61,5 +61,9 @@ test("timings are the last Step's milliseconds per Schedule and System by the Ho
   const { timings } = await client.call("perf.read", {});
   expect(Object.keys(timings.schedules ?? {})).toEqual(mainSchedules);
   expect(timings.schedules?.[Update]).toBe(3);
-  expect(timings.systems).toEqual({ "icicle.applyAssetLoads": 1, "game.spin": 1 });
+  expect(timings.systems).toEqual({
+    "icicle.applyAssetLoads": 1,
+    "icicle.spawnSceneInstances": 1,
+    "game.spin": 1,
+  });
 });

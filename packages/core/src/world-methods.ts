@@ -297,7 +297,10 @@ function applyOps(
         // Breadth first, like despawn itself, so each parent respawns before its children.
         const doomed = [e];
         const { children } = w.resource(Hierarchy) as Hierarchy;
-        for (let d = 0; d < doomed.length; d++) doomed.push(...children(doomed[d] as Entity));
+        for (const d of doomed) {
+          // A Scene Instance spawns its subtree again, so the inverse leaves the subtree out.
+          if (!w.locate(d)[0].components.some((c) => c.sceneInstance)) doomed.push(...children(d));
+        }
         const values = doomed.map((d) => snapshot(w, d));
         const info = describe(w, e);
         w.despawn(e);
