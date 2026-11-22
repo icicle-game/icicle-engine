@@ -20,4 +20,15 @@ test("a production build of a Project starts its Edit App from icicle.json, and 
   const built = await commands.runProjectPage("build");
   expect(built.worldHash).toBe(dev.worldHash);
   expect(built.x).toBe(dev.x);
+  expect(built.warnings).toEqual([]);
+});
+
+test("when the page's Content Security Policy forbids data: imports and compiling Wasm, the App still starts and its log warns of each", {
+  timeout,
+}, async () => {
+  const { warnings } = await commands.runProjectPage("build", "script-src 'self'");
+  expect(warnings).toEqual([
+    expect.stringContaining("data:"),
+    expect.stringContaining("'wasm-unsafe-eval'"),
+  ]);
 });

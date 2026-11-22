@@ -45,6 +45,10 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
     });
+    for (const warning of await blockedByPolicy()) {
+      console.warn(warning);
+      app.log.write("warn", "host", warning);
+    }
     await app.start();
     // Every later message hands over one client port, whose client may want notifications.
     const inspect = data.inspect;
@@ -70,6 +74,28 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
     scope.postMessage({ error: describe(e) });
   }
 };
+
+/** What the page's Content Security Policy forbids that engine threads rely on, as warnings. */
+async function blockedByPolicy(): Promise<string[]> {
+  const warnings: string[] = [];
+  // In a variable, so no bundler resolves it.
+  const empty = "data:text/javascript,";
+  try {
+    await import(/* @vite-ignore */ empty);
+  } catch {
+    warnings.push(
+      "The Content Security Policy's script-src lacks data:, so Jolt's worker threads cannot load their code and physics runs on the App Thread alone.",
+    );
+  }
+  try {
+    await WebAssembly.compile(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+  } catch {
+    warnings.push(
+      "The Content Security Policy's script-src lacks 'wasm-unsafe-eval', so no Wasm module, Jolt's among them, can compile.",
+    );
+  }
+  return warnings;
+}
 
 /** The error's message, and the file, line and column it was thrown at when its stack tells. */
 function describe(e: unknown): string {
