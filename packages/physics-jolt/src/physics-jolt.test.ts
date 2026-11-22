@@ -112,8 +112,7 @@ test("the multithread build gives the same World Hash with 0, 3 or 15 worker thr
     hashes.push(await fallenHash(isolated, { workerThreads }));
   expect(hashes[1]).toBe(hashes[0]);
   expect(hashes[2]).toBe(hashes[0]);
-  // Three Wasm instances, one with a pool of fifteen threads, take seconds on a busy two-core runner.
-}, 30_000);
+});
 
 test("multithread and singlethread builds may differ, which is reported rather than failed", async ({
   annotate,
