@@ -1,3 +1,4 @@
+import type { CommandBuffer } from "./commands.ts";
 import type { JsonObject } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import {
@@ -155,20 +156,33 @@ export function createApp(options: AppOptions): App {
   const fixed = resourceCursor(world, FixedTime, true);
 
   const runs = new Map(
-    schedules.map((s) => [
-      s.id,
-      s.systems
+    schedules.map((s) => {
+      // Bound in linear order, so replaying the buffers in order sorts Commands by System position.
+      const buffers: CommandBuffer[] = [];
+      const systems = s.systems
         .filter((f) => f.enabled)
-        .map(({ entry }) => ({ system: entry.value, params: bindParams(entry.value, world) })),
-    ]),
+        .map(({ entry, access }) => ({
+          system: entry.value,
+          exclusive: access.exclusive,
+          params: bindParams(entry.value, world, buffers),
+        }));
+      return [s.id, { systems, buffers }];
+    }),
   );
   // The Single-Thread Executor: Systems one by one in linear order.
   const run = (id: string): void => {
-    for (const { system, params } of runs.get(id) ?? []) {
+    const { systems, buffers } = runs.get(id) ?? { systems: [], buffers: [] };
+    const sync = (): void => {
+      for (const buffer of buffers) buffer.replay(world);
+    };
+    for (const { system, exclusive, params } of systems) {
       world.tick = (world.tick + 1) >>> 0;
       if (world.tick % CLAMP_EVERY === 0) clampTicks(world);
+      if (exclusive) sync();
       system.run(params());
+      if (exclusive) sync();
     }
+    sync();
   };
 
   const ctx: PluginContext = { registry, world, host };
