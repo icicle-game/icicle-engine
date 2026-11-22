@@ -619,8 +619,11 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));
 
   expect(await worldHash()).toBe(before);
-  // Recovered, so unsaved: the file holds the World from before.
-  expect(await inPage(`document.querySelector("[data-unsaved]").dataset.unsaved`)).toBe("true");
+  // Recovered, so unsaved: the file holds the World from before. The toolbar shows up a little
+  // after the status does.
+  await expect
+    .poll(() => inPage(`document.querySelector("[data-unsaved]")?.dataset.unsaved`))
+    .toBe("true");
   expect(await inPage(`document.querySelector("[role=alertdialog]")?.textContent`)).toContain(
     "The Editor closed unexpectedly",
   );
