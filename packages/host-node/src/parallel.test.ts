@@ -3,6 +3,7 @@ import {
   createApp,
   type Host,
   importPlugin,
+  serveTaskWorker,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -87,6 +88,57 @@ test("a sliced System that throws something other than an Error on a Task Pool W
     app.world.spawn([TaskFault, { kind: FaultKind.throwNonError }]);
     expect(() => app.step(1 / 60)).toThrow(
       'System "faults.task" failed on Task Pool Worker 1: undefined',
+    );
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a Task Pool Worker that dies after finishing its slices fails only the next Step that needs it", async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "FaultsPlugin",
+  });
+  let dieAfterTask = false;
+  // Served on this thread and answering at once, so it dies before the App Thread looks at it.
+  const host: Host = {
+    sharedMemory: true,
+    threads: true,
+    canBlock: true,
+    coreBudget: 2,
+    spawnTaskWorker() {
+      const toApp: ((message: unknown) => void)[] = [];
+      let toWorker: (message: unknown) => void = () => {};
+      const died = serveTaskWorker({
+        postMessage: (message) => {
+          for (const l of toApp) l(message);
+        },
+        onMessage: (listener) => {
+          toWorker = listener;
+        },
+      });
+      return {
+        postMessage(message) {
+          toWorker(message);
+          if (dieAfterTask) died("it exited after its task");
+        },
+        onMessage: (listener) => toApp.push(listener),
+        terminate() {},
+      };
+    },
+  };
+  const app = createApp({ plugins: [faults], host, workers: 1 });
+  await app.start();
+  try {
+    const fault = app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
+    dieAfterTask = true;
+    app.step(1 / 60);
+    // Its slice's despawn arrived.
+    expect(app.world.alive(fault)).toBe(false);
+
+    app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
+    expect(() => app.step(1 / 60)).toThrow(
+      'System "faults.task" failed: Task Pool Worker 1 died: it exited after its task',
     );
   } finally {
     await app.dispose();
