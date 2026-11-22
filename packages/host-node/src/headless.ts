@@ -227,7 +227,10 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
       },
     });
     const report = await runScript(stepping, { ...script, steps }, { dt });
-    while (app.world.resource(Time).frame < frames) stepping.step(dt);
+    while (app.world.resource(Time).frame < frames) {
+      await app.assets.settled();
+      stepping.step(dt);
+    }
 
     const first = script.steps?.length ?? 0;
     for (const step of report.steps) {

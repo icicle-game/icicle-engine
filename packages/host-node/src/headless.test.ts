@@ -2,6 +2,10 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AssetEvent,
+  AssetKindKind,
+  AssetSourceKind,
+  asset,
   ComponentKind,
   component,
   definePlugin,
@@ -9,6 +13,7 @@ import {
   inspectionMethod,
   logger,
   query,
+  readMessages,
   type Scene,
   schema,
   system,
@@ -171,6 +176,52 @@ test("a System that throws exits 3", async () => {
   const result = await run({ game: broken });
   expect(result).toMatchObject({ exitCode: 3, errors: [{ kind: "icicle.runtime_error" }] });
   expect(result.errors[0]?.message).toMatch(/boom/);
+});
+
+test("each Step waits for loading Assets, so a slow read still takes effect in the first Step", async () => {
+  const Label = component("game.Label", 1, { text: asset("game.text") });
+  const slow = definePlugin({
+    name: "game",
+    build: (app) =>
+      void app
+        .add(ComponentKind, Label)
+        .add(AssetKindKind, { id: "game.text", decode: (bytes) => bytes })
+        .add(AssetSourceKind, {
+          id: "game.files",
+          prefix: "",
+          read: () => new Promise((done) => setTimeout(() => done(new Uint8Array()), 20)),
+        })
+        .addSystems(Update, [
+          system("game.seen", { events: readMessages(AssetEvent), log: logger() }, (p) => {
+            for (const e of p.events) p.log.info(e.event);
+          }),
+        ]),
+  });
+  const labelled: Scene = {
+    format: "icicle.scene@1",
+    components: { "game.Label": 1 },
+    entities: [{ id: "a", components: { "game.Label": { text: "game.text:a.txt" } } }],
+  };
+  await run({ game: slow, scene: labelled, frames: 1 });
+  expect(lines.map((l) => JSON.parse(l))).toEqual([
+    { frame: 0, level: "info", source: "game.seen", msg: "loaded" },
+  ]);
+
+  const script = {
+    format: "icicle.run@1" as const,
+    steps: [
+      {
+        frame: 1,
+        call: "asset.info",
+        params: { ref: "game.text:a.txt" },
+        expect: { state: "ready" },
+      },
+    ],
+  };
+  expect(await run({ game: slow, scene: labelled, script })).toMatchObject({
+    exitCode: 0,
+    expects: [{ index: 0, ok: true }],
+  });
 });
 
 test("a shot without render.screenshot surfaces icicle.method_not_found", async () => {

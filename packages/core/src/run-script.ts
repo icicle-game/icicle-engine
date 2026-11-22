@@ -60,7 +60,10 @@ export interface RunScriptOptions {
   readonly dt?: number;
 }
 
-/** Steps the started App by fixed `dt` and calls each step's method once its frame is reached. */
+/**
+ * Steps the started App by fixed `dt` and calls each step's method once its frame is reached.
+ * Before each Step it waits for every loading Asset, so the same inputs give the same World Hash.
+ */
 export async function runScript(
   app: App,
   script: RunScript,
@@ -83,7 +86,10 @@ export async function runScript(
   }
   const steps: StepOutcome[] = [];
   for (const { index, frame, call, params, expect } of order) {
-    while (app.world.resource(Time).frame < frame) app.step(dt);
+    while (app.world.resource(Time).frame < frame) {
+      await app.assets.settled();
+      app.step(dt);
+    }
     const request = { jsonrpc: "2.0", id: index, method: call, params };
     const { result, error } = JSON.parse((await send(JSON.stringify(request))) as string);
     const outcome: Mutable<StepOutcome> = error
