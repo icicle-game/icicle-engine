@@ -1,0 +1,629 @@
+import { expect, test, vi } from "vitest";
+import type { GpuSession } from "./gpu-session.ts";
+import {
+  createRenderGraph,
+  type GraphBuffer,
+  type GraphTexture,
+  type RenderFeature,
+  type RenderGraphOptions,
+  type View,
+  type ViewFeature,
+} from "./render-graph.ts";
+
+declare module "./render-graph.ts" {
+  interface PublishedResources {
+    "test.color": GraphTexture;
+  }
+}
+
+interface FakeTexture {
+  label: string;
+  format: GPUTextureFormat;
+  width: number;
+  height: number;
+  usage: number;
+  destroyed: boolean;
+  createView(): { texture: FakeTexture };
+  destroy(): void;
+}
+
+/** A session whose device records what the graph creates and encodes instead of touching a GPU. */
+function fakeSession() {
+  const log: string[] = [];
+  const created: FakeTexture[] = [];
+  const createdBuffers: { label: string; size: number; usage: number }[] = [];
+  const passEncoder = (label: string) => ({
+    draw: () => log.push(`draw in ${label}`),
+    dispatchWorkgroups: () => log.push(`dispatch in ${label}`),
+    end: () => log.push(`end ${label}`),
+  });
+  const attachment = (a: GPURenderPassColorAttachment | GPURenderPassDepthStencilAttachment) => {
+    const texture = (a.view as unknown as { texture: FakeTexture }).texture;
+    const ops =
+      "loadOp" in a
+        ? `${a.loadOp}/${a.storeOp}`
+        : `${a.depthLoadOp ?? "-"}/${a.depthStoreOp ?? "-"}`;
+    return `${texture.label} ${ops}`;
+  };
+  const encoder = {
+    beginRenderPass(d: GPURenderPassDescriptor) {
+      const attachments = [...d.colorAttachments, d.depthStencilAttachment]
+        .filter((a) => a != null)
+        .map(attachment);
+      log.push(`render ${d.label} [${attachments.join(", ")}]`);
+      return passEncoder(String(d.label));
+    },
+    beginComputePass(d: GPUComputePassDescriptor) {
+      log.push(`compute ${d.label}`);
+      return passEncoder(String(d.label));
+    },
+    copyBufferToBuffer: () => log.push("copyBufferToBuffer"),
+    finish: () => ({}),
+  };
+  const device = {
+    createCommandEncoder: () => encoder,
+    queue: { submit: () => log.push("submit") },
+  };
+  const session = {
+    device,
+    tier: "T1",
+    createTexture(d: GPUTextureDescriptor & { label: string }) {
+      const [width, height] = d.size as number[];
+      const texture = fakeTexture(d.label, d.format, width ?? 1, height ?? 1, d.usage);
+      created.push(texture);
+      return texture;
+    },
+    createBuffer(d: GPUBufferDescriptor & { label: string }) {
+      const buffer = { label: d.label, size: d.size, usage: d.usage, destroy() {} };
+      createdBuffers.push(buffer);
+      return buffer;
+    },
+  } as unknown as GpuSession;
+  return { session, log, created, createdBuffers };
+}
+
+function fakeTexture(
+  label: string,
+  format: GPUTextureFormat,
+  width: number,
+  height: number,
+  usage: number,
+): FakeTexture {
+  const texture: FakeTexture = {
+    label,
+    format,
+    width,
+    height,
+    usage,
+    destroyed: false,
+    createView: () => ({ texture }),
+    destroy() {
+      texture.destroyed = true;
+    },
+  };
+  return texture;
+}
+
+const canvas = (width = 8, height = 4): GPUTexture =>
+  fakeTexture("canvas", "rgba8unorm", width, height, 0x10 | 0x01) as unknown as GPUTexture;
+
+const view = (features: string[], target = canvas()): View => ({
+  id: "main",
+  path: { id: "test.path", features },
+  target,
+});
+
+test("a frame runs each enabled feature's passes in order, one GPU pass each, in one submit", () => {
+  const { session, log } = fakeSession();
+  const scene: RenderFeature = {
+    id: "test.scene",
+    publishes: ["test.color"],
+    setup(graph) {
+      const color = graph.createTexture("color", { format: "rgba16float" });
+      graph.publish("test.color", color);
+      graph.rasterPass("scene", { color: [color] }, (pass) => pass.draw(3));
+    },
+  };
+  const blit: RenderFeature = {
+    id: "test.blit",
+    setup(graph, view) {
+      const color = graph.published("test.color");
+      graph.rasterPass("blit", { color: [view.target], reads: [[color, "sampled"]] }, (pass) =>
+        pass.draw(3),
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [scene, blit] });
+  graph.render([view(["test.scene", "test.blit"])]);
+  expect(log).toEqual([
+    "render main/scene [main/color clear/store]",
+    "draw in main/scene",
+    "end main/scene",
+    "render main/blit [canvas load/store]",
+    "draw in main/blit",
+    "end main/blit",
+    "submit",
+  ]);
+});
+
+test("passes no Graph Output depends on are culled: not encoded, their resources not allocated", () => {
+  const { session, log, created } = fakeSession();
+  const feature: RenderFeature = {
+    id: "test.scene",
+    setup(graph, view) {
+      const debug = graph.createTexture("debug", { format: "rgba8unorm" });
+      const color = graph.createTexture("color", { format: "rgba8unorm" });
+      graph.rasterPass("debug", { color: [debug] }, () => log.push("debug ran"));
+      graph.rasterPass("scene", { color: [color] }, () => {});
+      graph.rasterPass("present", { color: [view.target], reads: [[color, "sampled"]] }, () => {});
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  graph.render([view(["test.scene"])]);
+  expect(log.filter((l) => l.startsWith("render") || l.endsWith("ran"))).toEqual([
+    "render main/scene [main/color clear/store]",
+    "render main/present [canvas load/store]",
+  ]);
+  expect(created.map((t) => t.label)).toEqual(["main/color"]);
+  const snapshot = graph.snapshot();
+  expect(snapshot.passes.find((p) => p.id === "main/debug")?.culled).toBe(
+    "no Graph Output depends on its writes",
+  );
+  expect(snapshot.resources.find((r) => r.name === "main/debug")?.lifetime).toBeNull();
+});
+
+/** Draws into a transient color and depth target, then copies the color into the View target. */
+const sceneAndPresent: RenderFeature = {
+  id: "test.scene",
+  setup(graph, view) {
+    const color = graph.createTexture("color", { format: "rgba8unorm", clear: [0, 0, 1, 1] });
+    const depth = graph.createTexture("depth", { format: "depth24plus" });
+    graph.rasterPass("scene", { color: [color], depth }, () => {});
+    graph.rasterPass("present", { color: [view.target], reads: [[color, "sampled"]] }, () => {});
+  },
+};
+
+test("a transient that only one pass renders to is cleared, discarded and TRANSIENT_ATTACHMENT", () => {
+  vi.stubGlobal("GPUTextureUsage", { TRANSIENT_ATTACHMENT: 0x20 });
+  const { session, log, created } = fakeSession();
+  const graph = createRenderGraph(session, { features: [sceneAndPresent] });
+  graph.render([view(["test.scene"])]);
+  expect(log[0]).toBe("render main/scene [main/color clear/store, main/depth clear/discard]");
+  expect(created.map((t) => [t.label, t.usage])).toEqual([
+    ["main/color", 0x10 | 0x04],
+    ["main/depth", 0x10 | 0x20],
+  ]);
+  vi.unstubAllGlobals();
+});
+
+test("transients are pooled by descriptor across frames, and ones a frame no longer uses are destroyed", () => {
+  const { session, created } = fakeSession();
+  const graph = createRenderGraph(session, { features: [sceneAndPresent] });
+  graph.render([view(["test.scene"])]);
+  graph.render([view(["test.scene"])]);
+  expect(created.map((t) => t.label)).toEqual(["main/color", "main/depth"]);
+  graph.render([view(["test.scene"], canvas(16, 8))]);
+  expect(created.map((t) => [t.label, t.width, t.destroyed])).toEqual([
+    ["main/color", 8, true],
+    ["main/depth", 8, true],
+    ["main/color", 16, false],
+    ["main/depth", 16, false],
+  ]);
+});
+
+test("a copy into an imported read-back buffer marked as Graph Output keeps the passes it reads", () => {
+  const { session, log, createdBuffers } = fakeSession();
+  const readbackBuffer = { label: "readback", size: 64, usage: 0x01 | 0x08 } as GPUBuffer;
+  const pick: RenderFeature = {
+    id: "test.pick",
+    setup(graph) {
+      const ids = graph.createBuffer("ids", { size: 64 });
+      const readback = graph.importBuffer("readback", readbackBuffer);
+      graph.computePass("classify", { writes: [[ids, "storage"]] }, (pass) => {
+        pass.dispatchWorkgroups(1);
+      });
+      graph.copyPass(
+        "readback",
+        { reads: [[ids, "copy-src"]], writes: [[readback, "copy-dst"]] },
+        (encoder, resources) => {
+          encoder.copyBufferToBuffer(resources.buffer(ids), 0, resources.buffer(readback), 0, 64);
+        },
+      );
+      graph.output(readback);
+    },
+  };
+  const graph = createRenderGraph(session, { features: [pick] });
+  graph.render([view(["test.pick"])]);
+  expect(log).toEqual([
+    "compute main/classify",
+    "dispatch in main/classify",
+    "end main/classify",
+    "copyBufferToBuffer",
+    "submit",
+  ]);
+  expect(createdBuffers.map((b) => [b.label, b.size, b.usage])).toEqual([
+    ["main/ids", 64, 0x80 | 0x04],
+  ]);
+  const { passes, resources } = graph.snapshot();
+  expect(passes.map((p) => [p.id, p.kind, p.dispatches])).toEqual([
+    ["main/classify", "compute", 1],
+    ["main/readback", "copy", 0],
+  ]);
+  expect(resources.find((r) => r.name === "main/readback")).toMatchObject({
+    kind: "imported",
+    type: "buffer",
+    usage: ["MAP_READ", "COPY_DST"],
+    output: true,
+  });
+});
+
+test("a history texture reads in each frame what the previous frame wrote, and its writer is never culled", () => {
+  const { session, log } = fakeSession();
+  const accumulate: RenderFeature = {
+    id: "test.accumulate",
+    setup(graph) {
+      const { previous, current } = graph.history("accum", { format: "rgba16float" });
+      graph.rasterPass(
+        "accumulate",
+        { color: [current], reads: [[previous, "sampled"]] },
+        (_, resources) => log.push(`reads ${resources.texture(previous).label}`),
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [accumulate] });
+  graph.render([view(["test.accumulate"])]);
+  graph.render([view(["test.accumulate"])]);
+  expect(log.filter((l) => !l.startsWith("end") && l !== "submit")).toEqual([
+    "render main/accumulate [main/accum#1 clear/store]",
+    "reads main/accum#0",
+    "render main/accumulate [main/accum#0 clear/store]",
+    "reads main/accum#1",
+  ]);
+  expect(graph.snapshot().resources.map((r) => [r.name, r.kind, r.usage])).toEqual([
+    ["main/target", "imported", ["COPY_SRC", "RENDER_ATTACHMENT"]],
+    ["main/accum (previous)", "history", ["TEXTURE_BINDING", "RENDER_ATTACHMENT"]],
+    ["main/accum", "history", ["TEXTURE_BINDING", "RENDER_ATTACHMENT"]],
+  ]);
+});
+
+const feedback: RenderFeature = {
+  id: "test.feedback",
+  setup(graph) {
+    const color = graph.createTexture("color", { format: "rgba8unorm" });
+    graph.rasterPass("feedback", { color: [color], reads: [[color, "sampled"]] }, () => {});
+    graph.output(color);
+  },
+};
+
+test("before encoding, a pass using a resource both as writable and otherwise in one usage scope is an error", () => {
+  const { session, log } = fakeSession();
+  const graph = createRenderGraph(session, { features: [feedback] });
+  expect(() => graph.render([view(["test.feedback"])])).toThrow(
+    'Pass "main/feedback" uses "main/color" as attachment and sampled in one usage scope',
+  );
+  expect(log).toEqual([]);
+});
+
+test("with validation off, the graph leaves usage checks to WebGPU", () => {
+  const { session } = fakeSession();
+  const graph = createRenderGraph(session, { features: [feedback], validate: false });
+  expect(() => graph.render([view(["test.feedback"])])).not.toThrow();
+});
+
+test("an imported resource created without a usage a pass declares is an error naming both", () => {
+  const { session } = fakeSession();
+  const mappable = { label: "readback", size: 16, usage: 0x01 } as GPUBuffer;
+  const feature: RenderFeature = {
+    id: "test.readback",
+    setup(graph, view) {
+      const readback = graph.importBuffer("readback", mappable);
+      graph.copyPass(
+        "readback",
+        { reads: [[view.target, "copy-src"]], writes: [[readback, "copy-dst"]] },
+        () => {},
+      );
+      graph.output(readback);
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  expect(() => graph.render([view(["test.readback"])])).toThrow(
+    'Pass "main/readback" uses "main/readback" as copy-dst, but it was created without COPY_DST',
+  );
+});
+
+test("a pass reaching for a resource it did not declare is an error", () => {
+  const { session } = fakeSession();
+  const feature: RenderFeature = {
+    id: "test.sneaky",
+    setup(graph, view) {
+      const color = graph.createTexture("color", { format: "rgba8unorm" });
+      graph.rasterPass("scene", { color: [color] }, () => {});
+      graph.rasterPass("present", { color: [view.target] }, (_, resources) =>
+        resources.texture(color),
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  expect(() => graph.render([view(["test.sneaky"])])).toThrow(
+    'Pass "main/present" uses "main/color" without declaring it',
+  );
+});
+
+/** A feature with one pass that writes the View target, so it is never culled. */
+const drawing = (id: string, extra: Partial<ViewFeature> = {}): ViewFeature => ({
+  id,
+  setup(graph, view) {
+    graph.rasterPass(id, { color: [view.target] }, () => {});
+  },
+  ...extra,
+});
+
+test("features run in before/after anchor order, ties broken by registration order", () => {
+  const { session } = fakeSession();
+  const features = [
+    drawing("icicle.opaque"),
+    drawing("icicle.tonemap"),
+    drawing("acme.outline", { after: ["icicle.opaque"], before: ["icicle.tonemap"] }),
+    drawing("acme.ssao", { before: ["icicle.opaque"] }),
+    drawing("acme.unused"),
+  ];
+  const graph = createRenderGraph(session, { features });
+  graph.render([view(["icicle.tonemap", "acme.outline", "icicle.opaque", "acme.ssao"])]);
+  const order = ["acme.ssao", "icicle.opaque", "acme.outline", "icicle.tonemap"];
+  expect(graph.snapshot().views[0]?.features).toEqual(order);
+  expect(graph.snapshot().passes.map((p) => p.feature)).toEqual(order);
+});
+
+test("a replacement runs under the replaced id and position; a disabled feature does not run", () => {
+  const { session } = fakeSession();
+  const graph = createRenderGraph(session, {
+    features: [drawing("icicle.cull"), drawing("icicle.opaque"), drawing("icicle.bloom")],
+    replace: { "icicle.cull": drawing("acme.hizCull") },
+    disable: ["icicle.bloom"],
+  });
+  graph.render([view(["icicle.cull", "icicle.opaque", "icicle.bloom"])]);
+  const { views, passes } = graph.snapshot();
+  expect(views[0]?.features).toEqual(["icicle.cull", "icicle.opaque"]);
+  expect(passes.map((p) => [p.id, p.feature])).toEqual([
+    ["main/acme.hizCull", "icicle.cull"],
+    ["main/icicle.opaque", "icicle.opaque"],
+  ]);
+});
+
+const publisher = drawing("icicle.prepass", {
+  publishes: ["icicle.sceneDepth"],
+  setup(graph) {
+    graph.publish("icicle.sceneDepth", graph.createTexture("depth", { format: "depth32float" }));
+  },
+});
+const reader = drawing("acme.outline", {
+  setup(graph) {
+    graph.published("icicle.sceneDepth");
+  },
+});
+
+test.each<[string, Omit<RenderGraphOptions, "features">, RenderFeature[], string[], string]>([
+  [
+    "anchors that form a cycle",
+    {},
+    [drawing("a", { after: ["b"] }), drawing("b", { after: ["a"] })],
+    ["a", "b"],
+    'Render Features "a", "b" have cyclic before/after anchors',
+  ],
+  [
+    "a replacement that drops a Published Resource",
+    { replace: { "icicle.prepass": drawing("acme.prepass") } },
+    [publisher],
+    ["icicle.prepass"],
+    '"acme.prepass" cannot replace Render Feature "icicle.prepass": it does not publish "icicle.sceneDepth"',
+  ],
+  [
+    "replacing an unregistered feature",
+    { replace: { "icicle.nope": drawing("acme.x") } },
+    [],
+    [],
+    'No Render Feature "icicle.nope" is registered',
+  ],
+  [
+    "a path naming an unregistered feature",
+    {},
+    [],
+    ["icicle.nope"],
+    'Render Path "test.path" names unregistered Render Feature "icicle.nope"',
+  ],
+  [
+    "publishing an undeclared name",
+    {},
+    [drawing("acme.x", { setup: (graph, v) => graph.publish("acme.color", v.target) })],
+    ["acme.x"],
+    'Render Feature "acme.x" publishes "acme.color" without declaring it in `publishes`',
+  ],
+  [
+    "reading what a disabled feature publishes",
+    { disable: ["icicle.prepass"] },
+    [publisher, reader],
+    ["icicle.prepass", "acme.outline"],
+    'Render Feature "acme.outline" reads "icicle.sceneDepth", but "icicle.prepass", which publishes it, is disabled in View "main"',
+  ],
+  [
+    "reading before the publisher runs",
+    {},
+    [reader, publisher],
+    ["icicle.prepass", "acme.outline"],
+    'Render Feature "acme.outline" reads "icicle.sceneDepth" before "icicle.prepass" publishes it; anchor it after "icicle.prepass"',
+  ],
+  [
+    "reading what no feature publishes",
+    {},
+    [reader],
+    ["acme.outline"],
+    'Render Feature "acme.outline" reads "icicle.sceneDepth", which no Render Feature publishes',
+  ],
+])("%s is an error", (_, options, features, path, message) => {
+  const { session } = fakeSession();
+  expect(() => createRenderGraph(session, { features, ...options }).render([view(path)])).toThrow(
+    message,
+  );
+});
+
+test("a frame-scoped feature runs once before all Views, which read what it publishes", () => {
+  const { session, log } = fakeSession();
+  const deform: RenderFeature = {
+    id: "icicle.deform",
+    scope: "frame",
+    publishes: ["icicle.deformed"],
+    setup(graph) {
+      const deformed = graph.createBuffer("deformed", { size: 256 });
+      graph.computePass("deform", { writes: [[deformed, "storage"]] }, () => {});
+      graph.publish("icicle.deformed", deformed);
+    },
+  };
+  const draw: RenderFeature = {
+    id: "icicle.opaque",
+    setup(graph, view) {
+      const deformed = graph.published("icicle.deformed");
+      graph.rasterPass(
+        "opaque",
+        { color: [view.target], reads: [[deformed as GraphBuffer, "vertex"]] },
+        () => {},
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [draw, deform] });
+  const path = { id: "test.path", features: ["icicle.opaque"] };
+  graph.render([
+    { id: "main", path, target: canvas() },
+    { id: "minimap", path, target: canvas() },
+  ]);
+  expect(log.filter((l) => !l.startsWith("end"))).toEqual([
+    "compute frame/deform",
+    "render main/opaque [canvas load/store]",
+    "render minimap/opaque [canvas load/store]",
+    "submit",
+  ]);
+  const snapshot = graph.snapshot();
+  expect(snapshot.frameFeatures).toEqual(["icicle.deform"]);
+  expect(snapshot.resources.find((r) => r.name === "frame/deformed")?.lifetime).toEqual({
+    first: "frame/deform",
+    last: "minimap/opaque",
+  });
+});
+
+test("a frame-scoped pass no View reads from is culled", () => {
+  const { session } = fakeSession();
+  const idle: RenderFeature = {
+    id: "acme.idle",
+    scope: "frame",
+    setup(graph) {
+      const scratch = graph.createBuffer("scratch", { size: 16 });
+      graph.computePass("idle", { writes: [[scratch, "storage"]] }, () => {});
+    },
+  };
+  const graph = createRenderGraph(session, { features: [idle, drawing("icicle.opaque")] });
+  graph.render([view(["icicle.opaque"])]);
+  expect(graph.snapshot().passes[0]).toMatchObject({
+    id: "frame/idle",
+    culled: expect.any(String),
+  });
+});
+
+test("the structure hash ignores which GPU objects are imported and changes with the passes", () => {
+  const { session } = fakeSession();
+  const graph = createRenderGraph(session, {
+    features: [sceneAndPresent, drawing("acme.overlay")],
+  });
+  graph.render([view(["test.scene"])]);
+  const first = graph.snapshot().hash;
+  graph.render([view(["test.scene"], canvas())]);
+  expect(graph.snapshot().hash).toBe(first);
+  graph.render([view(["test.scene", "acme.overlay"])]);
+  expect(graph.snapshot().hash).not.toBe(first);
+  expect(first).toMatch(/^[0-9a-f]{8}$/);
+});
+
+test("the Graph Snapshot of a two-View frame", async () => {
+  const { session } = fakeSession();
+  const readback = { label: "readback", size: 128, usage: 0x01 | 0x08 } as GPUBuffer;
+  const deform: RenderFeature = {
+    id: "icicle.deform",
+    scope: "frame",
+    publishes: ["icicle.deformed"],
+    setup(graph) {
+      const deformed = graph.createBuffer("deformed", { size: 256 });
+      graph.computePass("deform", { writes: [[deformed, "storage"]] }, (pass) =>
+        pass.dispatchWorkgroups(4),
+      );
+      graph.publish("icicle.deformed", deformed);
+    },
+  };
+  const scene: RenderFeature = {
+    id: "icicle.opaque",
+    publishes: ["test.color"],
+    setup(graph) {
+      const deformed = graph.published("icicle.deformed") as GraphBuffer;
+      const color = graph.createTexture("color", { format: "rgba16float", clear: [0, 0, 0, 1] });
+      const depth = graph.createTexture("depth", { format: "depth24plus" });
+      graph.rasterPass("opaque", { color: [color], depth, reads: [[deformed, "vertex"]] }, (pass) =>
+        pass.draw(36),
+      );
+      graph.publish("test.color", color);
+    },
+  };
+  const taa: RenderFeature = {
+    id: "icicle.taa",
+    after: ["icicle.opaque"],
+    setup(graph, view) {
+      const color = graph.published("test.color");
+      const { previous, current } = graph.history("taa", { format: "rgba16float" });
+      graph.rasterPass(
+        "taa",
+        {
+          color: [current],
+          reads: [
+            [color, "sampled"],
+            [previous, "sampled"],
+          ],
+        },
+        (pass) => pass.draw(3),
+      );
+      graph.rasterPass("tonemap", { color: [view.target], reads: [[current, "sampled"]] }, (pass) =>
+        pass.draw(3),
+      );
+    },
+  };
+  const debug: RenderFeature = {
+    id: "acme.debug",
+    setup(graph) {
+      const heat = graph.createTexture("heat", { format: "r32float" });
+      graph.computePass("heatmap", { writes: [[heat, "storage"]] }, () => {});
+    },
+  };
+  const minimap: RenderFeature = {
+    id: "acme.minimap",
+    setup(graph, view) {
+      const mainColor = graph.published("test.color", "main");
+      const pixels = graph.importBuffer("readback", readback);
+      graph.rasterPass("blit", { color: [view.target], reads: [[mainColor, "sampled"]] }, (pass) =>
+        pass.draw(3),
+      );
+      graph.copyPass(
+        "readback",
+        { reads: [[view.target, "copy-src"]], writes: [[pixels, "copy-dst"]] },
+        () => {},
+      );
+      graph.output(pixels);
+    },
+  };
+  const graph = createRenderGraph(session, { features: [scene, taa, debug, minimap, deform] });
+  graph.render([
+    view(["icicle.opaque", "icicle.taa", "acme.debug"]),
+    {
+      id: "minimap",
+      path: { id: "acme.minimap", features: ["acme.minimap"] },
+      target: canvas(4, 4),
+    },
+  ]);
+  await expect(`${JSON.stringify(graph.snapshot(), null, 2)}\n`).toMatchFileSnapshot(
+    "./__snapshots__/two-view-frame.snapshot.json",
+  );
+});
