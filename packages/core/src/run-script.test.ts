@@ -126,6 +126,24 @@ test("a step whose frame has already passed fails the run before anything is cal
   });
 });
 
+test("a Run Script asserts on the log and perf counters like on any other result", async () => {
+  const app = await started();
+  app.log.write("info", "host", "ready");
+  const report = await runScript(app, {
+    format: "icicle.run@1",
+    steps: [
+      { frame: 1, call: "log.read", expect: { records: [{ frame: 0, msg: "ready" }] } },
+      {
+        frame: 1,
+        call: "perf.read",
+        params: { names: ["icicle.entities"] },
+        expect: { frame: 1, counters: { "icicle.entities": 0 } },
+      },
+    ],
+  });
+  expect(report.ok).toBe(true);
+});
+
 test("a failing call records its error, fails its expect and the run goes on", async () => {
   const app = await started();
   const report = await runScript(app, {
