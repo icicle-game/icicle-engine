@@ -1,7 +1,16 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { AssetKindKind, AssetSourceKind, asset, memoryAssetSource } from "./asset.ts";
-import { ComponentKind, component, entity, enumOf, f32, u32, vec3f } from "./component.ts";
+import {
+  ComponentKind,
+  component,
+  entity,
+  enumOf,
+  f32,
+  fixedString,
+  u32,
+  vec3f,
+} from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { MessageKind, message } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
@@ -13,12 +22,13 @@ const Health = component("game.Health", 1, { hp: f32, max: u32 });
 const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
 const Target = component("game.Target", 1, { of: entity });
 const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
+const Label = component("game.Label", 1, { text: fixedString(8) });
 
 function connect() {
   const game = definePlugin({
     name: "game",
     build(app) {
-      for (const c of [Health, Mood, Target, Body]) app.add(ComponentKind, c);
+      for (const c of [Health, Mood, Target, Body, Label]) app.add(ComponentKind, c);
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -198,6 +208,32 @@ test("values are checked before the World changes, with the path to the bad fiel
     kind: "icicle.invalid_params",
     path: "ops[0].op",
   });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("a fixed-length string field reads and writes as its text; one longer than its bytes fails at its path", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "game.Label": { text: "sign" } },
+  });
+  await client.call("world.apply", {
+    ops: [{ op: "mutate", entity, components: { "game.Label": { text: "12345678" } } }],
+  });
+  expect(await client.call("world.get_components", { entity })).toMatchObject({
+    components: { "game.Label": { text: "12345678" } },
+  });
+
+  const before = await client.call("world.hash");
+  const fail = (op: object) =>
+    client.call("world.apply", { ops: [op] } as never).catch((e: IcicleError) => e);
+  const at = (path: string) => ({ kind: "icicle.invalid_params", path });
+  const long = { "game.Label": { text: "123456789" } };
+  expect(await fail({ op: "spawn", components: long })).toMatchObject(
+    at("ops[0].components.game.Label.text"),
+  );
+  expect(await fail({ op: "mutate", entity, components: long })).toMatchObject(
+    at("ops[0].components.game.Label.text"),
+  );
   expect(await client.call("world.hash")).toEqual(before);
 });
 

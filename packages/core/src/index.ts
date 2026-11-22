@@ -35,6 +35,7 @@ export {
   type Fields,
   f32,
   fieldsSchema,
+  fixedString,
   i32,
   type JsonObject,
   type JsonValue,

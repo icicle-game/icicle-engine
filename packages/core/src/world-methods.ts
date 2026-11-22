@@ -3,10 +3,8 @@ import {
   type AnyComponent,
   ComponentKind,
   type Entity,
-  entity as entityField,
   type Field,
   type Fields,
-  f32,
   type JsonValue,
 } from "./component.ts";
 import { Hierarchy } from "./hierarchy.ts";
@@ -26,15 +24,13 @@ import { type AnyResource, ResourceKind } from "./resource.ts";
 import {
   assetsOf,
   decodeFields,
+  fieldJson,
   isObject,
-  mapLeaves,
   NO_ENTITY,
-  refOf,
   SceneError,
   SceneId,
   sceneIdPattern,
   sceneIds,
-  shortestF32,
   worldHash,
 } from "./scene.ts";
 import { type Schema, schema } from "./schema.ts";
@@ -138,11 +134,7 @@ function encode(w: WorldData, x: Valued, value: unknown, ref: (e: Entity) => Jso
   if (x.object) return value === undefined ? null : (x.serialize?.save(value) ?? null);
   const out: Record<string, JsonValue> = {};
   for (const [name, field] of Object.entries(x.fields)) {
-    out[name] = mapLeaves(field, (value as Record<string, unknown>)[name], (f, leaf) => {
-      if (f === entityField) return ref(leaf as Entity);
-      if (f.asset !== undefined) return refOf(w, leaf as number);
-      return f === f32 ? shortestF32(leaf as number) : leaf;
-    }) as JsonValue;
+    out[name] = fieldJson(w, field, (value as Record<string, unknown>)[name], ref);
   }
   return out;
 }

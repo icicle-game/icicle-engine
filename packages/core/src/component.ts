@@ -215,6 +215,36 @@ export function enumOf<const N extends string>(...names: N[]): Field<N> {
   };
 }
 
+const utf8 = new TextEncoder();
+const fromUtf8 = new TextDecoder();
+
+/** A string of up to `bytes` UTF-8 bytes, a multiple of 4, stored zero-padded; zero reads as "". */
+export function fixedString(bytes: number): Field<string> {
+  if (!Number.isInteger(bytes / 4) || bytes <= 0) {
+    throw new RangeError(
+      `A fixed-length string takes a positive multiple of 4 bytes, not ${bytes}.`,
+    );
+  }
+  return {
+    align: 4,
+    size: bytes,
+    // maxLength counts code points, each at least one byte, so it is a looser bound than maxBytes.
+    json: { type: "string", maxLength: bytes, "x-icicle": { maxBytes: bytes } },
+    write: (words, at, value) => {
+      const buffer = new Uint8Array(bytes);
+      if (utf8.encodeInto(value, buffer).read < value.length) {
+        throw new RangeError(`"${value}" is longer than ${bytes} UTF-8 bytes.`);
+      }
+      words.u32.set(new Uint32Array(buffer.buffer), at);
+    },
+    read: (words, at) => {
+      const buffer = new Uint8Array(words.u32.buffer, words.u32.byteOffset + at * 4, bytes);
+      const end = buffer.indexOf(0);
+      return fromUtf8.decode(buffer.slice(0, end < 0 ? bytes : end));
+    },
+  };
+}
+
 const wordsOf = (n: number): Words => {
   const bytes = new ArrayBuffer(Math.max(4, n * 4));
   return { f32: new Float32Array(bytes), u32: new Uint32Array(bytes), i32: new Int32Array(bytes) };

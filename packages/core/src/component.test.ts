@@ -8,6 +8,7 @@ import {
   entity,
   enumOf,
   f32,
+  fixedString,
   i32,
   jsonSchema,
   mat2x2f,
@@ -175,6 +176,28 @@ test("a field with a default reads all-zero words as that default and keeps ever
   size.write(words, 2, [0.5, 0.5]);
   expect([...words.u32]).toEqual([0, 0, 0, 0]);
   expect(size.json).toEqual({ ...vec2f.json, default: [0.5, 0.5] });
+});
+
+test("a fixed-length string holds up to its byte count of UTF-8, zero-padded, and says so in its JSON Schema", () => {
+  const Label = component("game.Label", 1, { flag: u32, text: fixedString(8) });
+  expect(Label.layout).toEqual({ size: 12, align: 4, offsets: { flag: 0, text: 4 } });
+  expectTypeOf<ComponentValue<typeof Label>["text"]>().toEqualTypeOf<string>();
+  const bytes = new ArrayBuffer(8);
+  const words = {
+    f32: new Float32Array(bytes),
+    u32: new Uint32Array(bytes),
+    i32: new Int32Array(bytes),
+  };
+  const { text } = Label.fields;
+  expect(text.read(words, 0)).toBe("");
+  text.write(words, 0, "héllo");
+  expect(text.read(words, 0)).toBe("héllo");
+  text.write(words, 0, "12345678");
+  expect(text.read(words, 0)).toBe("12345678");
+  expect(() => text.write(words, 0, "1234567é")).toThrow(RangeError);
+  expect(jsonSchema(Label).properties).toMatchObject({
+    text: { type: "string", maxLength: 8, "x-icicle": { maxBytes: 8 }, default: "" },
+  });
 });
 
 test("a Tag has no column and its JSON Schema is the empty object", () => {
