@@ -541,6 +541,22 @@ test("the structure hash ignores which GPU objects are imported and changes with
   expect(first).toMatch(/^[0-9a-f]{8}$/);
 });
 
+test("the Graph Snapshot lists the Views a View tied with in order, and only when it tied", () => {
+  const { session } = fakeSession();
+  const graph = createRenderGraph(session, { features: [drawing("test.fill")] });
+  const target = canvas();
+  graph.render([
+    { ...view(["test.fill"], target), id: "a", ties: ["b"] },
+    { ...view(["test.fill"], target), id: "b", ties: ["a"] },
+    { ...view(["test.fill"], target), id: "c" },
+  ]);
+  expect(graph.snapshot().views).toEqual([
+    { id: "a", path: "test.path", features: ["test.fill"], ties: ["b"] },
+    { id: "b", path: "test.path", features: ["test.fill"], ties: ["a"] },
+    { id: "c", path: "test.path", features: ["test.fill"] },
+  ]);
+});
+
 test("the Graph Snapshot of a two-View frame", async () => {
   const { session } = fakeSession();
   const readback = { label: "readback", size: 128, usage: 0x01 | 0x08 } as GPUBuffer;
