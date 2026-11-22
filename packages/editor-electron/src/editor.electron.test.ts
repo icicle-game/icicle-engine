@@ -335,16 +335,16 @@ test("a Scene saved as a file runs headless to the same World Hash, and undoing 
 const assetRow = (path: string) =>
   page.locator(`[data-panel=assets] li[data-path="${path}"] > button`);
 
-test("an image dragged from the asset browser onto an Asset field is the reference agents read", async () => {
+test("an image dragged from the asset browser onto a Sprite's texture is the reference agents read", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
-    components: { "fixture.Badge": {} },
-    sceneId: "badge",
+    components: { "icicle.Sprite": {} },
+    sceneId: "crate-sprite",
   });
-  await treeRow("badge").click();
-  await assetRow("sprites/crate.png").dragTo(inspected("fixture.Badge").getByLabel("texture"));
+  await treeRow("crate-sprite").click();
+  await assetRow("sprites/crate.png").dragTo(inspected("icicle.Sprite").getByLabel("texture"));
   await expect
-    .poll(async () => (await componentsOf("badge"))["fixture.Badge"])
-    .toEqual({ texture: "icicle.texture:sprites/crate.png" });
+    .poll(async () => (await componentsOf("crate-sprite"))["icicle.Sprite"]?.texture)
+    .toBe("icicle.texture:sprites/crate.png");
 });
 
 test("an Import Setting changed in the asset browser is what asset.info reports", async () => {

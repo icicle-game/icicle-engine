@@ -1,5 +1,4 @@
 import {
-  asset,
   ComponentKind,
   component,
   definePlugin,
@@ -11,10 +10,10 @@ import {
 } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
 import {
-  RenderAssetsPlugin,
   RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
+  SpritePlugin,
 } from "@icicle-engine/render";
 
 const shader = /* wgsl */ `
@@ -36,20 +35,16 @@ const Spin = component("fixture.Spin", 1, {
   label: fixedString(16),
 });
 
-/** A Component with an Asset field, for Assets dragged in from the asset browser. */
-const Badge = component("fixture.Badge", 1, { texture: asset("icicle.texture") });
-
 /**
- * A Project's Game that owns `fixture.Spin` and `fixture.Badge`, imports its images, and paints
- * the left half of each View; its start Scene holds one Camera.
+ * A Project's Game that owns `fixture.Spin`, has Sprites and imports its images, and paints the
+ * left half of each View; its start Scene holds one Camera.
  */
 const game: Plugin = definePlugin({
   name: "fixture",
-  requires: [RenderPlugin, RenderAssetsPlugin, ImportersPlugin],
+  requires: [RenderPlugin, SpritePlugin, ImportersPlugin],
   build(app) {
     app
       .add(ComponentKind, Spin)
-      .add(ComponentKind, Badge)
       .add(RenderFeatureKind, {
         id: "fixture.half",
         setup(graph, view) {
