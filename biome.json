@@ -62,7 +62,7 @@
       }
     },
     {
-      "includes": ["**/*.config.ts", "**/test/**"],
+      "includes": ["**/*.config.ts", "examples/*/src/game.ts"],
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
     },
     {
