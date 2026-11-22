@@ -67,6 +67,7 @@ export {
   type Words,
   zeroReadsAs,
 } from "./component.ts";
+export type { Executor, ExecutorContext, ExecutorFactory } from "./executor.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {
   type ImportContext,

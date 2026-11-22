@@ -5,6 +5,7 @@ import { definePlugin, type Host, importPlugin } from "./plugin.ts";
 import { query, write } from "./query.ts";
 import type { AppBuildError } from "./registry.ts";
 import { ResourceKind, resource } from "./resource.ts";
+import { worldHash } from "./scene.ts";
 import { Update } from "./schedule.ts";
 import { commands, type Params, res, resMut, type System, system, world } from "./system.ts";
 import { TransformPlugin } from "./transform.ts";
@@ -195,4 +196,48 @@ test("a sliced System that names no Query, writes a Resource or takes the World 
       `Sliced System "game.world" takes the World; slices may run at once, so it may write only through its Queries, Commands and Messages.`,
     ],
   ]);
+});
+
+test("a third-party Executor given in the App options reaches the Single-Thread Executor's World Hash and shows in the Registry Report", async () => {
+  const move = system(
+    "game.move",
+    { q: query([write(Position)]), cmd: commands() },
+    ({ q, cmd }) => {
+      q.forEach((p) => {
+        p.x += 1;
+      });
+      for (const chunk of q.chunks()) cmd.spawn([Position, { x: -(chunk.entities[0] as number) }]);
+    },
+    { parallel: "q" },
+  );
+  const game = definePlugin({
+    name: "game",
+    build: (app) => void app.add(ComponentKind, Position).addSystems(Update, [move]),
+  });
+  const ran: string[] = [];
+  /** Runs every Schedule on the reference Executor, recording which ran. */
+  const recording: AppOptions["executor"] = ({ single }) => {
+    const reference = single();
+    return {
+      ...reference,
+      kind: "game.recording",
+      run(schedule, ms) {
+        ran.push(schedule);
+        reference.run(schedule, ms);
+      },
+    };
+  };
+  const after3Steps = async (executor: AppOptions["executor"]) => {
+    const app = createApp({ plugins: [game], ...(executor && { executor }) });
+    await app.start();
+    for (let i = 0; i < 300; i++) app.world.spawn([Position, { x: i }]);
+    for (let i = 0; i < 3; i++) app.step(1 / 60);
+    return { executor: app.registryReport().executor, hash: worldHash(app.world).hash };
+  };
+  const { hash } = await after3Steps("single");
+  expect(await after3Steps(recording)).toEqual({
+    executor: { kind: "game.recording", reason: "The App options give it." },
+    hash,
+  });
+  expect(ran.filter((s) => s === Update)).toHaveLength(3);
 });

@@ -271,7 +271,8 @@ export interface RegistryReport {
 
 /** The Executor an App runs with, and why. */
 export interface ExecutorChoice {
-  readonly kind: "single" | "parallel";
+  /** `single`, `parallel`, or the kind of a third-party Executor. */
+  readonly kind: string;
   readonly reason: string;
 }
 
