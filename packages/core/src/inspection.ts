@@ -1,5 +1,6 @@
 import type { App } from "./app.ts";
 import type { JsonObject } from "./component.ts";
+import { logRead } from "./log.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { IcicleError, type OpenRpcDocument, type Send } from "./protocol-client.ts";
 import { defineKind, editDistance, type Kind } from "./registry.ts";
@@ -57,7 +58,7 @@ export function inspectionMethod<P, R>(method: InspectionMethod<P, R>): Inspecti
 export const InspectionPlugin: Plugin = definePlugin({
   name: "icicle.inspection",
   build(app) {
-    app.add(InspectionMethodKind, discover);
+    app.add(InspectionMethodKind, discover).add(InspectionMethodKind, logRead);
   },
 });
 

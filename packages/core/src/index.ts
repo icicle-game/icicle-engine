@@ -58,6 +58,7 @@ export {
   inspectionMethod,
   serveInspection,
 } from "./inspection.ts";
+export type { Log } from "./log.ts";
 export {
   added,
   type LifecycleMessage,
@@ -85,6 +86,8 @@ export {
   type IcicleErrorDetails,
   type InspectionClient,
   type InspectionMethods,
+  type LogLevel,
+  type LogRecord,
   type OpenRpcDocument,
   type Send,
 } from "./protocol-client.ts";
@@ -152,6 +155,9 @@ export {
   type Access,
   type CommandsParam,
   commands,
+  type Logger,
+  type LogParam,
+  logger,
   type MessageReader,
   type MessagesParam,
   type MessageWriter,

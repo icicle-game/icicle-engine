@@ -2,6 +2,7 @@ import type { CommandBuffer } from "./commands.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
+import { createLog, type Log } from "./log.ts";
 import {
   type AppBuilder,
   definePlugin,
@@ -77,6 +78,8 @@ export interface App {
   readonly registry: Registry;
   /** Read and change it directly between Steps. */
   readonly world: World;
+  /** Systems write to it through their `logger()` param, the Host directly with source `host`. */
+  readonly log: Log;
   /** True while a Step runs. */
   readonly stepping: boolean;
   /** Runs each Plugin's `start` in Plugin order; the App steps only after this. */
@@ -156,6 +159,7 @@ export function createApp(options: AppOptions): App {
   world.insertResource(Rng, { state: appConfig.seed });
   const time = resourceCursor(world, Time, true);
   const fixed = resourceCursor(world, FixedTime, true);
+  const log = createLog(() => time.frame);
 
   const runs = new Map(
     schedules.map((s) => {
@@ -166,7 +170,7 @@ export function createApp(options: AppOptions): App {
         .map(({ entry, access }) => ({
           system: entry.value,
           exclusive: access.exclusive,
-          params: bindParams(entry.value, world, buffers),
+          params: bindParams(entry.value, world, buffers, log),
         }));
       return [s.id, { systems, buffers }];
     }),
@@ -197,6 +201,7 @@ export function createApp(options: AppOptions): App {
   return {
     registry,
     world,
+    log,
     get stepping() {
       return stepping;
     },
