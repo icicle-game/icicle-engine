@@ -1,6 +1,7 @@
 import type { CommandBuffer } from "./commands.ts";
-import type { JsonObject } from "./component.ts";
+import { ComponentKind, type JsonObject } from "./component.ts";
 import { hash64 } from "./hash.ts";
+import { ChildOf, Hierarchy } from "./hierarchy.ts";
 import {
   type AppBuilder,
   definePlugin,
@@ -101,6 +102,7 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
       if (previous) app.order(ScheduleKind, id, { after: [previous] });
     });
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
+    app.add(ComponentKind, ChildOf).add(ResourceKind, Hierarchy);
   },
 });
 

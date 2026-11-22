@@ -7,6 +7,7 @@ import {
   type ObjectComponent,
   type Words,
 } from "./component.ts";
+import { ChildOf, Hierarchy } from "./hierarchy.ts";
 import { added, createMessageStore, MessageKind, type MessageStore, removed } from "./message.ts";
 import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
@@ -432,6 +433,44 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     for (const { c } of infos) if (c.track) messages.write(kind(c), { entity: e });
   };
 
+  /** Children by parent, in attach order. */
+  const childrenOf = new Map<Entity, Entity[]>();
+  const hierarchy: Hierarchy = { children: (parent) => childrenOf.get(parent) ?? [] };
+  const heldHierarchy = resources.get(Hierarchy);
+  if (heldHierarchy) (heldHierarchy as { object: unknown }).object = hierarchy;
+  const parentOf = (e: Entity): Entity | undefined => {
+    const row = locate(e);
+    return row[0].slots.has(ChildOf)
+      ? (read(row, ChildOf) as { parent: Entity }).parent
+      : undefined;
+  };
+  const detach = (e: Entity): void => {
+    const parent = parentOf(e);
+    const siblings = parent === undefined ? undefined : childrenOf.get(parent);
+    if (!siblings) return;
+    siblings.splice(siblings.indexOf(e), 1);
+    if (siblings.length === 0) childrenOf.delete(parent as Entity);
+  };
+  /** Attaches `e` to the parent its ChildOf names, or despawns it when that parent is gone. */
+  const attach = (e: Entity): void => {
+    const parent = parentOf(e) as Entity;
+    if (!alive(parent)) world.despawn(e);
+    else if (!childrenOf.get(parent)?.push(e)) childrenOf.set(parent, [e]);
+  };
+  /** Frees one Entity's row and index, leaving its children alone. */
+  const destroy = (e: Entity): void => {
+    childrenOf.delete(e);
+    const row = locate(e);
+    lifecycle(removed, e, row[0].infos);
+    unplace(row);
+    const index = e % INDEX;
+    const [words, at] = loc(index);
+    const generation = (words[at] as number) + 1;
+    words[at] = generation;
+    // A generation past 21 bits would leave the safe integers, so the index retires.
+    if (generation < 2 ** 21) free.push(index);
+  };
+
   const world = {
     archetypes,
     messages,
@@ -478,9 +517,21 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       for (const [c, value] of inits) write(row, c, value);
       const e = row[1].entities[row[2]] as Entity;
       lifecycle(added, e, archetype.infos);
+      if (archetype.slots.has(ChildOf)) attach(e);
       return e;
     },
     insert(e: Entity, c: AnyComponent, value?: unknown) {
+      if (c === ChildOf) {
+        const parent = (value as { parent?: Entity } | undefined)?.parent ?? 0;
+        for (let a: Entity | undefined = parent; a !== undefined && alive(a); a = parentOf(a)) {
+          if (a === e) {
+            throw new Error(
+              `Entity ${e} cannot be a child of ${parent}, which is itself or its descendant.`,
+            );
+          }
+        }
+        detach(e);
+      }
       let row = locate(e);
       const [from] = row;
       const to = archetypeOf([...from.infos, ...withRequired([c])]);
@@ -489,24 +540,24 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       for (const { c: g } of gained) write(row, g, undefined);
       write(row, c, value);
       lifecycle(added, e, gained);
+      if (c === ChildOf) attach(e);
     },
     remove(e: Entity, c: AnyComponent) {
       const row = locate(e);
       const [archetype] = row;
       if (!archetype.slots.has(c)) return;
+      if (c === ChildOf) detach(e);
       move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
       lifecycle(removed, e, [infoOf(c)]);
     },
     despawn(e) {
-      const row = locate(e);
-      lifecycle(removed, e, row[0].infos);
-      unplace(row);
-      const index = e % INDEX;
-      const [words, at] = loc(index);
-      const generation = (words[at] as number) + 1;
-      words[at] = generation;
-      // A generation past 21 bits would leave the safe integers, so the index retires.
-      if (generation < 2 ** 21) free.push(index);
+      detach(e);
+      // Breadth first: the Entity, its children, then theirs.
+      const doomed = [e];
+      for (let i = 0; i < doomed.length; i++) {
+        doomed.push(...(childrenOf.get(doomed[i] as Entity) ?? []));
+      }
+      for (const d of doomed) destroy(d);
     },
     alive,
     locate,
