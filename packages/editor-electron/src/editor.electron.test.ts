@@ -71,14 +71,21 @@ test("the status bar shows the Edit App's app.info", async () => {
     .toContain("edit · running");
 });
 
-test("render.screenshot of the Edit App through the Relay is not blank", async () => {
-  const shot = await relayCall("/__icicle/rpc/edit", "render.screenshot", {
-    path: ".icicle/out/editor.png",
-  });
-  expect(shot).toMatchObject({ likelyBlank: false });
-});
+// On a machine without a GPU, SwiftShader's WebGPU in an App Worker loses its device on the
+// first readback, and the compositor never shows the canvas; the frame checks need a real GPU.
+const realGpu = process.env.WEBGPU_ADAPTER !== "swiftshader";
 
-test("the viewport shows the frame the Edit App presents", async () => {
+test.skipIf(!realGpu)(
+  "render.screenshot of the Edit App through the Relay is not blank",
+  async () => {
+    const shot = await relayCall("/__icicle/rpc/edit", "render.screenshot", {
+      path: ".icicle/out/editor.png",
+    });
+    expect(shot).toMatchObject({ likelyBlank: false });
+  },
+);
+
+test.skipIf(!realGpu)("the viewport shows the frame the Edit App presents", async () => {
   const leftQuarter = async () => {
     const shot = decode(await page.locator("[data-panel=viewport] canvas").screenshot());
     const at =
