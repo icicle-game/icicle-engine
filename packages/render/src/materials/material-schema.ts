@@ -60,6 +60,16 @@ export const texture: Field<string | null> = {
   align: 4,
   size: 4,
   json: { type: ["string", "null"], pattern: "^icicle\\.texture:" },
+  write: (words, at, value) => {
+    if (value !== null) {
+      throw new Error(
+        `Texture ${value} is stored as its Texture Handle, which only the Material Table can resolve.`,
+      );
+    }
+    words.u32[at] = 0;
+  },
+  // A Texture Handle does not lead back to its asset reference.
+  read: () => null,
 };
 
 const wgslTypes = new Map<Field<unknown>, string>([

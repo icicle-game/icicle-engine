@@ -118,3 +118,18 @@ test("ids that derive the same params library name cannot both be linked", () =>
     libraries.register(defineShadingModel<Fields>({ ...hair, id: "acme.a.b", schema: {} }).params),
   ).toThrow("Shader Library acme_a_b_params is already registered.");
 });
+
+test("a texture param stores no texture as handle 0 and leaves references to the Material Table", () => {
+  const buffer = new ArrayBuffer(8);
+  const words = {
+    f32: new Float32Array(buffer),
+    u32: new Uint32Array(buffer).fill(9),
+    i32: new Int32Array(buffer),
+  };
+
+  texture.write(words, 1, null);
+
+  expect(Array.from(words.u32)).toEqual([9, 0]);
+  expect(texture.read(words, 1)).toBeNull();
+  expect(() => texture.write(words, 1, "icicle.texture:rocks.png")).toThrow(/Texture Handle/);
+});
