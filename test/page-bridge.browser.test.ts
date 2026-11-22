@@ -57,6 +57,21 @@ test("a paused App stops stepping on animation frames and app.step advances it o
   expect(await client.call("app.step")).toMatchObject({ frame: frame + 2 });
 });
 
+test("on a cross-origin isolated page a mounted App picks the Parallel Executor, and 1 and 3 Task Pool Workers step to the same World Hash", async () => {
+  const swarm = new URL("./relay-page/game-swarm.ts", import.meta.url);
+  const stepped = async (workers: number) => {
+    const appId = `swarm-${workers}`;
+    await mount(swarm, { appId, inspect: true, paused: true, workers });
+    const client = createInspectionClient(connect(appId));
+    const { executor } = await client.call("registry.report");
+    const { worldHash } = await client.call("app.step", { frames: 30, hash: true });
+    return { executor: executor.kind, worldHash };
+  };
+  const one = await stepped(1);
+  expect(one.executor).toBe("parallel");
+  expect(await stepped(3)).toEqual(one);
+});
+
 test("an App mounted without inspect has no Inspection Protocol to connect to", async () => {
   await mount(gameA, { appId: "closed" });
   expect(() => connect("closed")).toThrow(expect.objectContaining({ kind: "icicle.forbidden" }));

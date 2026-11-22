@@ -1,33 +1,36 @@
 /** The App Worker: the App Thread of one mounted App. */
 import {
   type AppMode,
+  addressedInspectionPlugin,
   createApp,
-  InspectionPlugin,
-  type Plugin,
+  importPlugin,
   serveInspection,
 } from "@icicle-engine/core";
-import { realTimeDriver } from "./driver.ts";
+import { addressedDriver, drive } from "./driver.ts";
 import { browserHost } from "./host.ts";
 
 // A dedicated worker's global scope talks to the page like a MessagePort.
 const scope = globalThis as unknown as MessagePort;
 
 interface Start {
+  /** An absolute URL, so Task Pool Workers import the same module. */
   readonly game: string;
   readonly inspect: boolean;
   readonly mode: AppMode;
   readonly canvas?: OffscreenCanvas;
+  readonly workers?: number;
+  readonly paused?: boolean;
 }
 
 scope.onmessage = async ({ data }: MessageEvent<Start>) => {
   try {
-    const game = ((await import(/* @vite-ignore */ data.game)) as { default: Plugin }).default;
-    const driver = realTimeDriver(requestAnimationFrame);
-    const plugins = data.inspect ? [InspectionPlugin, driver.plugin, game] : [driver.plugin, game];
+    // Every root by address, so the Parallel Executor's Task Pool Workers can rebuild the App.
+    const game = await importPlugin({ module: data.game });
     const app = createApp({
-      plugins,
+      plugins: [...(data.inspect ? [addressedInspectionPlugin] : []), addressedDriver, game],
       host: browserHost(globalThis, data.canvas),
       mode: data.mode,
+      ...(data.workers && { workers: data.workers }),
     });
     await app.start();
     // Every later message hands over one client port, whose client may want notifications.
@@ -45,7 +48,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         port.postMessage({ seq: data.seq, response: await send(data.message) });
     };
     scope.postMessage({ ok: true });
-    driver.drive(app);
+    drive(app, requestAnimationFrame, { paused: data.paused ?? false });
   } catch (e) {
     scope.postMessage({ error: e instanceof Error ? e.message : String(e) });
   }

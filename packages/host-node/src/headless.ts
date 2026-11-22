@@ -7,12 +7,12 @@ import {
   type App,
   AppBuildError,
   type AppMode,
+  addressedInspectionPlugin,
   createApp,
   createInspectionClient,
   type Difference,
   IcicleError,
   type InspectionMethods,
-  InspectionPlugin,
   type JsonObject,
   type LogLevel,
   loadScene,
@@ -178,21 +178,19 @@ export async function startApp(
 ): Promise<App> {
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
-  // Task Pool Workers import the roots again, so the Parallel Executor gets them by address.
-  const addressed = executor === "parallel";
-  const inspection: PluginRef = addressed
-    ? {
-        module: import.meta.resolve("@icicle-engine/core"),
-        export: "InspectionPlugin",
-        plugin: InspectionPlugin,
-      }
-    : InspectionPlugin;
+  // Task Pool Workers import the roots again, so the Parallel Executor gets them by address. The
+  // Game is addressed only then, so `auto` keeps a Headless run on the App Thread.
   const root: PluginRef =
-    addressed && typeof game === "string"
+    executor === "parallel" && typeof game === "string"
       ? { module: pathToFileURL(resolve(game)).href, plugin }
       : plugin;
   const app = createApp({
-    plugins: [inspection, ...extra, ...(assets ? [assetDirectory(resolve(assets))] : []), root],
+    plugins: [
+      addressedInspectionPlugin,
+      ...extra,
+      ...(assets ? [assetDirectory(resolve(assets))] : []),
+      root,
+    ],
     host: nodeHost(gpu && { adapter: gpu }),
     configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
     ...(executor && { executor }),

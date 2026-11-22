@@ -10,7 +10,7 @@ import {
 import { logRead } from "./log.ts";
 import { MessageKind } from "./message.ts";
 import { entityCount, PerfCounterKind, perfRead } from "./perf.ts";
-import { definePlugin, type Plugin } from "./plugin.ts";
+import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
 import {
   IcicleError,
   type InspectionMethods,
@@ -59,6 +59,13 @@ export const InspectionPlugin: Plugin = definePlugin({
     }
   },
 });
+
+/** InspectionPlugin by address, so Task Pool Workers can import it again. */
+export const addressedInspectionPlugin: AddressedPlugin = {
+  module: import.meta.url,
+  export: "InspectionPlugin",
+  plugin: InspectionPlugin,
+};
 
 const discover = inspectionMethod({
   id: "rpc.discover",

@@ -11,6 +11,10 @@ export interface MountOptions {
   readonly mode?: AppMode;
   /** The canvas the App presents to; the App Worker takes over drawing to it. */
   readonly canvas?: HTMLCanvasElement;
+  /** Task Pool Workers, when the App picks the Parallel Executor; max(1, cores − 2) by default. */
+  readonly workers?: number;
+  /** Starts the Driver paused: the App then steps only by `app.step` until `app.resume`. */
+  readonly paused?: boolean;
 }
 
 export interface MountedApp {
@@ -91,7 +95,7 @@ export async function writeProjectFile(path: string, data: Uint8Array | string):
  */
 export async function mount(
   game: string | URL,
-  { appId = "main", inspect = false, mode = "play", canvas }: MountOptions = {},
+  { appId = "main", inspect = false, mode = "play", canvas, workers, paused }: MountOptions = {},
 ): Promise<MountedApp> {
   if (apps.has(appId)) throw new Error(`An App with appId "${appId}" is already mounted.`);
   const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
@@ -107,7 +111,14 @@ export async function mount(
     worker.onerror = (e) => resolve({ error: e.message || "the App Worker failed to load" });
     const offscreen = canvas?.transferControlToOffscreen();
     worker.postMessage(
-      { game: String(game), inspect, mode, canvas: offscreen },
+      {
+        game: new URL(game, location.href).href,
+        inspect,
+        mode,
+        canvas: offscreen,
+        workers,
+        paused,
+      },
       offscreen ? [offscreen] : [],
     );
   });

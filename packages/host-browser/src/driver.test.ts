@@ -7,17 +7,20 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { realTimeDriver } from "./driver.ts";
+import { DriverPlugin, drive } from "./driver.ts";
 
 /** A started App on a real-time Driver whose animation frames the test fires by hand. */
-async function driven() {
+async function driven(options?: { paused?: boolean }) {
   let pending: ((now: number) => void) | undefined;
-  const driver = realTimeDriver((callback) => {
-    pending = callback;
-  });
-  const app = createApp({ plugins: [InspectionPlugin, driver.plugin] });
+  const app = createApp({ plugins: [InspectionPlugin, DriverPlugin] });
   await app.start();
-  driver.drive(app);
+  drive(
+    app,
+    (callback) => {
+      pending = callback;
+    },
+    options,
+  );
   return {
     app,
     client: createInspectionClient(serveInspection(app)),
@@ -55,6 +58,17 @@ test("app.step with hash also returns the World Hash after the last Step", async
   const { worldHash: hash } = await client.call("app.step", { hash: true });
   expect(hash).toBe(worldHash(app.world).hash);
   expect(await client.call("app.step")).not.toHaveProperty("worldHash");
+});
+
+test("a Driver started paused steps only by app.step until app.resume", async () => {
+  const { client, frame, time } = await driven({ paused: true });
+  frame(0);
+  frame(16);
+  expect(time().frame).toBe(0);
+  expect(await client.call("app.step")).toMatchObject({ frame: 1 });
+  await client.call("app.resume");
+  frame(32);
+  expect(time().frame).toBe(2);
 });
 
 test("app.step on a running App fails with icicle.bad_state", async () => {

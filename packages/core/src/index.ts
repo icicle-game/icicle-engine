@@ -80,6 +80,7 @@ export {
   MaterialMapperKind,
 } from "./importer.ts";
 export {
+  addressedInspectionPlugin,
   type Connection,
   type Effect,
   type InspectionMethod,
