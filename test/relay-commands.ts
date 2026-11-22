@@ -26,7 +26,7 @@ export const openRelayPage: BrowserCommand<
     logLevel: "silent",
     plugins: [icicle(options)],
     server: { host: "127.0.0.1", port: 0 },
-    // Its own cache: servers for other roots, side by side, would re-bundle a shared one under it.
+    // A cold start every time: nothing pre-bundled yet.
     cacheDir: await mkdtemp(join(tmpdir(), "icicle-vite-")),
   });
   await server.listen();

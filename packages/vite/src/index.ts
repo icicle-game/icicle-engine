@@ -71,9 +71,12 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     name: "icicle",
     // Ahead of Vite's own Worker and asset handling of `new URL(..., import.meta.url)`.
     enforce: "pre",
-    config: ({ root = "" }, { command }) => {
+    config: ({ root = "", cacheDir }, { command }) => {
       building = command === "build";
       return {
+        // Not the nearest package.json's: dev servers for other roots under it would replace the
+        // dependencies this one serves.
+        ...(cacheDir === undefined && { cacheDir: join(resolve(root), "node_modules", ".vite") }),
         server: { headers: isolation },
         preview: { headers: isolation },
         optimizeDeps: {
