@@ -1,0 +1,527 @@
+import type { GpuSession } from "./gpu-session.ts";
+
+/** An opaque, unversioned handle to a texture in one frame's Render Graph. */
+export interface GraphTexture {
+  readonly type: "texture";
+  readonly index: number;
+}
+
+/** An opaque, unversioned handle to a buffer in one frame's Render Graph. */
+export interface GraphBuffer {
+  readonly type: "buffer";
+  readonly index: number;
+}
+
+export type GraphResource = GraphTexture | GraphBuffer;
+
+/** Published Resource names and their handle types; plugins add entries by declaration merging. */
+// biome-ignore lint/suspicious/noEmptyInterface: filled in by declaration merging
+export interface PublishedResources {}
+
+export type TextureUsage = "sampled" | "storage" | "copy-src" | "copy-dst";
+export type BufferUsage =
+  | "uniform"
+  | "storage"
+  | "vertex"
+  | "index"
+  | "indirect"
+  | "copy-src"
+  | "copy-dst";
+/** One declared use of a resource by a pass; `storage` in `writes` means read-write. */
+export type Access = readonly [GraphTexture, TextureUsage] | readonly [GraphBuffer, BufferUsage];
+
+export interface TextureDescriptor {
+  readonly format: GPUTextureFormat;
+  /** Width and height; the View's size when omitted. */
+  readonly size?: readonly [number, number];
+  /** The value the first pass rendering to it clears it to; zero, or depth 1, when omitted. */
+  readonly clear?: GPUColor | number;
+}
+
+export interface PassDeclaration {
+  readonly reads?: readonly Access[];
+  readonly writes?: readonly Access[];
+}
+
+export interface RasterPassDeclaration extends PassDeclaration {
+  readonly color?: readonly GraphTexture[];
+  readonly depth?: GraphTexture;
+}
+
+/** The GPU objects behind a pass's declared resources, valid while the pass encodes. */
+export interface PassResources {
+  readonly device: GPUDevice;
+  texture(handle: GraphTexture): GPUTexture;
+  buffer(handle: GraphBuffer): GPUBuffer;
+}
+
+export interface ViewContext {
+  readonly id: string;
+  readonly width: number;
+  readonly height: number;
+  /** The View's target, a Graph Output. */
+  readonly target: GraphTexture;
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+/** What a Render Feature uses to add resources and passes to one View of the frame. */
+export interface GraphBuilder {
+  createTexture(name: string, descriptor: TextureDescriptor): GraphTexture;
+  publish(name: string, resource: GraphResource): void;
+  published<K extends keyof PublishedResources>(name: K, view?: string): PublishedResources[K];
+  published(name: string, view?: string): GraphResource;
+  rasterPass(
+    name: string,
+    declaration: RasterPassDeclaration,
+    execute: (pass: GPURenderPassEncoder, resources: PassResources) => void,
+  ): void;
+}
+
+export interface RenderFeature {
+  readonly id: string;
+  /** Feature ids this one runs before. */
+  readonly before?: readonly string[];
+  /** Feature ids this one runs after. */
+  readonly after?: readonly string[];
+  /** The Published Resource names this feature publishes in every View it runs in. */
+  readonly publishes?: readonly string[];
+  /** Adds this feature's resources and passes; runs every frame for every View whose path enables it. */
+  setup(graph: GraphBuilder, view: ViewContext): void;
+}
+
+/** The features one View runs, as data; their order comes from their anchors and registration order. */
+export interface RenderPath {
+  readonly id: string;
+  readonly features: readonly string[];
+  readonly options?: Readonly<Record<string, unknown>>;
+}
+
+export interface View {
+  readonly id: string;
+  readonly path: RenderPath;
+  readonly target: GPUTexture;
+}
+
+export interface RenderGraphOptions {
+  /** Every registered Render Feature, in registration order. */
+  readonly features: readonly RenderFeature[];
+}
+
+export interface RenderGraph {
+  /** Builds, compiles and executes one frame covering `views`, in order, with one submit. */
+  render(views: readonly View[]): void;
+  /** The Graph Snapshot of the last rendered frame. */
+  snapshot(): GraphSnapshot;
+}
+
+export type PassKind = "raster" | "compute" | "copy";
+
+export interface SnapshotAccess {
+  readonly resource: string;
+  readonly usage: TextureUsage | BufferUsage | "attachment";
+  readonly access: "read" | "write";
+  readonly load?: GPULoadOp;
+  readonly store?: GPUStoreOp;
+}
+
+export interface SnapshotPass {
+  readonly id: string;
+  readonly kind: PassKind;
+  readonly feature: string;
+  readonly view: string;
+  /** Why the pass was culled, or null when it ran. */
+  readonly culled: string | null;
+  readonly accesses: readonly SnapshotAccess[];
+  /** Draw and dispatch calls the pass encoded in the last frame. */
+  readonly draws: number;
+  readonly dispatches: number;
+}
+
+export interface SnapshotResource {
+  readonly name: string;
+  readonly kind: "transient" | "imported" | "history";
+  readonly type: "texture" | "buffer";
+  readonly format?: GPUTextureFormat;
+  /** Width and height of a texture, byte size of a buffer. */
+  readonly size: readonly number[];
+  /** The GPU usage flags it has, or is created with. */
+  readonly usage: readonly string[];
+  readonly output: boolean;
+  /** The first and last pass that use it, or null when no pass that ran uses it. */
+  readonly lifetime: { readonly first: string; readonly last: string } | null;
+  /** Its slot in the cross-frame pool, or null when the graph does not pool it. */
+  readonly poolSlot: number | null;
+}
+
+export interface SnapshotView {
+  readonly id: string;
+  readonly path: string;
+  /** The features the View ran, in order. */
+  readonly features: readonly string[];
+}
+
+/** A compiled frame as deterministic JSON data: what ran, in which order, on which resources. */
+export interface GraphSnapshot {
+  /** Changes exactly when the frame's structure does; frames with equal hashes share one compile. */
+  readonly hash: string;
+  readonly tier: string;
+  readonly views: readonly SnapshotView[];
+  readonly passes: readonly SnapshotPass[];
+  readonly resources: readonly SnapshotResource[];
+}
+
+interface ResourceNode {
+  readonly name: string;
+  readonly type: "texture" | "buffer";
+  readonly kind: "transient" | "imported";
+  readonly format?: GPUTextureFormat;
+  readonly size: readonly number[];
+  readonly clear?: GPUColor | number;
+  /** The usage flags an imported resource was created with. */
+  readonly usage: number;
+  readonly output: boolean;
+  readonly object?: GPUTexture | GPUBuffer;
+}
+
+type Usage = TextureUsage | BufferUsage | "attachment";
+
+interface AccessNode {
+  readonly resource: number;
+  readonly usage: Usage;
+  readonly write: boolean;
+}
+
+interface PassNode {
+  readonly id: string;
+  readonly kind: PassKind;
+  readonly feature: string;
+  readonly view: string;
+  readonly accesses: readonly AccessNode[];
+  readonly color: readonly number[];
+  readonly depth?: number;
+  // biome-ignore lint/suspicious/noExplicitAny: each pass kind hands its execute its own encoder type
+  readonly execute: (encoder: any, resources: PassResources) => void;
+}
+
+interface Frame {
+  readonly views: SnapshotView[];
+  readonly resources: ResourceNode[];
+  readonly passes: PassNode[];
+}
+
+interface Compiled {
+  readonly live: readonly boolean[];
+  readonly usage: readonly number[];
+  /** Per pass, the load and store op of each attachment, color first. */
+  readonly ops: readonly (readonly (readonly [GPULoadOp, GPUStoreOp])[])[];
+  readonly poolKey: readonly (string | undefined)[];
+  readonly poolSlot: readonly number[];
+  readonly snapshot: GraphSnapshot;
+}
+
+const textureFlags: Partial<Record<Usage, number>> = {
+  "copy-src": 0x01,
+  "copy-dst": 0x02,
+  sampled: 0x04,
+  storage: 0x08,
+  attachment: 0x10,
+};
+const textureFlagNames = [
+  "COPY_SRC",
+  "COPY_DST",
+  "TEXTURE_BINDING",
+  "STORAGE_BINDING",
+  "RENDER_ATTACHMENT",
+  "TRANSIENT_ATTACHMENT",
+];
+const bufferFlags: Partial<Record<Usage, number>> = {
+  "copy-src": 0x04,
+  "copy-dst": 0x08,
+  index: 0x10,
+  vertex: 0x20,
+  uniform: 0x40,
+  storage: 0x80,
+  indirect: 0x100,
+};
+const bufferFlagNames = [
+  "MAP_READ",
+  "MAP_WRITE",
+  "COPY_SRC",
+  "COPY_DST",
+  "INDEX",
+  "VERTEX",
+  "UNIFORM",
+  "STORAGE",
+  "INDIRECT",
+  "QUERY_RESOLVE",
+];
+
+const flagNames = (flags: number, names: readonly string[]): string[] =>
+  names.filter((_, bit) => flags & (1 << bit));
+
+const culledReason = "no Graph Output depends on its writes";
+
+/** Creates the Render Graph that builds, compiles and executes each frame on `session`'s device. */
+export function createRenderGraph(session: GpuSession, options: RenderGraphOptions): RenderGraph {
+  const { device } = session;
+  const features = options.features;
+  // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
+  const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
+  let cached: { key: string; compiled: Compiled } | undefined;
+  let last: { compiled: Compiled; counts: readonly (readonly number[])[] } | undefined;
+
+  function build(views: readonly View[]): Frame {
+    const frame: Frame = { views: [], resources: [], passes: [] };
+    const add = (node: ResourceNode): GraphTexture => {
+      frame.resources.push(node);
+      return { type: "texture", index: frame.resources.length - 1 };
+    };
+    for (const view of views) {
+      const published = new Map<string, GraphResource>();
+      const target = add({
+        name: `${view.id}/target`,
+        type: "texture",
+        kind: "imported",
+        format: view.target.format,
+        size: [view.target.width, view.target.height],
+        usage: view.target.usage,
+        output: true,
+        object: view.target,
+      });
+      const context: ViewContext = {
+        id: view.id,
+        width: view.target.width,
+        height: view.target.height,
+        target,
+        options: view.path.options ?? {},
+      };
+      const enabled = features.filter((f) => view.path.features.includes(f.id));
+      frame.views.push({ id: view.id, path: view.path.id, features: enabled.map((f) => f.id) });
+      for (const feature of enabled) {
+        const pass = (
+          name: string,
+          kind: PassKind,
+          d: RasterPassDeclaration,
+          execute: PassNode["execute"],
+        ): void => {
+          const color = (d.color ?? []).map((h) => h.index);
+          const attachments = d.depth ? [...color, d.depth.index] : color;
+          frame.passes.push({
+            id: `${view.id}/${name}`,
+            kind,
+            feature: feature.id,
+            view: view.id,
+            accesses: [
+              ...attachments.map((resource) => ({
+                resource,
+                usage: "attachment" as const,
+                write: true,
+              })),
+              ...(d.reads ?? []).map(([h, usage]) => ({ resource: h.index, usage, write: false })),
+              ...(d.writes ?? []).map(([h, usage]) => ({ resource: h.index, usage, write: true })),
+            ],
+            color,
+            ...(d.depth ? { depth: d.depth.index } : {}),
+            execute,
+          });
+        };
+        const graph: GraphBuilder = {
+          createTexture: (name, d) =>
+            add({
+              name: `${view.id}/${name}`,
+              type: "texture",
+              kind: "transient",
+              format: d.format,
+              size: d.size ?? [context.width, context.height],
+              ...(d.clear === undefined ? {} : { clear: d.clear }),
+              usage: 0,
+              output: false,
+            }),
+          publish: (name, resource) => published.set(name, resource),
+          published: ((name: string) => published.get(name)) as GraphBuilder["published"],
+          rasterPass: (name, d, execute) => pass(name, "raster", d, execute),
+        };
+        feature.setup(graph, context);
+      }
+    }
+    return frame;
+  }
+
+  function compile(frame: Frame): Compiled {
+    const { resources, passes } = frame;
+    // Walk back from the Graph Outputs: a pass runs only if an output or a later running pass
+    // needs a resource it writes. Handles are unversioned, so anything a running pass touches
+    // stays needed by the passes before it.
+    const needed = resources.map((r) => r.output);
+    const live = passes.map(() => false);
+    for (let i = passes.length - 1; i >= 0; i--) {
+      const accesses = (passes[i] as PassNode).accesses;
+      if (!accesses.some((a) => a.write && needed[a.resource])) continue;
+      live[i] = true;
+      for (const a of accesses) needed[a.resource] = true;
+    }
+    const first: (number | undefined)[] = [];
+    const lastUse: number[] = [];
+    const usage = resources.map((r) => r.usage);
+    passes.forEach((p, i) => {
+      if (!live[i]) return;
+      for (const a of p.accesses) {
+        const r = resources[a.resource] as ResourceNode;
+        first[a.resource] ??= i;
+        lastUse[a.resource] = i;
+        if (r.kind !== "transient") continue;
+        const flags = r.type === "texture" ? textureFlags : bufferFlags;
+        usage[a.resource] = (usage[a.resource] ?? 0) | (flags[a.usage] ?? 0);
+      }
+    });
+    // A transient is cleared by its first pass and kept only while a later pass or an output needs it.
+    const ops = passes.map((p, i) =>
+      [...p.color, ...(p.depth === undefined ? [] : [p.depth])].map(
+        (r): readonly [GPULoadOp, GPUStoreOp] => {
+          const node = resources[r] as ResourceNode;
+          const clears = first[r] === i && node.kind === "transient";
+          const keeps = (lastUse[r] ?? 0) > i || node.output || node.kind !== "transient";
+          return [clears ? "clear" : "load", keeps ? "store" : "discard"];
+        },
+      ),
+    );
+    const poolKey = resources.map((r, i) =>
+      r.kind === "transient" && first[i] !== undefined
+        ? JSON.stringify([r.type, r.format, r.size, usage[i]])
+        : undefined,
+    );
+    const perKey = new Map<string, number>();
+    const poolSlot = poolKey.map((key) => {
+      if (key === undefined) return -1;
+      const slot = perKey.get(key) ?? 0;
+      perKey.set(key, slot + 1);
+      return slot;
+    });
+    let slots = 0;
+    const snapshot: GraphSnapshot = {
+      hash: "",
+      tier: session.tier,
+      views: frame.views,
+      passes: passes.map((p, i) => {
+        let attachment = 0;
+        return {
+          id: p.id,
+          kind: p.kind,
+          feature: p.feature,
+          view: p.view,
+          culled: live[i] ? null : culledReason,
+          accesses: p.accesses.map((a) => {
+            const op = a.usage === "attachment" && live[i] ? ops[i]?.[attachment++] : undefined;
+            return {
+              resource: (resources[a.resource] as ResourceNode).name,
+              usage: a.usage,
+              access: a.write ? "write" : "read",
+              ...(op ? { load: op[0], store: op[1] } : {}),
+            };
+          }),
+          draws: 0,
+          dispatches: 0,
+        };
+      }),
+      resources: resources.map((r, i) => {
+        const firstPass = first[i];
+        return {
+          name: r.name,
+          kind: r.kind,
+          type: r.type,
+          ...(r.format ? { format: r.format } : {}),
+          size: r.size,
+          usage: flagNames(
+            usage[i] ?? 0,
+            r.type === "texture" ? textureFlagNames : bufferFlagNames,
+          ),
+          output: r.output,
+          lifetime:
+            firstPass === undefined
+              ? null
+              : {
+                  first: (passes[firstPass] as PassNode).id,
+                  last: (passes[lastUse[i] as number] as PassNode).id,
+                },
+          poolSlot: poolKey[i] === undefined ? null : slots++,
+        };
+      }),
+    };
+    return { live, usage, ops, poolKey, poolSlot, snapshot };
+  }
+
+  function execute(frame: Frame, compiled: Compiled): number[][] {
+    const used = new Map<string, number>();
+    const objects = frame.resources.map((r, i) => {
+      const key = compiled.poolKey[i];
+      if (key === undefined) return r.object;
+      const slot = compiled.poolSlot[i] as number;
+      const list = pool.get(key) ?? [];
+      pool.set(key, list);
+      used.set(key, Math.max(used.get(key) ?? 0, slot + 1));
+      list[slot] ??= session.createTexture({
+        label: r.name,
+        format: r.format as GPUTextureFormat,
+        size: [...r.size],
+        usage: compiled.usage[i] ?? 0,
+      });
+      return list[slot];
+    });
+    const resources: PassResources = {
+      device,
+      texture: (h) => objects[h.index] as GPUTexture,
+      buffer: (h) => objects[h.index] as GPUBuffer,
+    };
+    const counts = frame.passes.map(() => [0, 0]);
+    const encoder = device.createCommandEncoder({ label: "render graph" });
+    frame.passes.forEach((p, i) => {
+      if (!compiled.live[i]) return;
+      const ops = compiled.ops[i] ?? [];
+      const pass = encoder.beginRenderPass({
+        label: p.id,
+        colorAttachments: p.color.map((r, k) => {
+          const [loadOp, storeOp] = ops[k] as readonly [GPULoadOp, GPUStoreOp];
+          const clear = (frame.resources[r] as ResourceNode).clear;
+          return {
+            view: (objects[r] as GPUTexture).createView(),
+            loadOp,
+            storeOp,
+            ...(loadOp === "clear" && clear !== undefined ? { clearValue: clear as GPUColor } : {}),
+          };
+        }),
+      });
+      p.execute(pass, resources);
+      pass.end();
+    });
+    device.queue.submit([encoder.finish()]);
+    // Free pooled resources this frame did not use, so a resize does not keep the old ones alive.
+    for (const [key, list] of pool) {
+      for (const stale of list.splice(used.get(key) ?? 0)) stale.destroy();
+      if (list.length === 0) pool.delete(key);
+    }
+    return counts;
+  }
+
+  return {
+    render(views) {
+      const frame = build(views);
+      const key = JSON.stringify(frame, (k, v) =>
+        k === "object" || k === "execute" ? undefined : v,
+      );
+      if (cached?.key !== key) cached = { key, compiled: compile(frame) };
+      last = { compiled: cached.compiled, counts: execute(frame, cached.compiled) };
+    },
+    snapshot() {
+      if (!last) throw new Error("No frame has been rendered yet");
+      const { compiled, counts } = last;
+      return {
+        ...compiled.snapshot,
+        passes: compiled.snapshot.passes.map((p, i) => ({
+          ...p,
+          draws: counts[i]?.[0] ?? 0,
+          dispatches: counts[i]?.[1] ?? 0,
+        })),
+      };
+    },
+  };
+}
