@@ -1,0 +1,9 @@
+{
+  "name": "@icicle-engine/host-browser",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

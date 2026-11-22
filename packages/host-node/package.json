@@ -1,0 +1,9 @@
+{
+  "name": "@icicle-engine/host-node",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

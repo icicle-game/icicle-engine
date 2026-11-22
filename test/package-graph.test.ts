@@ -1,0 +1,110 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "vitest";
+
+// The only internal runtime edges a package may have. A new package needs a row here first.
+const allowedEdges: Record<string, readonly string[]> = {
+  core: [],
+  gpu: [],
+  render: ["core", "gpu"],
+  "physics-jolt": ["core"],
+  "host-browser": ["core"],
+  "host-node": ["core"],
+  cli: ["core", "host-node"],
+};
+const examplesMayNotUseAtRuntime = ["host-node", "cli"];
+const scope = "@icicle-engine/";
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+interface Workspace {
+  kind: "packages" | "examples";
+  dir: string;
+  name: string;
+  runtime: string[];
+  dev: string[];
+  references: string[];
+}
+
+const readJson = (path: string): Record<string, unknown> =>
+  JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+
+const depNames = (field: unknown): string[] => Object.keys((field ?? {}) as object);
+
+const internal = (names: string[]): string[] =>
+  names.filter((n) => n.startsWith(scope)).map((n) => n.slice(scope.length));
+
+function readWorkspaces(kind: Workspace["kind"]): Workspace[] {
+  return readdirSync(resolve(root, kind)).map((dir) => {
+    const base = resolve(root, kind, dir);
+    const pkg = readJson(resolve(base, "package.json"));
+    const tsconfig = readJson(resolve(base, "tsconfig.json"));
+    const references = ((tsconfig.references ?? []) as { path: string }[]).map((r) =>
+      basename(resolve(base, r.path)),
+    );
+    return {
+      kind,
+      dir,
+      name: String(pkg.name),
+      runtime: [...depNames(pkg.dependencies), ...depNames(pkg.peerDependencies)],
+      dev: depNames(pkg.devDependencies),
+      references,
+    };
+  });
+}
+
+const packages = readWorkspaces("packages");
+const examples = readWorkspaces("examples");
+
+test("each package is named after its directory and has a row in the allowed-edge table", () => {
+  const problems = packages.flatMap((p) => [
+    ...(p.name === scope + p.dir ? [] : [`packages/${p.dir} must be named ${scope}${p.dir}`]),
+    ...(p.dir in allowedEdges ? [] : [`${p.dir} has no row in the allowed-edge table`]),
+  ]);
+  expect(problems).toEqual([]);
+});
+
+test("packages depend only on the internal packages their row allows", () => {
+  const problems = packages.flatMap((p) =>
+    internal([...p.runtime, ...p.dev])
+      .filter((dep) => !allowedEdges[p.dir]?.includes(dep))
+      .map((dep) => `${p.dir} → ${dep} is not allowed`),
+  );
+  expect(problems).toEqual([]);
+});
+
+test("examples never depend on host-node or cli at runtime", () => {
+  const problems = examples.flatMap((e) =>
+    internal(e.runtime)
+      .filter((dep) => examplesMayNotUseAtRuntime.includes(dep))
+      .map((dep) => `examples/${e.dir} → ${dep} is not allowed at runtime`),
+  );
+  expect(problems).toEqual([]);
+});
+
+test("tsconfig references match internal dependencies", () => {
+  const problems = [...packages, ...examples].flatMap((w) => {
+    const deps = internal([...w.runtime, ...w.dev]);
+    return [
+      ...deps
+        .filter((d) => !w.references.includes(d))
+        .map(
+          (d) => `${w.kind}/${w.dir} depends on ${d} but its tsconfig.json does not reference it`,
+        ),
+      ...w.references
+        .filter((r) => !deps.includes(r))
+        .map(
+          (r) => `${w.kind}/${w.dir} references ${r} in tsconfig.json but does not depend on it`,
+        ),
+    ];
+  });
+  expect(problems).toEqual([]);
+});
+
+test("webgpu is a dependency of host-node only", () => {
+  const problems = [...packages, ...examples]
+    .filter((w) => !(w.kind === "packages" && w.dir === "host-node"))
+    .filter((w) => [...w.runtime, ...w.dev].includes("webgpu"))
+    .map((w) => `${w.kind}/${w.dir} depends on webgpu; only host-node may`);
+  expect(problems).toEqual([]);
+});
