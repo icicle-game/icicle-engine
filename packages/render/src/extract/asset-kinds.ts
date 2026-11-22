@@ -40,18 +40,18 @@ export const MaterialAssetKind: AssetKind<Material> = {
       .map((e) => e.value);
     const material = readMaterial(JSON.parse(new TextDecoder().decode(bytes)), models);
     const model = models.find((m) => m.id === material.shadingModel);
-    const ignored: string[] = [];
+    const unevaluated: string[] = [];
     for (const [name, field] of Object.entries(model?.schema ?? {})) {
       const ref = material.params[name];
       if (baseOf(field) === texture && typeof ref === "string") ctx.load(ref);
       const evaluated = (field.json["x-icicle"] as JsonObject | undefined)?.evaluated !== false;
       if (!evaluated && JSON.stringify(ref) !== JSON.stringify(defaultOf(field))) {
-        ignored.push(`params.${name}`);
+        unevaluated.push(`params.${name}`);
       }
     }
-    if (model && ignored.length > 0) {
+    if (model && unevaluated.length > 0) {
       ctx.warn(
-        `${model.id}@${model.version} does not evaluate ${ignored.join(", ")} yet; they are kept but change nothing.`,
+        `${model.id}@${model.version} does not evaluate ${unevaluated.join(", ")} yet; they are kept but change nothing.`,
       );
     }
     return material;
