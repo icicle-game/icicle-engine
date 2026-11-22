@@ -393,6 +393,18 @@ test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own no
   expect(compareImages(scaled, baked, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
 });
 
+test("the PBR scene renders the same at T2 as at T1", async (context) => {
+  const probe = await createGpuSession(navigator.gpu);
+  const top = probe.tier;
+  probe.device.destroy();
+  context.skip(top !== "T2", `the adapter reaches only ${top}, so T2 cannot run`);
+
+  const t2 = await renderScene("T2");
+  const t1 = await renderScene("T1");
+
+  expect(compareImages(t2, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
+});
+
 /** The adapter features that lift a GPU Session above each tier. */
 const above = {
   T0: [
