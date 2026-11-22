@@ -263,7 +263,7 @@ _Avoid_: Instance buffer, Object buffer, Scene buffer
 _Avoid_: Batch, Bin, Draw call, Phase item
 
 **Texture Handle**:
-Material 引用纹理用的间接句柄，不直接指向某个 `GPUTexture`；它在不同 Capability Tier 下解析成不同的绑定方式。
+Material 或 Sprite 引用一张纹理（或其中一块矩形区域）用的间接句柄，不直接指向某个 `GPUTexture`；它在不同 Capability Tier 下解析成不同的绑定方式。
 _Avoid_: Texture ID, Bindless index, Texture slot
 
 ### 着色器
@@ -275,3 +275,51 @@ _Avoid_: Shader chunk, Shader include, Shader package
 **Shader Variant**:
 同一份着色器源码在一组编译条件下得到的一份具体着色器；条件只来自 Capability Tier、Optional Feature、Material Pass、Render State 和 Shading Model 声明的有限开关。
 _Avoid_: Permutation, Keyword combination, Shader instance
+
+### 空间与相机
+
+**Transform**:
+Entity 相对父 Entity 的平移、旋转和缩放，2D 与 3D 共用同一个；世界单位是米。
+_Avoid_: Transform2D, Position, Node2D
+
+**GlobalTransform**:
+由 Transform 沿 Hierarchy 传播得到的世界空间仿射变换，属于派生数据。
+_Avoid_: World matrix, Model matrix, Absolute transform
+
+**Camera**:
+产生 View 的 Entity：决定投影、渲染目标、在同一目标上的合成次序和所跑的 Render Path。
+_Avoid_: Camera2D, Camera3D, Viewport
+
+**Pixels Per Unit**:
+一张 2D 图像的多少个纹素对应一米；决定 Sprite 的默认世界尺寸，也是像素对齐的基准。
+_Avoid_: PPU（缩写只用于代码）, Pixel scale, Sprite scale
+
+### 2D
+
+**Sprite**:
+挂在 Entity 上、用一块 Texture Handle 区域画成的一个矩形，是 2D 内容的基本单位；瓦片和字形在绘制时也是 Sprite。
+_Avoid_: Quad, Image, Billboard（Billboard 是 Sprite 的一种朝向方式）
+
+**Sprite Pool**:
+GPU 上每个要画的 Sprite 一条记录的共享存储；一个 Entity 在生命周期内占同一段槽位。
+_Avoid_: Sprite batch, Sprite buffer, Instance Pool（那是 3D 网格实例的）
+
+**Sort Key**:
+决定 2D Render Path 里绘制先后的 64 位值，由 Sorting Layer、层内次序、Sort Axis 上的投影和 Sort Group 内次序组成；与相机无关，也不是深度。
+_Avoid_: Z-order, Z-index, Depth, Render queue
+
+**Sorting Layer**:
+有名字、有先后的绘制层，是 Sort Key 里优先级最高的部分，并规定该层的 Sort Axis。
+_Avoid_: Canvas layer, Z layer, Render layer（Render layer 指相机可见性掩码）
+
+**Sort Axis**:
+一个 Sorting Layer 内用来比较前后的世界方向：位置在它上面的投影决定同次序物体的先后，例如按 z、按 y（俯视）或等距斜轴。
+_Avoid_: Y-sort（只是 Sort Axis 的一种取值）, Custom axis, Depth axis
+
+**Sort Group**:
+其所有后代以它的 Sort Key 作为整体参与外层排序的 Entity，后代之间只在组内比较次序。
+_Avoid_: Sorting group, Y-sort parent, Canvas group
+
+**Sorted Draw**:
+2D Render Path 中不经 Sprite Pool 绘制、必须在自己的 Sort Key 位置单独发起绘制的一项内容，例如 2D 网格、Spine 骨架、Live2D 模型。
+_Avoid_: Batch breaker, Custom draw, Render item
