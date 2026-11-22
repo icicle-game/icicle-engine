@@ -223,12 +223,28 @@ _Avoid_: Frame capture, Graph dump, Debug view
 ### GPU-driven 渲染
 
 **Shading Model**:
-材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。
+材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。由一份 Material Schema 和一组签名固定的着色函数构成，以带命名空间的注册名加版本号标识。
 _Avoid_: Lighting model, Shader type, Material type
 
 **Material**:
-一个 Shading Model 加上它的参数和纹理引用构成的数据；可序列化，不包含着色器代码。
+一个 Shading Model 加上符合其 Material Schema 的参数、纹理引用和 Render State 构成的资产数据；可序列化，不包含着色器代码。
 _Avoid_: Shader, Material instance, Effect
+
+**Material Schema**:
+Shading Model 对 Material 参数的声明：每个参数的名字、类型、默认值和取值范围；是参数的 GPU 布局、TS 类型和 JSON Schema 的唯一来源。
+_Avoid_: Material layout, Property block, Uniform layout, Parameter struct
+
+**Render State**:
+Material 里会改变 GPU 固定功能状态的那几项，例如 alpha 模式和是否双面；它和 Shading Model 一起决定 Material 落入哪个 Draw Bucket。
+_Avoid_: Pipeline state, Material flags, Blend mode（泛指时）
+
+**Material Table**:
+GPU 上存放所有 Material 记录的共享存储；一个 Material 在生命周期里占同一个槽位。
+_Avoid_: Material buffer, Uniform buffer, Material array
+
+**Material Pass**:
+按 Draw Bucket 绘制 Material 的一类 Pass，例如 prepass、阴影、不透明和描边；它给出调用 Shading Model 的入口着色器和固定功能状态，并决定哪些 Material 参加。
+_Avoid_: Phase, Light mode, Shader pass, Render queue
 
 **Geometry Pool**:
 所有网格（包括形变后的网格）在 GPU 上的共享常驻存储，网格只以偏移引用其中的数据。
@@ -243,9 +259,19 @@ GPU 上每个可渲染实例一条记录的共享存储；一个实例在整个�
 _Avoid_: Instance buffer, Object buffer, Scene buffer
 
 **Draw Bucket**:
-一组共用同一 GPU pipeline 和绑定、由一次间接 draw 画完的可见 Cluster；Draw Bucket 的数量只取决于 Shading Model 和渲染状态的组合，与物体数量无关。
+一组共用同一 GPU pipeline 和绑定、由一次间接 draw 画完的可见 Cluster；Draw Bucket 的数量只取决于 Material Pass、Shading Model（含其 Shader Variant）和 Render State 的组合，与物体和 Material 的数量无关。
 _Avoid_: Batch, Bin, Draw call, Phase item
 
 **Texture Handle**:
 Material 引用纹理用的间接句柄，不直接指向某个 `GPUTexture`；它在不同 Capability Tier 下解析成不同的绑定方式。
 _Avoid_: Texture ID, Bindless index, Texture slot
+
+### 着色器
+
+**Shader Library**:
+一组可被 import 的着色器模块，以 TS 模块的形式随包发布；引擎、Shading Model 和第三方 Render Feature 的着色器代码都组织成 Shader Library。
+_Avoid_: Shader chunk, Shader include, Shader package
+
+**Shader Variant**:
+同一份着色器源码在一组编译条件下得到的一份具体着色器；条件只来自 Capability Tier、Optional Feature、Material Pass、Render State 和 Shading Model 声明的有限开关。
+_Avoid_: Permutation, Keyword combination, Shader instance
