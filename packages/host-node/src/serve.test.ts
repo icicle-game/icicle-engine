@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { request } from "node:http";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import {
   createInspectionClient,
@@ -135,4 +136,48 @@ test("the Driver starts paused, app.step advances by hand, and app.resume runs i
   expect(frame).toBeGreaterThan(4);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(await client.call("app.step")).toMatchObject({ frame: frame + 1 });
+});
+
+test("over stdio a subscriber gets rpc.notify lines for an Entity it spawned, until it unsubscribes", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough({ encoding: "utf8" });
+  serving = await serve({ game, input, output });
+  const lines = createInterface({ input: output })[Symbol.asyncIterator]();
+  /** Every line up to and including the response to this request. */
+  const call = async (id: number, method: string, params: object) => {
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    const got = [];
+    for (;;) {
+      const message = JSON.parse((await lines.next()).value as string);
+      got.push(message);
+      if (message.id === id) return got;
+    }
+  };
+  const [{ result }] = await call(1, "rpc.subscribe", { method: "world.changes" });
+  expect(await call(2, "world.spawn_entity", { components: {}, sceneId: "hero" })).toMatchObject([
+    {
+      method: "rpc.notify",
+      params: {
+        subscription: result.subscription,
+        result: { structural: [{ kind: "spawn", components: ["icicle.SceneId"] }] },
+      },
+    },
+    { id: 2, result: { sceneId: "hero" } },
+  ]);
+  await call(3, "rpc.unsubscribe", { subscription: result.subscription });
+  expect(await call(4, "world.spawn_entity", { components: {}, sceneId: "villain" })).toEqual([
+    expect.objectContaining({ id: 4 }),
+  ]);
+});
+
+test("HTTP cannot push, so rpc.subscribe fails there with icicle.bad_state", async () => {
+  serving = await serve({ game, http: { port: 0 } });
+  const subscribe = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "rpc.subscribe",
+    params: { method: "world.changes" },
+  };
+  const { body } = await post(serving.url as string, JSON.stringify(subscribe));
+  expect(JSON.parse(body)).toMatchObject({ error: { data: { kind: "icicle.bad_state" } } });
 });
