@@ -1,0 +1,683 @@
+import { changeFeed } from "./change-feed.ts";
+import {
+  type AnyComponent,
+  ComponentKind,
+  type Entity,
+  entity as entityField,
+  type Field,
+  type Fields,
+  f32,
+  type JsonValue,
+} from "./component.ts";
+import { Hierarchy } from "./hierarchy.ts";
+import type { InspectionMethod } from "./inspection.ts";
+import { MessageKind } from "./message.ts";
+import {
+  type Applied,
+  type ComponentValues,
+  type EntityInfo,
+  type EntityRef,
+  IcicleError,
+  type InspectionMethods,
+  type WorldOp,
+} from "./protocol-client.ts";
+import { closest, type Kind } from "./registry.ts";
+import { type AnyResource, ResourceKind } from "./resource.ts";
+import {
+  decodeFields,
+  isObject,
+  mapLeaves,
+  NO_ENTITY,
+  SceneError,
+  SceneId,
+  sceneIdPattern,
+  sceneIds,
+  shortestF32,
+  worldHash,
+} from "./scene.ts";
+import { type Schema, schema } from "./schema.ts";
+import { Time } from "./time.ts";
+import type { WorldData } from "./world.ts";
+
+type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
+type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
+
+const join = (path: string, key: string): string => (path ? `${path}.${key}` : key);
+
+const sceneIdOf = (w: WorldData, e: Entity): string | undefined =>
+  w.alive(e) && w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : undefined;
+
+const describe = (w: WorldData, e: Entity): EntityInfo => {
+  const sceneId = sceneIdOf(w, e);
+  return sceneId === undefined ? { entity: e } : { entity: e, sceneId };
+};
+
+/** The live Entity a number or Scene Id names. */
+function resolve(w: WorldData, ref: EntityRef, path: string): Entity {
+  if (typeof ref === "number") {
+    if (w.alive(ref)) return ref;
+    throw new IcicleError("icicle.no_entity", `Entity ${ref} is not alive.`, {
+      path,
+      hint: "Entity numbers hold for one run and die with their Entity; refer to Entities by Scene Id.",
+    });
+  }
+  const ids = sceneIds(w);
+  const found = ids.get(ref);
+  if (found !== undefined) return found;
+  throw new IcicleError("icicle.no_entity", `No Entity has Scene Id "${ref}".`, {
+    path,
+    candidates: closest(ref, [...ids.keys()]),
+  });
+}
+
+/** The registered value of a kind by name; fails with icicle.unknown_name and close names. */
+function named<T extends { readonly id: string }>(
+  w: WorldData,
+  kind: Kind<T>,
+  what: string,
+  name: string,
+  path: string,
+): T {
+  const entries = w.registry.entries(kind);
+  const found = entries.find((e) => e.id === name);
+  if (found) return found.value;
+  const ids = entries.map((e) => e.id);
+  throw new IcicleError("icicle.unknown_name", `No ${what} is registered as "${name}".`, {
+    path,
+    candidates: closest(name, ids),
+    hint: "Call registry.schema to list every Component, Resource and Message.",
+  });
+}
+const componentNamed = (w: WorldData, name: string, path: string): AnyComponent =>
+  named(w, ComponentKind, "Component", name, path);
+const resourceNamed = (w: WorldData, name: string, path: string): AnyResource =>
+  named(w, ResourceKind, "Resource", name, path);
+
+/** Something with a value of its own: a Component or a Resource. */
+type Valued = AnyComponent | AnyResource;
+
+const invalid = (path: string, message: string): IcicleError =>
+  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
+
+/** Checks the fields a POD value's JSON gives; `target` resolves each Entity given by EntityRef. */
+function decodeJson(
+  fields: Fields,
+  json: JsonValue,
+  path: string,
+  target: (ref: EntityRef, path: string) => Entity,
+): Record<string, unknown> {
+  try {
+    return decodeFields(fields, json, path, (v, at) =>
+      v === null ? NO_ENTITY : typeof v === "number" ? v : target(v as EntityRef, at),
+    );
+  } catch (e) {
+    if (!(e instanceof SceneError)) throw e;
+    throw invalid(e.path, e.message.slice(e.path.length + 1));
+  }
+}
+
+/** A value as JSON; `ref` writes each Entity it refers to. */
+function encode(x: Valued, value: unknown, ref: (e: Entity) => JsonValue): JsonValue {
+  if (x.object) return value === undefined ? null : (x.serialize?.save(value) ?? null);
+  const out: Record<string, JsonValue> = {};
+  for (const [name, field] of Object.entries(x.fields)) {
+    out[name] = mapLeaves(field, (value as Record<string, unknown>)[name], (f, leaf) =>
+      f === entityField ? ref(leaf as Entity) : f === f32 ? shortestF32(leaf as number) : leaf,
+    ) as JsonValue;
+  }
+  return out;
+}
+
+/** Whether two values of a field are stored as the same words. */
+function sameValue(field: Field<unknown>, a: unknown, b: unknown): boolean {
+  const words = (v: unknown) => {
+    const buffer = new ArrayBuffer(field.size);
+    const view = {
+      f32: new Float32Array(buffer),
+      u32: new Uint32Array(buffer),
+      i32: new Int32Array(buffer),
+    };
+    field.write(view, 0, v);
+    return view.u32;
+  };
+  const x = words(a);
+  const y = words(b);
+  return x.every((word, i) => word === y[i]);
+}
+
+/** Applies a JSON Merge Patch: objects merge key by key, null deletes, anything else replaces. */
+function mergePatch(target: JsonValue, patch: JsonValue): JsonValue {
+  if (!isObject(patch)) return patch;
+  const out: Record<string, JsonValue> = isObject(target) ? { ...target } : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete out[key];
+    else out[key] = mergePatch(out[key] ?? null, value);
+  }
+  return out;
+}
+
+/** Whether a value is state that travels as JSON, so an inverse can restore and expect it. */
+const restorable = (c: AnyComponent): boolean => !c.derived && (!c.object || !!c.serialize);
+
+/** The Entity's Components and their values. */
+function snapshot(w: WorldData, e: Entity): Map<AnyComponent, unknown> {
+  const [archetype] = w.locate(e);
+  return new Map(archetype.components.map((c) => [c, w.get(e, c as never)]));
+}
+
+type Inverse = (base: number) => WorldOp[];
+
+/**
+ * Applies a batch of ops in order, all or nothing, and returns the ops that undo it.
+ * `pathOf(i)` is where op `i` sits in the params, for errors.
+ */
+function applyOps(
+  w: WorldData,
+  ops: readonly WorldOp[],
+  pathOf: (i: number) => string,
+): Omit<Applied, "cursor"> {
+  /** The Entity each spawn op of this batch spawned, by op index. */
+  const spawned: Entity[] = [];
+  const insert = w.insert as (e: Entity, c: AnyComponent, value: unknown) => void;
+  const target = (ref: EntityRef, path: string): Entity => {
+    const local = typeof ref === "string" ? /^~(\d+)$/.exec(ref) : null;
+    if (!local) return resolve(w, ref, path);
+    const e = spawned[Number(local[1])];
+    if (e !== undefined && w.alive(e)) return e;
+    throw new IcicleError(
+      "icicle.no_entity",
+      `"${ref}" is not a live Entity spawned earlier in this batch.`,
+      { path },
+    );
+  };
+  /** How an inverse refers to an Entity: by Scene Id when it has one. */
+  const ref = (e: Entity): EntityRef => sceneIdOf(w, e) ?? e;
+
+  /** Checks the JSON of one value and returns the value to write. */
+  const decode = (c: Valued, json: JsonValue, path: string): unknown => {
+    if (c === SceneId) {
+      if (typeof json !== "string" || !sceneIdPattern.test(json)) {
+        throw invalid(path, "must be a Scene Id of [A-Za-z0-9_.:/-]");
+      }
+      const owner = sceneIds(w).get(json);
+      if (owner !== undefined) {
+        throw new IcicleError(
+          "icicle.conflict",
+          `Scene Id "${json}" already names Entity ${owner}.`,
+          { path },
+        );
+      }
+      return json;
+    }
+    if (c.object) {
+      if (!c.serialize) throw invalid(path, "has no JSON form, so it cannot be written");
+      return json === null ? undefined : c.serialize.load(json);
+    }
+    return decodeJson(c.fields, json, path, target);
+  };
+  /** Whether a value holds the fields `want` gives, or for an Object value, equals it. */
+  const holds = (c: Valued, value: unknown, want: JsonValue, path: string): boolean =>
+    c.object
+      ? JSON.stringify(encode(c, value, ref)) === JSON.stringify(want)
+      : Object.entries(decodeJson(c.fields, want, path, target)).every(([name, v]) =>
+          sameValue(c.fields[name] as Field<unknown>, v, (value as Record<string, unknown>)[name]),
+        );
+  const decodeAll = (values: ComponentValues, path: string): [AnyComponent, unknown][] =>
+    Object.entries(values).map(([name, json]) => {
+      const at = join(path, name);
+      const c = componentNamed(w, name, at);
+      return [c, decode(c, json, at)];
+    });
+
+  /** Fails with icicle.conflict unless the Entity's Components hold what `expect` says. */
+  const expectValues = (e: Entity, expect: ComponentValues, path: string): void => {
+    const [archetype] = w.locate(e);
+    for (const [name, want] of Object.entries(expect)) {
+      const at = join(path, name);
+      const c = componentNamed(w, name, at);
+      const has = archetype.has(c);
+      const value = has ? w.get(e, c as never) : undefined;
+      if (want === null ? has : !has || !holds(c, value, want, at)) {
+        throw new IcicleError(
+          "icicle.conflict",
+          `Entity ${e} does not hold the expected ${name}.`,
+          {
+            path: at,
+            details: { expected: want, actual: has ? encode(c, value, ref) : null },
+          },
+        );
+      }
+    }
+  };
+  /** The JSON of every restorable Component of a snapshot. */
+  const encodeState = (values: Map<AnyComponent, unknown>, to = ref): Record<string, JsonValue> => {
+    const out: Record<string, JsonValue> = {};
+    for (const [c, v] of values) if (restorable(c)) out[c.id] = encode(c, v, to);
+    return out;
+  };
+
+  /** Applies op `i`; returns its result and its inverse as a function of where that inverse starts in a batch. */
+  const applyOne = (op: WorldOp, i: number): [EntityInfo | null, Inverse] => {
+    const path = pathOf(i);
+    if ("entity" in op && op.expect) {
+      expectValues(target(op.entity, join(path, "entity")), op.expect, join(path, "expect"));
+    }
+    switch (op.op) {
+      case "spawn": {
+        const inits = decodeAll(op.components, join(path, "components"));
+        if (op.sceneId !== undefined) {
+          inits.push([SceneId, decode(SceneId, op.sceneId, join(path, "sceneId"))]);
+        }
+        const e = w.spawn(...(inits as never[]));
+        spawned[i] = e;
+        const after = encodeState(snapshot(w, e));
+        return [describe(w, e), () => [{ op: "despawn", entity: ref(e), expect: after }]];
+      }
+      case "despawn": {
+        const e = target(op.entity, join(path, "entity"));
+        // Breadth first, like despawn itself, so each parent respawns before its children.
+        const doomed = [e];
+        const { children } = w.resource(Hierarchy) as Hierarchy;
+        for (let d = 0; d < doomed.length; d++) doomed.push(...children(doomed[d] as Entity));
+        const values = doomed.map((d) => snapshot(w, d));
+        const info = describe(w, e);
+        w.despawn(e);
+        const inverse: Inverse = (base) => {
+          const respawned = (x: Entity): EntityRef => {
+            const d = doomed.indexOf(x);
+            return d < 0 ? ref(x) : `~${base + d}`;
+          };
+          return values.map((v) => ({ op: "spawn", components: encodeState(v, respawned) }));
+        };
+        return [info, inverse];
+      }
+      case "insert": {
+        const e = target(op.entity, join(path, "entity"));
+        const inits = decodeAll(op.components, join(path, "components"));
+        return change(e, () => {
+          for (const [c, value] of inits) insert(e, c, value);
+        });
+      }
+      case "remove": {
+        const e = target(op.entity, join(path, "entity"));
+        const gone = op.components.map((name, n) =>
+          componentNamed(w, name, `${join(path, "components")}[${n}]`),
+        );
+        return change(e, () => {
+          for (const c of gone) w.remove(e, c);
+        });
+      }
+      case "mutate": {
+        const e = target(op.entity, join(path, "entity"));
+        const [archetype] = w.locate(e);
+        const inits = Object.entries(op.components).map(([name, patch]) => {
+          const at = join(join(path, "components"), name);
+          const c = componentNamed(w, name, at);
+          if (!archetype.has(c)) throw invalid(at, `is not on Entity ${e}; insert it instead`);
+          const current = encode(c, w.get(e, c as never), (x) => x);
+          return [c, decode(c, mergePatch(current, patch), at)] as const;
+        });
+        return change(e, () => {
+          for (const [c, value] of inits) insert(e, c, value);
+        });
+      }
+      case "set_resource": {
+        const r = resourceNamed(w, op.resource, join(path, "resource"));
+        const was = w.resource(r as never);
+        if (op.expect !== undefined && !holds(r, was, op.expect, join(path, "expect"))) {
+          throw new IcicleError(
+            "icicle.conflict",
+            `Resource ${r.id} does not hold the expected value.`,
+            {
+              path: join(path, "expect"),
+              details: { expected: op.expect, actual: encode(r, was, ref) },
+            },
+          );
+        }
+        w.insertResource(r as never, decode(r, op.value, join(path, "value")) as never);
+        const now = encode(r, w.resource(r as never), ref);
+        const value = encode(r, was, ref);
+        return [null, () => [{ op: "set_resource", resource: r.id, value, expect: now }]];
+      }
+    }
+    throw new Error(`Unknown op "${(op as WorldOp).op}".`);
+  };
+  /**
+   * Runs `write` on the Entity; its inverse removes the Components the write added and
+   * restores the old values of those it changed or removed.
+   */
+  const change = (e: Entity, write: () => void): [EntityInfo, Inverse] => {
+    const before = snapshot(w, e);
+    write();
+    const after = snapshot(w, e);
+    const now = (c: AnyComponent) => (after.has(c) ? encode(c, after.get(c), ref) : null);
+    const gained = [...after.keys()].filter((c) => !before.has(c));
+    const restored: Record<string, JsonValue> = {};
+    const expect: Record<string, JsonValue> = {};
+    for (const c of gained) if (restorable(c)) expect[c.id] = now(c);
+    for (const [c, old] of before) {
+      const was = encode(c, old, ref);
+      if (!restorable(c) || JSON.stringify(was) === JSON.stringify(now(c))) continue;
+      restored[c.id] = was;
+      expect[c.id] = now(c);
+    }
+    const entity = ref(e);
+    const ops: WorldOp[] = [];
+    if (gained.length > 0) {
+      ops.push({ op: "remove", entity, components: gained.map((c) => c.id), expect });
+    }
+    if (Object.keys(restored).length > 0) {
+      ops.push({ op: "insert", entity, components: restored, ...(ops.length === 0 && { expect }) });
+    }
+    return [describe(w, e), () => ops];
+  };
+
+  // Writes between Steps count as one System run, so change detection sees them.
+  w.tick = (w.tick + 1) >>> 0;
+  const results: (EntityInfo | null)[] = [];
+  const inverses: Inverse[] = [];
+  try {
+    ops.forEach((op, i) => {
+      const [result, inverse] = applyOne(op, i);
+      results.push(result);
+      inverses.push(inverse);
+    });
+  } catch (e) {
+    // Undo the ops that went in, so a failed batch leaves the World as it was.
+    for (const inverse of inverses.reverse()) applyOps(w, inverse(0), () => "");
+    throw e;
+  }
+  const inverse: WorldOp[] = [];
+  for (const of of inverses.reverse()) inverse.push(...of(inverse.length));
+  return { results, inverse };
+}
+
+const entityRef = schema.raw<EntityRef>({ type: ["integer", "string"] }, (v, path) =>
+  Number.isSafeInteger(v) || typeof v === "string"
+    ? undefined
+    : { path, message: "must be an Entity number or a Scene Id" },
+);
+const values = schema.raw<ComponentValues>(
+  { type: "object", additionalProperties: true },
+  (v, path) => (isObject(v) ? undefined : { path, message: "must be an object" }),
+);
+const json = schema.raw<JsonValue>({});
+const names = schema.array(schema.string());
+const entityShape = { entity: schema.integer(), sceneId: schema.optional(schema.string()) };
+const entityInfo: Schema<EntityInfo> = schema.object(entityShape) as Schema<never>;
+
+/** Each op's params, besides `op` itself. */
+const opShapes = {
+  spawn: { components: values, sceneId: schema.optional(schema.string()) },
+  despawn: { entity: entityRef, expect: schema.optional(values) },
+  insert: { entity: entityRef, components: values, expect: schema.optional(values) },
+  remove: { entity: entityRef, components: names, expect: schema.optional(values) },
+  mutate: { entity: entityRef, components: values, expect: schema.optional(values) },
+  set_resource: { resource: schema.string(), value: json, expect: schema.optional(json) },
+} as const;
+type OpName = keyof typeof opShapes;
+
+/** One op: picks the op's Schema by its `op`, so errors point into that op. */
+const worldOp: Schema<WorldOp> = (() => {
+  const variants = Object.fromEntries(
+    Object.entries(opShapes).map(([op, shape]) => [
+      op,
+      schema.object({ op: schema.literal(op), ...shape }),
+    ]),
+  ) as Record<string, Schema<unknown>>;
+  return schema.raw<WorldOp>(
+    { oneOf: Object.values(variants).map((s) => s.json) },
+    (value, path) => {
+      if (!isObject(value)) return { path, message: "must be an object" };
+      const variant = variants[value.op as string];
+      if (variant) return variant.check(value, path);
+      const ops = Object.keys(variants).map((op) => JSON.stringify(op));
+      return { path: join(path, "op"), message: `must be one of ${ops.join(", ")}` };
+    },
+  );
+})();
+
+const applied = {
+  inverse: schema.array(worldOp),
+  cursor: schema.string(),
+};
+
+/** `world.apply` with the one op that a single-write method stands for. */
+const single = <K extends OpName>(
+  op: K,
+  id: string,
+  summary: string,
+): InspectionMethod<Params<"world.spawn_entity">, Result<"world.spawn_entity">> => ({
+  id,
+  summary,
+  effect: "write",
+  params: schema.object(opShapes[op]) as Schema<never>,
+  result: schema.object({ ...entityShape, ...applied }) as never,
+  handle(params, app) {
+    const w = app.world as WorldData;
+    const { results, inverse } = applyOps(w, [{ op, ...params } as WorldOp], () => "");
+    return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
+  },
+});
+
+const worldHashMethod: InspectionMethod<Params<"world.hash">, Result<"world.hash">> = {
+  id: "world.hash",
+  summary: "Hashes the World's state; Entities count by rank, so a Scene round trip keeps it.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({
+    frame: schema.integer(),
+    hash: schema.string(),
+    uncovered: names,
+  }),
+  handle: (_, app) => ({ frame: app.world.resource(Time).frame, ...worldHash(app.world) }),
+};
+
+const worldApply: InspectionMethod<Params<"world.apply">, Result<"world.apply">> = {
+  id: "world.apply",
+  summary:
+    "Applies writes in order, all or nothing, and returns the ops that undo them; an op with expect fails with icicle.conflict unless the World holds those values.",
+  effect: "write",
+  params: schema.object({ ops: schema.array(worldOp) }),
+  result: schema.object({
+    results: schema.array(schema.union(entityInfo, schema.literal(null))),
+    ...applied,
+  }),
+  handle({ ops }, app) {
+    const done = applyOps(app.world as WorldData, ops, (i) => `ops[${i}]`);
+    return { ...done, cursor: changeFeed(app.world).cursor() };
+  },
+};
+
+const worldSpawnEntity = single(
+  "spawn",
+  "world.spawn_entity",
+  "Spawns an Entity with these Components, and a Scene Id if given.",
+);
+
+/** The values of the Entity's Components, all or the named ones it has. */
+function readComponents(
+  w: WorldData,
+  e: Entity,
+  only: readonly AnyComponent[] | undefined,
+): ComponentValues {
+  const [archetype] = w.locate(e);
+  const out: Record<string, JsonValue> = {};
+  for (const c of only ?? archetype.components) {
+    if (archetype.has(c)) out[c.id] = encode(c, w.get(e, c as never), (x) => x);
+  }
+  return out;
+}
+
+const worldGetComponents: InspectionMethod<
+  Params<"world.get_components">,
+  Result<"world.get_components">
+> = {
+  id: "world.get_components",
+  summary: "Reads an Entity's Components, all or the named ones it has, with every field.",
+  effect: "read",
+  params: schema.object({ entity: entityRef, components: schema.optional(names) }),
+  result: schema.object({ ...entityShape, components: values }) as never,
+  handle({ entity, components }, app) {
+    const w = app.world as WorldData;
+    const e = resolve(w, entity, "entity");
+    const only = components?.map((name, i) => componentNamed(w, name, `components[${i}]`));
+    return { ...describe(w, e), components: readComponents(w, e, only) };
+  },
+};
+
+const worldQuery: InspectionMethod<Params<"world.query">, Result<"world.query">> = {
+  id: "world.query",
+  summary:
+    "Lists the Entities that have every `with` Component and no `without` one, a page at a time, with the selected Components.",
+  effect: "read",
+  params: schema.object({
+    with: names,
+    without: schema.optional(names),
+    select: schema.optional(schema.union(names, schema.literal("all"))),
+    limit: schema.optional(schema.integer()),
+    cursor: schema.optional(schema.string()),
+  }),
+  result: schema.object({
+    total: schema.integer(),
+    entities: schema.array(schema.object({ ...entityShape, components: values })),
+    next: schema.optional(schema.string()),
+  }) as never,
+  handle(params, app) {
+    const w = app.world as WorldData;
+    const list = (key: "with" | "without" | "select", names: readonly string[] = []) =>
+      names.map((name, i) => componentNamed(w, name, `${key}[${i}]`));
+    const all = list("with", params.with);
+    const none = list("without", params.without);
+    const select =
+      params.select === "all" ? undefined : list("select", params.select ?? params.with);
+    const matches: Entity[] = [];
+    for (const archetype of w.archetypes) {
+      if (!all.every((c) => archetype.has(c)) || none.some((c) => archetype.has(c))) continue;
+      for (const chunk of archetype.chunks)
+        matches.push(...chunk.entities.subarray(0, chunk.length));
+    }
+    // shortcut: the cursor is an offset, so a page shifts if the World changes between calls; follow the Change Feed for exact sync.
+    if (params.cursor !== undefined && !/^\d+$/.test(params.cursor)) {
+      throw invalid("cursor", "is not the next of an earlier page");
+    }
+    const from = Number(params.cursor ?? 0);
+    const to = from + (params.limit ?? 100);
+    const entities = matches.slice(from, to).map((e) => ({
+      ...describe(w, e),
+      components: readComponents(w, e, select),
+    }));
+    return to < matches.length
+      ? { total: matches.length, entities, next: String(to) }
+      : { total: matches.length, entities };
+  },
+};
+
+const worldGetResources: InspectionMethod<
+  Params<"world.get_resources">,
+  Result<"world.get_resources">
+> = {
+  id: "world.get_resources",
+  summary: "Reads Resources, all or the named ones, with every field.",
+  effect: "read",
+  params: schema.object({ resources: schema.optional(names) }),
+  result: schema.object({ resources: values }),
+  handle({ resources }, app) {
+    const w = app.world as WorldData;
+    const all = resources?.map((name, i) => resourceNamed(w, name, `resources[${i}]`)) ?? [
+      ...w.registry.entries(ResourceKind).map((e) => e.value),
+    ];
+    return {
+      resources: Object.fromEntries(
+        all.map((r) => [r.id, encode(r, w.resource(r as never), (x) => x)]),
+      ),
+    };
+  },
+};
+
+const worldInsertResources: InspectionMethod<
+  Params<"world.insert_resources">,
+  Result<"world.insert_resources">
+> = {
+  id: "world.insert_resources",
+  summary: "Sets Resource values; omitted fields are zero.",
+  effect: "write",
+  params: schema.object({ resources: values }),
+  result: schema.object(applied),
+  handle({ resources }, app) {
+    const ops = Object.entries(resources).map(
+      ([resource, value]): WorldOp => ({ op: "set_resource", resource, value }),
+    );
+    const { inverse } = applyOps(app.world as WorldData, ops, () => "resources");
+    return { inverse, cursor: changeFeed(app.world).cursor() };
+  },
+};
+
+const worldWriteMessages: InspectionMethod<
+  Params<"world.write_messages">,
+  Result<"world.write_messages">
+> = {
+  id: "world.write_messages",
+  summary: "Writes Messages that Systems read in the next Step; omitted fields are zero.",
+  effect: "write",
+  params: schema.object({ message: schema.string(), values: schema.array(values) }),
+  result: schema.literal(null),
+  handle(params, app) {
+    const w = app.world as WorldData;
+    const m = named(w, MessageKind, "Message", params.message, "message");
+    const target = (ref: EntityRef, path: string) => resolve(w, ref, path);
+    const all = params.values.map((v, i) => decodeJson(m.fields, v, `values[${i}]`, target));
+    for (const value of all) w.messages.write(m, value);
+    return null;
+  },
+};
+
+const worldChanges: InspectionMethod<Params<"world.changes">, Result<"world.changes">> = {
+  id: "world.changes",
+  summary:
+    "Reads the Change Feed since a cursor: Entities spawned and despawned, Components inserted and removed, and Components that may hold new values.",
+  effect: "read",
+  params: schema.object({
+    since: schema.optional(schema.string()),
+    components: schema.optional(names),
+  }),
+  result: schema.object({
+    cursor: schema.string(),
+    structural: schema.array(
+      schema.object({
+        kind: schema.enum("spawn", "despawn", "insert", "remove"),
+        entity: schema.integer(),
+        components: names,
+      }),
+    ),
+    changed: schema.array(schema.object({ entity: schema.integer(), components: names })),
+  }),
+  handle({ since, components }, app) {
+    const w = app.world as WorldData;
+    const only = components?.map((name, i) => componentNamed(w, name, `components[${i}]`));
+    const feed = changeFeed(w);
+    if (since === undefined) return { cursor: feed.cursor(), structural: [], changed: [] };
+    return feed.read(since, only, "since");
+  },
+};
+
+/** The `world.*` Inspection Methods. */
+export const worldMethods: readonly InspectionMethod<never, unknown>[] = [
+  worldHashMethod,
+  worldApply,
+  worldSpawnEntity,
+  single("despawn", "world.despawn_entity", "Despawns an Entity and its descendants."),
+  single("insert", "world.insert_components", "Inserts Components, or replaces their values."),
+  single("remove", "world.remove_components", "Removes Components the Entity has."),
+  single(
+    "mutate",
+    "world.mutate_components",
+    "Changes Components the Entity has by a JSON Merge Patch of each value.",
+  ),
+  worldGetComponents,
+  worldQuery,
+  worldGetResources,
+  worldInsertResources,
+  worldWriteMessages,
+  worldChanges,
+] as never;

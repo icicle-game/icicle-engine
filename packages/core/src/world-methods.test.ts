@@ -1,0 +1,298 @@
+import { expect, test } from "vitest";
+import { createApp } from "./app.ts";
+import { ComponentKind, component, entity, enumOf, f32, u32, vec3f } from "./component.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
+import { MessageKind, message } from "./message.ts";
+import { definePlugin } from "./plugin.ts";
+import { createInspectionClient, type IcicleError } from "./protocol-client.ts";
+import { Update } from "./schedule.ts";
+import { readMessages, system } from "./system.ts";
+
+const Health = component("game.Health", 1, { hp: f32, max: u32 });
+const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
+const Target = component("game.Target", 1, { of: entity });
+const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
+
+function connect() {
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      for (const c of [Health, Mood, Target, Body]) app.add(ComponentKind, c);
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  return { app, client: createInspectionClient(serveInspection(app)) };
+}
+
+test("applying the inverse of a spawn brings the World Hash back", async () => {
+  const { client } = connect();
+  const before = await client.call("world.hash");
+  const spawned = await client.call("world.spawn_entity", {
+    sceneId: "probe",
+    components: { "game.Health": { hp: 3 } },
+  });
+  expect(spawned).toMatchObject({ entity: expect.any(Number), sceneId: "probe" });
+  expect((await client.call("world.hash")).hash).not.toBe(before.hash);
+
+  await client.call("world.apply", { ops: spawned.inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("undoing a despawn respawns the whole subtree, children attached to their respawned parents", async () => {
+  const { client } = connect();
+  await client.call("world.spawn_entity", { components: { "game.Health": { hp: 1 } } });
+  const before = await client.call("world.hash");
+  const { results } = await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 2 } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~1" }, "game.Mood": {} } },
+    ],
+  });
+  const middle = await client.call("world.hash");
+
+  const despawned = await client.call("world.despawn_entity", { entity: "player" });
+  expect(despawned).toMatchObject({ entity: results[0]?.entity, sceneId: "player" });
+  expect(despawned.inverse).toEqual([
+    { op: "spawn", components: { "game.Health": { hp: 2, max: 0 }, "icicle.SceneId": "player" } },
+    { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } } },
+    {
+      op: "spawn",
+      components: { "game.Mood": { mood: "calm" }, "icicle.ChildOf": { parent: "~1" } },
+    },
+  ]);
+  expect((await client.call("world.hash")).hash).toBe(before.hash);
+
+  await client.call("world.apply", { ops: despawned.inverse });
+  expect(await client.call("world.hash")).toEqual(middle);
+});
+
+test("inverses of insert, mutate and remove restore old values and drop Required Components that came along", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", {
+    sceneId: "rock",
+    components: { "game.Mood": { mood: "angry" } },
+  });
+  const read = async () => (await client.call("world.get_components", { entity })).components;
+  const start = await client.call("world.hash");
+  const undo: unknown[] = [];
+
+  const inserted = await client.call("world.insert_components", {
+    entity: "rock",
+    components: { "game.Body": { at: [1, 2, 3] }, "game.Mood": {} },
+  });
+  expect(inserted.inverse).toEqual([
+    {
+      op: "remove",
+      entity: "rock",
+      components: ["game.Health", "game.Body"],
+      expect: {
+        "game.Health": { hp: 0, max: 0 },
+        "game.Body": { at: [1, 2, 3] },
+        "game.Mood": { mood: "calm" },
+      },
+    },
+    { op: "insert", entity: "rock", components: { "game.Mood": { mood: "angry" } } },
+  ]);
+  undo.unshift(inserted.inverse);
+
+  const mutated = await client.call("world.mutate_components", {
+    entity: "rock",
+    components: { "game.Health": { max: 7 }, "game.Body": { at: [0, 0.1, 0] } },
+  });
+  expect(await read()).toMatchObject({
+    "game.Health": { hp: 0, max: 7 },
+    "game.Body": { at: [0, 0.1, 0] },
+  });
+  undo.unshift(mutated.inverse);
+
+  const removed = await client.call("world.remove_components", {
+    entity,
+    components: ["game.Mood", "game.Target"],
+  });
+  expect(Object.keys(await read())).not.toContain("game.Mood");
+  undo.unshift(removed.inverse);
+
+  for (const ops of undo) await client.call("world.apply", { ops: ops as never });
+  expect(await client.call("world.hash")).toEqual(start);
+  expect(await read()).toMatchObject({ "game.Mood": { mood: "angry" } });
+});
+
+test("an op whose expect does not hold fails with icicle.conflict and the whole batch leaves no trace", async () => {
+  const { client } = connect();
+  const { entity, inverse } = await client.call("world.spawn_entity", {
+    components: { "game.Health": { hp: 3 } },
+  });
+  await client.call("world.mutate_components", {
+    entity,
+    components: { "game.Health": { hp: 4 } },
+  });
+  const before = await client.call("world.hash");
+
+  const error = await client
+    .call("world.apply", {
+      ops: [
+        { op: "spawn", components: { "game.Mood": {} } },
+        { op: "insert", entity, components: { "game.Mood": {} } },
+        ...inverse,
+      ],
+    })
+    .catch((e: unknown) => e);
+  expect(error).toMatchObject({
+    code: -32006,
+    kind: "icicle.conflict",
+    path: "ops[2].expect.game.Health",
+    details: { expected: { hp: 3, max: 0 }, actual: { hp: 4, max: 0 } },
+  });
+  expect(await client.call("world.hash")).toEqual(before);
+
+  const present = { entity, expect: { "game.Health": { hp: 4 }, "game.Mood": null } };
+  await client.call("world.despawn_entity", present);
+  await expect(client.call("world.hash")).resolves.not.toEqual(before);
+});
+
+test("an Entity number that is no longer alive fails with icicle.no_entity and a hint to use Scene Ids", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", { components: {} });
+  await client.call("world.despawn_entity", { entity });
+  const error = await client.call("world.despawn_entity", { entity }).catch((e: unknown) => e);
+  expect(error).toMatchObject({
+    code: -32002,
+    kind: "icicle.no_entity",
+    path: "entity",
+    hint: expect.stringContaining("Scene Id"),
+  });
+  await client.call("world.spawn_entity", { sceneId: "player", components: {} });
+  const named = await client.call("world.despawn_entity", { entity: "playr" }).catch((e) => e);
+  expect(named).toMatchObject({ kind: "icicle.no_entity", candidates: ["player"] });
+});
+
+test("values are checked before the World changes, with the path to the bad field or name", async () => {
+  const { client } = connect();
+  const before = await client.call("world.hash");
+  const fail = (params: object) =>
+    client.call("world.apply", params as never).catch((e: IcicleError) => e);
+
+  expect(
+    await fail({
+      ops: [
+        { op: "spawn", components: { "game.Health": { hp: 1 } } },
+        { op: "spawn", components: { "game.Health": { hp: 1 }, "game.Mood": { mood: "sad" } } },
+      ],
+    }),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "ops[1].components.game.Mood.mood" });
+  expect(await fail({ ops: [{ op: "spawn", components: { "game.Helth": {} } }] })).toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "ops[0].components.game.Helth",
+    candidates: ["game.Health"],
+  });
+  expect(
+    await fail({ ops: [{ op: "spawn", components: { "game.Target": { of: "x" } } }] }),
+  ).toMatchObject({ kind: "icicle.no_entity", path: "ops[0].components.game.Target.of" });
+  expect(await fail({ ops: [{ op: "spawn", sceneId: "a b", components: {} }] })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].sceneId",
+  });
+  expect(await fail({ ops: [{ op: "grow", entity: 1 }] })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].op",
+  });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("a Scene Id names one Entity: taking one that is in use fails with icicle.conflict", async () => {
+  const { client } = connect();
+  await client.call("world.spawn_entity", { sceneId: "player", components: {} });
+  const error = await client
+    .call("world.spawn_entity", { components: { "icicle.SceneId": "player" } })
+    .catch((e: unknown) => e);
+  expect(error).toMatchObject({ kind: "icicle.conflict", path: "components.icicle.SceneId" });
+});
+
+test("Resources read back as JSON and set_resource returns the old value as its inverse", async () => {
+  const { client } = connect();
+  const before = await client.call("world.get_resources", { resources: ["icicle.Rng"] });
+  expect(before).toEqual({ resources: { "icicle.Rng": { state: 0 } } });
+  const set = await client.call("world.insert_resources", {
+    resources: { "icicle.Rng": { state: 9 } },
+  });
+  expect(set.inverse).toEqual([
+    {
+      op: "set_resource",
+      resource: "icicle.Rng",
+      value: { state: 0 },
+      expect: { state: 9 },
+    },
+  ]);
+  await client.call("world.apply", { ops: set.inverse });
+  expect(await client.call("world.get_resources", { resources: ["icicle.Rng"] })).toEqual(before);
+  const all = await client.call("world.get_resources", {});
+  expect(Object.keys(all.resources)).toContain("icicle.Time");
+});
+
+test("world.query pages through matches in World order with the selected Components", async () => {
+  const { client } = connect();
+  const { results } = await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "a", components: { "game.Health": { hp: 1 } } },
+      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Mood": {} } },
+      { op: "spawn", components: { "game.Health": { hp: 3 } } },
+      { op: "spawn", components: { "game.Mood": {} } },
+    ],
+  });
+  const [a, b, c] = results.map((r) => r?.entity);
+  const page = await client.call("world.query", { with: ["game.Health"], limit: 2 });
+  expect(page).toEqual({
+    total: 3,
+    entities: [
+      { entity: a, sceneId: "a", components: { "game.Health": { hp: 1, max: 0 } } },
+      { entity: b, components: { "game.Health": { hp: 2, max: 0 } } },
+    ],
+    next: "2",
+  });
+  expect(
+    await client.call("world.query", { with: ["game.Health"], limit: 2, cursor: page.next }),
+  ).toEqual({
+    total: 3,
+    entities: [{ entity: c, components: { "game.Health": { hp: 3, max: 0 } } }],
+  });
+  const moody = await client.call("world.query", {
+    with: [],
+    without: ["game.Health"],
+    select: "all",
+  });
+  expect(moody.entities).toEqual([
+    { entity: results[3]?.entity, components: { "game.Mood": { mood: "calm" } } },
+  ]);
+  const ids = await client.call("world.query", { with: [], select: ["icicle.SceneId"] });
+  expect(ids.entities.map((e) => e.components)).toEqual([{ "icicle.SceneId": "a" }, {}, {}, {}]);
+});
+
+test("messages written between Steps reach Systems in the next Step", async () => {
+  const Hit = message("game.Hit", { damage: u32 });
+  const seen: number[] = [];
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(MessageKind, Hit);
+      app.addSystems(Update, [
+        system("game.read", { hits: readMessages(Hit) }, ({ hits }) => {
+          for (const hit of hits) seen.push(hit.damage);
+        }),
+      ]);
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.write_messages", {
+    message: "game.Hit",
+    values: [{ damage: 3 }, {}],
+  });
+  const bad = await client
+    .call("world.write_messages", { message: "game.Hit", values: [{ damage: -1 }] })
+    .catch((e: unknown) => e);
+  expect(bad).toMatchObject({ kind: "icicle.invalid_params", path: "values[0].damage" });
+  app.step(1 / 60);
+  expect(seen).toEqual([3, 0]);
+});

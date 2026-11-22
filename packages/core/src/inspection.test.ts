@@ -1,11 +1,13 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
+import { ComponentKind, component, enumOf, f32, u32, vec3f } from "./component.ts";
 import {
   InspectionMethodKind,
   InspectionPlugin,
   inspectionMethod,
   serveInspection,
 } from "./inspection.ts";
+import { MessageKind, message } from "./message.ts";
 import { definePlugin, type PluginRef } from "./plugin.ts";
 import { createInspectionClient, IcicleError, type InspectionClient } from "./protocol-client.ts";
 import type { AppBuildError } from "./registry.ts";
@@ -75,14 +77,9 @@ test("rpc.discover describes every method as OpenRPC, sorted by name whatever th
   const a = await connect([late, InspectionPlugin, game]).client.call("rpc.discover");
   const b = await connect([game, late, InspectionPlugin]).client.call("rpc.discover");
   expect(a).toEqual(b);
-  expect(a.methods.map((m) => m.name)).toEqual([
-    "app.info",
-    "game.add",
-    "game.reset",
-    "log.read",
-    "perf.read",
-    "rpc.discover",
-  ]);
+  const names = a.methods.map((m) => m.name);
+  expect(names).toEqual(names.toSorted());
+  expect(names.slice(0, 3)).toEqual(["app.info", "game.add", "game.reset"]);
   const shown = ["game.add", "game.reset", "rpc.discover"];
   expect({ ...a, methods: a.methods.filter((m) => shown.includes(m.name)) }).toEqual({
     openrpc: "1.3.2",
@@ -255,6 +252,60 @@ test("a method that throws answers with its IcicleError, or icicle.method_failed
     kind: "icicle.method_failed",
     message: 'Method "game.broken" failed: x is undefined',
   });
+});
+
+test("registry.schema gives the JSON Schema of each Component, Resource and Message with defaults", async () => {
+  const Health = component("game.Health", 2, { hp: f32, mood: enumOf("calm", "angry") });
+  const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
+  const Hit = message("game.Hit", { damage: u32 });
+  const kinds = definePlugin({
+    name: "game.kinds",
+    build: (app) =>
+      void app.add(ComponentKind, Health).add(ComponentKind, Body).add(MessageKind, Hit),
+  });
+  const { client } = connect([InspectionPlugin, kinds]);
+  const { components, resources, messages } = await client.call("registry.schema");
+  expect(components["game.Body"]).toEqual({
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: "game.Body",
+    type: "object",
+    properties: {
+      at: {
+        type: "array",
+        items: { type: "number" },
+        minItems: 3,
+        maxItems: 3,
+        default: [0, 0, 0],
+      },
+    },
+    additionalProperties: false,
+    "x-icicle": {
+      version: 1,
+      object: false,
+      derived: false,
+      tag: false,
+      requires: ["game.Health"],
+    },
+  });
+  expect(components["game.Health"]).toMatchObject({
+    properties: { mood: { enum: ["calm", "angry"], default: "calm" } },
+  });
+  expect(components["icicle.SceneId"]).toMatchObject({ "x-icicle": { object: true } });
+  expect(resources["icicle.Rng"]).toMatchObject({
+    properties: { state: { type: "integer", default: 0 } },
+    "x-icicle": { version: 1, object: false, state: true },
+  });
+  expect(resources["icicle.Hierarchy"]).toMatchObject({ "x-icicle": { state: false } });
+  expect(messages["game.Hit"]).toMatchObject({
+    title: "game.Hit",
+    properties: { damage: { type: "integer", default: 0 } },
+  });
+});
+
+test("registry.report and schedule.report are the App's own reports", async () => {
+  const { app, client } = connect();
+  expect(await client.call("registry.report")).toEqual(app.registryReport());
+  expect(await client.call("schedule.report")).toEqual(app.scheduleReport());
 });
 
 test("an App without the Inspection Protocol Plugin cannot be served", () => {

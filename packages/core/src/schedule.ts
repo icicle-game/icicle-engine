@@ -1,4 +1,6 @@
 import { hash64 } from "./hash.ts";
+import type { ScheduleReport } from "./protocol-client.ts";
+
 import {
   AppBuildError,
   type BuildIssue,
@@ -16,6 +18,8 @@ import {
   SystemKind,
   SystemSetKind,
 } from "./system.ts";
+
+export type { ScheduleReport } from "./protocol-client.ts";
 
 /** A named group of Systems that a Step runs as a whole, zero or more times. */
 export interface Schedule {
@@ -71,35 +75,6 @@ export interface FrozenSchedule {
   readonly id: string;
   /** In linear order. */
   readonly systems: readonly FrozenSystem[];
-}
-
-export interface ScheduleReport {
-  /** In the Step's main sequence. */
-  readonly schedules: readonly {
-    readonly id: string;
-    readonly systems: readonly {
-      readonly id: string;
-      readonly plugin: string;
-      /** The Plugin whose Override won, if any. */
-      readonly overriddenBy: string | null;
-      readonly enabled: boolean;
-      readonly sets: readonly string[];
-      readonly before: readonly string[];
-      readonly after: readonly string[];
-      readonly read: readonly string[];
-      readonly write: readonly string[];
-      readonly exclusive: boolean;
-      readonly pinned: boolean;
-      /** Whether it runs in Edit Mode. */
-      readonly edit: EditPolicy;
-    }[];
-    /** Pairs of enabled Systems whose Access conflicts; they run one after the other in linear order. */
-    readonly conflicts: readonly (readonly [string, string])[];
-    /** Conflicting pairs ordered only by registration order, not by any constraint. */
-    readonly ambiguities: readonly (readonly [string, string])[];
-  }[];
-  /** Changes whenever the frozen schedules would. */
-  readonly hash: string;
 }
 
 export type AmbiguityPolicy = "warn" | "error";

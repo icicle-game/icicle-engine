@@ -29,6 +29,215 @@ export interface InspectionMethods {
       timings: Record<string, Record<string, number>>;
     };
   };
+  "world.hash": {
+    params: Record<never, never>;
+    result: { frame: number; hash: string; uncovered: readonly string[] };
+  };
+  "world.query": {
+    params: {
+      /** Registered Component names every match has. */
+      with: readonly string[];
+      without?: readonly string[] | undefined;
+      /** Components to return values of; `with` by default. */
+      select?: readonly string[] | "all" | undefined;
+      /** 100 by default. */
+      limit?: number | undefined;
+      /** The `next` of the previous page. */
+      cursor?: string | undefined;
+    };
+    /** Matches in World iteration order; `next` is there when more remain. */
+    result: {
+      total: number;
+      entities: (EntityInfo & { components: ComponentValues })[];
+      next?: string;
+    };
+  };
+  "world.get_components": {
+    /** All of the Entity's Components by default; ones it lacks are left out. */
+    params: { entity: EntityRef; components?: readonly string[] | undefined };
+    result: EntityInfo & { components: ComponentValues };
+  };
+  "world.get_resources": {
+    /** Every Resource by default. */
+    params: { resources?: readonly string[] | undefined };
+    result: { resources: ComponentValues };
+  };
+  "world.apply": { params: { ops: readonly WorldOp[] }; result: Applied };
+  "world.spawn_entity": { params: OpParams<"spawn">; result: AppliedOne };
+  "world.insert_components": { params: OpParams<"insert">; result: AppliedOne };
+  "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
+  "world.mutate_components": { params: OpParams<"mutate">; result: AppliedOne };
+  "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
+  "world.insert_resources": {
+    params: { resources: ComponentValues };
+    result: Omit<Applied, "results">;
+  };
+  "world.write_messages": {
+    /** Systems read them in the next Step. */
+    params: { message: string; values: readonly JsonObject[] };
+    result: null;
+  };
+  "world.changes": {
+    /** Without `since`, returns no changes, only the cursor to read from next. */
+    params: { since?: string | undefined; components?: readonly string[] | undefined };
+    result: Changes;
+  };
+  "registry.schema": {
+    params: Record<never, never>;
+    /** JSON Schemas by registered name, with engine metadata under `x-icicle`. */
+    result: {
+      components: Readonly<Record<string, JsonObject>>;
+      resources: Readonly<Record<string, JsonObject>>;
+      messages: Readonly<Record<string, JsonObject>>;
+    };
+  };
+  "registry.report": { params: Record<never, never>; result: RegistryReport };
+  "schedule.report": { params: Record<never, never>; result: ScheduleReport };
+  "scene.schema": { params: Record<never, never>; result: JsonObject };
+  "scene.save": {
+    params: Record<never, never>;
+    result: { scene: Scene; uncovered: readonly string[] };
+  };
+  "scene.load": {
+    /** `replace` despawns every Entity first; `additive` fails on a Scene Id the World already has. */
+    params: { scene: Scene; mode: "replace" | "additive" };
+    /** The spawned Entities in file order. */
+    result: { entities: number[] };
+  };
+}
+
+/**
+ * An Entity in params: its number in this run, or its Scene Id. In `world.apply`, `~<k>` is the
+ * Entity that `ops[k]` of the same batch spawned.
+ */
+export type EntityRef = number | string;
+
+/** An Entity in results: its number in this run and its Scene Id, if it has one. */
+export interface EntityInfo {
+  readonly entity: number;
+  readonly sceneId?: string;
+}
+
+/** Values by registered name; `entity` fields are Entity numbers, and on input also EntityRefs. */
+export type ComponentValues = Readonly<Record<string, JsonValue>>;
+
+/**
+ * One write of `world.apply`. With `expect`, the op fails with `icicle.conflict` unless each named
+ * Component holds the given fields (`{}`: just present; `null`: absent), or the Resource does.
+ */
+export type WorldOp =
+  | { readonly op: "spawn"; readonly components: ComponentValues; readonly sceneId?: string }
+  | { readonly op: "despawn"; readonly entity: EntityRef; readonly expect?: ComponentValues }
+  | {
+      readonly op: "insert";
+      readonly entity: EntityRef;
+      /** Omitted fields are zero. */
+      readonly components: ComponentValues;
+      readonly expect?: ComponentValues;
+    }
+  | {
+      readonly op: "remove";
+      readonly entity: EntityRef;
+      readonly components: readonly string[];
+      readonly expect?: ComponentValues;
+    }
+  | {
+      readonly op: "mutate";
+      readonly entity: EntityRef;
+      /** A JSON Merge Patch of each Component's value. */
+      readonly components: ComponentValues;
+      readonly expect?: ComponentValues;
+    }
+  | {
+      readonly op: "set_resource";
+      readonly resource: string;
+      readonly value: JsonValue;
+      readonly expect?: JsonValue;
+    };
+
+type OpParams<K extends WorldOp["op"]> = Omit<Extract<WorldOp, { op: K }>, "op">;
+
+/** What `world.apply` did. */
+export interface Applied {
+  /** By op: the Entity it wrote to, or null for a Resource. */
+  readonly results: readonly (EntityInfo | null)[];
+  /** Ops that undo the batch, each expecting the values the batch left. */
+  readonly inverse: readonly WorldOp[];
+  /** The Change Feed cursor right after the batch. */
+  readonly cursor: string;
+}
+
+/** What a single-op write did: `world.apply` with one op. */
+export type AppliedOne = EntityInfo & Omit<Applied, "results">;
+
+/** World changes since a cursor, in the order they happened. */
+export interface Changes {
+  readonly cursor: string;
+  readonly structural: readonly {
+    readonly kind: "spawn" | "despawn" | "insert" | "remove";
+    readonly entity: number;
+    readonly components: readonly string[];
+  }[];
+  /** Entities whose Components may hold new values; tracked per Chunk, so rows next to a write show up too. */
+  readonly changed: readonly { readonly entity: number; readonly components: readonly string[] }[];
+}
+
+export interface RegistryReport {
+  /** In registration order. */
+  readonly plugins: readonly {
+    readonly name: string;
+    readonly config: JsonObject;
+    readonly defaults: JsonObject;
+    readonly requires: readonly string[];
+    readonly provides: string | null;
+    readonly addedBy: string;
+  }[];
+  readonly kinds: readonly { readonly id: string; readonly verbs: readonly string[] }[];
+  readonly entries: readonly {
+    readonly kind: string;
+    readonly id: string;
+    readonly plugin: string;
+    readonly enabled: boolean;
+    readonly overriddenBy: string | null;
+    /** The replacing value's own id, when it differs from the entry's. */
+    readonly replacement?: string;
+    readonly before: readonly string[];
+    readonly after: readonly string[];
+  }[];
+  readonly executor: "single";
+  /** Provider of each Backend contract. */
+  readonly backends: Readonly<Record<string, string>>;
+  /** Changes whenever the resolved Plugins, their configs or the Registry would. */
+  readonly hash: string;
+}
+
+export interface ScheduleReport {
+  /** In the Step's main sequence. */
+  readonly schedules: readonly {
+    readonly id: string;
+    readonly systems: readonly {
+      readonly id: string;
+      readonly plugin: string;
+      /** The Plugin whose Override won, if any. */
+      readonly overriddenBy: string | null;
+      readonly enabled: boolean;
+      readonly sets: readonly string[];
+      readonly before: readonly string[];
+      readonly after: readonly string[];
+      readonly read: readonly string[];
+      readonly write: readonly string[];
+      readonly exclusive: boolean;
+      readonly pinned: boolean;
+      /** Whether it runs in Edit Mode. */
+      readonly edit: "run" | "skip";
+    }[];
+    /** Pairs of enabled Systems whose Access conflicts; they run one after the other in linear order. */
+    readonly conflicts: readonly (readonly [string, string])[];
+    /** Conflicting pairs ordered only by registration order, not by any constraint. */
+    readonly ambiguities: readonly (readonly [string, string])[];
+  }[];
+  /** Changes whenever the frozen schedules would. */
+  readonly hash: string;
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
@@ -42,6 +251,29 @@ export interface LogRecord {
   readonly source: string;
   readonly msg: string;
   readonly data?: unknown;
+}
+
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
+export interface JsonObject {
+  readonly [key: string]: JsonValue;
+}
+
+/** One Entity of a Scene: its Scene Id, or `~<rank>` for an Entity without one. */
+export interface SceneEntity {
+  readonly id: string;
+  /** Values by registered Component name. */
+  readonly components: Readonly<Record<string, JsonValue>>;
+}
+
+/** A Scene file's contents; Entities are listed in the order they spawn. */
+export interface Scene {
+  readonly format: "icicle.scene@1";
+  /** The version of each Component the file uses. */
+  readonly components: Readonly<Record<string, number>>;
+  readonly resourceVersions?: Readonly<Record<string, number>>;
+  /** State Resource values by registered name. */
+  readonly resources?: Readonly<Record<string, JsonValue>>;
+  readonly entities: readonly SceneEntity[];
 }
 
 /** What `rpc.discover` returns: an OpenRPC 1.3 document with methods sorted by name. */

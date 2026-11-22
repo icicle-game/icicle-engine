@@ -149,7 +149,7 @@ test("a failing call records its error, fails its expect and the run goes on", a
   const report = await runScript(app, {
     format: "icicle.run@1",
     steps: [
-      { frame: 1, call: "world.hash", expect: { hash: "00" } },
+      { frame: 1, call: "game.nope", expect: { hash: "00" } },
       { frame: 1, call: "game.frame", params: { nope: 1 } },
       { frame: 2, call: "game.frame", expect: { frame: 2 } },
     ],
@@ -160,11 +160,11 @@ test("a failing call records its error, fails its expect and the run goes on", a
       {
         index: 0,
         frame: 1,
-        call: "world.hash",
+        call: "game.nope",
         error: {
           code: -32601,
           kind: "icicle.method_not_found",
-          message: 'Method "world.hash" is not registered.',
+          message: 'Method "game.nope" is not registered.',
           hint: "Call rpc.discover to list every method.",
           candidates: [],
         },

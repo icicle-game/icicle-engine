@@ -28,12 +28,13 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "number",
         },
         "flags": {
+          "default": 0,
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
         },
         "friction": {
-          "default": 0.2,
+          "default": 0.20000000298023224,
           "type": "number",
         },
         "halfExtents": {
@@ -70,9 +71,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "number",
         },
         "restitution": {
+          "default": 0,
           "type": "number",
         },
         "shape": {
+          "default": "box",
           "enum": [
             "box",
             "sphere",
@@ -86,6 +89,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -119,12 +123,13 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "number",
         },
         "flags": {
+          "default": 0,
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
         },
         "friction": {
-          "default": 0.2,
+          "default": 0.20000000298023224,
           "type": "number",
         },
         "halfExtents": {
@@ -160,9 +165,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "number",
         },
         "restitution": {
+          "default": 0,
           "type": "number",
         },
         "shape": {
+          "default": "circle",
           "enum": [
             "circle",
             "box",
@@ -171,11 +178,46 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           ],
         },
         "vertexCount": {
+          "default": 0,
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
         },
         "vertices": {
+          "default": [
+            [
+              0,
+              0,
+            ],
+            [
+              0,
+              0,
+            ],
+            [
+              0,
+              0,
+            ],
+            [
+              0,
+              0,
+            ],
+            [
+              0,
+              0,
+            ],
+            [
+              0,
+              0,
+            ],
+            [
+              0,
+              0,
+            ],
+            [
+              0,
+              0,
+            ],
+          ],
           "items": {
             "items": {
               "type": "number",
@@ -194,6 +236,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -287,6 +330,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "force": {
+          "default": [
+            0,
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -295,6 +343,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "array",
         },
         "torque": {
+          "default": [
+            0,
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -308,6 +361,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -327,6 +381,10 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "force": {
+          "default": [
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -335,6 +393,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "array",
         },
         "torque": {
+          "default": 0,
           "type": "number",
         },
       },
@@ -343,6 +402,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -362,6 +422,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "angular": {
+          "default": [
+            0,
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -370,6 +435,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "array",
         },
         "linear": {
+          "default": [
+            0,
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -383,6 +453,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -402,9 +473,14 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "angular": {
+          "default": 0,
           "type": "number",
         },
         "linear": {
+          "default": [
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -418,6 +494,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -471,6 +548,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": true,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -511,7 +589,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "angularDamping": {
-          "default": 0.05,
+          "default": 0.05000000074505806,
           "type": "number",
         },
         "flags": {
@@ -525,6 +603,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "number",
         },
         "kind": {
+          "default": "static",
           "enum": [
             "static",
             "dynamic",
@@ -532,10 +611,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           ],
         },
         "linearDamping": {
-          "default": 0.05,
+          "default": 0.05000000074505806,
           "type": "number",
         },
         "mass": {
+          "default": 0,
           "type": "number",
         },
       },
@@ -544,6 +624,10 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [
+          "icicle.Velocity",
+          "icicle.PhysicsHandle",
+        ],
         "tag": false,
         "version": 1,
       },
@@ -567,7 +651,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "angularDamping": {
-          "default": 0.05,
+          "default": 0.05000000074505806,
           "type": "number",
         },
         "flags": {
@@ -581,6 +665,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "number",
         },
         "kind": {
+          "default": "static",
           "enum": [
             "static",
             "dynamic",
@@ -588,10 +673,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           ],
         },
         "linearDamping": {
-          "default": 0.05,
+          "default": 0.05000000074505806,
           "type": "number",
         },
         "mass": {
+          "default": 0,
           "type": "number",
         },
       },
@@ -600,6 +686,10 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [
+          "icicle.Velocity2D",
+          "icicle.PhysicsHandle",
+        ],
         "tag": false,
         "version": 1,
       },
@@ -619,6 +709,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "angular": {
+          "default": [
+            0,
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -627,6 +722,11 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
           "type": "array",
         },
         "linear": {
+          "default": [
+            0,
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -640,6 +740,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },
@@ -659,9 +760,14 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "additionalProperties": false,
       "properties": {
         "angular": {
+          "default": 0,
           "type": "number",
         },
         "linear": {
+          "default": [
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -675,6 +781,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "x-icicle": {
         "derived": false,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 1,
       },

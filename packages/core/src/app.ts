@@ -13,6 +13,8 @@ import {
   type ResolvedPlugin,
   resolvePlugins,
 } from "./plugin.ts";
+import type { RegistryReport } from "./protocol-client.ts";
+
 import { MAX_TICK_AGE } from "./query.ts";
 import { createRegistryBuilder, type Registry } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
@@ -32,6 +34,8 @@ import { bindParams, resourceCursor, SystemKind } from "./system.ts";
 import { FixedTime, Rng, Time } from "./time.ts";
 import { createWorld, type World, type WorldData } from "./world.ts";
 
+export type { RegistryReport } from "./protocol-client.ts";
+
 export interface AppOptions {
   /** Root Plugins, Plugin Groups and Backend contract ids, in order. */
   readonly plugins: readonly PluginRef[];
@@ -50,35 +54,6 @@ export interface AppOptions {
 
 /** Edit Mode edits a World; Play Mode runs the game. */
 export type AppMode = "edit" | "play";
-
-export interface RegistryReport {
-  /** In registration order. */
-  readonly plugins: readonly {
-    readonly name: string;
-    readonly config: JsonObject;
-    readonly defaults: JsonObject;
-    readonly requires: readonly string[];
-    readonly provides: string | null;
-    readonly addedBy: string;
-  }[];
-  readonly kinds: readonly { readonly id: string; readonly verbs: readonly string[] }[];
-  readonly entries: readonly {
-    readonly kind: string;
-    readonly id: string;
-    readonly plugin: string;
-    readonly enabled: boolean;
-    readonly overriddenBy: string | null;
-    /** The replacing value's own id, when it differs from the entry's. */
-    readonly replacement?: string;
-    readonly before: readonly string[];
-    readonly after: readonly string[];
-  }[];
-  readonly executor: "single";
-  /** Provider of each Backend contract. */
-  readonly backends: Readonly<Record<string, string>>;
-  /** Changes whenever the resolved Plugins, their configs or the Registry would. */
-  readonly hash: string;
-}
 
 /** An engine instance: the caller owns it and advances it with `step`. */
 export interface App {

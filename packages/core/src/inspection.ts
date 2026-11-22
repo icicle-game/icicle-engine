@@ -1,11 +1,22 @@
 import type { App } from "./app.ts";
-import type { JsonObject } from "./component.ts";
+import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
 import { logRead } from "./log.ts";
+import { MessageKind } from "./message.ts";
 import { entityCount, PerfCounterKind, perfRead } from "./perf.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
-import { IcicleError, type OpenRpcDocument, type Send } from "./protocol-client.ts";
+import {
+  IcicleError,
+  type InspectionMethods,
+  type OpenRpcDocument,
+  type RegistryReport,
+  type ScheduleReport,
+  type Send,
+} from "./protocol-client.ts";
 import { closest, defineKind, type Kind } from "./registry.ts";
+import { ResourceKind } from "./resource.ts";
+import { sceneMethods } from "./scene.ts";
 import { type Schema, schema } from "./schema.ts";
+import { worldMethods } from "./world-methods.ts";
 
 /** What calling a method may do: read state, write World or asset data, or control how the App runs. */
 export type Effect = "read" | "write" | "control";
@@ -67,6 +78,15 @@ export const InspectionPlugin: Plugin = definePlugin({
       .add(InspectionMethodKind, logRead)
       .add(InspectionMethodKind, perfRead)
       .add(PerfCounterKind, entityCount);
+    for (const m of [
+      registrySchema,
+      registryReport,
+      scheduleReport,
+      ...worldMethods,
+      ...sceneMethods,
+    ]) {
+      app.add(InspectionMethodKind, m);
+    }
   },
 });
 
@@ -117,6 +137,55 @@ export interface ServeOptions {
   /** Refuses `write` and `control` methods with `icicle.forbidden`. */
   readonly readOnly?: boolean;
 }
+
+const schemas = schema.raw<Record<string, JsonObject>>({
+  type: "object",
+  additionalProperties: { type: "object" },
+});
+const registrySchema: InspectionMethod<
+  InspectionMethods["registry.schema"]["params"],
+  InspectionMethods["registry.schema"]["result"]
+> = {
+  id: "registry.schema",
+  summary: "Gives the JSON Schema of every registered Component, Resource and Message by name.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({ components: schemas, resources: schemas, messages: schemas }),
+  handle(_, app) {
+    const byId = <T extends { readonly id: string }>(kind: Kind<T>, of: (x: T) => JsonObject) =>
+      Object.fromEntries(app.registry.entries(kind).map((e) => [e.id, of(e.value)]));
+    return {
+      components: byId(ComponentKind, jsonSchema),
+      resources: byId(ResourceKind, (r) => ({
+        ...(r.object
+          ? { $schema: "https://json-schema.org/draft/2020-12/schema", title: r.id }
+          : fieldsSchema(r.id, r.fields)),
+        "x-icicle": { version: r.version, object: r.object, state: r.state },
+      })),
+      messages: byId(MessageKind, (m) => fieldsSchema(m.id, m.fields)),
+    };
+  },
+};
+
+const report = schema.raw<never>({ type: "object" });
+const registryReport: InspectionMethod<Record<never, never>, RegistryReport> = {
+  id: "registry.report",
+  summary:
+    "Gives the Registry Report: resolved Plugins and their configs, and every Registry Entry.",
+  effect: "read",
+  params: schema.object({}),
+  result: report,
+  handle: (_, app) => app.registryReport(),
+};
+const scheduleReport: InspectionMethod<Record<never, never>, ScheduleReport> = {
+  id: "schedule.report",
+  summary:
+    "Gives the Schedule Report: each Schedule's Systems in order, their Access and conflicts.",
+  effect: "read",
+  params: schema.object({}),
+  result: report,
+  handle: (_, app) => app.scheduleReport(),
+};
 
 /** Answers JSON-RPC 2.0 messages for `app`; every transport passes its messages through this. */
 export function serveInspection(app: App, { readOnly = false }: ServeOptions = {}): Send {

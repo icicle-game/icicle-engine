@@ -27,17 +27,9 @@ const call = (path: string, method: string) =>
 test("an agent outside the browser calls rpc.discover on an App in the page through the Relay", async () => {
   const { status, body } = await call("/__icicle/rpc/a", "rpc.discover");
   expect(status).toBe(200);
-  expect(body.result?.methods?.map((m) => m.name)).toEqual([
-    "app.info",
-    "app.pause",
-    "app.resume",
-    "app.step",
-    "fixture.host",
-    "fixture.name",
-    "log.read",
-    "perf.read",
-    "rpc.discover",
-  ]);
+  expect(body.result?.methods?.map((m) => m.name)).toEqual(
+    expect.arrayContaining(["fixture.host", "fixture.name", "rpc.discover"]),
+  );
 });
 
 test("the Relay routes by appId to the right one of the page's two Apps", async () => {

@@ -7,6 +7,7 @@ import {
   type Field,
   type Fields,
   f32,
+  type JsonObject,
   type JsonValue,
   type Layout,
   type ObjectComponent,
@@ -15,18 +16,26 @@ import {
 } from "./component.ts";
 import { createHasher } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
+import type { InspectionMethod } from "./inspection.ts";
+import {
+  IcicleError,
+  type InspectionMethods,
+  type Scene,
+  type SceneEntity,
+} from "./protocol-client.ts";
 import type { Registry } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
+import { schema } from "./schema.ts";
 import type { World, WorldData } from "./world.ts";
 
 /** Never alive: an index this high is never allocated. */
-const NO_ENTITY = Number.MAX_SAFE_INTEGER;
+export const NO_ENTITY: number = Number.MAX_SAFE_INTEGER;
 
 /**
  * Applies `leaf` to every scalar of a field's value. The World Hash, saving and loading each
  * translate values that only hold within one run, such as Entities, here, keyed by field type.
  */
-const mapLeaves = (
+export const mapLeaves = (
   field: Field<unknown>,
   value: unknown,
   leaf: (field: Field<unknown>, value: unknown) => unknown,
@@ -162,27 +171,11 @@ export const SceneId: ObjectComponent<string> = objectComponent<string>("icicle.
   serialize: { save: (id) => id, load: (json) => json as string },
 });
 
-/** One Entity of a Scene: its Scene Id, or `~<rank>` for an Entity without one. */
-export interface SceneEntity {
-  readonly id: string;
-  /** Values by registered Component name. */
-  readonly components: Readonly<Record<string, JsonValue>>;
-}
-
-/** A Scene file's contents; Entities are listed in the order they spawn. */
-export interface Scene {
-  readonly format: "icicle.scene@1";
-  /** The version of each Component the file uses. */
-  readonly components: Readonly<Record<string, number>>;
-  readonly resourceVersions?: Readonly<Record<string, number>>;
-  /** State Resource values by registered name. */
-  readonly resources?: Readonly<Record<string, JsonValue>>;
-  readonly entities: readonly SceneEntity[];
-}
+export type { Scene, SceneEntity } from "./protocol-client.ts";
 
 // shortcut: JSON text drops -0 and cannot hold NaN or infinities, so such f32 values do not survive a Scene file; encode them as strings if games need them.
 /** The shortest decimal that reads back as the same f32. */
-const shortestF32 = (x: number): number => {
+export const shortestF32 = (x: number): number => {
   for (let digits = 1; digits < 9; digits++) {
     const y = Number(x.toPrecision(digits));
     if (Object.is(Math.fround(y), x)) return y;
@@ -276,16 +269,79 @@ export class SceneError extends Error {
 const fail = (path: string, message: string): never => {
   throw new SceneError(path, message);
 };
-const isObject = (v: unknown): v is Record<string, unknown> =>
+export const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-const sceneIdPattern = /^[A-Za-z0-9_.:/-]+$/;
+export const sceneIdPattern: RegExp = /^[A-Za-z0-9_.:/-]+$/;
+
+/**
+ * Checks the JSON of a value with these fields and returns the value to write; fields it leaves
+ * out stay out. `entityOf` turns each Entity leaf into the Entity to write. Throws SceneError.
+ */
+export function decodeFields(
+  fields: Fields,
+  json: unknown,
+  path: string,
+  entityOf: (v: unknown, path: string) => unknown,
+): Record<string, unknown> {
+  const leaf = (f: Field<unknown>, v: unknown, at: string): unknown => {
+    const { json } = f;
+    if (f === entity) return entityOf(v, at);
+    if (Array.isArray(json.enum)) {
+      return json.enum.includes(v as JsonValue) ? v : fail(at, `must be one of ${json.enum}`);
+    }
+    const ok =
+      json.type === "integer"
+        ? Number.isInteger(v) &&
+          (v as number) >= (json.minimum as number) &&
+          (v as number) <= (json.maximum as number)
+        : typeof v === "number" && Number.isFinite(v);
+    return ok
+      ? v
+      : fail(at, `must be ${json.type === "integer" ? "an integer in range" : "a number"}`);
+  };
+  const leaves = (f: Field<unknown>, v: unknown, at: string): unknown => {
+    const { of } = f;
+    if (!of) return leaf(f, v, at);
+    if (!Array.isArray(v) || v.length !== f.json.minItems) {
+      return fail(at, `must be an array of ${f.json.minItems}`);
+    }
+    return v.map((item, i) => leaves(of, item, `${at}[${i}]`));
+  };
+  if (!isObject(json)) return fail(path, "must be an object");
+  const value: Record<string, unknown> = {};
+  for (const [name, v] of Object.entries(json)) {
+    const field = fields[name] ?? fail(`${path}.${name}`, "is not a field");
+    value[name] = leaves(field, v, `${path}.${name}`);
+  }
+  return value;
+}
+
+/** Every Scene Id in the World and its Entity. */
+export function sceneIds(world: World): Map<string, Entity> {
+  const ids = new Map<string, Entity>();
+  for (const archetype of world.archetypes) {
+    if (!archetype.has(SceneId)) continue;
+    for (const chunk of archetype.chunks) {
+      const held = chunk.objects(SceneId) as string[];
+      for (let row = 0; row < chunk.length; row++) {
+        ids.set(held[row] as string, chunk.entities[row] as Entity);
+      }
+    }
+  }
+  return ids;
+}
 
 /**
  * Spawns the Scene's Entities in file order and sets its Resources; returns the Entities in
- * file order. In an empty World this restores the World Hash the Scene was saved with.
+ * file order. `replace` despawns every Entity first, which restores the World Hash the Scene was
+ * saved with; `additive` keeps them, and a Scene Id the World already has is an error.
  * The whole Scene is checked before the World changes; a SceneError says where it is wrong.
  */
-export function loadScene(world: World, scene: Scene): Entity[] {
+export function loadScene(
+  world: World,
+  scene: Scene,
+  mode: "replace" | "additive" = "additive",
+): Entity[] {
   const w = world as WorldData;
   if (!isObject(scene) || scene.format !== "icicle.scene@1") {
     fail("format", 'must be "icicle.scene@1"');
@@ -320,43 +376,18 @@ export function loadScene(world: World, scene: Scene): Entity[] {
 
   if (!Array.isArray(scene.entities)) fail("entities", "must be an array");
   const positions = new Map<string, number>();
+  const taken = mode === "additive" ? sceneIds(w) : new Map<string, Entity>();
   scene.entities.forEach((e: unknown, i) => {
     const id = isObject(e) ? e.id : undefined;
     if (typeof id !== "string" || !(sceneIdPattern.test(id) || /^~\d+$/.test(id))) {
       fail(`entities[${i}].id`, "must be a Scene Id of [A-Za-z0-9_.:/-] or ~<n>");
     }
     if (positions.has(id as string)) fail(`entities[${i}].id`, `repeats "${id}"`);
+    const owner = taken.get(id as string);
+    if (owner !== undefined) fail(`entities[${i}].id`, `already names Entity ${owner}`);
     positions.set(id as string, i);
   });
 
-  /** Checks one scalar; an Entity becomes its position in the file, or -1 for none. */
-  const leaf = (f: Field<unknown>, v: unknown, path: string): unknown => {
-    const { json } = f;
-    if (f === entity) {
-      if (v === null) return -1;
-      return positions.get(v as string) ?? fail(path, "must be the id of an Entity in the file");
-    }
-    if (Array.isArray(json.enum)) {
-      return json.enum.includes(v as JsonValue) ? v : fail(path, `must be one of ${json.enum}`);
-    }
-    const ok =
-      json.type === "integer"
-        ? Number.isInteger(v) &&
-          (v as number) >= (json.minimum as number) &&
-          (v as number) <= (json.maximum as number)
-        : typeof v === "number" && Number.isFinite(v);
-    return ok
-      ? v
-      : fail(path, `must be ${json.type === "integer" ? "an integer in range" : "a number"}`);
-  };
-  const leaves = (f: Field<unknown>, v: unknown, path: string): unknown => {
-    const { of } = f;
-    if (!of) return leaf(f, v, path);
-    if (!Array.isArray(v) || v.length !== f.json.minItems) {
-      return fail(path, `must be an array of ${f.json.minItems}`);
-    }
-    return v.map((item, i) => leaves(of, item, `${path}[${i}]`));
-  };
   /** The value to write, its Entities still positions in the file. */
   const decode = (
     [x, version]: [AnyComponent | AnyResource, number],
@@ -367,13 +398,11 @@ export function loadScene(world: World, scene: Scene): Entity[] {
     for (let v = version; v < x.version; v++)
       json = (x as AnyComponent).migrate[v]?.(json as never);
     if (x.object) return x.serialize?.load(json as JsonValue);
-    if (!isObject(json)) return fail(path, "must be an object");
-    const value: Record<string, unknown> = {};
-    for (const [name, v] of Object.entries(json)) {
-      const field = x.fields[name] ?? fail(`${path}.${name}`, "is not a field");
-      value[name] = leaves(field, v, `${path}.${name}`);
-    }
-    return value;
+    return decodeFields(x.fields, json, path, (v, at) =>
+      v === null
+        ? -1
+        : (positions.get(v as string) ?? fail(at, "must be the id of an Entity in the file")),
+    );
   };
 
   const refers = (c: AnyComponent) => !c.object && Object.values(c.fields).some(refersToEntities);
@@ -396,6 +425,12 @@ export function loadScene(world: World, scene: Scene): Entity[] {
     },
   );
 
+  if (mode === "replace") {
+    const all = w.archetypes.flatMap((a) =>
+      a.chunks.flatMap((c) => [...c.entities.subarray(0, c.length)]),
+    );
+    for (const e of all) if (w.alive(e)) w.despawn(e);
+  }
   // Components that refer to Entities go in once every Entity exists, so a parent may come after its child.
   const spawned = plans.map(({ now }) => w.spawn(...(now as never[])));
   const resolve = (c: AnyComponent, value: unknown) =>
@@ -414,3 +449,109 @@ export function loadScene(world: World, scene: Scene): Entity[] {
   for (const [r, value] of values) w.insertResource(r as never, value as never);
   return spawned;
 }
+
+/** A field's JSON Schema as a Scene file holds it: Entities are Scene Ids, `~<n>` or null. */
+const sceneField = (field: Field<unknown>): JsonValue => {
+  if (field === entity) return { type: ["string", "null"] };
+  return field.of ? { ...field.json, items: sceneField(field.of) } : field.json;
+};
+
+/** JSON Schema 2020-12 of this App's Scene files, with every value at its current version. */
+export function sceneSchema(registry: Registry): JsonObject {
+  const { components, resources } = coverage(registry);
+  const saved = components.filter((c) => c !== SceneId);
+  const table = (
+    xs: readonly (AnyComponent | AnyResource)[],
+    of: (x: AnyComponent | AnyResource) => JsonValue,
+  ) => ({
+    type: "object",
+    properties: Object.fromEntries(xs.map((x) => [x.id, of(x)])),
+    additionalProperties: false,
+  });
+  const versions = (xs: readonly (AnyComponent | AnyResource)[]) =>
+    table(xs, (x) => ({ type: "integer", minimum: 1, maximum: x.version }));
+  // Fields that hold their default are left out, so none is required.
+  const value = (x: AnyComponent | AnyResource): JsonValue =>
+    x.object
+      ? {}
+      : {
+          type: "object",
+          properties: Object.fromEntries(
+            Object.entries(x.fields).map(([name, field]) => [name, sceneField(field)]),
+          ),
+          additionalProperties: false,
+        };
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: "icicle.scene@1",
+    type: "object",
+    required: ["format", "components", "entities"],
+    properties: {
+      format: { const: "icicle.scene@1" },
+      components: versions(saved),
+      resourceVersions: versions(resources),
+      resources: table(resources, value),
+      entities: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["id", "components"],
+          properties: {
+            id: { type: "string", pattern: "^([A-Za-z0-9_.:/-]+|~[0-9]+)$" },
+            components: table(saved, value),
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    additionalProperties: false,
+  };
+}
+
+type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
+type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
+const sceneJson = schema.raw<Scene>({ type: "object" }, (v, path) =>
+  isObject(v) ? undefined : { path, message: "must be an object" },
+);
+
+/** The `scene.*` Inspection Methods. */
+export const sceneMethods: readonly InspectionMethod<never, unknown>[] = [
+  {
+    id: "scene.schema",
+    summary: "Gives the JSON Schema of this App's Scene files.",
+    effect: "read",
+    params: schema.object({}),
+    result: schema.raw({ type: "object" }),
+    handle: (_, app) => sceneSchema(app.registry),
+  } satisfies InspectionMethod<Params<"scene.schema">, Result<"scene.schema">>,
+  {
+    id: "scene.save",
+    summary:
+      "Saves the World as Scene JSON, covering what the World Hash covers, and lists what it cannot cover.",
+    effect: "read",
+    params: schema.object({}),
+    result: schema.object({ scene: sceneJson, uncovered: schema.array(schema.string()) }),
+    handle: (_, app) => saveScene(app.world),
+  } satisfies InspectionMethod<Params<"scene.save">, Result<"scene.save">>,
+  {
+    id: "scene.load",
+    summary:
+      "Loads Scene JSON: replace despawns every Entity first, additive fails on a Scene Id already in use.",
+    effect: "write",
+    params: schema.object({ scene: sceneJson, mode: schema.enum("replace", "additive") }),
+    result: schema.object({ entities: schema.array(schema.integer()) }),
+    handle({ scene, mode }, app) {
+      const w = app.world as WorldData;
+      // Writes between Steps count as one System run, so change detection sees them.
+      w.tick = (w.tick + 1) >>> 0;
+      try {
+        return { entities: loadScene(w, scene, mode) };
+      } catch (e) {
+        if (!(e instanceof SceneError)) throw e;
+        const path = `scene.${e.path}`;
+        const message = `Invalid params: "${path}" ${e.message.slice(e.path.length + 1)}.`;
+        throw new IcicleError("icicle.invalid_params", message, { path });
+      }
+    },
+  } satisfies InspectionMethod<Params<"scene.load">, Result<"scene.load">>,
+] as never;

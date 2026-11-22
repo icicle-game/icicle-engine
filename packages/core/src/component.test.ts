@@ -69,11 +69,16 @@ test("a Component's JSON Schema describes each field and carries its version in 
       "additionalProperties": false,
       "properties": {
         "count": {
+          "default": 0,
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
         },
         "dir": {
+          "default": [
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -82,6 +87,10 @@ test("a Component's JSON Schema describes each field and carries its version in 
           "type": "array",
         },
         "ids": {
+          "default": [
+            0,
+            0,
+          ],
           "items": {
             "maximum": 4294967295,
             "minimum": 0,
@@ -92,25 +101,35 @@ test("a Component's JSON Schema describes each field and carries its version in 
           "type": "array",
         },
         "mode": {
+          "default": "idle",
           "enum": [
             "idle",
             "run",
           ],
         },
         "offset": {
+          "default": 0,
           "maximum": 2147483647,
           "minimum": -2147483648,
           "type": "integer",
         },
         "speed": {
+          "default": 0,
           "type": "number",
         },
         "target": {
+          "default": 0,
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer",
         },
         "xform": {
+          "default": [
+            0,
+            0,
+            0,
+            0,
+          ],
           "items": {
             "type": "number",
           },
@@ -124,6 +143,7 @@ test("a Component's JSON Schema describes each field and carries its version in 
       "x-icicle": {
         "derived": true,
         "object": false,
+        "requires": [],
         "tag": false,
         "version": 3,
       },
@@ -183,7 +203,7 @@ test("an Object Component carries optional typed hooks that save its value as JS
   expect(jsonSchema(Brain)).toEqual({
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: "game.Brain",
-    "x-icicle": { version: 2, tag: false, object: true, derived: false },
+    "x-icicle": { version: 2, tag: false, object: true, derived: false, requires: [] },
   });
 });
 
