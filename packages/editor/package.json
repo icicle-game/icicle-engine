@@ -10,5 +10,8 @@
     "@icicle-engine/core": "workspace:^",
     "@preact/signals": "catalog:",
     "preact": "catalog:"
+  },
+  "devDependencies": {
+    "vitest": "catalog:"
   }
 }

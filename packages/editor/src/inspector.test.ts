@@ -1,0 +1,57 @@
+// The test stands in for the Host: it builds an App and serves it to the Editor's client.
+import {
+  type Changes,
+  createApp,
+  createInspectionClient,
+  InspectionPlugin,
+  serveInspection,
+  TransformPlugin,
+} from "@icicle-engine/core";
+import { expect, test } from "vitest";
+import { inspector } from "./inspector.ts";
+
+test("the inspector shows the selected Entity's Components and follows other clients' writes to them", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const agent = createInspectionClient(serveInspection(app));
+  const updates: Promise<void>[] = [];
+  const editor = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(inspect.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  const inspect = inspector(editor);
+  await editor.call("rpc.subscribe", { method: "world.changes" });
+  const settled = () => Promise.all(updates.splice(0));
+
+  const { entity } = await agent.call("world.spawn_entity", {
+    components: { "icicle.Transform": { translation: [1, 2, 3] } },
+    sceneId: "crate",
+  });
+  await settled();
+  await inspect.select(entity);
+  expect(inspect.selected.value).toEqual({ entity, sceneId: "crate" });
+  expect(inspect.components.value["icicle.Transform"]).toMatchObject({ translation: [1, 2, 3] });
+
+  await agent.call("world.mutate_components", {
+    entity: "crate",
+    components: { "icicle.Transform": { translation: [4, 5, 6] } },
+  });
+  await settled();
+  expect(inspect.components.value["icicle.Transform"]).toMatchObject({ translation: [4, 5, 6] });
+
+  await agent.call("world.despawn_entity", { entity: "crate" });
+  await settled();
+  expect(inspect.selected.value).toBeUndefined();
+  expect(inspect.components.value).toEqual({});
+});
+
+test("selecting an Entity that is gone leaves nothing selected", async () => {
+  const app = createApp({ plugins: [InspectionPlugin] });
+  await app.start();
+  const inspect = inspector(createInspectionClient(serveInspection(app)));
+  await inspect.select(42);
+  expect(inspect.selected.value).toBeUndefined();
+});

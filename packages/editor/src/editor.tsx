@@ -1,9 +1,16 @@
 /** The Editor: a client of the Inspection Protocol like any agent, with a window onto the Project. */
 
-import { createInspectionClient, type Send } from "@icicle-engine/core/protocol-client";
+import {
+  type Changes,
+  createInspectionClient,
+  type Send,
+} from "@icicle-engine/core/protocol-client";
 import { type Signal, signal } from "@preact/signals";
 import { render } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { entityTree } from "./entity-tree.ts";
+import { inspector } from "./inspector.ts";
+import { InspectorPanel, type Session, TreePanel } from "./panels.tsx";
 
 export interface EditorOptions {
   /**
@@ -31,12 +38,35 @@ const css = `
 .icicle-editor [data-panel=viewport] { padding: 0; }
 .icicle-editor [data-panel=viewport] canvas { display: block; width: 100%; height: 100%; }
 .icicle-editor [data-panel=status] { color: var(--muted); }
+.icicle-editor [data-panel=status] [role=alert] { color: #e87b7b; margin-left: 1em; }
+.icicle-editor [data-panel=tree], .icicle-editor [data-panel=inspector] { overflow: auto; }
+.icicle-editor header { display: flex; gap: 4px; align-items: center; }
+.icicle-editor header h2 { flex: 1; }
+.icicle-editor ul { list-style: none; margin: 0; padding-left: 12px; }
+.icicle-editor .roots { padding: 0; min-height: 100%; }
+.icicle-editor li > button { border: 0; background: none; padding: 1px 4px; white-space: nowrap; }
+.icicle-editor li > button[aria-current=true] { background: #3d5a80; }
+.icicle-editor fieldset { border: 0; border-top: 1px solid var(--border); margin: 4px 0; padding: 4px 0; }
+.icicle-editor legend { display: flex; gap: 4px; width: 100%; padding: 0; }
+.icicle-editor .field { display: grid; grid-template-columns: 80px 1fr; gap: 4px; margin: 2px 0; }
+.icicle-editor .field > span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.icicle-editor .items { display: flex; flex-wrap: wrap; gap: 2px; }
+.icicle-editor .items > * { flex: 1 1 48px; min-width: 0; }
+.icicle-editor input, .icicle-editor select, .icicle-editor button {
+  font: inherit; color: var(--text); background: #1b1d21; border: 1px solid var(--border);
+}
+.icicle-editor code { word-break: break-all; color: var(--muted); }
 `;
 
 /** Opens the Project's start Scene in an Edit App and shows the Editor in `root`. */
 export function startEditor(root: HTMLElement, { connect, viewport }: EditorOptions): void {
   const status = signal("opening…");
-  render(<Editor viewport={viewport} status={status} />, root);
+  const problem = signal("");
+  const session = signal<Session | undefined>(undefined);
+  const report = (e: Error) => {
+    problem.value = e.message;
+  };
+  render(<Editor viewport={viewport} status={status} problem={problem} session={session} />, root);
   open().catch((e: Error) => {
     status.value = `Opening the Project failed: ${e.message}`;
   });
@@ -45,17 +75,44 @@ export function startEditor(root: HTMLElement, { connect, viewport }: EditorOpti
     const host = createInspectionClient(connect());
     const { startScene } = await host.call("host.project");
     await host.call("host.create_app", { appId: "edit", mode: "edit", scene: startScene });
-    // Every change to the Apps, a pause or a rebuild among them, may change what app.info says.
-    const edit = createInspectionClient(connect("edit", { notify: () => void refresh() }));
+    const client = createInspectionClient(connect("edit", { notify }));
+    const tree = entityTree(client);
+    const inspect = inspector(client);
+    function notify(message: string): void {
+      const { method, params } = JSON.parse(message);
+      // Every change to the Apps, a pause or a rebuild among them, may change what app.info says.
+      if (method === "host.apps_changed") refresh().catch(report);
+      // The one subscription: the Change Feed.
+      if (method === "rpc.notify" && params.result) {
+        const changes = params.result as Changes;
+        tree.apply(changes).catch(report);
+        inspect.apply(changes).catch(report);
+      }
+    }
     const refresh = async () => {
-      const { mode, paused } = await edit.call("app.info");
+      const { mode, paused } = await client.call("app.info");
       status.value = `${mode} · ${paused ? "paused" : "running"}`;
     };
     await refresh();
+    const { components: schemas } = await client.call("registry.schema");
+    // Subscribed before the first read, so no change falls between the two.
+    await client.call("rpc.subscribe", { method: "world.changes" });
+    await tree.load();
+    session.value = { client, tree, inspect, schemas, report };
   }
 }
 
-function Editor({ viewport, status }: { viewport: HTMLCanvasElement; status: Signal<string> }) {
+function Editor({
+  viewport,
+  status,
+  problem,
+  session,
+}: {
+  viewport: HTMLCanvasElement;
+  status: Signal<string>;
+  problem: Signal<string>;
+  session: Signal<Session | undefined>;
+}) {
   const slot = useRef<HTMLDivElement>(null);
   // Runs within render, so the canvas has its size before the Host hands it to the Edit App.
   useLayoutEffect(() => {
@@ -70,17 +127,18 @@ function Editor({ viewport, status }: { viewport: HTMLCanvasElement; status: Sig
       <style>{css}</style>
       <div data-panel="toolbar" style={{ gridArea: "toolbar" }} />
       <section data-panel="tree" style={{ gridArea: "tree" }}>
-        <h2>Entities</h2>
+        {session.value ? <TreePanel session={session.value} /> : <h2>Entities</h2>}
       </section>
       <div data-panel="viewport" style={{ gridArea: "viewport" }} ref={slot} />
       <section data-panel="inspector" style={{ gridArea: "inspector" }}>
-        <h2>Inspector</h2>
+        {session.value ? <InspectorPanel session={session.value} /> : <h2>Inspector</h2>}
       </section>
       <section data-panel="assets" style={{ gridArea: "assets" }}>
         <h2>Assets</h2>
       </section>
       <footer data-panel="status" style={{ gridArea: "status" }}>
         {status.value}
+        <span role="alert">{problem.value}</span>
       </footer>
     </div>
   );

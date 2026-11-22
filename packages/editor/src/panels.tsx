@@ -1,0 +1,267 @@
+import type {
+  EntityRef,
+  InspectionClient,
+  JsonObject,
+  JsonValue,
+} from "@icicle-engine/core/protocol-client";
+import type { JSX } from "preact";
+import { type EntityTree, entityName, freshSceneId, type TreeEntity } from "./entity-tree.ts";
+import { type FieldEditor, fieldEditor } from "./field-editor.ts";
+import type { Inspector } from "./inspector.ts";
+
+/** What the panels work with once the Edit App is open. */
+export interface Session {
+  readonly client: InspectionClient;
+  readonly tree: EntityTree;
+  readonly inspect: Inspector;
+  /** `registry.schema` of each Component. */
+  readonly schemas: Readonly<Record<string, JsonObject>>;
+  /** Shows what went wrong with a call. */
+  readonly report: (error: Error) => void;
+}
+
+/** Entities are named by Scene Id where they have one. */
+const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
+  sceneId ?? entity;
+
+export function TreePanel({ session }: { session: Session }): JSX.Element {
+  const { client, tree, inspect, report } = session;
+  const entities = tree.entities.value;
+  const children = new Map<number | undefined, TreeEntity[]>();
+  for (const e of entities.values()) {
+    const parent = e.parent !== undefined && entities.has(e.parent) ? e.parent : undefined;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(e);
+    children.set(parent, siblings);
+  }
+  const selected = inspect.selected.value;
+
+  const spawn = async () => {
+    const taken = new Set([...entities.values()].flatMap((e) => e.sceneId ?? []));
+    const sceneId = freshSceneId("icicle.Transform", taken);
+    const { entity } = await client.call("world.spawn_entity", {
+      components: { "icicle.Transform": {} },
+      sceneId,
+    });
+    await inspect.select(entity);
+  };
+  /** Makes `child` a child of `parent`, or a root without one. */
+  const reparent = (child: TreeEntity, parent?: TreeEntity) =>
+    parent
+      ? client.call("world.insert_components", {
+          entity: ref(child),
+          components: { "icicle.ChildOf": { parent: ref(parent) } },
+        })
+      : client.call("world.remove_components", {
+          entity: ref(child),
+          components: ["icicle.ChildOf"],
+        });
+  const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const child = entities.get(Number(event.dataTransfer?.getData("text/plain")));
+    if (child && child !== parent) reparent(child, parent).catch(report);
+  };
+
+  const node = (e: TreeEntity) => (
+    <li key={e.entity} data-entity={e.entity}>
+      <button
+        type="button"
+        draggable
+        aria-current={e.entity === selected?.entity}
+        onClick={() => inspect.select(e.entity).catch(report)}
+        onDragStart={(event) => event.dataTransfer?.setData("text/plain", String(e.entity))}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={dropOn(e)}
+      >
+        {entityName(e)}
+      </button>
+      {children.has(e.entity) && <ul>{children.get(e.entity)?.map(node)}</ul>}
+    </li>
+  );
+
+  return (
+    <>
+      <header>
+        <h2>Entities</h2>
+        <button type="button" aria-label="Spawn Entity" onClick={() => spawn().catch(report)}>
+          +
+        </button>
+        <button
+          type="button"
+          aria-label="Despawn Entity"
+          disabled={selected === undefined}
+          onClick={() =>
+            selected && client.call("world.despawn_entity", { entity: ref(selected) }).catch(report)
+          }
+        >
+          −
+        </button>
+      </header>
+      {/* Dropping outside every row detaches the Entity from its parent. */}
+      <ul class="roots" onDragOver={(event) => event.preventDefault()} onDrop={dropOn()}>
+        {children.get(undefined)?.map(node)}
+      </ul>
+    </>
+  );
+}
+
+export function InspectorPanel({ session }: { session: Session }): JSX.Element {
+  const { client, inspect, schemas, report } = session;
+  const selected = inspect.selected.value;
+  if (!selected) return <h2>Inspector</h2>;
+  const entity = ref(selected);
+  const values = inspect.components.value;
+  const addable = Object.entries(schemas).filter(
+    ([name, s]) => !(name in values) && !meta(s).derived && !meta(s).object,
+  );
+  return (
+    <>
+      <h2>Inspector · {entityName(selected)}</h2>
+      {Object.entries(values).map(([name, value]) => {
+        const schema = schemas[name] ?? {};
+        const fields = (schema.properties ?? {}) as Record<string, JsonValue>;
+        const mutate = (field: string, v: JsonValue) =>
+          client
+            .call("world.mutate_components", { entity, components: { [name]: { [field]: v } } })
+            .catch(report);
+        return (
+          <fieldset key={name} data-component={name} disabled={meta(schema).derived}>
+            <legend>
+              {name}
+              <button
+                type="button"
+                aria-label={`Remove ${name}`}
+                onClick={() =>
+                  client
+                    .call("world.remove_components", { entity, components: [name] })
+                    .catch(report)
+                }
+              >
+                ×
+              </button>
+            </legend>
+            {meta(schema).object ? (
+              <code>{JSON.stringify(value)}</code>
+            ) : (
+              Object.entries(fields).map(([field, s]) => (
+                <div key={field} class="field">
+                  <span>{field}</span>
+                  <Field
+                    label={field}
+                    editor={fieldEditor(s)}
+                    value={(value as JsonObject)[field] ?? null}
+                    commit={(v) => mutate(field, v)}
+                  />
+                </div>
+              ))
+            )}
+          </fieldset>
+        );
+      })}
+      <select
+        aria-label="Add Component"
+        value=""
+        onChange={(event) => {
+          const name = event.currentTarget.value;
+          // Omitted fields take their schema default.
+          client
+            .call("world.insert_components", { entity, components: { [name]: {} } })
+            .catch(report);
+        }}
+      >
+        <option value="">Add Component…</option>
+        {addable.map(([name]) => (
+          <option key={name}>{name}</option>
+        ))}
+      </select>
+    </>
+  );
+}
+
+const meta = (schema: JsonObject) =>
+  (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
+
+/**
+ * One field's input, as its JSON Schema asks; `commit` writes the new value. Text inputs are
+ * uncontrolled, so a redraw for another field keeps what is typed but not yet committed; a new
+ * value of their own remounts them.
+ */
+function Field({
+  label,
+  editor,
+  value,
+  commit,
+}: {
+  label: string;
+  editor: FieldEditor;
+  value: JsonValue;
+  commit: (value: JsonValue) => void;
+}) {
+  switch (editor.kind) {
+    case "number":
+      return (
+        <input
+          type="number"
+          step={editor.integer ? 1 : "any"}
+          aria-label={label}
+          key={String(value)}
+          defaultValue={String(value)}
+          onChange={(event) => commit(Number(event.currentTarget.value))}
+        />
+      );
+    case "boolean":
+      return (
+        <input
+          type="checkbox"
+          aria-label={label}
+          checked={value as boolean}
+          onChange={(event) => commit(event.currentTarget.checked)}
+        />
+      );
+    case "enum":
+      return (
+        <select
+          aria-label={label}
+          value={value as string}
+          onChange={(event) => commit(event.currentTarget.value)}
+        >
+          {editor.options.map((option) => (
+            <option key={option}>{option}</option>
+          ))}
+        </select>
+      );
+    case "string":
+      return (
+        <input
+          type="text"
+          aria-label={label}
+          // Counts UTF-16 units, not bytes: the engine rejects a value too long in UTF-8.
+          maxLength={editor.maxBytes}
+          key={String(value)}
+          defaultValue={(value as string | null) ?? ""}
+          onChange={({ currentTarget: { value: text } }) =>
+            commit(text === "" && editor.nullable ? null : text)
+          }
+        />
+      );
+    case "array": {
+      const items = value as readonly JsonValue[];
+      return (
+        <span class="items">
+          {items.map((item, i) => (
+            <Field
+              key={i}
+              label={`${label}[${i}]`}
+              editor={editor.items}
+              value={item}
+              commit={(v) => commit(items.map((old, j) => (j === i ? v : old)))}
+            />
+          ))}
+        </span>
+      );
+    }
+    case "json":
+      return <code>{JSON.stringify(value)}</code>;
+  }
+}

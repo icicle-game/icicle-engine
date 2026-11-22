@@ -1,0 +1,44 @@
+import { expect, test } from "vitest";
+import { fieldEditor } from "./field-editor.ts";
+
+// Field schemas as registry.schema returns them.
+test("numbers, integers, booleans, enums and strings each get their own editor", () => {
+  expect(fieldEditor({ type: "number", default: 0 })).toEqual({ kind: "number", integer: false });
+  expect(fieldEditor({ type: "integer", minimum: 0, maximum: 4294967295, default: 0 })).toEqual({
+    kind: "number",
+    integer: true,
+  });
+  expect(fieldEditor({ type: "boolean", default: false })).toEqual({ kind: "boolean" });
+  expect(fieldEditor({ enum: ["window", "image"], default: "window" })).toEqual({
+    kind: "enum",
+    options: ["window", "image"],
+  });
+  const fixedString = { type: "string", maxLength: 64, "x-icicle": { maxBytes: 64 }, default: "" };
+  expect(fieldEditor(fixedString)).toEqual({ kind: "string", nullable: false, maxBytes: 64 });
+});
+
+test("an Asset reference is a string that may be null", () => {
+  expect(fieldEditor({ type: ["string", "null"], pattern: "^texture:", default: null })).toEqual({
+    kind: "string",
+    nullable: true,
+  });
+});
+
+test("a fixed-length array edits each item with the item's editor", () => {
+  const vec3f = { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 };
+  expect(fieldEditor(vec3f)).toEqual({
+    kind: "array",
+    length: 3,
+    items: { kind: "number", integer: false },
+  });
+  expect(fieldEditor({ type: "array", items: vec3f, minItems: 2, maxItems: 2 })).toMatchObject({
+    kind: "array",
+    length: 2,
+    items: { kind: "array", length: 3 },
+  });
+});
+
+test("a schema without a known shape falls back to read-only JSON", () => {
+  expect(fieldEditor({ type: "object" })).toEqual({ kind: "json" });
+  expect(fieldEditor({})).toEqual({ kind: "json" });
+});

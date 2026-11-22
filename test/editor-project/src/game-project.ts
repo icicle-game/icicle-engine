@@ -1,4 +1,13 @@
-import { definePlugin, type Plugin } from "@icicle-engine/core";
+import {
+  ComponentKind,
+  component,
+  definePlugin,
+  enumOf,
+  f32,
+  fixedString,
+  type Plugin,
+  vec3f,
+} from "@icicle-engine/core";
 import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
 
 const shader = /* wgsl */ `
@@ -12,12 +21,24 @@ const shader = /* wgsl */ `
 }
 `;
 
-/** A Project's Game that paints the left half of each View; its start Scene holds one Camera. */
+/** A third-party Component: the Editor has no code of its own for it. */
+const Spin = component("fixture.Spin", 1, {
+  speed: f32,
+  axis: vec3f,
+  mode: enumOf("loop", "once"),
+  label: fixedString(16),
+});
+
+/**
+ * A Project's Game that owns `fixture.Spin` and paints the left half of each View; its start
+ * Scene holds one Camera.
+ */
 const game: Plugin = definePlugin({
   name: "fixture",
   requires: [RenderPlugin],
   build(app) {
     app
+      .add(ComponentKind, Spin)
       .add(RenderFeatureKind, {
         id: "fixture.half",
         setup(graph, view) {
