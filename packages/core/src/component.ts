@@ -215,6 +215,35 @@ export function enumOf<const N extends string>(...names: N[]): Field<N> {
   };
 }
 
+const bits = new Float32Array(1);
+const asU32 = new Uint32Array(bits.buffer);
+
+/**
+ * An f32 vector whose all-zero words read as `fallback`: each word holds the value's bits XOR
+ * the fallback's, so every value, including zero, round-trips exactly.
+ */
+export function zeroReadsAs<V extends number[]>(base: Field<V>, fallback: V): Field<V> {
+  const masks = fallback.map((v) => {
+    bits[0] = v;
+    return asU32[0] as number;
+  });
+  return {
+    ...base,
+    json: { ...base.json, default: fallback },
+    write: (words, at, value) => {
+      masks.forEach((mask, i) => {
+        words.f32[at + i] = value[i] as number;
+        words.u32[at + i] = (words.u32[at + i] as number) ^ mask;
+      });
+    },
+    read: (words, at) =>
+      masks.map((mask, i) => {
+        asU32[0] = (words.u32[at + i] as number) ^ mask;
+        return bits[0] as number;
+      }) as V,
+  };
+}
+
 /** Lays the fields out in order as one WGSL host-shareable struct. */
 export function layoutOf(fields: Fields): Layout {
   const offsets: Record<string, number> = {};

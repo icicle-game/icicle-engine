@@ -48,6 +48,7 @@ export {
   vec4i,
   vec4u,
   type Words,
+  zeroReadsAs,
 } from "./component.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {
