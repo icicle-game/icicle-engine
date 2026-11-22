@@ -71,8 +71,9 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     name: "icicle",
     // Ahead of Vite's own Worker and asset handling of `new URL(..., import.meta.url)`.
     enforce: "pre",
-    config: ({ root = "", cacheDir }, { command }) => {
+    config: ({ root = "", cacheDir, optimizeDeps }, { command }) => {
       building = command === "build";
+      const game = gameOf(resolve(root));
       return {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
         // dependencies this one serves.
@@ -82,7 +83,15 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         optimizeDeps: {
           // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
           exclude: ["jolt-physics"],
-          rolldownOptions: { plugins: [scanThreads(resolve(root))] },
+          // Every thread's dependencies, pre-bundled at start: otherwise a Worker's first import of
+          // one nobody pre-bundled re-bundles them all mid-run, failing the imports on their way.
+          rolldownOptions: { plugins: [scanThreads] },
+          // The Project's Game too, which a page loads by the Project Manifest's path; the page may
+          // even come from elsewhere, like the Editor's.
+          ...(game !== undefined &&
+            optimizeDeps?.entries === undefined && {
+              entries: ["**/*.html", normalizePath(relative(resolve(root), game))],
+            }),
         },
         // Vite's preload helper reads `document`, which Workers lack.
         build: { modulePreload: false },
@@ -254,26 +263,19 @@ const isModule = (path: string) =>
   /\.[mc]?[jt]s$/.test(path) && !/^\/|^[a-z][\w+.-]*:|\$\{/i.test(path);
 
 /**
- * Leads the dev server's dependency scan to every thread's modules: the Workers and Games that
- * code finds by `new URL(..., import.meta.url)`, and the Project's Game, as if the page imported
- * them. Otherwise a Worker's first import of a dependency nobody pre-bundled re-bundles them all
- * mid-run, and the imports already on their way fail.
+ * Leads the dev server's dependency scan on to the modules that code finds by
+ * `new URL(..., import.meta.url)`, Workers' entries and Games, as if it imported them.
  */
-function scanThreads(root: string): Rolldown.Plugin {
-  return {
-    name: "icicle:scan-threads",
-    transform(code, id) {
-      const game = id.endsWith(".html") ? gameOf(root) : undefined;
-      const modules = [...code.matchAll(urlPattern)]
-        .map(([, , path]) => path)
-        .filter((path) => path !== undefined && isModule(path));
-      // The scan does not resolve absolute paths.
-      if (game !== undefined) modules.push(`./${normalizePath(relative(dirname(id), game))}`);
-      if (modules.length === 0) return;
-      return `${code}\n${modules.map((m) => `import ${JSON.stringify(m)};`).join("\n")}`;
-    },
-  };
-}
+const scanThreads: Rolldown.Plugin = {
+  name: "icicle:scan-threads",
+  transform(code) {
+    const imports = [...code.matchAll(urlPattern)]
+      .map(([, , path]) => path)
+      .filter((path) => path !== undefined && isModule(path))
+      .map((path) => `import ${JSON.stringify(path)};`);
+    if (imports.length > 0) return `${code}\n${imports.join("\n")}`;
+  },
+};
 
 /**
  * Threads find modules by URL: a Worker's entry, a Game given to `mount`, a Plugin's address (its
