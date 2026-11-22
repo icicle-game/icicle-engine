@@ -92,7 +92,12 @@ async function render2d(
   app.step(0);
 
   const graph = createRenderGraph(session, {
-    features: [...features, compositeFeature(session, views)],
+    features: [
+      ...features,
+      compositeFeature(session, views),
+      // The Render Path ends in Debug Draw, which RenderPlugin registers; here it draws nothing.
+      { id: "icicle.debug_draw", setup() {} },
+    ],
   });
   graph.render(views.views);
   await session.pipelines.ready();

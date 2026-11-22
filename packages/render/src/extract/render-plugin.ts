@@ -35,6 +35,7 @@ import {
   type ViewFeature,
 } from "@icicle-engine/gpu";
 import type { CameraView } from "./camera.ts";
+import { type DebugShape, debugDraw } from "./debug-draw.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { SpritePool } from "./sprites.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
@@ -463,8 +464,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   requires: [RenderViewsPlugin],
   defaults: { width: 1280, height: 720 },
   build(app) {
+    const debug = debugDraw(rendererOf);
     app
       .add(ResourceKind, Renderer)
+      .add(RenderFeatureKind, debug.feature)
+      .add(InspectionMethodKind, debug.method)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)
@@ -540,5 +544,9 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.get_path": { params: { id: string }; result: PathParams };
     "render.set_path": { params: PathParams; result: PathParams };
+    "render.debug_draw": {
+      params: { layer: string; shapes: DebugShape[] | null };
+      result: Record<never, never>;
+    };
   }
 }
