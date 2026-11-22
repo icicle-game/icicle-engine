@@ -1,7 +1,6 @@
 import {
   added,
   ChildOf,
-  type ComponentValue,
   definePlugin,
   type Entity,
   First,
@@ -35,6 +34,7 @@ import {
   Gravity,
   PhysicsHandle,
   PhysicsPlugin,
+  PhysicsQueries,
   PhysicsSettings,
   RigidBody,
   RigidBodyFlags,
@@ -49,6 +49,7 @@ import {
   installCollector,
   RECORD,
 } from "./collector.ts";
+import { joltQueries, shapeOf } from "./queries.ts";
 
 type JoltModule = typeof Jolt;
 /** What the official builds have that their types leave out. */
@@ -183,25 +184,6 @@ const builtFrom = (body: object, collider: object): string =>
     Object.keys(Collider.fields).map((k) => collider[k as keyof typeof collider]),
   ]);
 
-function shapeOf(
-  J: JoltModule,
-  c: Readonly<ComponentValue<typeof Collider>>,
-  v: Jolt.Vec3,
-): Jolt.Shape {
-  const [x, y, z] = c.halfExtents;
-  let shape: Jolt.ConvexShape;
-  if (c.shape === "sphere") shape = new J.SphereShape(c.radius);
-  else if (c.shape === "capsule") shape = new J.CapsuleShape(c.halfHeight, c.radius);
-  else if (c.shape === "cylinder")
-    shape = new J.CylinderShape(c.halfHeight, c.radius, Math.min(0.05, c.halfHeight, c.radius));
-  else {
-    v.Set(x, y, z);
-    shape = new J.BoxShape(v, Math.min(0.05, x, y, z));
-  }
-  shape.SetDensity(c.density);
-  return shape;
-}
-
 export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
   name: "icicle.jolt",
   provides: "icicle.physics",
@@ -330,6 +312,17 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       dropped: 0,
     };
     world.insertResource(Backend, state);
+    world.insertResource(
+      PhysicsQueries,
+      joltQueries({
+        jolt: J,
+        physicsSystem,
+        entityOf: state.entityOf,
+        // Each (layers, mask) combination has two object layers.
+        layersOf: (id) =>
+          state.collisionLayers[state.bodyInterface.GetObjectLayer(id) >> 1]?.[0] ?? 0,
+      }),
+    );
   },
   dispose({ world }) {
     const s = world.resource(Backend);
@@ -469,13 +462,9 @@ const prepare = system(
           : body.kind === "kinematic"
             ? J.EMotionType_Kinematic
             : J.EMotionType_Static;
-      const settings = new J.BodyCreationSettings(
-        shapeOf(J, collider, s.v),
-        s.r,
-        s.q,
-        motion,
-        layer,
-      );
+      const shape = shapeOf(J, collider, s.v);
+      shape.SetDensity(collider.density);
+      const settings = new J.BodyCreationSettings(shape, s.r, s.q, motion, layer);
       s.v.Set(...vel.linear);
       settings.mLinearVelocity = s.v;
       s.v.Set(...vel.angular);
