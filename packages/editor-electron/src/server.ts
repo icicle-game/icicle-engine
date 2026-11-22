@@ -1,6 +1,13 @@
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
-import { createServer, type Plugin, searchForWorkspaceRoot, type ViteDevServer } from "vite";
+import {
+  createServer,
+  normalizePath,
+  type Plugin,
+  searchForWorkspaceRoot,
+  type ViteDevServer,
+} from "vite";
 
 /** Where the dev server serves the Editor page. */
 export const editorPath = "/__icicle/editor/";
@@ -21,6 +28,9 @@ export function editorPage(): Plugin {
           ],
         },
       },
+      // Pre-bundles the page's dependencies at start, like the Project's own pages: one found
+      // mid-session would re-bundle them all and fail the App Worker importing the Game.
+      optimizeDeps: { entries: [normalizePath(join(pageDir, "index.html"))] },
     }),
     configureServer(server) {
       // Vite then serves the page's files itself, with the Project's headers and HMR client.
