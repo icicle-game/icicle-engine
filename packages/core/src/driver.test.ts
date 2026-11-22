@@ -106,7 +106,7 @@ test("a Driver made paused steps only by app.step until app.resume", async () =>
   expect(time().frame).toBe(2);
 });
 
-test("a Step that throws pauses the Driver and logs the error", async () => {
+test("a Step that throws pauses the Driver, logs the error and gives onPausedChange the reason", async () => {
   const failing = definePlugin({
     name: "failing",
     build: (app) =>
@@ -116,10 +116,17 @@ test("a Step that throws pauses the Driver and logs the error", async () => {
         }),
       ]),
   });
-  const { app, client, frame } = await driven({}, failing);
+  const changes: [boolean, string?][] = [];
+  const onPausedChange = (paused: boolean, reason?: string) =>
+    changes.push(reason === undefined ? [paused] : [paused, reason]);
+  const { app, client, frame } = await driven({ onPausedChange }, failing);
   frame(0);
   expect(await client.call("app.info")).toMatchObject({ paused: true });
   const { records } = app.log.read({ since: 0 });
-  expect(records.at(-1)).toMatchObject({ level: "error", source: "host" });
-  expect(records.at(-1)?.msg).toMatch(/boom/);
+  expect(records.at(-1)).toMatchObject({
+    level: "error",
+    source: "host",
+    msg: "The Driver paused: a Step failed: boom",
+  });
+  expect(changes).toEqual([[true, "The Driver paused: a Step failed: boom"]]);
 });

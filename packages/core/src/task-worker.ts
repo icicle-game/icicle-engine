@@ -107,7 +107,8 @@ function run(s: Served, m: RunMessage): void {
     text = JSON.stringify(out, numberReplacer);
   } catch (e) {
     status = FAILED;
-    text = (e as Error).message ?? String(e);
+    // Anything thrown, not only an Error: a throw from here would leave the App Thread waiting forever.
+    text = e instanceof Error ? e.message : String(e);
   }
   let bytes = encoder.encode(text);
   if (bytes.length > RESULT_BYTES) {

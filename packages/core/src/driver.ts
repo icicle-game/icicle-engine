@@ -9,8 +9,8 @@ import { Time } from "./time.ts";
 export interface DriveOptions {
   /** Starts paused, stepping only by `app.step` until `app.resume`. */
   readonly paused?: boolean;
-  /** Hears each pause and resume, including the pause after a Step throws. */
-  readonly onPausedChange?: (paused: boolean) => void;
+  /** Hears each pause and resume, and why when a Step threw and paused the Driver. */
+  readonly onPausedChange?: (paused: boolean, reason?: string) => void;
 }
 
 interface Driving {
@@ -19,7 +19,7 @@ interface Driving {
   /** Each run of frames has its own number, so a frame requested before a pause never steps. */
   run: number;
   requestFrame?: ((callback: (now: number) => void) => unknown) | undefined;
-  onPausedChange?: ((paused: boolean) => void) | undefined;
+  onPausedChange?: ((paused: boolean, reason?: string) => void) | undefined;
 }
 
 /** Each App's Driver state, created by `drive` or the first `app.pause`. */
@@ -33,10 +33,10 @@ const stateOf = (app: App): Driving => {
 /** Whether the Driver has paused `app`; undefined when nothing drives it. */
 export const pausedOf = (app: App): boolean | undefined => driving.get(app)?.paused;
 
-function setPaused(state: Driving, paused: boolean): void {
+function setPaused(state: Driving, paused: boolean, reason?: string): void {
   if (state.paused === paused) return;
   state.paused = paused;
-  state.onPausedChange?.(paused);
+  state.onPausedChange?.(paused, reason);
 }
 
 function loop(app: App, state: Driving): void {
@@ -49,8 +49,9 @@ function loop(app: App, state: Driving): void {
       // In Edit Mode it is the Edit Driver, whose Steps all have dt 0.
       app.step(state.last === undefined || app.mode === "edit" ? 0 : (now - state.last) / 1000);
     } catch (e) {
-      setPaused(state, true);
-      app.log.write("error", "host", `The Driver paused: a Step failed: ${(e as Error).message}`);
+      const reason = `The Driver paused: a Step failed: ${(e as Error).message}`;
+      app.log.write("error", "host", reason);
+      setPaused(state, true, reason);
       return;
     }
     state.last = now;

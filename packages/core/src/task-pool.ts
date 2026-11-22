@@ -113,7 +113,8 @@ export function createTaskPool(
       worker.onMessage((message) => {
         const m = message as { type: string; message?: string };
         if (m.type === "ready") resolve();
-        else reject(new Error(`A Task Pool Worker could not start: ${m.message}`));
+        else if (m.type === "error")
+          reject(new Error(`A Task Pool Worker could not start: ${m.message}`));
       });
     });
     const message: InitMessage = { type: "init", ...init, control: control.buffer, result };
@@ -159,12 +160,12 @@ export function createTaskPool(
       }
       const component = (id: string) => components?.get(id) as AnyComponent;
       const pair = ([id, value]: EncodedPair): Pair => [component(id), value];
-      for (const { result } of workers) {
+      for (const [i, { result }] of workers.entries()) {
         const [status, length] = new Int32Array(result, 0, 2) as unknown as [number, number];
         // TextDecoder does not take views of shared memory.
         const text = decoder.decode(new Uint8Array(result, 8, length).slice());
         if (status !== OK) {
-          throw new Error(`System "${system.id}" failed on a Task Pool Worker: ${text}`);
+          throw new Error(`System "${system.id}" failed on Task Pool Worker ${i + 1}: ${text}`);
         }
         for (const slice of JSON.parse(text, numberReviver) as SliceResult[]) {
           for (const records of slice.commands) {

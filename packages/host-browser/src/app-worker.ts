@@ -1,5 +1,6 @@
 /** The App Worker: the App Thread of one mounted App. */
 import {
+  type App,
   type AppMode,
   addressedDriver,
   addressedInspectionPlugin,
@@ -8,11 +9,33 @@ import {
   importPlugin,
   serveInspection,
 } from "@icicle-engine/core";
+import { describe, located } from "./errors.ts";
 import { projectAssets, workerFiles } from "./files.ts";
 import { browserHost } from "./host.ts";
 
 // A dedicated worker's global scope talks to the page like a MessagePort.
 const scope = globalThis as unknown as MessagePort;
+
+/** Set once the App has started; until then an error nothing catches fails the start. */
+let started: App | undefined;
+
+/**
+ * Writes an error nothing caught to the App's log and tells the page, instead of only the console;
+ * false before the App has started.
+ */
+function uncaught(message: string): boolean {
+  if (!started) return false;
+  console.error(message);
+  started.log.write("error", "host", message);
+  scope.postMessage({ lastError: message });
+  return true;
+}
+addEventListener("error", (e) => {
+  if (uncaught(located(e, "an error"))) e.preventDefault();
+});
+addEventListener("unhandledrejection", (e) => {
+  if (uncaught(`Unhandled rejection: ${describe(e.reason)}`)) e.preventDefault();
+});
 
 interface Start {
   /** An absolute URL, so Task Pool Workers import the same module. */
@@ -41,7 +64,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         ...(assets === undefined ? [] : [projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, data.canvas, workerFiles(root)),
+      host: browserHost(globalThis, data.canvas, workerFiles(root), uncaught),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
     });
@@ -64,11 +87,13 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       port.onmessage = async ({ data }: MessageEvent<{ seq: number; message: string }>) =>
         port.postMessage({ seq: data.seq, response: await send(data.message) });
     };
+    started = app;
     scope.postMessage({ ok: true });
-    // From now on the page hears of every pause and resume.
+    // From now on the page hears of every pause and resume, and why a failed Step paused the App.
     drive(app, requestAnimationFrame, {
       paused: data.paused ?? false,
-      onPausedChange: (paused) => scope.postMessage({ paused }),
+      onPausedChange: (paused, lastError) =>
+        scope.postMessage(lastError === undefined ? { paused } : { paused, lastError }),
     });
   } catch (e) {
     scope.postMessage({ error: describe(e) });
@@ -95,11 +120,4 @@ async function blockedByPolicy(): Promise<string[]> {
     );
   }
   return warnings;
-}
-
-/** The error's message, and the file, line and column it was thrown at when its stack tells. */
-function describe(e: unknown): string {
-  if (!(e instanceof Error)) return String(e);
-  const at = /(?:https?|blob|file):\/\/\S+?:\d+:\d+/.exec(e.stack ?? "")?.[0];
-  return at === undefined || e.message.includes(at) ? e.message : `${e.message} (at ${at})`;
 }
