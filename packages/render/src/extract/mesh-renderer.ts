@@ -53,7 +53,7 @@ export interface MeshExtractTarget {
 }
 
 export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<MeshExtractTarget>(
-  "icicle.meshExtract",
+  "icicle.MeshExtract",
   1,
   { state: false },
 );
@@ -69,16 +69,16 @@ function place(
   material: number,
 ): void {
   const resolved = resolve(mesh, material);
-  const sections = resolved?.mesh.sections ?? [];
-  let first = instances.slotsOf(entity)?.first;
-  if (instances.slotsOf(entity)?.count !== sections.length) {
+  const count = resolved?.mesh.sections.length ?? 0;
+  if (instances.slotsOf(entity)?.count !== count) {
     instances.free(entity);
-    first = sections.length > 0 ? instances.allocate(entity, sections.length) : undefined;
+    if (count > 0) instances.allocate(entity, count);
   }
+  const first = instances.slotsOf(entity)?.first;
   if (!resolved || first === undefined) return;
   const { vertexBase, bounds } = resolved.mesh;
-  sections.forEach((section, i) => {
-    instances.write((first as number) + i, {
+  resolved.mesh.sections.forEach((section, i) => {
+    instances.write(first + i, {
       world,
       bounds,
       firstCluster: section.firstCluster,
@@ -93,7 +93,7 @@ function place(
 }
 
 const extractMeshRenderers: System = system(
-  "icicle.extract.meshRenderers",
+  "icicle.meshRenderer.extract",
   {
     target: res(MeshExtract),
     added: readMessages(added(MeshRenderer)),
