@@ -136,6 +136,7 @@ export type Row = readonly [ArchetypeData, ChunkData, number];
 
 /** The World as the code built on its storage sees it. */
 export interface WorldData extends World {
+  readonly registry: Registry;
   readonly archetypes: readonly ArchetypeData[];
   /** Where a live Entity's row is; throws for an Entity that is not alive. */
   locate(e: Entity): Row;
@@ -476,6 +477,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const world = {
+    registry,
     archetypes,
     messages,
     resourceWords: (r: Resource) => resourceAt(r) as Words,

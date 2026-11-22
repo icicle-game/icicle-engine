@@ -22,6 +22,8 @@ export interface Field<V> {
   write(words: Words, at: number, value: V): void;
   /** Reads the value starting at word `at`; all-zero words read as the default value. */
   read(words: Words, at: number): V;
+  /** The item type of a fixed-length array, vector or matrix. */
+  readonly of?: Field<unknown>;
   /** Type-only: the JS value of this field. */
   readonly value?: V;
 }
@@ -127,6 +129,7 @@ const fixed = <V>(
   align,
   size,
   json: { type: "array", items: item.json, minItems: n, maxItems: n },
+  of: item,
   write: (words, at, value) => {
     for (let i = 0; i < n; i++) item.write(words, at + word(i), (value as readonly unknown[])[i]);
   },
