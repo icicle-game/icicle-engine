@@ -21,6 +21,7 @@ import {
   SpritePool,
   TexturePages,
   TextureTable,
+  toonShadingModel,
   unlitShadingModel,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
@@ -228,6 +229,31 @@ test("Sprites of two Shading Models interleaved in draw order each shade by thei
   expect(result.status).toMatch(/match|updated/);
   expect(draws).toBe(4);
 });
+
+test.each(["T0", "T1"] as const)(
+  "a toon Sprite draws in icicle.transparent2d at %s, evenly lit by the white 2D sky",
+  async (tier) => {
+    const { image } = await render2d(
+      tier,
+      ({ world, materials }) => {
+        const toon = materials.add(
+          readMaterial(
+            { shadingModel: "icicle.toon@1", params: { baseColorFactor: [0.5, 0.25, 0.75, 1] } },
+            [toonShadingModel],
+          ),
+        );
+        world.spawn([Sprite, { size: [2, 2], material: toon }], at(0, 0));
+      },
+      [toonShadingModel],
+    );
+
+    const center = 4 * (size * (size / 2) + size / 2);
+    // Base color under white GI, sRGB-encoded.
+    Array.from(image.data.subarray(center, center + 3)).forEach((v, i) => {
+      expect(Math.abs(v - ([188, 137, 225][i] as number))).toBeLessThanOrEqual(2);
+    });
+  },
+);
 
 test("a Sprite of size zero takes its Texture's source size over its Pixels Per Unit", async () => {
   const { image } = await render2d("T1", ({ world, pages, textures }) => {
