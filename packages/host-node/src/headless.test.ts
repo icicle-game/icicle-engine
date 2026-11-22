@@ -159,6 +159,20 @@ test("an invalid Scene exits 2 with the path of the problem", async () => {
   ]);
 });
 
+test("a Scene field the Component lacks exits 2 with its path, the closest fields and a hint", async () => {
+  const bad = { ...scene, entities: [{ id: "a", components: { "game.Counter": { m: 1 } } }] };
+  expect((await run({ scene: bad })).errors).toEqual([
+    {
+      code: -32010,
+      kind: "icicle.invalid_scene",
+      message: "Invalid Scene: entities[0].components.game.Counter.m is not a field.",
+      path: "entities[0].components.game.Counter.m",
+      candidates: ["n"],
+      hint: "Its fields are n.",
+    },
+  ]);
+});
+
 test("a missing Game module exits 2; a Game module loads by path", async () => {
   expect(await run({ game: join(dir, "nope.js") })).toMatchObject({
     exitCode: 2,

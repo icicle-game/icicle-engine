@@ -126,7 +126,11 @@ export function toRunError(e: unknown): RunError {
     e instanceof IcicleError
       ? e
       : e instanceof SceneError
-        ? new IcicleError("icicle.invalid_scene", `Invalid Scene: ${e.message}.`, { path: e.path })
+        ? new IcicleError("icicle.invalid_scene", `Invalid Scene: ${e.message}.`, {
+            path: e.path,
+            ...(e.candidates && { candidates: e.candidates }),
+            ...(e.hint && { hint: e.hint }),
+          })
         : e instanceof AppBuildError
           ? new IcicleError("icicle.build_failed", e.message, { details: e.issues })
           : new IcicleError("icicle.runtime_error", e instanceof Error ? e.message : String(e));
