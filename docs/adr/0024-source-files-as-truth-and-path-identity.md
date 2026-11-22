@@ -26,3 +26,4 @@ Asset Kind、Importer、Asset Source 和 Material Mapper 都是资产 Plugin 定
 - 开发期的首次加载要付出导入耗时（实测 6.5 万三角形的网格切 Cluster 约 50 ms）。以后加 Baked Data 的磁盘缓存（Node）和在 Worker 里运行 Importer 来缓解，接口不变。
 - 新增 `@icicle-engine/importers` 包，依赖 `core` 和 `render`，第三方运行时依赖为 `@gltf-transform/core`、`@gltf-transform/extensions`、`meshoptimizer`、`fast-png`、`jpeg-js`。`cli` 增加对它的依赖，用于 `icicle bake`；examples 可以依赖它（开发期导入），发行入口不注册它。Asset Handle、`asset(kind)` 字段类型、四个资产 Registry 种类和加载生命周期放在 `core`；Mesh、Texture、Material 三种 Asset Kind 的定义和 GPU 驻留放在 `render`；文件系统和 `fetch` 两种 Asset Source 分别放在 `host-node` 和 `host-browser`。
 - 资产不属于 World 状态，不进 World Hash；进 hash 的只是组件字段里的引用字符串。gameplay 若根据加载状态分支，它的确定性就由 Driver 是否等待 `settled()` 决定。
+- Editor 的 Asset Source 不经 Electron 主进程，而是与浏览器开发期相同，经 Project dev server 读写（ADR-0026）。

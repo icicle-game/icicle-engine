@@ -23,3 +23,4 @@ agent 操作引擎有四层入口，层层薄包装、不另起炉灶。第一�
 - 错误统一为 JSON-RPC error 对象：标准码之外用 -32000 段，`data` 里一定有一个稳定的 `kind` 字符串（如 `icicle.unknown_name`），按需附 `hint`、`path`、`candidates`。TS 库抛的 `IcicleError` 带同样的字段。
 - 大数据不进响应：截图写文件、只返回路径和统计；查询分页。
 - 日志是带帧号、不带墙钟时间的结构化记录，同样的输入产生同样的日志，可以 diff；耗时类计数由 Host 的时钟提供，与确定的计数分开返回。
+- Editor 里 Relay 的位置由 ADR-0026 修订：它是 Project dev server 上的 Vite 插件 Relay，不在 Electron 主进程；Editor 界面经页面内的 `MessagePort` 连 Page Bridge。

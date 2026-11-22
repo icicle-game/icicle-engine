@@ -26,3 +26,4 @@
 - Editor 的开发顺序被锁定为：先协议方法（带测试），后界面。
 - 协议的延迟就是 Editor 的交互延迟。拖动 gizmo 这类高频操作由客户端合并后再发 `world.mutate_components`，每帧最多一次；协议本身不为 Editor 开快捷路径。
 - 只要用户能在 Editor 里做，agent 就能脚本化地做，也能在 Run Script 里复现。
+- Electron 侧的进程结构、传输和 App 的增删由 ADR-0026 细化（一个页面、App 在 Worker 里、Host Method）；Edit Mode 跳过哪些 System、视口状态放在哪由 ADR-0027 细化。

@@ -220,6 +220,10 @@ _Avoid_: Event stream, Watch, Diff, Notifications
 替一个自己不能监听端口的 App（在浏览器页面或 Editor 里）对外提供 Inspection Protocol 端点、并把请求转给它的中转者。
 _Avoid_: Proxy, Bridge, Tunnel, Gateway
 
+**Host Method**:
+由 Host 而不是某个 App 提供的协议操作，用来列出、创建、重建和丢弃 Host 里的 App；与 Inspection Method 共用同一个端点。
+_Avoid_: Admin API, Shell command, App manager
+
 **Run Script**:
 按帧号排列的一串 Inspection Method 调用，可附带期望结果；Headless run 在两次 Step 之间按序执行它。输入、截图和断言都用它表达。
 _Avoid_: Input script, Replay, Macro, Test config
@@ -228,13 +232,55 @@ _Avoid_: Input script, Replay, Macro, Test config
 提交在仓库里的基准图；截图要在显式声明的容差内与它一致。
 _Avoid_: Snapshot, Reference image, Baseline
 
-**Edit Mode**:
-App 的一种构建方式：不运行 simulation System，只运行派生与渲染，用来编辑 World 而不推进游戏逻辑；正常运行的 App 处于 Play Mode。
-_Avoid_: Editor world, Design time, Pause（暂停是 Driver 不再 Step）
+**View Override**:
+客户端设置的、替换某个 View 的相机位姿和投影的渲染侧状态；不改变 World，也不改变任何 Camera。
+_Avoid_: Editor camera, Free camera, Scene camera
+
+**Highlight**:
+渲染侧记着的一组要描边强调的 Entity；不属于 World。
+_Avoid_: Selection（选择是客户端状态）, Outline（那是 Hull Outline）
+
+**Debug Draw**:
+调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
+_Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
+
+### 编辑器
 
 **Editor**:
-只通过 Inspection Protocol 操作 App 的图形化编辑客户端；它能做的每件事，agent 用同样的方法也能做。
+只通过 Inspection Protocol 和 Host Method 操作 App 的图形化编辑客户端；它能做的每件事，agent 用同样的调用也能做。
 _Avoid_: Studio, IDE, Inspector
+
+**Project**:
+Editor 和 CLI 打开游戏的单位：一个目录，包含 Game 模块、资产根目录和 Project Manifest。
+_Avoid_: Game（Game 是其中的模块）, Workspace, Solution
+
+**Project Manifest**:
+Project 根目录下的清单文件，声明 Game 模块、资产根目录、起始 Scene 和项目级设置。
+_Avoid_: Config, Project settings file, package.json
+
+**Edit Mode**:
+App 的一种构建方式：不运行 Simulation System，Step 也不推进时间，所以 World 只会被 Inspection Method 改变；用来编辑 World。
+_Avoid_: Editor world, Design time, Pause（暂停是 Driver 不再 Step）
+
+**Play Mode**:
+App 正常运行游戏逻辑的构建方式；Editor 里点"运行"时，以当前 Scene 另建一个 Play Mode 的 App，停止时丢弃它。
+_Avoid_: Runtime mode, Game mode, PIE
+
+**Simulation System**:
+推进游戏逻辑、因而在 Edit Mode 下不运行的 System。
+_Avoid_: Gameplay system, Logic system, Runtime system
+
+**Selection**:
+Editor 里当前选中的 Entity 集合，是客户端的界面状态，不属于 World。
+_Avoid_: Highlight（高亮是渲染侧状态）, Focus, Active object
+
+**Undo Group**:
+客户端撤销栈里的一项：一次用户手势产生的写操作，连同引擎返回的逆操作。
+_Avoid_: Transaction, Undo step, Command（Commands 是 ECS 概念）
+
+**Gizmo**:
+Editor 用 Debug Draw 画在视口里、可以拖动来改 Transform 的交互件。
+_Avoid_: Handle, Manipulator, Widget
 
 ### GPU 访问
 
