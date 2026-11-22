@@ -1,3 +1,5 @@
+import { defineKind, type Kind } from "./registry.ts";
+
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
 export interface JsonObject {
   readonly [key: string]: JsonValue;
@@ -169,6 +171,15 @@ export function objectComponent<T>(
   const derived = options.derived ?? false;
   return { id, version, object: true, derived, serialize: options.serialize };
 }
+
+/** Components are data contracts: only their owner changes them, by raising the version. */
+export const ComponentKind: Kind<AnyComponent> = defineKind<AnyComponent>("icicle.component", {
+  verbs: ["add"],
+  check: ({ version }) =>
+    Number.isInteger(version) && version >= 1
+      ? undefined
+      : `its version must be a positive integer, not ${version}`,
+});
 
 /** JSON Schema 2020-12 of a Component's value, with engine metadata under `x-icicle`. */
 export function jsonSchema(c: AnyComponent): JsonObject {

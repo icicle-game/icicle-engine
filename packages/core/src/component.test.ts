@@ -1,6 +1,7 @@
 import { expect, expectTypeOf, test } from "vitest";
 import {
   array,
+  ComponentKind,
   type ComponentValue,
   component,
   type Entity,
@@ -18,6 +19,7 @@ import {
   vec2f,
   vec3f,
 } from "./component.ts";
+import { AppBuildError, createRegistryBuilder } from "./registry.ts";
 
 test("a vec3 field starts on a 16-byte boundary and rounds the element up to 16 bytes", () => {
   const Light = component("game.Light", 1, { intensity: f32, color: vec3f });
@@ -156,6 +158,43 @@ test("an Object Component carries optional typed hooks that save its value as JS
     title: "game.Brain",
     "x-icicle": { version: 2, tag: false, object: true, derived: false },
   });
+});
+
+test("Components register through the Registry; a reused name or a missing version fails the build", () => {
+  const builder = createRegistryBuilder();
+  const Velocity = component("game.Velocity", 1, { x: f32 });
+  builder.add("game", ComponentKind, Velocity);
+  builder.add("game", ComponentKind, tag("game.Velocity"));
+  builder.add("game", ComponentKind, objectComponent("game.Brain", undefined as unknown as number));
+  builder.add("game", ComponentKind, component("game.Half", 1.5, {}));
+  expect(() => builder.build()).toThrow(
+    expect.objectContaining({
+      constructor: AppBuildError,
+      issues: [
+        expect.objectContaining({
+          code: "registry/duplicate-id",
+          kind: "icicle.component",
+          id: "game.Velocity",
+        }),
+        expect.objectContaining({
+          code: "registry/invalid-entry",
+          id: "game.Brain",
+          message:
+            'icicle.component "game.Brain" (Plugin "game") is invalid: its version must be a positive integer, not undefined.',
+        }),
+        expect.objectContaining({ code: "registry/invalid-entry", id: "game.Half" }),
+      ],
+    }),
+  );
+
+  const valid = createRegistryBuilder();
+  valid.add("game", ComponentKind, Velocity);
+  expect(
+    valid
+      .build()
+      .entries(ComponentKind)
+      .map((e) => e.value),
+  ).toEqual([Velocity]);
 });
 
 test("the value type of a Component is inferred from its schema", () => {
