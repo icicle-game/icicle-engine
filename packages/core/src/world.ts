@@ -230,7 +230,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return words[at] === Math.floor(e / INDEX);
   };
 
-  // shortcut: ticks are compared without wrapping; the Schedule must clamp them before 2 ** 32.
+  // Ticks are u32 and wrap; Queries compare them by signed distance, and the App clamps old ones.
   let tick = 0;
   const chunkTable: ChunkData[] = [];
   const freeChunkIds: number[] = [];

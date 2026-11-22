@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
 import { ComponentKind, component, f32 } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
-import { query, write } from "./query.ts";
+import { query, read, write } from "./query.ts";
 import { AppBuildError, type BuildIssue } from "./registry.ts";
 import { ResourceKind, resource } from "./resource.ts";
 import {
@@ -16,8 +16,8 @@ import {
   Startup,
   Update,
 } from "./schedule.ts";
-import { res, SystemKind, SystemSetKind, system } from "./system.ts";
-import { FixedTime, Time } from "./time.ts";
+import { res, resMut, SystemKind, SystemSetKind, system, world } from "./system.ts";
+import { FixedTime, Rng, random, Time } from "./time.ts";
 
 const Position = component("game.Position", 1, { x: f32 });
 const Speed = resource("game.Speed", 1, { v: f32 });
@@ -89,6 +89,370 @@ test("fixed update runs once per whole fixed step accumulated, at most maxFixedS
   // Whole steps past the limit are dropped; the partial step carries over.
   expect(accumulators).toEqual([0, 1 / 128, 0, 1 / 256, 1 / 256]);
   expect(app.world.resource(Time)).toEqual({ dt: 1, elapsed: 1 + 5 / 64 + 1 / 256, frame: 5 });
+});
+
+test("every System run gets a strictly greater World tick, so its Queries see changes since their last run", async () => {
+  const ticks: number[] = [];
+  const stamp = (id: string) =>
+    system(id, { w: world() }, ({ w }) => {
+      ticks.push(w.tick);
+    });
+  const game = definePlugin({
+    name: "game",
+    build: (app) => {
+      app
+        .addSystems(FixedUpdate, [stamp("game.fixed")])
+        .addSystems(Update, [stamp("game.a"), stamp("game.b")]);
+    },
+  });
+  const app = await started({ plugins: [game], configure: { "icicle.app": { fixedStep: 0.5 } } });
+  app.step(1);
+  app.step(0.5);
+  expect(ticks).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});
+
+test("change detection keeps working when the u32 World tick wraps around", async () => {
+  const seen: number[] = [];
+  const game = definePlugin({
+    name: "game",
+    build: (app) => {
+      app.add(ComponentKind, Position).addSystems(Update, [
+        system("game.touch", { q: query([write(Position)]), time: res(Time) }, ({ q, time }) => {
+          if (time.frame % 2 === 0) for (const _ of q.chunks());
+        }),
+        system("game.watch", { q: query([read(Position)], { changed: [Position] }) }, ({ q }) => {
+          let n = 0;
+          q.forEach(() => {
+            n++;
+          });
+          seen.push(n);
+        }),
+      ]);
+    },
+    start: ({ world }) => {
+      world.spawn([Position]);
+    },
+  });
+  const app = await started({ plugins: [game] });
+  app.world.tick = 2 ** 32 - 5;
+  for (let i = 0; i < 6; i++) app.step(0);
+  expect(seen).toEqual([1, 0, 1, 0, 1, 0]);
+});
+
+test("a column untouched for most of the u32 tick range is still not seen as changed", async () => {
+  const seen: number[] = [];
+  const game = definePlugin({
+    name: "game",
+    build: (app) => {
+      app.add(ComponentKind, Position).addSystems(Update, [
+        system("game.watch", { q: query([read(Position)], { changed: [Position] }) }, ({ q }) => {
+          let n = 0;
+          q.forEach(() => {
+            n++;
+          });
+          seen.push(n);
+        }),
+      ]);
+    },
+    start: ({ world }) => {
+      world.spawn([Position]);
+    },
+  });
+  const app = await started({ plugins: [game] });
+  app.step(0);
+  // Over three quarters of the range later, a plain wrapped comparison would call tick 0 new.
+  app.world.tick = 13 * 2 ** 28 - 1;
+  app.step(0);
+  expect(seen).toEqual([1, 0]);
+});
+
+test("Registry Report lists the resolved Plugins, kinds and entries, with a hash of the structure", () => {
+  const nop = () => {};
+  const base = definePlugin({
+    name: "acme.base",
+    defaults: { level: 1 },
+    provides: "acme.thing",
+    build: (app) => {
+      app.addSystems(Update, [system("acme.tick", {}, nop), system("acme.tock", {}, nop)]);
+    },
+  });
+  const game = definePlugin({
+    name: "game",
+    requires: [base, "acme.thing"],
+    build: (app) => {
+      app
+        .add(ComponentKind, Position)
+        .replace(SystemKind, "acme.tick", system("game.tick", {}, nop))
+        .disable(SystemKind, "acme.tock");
+    },
+  });
+  const report = createApp({ plugins: [game] }).registryReport();
+  expect(report).toMatchInlineSnapshot(`
+    {
+      "backends": {
+        "acme.thing": "acme.base",
+      },
+      "entries": [
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.startup",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.startup",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.first",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.first",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.fixedUpdate",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.fixedUpdate",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.update",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.update",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.postUpdate",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.postUpdate",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.last",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.last",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.extract",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [
+            "icicle.extract",
+          ],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.render",
+          "kind": "icicle.schedule",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.Time",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.FixedTime",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.Rng",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "acme.tick",
+          "kind": "icicle.system",
+          "overriddenBy": "game",
+          "plugin": "acme.base",
+          "replacement": "game.tick",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": false,
+          "id": "acme.tock",
+          "kind": "icicle.system",
+          "overriddenBy": "game",
+          "plugin": "acme.base",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "game.Position",
+          "kind": "icicle.component",
+          "overriddenBy": null,
+          "plugin": "game",
+        },
+      ],
+      "executor": "single",
+      "hash": "12b3adff161d657e",
+      "kinds": [
+        {
+          "id": "icicle.schedule",
+          "verbs": [
+            "add",
+            "order",
+          ],
+        },
+        {
+          "id": "icicle.resource",
+          "verbs": [
+            "add",
+          ],
+        },
+        {
+          "id": "icicle.system",
+          "verbs": [
+            "add",
+            "replace",
+            "disable",
+            "order",
+          ],
+        },
+        {
+          "id": "icicle.component",
+          "verbs": [
+            "add",
+          ],
+        },
+      ],
+      "plugins": [
+        {
+          "addedBy": "app",
+          "config": {
+            "fixedStep": 0.016666666666666666,
+            "maxFixedSteps": 4,
+            "seed": 0,
+          },
+          "defaults": {
+            "fixedStep": 0.016666666666666666,
+            "maxFixedSteps": 4,
+            "seed": 0,
+          },
+          "name": "icicle.app",
+          "provides": null,
+          "requires": [],
+        },
+        {
+          "addedBy": "requires of game",
+          "config": {
+            "level": 1,
+          },
+          "defaults": {
+            "level": 1,
+          },
+          "name": "acme.base",
+          "provides": "acme.thing",
+          "requires": [],
+        },
+        {
+          "addedBy": "app",
+          "config": {},
+          "defaults": {},
+          "name": "game",
+          "provides": null,
+          "requires": [
+            "acme.base",
+            "acme.thing",
+          ],
+        },
+      ],
+    }
+  `);
+  const reconfigured = createApp({ plugins: [game], configure: { "acme.base": { level: 2 } } });
+  expect(reconfigured.registryReport().hash).not.toBe(report.hash);
+  expect(createApp({ plugins: [game] }).registryReport().hash).toBe(report.hash);
+});
+
+test("the same seed, inputs and dt sequence give the same World twice; another seed does not", async () => {
+  const game = definePlugin({
+    name: "game",
+    build: (app) => {
+      app
+        .add(ComponentKind, Position)
+        .addSystems(Update, [
+          system("game.spawn", { w: world(), rng: resMut(Rng) }, ({ w, rng }) => {
+            if (random(rng) < 0.5) w.spawn([Position, { x: random(rng) }]);
+          }),
+        ])
+        .addSystems(FixedUpdate, [
+          system(
+            "game.drift",
+            { q: query([write(Position)]), rng: resMut(Rng), time: res(Time) },
+            ({ q, rng, time }) => {
+              q.forEach((p) => {
+                p.x += random(rng) * time.dt;
+              });
+            },
+          ),
+        ]);
+    },
+  });
+  const runOnce = async (seed: number) => {
+    const app = await started({ plugins: [game], configure: { "icicle.app": { seed } } });
+    for (let i = 0; i < 3; i++)
+      for (const dt of [0.016, 0.02, 0.05, 0.001, 0.033, 0.1]) app.step(dt);
+    const xs: number[] = [];
+    app.world.query(query([read(Position)])).forEach((p, e) => {
+      xs.push(e, p.x);
+    });
+    return { xs, rng: app.world.resource(Rng), time: app.world.resource(Time) };
+  };
+  const first = await runOnce(7);
+  expect(first.xs.length).toBeGreaterThan(2);
+  expect(await runOnce(7)).toEqual(first);
+  expect((await runOnce(8)).xs).not.toEqual(first.xs);
 });
 
 /** A System that only records that it ran. */

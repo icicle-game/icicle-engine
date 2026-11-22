@@ -10,6 +10,7 @@ import {
   type ResolvedPlugin,
   resolvePlugins,
 } from "./plugin.ts";
+import { MAX_TICK_AGE } from "./query.ts";
 import { createRegistryBuilder, type Registry } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import {
@@ -103,8 +104,8 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
 });
 
 const noHost: Host = { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1 };
-/** Change ticks older than this are clamped, so comparisons that wrap around 2^32 stay right. */
-const MAX_TICK_AGE = 2 ** 30;
+
+/** How many System runs pass between clamping old change ticks. */
 const CLAMP_EVERY = 2 ** 28;
 
 /** Resolves the Plugins, runs every `build`, and freezes the Registry and schedules; throws AppBuildError. */
