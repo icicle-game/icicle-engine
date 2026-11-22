@@ -248,11 +248,17 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         "maximum": 9007199254740991,
         "minimum": 0,
         "type": "integer",
+        "x-icicle": {
+          "entity": true,
+        },
       },
       "b": {
         "maximum": 9007199254740991,
         "minimum": 0,
         "type": "integer",
+        "x-icicle": {
+          "entity": true,
+        },
       },
       "flags": {
         "maximum": 4294967295,
@@ -276,11 +282,17 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         "maximum": 9007199254740991,
         "minimum": 0,
         "type": "integer",
+        "x-icicle": {
+          "entity": true,
+        },
       },
       "b": {
         "maximum": 9007199254740991,
         "minimum": 0,
         "type": "integer",
+        "x-icicle": {
+          "entity": true,
+        },
       },
       "flags": {
         "maximum": 4294967295,

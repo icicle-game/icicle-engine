@@ -178,6 +178,36 @@ test("an Entity number that is no longer alive fails with icicle.no_entity and a
   expect(named).toMatchObject({ kind: "icicle.no_entity", candidates: ["player"] });
 });
 
+test("registry.schema marks Entity fields, and writes take an Entity number or a Scene Id there", async () => {
+  const { client } = connect();
+  const { components } = await client.call("registry.schema");
+  expect(components["game.Target"]).toMatchObject({
+    properties: { of: { type: "integer", "x-icicle": { entity: true } } },
+  });
+  const { entity: player } = await client.call("world.spawn_entity", {
+    sceneId: "player",
+    components: {},
+  });
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "game.Target": { of: "player" } },
+  });
+  const read = () => client.call("world.get_components", { entity, components: ["game.Target"] });
+  expect(await read()).toMatchObject({ components: { "game.Target": { of: player } } });
+  await client.call("world.mutate_components", {
+    entity,
+    components: { "game.Target": { of: entity } },
+  });
+  expect(await read()).toMatchObject({ components: { "game.Target": { of: entity } } });
+  const error = await client
+    .call("world.mutate_components", { entity, components: { "game.Target": { of: "playr" } } })
+    .catch((e: unknown) => e);
+  expect(error).toMatchObject({
+    kind: "icicle.no_entity",
+    path: "components.game.Target.of",
+    candidates: ["player"],
+  });
+});
+
 test("values are checked before the World changes, with the path to the bad field or name", async () => {
   const { client } = connect();
   const before = await client.call("world.hash");
