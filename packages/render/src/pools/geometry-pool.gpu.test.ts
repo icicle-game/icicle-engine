@@ -1,0 +1,167 @@
+import { createGpuSession, type GpuSession } from "@icicle-engine/gpu";
+import { expect, test } from "vitest";
+import { decode } from "../test/decode.ts";
+import { GeometryPool, geometryLibrary, type MeshData } from "./geometry-pool.ts";
+
+/** Every attribute of the vertex labelled `n` is derived from `n`. */
+const attributes = (n: number) => ({
+  position: [n, n + 0.25, n + 0.5],
+  normal: [n + 1, n + 2, n + 3],
+  tangent: [n + 4, n + 5, n + 6, -1],
+  outline: n + 7,
+  uv: [n + 8, n + 9],
+  color: [n % 256, 1, 2, 255],
+});
+
+/** A Mesh whose vertex `i` carries the attributes of label `labels[i]`. */
+function mesh(labels: number[], parts: Omit<MeshData, "positions" | "normals" | "attributes">) {
+  const words = new Uint32Array(3 * labels.length);
+  const floats = new Float32Array(words.buffer);
+  labels.forEach((n, i) => {
+    const a = attributes(n);
+    floats.set(a.uv, 3 * i);
+    words[3 * i + 2] = new Uint32Array(new Uint8Array(a.color).buffer)[0] as number;
+  });
+  return {
+    ...parts,
+    positions: new Float32Array(labels.flatMap((n) => attributes(n).position)),
+    normals: new Float32Array(
+      labels.flatMap((n) => [...attributes(n).normal, ...attributes(n).tangent]),
+    ),
+    outlineNormals: new Uint32Array(labels.map((n) => attributes(n).outline)),
+    attributes: words,
+  };
+}
+
+const quad = mesh([0, 1, 2, 3], {
+  bounds: new Float32Array([0, 0, 0, 2, 4, 4]),
+  sections: [{ firstCluster: 0, clusterCount: 1 }],
+  clusters: new Uint32Array([0, 0, 4, 2]),
+  clusterBounds: new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]),
+  clusterVertices: new Uint32Array([0, 1, 2, 3]),
+  // Six bytes: the next Mesh's triangles start after two bytes of padding.
+  clusterTriangles: new Uint8Array([0, 1, 2, 0, 2, 3]),
+});
+const twoSections = mesh([10, 11, 12], {
+  bounds: new Float32Array([-1, -1, -1, 1, 1, 1]),
+  sections: [
+    { firstCluster: 0, clusterCount: 1 },
+    { firstCluster: 1, clusterCount: 1 },
+  ],
+  clusters: new Uint32Array([0, 0, 3, 1, 3, 3, 3, 1]),
+  clusterBounds: new Float32Array([
+    ...[11, 12, 13, 14, 15, 16, 17, 18],
+    ...[21, 22, 23, 24, 25, 26, 27, 28],
+  ]),
+  clusterVertices: new Uint32Array([0, 1, 2, 2, 1, 0]),
+  clusterTriangles: new Uint8Array([0, 1, 2, 0, 1, 2]),
+});
+
+const perCorner = 17;
+const perDraw = 8 + 3 * perCorner;
+
+/** Per draw: the Cluster's bounds, then every attribute of its first triangle's three corners. */
+async function firstTriangles(
+  session: GpuSession,
+  pool: GeometryPool,
+  draws: readonly (readonly [cluster: number, vertexBase: number])[],
+) {
+  const main = /* wgsl */ `
+import icicle_geometry::{cluster, cluster_bounds, cluster_vertex, position, normal, tangent, outline_normal, uv, color};
+
+@group(0) @binding(0) var<storage, read> geometry: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+const draws = array(${draws.map(([c, v]) => `vec2u(${c}u, ${v}u)`).join(", ")});
+
+@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
+  let draw = draws[id.x];
+  let c = cluster(&geometry, draw.x);
+  let b = cluster_bounds(&geometry, draw.x);
+  var o = id.x * ${perDraw}u;
+  for (var k = 0u; k < 4u; k++) { out[o + k] = b.sphere[k]; out[o + 4u + k] = b.cone[k]; }
+  o += 8u;
+  for (var corner = 0u; corner < 3u; corner++) {
+    let v = draw.y + cluster_vertex(&geometry, c, corner);
+    let p = position(&geometry, v); let n = normal(&geometry, v); let t = tangent(&geometry, v);
+    let tc = uv(&geometry, v); let col = color(&geometry, v) * 255.0;
+    let values = array(p.x, p.y, p.z, n.x, n.y, n.z, t.x, t.y, t.z, t.w,
+      f32(outline_normal(&geometry, v)), tc.x, tc.y, round(col.x), round(col.y), round(col.z), round(col.w));
+    for (var k = 0u; k < ${perCorner}u; k++) { out[o + k] = values[k]; }
+    o += ${perCorner}u;
+  }
+}
+`;
+  return decode(
+    session,
+    [geometryLibrary],
+    main,
+    [pool.buffer],
+    draws.length,
+    draws.length * perDraw,
+  );
+}
+
+const corner = (n: number): number[] => {
+  const a = attributes(n);
+  return [...a.position, ...a.normal, ...a.tangent, a.outline, ...a.uv, ...a.color];
+};
+const draw = (bounds: number[], labels: number[]) => [...bounds, ...labels.flatMap(corner)];
+
+test("Meshes in the Geometry Pool read back through their Clusters, also after the pool grows", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  const a = pool.add(quad);
+  const b = pool.add(twoSections);
+  // Bounding sphere of the box: its center and half its diagonal.
+  expect(a).toEqual({
+    vertexBase: 0,
+    bounds: [1, 2, 2, 3],
+    sections: [{ firstCluster: 0, clusterCount: 1 }],
+  });
+  expect(b.vertexBase).toBe(4);
+  expect(b.sections).toEqual([
+    { firstCluster: 1, clusterCount: 1 },
+    { firstCluster: 2, clusterCount: 1 },
+  ]);
+  const expected = [
+    ...draw([1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2]),
+    ...draw([11, 12, 13, 14, 15, 16, 17, 18], [10, 11, 12]),
+    // The second Section's Cluster lists the vertices in reverse.
+    ...draw([21, 22, 23, 24, 25, 26, 27, 28], [12, 11, 10]),
+  ];
+  const draws = [
+    [0, 0],
+    [1, 4],
+    [2, 4],
+  ] as const;
+  expect(await firstTriangles(session, pool, draws)).toEqual(expected);
+
+  // Far more vertices than the pool starts with, so every stream moves.
+  const big = Array.from({ length: 50_000 }, (_, i) => 1000 + i);
+  const c = pool.add(
+    mesh(big, {
+      bounds: new Float32Array(6),
+      sections: [{ firstCluster: 0, clusterCount: 1 }],
+      clusters: new Uint32Array([0, 0, 3, 1]),
+      clusterBounds: new Float32Array(8),
+      clusterVertices: new Uint32Array([0, 25_000, 49_999]),
+      clusterTriangles: new Uint8Array([0, 1, 2]),
+    }),
+  );
+  expect(c.vertexBase).toBe(7);
+  expect(await firstTriangles(session, pool, [...draws, [3, 7]])).toEqual([
+    ...expected,
+    ...draw(Array(8).fill(0), [1000, 26_000, 50_999]),
+  ]);
+  session.device.destroy();
+});
+
+test("a Mesh whose vertex streams disagree on the vertex count is rejected", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  expect(() => pool.add({ ...quad, normals: new Float32Array(7) })).toThrow(
+    "normals hold 1 vertices, but positions hold 4",
+  );
+  session.device.destroy();
+});

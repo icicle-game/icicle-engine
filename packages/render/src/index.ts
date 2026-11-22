@@ -1,4 +1,11 @@
 export {
+  MeshExtract,
+  type MeshExtractTarget,
+  MeshRenderer,
+  MeshRendererPlugin,
+  type ResolvedMesh,
+} from "./extract/mesh-renderer.ts";
+export {
   Sorting,
   type SortingLayer,
   SortingLayers,
@@ -34,6 +41,13 @@ export {
   ShadingModelKind,
   type ShadingModelOptions,
 } from "./materials/shading-model.ts";
+export {
+  type GeometryMesh,
+  GeometryPool,
+  geometryLibrary,
+  type MeshData,
+} from "./pools/geometry-pool.ts";
+export { InstancePool, type InstanceRecord, instancePoolLibrary } from "./pools/instance-pool.ts";
 export type {
   LinkedShader,
   ShaderLibrary,

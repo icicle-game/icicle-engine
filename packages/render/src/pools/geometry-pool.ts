@@ -1,0 +1,276 @@
+import type { GpuSession } from "@icicle-engine/gpu";
+import type { ShaderLibrary } from "../shaders/link-shader.ts";
+
+/** A Mesh's Baked Data with its vertex streams; every stream goes to the GPU in one write. */
+export interface MeshData {
+  /** Axis-aligned bounding box: min xyz, max xyz. */
+  readonly bounds: ArrayLike<number>;
+  readonly sections: readonly { readonly firstCluster: number; readonly clusterCount: number }[];
+  /** Per Cluster: vertexOffset, triangleOffset (in bytes), vertexCount, triangleCount, all within this Mesh. */
+  readonly clusters: Uint32Array;
+  /** Per Cluster: bounding sphere center xyz and radius, normal cone axis xyz and cutoff. */
+  readonly clusterBounds: Float32Array;
+  /** Cluster-local vertex slots, each a vertex index of this Mesh. */
+  readonly clusterVertices: Uint32Array;
+  /** Three Cluster-local vertex slots per triangle. */
+  readonly clusterTriangles: Uint8Array;
+  /** Per vertex: xyz. */
+  readonly positions: Float32Array;
+  /** Per vertex: normal xyz, then tangent xyzw. */
+  readonly normals: Float32Array;
+  /** Per vertex: octahedral snorm16x2 Outline Normal. */
+  readonly outlineNormals?: Uint32Array;
+  /** Per vertex: UV as two f32, then vertex color as unorm8x4. */
+  readonly attributes: Uint32Array;
+}
+
+/** Where a Mesh lives in the Geometry Pool. */
+export interface GeometryMesh {
+  /** Index of the Mesh's vertex 0 in every vertex stream. */
+  readonly vertexBase: number;
+  /** Local bounding sphere: center xyz, radius. */
+  readonly bounds: readonly number[];
+  /** Each Section's Clusters, as Cluster indices of the pool. */
+  readonly sections: readonly { readonly firstCluster: number; readonly clusterCount: number }[];
+}
+
+type Counter = "vertices" | "clusters" | "slots" | "triangleWords";
+
+/** In buffer order; the header holds each stream's base word in this order. */
+const streams: readonly { readonly counter: Counter; readonly words: number }[] = [
+  { counter: "vertices", words: 3 }, // positions
+  { counter: "vertices", words: 7 }, // normals and tangents
+  { counter: "vertices", words: 1 }, // Outline Normals
+  { counter: "vertices", words: 3 }, // UV and vertex color
+  { counter: "clusters", words: 4 },
+  { counter: "clusters", words: 8 }, // Cluster bounds
+  { counter: "slots", words: 1 }, // Cluster vertices
+  { counter: "triangleWords", words: 1 }, // Cluster triangles, four bytes a word
+];
+const headerWords = 8;
+const firstCapacity: Record<Counter, number> = {
+  vertices: 4096,
+  clusters: 256,
+  slots: 4096,
+  triangleWords: 4096,
+};
+
+/**
+ * Decodes the Geometry Pool, an `array<u32>`: `cluster` and `cluster_bounds` by Cluster index,
+ * `cluster_vertex(&g, cluster, corner)` the Mesh vertex at corner `3 * triangle + k`, and the
+ * vertex attributes by Mesh vertex plus the instance's vertex base.
+ */
+export const geometryLibrary: ShaderLibrary = {
+  name: "icicle_geometry",
+  edition: "2026_pre",
+  modules: {
+    "./lib.wesl": /* wgsl */ `
+struct Cluster {
+  vertex_offset: u32,
+  triangle_offset: u32,
+  vertex_count: u32,
+  triangle_count: u32,
+}
+
+struct ClusterBounds {
+  sphere: vec4f,
+  cone: vec4f,
+}
+
+fn word(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> u32 {
+  return (*g)[(*g)[stream] + i];
+}
+
+fn float(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> f32 {
+  return bitcast<f32>(word(g, stream, i));
+}
+
+fn cluster(g: ptr<storage, array<u32>, read>, c: u32) -> Cluster {
+  let i = 4u * c;
+  return Cluster(word(g, 4u, i), word(g, 4u, i + 1u), word(g, 4u, i + 2u), word(g, 4u, i + 3u));
+}
+
+fn cluster_bounds(g: ptr<storage, array<u32>, read>, c: u32) -> ClusterBounds {
+  let i = 8u * c;
+  return ClusterBounds(
+    vec4f(float(g, 5u, i), float(g, 5u, i + 1u), float(g, 5u, i + 2u), float(g, 5u, i + 3u)),
+    vec4f(float(g, 5u, i + 4u), float(g, 5u, i + 5u), float(g, 5u, i + 6u), float(g, 5u, i + 7u)),
+  );
+}
+
+fn cluster_vertex(g: ptr<storage, array<u32>, read>, c: Cluster, corner: u32) -> u32 {
+  let byte = c.triangle_offset + corner;
+  let slot = (word(g, 7u, byte / 4u) >> (8u * (byte % 4u))) & 0xffu;
+  return word(g, 6u, c.vertex_offset + slot);
+}
+
+fn position(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
+  return vec3f(float(g, 0u, 3u * v), float(g, 0u, 3u * v + 1u), float(g, 0u, 3u * v + 2u));
+}
+
+fn normal(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
+  return vec3f(float(g, 1u, 7u * v), float(g, 1u, 7u * v + 1u), float(g, 1u, 7u * v + 2u));
+}
+
+fn tangent(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
+  let i = 7u * v + 3u;
+  return vec4f(float(g, 1u, i), float(g, 1u, i + 1u), float(g, 1u, i + 2u), float(g, 1u, i + 3u));
+}
+
+/** Octahedral snorm16x2, x in the low half: unpack with unpack2x16snorm. */
+fn outline_normal(g: ptr<storage, array<u32>, read>, v: u32) -> u32 {
+  return word(g, 2u, v);
+}
+
+fn uv(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
+  return vec2f(float(g, 3u, 3u * v), float(g, 3u, 3u * v + 1u));
+}
+
+fn color(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
+  return unpack4x8unorm(word(g, 3u, 3u * v + 2u));
+}
+`,
+  },
+};
+
+/**
+ * Every Mesh's vertices and Clusters in one storage buffer that shaders pull vertices from. A
+ * header of stream base words leads it, so streams can move when the pool grows while vertex and
+ * Cluster indices stay valid.
+ */
+export class GeometryPool {
+  readonly #session: GpuSession;
+  readonly #used: Record<Counter, number> = {
+    vertices: 0,
+    clusters: 0,
+    slots: 0,
+    triangleWords: 0,
+  };
+  #capacity: Record<Counter, number> = { vertices: 0, clusters: 0, slots: 0, triangleWords: 0 };
+  #bases: number[] = [];
+  #buffer!: GPUBuffer;
+
+  constructor(session: GpuSession) {
+    this.#session = session;
+    this.#grow(firstCapacity);
+  }
+
+  /** Replaced by a bigger buffer when a Mesh does not fit. */
+  get buffer(): GPUBuffer {
+    return this.#buffer;
+  }
+
+  // shortcut: Meshes are never freed; residency adds freeing and compaction.
+  add(mesh: MeshData): GeometryMesh {
+    const vertexCount = mesh.positions.length / 3;
+    const perVertex = { normals: 7, outlineNormals: 1, attributes: 3 } as const;
+    for (const [name, words] of Object.entries(perVertex)) {
+      const stream = mesh[name as keyof typeof perVertex];
+      if (stream && stream.length !== words * vertexCount) {
+        throw new RangeError(
+          `${name} hold ${stream.length / words} vertices, but positions hold ${vertexCount}.`,
+        );
+      }
+    }
+    const need: Record<Counter, number> = {
+      vertices: vertexCount,
+      clusters: mesh.clusters.length / 4,
+      slots: mesh.clusterVertices.length,
+      triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
+    };
+    const at = { ...this.#used };
+    const capacity = { ...this.#capacity };
+    let grow = false;
+    for (const c of Object.keys(need) as Counter[]) {
+      if (at[c] + need[c] > capacity[c]) {
+        capacity[c] = Math.max(2 * capacity[c], at[c] + need[c]);
+        grow = true;
+      }
+    }
+    if (grow) this.#grow(capacity);
+
+    const clusters = mesh.clusters.slice();
+    for (let i = 0; i < clusters.length; i += 4) {
+      clusters[i] = (clusters[i] as number) + at.slots;
+      clusters[i + 1] = (clusters[i + 1] as number) + 4 * at.triangleWords;
+    }
+    // writeBuffer takes whole words.
+    const triangles = new Uint8Array(4 * need.triangleWords);
+    triangles.set(mesh.clusterTriangles);
+    const data = [
+      mesh.positions,
+      mesh.normals,
+      mesh.outlineNormals,
+      mesh.attributes,
+      clusters,
+      mesh.clusterBounds,
+      mesh.clusterVertices,
+      triangles,
+    ];
+    data.forEach((stream, i) => {
+      const { counter, words } = streams[i] as (typeof streams)[number];
+      const offset = 4 * ((this.#bases[i] as number) + words * at[counter]);
+      if (stream) this.#session.device.queue.writeBuffer(this.#buffer, offset, stream);
+    });
+    for (const c of Object.keys(need) as Counter[]) this.#used[c] += need[c];
+
+    const b = Array.from(mesh.bounds);
+    const min = b.slice(0, 3);
+    const max = b.slice(3, 6);
+    return {
+      vertexBase: at.vertices,
+      bounds: [
+        ...min.map((v, i) => (v + (max[i] as number)) / 2),
+        Math.hypot(...min.map((v, i) => (max[i] as number) - v)) / 2,
+      ],
+      sections: mesh.sections.map((s) => ({
+        firstCluster: s.firstCluster + at.clusters,
+        clusterCount: s.clusterCount,
+      })),
+    };
+  }
+
+  /** Lays the streams out for `capacity` in a new buffer and moves what is already there. */
+  #grow(capacity: Record<Counter, number>): void {
+    const bases: number[] = [];
+    let words = headerWords;
+    for (const s of streams) {
+      bases.push(words);
+      words += s.words * capacity[s.counter];
+    }
+    const { device } = this.#session;
+    const max = device.limits.maxStorageBufferBindingSize;
+    if (4 * words > max) {
+      throw new RangeError(
+        `The Geometry Pool needs ${4 * words} bytes, more than the ${max} a storage binding allows.`,
+      );
+    }
+    const buffer = this.#session.createBuffer({
+      label: "icicle.geometryPool",
+      size: 4 * words,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+    });
+    device.queue.writeBuffer(buffer, 0, new Uint32Array(bases));
+    const old = this.#buffer as GPUBuffer | undefined;
+    if (old) {
+      const encoder = device.createCommandEncoder();
+      streams.forEach((s, i) => {
+        const bytes = 4 * s.words * this.#used[s.counter];
+        if (bytes > 0) {
+          encoder.copyBufferToBuffer(
+            old,
+            4 * (this.#bases[i] as number),
+            buffer,
+            4 * (bases[i] as number),
+            bytes,
+          );
+        }
+      });
+      device.queue.submit([encoder.finish()]);
+      old.destroy();
+    }
+    this.#buffer = buffer;
+    this.#bases = bases;
+    this.#capacity = capacity;
+  }
+}
