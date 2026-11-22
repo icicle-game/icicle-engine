@@ -427,6 +427,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     ...entries.filter((e) => e.value.track).flatMap((e) => [added(e.value), removed(e.value)]),
   ]);
 
+  /** Writes the Lifecycle Message for each tracked Component in `infos`. */
+  const lifecycle = (kind: typeof added, e: Entity, infos: Iterable<Info>): void => {
+    for (const { c } of infos) if (c.track) messages.write(kind(c), { entity: e });
+  };
+
   const world = {
     archetypes,
     messages,
@@ -471,27 +476,31 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const row = place(archetype, index + (words[at] as number) * INDEX);
       for (const { c } of archetype.infos) write(row, c, undefined);
       for (const [c, value] of inits) write(row, c, value);
-      return row[1].entities[row[2]] as Entity;
+      const e = row[1].entities[row[2]] as Entity;
+      lifecycle(added, e, archetype.infos);
+      return e;
     },
     insert(e: Entity, c: AnyComponent, value?: unknown) {
       let row = locate(e);
       const [from] = row;
       const to = archetypeOf([...from.infos, ...withRequired([c])]);
-      if (to !== from) {
-        row = move(e, row, to);
-        for (const { c: added } of to.infos)
-          if (!from.slots.has(added)) write(row, added, undefined);
-      }
+      const gained = to.infos.filter(({ c: g }) => !from.slots.has(g));
+      if (to !== from) row = move(e, row, to);
+      for (const { c: g } of gained) write(row, g, undefined);
       write(row, c, value);
+      lifecycle(added, e, gained);
     },
     remove(e: Entity, c: AnyComponent) {
       const row = locate(e);
       const [archetype] = row;
-      if (archetype.slots.has(c))
-        move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
+      if (!archetype.slots.has(c)) return;
+      move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
+      lifecycle(removed, e, [infoOf(c)]);
     },
     despawn(e) {
-      unplace(locate(e));
+      const row = locate(e);
+      lifecycle(removed, e, row[0].infos);
+      unplace(row);
       const index = e % INDEX;
       const [words, at] = loc(index);
       const generation = (words[at] as number) + 1;
