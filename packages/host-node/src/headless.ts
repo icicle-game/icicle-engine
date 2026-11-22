@@ -1,0 +1,260 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  type AnyPlugin,
+  type App,
+  AppBuildError,
+  createApp,
+  createInspectionClient,
+  type Difference,
+  type Host,
+  IcicleError,
+  type InspectionMethods,
+  InspectionPlugin,
+  type LogLevel,
+  loadScene,
+  type RunScript,
+  runScript,
+  type Scene,
+  SceneError,
+  type StepOutcome,
+  saveScene,
+  serveInspection,
+  Time,
+  worldHash,
+} from "@icicle-engine/core";
+import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
+import { decodePng } from "./png.ts";
+
+/** What the Node Host can do. */
+export function nodeHost(): Host {
+  return {
+    sharedMemory: true,
+    threads: true,
+    canBlock: true,
+    coreBudget: availableParallelism(),
+    // A method of the global, so it must stay bound to it.
+    now: () => performance.now(),
+  };
+}
+
+export interface RunOptions {
+  /** The Game's Plugin, or the path of a module whose default export is it. */
+  readonly game: AnyPlugin | string;
+  /** A Scene, or the path of a Scene file, loaded before the first Step. */
+  readonly scene?: Scene | string;
+  /** Steps to run; by default the Run Script's last frame, or 1 without one. */
+  readonly frames?: number;
+  /** Seconds per Step; 1/60 by default. */
+  readonly dt?: number;
+  readonly seed?: number;
+  readonly executor?: "auto" | "single";
+  /** A Run Script, or the path of one. */
+  readonly script?: RunScript | string;
+  /** Screenshots, each a `render.screenshot` call; named `frame-<frame>` by default. */
+  readonly shots?: readonly { frame: number; name?: string; tolerance?: Tolerance }[];
+  /** Where shots are written; `.icicle/out` by default. */
+  readonly out?: string;
+  /** The directory of Golden Images, `<name>.png`, that shots are compared with. */
+  readonly golden?: string;
+  /** For every shot that sets none itself. */
+  readonly tolerance?: Tolerance;
+  /** The World Hash the run must end with. */
+  readonly expectHash?: string;
+  /** Where to write the end Scene. */
+  readonly save?: string;
+  /** Receives each log record as one JSON line; stderr by default. */
+  readonly log?: { write(line: string): unknown };
+}
+
+/** An IcicleError as JSON. */
+export type RunError = NonNullable<StepOutcome["error"]>;
+
+export interface RunResult {
+  /** True when exitCode is 0. */
+  readonly ok: boolean;
+  /** 0 success, 1 failed assertion, 2 bad input, 3 runtime error, 4 environment error. */
+  readonly exitCode: 0 | 1 | 2 | 3 | 4;
+  /** The module path, or the Plugin's name. */
+  readonly game: string;
+  readonly seed: number;
+  readonly dt: number;
+  /** Steps run. */
+  readonly frames: number;
+  /** Null when the run stopped on an error before its end. */
+  readonly worldHash: string | null;
+  readonly uncovered: readonly string[];
+  /** Successful shots: what `render.screenshot` returned, and the Golden Image comparison. */
+  readonly shots: readonly (Record<string, unknown> & { golden?: GoldenResult })[];
+  /** Run Script steps with an expect, then the expected hash. */
+  readonly expects: readonly { index: number; ok: boolean; diff?: readonly Difference[] }[];
+  readonly errors: readonly RunError[];
+  readonly logCounts: Readonly<Record<LogLevel, number>>;
+  /** `perf.read` at the end; null when the App never started. */
+  readonly perf: InspectionMethods["perf.read"]["result"] | null;
+}
+
+const inputKinds = [
+  "icicle.invalid_input",
+  "icicle.invalid_scene",
+  "icicle.invalid_script",
+  "icicle.method_not_found",
+  "icicle.invalid_params",
+];
+const exitCodeOf = (kind: string): 2 | 3 | 4 =>
+  kind === "icicle.gpu" ? 4 : inputKinds.includes(kind) ? 2 : 3;
+
+function toRunError(e: unknown): RunError {
+  const error =
+    e instanceof IcicleError
+      ? e
+      : e instanceof SceneError
+        ? new IcicleError("icicle.invalid_scene", `Invalid Scene: ${e.message}.`, { path: e.path })
+        : e instanceof AppBuildError
+          ? new IcicleError("icicle.build_failed", e.message, { details: e.issues })
+          : new IcicleError("icicle.runtime_error", e instanceof Error ? e.message : String(e));
+  const { code, kind, message, hint, path, candidates, details } = error;
+  return JSON.parse(JSON.stringify({ code, kind, message, hint, path, candidates, details }));
+}
+
+async function readJson<T>(source: T | string, what: string): Promise<T> {
+  if (typeof source !== "string") return source;
+  try {
+    return JSON.parse(await readFile(source, "utf8"));
+  } catch (e) {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the ${what} "${source}": ${(e as Error).message}`,
+    );
+  }
+}
+
+async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
+  if (typeof game !== "string") return game;
+  try {
+    const plugin = (await import(pathToFileURL(resolve(game)).href)).default as AnyPlugin;
+    if (typeof plugin?.build !== "function") throw new Error("its default export is not a Plugin");
+    return plugin;
+  } catch (e) {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot load the Game "${game}": ${(e as Error).message}`,
+    );
+  }
+}
+
+/**
+ * A Headless run: builds the Game's App on the Node Host, loads the Scene, runs the Run Script,
+ * shots and Steps, and reports everything as a Run Result. It never throws.
+ */
+export async function runHeadless(options: RunOptions): Promise<RunResult> {
+  const { dt = 1 / 60, seed = 0, out = ".icicle/out", log = process.stderr } = options;
+  const errors: RunError[] = [];
+  const logCounts = { debug: 0, info: 0, warn: 0, error: 0 };
+  const shots: (Record<string, unknown> & { golden?: GoldenResult })[] = [];
+  const expects: { index: number; ok: boolean; diff?: readonly Difference[] }[] = [];
+  let app: App | undefined;
+  let cursor = 0;
+  const flushLog = () => {
+    const { records, cursor: next } = (app as App).log.read({ since: cursor });
+    cursor = next;
+    for (const r of records) {
+      logCounts[r.level]++;
+      log.write(`${JSON.stringify(r)}\n`);
+    }
+  };
+  let end: { hash: string; uncovered: readonly string[] } | undefined;
+  let perf: RunResult["perf"] = null;
+  try {
+    const game = await loadGame(options.game);
+    const scene = options.scene && (await readJson(options.scene, "Scene"));
+    const script = options.script
+      ? await readJson(options.script, "Run Script")
+      : { format: "icicle.run@1" as const, steps: [] };
+    app = createApp({
+      plugins: [InspectionPlugin, game],
+      host: nodeHost(),
+      configure: { "icicle.app": { seed } },
+      ...(options.executor && { executor: options.executor }),
+    });
+    await app.start();
+    if (scene) loadScene(app.world, scene);
+
+    const shotSteps = (options.shots ?? []).map(({ frame, name = `frame-${frame}` }) => ({
+      frame,
+      call: "render.screenshot",
+      params: { name, path: join(out, `${name}.png`) },
+    }));
+    const steps = [...(script.steps ?? []), ...shotSteps];
+    const frames =
+      options.frames ?? (steps.length > 0 ? Math.max(...steps.map((s) => s.frame)) : 1);
+    if (shotSteps.length > 0) await mkdir(out, { recursive: true });
+    // Copies the log out after every Step, so it streams and never overflows.
+    const stepping: App = Object.assign(Object.create(app), {
+      step(dt: number) {
+        (app as App).step(dt);
+        flushLog();
+      },
+    });
+    const report = await runScript(stepping, { ...script, steps }, { dt });
+    while (app.world.resource(Time).frame < frames) stepping.step(dt);
+
+    const first = script.steps?.length ?? 0;
+    for (const step of report.steps) {
+      if (step.error) errors.push(step.error);
+      if (step.expect) expects.push({ index: step.index, ...step.expect });
+      const shot = options.shots?.[step.index - first];
+      if (!shot || step.result === undefined) continue;
+      const result = step.result as Record<string, unknown> & { name: string; path: string };
+      const golden =
+        options.golden &&
+        (await expectGolden(
+          decodePng(await readFile(result.path)),
+          join(options.golden, `${result.name}.png`),
+          shot.tolerance ?? options.tolerance,
+        ));
+      shots.push(golden ? { ...result, golden } : result);
+    }
+    end = worldHash(app.world);
+    if (options.expectHash !== undefined) {
+      const ok = end.hash === options.expectHash;
+      const diff = [{ path: "hash", expected: options.expectHash, actual: end.hash }];
+      expects.push({ index: steps.length, ok, ...(!ok && { diff }) });
+    }
+    if (options.save) {
+      await mkdir(dirname(options.save), { recursive: true });
+      await writeFile(options.save, `${JSON.stringify(saveScene(app.world).scene, null, 2)}\n`);
+    }
+  } catch (e) {
+    errors.push(toRunError(e));
+  }
+  if (app) {
+    flushLog();
+    perf = await createInspectionClient(serveInspection(app)).call("perf.read", {});
+    await app.dispose().catch((e) => errors.push(toRunError(e)));
+  }
+  const failed =
+    expects.some((x) => !x.ok) ||
+    shots.some((s) => s.golden && !["match", "updated"].includes(s.golden.status));
+  const exitCode = Math.max(
+    failed ? 1 : 0,
+    ...errors.map((e) => exitCodeOf(e.kind)),
+  ) as RunResult["exitCode"];
+  return {
+    ok: exitCode === 0,
+    exitCode,
+    game: typeof options.game === "string" ? options.game : options.game.name,
+    seed,
+    dt,
+    frames: app ? app.world.resource(Time).frame : 0,
+    worldHash: end?.hash ?? null,
+    uncovered: end?.uncovered ?? [],
+    shots,
+    expects,
+    errors,
+    logCounts,
+    perf,
+  };
+}

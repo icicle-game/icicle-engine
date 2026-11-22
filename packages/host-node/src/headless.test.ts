@@ -1,0 +1,246 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ComponentKind,
+  component,
+  definePlugin,
+  InspectionMethodKind,
+  inspectionMethod,
+  logger,
+  query,
+  type Scene,
+  schema,
+  system,
+  Update,
+  u32,
+  write,
+} from "@icicle-engine/core";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { type RunOptions, runHeadless } from "./headless.ts";
+import { encodePng } from "./png.ts";
+
+const Counter = component("game.Counter", 1, { n: u32 });
+
+const game = definePlugin({
+  name: "game",
+  build: (app) => {
+    app.add(ComponentKind, Counter).addSystems(Update, [
+      system("game.count", { q: query([write(Counter)]), log: logger() }, ({ q, log }) => {
+        q.forEach((c) => {
+          c.n += 1;
+        });
+        log.info("counted");
+      }),
+    ]);
+  },
+});
+
+const scene: Scene = {
+  format: "icicle.scene@1",
+  components: { "game.Counter": 1 },
+  entities: [{ id: "a", components: { "game.Counter": { n: 5 } } }],
+};
+
+let dir: string;
+let lines: string[];
+const log = { write: (line: string) => lines.push(line) };
+const run = (options: Partial<RunOptions>) =>
+  runHeadless({ game, log, out: join(dir, "out"), ...options });
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "icicle-headless-"));
+  lines = [];
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("runs N frames from a Scene and reports the Run Result, with the log as JSONL", async () => {
+  await writeFile(join(dir, "main.scene.json"), JSON.stringify(scene));
+  const result = await run({ scene: join(dir, "main.scene.json"), frames: 3, seed: 7 });
+  expect(result).toMatchObject({
+    ok: true,
+    exitCode: 0,
+    game: "game",
+    seed: 7,
+    dt: 1 / 60,
+    frames: 3,
+    uncovered: [],
+    shots: [],
+    expects: [],
+    errors: [],
+    logCounts: { debug: 0, info: 3, warn: 0, error: 0 },
+    perf: { frame: 3, counters: { "icicle.entities": 1 } },
+  });
+  expect(result.worldHash).toMatch(/^[0-9a-f]{16}$/);
+  expect(lines.map((l) => JSON.parse(l))).toEqual([
+    { frame: 0, level: "info", source: "game.count", msg: "counted" },
+    { frame: 1, level: "info", source: "game.count", msg: "counted" },
+    { frame: 2, level: "info", source: "game.count", msg: "counted" },
+  ]);
+  expect((await run({ scene, frames: 3, seed: 7 })).worldHash).toBe(result.worldHash);
+  expect((await run({ scene, frames: 2, seed: 7 })).worldHash).not.toBe(result.worldHash);
+});
+
+test("the saved end Scene loads back to the same World Hash", async () => {
+  const save = join(dir, "end.scene.json");
+  const first = await run({ scene, frames: 4, save });
+  const saved = JSON.parse(await readFile(save, "utf8"));
+  expect(saved.entities[0]).toEqual({ id: "a", components: { "game.Counter": { n: 9 } } });
+  expect((await run({ scene: save, frames: 0 })).worldHash).toBe(first.worldHash);
+});
+
+test("a failed Run Script expect exits 1, and frames default to the script's last frame", async () => {
+  const result = await run({
+    scene,
+    script: {
+      format: "icicle.run@1",
+      steps: [
+        { frame: 2, call: "perf.read", expect: { counters: { "icicle.entities": 1 } } },
+        { frame: 5, call: "perf.read", expect: { counters: { "icicle.entities": 2 } } },
+      ],
+    },
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    exitCode: 1,
+    frames: 5,
+    errors: [],
+    expects: [
+      { index: 0, ok: true },
+      {
+        index: 1,
+        ok: false,
+        diff: [{ path: "counters.icicle.entities", expected: 2, actual: 1 }],
+      },
+    ],
+  });
+});
+
+test("--expect-hash passes on the end World Hash and fails on another", async () => {
+  const { worldHash } = await run({ scene, frames: 2 });
+  expect(await run({ scene, frames: 2, expectHash: worldHash as string })).toMatchObject({
+    exitCode: 0,
+    expects: [{ index: 0, ok: true }],
+  });
+  expect(await run({ scene, frames: 2, expectHash: "0000000000000000" })).toMatchObject({
+    exitCode: 1,
+    expects: [
+      {
+        index: 0,
+        ok: false,
+        diff: [{ path: "hash", expected: "0000000000000000", actual: worldHash }],
+      },
+    ],
+  });
+});
+
+test("an invalid Scene exits 2 with the path of the problem", async () => {
+  const bad = { ...scene, entities: [{ id: "a", components: { "game.Counter": { n: "x" } } }] };
+  const result = await run({ scene: bad });
+  expect(result).toMatchObject({ ok: false, exitCode: 2, worldHash: null });
+  expect(result.errors).toMatchObject([
+    { kind: "icicle.invalid_scene", path: "entities[0].components.game.Counter.n" },
+  ]);
+});
+
+test("a missing Game module exits 2; a Game module loads by path", async () => {
+  expect(await run({ game: join(dir, "nope.js") })).toMatchObject({
+    exitCode: 2,
+    errors: [{ kind: "icicle.invalid_input" }],
+  });
+  await writeFile(join(dir, "game.mjs"), 'export default { name: "acme.game", build() {} };');
+  expect(await run({ game: join(dir, "game.mjs") })).toMatchObject({
+    exitCode: 0,
+    game: join(dir, "game.mjs"),
+    frames: 1,
+  });
+});
+
+test("a System that throws exits 3", async () => {
+  const broken = definePlugin({
+    name: "broken",
+    build: (app) =>
+      void app.addSystems(Update, [
+        system("broken.fail", {}, () => {
+          throw new Error("boom");
+        }),
+      ]),
+  });
+  const result = await run({ game: broken });
+  expect(result).toMatchObject({ exitCode: 3, errors: [{ kind: "icicle.runtime_error" }] });
+  expect(result.errors[0]?.message).toMatch(/boom/);
+});
+
+test("a shot without render.screenshot surfaces icicle.method_not_found", async () => {
+  const result = await run({ shots: [{ frame: 1, name: "start" }] });
+  expect(result).toMatchObject({
+    exitCode: 2,
+    shots: [],
+    errors: [{ kind: "icicle.method_not_found" }],
+  });
+});
+
+/** Registers a render.screenshot that writes a 2×2 PNG of one color to the requested path. */
+const fakeRender = (color: number[]) =>
+  definePlugin({
+    name: "icicle.fake_render",
+    build: (app) =>
+      void app.add(
+        InspectionMethodKind,
+        inspectionMethod({
+          id: "render.screenshot",
+          summary: "Writes a solid 2×2 PNG.",
+          effect: "read",
+          params: schema.object({ name: schema.string(), path: schema.string() }),
+          result: schema.raw<object>({}),
+          async handle({ name, path }) {
+            const data = new Uint8Array(16);
+            for (let i = 0; i < 16; i += 4) data.set(color, i);
+            await writeFile(path, encodePng({ width: 2, height: 2, data }));
+            return { name, frame: 1, view: "main", path, width: 2, height: 2 };
+          },
+        }),
+      ),
+  });
+
+test("shots are compared with their Golden Images", async () => {
+  const golden = join(dir, "__golden__");
+  const options = {
+    game: definePlugin({ name: "shooter", requires: [fakeRender([9, 9, 9, 255])], build() {} }),
+    shots: [{ frame: 1, name: "start" }],
+    golden,
+  };
+  const missing = await run(options);
+  expect(missing).toMatchObject({
+    exitCode: 1,
+    shots: [
+      {
+        name: "start",
+        frame: 1,
+        path: join(dir, "out", "start.png"),
+        width: 2,
+        height: 2,
+        golden: { status: "missing", actualPath: join(golden, "start.actual.png") },
+      },
+    ],
+  });
+  await writeFile(join(golden, "start.png"), await readFile(join(dir, "out", "start.png")));
+  expect(await run(options)).toMatchObject({
+    ok: true,
+    exitCode: 0,
+    shots: [{ name: "start", golden: { status: "match", diffRatio: 0 } }],
+  });
+  const brighter = {
+    ...options,
+    game: definePlugin({ name: "shooter", requires: [fakeRender([99, 9, 9, 255])], build() {} }),
+  };
+  expect(await run(brighter)).toMatchObject({
+    exitCode: 1,
+    shots: [{ golden: { status: "mismatch", diffRatio: 1 } }],
+  });
+  expect(
+    await run({ ...brighter, shots: [{ frame: 1, name: "start", tolerance: { threshold: 0.5 } }] }),
+  ).toMatchObject({ exitCode: 0 });
+});
