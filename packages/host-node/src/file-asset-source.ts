@@ -1,6 +1,27 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { AssetSource } from "@icicle-engine/core";
+import {
+  type AddressedPlugin,
+  type AssetSource,
+  AssetSourceKind,
+  definePlugin,
+  type Plugin,
+} from "@icicle-engine/core";
+
+/** Serves the directory `root` as the Asset Source `icicle.files`. */
+export const AssetDirectoryPlugin: Plugin<{ root: string }> = definePlugin({
+  name: "icicle.files",
+  defaults: { root: "." },
+  build: (app, { root }) => void app.add(AssetSourceKind, fileAssetSource("icicle.files", root)),
+});
+
+/** AssetDirectoryPlugin over `root`, by address, so Task Pool Workers can import it again. */
+export const assetDirectory = (root: string): AddressedPlugin => ({
+  module: import.meta.url,
+  export: "AssetDirectoryPlugin",
+  config: { root },
+  plugin: AssetDirectoryPlugin,
+});
 
 /** An Asset Source over a directory, mounted at the root; it reads and writes only inside `root`. */
 export function fileAssetSource(id: string, root: string): AssetSource {

@@ -12,12 +12,15 @@ test("without cross-origin isolation the Host has no shared memory and cannot bl
     threads: true,
     canBlock: false,
     coreBudget: 8,
+    spawnTaskWorker: expect.any(Function),
   });
 });
 
-test("a scope that cannot start Workers reports no threads", () => {
+test("a scope that cannot start Workers reports no threads and cannot start Task Pool Workers", () => {
   const scope = { crossOriginIsolated: true, navigator: { hardwareConcurrency: 2 } };
-  expect(browserHost(scope)).toMatchObject({ sharedMemory: true, threads: false, canBlock: true });
+  const host = browserHost(scope);
+  expect(host).toMatchObject({ sharedMemory: true, threads: false, canBlock: true });
+  expect(host).not.toHaveProperty("spawnTaskWorker");
 });
 
 test("the Host hands out the scope's WebGPU entry point and presents to the canvas's webgpu context", () => {

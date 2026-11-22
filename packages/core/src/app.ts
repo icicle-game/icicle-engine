@@ -1,6 +1,6 @@
 import { AssetEvent, type Assets, AssetsResource, applyAssetLoads, createAssets } from "./asset.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
-import { createExecutor } from "./executor.ts";
+import { createExecutor, type Executor, type ExecutorFactory } from "./executor.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
@@ -50,8 +50,9 @@ export interface AppOptions {
   /**
    * `auto` picks the Parallel Executor when the Host can share memory, block and start Task Pool
    * Workers, and every root Plugin is addressed; the Registry Report says what it picked and why.
+   * A factory gives a third-party Executor instead.
    */
-  readonly executor?: "auto" | "single" | "parallel";
+  readonly executor?: "auto" | "single" | "parallel" | ExecutorFactory;
   /** Task Pool Workers of the Parallel Executor; max(1, coreBudget − 2) by default. */
   readonly workers?: number;
   /** Plugins to leave out, unless a remaining Plugin requires them. */
@@ -171,9 +172,10 @@ export function createApp(options: AppOptions): App {
   const host = options.host ?? noHost;
   const mode = options.mode ?? "play";
   const edit = mode === "edit";
-  const choice = chooseExecutor(options, host);
+  const custom = typeof options.executor === "function" ? options.executor : undefined;
+  const choice = custom ? undefined : chooseExecutor(options, host);
   const { resolution, registry, schedules, report } = assemble(options.plugins, options);
-  const parallel = choice.kind === "parallel";
+  const parallel = choice?.kind === "parallel";
   const world = createWorld(registry, { shared: parallel }) as WorldData;
 
   const appConfig = (resolution.plugins[0] as ResolvedPlugin).config as AppConfig;
@@ -184,12 +186,17 @@ export function createApp(options: AppOptions): App {
   const time = resourceCursor(world, Time, true);
   const fixed = resourceCursor(world, FixedTime, true);
   const log = createLog(() => time.frame);
+  const now = host.now?.bind(host);
+  const third = custom?.({
+    world,
+    single: () => createExecutor(world, schedules, { edit, log, now }),
+  });
 
   const registryReport = makeRegistryReport(
     registry,
     resolution.plugins,
     resolution.backends,
-    choice,
+    choice ?? { kind: (third as Executor).kind, reason: "The App options give it." },
   );
   const workers = options.workers ?? Math.max(1, host.coreBudget - 2);
   if (!(Number.isInteger(workers) && workers >= 1)) {
@@ -207,13 +214,13 @@ export function createApp(options: AppOptions): App {
           ...(options.configure && { configure: options.configure }),
           ...(options.ambiguity && { ambiguity: options.ambiguity }),
         },
-        executor: choice,
+        executor: registryReport.executor,
         registryHash: registryReport.hash,
         scheduleHash: report.hash,
       })
     : undefined;
-  const now = host.now?.bind(host);
-  const executor = createExecutor(world, schedules, { edit, log, now, ...(pool && { pool }) });
+  const executor =
+    third ?? createExecutor(world, schedules, { edit, log, now, ...(pool && { pool }) });
   let scheduleMs: Record<string, number> = {};
   let systemMs: Record<string, number> = {};
   const run = (id: string): void => executor.run(id, systemMs);

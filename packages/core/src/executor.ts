@@ -3,20 +3,31 @@ import { MAX_TICK_AGE } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import { type BoundParams, bindParams, type System } from "./system.ts";
 import type { TaskPool } from "./task-pool.ts";
-import type { WorldData } from "./world.ts";
+import type { World, WorldData } from "./world.ts";
 
 /**
  * Runs Systems for an App. Every Executor gives the World the Single-Thread Executor gives:
  * Systems in each Schedule's linear order, Commands replayed in that order at Sync Points.
  */
 export interface Executor {
-  readonly kind: "single" | "parallel";
+  /** `single` and `parallel` are the built-in ones; the Registry Report shows it. */
+  readonly kind: string;
   /** Runs a Schedule's Systems once, then its Sync Point; adds each System's milliseconds to `ms`. */
   run(schedule: string, ms: Record<string, number>): void;
   /** Resolves once the Executor can run. */
   start(): Promise<void>;
   dispose(): void;
 }
+
+/** What a third-party Executor is made from. */
+export interface ExecutorContext {
+  readonly world: World;
+  /** Makes the App's Single-Thread Executor: the reference every Executor must match. */
+  single(): Executor;
+}
+
+/** Makes a third-party Executor for an App; give it as the App's `executor` option. */
+export type ExecutorFactory = (ctx: ExecutorContext) => Executor;
 
 export interface ExecutorOptions {
   /** Only Systems that run in Edit Mode run. */

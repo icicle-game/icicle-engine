@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
 import { type Send, serveInspection } from "@icicle-engine/core";
-import { serveDriver } from "./driver.ts";
+import { addressedDriver, pauseDriver } from "./driver.ts";
 import { type AppInputs, startApp } from "./headless.ts";
 
 export interface ServeOptions extends AppInputs {
@@ -31,11 +31,10 @@ export interface Serving {
  * starts paused: the App steps by `app.step`, or in real time after `app.resume`.
  */
 export async function serve(options: ServeOptions): Promise<Serving> {
-  const driver = serveDriver();
-  const app = await startApp(options, [driver.plugin]);
+  const app = await startApp(options, [addressedDriver]);
   const readOnly = options.readOnly ?? false;
   const dispose = () => {
-    driver.stop();
+    pauseDriver(app);
     return app.dispose();
   };
   if (options.http) {
