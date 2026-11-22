@@ -1,4 +1,15 @@
 export {
+  Camera,
+  CameraPlugin,
+  type CameraView,
+  camera2d,
+  camera3d,
+  extractViews,
+  Projection,
+  projectionMatrix,
+  type ViewTargets,
+} from "./extract/camera.ts";
+export {
   MeshExtract,
   type MeshExtractTarget,
   MeshRenderer,
