@@ -66,14 +66,35 @@ export interface ViewContext {
 
 /** What a Render Feature uses to add resources and passes to one View of the frame. */
 export interface GraphBuilder {
+  /** A transient texture: the graph creates it with the usage its passes declare, and pools it. */
   createTexture(name: string, descriptor: TextureDescriptor): GraphTexture;
+  /** A transient buffer: the graph creates it with the usage its passes declare, and pools it. */
+  createBuffer(name: string, descriptor: { readonly size: number }): GraphBuffer;
+  /** A texture the caller owns, such as a canvas texture or an image another system keeps. */
+  importTexture(name: string, texture: GPUTexture): GraphTexture;
+  /** A buffer the caller owns, such as an instance pool or a read-back buffer. */
+  importBuffer(name: string, buffer: GPUBuffer): GraphBuffer;
+  /** Marks a resource as a Graph Output, so the passes it depends on are not culled. */
+  output(resource: GraphResource): void;
   publish(name: string, resource: GraphResource): void;
+  /** A resource another feature published in this View, or in an earlier `view`. */
   published<K extends keyof PublishedResources>(name: K, view?: string): PublishedResources[K];
   published(name: string, view?: string): GraphResource;
   rasterPass(
     name: string,
     declaration: RasterPassDeclaration,
     execute: (pass: GPURenderPassEncoder, resources: PassResources) => void,
+  ): void;
+  computePass(
+    name: string,
+    declaration: PassDeclaration,
+    execute: (pass: GPUComputePassEncoder, resources: PassResources) => void,
+  ): void;
+  /** A pass for copy commands, recorded directly on the frame's command encoder. */
+  copyPass(
+    name: string,
+    declaration: PassDeclaration,
+    execute: (encoder: GPUCommandEncoder, resources: PassResources) => void,
   ): void;
 }
 
@@ -179,7 +200,7 @@ interface ResourceNode {
   readonly clear?: GPUColor | number;
   /** The usage flags an imported resource was created with. */
   readonly usage: number;
-  readonly output: boolean;
+  output: boolean;
   readonly object?: GPUTexture | GPUBuffer;
 }
 
@@ -273,22 +294,26 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
 
   function build(views: readonly View[]): Frame {
     const frame: Frame = { views: [], resources: [], passes: [] };
-    const add = (node: ResourceNode): GraphTexture => {
-      frame.resources.push(node);
-      return { type: "texture", index: frame.resources.length - 1 };
-    };
+    const texture = (node: Omit<ResourceNode, "type">): GraphTexture => ({
+      type: "texture",
+      index: frame.resources.push({ ...node, type: "texture" }) - 1,
+    });
+    const buffer = (node: Omit<ResourceNode, "type">): GraphBuffer => ({
+      type: "buffer",
+      index: frame.resources.push({ ...node, type: "buffer" }) - 1,
+    });
+    const imported = (name: string, object: GPUTexture): Omit<ResourceNode, "type"> => ({
+      name,
+      kind: "imported",
+      format: object.format,
+      size: [object.width, object.height],
+      usage: object.usage,
+      output: false,
+      object,
+    });
     for (const view of views) {
       const published = new Map<string, GraphResource>();
-      const target = add({
-        name: `${view.id}/target`,
-        type: "texture",
-        kind: "imported",
-        format: view.target.format,
-        size: [view.target.width, view.target.height],
-        usage: view.target.usage,
-        output: true,
-        object: view.target,
-      });
+      const target = texture({ ...imported(`${view.id}/target`, view.target), output: true });
       const context: ViewContext = {
         id: view.id,
         width: view.target.width,
@@ -328,9 +353,8 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         };
         const graph: GraphBuilder = {
           createTexture: (name, d) =>
-            add({
+            texture({
               name: `${view.id}/${name}`,
-              type: "texture",
               kind: "transient",
               format: d.format,
               size: d.size ?? [context.width, context.height],
@@ -338,9 +362,32 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
               usage: 0,
               output: false,
             }),
+          createBuffer: (name, d) =>
+            buffer({
+              name: `${view.id}/${name}`,
+              kind: "transient",
+              size: [d.size],
+              usage: 0,
+              output: false,
+            }),
+          importTexture: (name, object) => texture(imported(`${view.id}/${name}`, object)),
+          importBuffer: (name, object) =>
+            buffer({
+              name: `${view.id}/${name}`,
+              kind: "imported",
+              size: [object.size],
+              usage: object.usage,
+              output: false,
+              object,
+            }),
+          output(resource) {
+            (frame.resources[resource.index] as ResourceNode).output = true;
+          },
           publish: (name, resource) => published.set(name, resource),
           published: ((name: string) => published.get(name)) as GraphBuilder["published"],
           rasterPass: (name, d, execute) => pass(name, "raster", d, execute),
+          computePass: (name, d, execute) => pass(name, "compute", d, execute),
+          copyPass: (name, d, execute) => pass(name, "copy", d, execute),
         };
         feature.setup(graph, context);
       }
@@ -466,12 +513,16 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       const list = pool.get(key) ?? [];
       pool.set(key, list);
       used.set(key, Math.max(used.get(key) ?? 0, slot + 1));
-      list[slot] ??= session.createTexture({
-        label: r.name,
-        format: r.format as GPUTextureFormat,
-        size: [...r.size],
-        usage: compiled.usage[i] ?? 0,
-      });
+      const usage = compiled.usage[i] ?? 0;
+      list[slot] ??=
+        r.type === "texture"
+          ? session.createTexture({
+              label: r.name,
+              format: r.format as GPUTextureFormat,
+              size: [...r.size],
+              usage,
+            })
+          : session.createBuffer({ label: r.name, size: r.size[0] as number, usage });
       return list[slot];
     });
     const resources: PassResources = {
@@ -483,30 +534,16 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     const encoder = device.createCommandEncoder({ label: "render graph" });
     frame.passes.forEach((p, i) => {
       if (!compiled.live[i]) return;
-      const ops = compiled.ops[i] ?? [];
-      const pass = encoder.beginRenderPass({
-        label: p.id,
-        colorAttachments: p.color.map((r, k) => {
-          const [loadOp, storeOp] = ops[k] as readonly [GPULoadOp, GPUStoreOp];
-          const clear = (frame.resources[r] as ResourceNode).clear;
-          return {
-            view: (objects[r] as GPUTexture).createView(),
-            loadOp,
-            storeOp,
-            ...(loadOp === "clear" && clear !== undefined ? { clearValue: clear as GPUColor } : {}),
-          };
-        }),
-        ...(p.depth === undefined
-          ? {}
-          : {
-              depthStencilAttachment: depthAttachment(
-                frame.resources[p.depth] as ResourceNode,
-                objects[p.depth] as GPUTexture,
-                ops[p.color.length] as readonly [GPULoadOp, GPUStoreOp],
-              ),
-            }),
-      });
-      p.execute(pass, resources);
+      const count = counts[i] as number[];
+      if (p.kind === "copy") {
+        p.execute(encoder, resources);
+        return;
+      }
+      const pass =
+        p.kind === "raster"
+          ? encoder.beginRenderPass(renderPass(p, frame.resources, objects, compiled.ops[i] ?? []))
+          : encoder.beginComputePass({ label: p.id });
+      p.execute(counting(pass, count), resources);
       pass.end();
     });
     device.queue.submit([encoder.finish()]);
@@ -539,6 +576,54 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         })),
       };
     },
+  };
+}
+
+/** Wraps a pass encoder so its draw and dispatch calls are counted into `count`. */
+function counting<T extends object>(encoder: T, count: number[]): T {
+  return new Proxy(encoder, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      const kind =
+        typeof key === "string" ? /^(?:multiD|d)(raw|ispatch)/.exec(key)?.[1] : undefined;
+      if (kind === undefined) return value.bind(target);
+      const index = kind === "raw" ? 0 : 1;
+      return (...args: unknown[]) => {
+        count[index] = (count[index] ?? 0) + 1;
+        return value.apply(target, args);
+      };
+    },
+  });
+}
+
+function renderPass(
+  p: PassNode,
+  resources: readonly ResourceNode[],
+  objects: readonly (GPUTexture | GPUBuffer | undefined)[],
+  ops: readonly (readonly [GPULoadOp, GPUStoreOp])[],
+): GPURenderPassDescriptor {
+  return {
+    label: p.id,
+    colorAttachments: p.color.map((r, k) => {
+      const [loadOp, storeOp] = ops[k] as readonly [GPULoadOp, GPUStoreOp];
+      const clear = (resources[r] as ResourceNode).clear;
+      return {
+        view: (objects[r] as GPUTexture).createView(),
+        loadOp,
+        storeOp,
+        ...(loadOp === "clear" && clear !== undefined ? { clearValue: clear as GPUColor } : {}),
+      };
+    }),
+    ...(p.depth === undefined
+      ? {}
+      : {
+          depthStencilAttachment: depthAttachment(
+            resources[p.depth] as ResourceNode,
+            objects[p.depth] as GPUTexture,
+            ops[p.color.length] as readonly [GPULoadOp, GPUStoreOp],
+          ),
+        }),
   };
 }
 

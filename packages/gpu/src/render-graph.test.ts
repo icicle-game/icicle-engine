@@ -54,7 +54,7 @@ function fakeSession() {
       log.push(`compute ${d.label}`);
       return passEncoder(String(d.label));
     },
-    copyTextureToBuffer: () => log.push("copyTextureToBuffer"),
+    copyBufferToBuffer: () => log.push("copyBufferToBuffer"),
     finish: () => ({}),
   };
   const device = {
@@ -206,4 +206,50 @@ test("transients are pooled by descriptor across frames, and ones a frame no lon
     ["main/color", 16, false],
     ["main/depth", 16, false],
   ]);
+});
+
+test("a copy into an imported read-back buffer marked as Graph Output keeps the passes it reads", () => {
+  const { session, log, createdBuffers } = fakeSession();
+  const readbackBuffer = { label: "readback", size: 64, usage: 0x01 | 0x08 } as GPUBuffer;
+  const pick: RenderFeature = {
+    id: "test.pick",
+    setup(graph) {
+      const ids = graph.createBuffer("ids", { size: 64 });
+      const readback = graph.importBuffer("readback", readbackBuffer);
+      graph.computePass("classify", { writes: [[ids, "storage"]] }, (pass) => {
+        pass.dispatchWorkgroups(1);
+      });
+      graph.copyPass(
+        "readback",
+        { reads: [[ids, "copy-src"]], writes: [[readback, "copy-dst"]] },
+        (encoder, resources) => {
+          encoder.copyBufferToBuffer(resources.buffer(ids), 0, resources.buffer(readback), 0, 64);
+        },
+      );
+      graph.output(readback);
+    },
+  };
+  const graph = createRenderGraph(session, { features: [pick] });
+  graph.render([view(["test.pick"])]);
+  expect(log).toEqual([
+    "compute main/classify",
+    "dispatch in main/classify",
+    "end main/classify",
+    "copyBufferToBuffer",
+    "submit",
+  ]);
+  expect(createdBuffers.map((b) => [b.label, b.size, b.usage])).toEqual([
+    ["main/ids", 64, 0x80 | 0x04],
+  ]);
+  const { passes, resources } = graph.snapshot();
+  expect(passes.map((p) => [p.id, p.kind, p.dispatches])).toEqual([
+    ["main/classify", "compute", 1],
+    ["main/readback", "copy", 0],
+  ]);
+  expect(resources.find((r) => r.name === "main/readback")).toMatchObject({
+    kind: "imported",
+    type: "buffer",
+    usage: ["MAP_READ", "COPY_DST"],
+    output: true,
+  });
 });
