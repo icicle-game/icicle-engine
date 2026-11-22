@@ -16,9 +16,11 @@ import {
 import { expect, test } from "vitest";
 import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
+import { sphere } from "../test/forward-plus-scene.ts";
 import { camera3d } from "./camera.ts";
 import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { MeshRenderer } from "./mesh-renderer.ts";
+import { ToonPlugin } from "./toon-plugin.ts";
 
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a glowing PBR Material. */
 const square: BakedMesh = {
@@ -200,5 +202,58 @@ test("forward+ time, what icicle::frame::time returns, is icicle.Time's elapsed 
   app.step(0.25);
   app.step(0.5);
   expect(app.world.resource(ForwardPlus)?.time).toBe(0.75);
+  await app.dispose();
+});
+
+test("render.pick on an outline pixel returns the outlined Entity", async () => {
+  const Scene = definePlugin({
+    name: "acme",
+    requires: [ForwardPlusPlugin, ToonPlugin],
+    build(app) {
+      const files = {
+        "ball.mesh": encodeBakedMesh({
+          ...sphere,
+          sections: [
+            { material: "icicle.material:inked.material.json", firstCluster: 0, clusterCount: 1 },
+          ],
+        }),
+        "inked.material.json": JSON.stringify({
+          shadingModel: "icicle.toon@1",
+          params: { outlineWidthMode: "screenCoordinates", outlineWidthFactor: 0.1 },
+        }),
+      };
+      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
+    },
+  });
+  const app = createApp({
+    plugins: [InspectionPlugin, Scene],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+    },
+    configure: { "icicle.render": { width: 32, height: 32 } },
+  });
+  await app.start();
+  // A sphere 13 pixels across with an outline 3 pixels wide around it.
+  const ball = app.world.spawn(
+    [MeshRenderer, { mesh: app.assets.load("icicle.mesh:ball.mesh") }],
+    [Transform, { scale: [0.5, 0.5, 0.5] }],
+    [SceneId, "ball"],
+  );
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  const client = createInspectionClient(serveInspection(app));
+  await app.assets.settled();
+  app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
+
+  expect(await client.call("render.pick", { x: 24, y: 16 })).toEqual({
+    entity: ball,
+    sceneId: "ball",
+  });
+  expect(await client.call("render.pick", { x: 28, y: 16 })).toBeNull();
   await app.dispose();
 });
