@@ -1,0 +1,77 @@
+import {
+  createApp,
+  createInspectionClient,
+  type Host,
+  InspectionPlugin,
+  serveInspection,
+  Transform,
+  TransformPlugin,
+} from "@icicle-engine/core";
+import { Collider, PhysicsHandle, RigidBody } from "@icicle-engine/physics";
+import { expect, test } from "vitest";
+import { JoltPhysicsPlugin } from "./index.ts";
+
+const plain: Host = { sharedMemory: false, threads: true, canBlock: true, coreBudget: 8 };
+
+test("physics methods query and describe the Jolt Physics World", async () => {
+  const app = createApp({
+    host: plain,
+    plugins: [InspectionPlugin, TransformPlugin, JoltPhysicsPlugin],
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const ground = app.world.spawn(
+    [Transform, { translation: [0, -0.5, 0] }],
+    [RigidBody],
+    [Collider, { halfExtents: [5, 0.5, 5] }],
+  );
+  const box = app.world.spawn(
+    [Transform, { translation: [0, 3, 0] }],
+    [RigidBody, { kind: "dynamic", mass: 2 }],
+    [Collider],
+  );
+  app.step(1 / 60);
+
+  const down = { direction: [0, -1, 0], maxDistance: 20 };
+  expect(await client.call("physics.raycast", { origin: [0, 10, 0], ...down, all: true })).toEqual({
+    hits: [
+      expect.objectContaining({ entity: box }),
+      expect.objectContaining({ entity: ground, distance: expect.closeTo(10, 4) }),
+    ],
+  });
+  expect(
+    await client.call("physics.shape_cast", {
+      shape: { shape: "sphere", radius: 0.5 },
+      pose: { translation: [3, 10, 0] },
+      ...down,
+    }),
+  ).toEqual({ hits: [expect.objectContaining({ entity: ground, normal: [0, 1, 0] })] });
+  expect(
+    await client.call("physics.overlap", {
+      shape: { shape: "box", halfExtents: [1, 4, 1] },
+      pose: { translation: [0, 0, 0] },
+    }),
+  ).toEqual({ entities: [ground, box] });
+
+  const body = (await client.call("physics.body", { entity: box })) as Record<string, unknown>;
+  expect(body).toMatchObject({
+    entity: box,
+    handle: app.world.get(box, PhysicsHandle)?.handle,
+    sleeping: false,
+    mass: expect.closeTo(2, 4),
+  });
+  expect((body.translation as number[])[1]).toBeLessThan(3);
+  expect(await client.call("physics.stats")).toEqual({
+    bodies: 2,
+    activeBodies: 1,
+    contacts: 0,
+    droppedEvents: 0,
+    heapBytes: expect.any(Number),
+    build: "singlethread",
+    workerThreads: 0,
+  });
+  await expect(client.call("physics.body", { entity: 999 })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  await app.dispose();
+});
