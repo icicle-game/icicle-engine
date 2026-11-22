@@ -13,7 +13,8 @@ test("numbers, integers, booleans, enums and strings each get their own editor",
     kind: "enum",
     options: ["window", "image"],
   });
-  expect(fieldEditor({ type: "string", default: "" })).toEqual({ kind: "string", nullable: false });
+  const fixedString = { type: "string", maxLength: 64, "x-icicle": { maxBytes: 64 }, default: "" };
+  expect(fieldEditor(fixedString)).toEqual({ kind: "string", nullable: false, maxBytes: 64 });
 });
 
 test("an Asset reference is a string that may be null", () => {

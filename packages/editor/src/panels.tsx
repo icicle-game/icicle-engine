@@ -236,6 +236,8 @@ function Field({
         <input
           type="text"
           aria-label={label}
+          // Counts UTF-16 units, not bytes: the engine rejects a value too long in UTF-8.
+          maxLength={editor.maxBytes}
           key={String(value)}
           defaultValue={(value as string | null) ?? ""}
           onChange={({ currentTarget: { value: text } }) =>

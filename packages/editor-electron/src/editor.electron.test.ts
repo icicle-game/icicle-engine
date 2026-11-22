@@ -153,9 +153,11 @@ test("a third-party Component is edited with no UI code of its own", async () =>
   await spin.getByLabel("axis[1]").fill("1");
   await spin.getByLabel("axis[1]").press("Enter");
   await spin.getByLabel("mode").selectOption("once");
+  await spin.getByLabel("label").fill("wheel");
+  await spin.getByLabel("label").press("Enter");
   await expect
     .poll(async () => (await componentsOf("spinner"))["fixture.Spin"])
-    .toEqual({ speed: 2.5, axis: [0, 1, 0], mode: "once" });
+    .toEqual({ speed: 2.5, axis: [0, 1, 0], mode: "once", label: "wheel" });
 });
 
 test("Components are added and removed in the inspector", async () => {
@@ -167,7 +169,7 @@ test("Components are added and removed in the inspector", async () => {
   await page.getByLabel("Add Component").selectOption("fixture.Spin");
   await expect
     .poll(async () => (await componentsOf("barrel"))["fixture.Spin"])
-    .toEqual({ speed: 0, axis: [0, 0, 0], mode: "loop" });
+    .toEqual({ speed: 0, axis: [0, 0, 0], mode: "loop", label: "" });
 
   await inspected("fixture.Spin").getByRole("button", { name: "Remove fixture.Spin" }).click();
   await expect

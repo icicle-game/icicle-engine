@@ -3,8 +3,8 @@ export type FieldEditor =
   | { readonly kind: "number"; readonly integer: boolean }
   | { readonly kind: "boolean" }
   | { readonly kind: "enum"; readonly options: readonly string[] }
-  /** An Asset reference may be null: no Asset. */
-  | { readonly kind: "string"; readonly nullable: boolean }
+  /** An Asset reference may be null: no Asset. A fixed-length string holds up to `maxBytes` of UTF-8. */
+  | { readonly kind: "string"; readonly nullable: boolean; readonly maxBytes?: number }
   | { readonly kind: "array"; readonly length: number; readonly items: FieldEditor }
   /** Shown, not edited. */
   | { readonly kind: "json" };
@@ -16,7 +16,10 @@ export function fieldEditor(schema: unknown): FieldEditor {
   if (types.includes("number")) return { kind: "number", integer: false };
   if (types.includes("integer")) return { kind: "number", integer: true };
   if (types.includes("boolean")) return { kind: "boolean" };
-  if (types.includes("string")) return { kind: "string", nullable: types.includes("null") };
+  if (types.includes("string")) {
+    const { maxBytes } = (s["x-icicle"] ?? {}) as { maxBytes?: number };
+    return { kind: "string", nullable: types.includes("null"), ...(maxBytes && { maxBytes }) };
+  }
   if (s.type === "array" && typeof s.minItems === "number" && s.minItems === s.maxItems) {
     return { kind: "array", length: s.minItems, items: fieldEditor(s.items) };
   }

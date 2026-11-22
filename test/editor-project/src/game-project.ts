@@ -4,6 +4,7 @@ import {
   definePlugin,
   enumOf,
   f32,
+  fixedString,
   type Plugin,
   vec3f,
 } from "@icicle-engine/core";
@@ -25,6 +26,7 @@ const Spin = component("fixture.Spin", 1, {
   speed: f32,
   axis: vec3f,
   mode: enumOf("loop", "once"),
+  label: fixedString(16),
 });
 
 /**
