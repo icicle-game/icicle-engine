@@ -157,6 +157,35 @@ test("Meshes in the Geometry Pool read back through their Clusters, also after t
   session.device.destroy();
 });
 
+test("a released Mesh's ranges take later Meshes that fit, and the Meshes around them keep their data", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  const a = pool.add(quad);
+  const b = pool.add(twoSections);
+  pool.release(a);
+  const c = pool.add(twoSections);
+  const d = pool.add(quad);
+  pool.release(b);
+  pool.release(c);
+  // Freed neighbours merge: vertices 0..2 of c and 4..6 of b around the 3 that c left.
+  const e = pool.add(quad);
+
+  // Each stream fits on its own: c's vertices fit where a's were, its two Clusters did not.
+  expect([c.vertexBase, c.sections[0]?.firstCluster]).toEqual([0, 3]);
+  expect([d.vertexBase, d.sections[0]?.firstCluster]).toEqual([7, 0]);
+  expect([e.vertexBase, e.sections[0]?.firstCluster]).toEqual([0, 1]);
+  expect(
+    await firstTriangles(session, pool, [
+      [0, 7],
+      [1, 0],
+    ]),
+  ).toEqual([
+    ...draw([1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2]),
+    ...draw([1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2]),
+  ]);
+  session.device.destroy();
+});
+
 test("a Mesh whose vertex streams disagree on the vertex count is rejected", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pool = new GeometryPool(session);

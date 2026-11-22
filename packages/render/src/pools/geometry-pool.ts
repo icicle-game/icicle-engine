@@ -35,6 +35,11 @@ export interface GeometryMesh {
 }
 
 type Counter = "vertices" | "clusters" | "slots" | "triangleWords";
+const counters: readonly Counter[] = ["vertices", "clusters", "slots", "triangleWords"];
+interface Range {
+  at: number;
+  count: number;
+}
 
 /** In buffer order; the header holds each stream's base word in this order. */
 const streams: readonly { readonly counter: Counter; readonly words: number }[] = [
@@ -140,12 +145,18 @@ fn color(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
  */
 export class GeometryPool {
   readonly #session: GpuSession;
-  readonly #used: Record<Counter, number> = {
-    vertices: 0,
-    clusters: 0,
-    slots: 0,
-    triangleWords: 0,
+  // The end of what any Mesh has used in each stream; freed ranges below it are in #free.
+  #used: Record<Counter, number> = { vertices: 0, clusters: 0, slots: 0, triangleWords: 0 };
+  readonly #free: Record<Counter, Range[]> = {
+    vertices: [],
+    clusters: [],
+    slots: [],
+    triangleWords: [],
   };
+  readonly #ranges = new WeakMap<
+    GeometryMesh,
+    { at: Record<Counter, number>; need: Record<Counter, number> }
+  >();
   #capacity: Record<Counter, number> = { vertices: 0, clusters: 0, slots: 0, triangleWords: 0 };
   #bases: number[] = [];
   #buffer!: GPUBuffer;
@@ -160,7 +171,7 @@ export class GeometryPool {
     return this.#buffer;
   }
 
-  // shortcut: Meshes are never freed; residency adds freeing and compaction.
+  /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
   add(mesh: MeshData): GeometryMesh {
     const vertexCount = mesh.positions.length / 3;
     const perVertex = { normals: 7, outlineNormals: 1, attributes: 3 } as const;
@@ -178,16 +189,34 @@ export class GeometryPool {
       slots: mesh.clusterVertices.length,
       triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
     };
-    const at = { ...this.#used };
+    // Each stream takes its first free range that fits, or the end of what is used.
+    const fit = {} as Record<Counter, number>;
+    const top = { ...this.#used };
+    for (const c of counters) {
+      fit[c] = need[c] > 0 ? this.#free[c].findIndex((r) => r.count >= need[c]) : -1;
+      if (fit[c] < 0) top[c] += need[c];
+    }
     const capacity = { ...this.#capacity };
     let grow = false;
-    for (const c of Object.keys(need) as Counter[]) {
-      if (at[c] + need[c] > capacity[c]) {
-        capacity[c] = Math.max(2 * capacity[c], at[c] + need[c]);
+    for (const c of counters) {
+      if (top[c] > capacity[c]) {
+        capacity[c] = Math.max(2 * capacity[c], top[c]);
         grow = true;
       }
     }
     if (grow) this.#grow(capacity);
+    const at = {} as Record<Counter, number>;
+    for (const c of counters) {
+      const range = this.#free[c][fit[c]];
+      if (!range) at[c] = this.#used[c];
+      else {
+        at[c] = range.at;
+        range.at += need[c];
+        range.count -= need[c];
+        if (range.count === 0) this.#free[c].splice(fit[c], 1);
+      }
+    }
+    this.#used = top;
 
     const clusters = mesh.clusters.slice();
     for (let i = 0; i < clusters.length; i += 4) {
@@ -212,12 +241,10 @@ export class GeometryPool {
       const offset = 4 * ((this.#bases[i] as number) + words * at[counter]);
       if (stream) this.#session.device.queue.writeBuffer(this.#buffer, offset, stream);
     });
-    for (const c of Object.keys(need) as Counter[]) this.#used[c] += need[c];
-
     const b = Array.from(mesh.bounds);
     const min = b.slice(0, 3);
     const max = b.slice(3, 6);
-    return {
+    const resident: GeometryMesh = {
       vertexBase: at.vertices,
       bounds: [
         ...min.map((v, i) => (v + (max[i] as number)) / 2),
@@ -228,6 +255,29 @@ export class GeometryPool {
         clusterCount: s.clusterCount,
       })),
     };
+    this.#ranges.set(resident, { at, need });
+    return resident;
+  }
+
+  /** Frees a Mesh's ranges for later Meshes; the Mesh must no longer be drawn. */
+  release(mesh: GeometryMesh): void {
+    const ranges = this.#ranges.get(mesh);
+    if (!ranges) return;
+    this.#ranges.delete(mesh);
+    for (const c of counters) {
+      if (ranges.need[c] === 0) continue;
+      const free = this.#free[c];
+      free.push({ at: ranges.at[c], count: ranges.need[c] });
+      free.sort((x, y) => x.at - y.at);
+      // Neighbouring ranges merge, so a bigger Mesh fits where several small ones were.
+      for (let i = free.length - 1; i > 0; i--) {
+        const [before, after] = [free[i - 1] as Range, free[i] as Range];
+        if (before.at + before.count === after.at) {
+          before.count += after.count;
+          free.splice(i, 1);
+        }
+      }
+    }
   }
 
   /** Lays the streams out for `capacity` in a new buffer and moves what is already there. */
