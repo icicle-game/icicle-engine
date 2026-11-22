@@ -216,6 +216,29 @@ test("Overrides resolve along the requires graph: the outer Plugin wins and unre
   expect(entry).toMatchObject({ overriddenBy: "game", replacement: "game.propagate" });
 });
 
+test("a Backend can replace entries of the Plugin that requires its contract and that it requires", () => {
+  const nop = () => {};
+  const contract = definePlugin({
+    name: "icicle.physics",
+    requires: ["icicle.physics"],
+    build: (app) => {
+      app.addSystems(Update, [system("icicle.physics.step", {}, nop)]);
+    },
+  });
+  const backend = definePlugin({
+    name: "icicle.jolt",
+    provides: "icicle.physics",
+    requires: [contract],
+    build: (app) => {
+      app.replace(SystemKind, "icicle.physics.step", system("icicle.jolt.step", {}, nop));
+    },
+  });
+  const entry = createApp({ plugins: [backend] })
+    .registryReport()
+    .entries.find((e) => e.id === "icicle.physics.step");
+  expect(entry).toMatchObject({ overriddenBy: "icicle.jolt", replacement: "icicle.jolt.step" });
+});
+
 test("Plugin names follow the id rules and keep out of reserved Namespaces", () => {
   expect(issuesOf({ plugins: [plain("Game"), plain("world.tools"), plain("acme.ok")] })).toEqual([
     ["plugin/invalid-name", "Game"],

@@ -215,32 +215,33 @@ export function enumOf<const N extends string>(...names: N[]): Field<N> {
   };
 }
 
-const bits = new Float32Array(1);
-const asU32 = new Uint32Array(bits.buffer);
+const wordsOf = (n: number): Words => {
+  const bytes = new ArrayBuffer(Math.max(4, n * 4));
+  return { f32: new Float32Array(bytes), u32: new Uint32Array(bytes), i32: new Int32Array(bytes) };
+};
 
 /**
- * An f32 vector whose all-zero words read as `fallback`: each word holds the value's bits XOR
- * the fallback's, so every value, including zero, round-trips exactly.
+ * `base` whose all-zero words read as `fallback`: each word holds the value's bits XOR the
+ * fallback's, so every value, including zero, round-trips exactly.
  */
-export function zeroReadsAs<V extends number[]>(base: Field<V>, fallback: V): Field<V> {
-  const masks = fallback.map((v) => {
-    bits[0] = v;
-    return asU32[0] as number;
-  });
+export function zeroReadsAs<V>(base: Field<V>, fallback: V): Field<V> {
+  const n = base.size / 4;
+  const masks = wordsOf(n);
+  base.write(masks, 0, fallback);
+  const scratch = wordsOf(n);
   return {
     ...base,
-    json: { ...base.json, default: fallback },
+    json: { ...base.json, default: fallback as JsonValue },
     write: (words, at, value) => {
-      masks.forEach((mask, i) => {
-        words.f32[at + i] = value[i] as number;
-        words.u32[at + i] = (words.u32[at + i] as number) ^ mask;
-      });
+      base.write(words, at, value);
+      for (let i = 0; i < n; i++)
+        words.u32[at + i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
     },
-    read: (words, at) =>
-      masks.map((mask, i) => {
-        asU32[0] = (words.u32[at + i] as number) ^ mask;
-        return bits[0] as number;
-      }) as V,
+    read: (words, at) => {
+      for (let i = 0; i < n; i++)
+        scratch.u32[i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
+      return base.read(scratch, 0);
+    },
   };
 }
 

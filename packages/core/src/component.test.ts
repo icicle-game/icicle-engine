@@ -18,6 +18,7 @@ import {
   u32,
   vec2f,
   vec3f,
+  zeroReadsAs,
 } from "./component.ts";
 import { AppBuildError, createRegistryBuilder } from "./registry.ts";
 
@@ -128,6 +129,32 @@ test("a Component's JSON Schema describes each field and carries its version in 
       },
     }
   `);
+});
+
+test("a field with a default reads all-zero words as that default and keeps every other value", () => {
+  const scale = zeroReadsAs(f32, 1);
+  const mask = zeroReadsAs(u32, 2 ** 32 - 1);
+  const size = zeroReadsAs(vec2f, [0.5, 0.5]);
+  const bytes = new ArrayBuffer(16);
+  const words = {
+    f32: new Float32Array(bytes),
+    u32: new Uint32Array(bytes),
+    i32: new Int32Array(bytes),
+  };
+  expect([scale.read(words, 0), mask.read(words, 1), size.read(words, 2)]).toEqual([
+    1,
+    2 ** 32 - 1,
+    [0.5, 0.5],
+  ]);
+  scale.write(words, 0, 0);
+  mask.write(words, 1, 6);
+  size.write(words, 2, [0, -2]);
+  expect([scale.read(words, 0), mask.read(words, 1), size.read(words, 2)]).toEqual([0, 6, [0, -2]]);
+  scale.write(words, 0, 1);
+  mask.write(words, 1, 2 ** 32 - 1);
+  size.write(words, 2, [0.5, 0.5]);
+  expect([...words.u32]).toEqual([0, 0, 0, 0]);
+  expect(size.json).toEqual({ ...vec2f.json, default: [0.5, 0.5] });
 });
 
 test("a Tag has no column and its JSON Schema is the empty object", () => {

@@ -1,0 +1,293 @@
+import {
+  AppBuildError,
+  createApp,
+  definePlugin,
+  type Entity,
+  type Fields,
+  FixedUpdate,
+  jsonSchema,
+  type Layout,
+  loadScene,
+  readMessages,
+  res,
+  SystemKind,
+  saveScene,
+  system,
+  Transform,
+  TransformPlugin,
+  Update,
+  worldHash,
+  writeMessages,
+} from "@icicle-engine/core";
+import { expect, test } from "vitest";
+import {
+  Collider,
+  Collider2D,
+  ColliderFlags,
+  CollisionEnded,
+  CollisionStarted,
+  ExternalForce,
+  ExternalForce2D,
+  ExternalImpulse,
+  ExternalImpulse2D,
+  Gravity,
+  PhysicsHandle,
+  PhysicsPlugin,
+  PhysicsQueries,
+  PhysicsSet,
+  PhysicsSettings,
+  RigidBody,
+  RigidBody2D,
+  Velocity,
+  Velocity2D,
+} from "./index.ts";
+
+/** A Backend that does nothing, so Apps with the contract build. */
+const stub = definePlugin({
+  name: "acme.stub",
+  provides: "icicle.physics",
+  requires: [PhysicsPlugin],
+  build() {},
+});
+
+async function started() {
+  const app = createApp({ plugins: [TransformPlugin, stub] });
+  await app.start();
+  return app;
+}
+
+const f = Math.fround;
+
+test("an App with the physics contract but no Backend fails to build with missing-provider", () => {
+  const build = () => createApp({ plugins: [PhysicsPlugin] });
+  expect(build).toThrow(AppBuildError);
+  try {
+    build();
+  } catch (e) {
+    expect((e as AppBuildError).issues.map((i) => [i.code, i.id])).toEqual([
+      ["plugin/missing-provider", "icicle.physics"],
+    ]);
+  }
+});
+
+test("a Backend fills the prepare, step and writeback slots, which run in that order each fixed update", async () => {
+  const runs: string[] = [];
+  const stamp = (id: string) => system(id, {}, () => runs.push(id));
+  const backend = definePlugin({
+    name: "acme.physics",
+    provides: "icicle.physics",
+    requires: [PhysicsPlugin],
+    build(app) {
+      for (const slot of ["prepare", "step", "writeback"])
+        app.replace(SystemKind, `icicle.physics.${slot}`, stamp(`acme.physics.${slot}`));
+    },
+  });
+  const game = definePlugin({
+    name: "game",
+    requires: [backend],
+    build(app) {
+      // Registered after the physics slots, so only the anchor puts it first.
+      app.addSystems(FixedUpdate, [stamp("game.jump")], { before: [PhysicsSet] });
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  app.step(2 / 60);
+  const iteration = [
+    "game.jump",
+    "acme.physics.prepare",
+    "acme.physics.step",
+    "acme.physics.writeback",
+  ];
+  expect(runs).toEqual([...iteration, ...iteration]);
+});
+
+test("components and Resources read their documented defaults when given no value", async () => {
+  const { world } = await started();
+  const body = world.spawn([RigidBody], [Collider], [ExternalForce], [ExternalImpulse]);
+  expect(world.get(body, RigidBody)).toEqual({
+    kind: "static",
+    mass: 0,
+    linearDamping: f(0.05),
+    angularDamping: f(0.05),
+    gravityScale: 1,
+    flags: 1,
+  });
+  expect(world.get(body, Collider)).toEqual({
+    shape: "box",
+    halfExtents: [0.5, 0.5, 0.5],
+    radius: 0.5,
+    halfHeight: 0.5,
+    friction: f(0.2),
+    restitution: 0,
+    density: 1000,
+    layers: 1,
+    mask: 2 ** 32 - 1,
+    flags: 0,
+  });
+  expect(world.get(body, Velocity)).toEqual({ linear: [0, 0, 0], angular: [0, 0, 0] });
+  expect(world.get(body, ExternalForce)).toEqual({ force: [0, 0, 0], torque: [0, 0, 0] });
+  expect(world.get(body, ExternalImpulse)).toEqual({ linear: [0, 0, 0], angular: [0, 0, 0] });
+  expect(world.get(body, PhysicsHandle)).toEqual({ handle: 2 ** 32 - 1 });
+
+  const body2d = world.spawn([RigidBody2D], [Collider2D], [ExternalForce2D], [ExternalImpulse2D]);
+  expect(world.get(body2d, RigidBody2D)).toEqual(world.get(body, RigidBody));
+  expect(world.get(body2d, Collider2D)).toEqual({
+    shape: "circle",
+    halfExtents: [0.5, 0.5],
+    radius: 0.5,
+    halfHeight: 0.5,
+    vertices: Array.from({ length: 8 }, () => [0, 0]),
+    vertexCount: 0,
+    friction: f(0.2),
+    restitution: 0,
+    density: 1000,
+    layers: 1,
+    mask: 2 ** 32 - 1,
+    flags: 0,
+  });
+  expect(world.get(body2d, Velocity2D)).toEqual({ linear: [0, 0], angular: 0 });
+  expect(world.get(body2d, ExternalForce2D)).toEqual({ force: [0, 0], torque: 0 });
+  expect(world.get(body2d, ExternalImpulse2D)).toEqual({ linear: [0, 0], angular: 0 });
+  expect(world.get(body2d, PhysicsHandle)).toEqual({ handle: 2 ** 32 - 1 });
+
+  expect(world.resource(Gravity)).toEqual({ value: [0, f(-9.81), 0] });
+  expect(world.resource(PhysicsSettings)).toEqual({ collisionSteps: 1 });
+});
+
+test("a Scene round trip keeps Rigid Bodies but never writes PhysicsHandle, which the World Hash ignores", async () => {
+  const saved = (await started()).world;
+  const box = saved.spawn(
+    [Transform, { translation: [0, 5, 0] }],
+    [RigidBody, { kind: "dynamic" }],
+    [Collider, { halfExtents: [1, 0.25, 1] }],
+  );
+  const hash = worldHash(saved).hash;
+  // What a Backend does once it has built the body.
+  saved.insert(box, PhysicsHandle, { handle: 7 });
+  expect(worldHash(saved).hash).toBe(hash);
+
+  const { scene } = saveScene(saved);
+  expect(scene.entities).toEqual([
+    {
+      id: "~0",
+      components: {
+        "icicle.Collider": { halfExtents: [1, 0.25, 1] },
+        "icicle.RigidBody": { kind: "dynamic" },
+        "icicle.Transform": { translation: [0, 5, 0] },
+      },
+    },
+  ]);
+  expect(JSON.stringify(scene)).not.toContain("PhysicsHandle");
+  expect(scene.resources).toMatchObject({ "icicle.Gravity": {}, "icicle.PhysicsSettings": {} });
+
+  const { world } = await started();
+  const [loaded] = loadScene(world, JSON.parse(JSON.stringify(scene)));
+  expect(worldHash(world).hash).toBe(hash);
+  expect(world.get(loaded as Entity, PhysicsHandle)).toEqual({ handle: 2 ** 32 - 1 });
+});
+
+test("collisions the Backend reports at writeback reach gameplay as CollisionStarted and CollisionEnded", async () => {
+  const backend = definePlugin({
+    name: "acme.physics",
+    provides: "icicle.physics",
+    requires: [PhysicsPlugin],
+    build(app) {
+      const writeback = system(
+        "acme.physics.writeback",
+        { started: writeMessages(CollisionStarted), ended: writeMessages(CollisionEnded) },
+        ({ started, ended }) => {
+          started.write({ a: 1, b: 2, point: [0, 0.5, 0], normal: [0, 1, 0] });
+          ended.write({ a: 3, b: 4, flags: ColliderFlags.sensor });
+        },
+      );
+      app.replace(SystemKind, "icicle.physics.writeback", writeback);
+    },
+  });
+  const seen: unknown[] = [];
+  const game = definePlugin({
+    name: "game",
+    requires: [backend],
+    build(app) {
+      const hits = system(
+        "game.hits",
+        { started: readMessages(CollisionStarted), ended: readMessages(CollisionEnded) },
+        ({ started, ended }) => seen.push(...started, ...ended),
+      );
+      app.addSystems(Update, [hits]);
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  app.step(1 / 60);
+  expect(seen).toEqual([
+    { a: 1, b: 2, point: [0, 0.5, 0], normal: [0, 1, 0], flags: 0 },
+    { a: 3, b: 4, flags: 1 },
+  ]);
+});
+
+test("the Backend inserts PhysicsQueries at start; Systems that use it run on the App Thread", async () => {
+  const backend = definePlugin({
+    name: "acme.physics",
+    provides: "icicle.physics",
+    requires: [PhysicsPlugin],
+    build() {},
+    start({ world }) {
+      const raycast: PhysicsQueries["raycast"] = (origin, dir, maxDistance, filter) =>
+        filter?.mask === 0
+          ? null
+          : { entity: 5, distance: maxDistance / 2, point: origin, normal: dir };
+      world.insertResource(PhysicsQueries, { raycast } as PhysicsQueries);
+    },
+  });
+  const hits: unknown[] = [];
+  const game = definePlugin({
+    name: "game",
+    requires: [backend],
+    build(app) {
+      const aim = system("game.aim", { pq: res(PhysicsQueries) }, ({ pq }) => {
+        hits.push(
+          pq.raycast([0, 1, 0], [0, 0, -1], 50),
+          pq.raycast([0, 1, 0], [0, 0, -1], 50, { mask: 0 }),
+        );
+      });
+      app.addSystems(Update, [aim]);
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  app.step(1 / 60);
+  expect(hits).toEqual([{ entity: 5, distance: 25, point: [0, 1, 0], normal: [0, 0, -1] }, null]);
+  const update = app.scheduleReport().schedules.find((s) => s.id === Update);
+  expect(update?.systems.find((s) => s.id === "game.aim")?.pinned).toBe(true);
+});
+
+test("the contract's schemas and layouts stay as published", () => {
+  const components = [
+    RigidBody,
+    Collider,
+    Velocity,
+    ExternalForce,
+    ExternalImpulse,
+    PhysicsHandle,
+    RigidBody2D,
+    Collider2D,
+    Velocity2D,
+    ExternalForce2D,
+    ExternalImpulse2D,
+  ];
+  const others: { id: string; fields: Fields; layout: Layout }[] = [
+    Gravity,
+    PhysicsSettings,
+    CollisionStarted,
+    CollisionEnded,
+  ];
+  const fieldsOf = (fields: Fields) =>
+    Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.json]));
+  expect(
+    Object.fromEntries([
+      ...components.map((c) => [c.id, { layout: c.layout, schema: jsonSchema(c) }]),
+      ...others.map((r) => [r.id, { layout: r.layout, fields: fieldsOf(r.fields) }]),
+    ]),
+  ).toMatchSnapshot();
+});
