@@ -25,7 +25,7 @@ import {
   u32,
   vec2f,
   vec3f,
-  withDefault,
+  zeroReadsAs,
 } from "@icicle-engine/core";
 
 type Num = Field<number>;
@@ -54,10 +54,10 @@ type RigidBodyFields = {
 const rigidBodyFields = (): RigidBodyFields => ({
   kind: enumOf("static", "dynamic", "kinematic"),
   mass: f32,
-  linearDamping: withDefault(f32, 0.05),
-  angularDamping: withDefault(f32, 0.05),
-  gravityScale: withDefault(f32, 1),
-  flags: withDefault(u32, RigidBodyFlags.canSleep),
+  linearDamping: zeroReadsAs(f32, 0.05),
+  angularDamping: zeroReadsAs(f32, 0.05),
+  gravityScale: zeroReadsAs(f32, 1),
+  flags: zeroReadsAs(u32, RigidBodyFlags.canSleep),
 });
 
 /** Surface and filtering shared by 2D and 3D Colliders. */
@@ -73,11 +73,11 @@ type SurfaceFields = {
   readonly flags: Num;
 };
 const surfaceFields = (): SurfaceFields => ({
-  friction: withDefault(f32, 0.2),
+  friction: zeroReadsAs(f32, 0.2),
   restitution: f32,
-  density: withDefault(f32, 1000),
-  layers: withDefault(u32, 1),
-  mask: withDefault(u32, allLayers),
+  density: zeroReadsAs(f32, 1000),
+  layers: zeroReadsAs(u32, 1),
+  mask: zeroReadsAs(u32, allLayers),
   flags: u32,
 });
 
@@ -85,7 +85,7 @@ const surfaceFields = (): SurfaceFields => ({
 export const PhysicsHandle: Component<{ readonly handle: Num }> = component(
   "icicle.PhysicsHandle",
   1,
-  { handle: withDefault(u32, allLayers) },
+  { handle: zeroReadsAs(u32, allLayers) },
   { derived: true },
 );
 
@@ -119,9 +119,9 @@ export const Collider: Component<
   1,
   {
     shape: enumOf("box", "sphere", "capsule", "cylinder"),
-    halfExtents: withDefault(vec3f, [0.5, 0.5, 0.5]),
-    radius: withDefault(f32, 0.5),
-    halfHeight: withDefault(f32, 0.5),
+    halfExtents: zeroReadsAs(vec3f, [0.5, 0.5, 0.5]),
+    radius: zeroReadsAs(f32, 0.5),
+    halfHeight: zeroReadsAs(f32, 0.5),
     ...surfaceFields(),
   },
   { track: true },
@@ -170,9 +170,9 @@ export const Collider2D: Component<
   1,
   {
     shape: enumOf("circle", "box", "capsule", "polygon"),
-    halfExtents: withDefault(vec2f, [0.5, 0.5]),
-    radius: withDefault(f32, 0.5),
-    halfHeight: withDefault(f32, 0.5),
+    halfExtents: zeroReadsAs(vec2f, [0.5, 0.5]),
+    radius: zeroReadsAs(f32, 0.5),
+    halfHeight: zeroReadsAs(f32, 0.5),
     vertices: array(vec2f, 8),
     vertexCount: u32,
     ...surfaceFields(),
@@ -193,14 +193,14 @@ export const ExternalImpulse2D: Component<{ readonly linear: Vec2; readonly angu
 
 /** Acceleration of gravity in m/s²; 2D Rigid Bodies use its x and y. */
 export const Gravity: Resource<{ readonly value: Vec3 }> = resource("icicle.Gravity", 1, {
-  value: withDefault(vec3f, [0, -9.81, 0]),
+  value: zeroReadsAs(vec3f, [0, -9.81, 0]),
 });
 
 /** How the Physics Step runs: `collisionSteps` collision passes per step. */
 export const PhysicsSettings: Resource<{ readonly collisionSteps: Num }> = resource(
   "icicle.PhysicsSettings",
   1,
-  { collisionSteps: withDefault(u32, 1) },
+  { collisionSteps: zeroReadsAs(u32, 1) },
 );
 
 /**
