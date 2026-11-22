@@ -60,7 +60,10 @@ export type Init<C extends AnyComponent = AnyComponent> = C extends Component
     ? readonly [C, T?]
     : never;
 
-/** Entities and their Components; this API changes structure directly and runs between Steps. */
+/**
+ * Entities and their Components; this API changes structure directly and runs between Steps.
+ * Each change writes the Lifecycle Messages of the tracked Components it adds or removes.
+ */
 export interface World {
   spawn<const T extends readonly AnyComponent[]>(
     ...components: { [K in keyof T]: Init<T[K]> }
@@ -69,6 +72,7 @@ export interface World {
   insert<C extends AnyComponent>(e: Entity, ...init: Init<C>): void;
   /** Does nothing if the Entity lacks the Component. */
   remove(e: Entity, c: AnyComponent): void;
+  /** Despawns its descendants too, breadth first. */
   despawn(e: Entity): void;
   /** False once despawned, even after its index is reused; the other methods throw for such an Entity. */
   alive(e: Entity): boolean;
