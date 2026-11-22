@@ -7,6 +7,7 @@ import {
   type ObjectComponent,
   type Words,
 } from "./component.ts";
+import { added, createMessageStore, MessageKind, type MessageStore, removed } from "./message.ts";
 import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
 import {
@@ -135,6 +136,8 @@ export interface WorldData extends World {
   locate(e: Entity): Row;
   /** The words a Resource's value lives in. */
   resourceWords(r: Resource): Words;
+  /** Registered Messages and the Lifecycle Messages of tracked Components. */
+  readonly messages: MessageStore;
 }
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
@@ -419,8 +422,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return held;
   };
 
+  const messages = createMessageStore([
+    ...registry.entries(MessageKind).map((e) => e.value),
+    ...entries.filter((e) => e.value.track).flatMap((e) => [added(e.value), removed(e.value)]),
+  ]);
+
   const world = {
     archetypes,
+    messages,
     resourceWords: (r: Resource) => resourceAt(r) as Words,
     insertResource(r: AnyResource, value?: unknown) {
       const held = resourceAt(r);

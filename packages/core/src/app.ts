@@ -235,6 +235,7 @@ export function createApp(options: AppOptions): App {
             time.dt = dt;
           } else run(id);
         }
+        world.messages.endStep();
         ranStartup = true;
         time.frame += 1;
       } finally {
