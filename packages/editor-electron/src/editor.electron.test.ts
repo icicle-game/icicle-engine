@@ -81,19 +81,12 @@ test("the status bar shows the mode and status of the App shown", async () => {
     .toContain("edit · running");
 });
 
-// On a machine without a GPU, SwiftShader's WebGPU in an App Worker loses its device on the
-// first readback, and the compositor never shows the canvas; the frame checks need a real GPU.
-const realGpu = process.env.WEBGPU_ADAPTER !== "swiftshader";
-
-test.skipIf(!realGpu)(
-  "render.screenshot of the Edit App through the Relay is not blank",
-  async () => {
-    const shot = await relayCall("/__icicle/rpc/edit", "render.screenshot", {
-      path: ".icicle/out/editor.png",
-    });
-    expect(shot).toMatchObject({ likelyBlank: false });
-  },
-);
+test("render.screenshot of the Edit App through the Relay is not blank", async () => {
+  const shot = await relayCall("/__icicle/rpc/edit", "render.screenshot", {
+    path: ".icicle/out/editor.png",
+  });
+  expect(shot).toMatchObject({ likelyBlank: false });
+});
 
 /** The color in the middle of the left quarter of the viewport, which the Game paints magenta. */
 const leftQuarter = async () => {
@@ -105,7 +98,7 @@ const leftQuarter = async () => {
   return [...shot.data.slice(at, at + 3)];
 };
 
-test.skipIf(!realGpu)("the viewport shows the frame the Edit App presents", async () => {
+test("the viewport shows the frame the Edit App presents", async () => {
   // The compositor may show the canvas a few frames after the App first presents to it.
   await expect.poll(leftQuarter, { timeout: 10_000 }).toEqual([255, 0, 255]);
 });
@@ -363,43 +356,40 @@ describe("the viewport", () => {
     });
   });
 
-  test.skipIf(!realGpu)(
-    "clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined",
-    async () => {
-      /** The pixels of the default Highlight color, orange, in a screenshot. */
-      const outline = async () => {
-        await relayCall("/__icicle/rpc/edit", "render.screenshot", {
-          path: ".icicle/out/pick.png",
-        });
-        const shot = decode(await readFile(`${project}/.icicle/out/pick.png`));
-        const pixels: number[][] = [];
-        for (let i = 0; i < shot.width * shot.height; i++) {
-          const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
-          if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) {
-            pixels.push([i % shot.width, Math.floor(i / shot.width)]);
-          }
+  test("clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined", async () => {
+    /** The pixels of the default Highlight color, orange, in a screenshot. */
+    const outline = async () => {
+      await relayCall("/__icicle/rpc/edit", "render.screenshot", {
+        path: ".icicle/out/pick.png",
+      });
+      const shot = decode(await readFile(`${project}/.icicle/out/pick.png`));
+      const pixels: number[][] = [];
+      for (let i = 0; i < shot.width * shot.height; i++) {
+        const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
+        if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) {
+          pixels.push([i % shot.width, Math.floor(i / shot.width)]);
         }
-        return pixels;
-      };
-      expect(await outline()).toEqual([]);
-
-      const view = await windowView();
-      await page.mouse.click(...(await onPage(land(view, [2, 0, 0]).pixel)));
-      await expect
-        .poll(() => page.locator("[data-panel=inspector] h2").textContent())
-        .toBe("Inspector · tile");
-
-      await expect.poll(async () => (await outline()).length).toBeGreaterThan(100);
-      // Every outline pixel is just outside the Sprite's edge.
-      const [left = 0, top = 0] = land(view, [1, 1, 0]).pixel;
-      const [right = 0, bottom = 0] = land(view, [3, -1, 0]).pixel;
-      for (const [x = 0, y = 0] of await outline()) {
-        const inside = x >= left + 1 && x < right - 1 && y >= top + 1 && y < bottom - 1;
-        const near = x >= left - 4 && x < right + 4 && y >= top - 4 && y < bottom + 4;
-        expect({ x, y, inside, near }).toEqual({ x, y, inside: false, near: true });
       }
-    },
-  );
+      return pixels;
+    };
+    expect(await outline()).toEqual([]);
+
+    const view = await windowView();
+    await page.mouse.click(...(await onPage(land(view, [2, 0, 0]).pixel)));
+    await expect
+      .poll(() => page.locator("[data-panel=inspector] h2").textContent())
+      .toBe("Inspector · tile");
+
+    await expect.poll(async () => (await outline()).length).toBeGreaterThan(100);
+    // Every outline pixel is just outside the Sprite's edge.
+    const [left = 0, top = 0] = land(view, [1, 1, 0]).pixel;
+    const [right = 0, bottom = 0] = land(view, [3, -1, 0]).pixel;
+    for (const [x = 0, y = 0] of await outline()) {
+      const inside = x >= left + 1 && x < right - 1 && y >= top + 1 && y < bottom - 1;
+      const near = x >= left - 4 && x < right + 4 && y >= top - 4 && y < bottom + 4;
+      expect({ x, y, inside, near }).toEqual({ x, y, inside: false, near: true });
+    }
+  });
 
   test("dragging the Gizmo's x handle changes only translation[0], and one undo takes the drag back", async () => {
     await select("tile");
@@ -711,7 +701,7 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   expect(await inspected("icicle.Transform").count()).toBe(1);
   // The Editor sends its render-side state to the new build.
   await expect.poll(windowView).toEqual(camera);
-  if (realGpu) await expect.poll(presenting, { timeout: 10_000 }).toBe(true);
+  await expect.poll(presenting, { timeout: 10_000 }).toBe(true);
 });
 
 test("when the changed Game throws, the old Edit App runs on and the viewport shows the error", async () => {
@@ -722,7 +712,7 @@ test("when the changed Game throws, the old Edit App runs on and the viewport sh
   await expect.poll(() => error.textContent(), { timeout: 10_000 }).toContain("broken build");
   expect(await editApp()).toMatchObject({ generation, status: "running" });
   expect(await relayCall(editRpc, "fixture.version")).toBe(2);
-  if (realGpu) expect(await presenting()).toBe(true);
+  expect(await presenting()).toBe(true);
 
   await writeVersion("export const version = 3;\n");
   await expect.poll(() => error.count(), { timeout: 10_000 }).toBe(0);

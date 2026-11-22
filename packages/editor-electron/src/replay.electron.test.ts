@@ -9,8 +9,6 @@ import { serveProject } from "./server.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
-// SwiftShader's WebGPU in an App Worker loses its device on a readback, such as a pick.
-const realGpu = process.env.WEBGPU_ADAPTER !== "swiftshader";
 
 let server: ViteDevServer;
 let base: string;
@@ -218,8 +216,7 @@ async function editorSession(): Promise<void> {
   // The viewport: a click picks the Sprite, its Gizmo drags it along x, the editor camera moves.
   const view = await windowView();
   const center = pixelOf(view, [2, 0, 0]);
-  if (realGpu) await page.mouse.click(...(await onPage(center)));
-  else await treeRow("Transform-1").click();
+  await page.mouse.click(...(await onPage(center)));
   await expect.poll(inspectorTitle).toBe("Inspector · Transform-1");
   const [fromX, fromY] = await onPage([center[0] + 40, center[1]]);
   const [toX] = await onPage([center[0] + 140, center[1]]);
@@ -313,8 +310,7 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
       ...["host.project", "host.create_app", "host.dispose_app", "app.pause", "app.step"],
       ...["app.resume", "world.apply", "scene.save", "scene.load", "asset.write", "asset.reload"],
       ...["render.set_view_override", "render.set_highlight", "render.debug_draw"],
-      ...["render.set_window_size", "render.view_info", "render.bounds"],
-      ...(realGpu ? ["render.pick"] : []),
+      ...["render.set_window_size", "render.view_info", "render.bounds", "render.pick"],
     ]),
   );
 
