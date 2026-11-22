@@ -6,6 +6,7 @@
     { "path": "packages/render" },
     { "path": "packages/host-browser" },
     { "path": "packages/host-node" },
+    { "path": "packages/importers" },
     { "path": "examples/hello" },
     { "path": "test" }
   ]
