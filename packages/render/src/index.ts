@@ -1,3 +1,14 @@
+export {
+  type MaterialParams,
+  type ParamOptions,
+  param,
+  texture,
+} from "./materials/material-schema.ts";
+export {
+  defineShadingModel,
+  type ShadingModel,
+  type ShadingModelOptions,
+} from "./materials/shading-model.ts";
 export type {
   LinkedShader,
   ShaderLibrary,

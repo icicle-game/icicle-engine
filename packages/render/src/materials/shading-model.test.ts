@@ -1,0 +1,38 @@
+import { enumOf, f32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
+import { expect, test } from "vitest";
+import { defineShadingModel, param, texture } from "../index.ts";
+
+const library = { name: "acme_hair", edition: "2026_pre", modules: { "./hair.wesl": "" } };
+
+const hair = defineShadingModel({
+  id: "acme.hair",
+  version: 1,
+  shader: { library, module: "acme_hair::hair" },
+  schema: {
+    shift: param(f32, { default: 0, min: -1, max: 1, doc: "Highlight shift along the tangent." }),
+    baseColor: vec3f,
+    tiling: param(vec2f, { default: [1, 1] }),
+    highlight: param(enumOf("single", "double"), { default: "double" }),
+    baseColorTexture: texture,
+  },
+});
+
+test("a Material Schema is laid out by the Component Schema rules", () => {
+  expect(hair.layout).toEqual({
+    size: 48,
+    align: 16,
+    offsets: { shift: 0, baseColor: 16, tiling: 32, highlight: 40, baseColorTexture: 44 },
+  });
+});
+
+test("a vec4 param after a scalar starts on the next 16-byte row", () => {
+  const model = defineShadingModel({
+    id: "acme.flat",
+    version: 1,
+    shader: { library, module: "acme_hair::hair" },
+    schema: { cutoff: f32, color: vec4f },
+  });
+
+  expect(model.layout.offsets).toEqual({ cutoff: 0, color: 16 });
+  expect(model.layout.size).toBe(32);
+});

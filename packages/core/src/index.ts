@@ -18,6 +18,7 @@ export {
   type JsonValue,
   jsonSchema,
   type Layout,
+  layoutOf,
   type Migration,
   mat2x2f,
   mat2x3f,

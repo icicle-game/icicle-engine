@@ -278,6 +278,9 @@ importers:
 
   packages/render:
     dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
       '@icicle-engine/gpu':
         specifier: workspace:^
         version: link:../gpu

@@ -208,7 +208,8 @@ export function enumOf<const N extends string>(...names: N[]): Field<N> {
   };
 }
 
-function layoutOf(fields: Fields): Layout {
+/** Lays the fields out in order as one WGSL host-shareable struct. */
+export function layoutOf(fields: Fields): Layout {
   const offsets: Record<string, number> = {};
   let align = 4;
   let end = 0;
