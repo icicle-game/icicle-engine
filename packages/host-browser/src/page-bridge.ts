@@ -1,4 +1,5 @@
 /** The Page Bridge: the page main thread's side of every App Worker on the page. */
+import type { AppMode } from "@icicle-engine/core";
 import { IcicleError, type Send } from "@icicle-engine/core/protocol-client";
 
 export interface MountOptions {
@@ -6,6 +7,8 @@ export interface MountOptions {
   readonly appId?: string;
   /** Opens the Inspection Protocol to page clients and the Relay; off by default. */
   readonly inspect?: boolean;
+  /** `play` by default. */
+  readonly mode?: AppMode;
 }
 
 export interface MountedApp {
@@ -54,7 +57,7 @@ hot?.on(
  */
 export async function mount(
   game: string | URL,
-  { appId = "main", inspect = false }: MountOptions = {},
+  { appId = "main", inspect = false, mode = "play" }: MountOptions = {},
 ): Promise<MountedApp> {
   if (apps.has(appId)) throw new Error(`An App with appId "${appId}" is already mounted.`);
   const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
@@ -68,7 +71,7 @@ export async function mount(
   const reply = await new Promise<{ error?: string }>((resolve) => {
     worker.onmessage = ({ data }) => resolve(data);
     worker.onerror = (e) => resolve({ error: e.message || "the App Worker failed to load" });
-    worker.postMessage({ game: String(game), inspect });
+    worker.postMessage({ game: String(game), inspect, mode });
   });
   if (reply.error !== undefined) {
     dispose();

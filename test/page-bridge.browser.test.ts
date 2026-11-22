@@ -28,6 +28,13 @@ test("the App Worker's Host reports shared memory and blocking on a cross-origin
   });
 });
 
+test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
+  await mount(gameA, { appId: "edit", inspect: true, mode: "edit" });
+  expect(await createInspectionClient(connect("edit")).call("app.info")).toEqual({ mode: "edit" });
+  await mount(gameA, { appId: "play", inspect: true });
+  expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({ mode: "play" });
+});
+
 test("an App mounted without inspect has no Inspection Protocol to connect to", async () => {
   await mount(gameA, { appId: "closed" });
   expect(() => connect("closed")).toThrow(expect.objectContaining({ kind: "icicle.forbidden" }));
