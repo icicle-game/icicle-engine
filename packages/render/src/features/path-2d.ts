@@ -246,8 +246,14 @@ import icicle::gi::set_hemisphere;
   return vertex(v, i);
 }
 
-// Premultiplied; an additive Material writes alpha 0, so the over blend adds it.
-@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+struct Out {
+  @location(0) color: vec4f,
+  @location(1) id: u32,
+}
+
+// Premultiplied; an additive Material writes alpha 0, so the over blend adds it. The Pick ID is the
+// Sprite Pool slot + 1 with the high bit set.
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> Out {
   let input = surface_input(in, front);
   let material = sprites[in.slot].material;
   alpha_test(input, material);
@@ -256,7 +262,10 @@ import icicle::gi::set_hemisphere;
   // No light reaches 2D yet: an even white sky and ground light every Shading Model alike.
   set_hemisphere(vec3f(1.0), vec3f(1.0));
   let c = model::resolve(s, model::indirect(s, input.normal), input.normal);
-  return vec4f(c.rgb * c.a, select(c.a, 0.0, h.additive));
+  let color = vec4f(c.rgb * c.a, select(c.a, 0.0, h.additive));
+  // Adding nothing to the color, the fragment does not take the pixel's Pick ID either.
+  if (all(color == vec4f(0.0))) { discard; }
+  return Out(color, 0x80000000u | (in.slot + 1u));
 }
 `;
 
@@ -434,7 +443,10 @@ export function createPath2d({
         vertex: { entryPoint: "vs" },
         fragment: {
           entryPoint: "fs",
-          targets: [{ format: "rgba16float", blend: { color: over, alpha: over } }],
+          targets: [
+            { format: "rgba16float", blend: { color: over, alpha: over } },
+            { format: "r32uint" },
+          ],
         },
       },
     });
@@ -536,17 +548,19 @@ export function createPath2d({
     },
     {
       id: "icicle.transparent2d",
-      publishes: ["icicle.sceneColor"],
+      publishes: ["icicle.sceneColor", "icicle.sceneId"],
       setup(graph, context) {
         const view = viewOf(context);
         const segments = pool.sorted.segments;
         // Pipelines are requested as soon as a segment needs them, not when first drawn.
         const drawn = segments.map((s) => pipelineOf(s.bucket));
+        const size = [view.viewport[2], view.viewport[3]] as const;
         const color = graph.createTexture("sceneColor", {
           format: "rgba16float",
-          size: [view.viewport[2], view.viewport[3]],
+          size,
           clear: view.clearColor ?? [0, 0, 0, 0],
         });
+        const id = graph.createTexture("icicle.sceneId", { format: "r32uint", size });
         const records = graph.published("icicle.spritePool");
         const visible = graph.published("icicle.visibleSprites");
         const draws = graph.published("icicle.spriteDraws");
@@ -556,7 +570,7 @@ export function createPath2d({
         graph.rasterPass(
           "sprites",
           {
-            color: [color],
+            color: [color, id],
             reads: [
               [records, "storage"],
               [visible, "storage"],
@@ -593,6 +607,7 @@ export function createPath2d({
           },
         );
         graph.publish("icicle.sceneColor", color);
+        graph.publish("icicle.sceneId", id);
       },
     },
   ];

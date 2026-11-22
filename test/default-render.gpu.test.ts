@@ -11,6 +11,7 @@ import {
   InspectionPlugin,
   memoryAssetSource,
   type PluginRef,
+  SceneId,
   SceneInstance,
   serveInspection,
   Transform,
@@ -208,6 +209,53 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it", async ()
   const { passes } = await client.call("render.graph_snapshot");
   const sprites = passes.find((p) => p.feature === "icicle.transparent2d");
   expect(sprites?.drawBuckets).toEqual({ "icicle.transparent2d/icicle.unlit/opaque": 1 });
+  await app.dispose();
+});
+
+test("render.pick returns the topmost Sprite drawn at a pixel, and none where its texels are transparent", async () => {
+  const [clear, solid] = [
+    [0, 0, 0, 0],
+    [230, 120, 30, 255],
+  ];
+  // Transparent on the left half, opaque on the right.
+  const half = encodePng({
+    width: 4,
+    height: 1,
+    data: new Uint8Array([clear, clear, solid, solid].flat()),
+  });
+  const { app, client } = await start({ "half.png": half });
+  const { world, assets } = app;
+  const texture = assets.load("icicle.texture:half.png");
+  world.spawn(...camera2d({ clearColor: [0.02, 0.02, 0.05, 1] }));
+  await settle(app);
+  const { textures } = world.resource(Renderer) as Renderer;
+  // At 100 pixels per meter on the 96x64 window, the origin is pixel (48, 32) and +y is up.
+  const sprite = (name: string, order: number, at: [number, number], values: Partial<Sprite>) =>
+    world.spawn(
+      [SceneId, name],
+      [Sprite, values],
+      [Transform, { translation: [...at, 0] }],
+      [Sorting, { order }],
+    );
+  sprite("back", 0, [-0.2, -0.05], { color: [0.9, 0.8, 0.1, 1], size: [0.3, 0.3] });
+  sprite("front", 1, [0, 0.1], { color: [0.1, 0.3, 0.9, 1], size: [0.3, 0.3] });
+  sprite("half", 2, [-0.15, -0.15], {
+    texture: textures.handleOf(assets.info(texture).ref),
+    size: [0.4, 0.1],
+  });
+  app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
+
+  const pickAt = async (x: number, y: number) =>
+    (await client.call("render.pick", { x, y }))?.sceneId ?? null;
+  expect(await pickAt(20, 30)).toBe("back");
+  expect(await pickAt(38, 30)).toBe("front");
+  expect(await pickAt(50, 20)).toBe("front");
+  expect(await pickAt(23, 47)).toBe("back");
+  expect(await pickAt(40, 47)).toBe("half");
+  expect(await pickAt(48, 47)).toBe("half");
+  expect(await pickAt(80, 10)).toBeNull();
   await app.dispose();
 });
 
