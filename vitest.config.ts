@@ -29,6 +29,8 @@ const config: ViteUserConfig = defineConfig({
           pool: "forks",
           include: ["packages/*/src/**/*.gpu.test.ts", "test/**/*.gpu.test.ts"],
           setupFiles: ["test/setup/gpu-node.ts"],
+          // The first requestAdapter on a cold CI runner spends seconds initializing lavapipe.
+          testTimeout: 30_000,
         },
       },
       {
