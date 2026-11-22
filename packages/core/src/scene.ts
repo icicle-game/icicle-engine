@@ -1,5 +1,6 @@
 import {
   type AnyComponent,
+  type Component,
   ComponentKind,
   type Entity,
   entity,
@@ -243,4 +244,157 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
     entities: saved,
   };
   return { scene, uncovered };
+}
+
+/** Why a Scene cannot load, and where in it. */
+export class SceneError extends Error {
+  /** Like `entities[2].components.game.Health.hp`. */
+  readonly path: string;
+  constructor(path: string, message: string) {
+    super(`${path} ${message}`);
+    this.name = "SceneError";
+    this.path = path;
+  }
+}
+
+const fail = (path: string, message: string): never => {
+  throw new SceneError(path, message);
+};
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const sceneIdPattern = /^[A-Za-z0-9_.:/-]+$/;
+
+/**
+ * Spawns the Scene's Entities in file order and sets its Resources; returns the Entities in
+ * file order. In an empty World this restores the World Hash the Scene was saved with.
+ * The whole Scene is checked before the World changes; a SceneError says where it is wrong.
+ */
+export function loadScene(world: World, scene: Scene): Entity[] {
+  const w = world as WorldData;
+  if (!isObject(scene) || scene.format !== "icicle.scene@1") {
+    fail("format", 'must be "icicle.scene@1"');
+  }
+  const { components, resources } = coverage(w.registry);
+  const versioned = <X extends AnyComponent | AnyResource>(
+    table: unknown,
+    path: string,
+    known: readonly X[],
+  ): Map<string, [X, number]> => {
+    const found = new Map<string, [X, number]>();
+    for (const [id, version] of Object.entries(isObject(table) ? table : {})) {
+      const x = known.find((k) => k.id === id && k !== SceneId);
+      if (!x) return fail(`${path}.${id}`, "is not saved state of this App");
+      const migrate = "migrate" in x ? x.migrate : {};
+      if (
+        !Number.isInteger(version) ||
+        (version as number) < 1 ||
+        (version as number) > x.version
+      ) {
+        fail(`${path}.${id}`, `must be a version from 1 to ${x.version}`);
+      }
+      for (let v = version as number; v < x.version; v++) {
+        if (!migrate[v]) fail(`${path}.${id}`, `has no migration from version ${v}`);
+      }
+      found.set(id, [x, version as number]);
+    }
+    return found;
+  };
+  const componentVersions = versioned(scene.components, "components", components);
+  const resourceVersions = versioned(scene.resourceVersions, "resourceVersions", resources);
+
+  if (!Array.isArray(scene.entities)) fail("entities", "must be an array");
+  const positions = new Map<string, number>();
+  scene.entities.forEach((e: unknown, i) => {
+    const id = isObject(e) ? e.id : undefined;
+    if (typeof id !== "string" || !(sceneIdPattern.test(id) || /^~\d+$/.test(id))) {
+      fail(`entities[${i}].id`, "must be a Scene Id of [A-Za-z0-9_.:/-] or ~<n>");
+    }
+    if (positions.has(id as string)) fail(`entities[${i}].id`, `repeats "${id}"`);
+    positions.set(id as string, i);
+  });
+
+  /** Checks one scalar; an Entity becomes its position in the file, or -1 for none. */
+  const leaf = (f: Field<unknown>, v: unknown, path: string): unknown => {
+    const { json } = f;
+    if (f === entity) {
+      if (v === null) return -1;
+      return positions.get(v as string) ?? fail(path, "must be the id of an Entity in the file");
+    }
+    if (Array.isArray(json.enum)) {
+      return json.enum.includes(v as JsonValue) ? v : fail(path, `must be one of ${json.enum}`);
+    }
+    const ok =
+      json.type === "integer"
+        ? Number.isInteger(v) &&
+          (v as number) >= (json.minimum as number) &&
+          (v as number) <= (json.maximum as number)
+        : typeof v === "number" && Number.isFinite(v);
+    return ok
+      ? v
+      : fail(path, `must be ${json.type === "integer" ? "an integer in range" : "a number"}`);
+  };
+  const leaves = (f: Field<unknown>, v: unknown, path: string): unknown => {
+    const { of } = f;
+    if (!of) return leaf(f, v, path);
+    if (!Array.isArray(v) || v.length !== f.json.minItems) {
+      return fail(path, `must be an array of ${f.json.minItems}`);
+    }
+    return v.map((item, i) => leaves(of, item, `${path}[${i}]`));
+  };
+  /** The value to write, its Entities still positions in the file. */
+  const decode = (
+    [x, version]: [AnyComponent | AnyResource, number],
+    raw: unknown,
+    path: string,
+  ): unknown => {
+    let json = raw;
+    for (let v = version; v < x.version; v++)
+      json = (x as AnyComponent).migrate[v]?.(json as never);
+    if (x.object) return x.serialize?.load(json as JsonValue);
+    if (!isObject(json)) return fail(path, "must be an object");
+    const value: Record<string, unknown> = {};
+    for (const [name, v] of Object.entries(json)) {
+      const field = x.fields[name] ?? fail(`${path}.${name}`, "is not a field");
+      value[name] = leaves(field, v, `${path}.${name}`);
+    }
+    return value;
+  };
+
+  const refers = (c: AnyComponent) => !c.object && Object.values(c.fields).some(refersToEntities);
+  const plans = scene.entities.map((e, i) => {
+    const now: [AnyComponent, unknown][] = e.id.startsWith("~") ? [] : [[SceneId, e.id]];
+    const later: [AnyComponent, unknown][] = [];
+    if (!isObject(e.components)) fail(`entities[${i}].components`, "must be an object");
+    for (const [id, raw] of Object.entries(e.components)) {
+      const path = `entities[${i}].components.${id}`;
+      const found = componentVersions.get(id) ?? fail(path, "is not in the components table");
+      (refers(found[0]) ? later : now).push([found[0], decode(found, raw, path)]);
+    }
+    return { now, later };
+  });
+  const values = Object.entries(isObject(scene.resources) ? scene.resources : {}).map(
+    ([id, raw]): [AnyResource, unknown] => {
+      const path = `resources.${id}`;
+      const found = resourceVersions.get(id) ?? fail(path, "is not in the resourceVersions table");
+      return [found[0], decode(found, raw, path)];
+    },
+  );
+
+  // Components that refer to Entities go in once every Entity exists, so a parent may come after its child.
+  const spawned = plans.map(({ now }) => w.spawn(...(now as never[])));
+  const resolve = (c: AnyComponent, value: unknown) =>
+    Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([name, v]) => [
+        name,
+        mapLeaves((c as Component).fields[name] as Field<unknown>, v, (f, x) =>
+          f === entity ? (x === -1 ? NO_ENTITY : spawned[x as number]) : x,
+        ),
+      ]),
+    );
+  plans.forEach(({ later }, i) => {
+    for (const [c, value] of later)
+      w.insert(spawned[i] as Entity, c as Component, resolve(c, value));
+  });
+  for (const [r, value] of values) w.insertResource(r as never, value as never);
+  return spawned;
 }

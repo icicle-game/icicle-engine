@@ -4,6 +4,7 @@ import {
   type AnyComponent,
   ComponentKind,
   component,
+  type Entity,
   entity,
   enumOf,
   f32,
@@ -14,7 +15,7 @@ import {
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
-import { SceneId, saveScene, worldHash } from "./scene.ts";
+import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
 import { Rng } from "./time.ts";
 
 const Health = component("game.Health", 1, { hp: f32, max: u32 });
@@ -73,15 +74,19 @@ const Velocity = component("game.Velocity", 1, { v: vec3f });
 const Mover = component("game.Mover", 1, { mode: enumOf("walk", "fly") }, { requires: [Velocity] });
 const Player = tag("game.Player");
 
-test("a saved Scene lists Entities in ascending order with defaults left out", () => {
+/** A child before its parent, references both ways, and an Entity without a Scene Id. */
+function sampleWorld() {
   const { world } = appWith(Health, Target, Velocity, Mover, Player);
   world.insertResource(Rng, { state: 7 });
   const player = world.spawn([SceneId, "player"], [Player], [Health, { hp: 0.1, max: 0 }]);
   const sword = world.spawn([Target, { of: player }], [Mover, { mode: "fly" }]);
-  world.spawn([SceneId, "camera"], [Velocity, { v: [0, -0, 2] }], [Target, { of: sword }]);
+  world.spawn([SceneId, "camera"], [Velocity, { v: [0, 0.5, 2] }], [Target, { of: sword }]);
   world.insert(player, ChildOf, { parent: sword });
+  return world;
+}
 
-  const { scene, uncovered } = saveScene(world);
+test("a saved Scene lists Entities in ascending order with defaults left out", () => {
+  const { scene, uncovered } = saveScene(sampleWorld());
   expect(uncovered).toEqual([]);
   expect(scene).toEqual({
     format: "icicle.scene@1",
@@ -114,8 +119,75 @@ test("a saved Scene lists Entities in ascending order with defaults left out", (
       },
       {
         id: "camera",
-        components: { "game.Target": { of: "~1" }, "game.Velocity": { v: [0, -0, 2] } },
+        components: { "game.Target": { of: "~1" }, "game.Velocity": { v: [0, 0.5, 2] } },
       },
     ],
   });
+});
+
+test("loading a saved Scene into an empty World gives the same World Hash", () => {
+  const saved = sampleWorld();
+  const text = JSON.stringify(saveScene(saved).scene);
+  const { world } = appWith(Health, Target, Velocity, Mover, Player);
+  const [player, sword, camera] = loadScene(world, JSON.parse(text));
+
+  expect(worldHash(world).hash).toBe(worldHash(saved).hash);
+  expect(world.get(player as Entity, ChildOf)).toEqual({ parent: sword });
+  expect(world.get(camera as Entity, SceneId)).toBe("camera");
+  expect(world.get(sword as Entity, SceneId)).toBeUndefined();
+  expect(world.get(sword as Entity, Velocity)).toEqual({ v: [0, 0, 0] });
+  expect(world.resource(Rng)).toEqual({ state: 7 });
+});
+
+test("loading upgrades older Component versions through their migrations", () => {
+  const HealthV2 = component(
+    "game.Health",
+    2,
+    { hp: f32, max: u32 },
+    { migrate: { 1: (old: { hp: number }) => ({ hp: old.hp, max: 100 }) } },
+  );
+  const { world } = appWith(HealthV2);
+  const [e] = loadScene(world, {
+    format: "icicle.scene@1",
+    components: { "game.Health": 1 },
+    entities: [{ id: "a", components: { "game.Health": { hp: 5 } } }],
+  });
+  expect(world.get(e as Entity, HealthV2)).toEqual({ hp: 5, max: 100 });
+});
+
+test("a Scene that does not fit the App fails with where it is wrong, before the World changes", () => {
+  const { world } = appWith(Health, Target);
+  const before = worldHash(world).hash;
+  const load = (scene: object) => () =>
+    loadScene(world, { format: "icicle.scene@1", ...scene } as never);
+  const at = (path: string) => expect.objectContaining({ name: "SceneError", path });
+
+  expect(load({ components: { "game.Health": 2 }, entities: [] })).toThrow(
+    at("components.game.Health"),
+  );
+  expect(
+    load({
+      components: { "game.Target": 1 },
+      entities: [{ id: "a", components: { "game.Target": { of: "nobody" } } }],
+    }),
+  ).toThrow(at("entities[0].components.game.Target.of"));
+  expect(
+    load({
+      components: { "game.Health": 1 },
+      entities: [
+        { id: "a", components: {} },
+        { id: "b", components: { "game.Health": { hp: "full" } } },
+      ],
+    }),
+  ).toThrow(at("entities[1].components.game.Health.hp"));
+  expect(
+    load({
+      components: {},
+      entities: [
+        { id: "a", components: {} },
+        { id: "a", components: {} },
+      ],
+    }),
+  ).toThrow(at("entities[1].id"));
+  expect(worldHash(world).hash).toBe(before);
 });
