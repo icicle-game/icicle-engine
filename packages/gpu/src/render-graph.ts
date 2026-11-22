@@ -74,6 +74,14 @@ export interface GraphBuilder {
   importTexture(name: string, texture: GPUTexture): GraphTexture;
   /** A buffer the caller owns, such as an instance pool or a read-back buffer. */
   importBuffer(name: string, buffer: GPUBuffer): GraphBuffer;
+  /**
+   * A texture carried across frames: `previous` holds what `current` held at the end of the last
+   * frame (zeros in the first). `current` is a Graph Output.
+   */
+  history(
+    name: string,
+    descriptor: TextureDescriptor,
+  ): { readonly previous: GraphTexture; readonly current: GraphTexture };
   /** Marks a resource as a Graph Output, so the passes it depends on are not culled. */
   output(resource: GraphResource): void;
   publish(name: string, resource: GraphResource): void;
@@ -194,7 +202,9 @@ export interface GraphSnapshot {
 interface ResourceNode {
   readonly name: string;
   readonly type: "texture" | "buffer";
-  readonly kind: "transient" | "imported";
+  readonly kind: "transient" | "imported" | "history";
+  /** For history textures, the name the pair shares and whether this is the previous frame's. */
+  readonly history?: { readonly name: string; readonly previous: boolean };
   readonly format?: GPUTextureFormat;
   readonly size: readonly number[];
   readonly clear?: GPUColor | number;
@@ -289,6 +299,11 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
   const transientAttachment = globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT ?? 0;
   // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
   const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
+  // History pairs by name; `flip` picks which of the two holds the previous frame.
+  const histories = new Map<
+    string,
+    { key: string; textures: GPUTexture[]; flip: number; used: boolean }
+  >();
   let cached: { key: string; compiled: Compiled } | undefined;
   let last: { compiled: Compiled; counts: readonly (readonly number[])[] } | undefined;
 
@@ -351,17 +366,32 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             execute,
           });
         };
+        const owned = (name: string, d: TextureDescriptor) => ({
+          name: `${view.id}/${name}`,
+          kind: "transient" as const,
+          format: d.format,
+          size: d.size ?? [context.width, context.height],
+          ...(d.clear === undefined ? {} : { clear: d.clear }),
+          usage: 0,
+          output: false,
+        });
         const graph: GraphBuilder = {
-          createTexture: (name, d) =>
-            texture({
-              name: `${view.id}/${name}`,
-              kind: "transient",
-              format: d.format,
-              size: d.size ?? [context.width, context.height],
-              ...(d.clear === undefined ? {} : { clear: d.clear }),
-              usage: 0,
-              output: false,
-            }),
+          createTexture: (name, d) => texture(owned(name, d)),
+          history(name, d) {
+            const node = { ...owned(name, d), kind: "history" as const };
+            return {
+              previous: texture({
+                ...node,
+                name: `${node.name} (previous)`,
+                history: { name: node.name, previous: true },
+              }),
+              current: texture({
+                ...node,
+                output: true,
+                history: { name: node.name, previous: false },
+              }),
+            };
+          },
           createBuffer: (name, d) =>
             buffer({
               name: `${view.id}/${name}`,
@@ -417,17 +447,27 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         const r = resources[a.resource] as ResourceNode;
         first[a.resource] ??= i;
         lastUse[a.resource] = i;
-        if (r.kind !== "transient") continue;
+        if (r.kind === "imported") continue;
         const flags = r.type === "texture" ? textureFlags : bufferFlags;
         usage[a.resource] = (usage[a.resource] ?? 0) | (flags[a.usage] ?? 0);
       }
     });
-    // A transient is cleared by its first pass and kept only while a later pass or an output needs it.
+    // Each frame swaps the two textures of a history pair, so both need the usage of either.
+    const historyUsage = new Map<string, number>();
+    resources.forEach((r, i) => {
+      if (r.history)
+        historyUsage.set(r.history.name, (historyUsage.get(r.history.name) ?? 0) | (usage[i] ?? 0));
+    });
+    resources.forEach((r, i) => {
+      if (r.history) usage[i] = historyUsage.get(r.history.name) ?? 0;
+    });
+    // A graph-owned texture is cleared by its first pass; a transient is kept only while a later
+    // pass or an output needs it.
     const ops = passes.map((p, i) =>
       [...p.color, ...(p.depth === undefined ? [] : [p.depth])].map(
         (r): readonly [GPULoadOp, GPUStoreOp] => {
           const node = resources[r] as ResourceNode;
-          const clears = first[r] === i && node.kind === "transient";
+          const clears = first[r] === i && node.kind !== "imported";
           const keeps = (lastUse[r] ?? 0) > i || node.output || node.kind !== "transient";
           return [clears ? "clear" : "load", keeps ? "store" : "discard"];
         },
@@ -506,23 +546,36 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
 
   function execute(frame: Frame, compiled: Compiled): number[][] {
     const used = new Map<string, number>();
+    const create = (r: ResourceNode, label: string, usage: number): GPUTexture | GPUBuffer =>
+      r.type === "texture"
+        ? session.createTexture({
+            label,
+            format: r.format as GPUTextureFormat,
+            size: [...r.size],
+            usage,
+          })
+        : session.createBuffer({ label, size: r.size[0] as number, usage });
     const objects = frame.resources.map((r, i) => {
+      const usage = compiled.usage[i] ?? 0;
+      if (r.history) {
+        const key = JSON.stringify([r.format, r.size, usage]);
+        let pair = histories.get(r.history.name);
+        if (pair?.key !== key) {
+          for (const t of pair?.textures ?? []) t.destroy();
+          const textures = [0, 1].map((k) => create(r, `${r.history?.name}#${k}`, usage));
+          pair = { key, textures: textures as GPUTexture[], flip: 0, used: false };
+          histories.set(r.history.name, pair);
+        }
+        pair.used = true;
+        return pair.textures[r.history.previous ? pair.flip : 1 - pair.flip];
+      }
       const key = compiled.poolKey[i];
       if (key === undefined) return r.object;
       const slot = compiled.poolSlot[i] as number;
       const list = pool.get(key) ?? [];
       pool.set(key, list);
       used.set(key, Math.max(used.get(key) ?? 0, slot + 1));
-      const usage = compiled.usage[i] ?? 0;
-      list[slot] ??=
-        r.type === "texture"
-          ? session.createTexture({
-              label: r.name,
-              format: r.format as GPUTextureFormat,
-              size: [...r.size],
-              usage,
-            })
-          : session.createBuffer({ label: r.name, size: r.size[0] as number, usage });
+      list[slot] ??= create(r, r.name, usage);
       return list[slot];
     });
     const resources: PassResources = {
@@ -551,6 +604,15 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     for (const [key, list] of pool) {
       for (const stale of list.splice(used.get(key) ?? 0)) stale.destroy();
       if (list.length === 0) pool.delete(key);
+    }
+    for (const [name, pair] of histories) {
+      if (pair.used) {
+        pair.flip = 1 - pair.flip;
+        pair.used = false;
+      } else {
+        for (const t of pair.textures) t.destroy();
+        histories.delete(name);
+      }
     }
     return counts;
   }

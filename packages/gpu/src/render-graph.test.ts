@@ -253,3 +253,32 @@ test("a copy into an imported read-back buffer marked as Graph Output keeps the 
     output: true,
   });
 });
+
+test("a history texture reads in each frame what the previous frame wrote, and its writer is never culled", () => {
+  const { session, log } = fakeSession();
+  const accumulate: RenderFeature = {
+    id: "test.accumulate",
+    setup(graph) {
+      const { previous, current } = graph.history("accum", { format: "rgba16float" });
+      graph.rasterPass(
+        "accumulate",
+        { color: [current], reads: [[previous, "sampled"]] },
+        (_, resources) => log.push(`reads ${resources.texture(previous).label}`),
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [accumulate] });
+  graph.render([view(["test.accumulate"])]);
+  graph.render([view(["test.accumulate"])]);
+  expect(log.filter((l) => !l.startsWith("end") && l !== "submit")).toEqual([
+    "render main/accumulate [main/accum#1 clear/store]",
+    "reads main/accum#0",
+    "render main/accumulate [main/accum#0 clear/store]",
+    "reads main/accum#1",
+  ]);
+  expect(graph.snapshot().resources.map((r) => [r.name, r.kind, r.usage])).toEqual([
+    ["main/target", "imported", ["COPY_SRC", "RENDER_ATTACHMENT"]],
+    ["main/accum (previous)", "history", ["TEXTURE_BINDING", "RENDER_ATTACHMENT"]],
+    ["main/accum", "history", ["TEXTURE_BINDING", "RENDER_ATTACHMENT"]],
+  ]);
+});
