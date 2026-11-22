@@ -74,6 +74,9 @@ export {
   ImporterKind,
   type ImportResult,
   importAsset,
+  type MaterialMapContext,
+  type MaterialMapper,
+  MaterialMapperKind,
 } from "./importer.ts";
 export {
   type Connection,

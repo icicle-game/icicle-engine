@@ -1,4 +1,5 @@
 import { createHasher } from "./hash.ts";
+import type { JsonObject } from "./protocol-client.ts";
 import {
   AppBuildError,
   type BuildIssue,
@@ -16,7 +17,36 @@ export interface ImportContext<S> {
   readonly settings: S;
   /** Reads a file by Asset Path, the source file included, and records it as a dependency. */
   read(path: string): Promise<Uint8Array>;
+  /** Records something the import lost or approximated; the Asset still loads. */
+  warn(message: string): void;
+  /** The enabled Material Mappers, for Importers of formats that carry materials. */
+  readonly materialMappers: readonly MaterialMapper[];
 }
+
+/** What a Material Mapper may use while it translates one material. */
+export interface MaterialMapContext {
+  /**
+   * The Texture reference string for a texture reference of the source format, read in the
+   * color space the Mapper chooses; undefined when there is none.
+   */
+  texture(source: unknown, colorSpace: "srgb" | "linear"): string | undefined;
+  warn(message: string): void;
+}
+
+/** Translates a source format's material description into Material JSON of some Shading Model. */
+export interface MaterialMapper {
+  readonly id: string;
+  readonly version: number;
+  /** The material extension it translates, like `"VRMC_materials_mtoon"`; `""` takes the materials no Mapper claims. */
+  readonly extension: string;
+  /** Material JSON for one material, given as it is in the source file. */
+  map(material: JsonObject, ctx: MaterialMapContext): JsonObject;
+}
+
+export const MaterialMapperKind: Kind<MaterialMapper> = defineKind<MaterialMapper>(
+  "icicle.materialMapper",
+  { verbs: ["add", "replace", "disable"] },
+);
 
 /**
  * Turns a source file, its Import Settings and the files it reads into Baked Data. Must be
@@ -81,6 +111,8 @@ export interface ImportResult {
   readonly settings: unknown;
   /** Baked Data by the name after `#`. */
   readonly assets: Readonly<Record<string, Uint8Array>>;
+  /** What the import lost or approximated, in the order it warned. */
+  readonly warnings: readonly string[];
 }
 
 /** Runs an Importer on one source file; loading and baking both import through this. */
@@ -88,6 +120,7 @@ export async function importAsset<S>(
   importer: Importer<S>,
   path: string,
   read: (path: string) => Promise<Uint8Array>,
+  materialMappers: readonly MaterialMapper[] = [],
 ): Promise<ImportResult> {
   const sidecar = `${path}.import.json`;
   let given: Record<string, unknown> = {};
@@ -114,6 +147,7 @@ export async function importAsset<S>(
   }
 
   const reads: string[] = [];
+  const warnings: string[] = [];
   const files: Promise<Uint8Array>[] = [];
   const ctx: ImportContext<S> = {
     path,
@@ -125,6 +159,8 @@ export async function importAsset<S>(
       files.push(bytes);
       return bytes;
     },
+    warn: (message) => void warnings.push(message),
+    materialMappers,
   };
   const assets = await importer.import(ctx);
 
@@ -132,9 +168,10 @@ export async function importAsset<S>(
   const text = (s: string) => hasher.bytes(new TextEncoder().encode(`${s}\n`));
   text(`${importer.id}@${importer.version}`);
   text(JSON.stringify(settings));
+  for (const m of materialMappers) text(`${m.id}@${m.version}`);
   for (const [i, bytes] of (await Promise.all(files)).entries()) {
     text(reads[i] as string);
     hasher.bytes(bytes);
   }
-  return { key: hasher.digest(), reads, settings, assets };
+  return { key: hasher.digest(), reads, settings, assets, warnings };
 }

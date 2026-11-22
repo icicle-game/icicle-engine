@@ -1,5 +1,5 @@
 import { enumOf, type Field, type JsonValue, u32 } from "./component.ts";
-import { claimedImporters, type Importer, importAsset } from "./importer.ts";
+import { claimedImporters, type Importer, importAsset, MaterialMapperKind } from "./importer.ts";
 import { type Message, message } from "./message.ts";
 import { defineKind, type Kind, type Registry } from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
@@ -127,9 +127,14 @@ export interface AssetInfo {
   readonly dependencies?: string[];
   /** The names after `#` of the Assets the source file imports to, besides itself. */
   readonly subAssets?: string[];
+  /** What the import lost or approximated; absent when nothing. */
+  readonly warnings?: string[];
 }
 
-type Imported = Pick<AssetInfo, "importer" | "settings" | "dependencies" | "subAssets">;
+type Imported = Pick<
+  AssetInfo,
+  "importer" | "settings" | "dependencies" | "subAssets" | "warnings"
+>;
 
 /** The App's Assets. Loads finish in the background but take effect only at the start of a Step. */
 export interface Assets {
@@ -192,6 +197,7 @@ export function createAssets(registry: Registry): AssetStore {
   const kinds = new Map(enabled(AssetKindKind).map((k) => [k.id, k]));
   const sources = enabled(AssetSourceKind).sort((a, b) => b.prefix.length - a.prefix.length);
   const importers = claimedImporters(registry);
+  const materialMappers = enabled(MaterialMapperKind);
   const entries: Entry[] = [];
   const byRef = new Map<string, Entry>();
   const requests: Request[] = [];
@@ -227,7 +233,12 @@ export function createAssets(registry: Registry): AssetStore {
     const [file, name = ""] = entry.path.split("#") as [string, string?];
     const importer = importerOf(entry.kind.id, file);
     if (!importer) return [await read(file), {}];
-    const result = await importAsset(importer, file, (path) => read(assetPath(path)));
+    const result = await importAsset(
+      importer,
+      file,
+      (path) => read(assetPath(path)),
+      materialMappers,
+    );
     const data = result.assets[name];
     if (!data) throw new Error(`Importer "${importer.id}" made no Asset "${entry.path}".`);
     return [
@@ -237,6 +248,7 @@ export function createAssets(registry: Registry): AssetStore {
         settings: result.settings as JsonValue,
         dependencies: [...result.reads],
         subAssets: Object.keys(result.assets).filter((n) => n !== ""),
+        ...(result.warnings.length > 0 && { warnings: [...result.warnings] }),
       },
     ];
   };

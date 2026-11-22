@@ -8,7 +8,13 @@ import {
   AssetsResource,
   memoryAssetSource,
 } from "./asset.ts";
-import { type Importer, ImporterKind, importAsset } from "./importer.ts";
+import {
+  type Importer,
+  ImporterKind,
+  importAsset,
+  type MaterialMapper,
+  MaterialMapperKind,
+} from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
@@ -209,5 +215,77 @@ test("asset.info shows the import behind an Asset, and a rewritten .import.json 
   await settle();
   expect(await client.call("asset.info", { ref: "game.text:a.txt#lines/0" })).toMatchObject({
     settings: { suffix: "!" },
+  });
+});
+
+test("an Importer sees the enabled Material Mappers, and their versions are part of the import key", async () => {
+  const mapper: MaterialMapper = {
+    id: "game.toMaterial",
+    version: 1,
+    extension: "",
+    map: (material) => ({ shadingModel: "game.flat@1", params: material }),
+  };
+  const mapping: Importer<{ suffix: string }> = {
+    ...upper,
+    async import(ctx) {
+      const map = (m: MaterialMapper) =>
+        JSON.stringify(m.map({ a: 1 }, { texture: () => undefined, warn() {} }));
+      return { "": utf8(ctx.materialMappers.map(map).join()) };
+    },
+  };
+  const app = createApp({
+    plugins: [
+      definePlugin({
+        name: "game",
+        build(app) {
+          app.add(AssetSourceKind, memoryAssetSource("game.files", { "a.txt": "ab" }));
+          app.add(AssetKindKind, text).add(ImporterKind, mapping).add(MaterialMapperKind, mapper);
+        },
+      }),
+    ],
+  });
+  await app.start();
+  const a = app.assets.load("game.text:a.txt");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(a)).toBe('{"shadingModel":"game.flat@1","params":{"a":1}}');
+
+  const read = memoryAssetSource("game.files", { "a.txt": "ab" }).read;
+  const key = async (mappers: MaterialMapper[]) =>
+    (await importAsset(mapping, "a.txt", read, mappers)).key;
+  expect(await key([mapper])).toBe(await key([mapper]));
+  expect(await key([{ ...mapper, version: 2 }])).not.toBe(await key([mapper]));
+});
+
+test("an import's warnings come back with its result and show in asset.info", async () => {
+  const warns: Importer<{ suffix: string }> = {
+    ...upper,
+    async import(ctx) {
+      ctx.warn("tabs became spaces");
+      return upper.import(ctx);
+    },
+  };
+  const source = memoryAssetSource("game.files", { "a.txt": "ab" });
+  expect((await importAsset(warns, "a.txt", source.read)).warnings).toEqual(["tabs became spaces"]);
+
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "game",
+        build(app) {
+          app.add(AssetSourceKind, memoryAssetSource("game.files", { "a.txt": "ab" }));
+          app.add(AssetKindKind, text).add(ImporterKind, warns);
+        },
+      }),
+    ],
+  });
+  await app.start();
+  app.assets.load("game.text:a.txt");
+  await app.assets.settled();
+  app.step(0);
+  const client = createInspectionClient(serveInspection(app));
+  expect(await client.call("asset.info", { ref: "game.text:a.txt" })).toMatchObject({
+    warnings: ["tabs became spaces"],
   });
 });
