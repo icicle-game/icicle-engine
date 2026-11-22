@@ -5,6 +5,7 @@ import type {
   JsonValue,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
+import { assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
 import { type EntityTree, entityName, freshSceneId, type TreeEntity } from "./entity-tree.ts";
 import { type FieldEditor, fieldEditor } from "./field-editor.ts";
@@ -198,7 +199,7 @@ const meta = (schema: JsonObject) =>
  * uncontrolled, so a redraw for another field keeps what is typed but not yet committed; a new
  * value of their own remounts them.
  */
-function Field({
+export function Field({
   label,
   entities,
   editor,
@@ -211,7 +212,7 @@ function Field({
   value: JsonValue;
   /** Writes of one drag pass the same gesture. */
   commit: (value: JsonValue, gesture?: object) => void;
-}) {
+}): JSX.Element {
   switch (editor.kind) {
     case "number":
       return (
@@ -241,6 +242,8 @@ function Field({
           value={value as string}
           onChange={(event) => commit(event.currentTarget.value)}
         >
+          {/* An optional setting left unset. */}
+          {value === null && <option value="" />}
           {editor.options.map((option) => (
             <option key={option}>{option}</option>
           ))}
@@ -258,6 +261,27 @@ function Field({
           onChange={({ currentTarget: { value: text } }) =>
             commit(text === "" && editor.nullable ? null : text)
           }
+        />
+      );
+    case "asset":
+      // Typed as a reference string, or dropped from the asset browser as an Asset Path.
+      return (
+        <input
+          type="text"
+          aria-label={label}
+          placeholder={`${editor.assetKind}:…`}
+          key={String(value)}
+          defaultValue={(value as string | null) ?? ""}
+          onChange={({ currentTarget: { value: text } }) => commit(text === "" ? null : text)}
+          onDragOver={(event) => {
+            if (event.dataTransfer?.types.includes(assetPathType)) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            const path = event.dataTransfer?.getData(assetPathType);
+            if (!path) return;
+            event.preventDefault();
+            commit(`${editor.assetKind}:${path}`);
+          }}
         />
       );
     case "array": {

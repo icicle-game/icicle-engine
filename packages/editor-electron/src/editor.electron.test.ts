@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { decode } from "fast-png";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
 import { serveProject } from "./server.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
@@ -330,6 +330,37 @@ test("a Scene saved as a file runs headless to the same World Hash, and undoing 
   await expect.poll(unsaved).toBe("true");
   await toolbarButton("Undo").click();
   await expect.poll(unsaved).toBe("false");
+});
+
+const assetRow = (path: string) =>
+  page.locator(`[data-panel=assets] li[data-path="${path}"] > button`);
+
+test("an image dragged from the asset browser onto an Asset field is the reference agents read", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "fixture.Badge": {} },
+    sceneId: "badge",
+  });
+  await treeRow("badge").click();
+  await assetRow("sprites/crate.png").dragTo(inspected("fixture.Badge").getByLabel("texture"));
+  await expect
+    .poll(async () => (await componentsOf("badge"))["fixture.Badge"])
+    .toEqual({ texture: "icicle.texture:sprites/crate.png" });
+});
+
+test("an Import Setting changed in the asset browser is what asset.info reports", async () => {
+  onTestFinished(() => rm(`${project}/assets/sprites/crate.png.import.json`, { force: true }));
+  await assetRow("sprites/crate.png").click();
+  const settings = page.locator("[data-panel=assets] [data-settings]");
+  await settings.getByLabel("pixelsPerUnit").fill("32");
+  await settings.getByLabel("pixelsPerUnit").press("Enter");
+  await settings.getByLabel("colorSpace").selectOption("linear");
+  const info = () =>
+    relayCall("/__icicle/rpc/edit", "asset.info", { ref: "icicle.texture:sprites/crate.png" });
+  await expect
+    .poll(info)
+    .toMatchObject({ state: "ready", settings: { pixelsPerUnit: 32, colorSpace: "linear" } });
+  // The browser shows the import that took the new settings.
+  await expect.poll(() => settings.getByLabel("colorSpace").inputValue()).toBe("linear");
 });
 
 // Last: it reloads the page.
