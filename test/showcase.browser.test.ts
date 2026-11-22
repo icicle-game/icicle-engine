@@ -28,12 +28,16 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
 }, async () => {
   const { status, info, pause, mutate, shot, written } = await commands.driveShowcaseDev();
   expect(status).toMatch(/^Running: frame \d+, 7 instances, 1 sprites\.$/);
-  expect(info).toEqual({ code: 0, out: { mode: "play", host: "browser", paused: false } });
+  expect(info).toEqual({
+    code: 0,
+    out: { mode: "play", host: "browser", executor: "parallel", paused: false },
+  });
   expect(pause.code).toBe(0);
   expect(mutate).toMatchObject({ code: 0, out: { sceneId: "mascot" } });
   expect(shot).toMatchObject({
     code: 0,
-    out: { path: ".icicle/out/browser.png", likelyBlank: false },
+    // Paused, the shot is the frame before the edit and says so.
+    out: { path: ".icicle/out/browser.png", likelyBlank: false, stale: true },
   });
   expect(shot.out).not.toHaveProperty("failedPipelines");
   expect(written).toBeGreaterThan(100);

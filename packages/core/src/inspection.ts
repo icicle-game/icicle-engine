@@ -112,12 +112,13 @@ export function describeMethod(
 const appInfo = inspectionMethod({
   id: "app.info",
   summary:
-    "Describes the App: its mode, edit or play, the Host it runs on, such as browser or node, and whether its Driver has paused it (absent when nothing drives it).",
+    "Describes the App: its mode, edit or play, the Host it runs on, such as browser or node, the Executor it was built with, such as single or parallel, and whether its Driver has paused it (absent when nothing drives it).",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
     mode: schema.enum("edit", "play"),
     host: schema.optional(schema.string()),
+    executor: schema.string(),
     paused: schema.optional(schema.boolean()),
   }),
   handle: (_, app) => {
@@ -125,6 +126,7 @@ const appInfo = inspectionMethod({
     return {
       mode: app.mode,
       ...(app.host.name !== undefined && { host: app.host.name }),
+      executor: app.registryReport().executor.kind,
       ...(paused !== undefined && { paused }),
     };
   },

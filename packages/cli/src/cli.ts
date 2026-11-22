@@ -53,11 +53,15 @@ function integer(flag: string, text: string | undefined): number | undefined {
   return Number(text);
 }
 
-/** Task Pool Workers: at least one. */
-function threads(text: string | undefined): number | undefined {
-  const n = integer("threads", text);
-  if (n === 0) throw usage("--threads must be at least 1.");
-  return n;
+/** `--executor` and `--threads`; more than one thread asks for the Parallel Executor unless `--executor` says otherwise. */
+function executorFlags(values: { executor?: string; threads?: string }) {
+  const workers = integer("threads", values.threads);
+  if (workers === 0) throw usage("--threads must be at least 1.");
+  const executor = oneOf("executor", values.executor, ["auto", "single", "parallel"]);
+  return {
+    executor: executor ?? (workers !== undefined && workers > 1 ? "parallel" : undefined),
+    workers,
+  };
 }
 
 function gameOf(positionals: string[]): string {
@@ -190,8 +194,7 @@ async function run(args: string[], io: Io): Promise<number> {
     tolerance: values.tolerance === undefined ? undefined : tolerance(values.tolerance),
     expectHash: values["expect-hash"],
     save: values.save,
-    executor: oneOf("executor", values.executor, ["auto", "single", "parallel"]),
-    workers: threads(values.threads),
+    ...executorFlags(values),
     gpu: gpu && (gpu === "lavapipe" ? "software" : "hardware"),
     log: undefined,
   });
@@ -243,8 +246,7 @@ async function serveCommand(args: string[], io: Io): Promise<number> {
       seed: integer("seed", values.seed),
       http: port === undefined ? undefined : { port: Number(port) },
       readOnly: values["read-only"],
-      executor: oneOf("executor", values.executor, ["auto", "single", "parallel"]),
-      workers: threads(values.threads),
+      ...executorFlags(values),
       input: undefined,
       output: undefined,
     }),

@@ -75,6 +75,8 @@ export interface PluginContext {
   readonly registry: Registry;
   readonly world: World;
   readonly host: Host;
+  /** Calls `listener` after every Step that completes from now on. */
+  onStep(listener: () => void): void;
 }
 
 /** Where a System goes: its Schedule is given separately, plus System Sets and anchors. */

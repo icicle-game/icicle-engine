@@ -362,6 +362,16 @@ test("serve --executor parallel steps to the World Hash of serve --executor sing
   expect(await stepped("--executor", "single")).toEqual(["single", hash]);
 });
 
+test("--threads above 1 without --executor runs the Parallel Executor, and app.info says so", async () => {
+  const executor = async (...flags: string[]) => {
+    const info = await icicle("rpc", "--url", await served(...flags), "app.info");
+    return JSON.parse(info.stdout).executor;
+  };
+  expect(await executor("--threads", "2")).toBe("parallel");
+  expect(await executor("--threads", "1")).toBe("single");
+  expect(await executor("--threads", "2", "--executor", "single")).toBe("single");
+});
+
 test("a read-only serve refuses control methods", async () => {
   const url = await served("--read-only");
   const { code, stdout } = await icicle("rpc", "--url", url, "app.step");

@@ -33,12 +33,14 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
   expect(await createInspectionClient(connect("edit")).call("app.info")).toEqual({
     mode: "edit",
     host: "browser",
+    executor: "parallel",
     paused: false,
   });
   await mount(gameA, { appId: "play", inspect: true });
   expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({
     mode: "play",
     host: "browser",
+    executor: "parallel",
     paused: false,
   });
 });

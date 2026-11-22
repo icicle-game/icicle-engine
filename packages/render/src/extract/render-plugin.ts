@@ -1,5 +1,6 @@
 import {
   type App,
+  changeFeed,
   closest,
   defineKind,
   definePlugin,
@@ -106,6 +107,8 @@ export interface Renderer {
   /** The last rendered Step's Views as RenderViews holds them, onto the window texture `target`. */
   readonly views: readonly CameraView[];
   target: GPUTexture | undefined;
+  /** Whether the World changed since the last Step completed, so a capture of its frame lags it. */
+  stale(): boolean;
   /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
   snapshot: GraphSnapshot | undefined;
   /** Every registered Render Feature id. */
@@ -214,6 +217,13 @@ function lastTarget({ target, rebuilding }: Renderer): GPUTexture {
   return target;
 }
 
+/** What a capture's result adds when the World changed since the frame it shows. */
+function lag(app: App, renderer: Renderer): { stale: true; hint: string } | undefined {
+  if (!renderer.stale()) return undefined;
+  const { frame } = app.world.resource(Time);
+  return { stale: true, hint: `World changed since frame ${frame}; call app.step to render it.` };
+}
+
 /**
  * Renders the last Step's frame again from what its Extract left on the render side, without
  * reading the World, into a new texture like the window that the caller destroys. `pick` Views
@@ -315,7 +325,11 @@ export interface Screenshot {
    * The pipelines requested so far that failed, by Graph Snapshot key, with why; absent when none
    * did. What they draw is missing from the frame or drawn in the error color.
    */
-  readonly failedPipelines?: Readonly<Record<string, readonly ShaderDiagnostic[]>>;
+  readonly failedPipelines?: Readonly<Record<string, readonly ShaderDiagnostic[]>> | undefined;
+  /** The World changed since the frame; absent when it did not. */
+  readonly stale?: true | undefined;
+  /** What to do to see the World as it is now; given with `stale`. */
+  readonly hint?: string | undefined;
 }
 
 type ScreenshotParams = { name?: string | undefined; path?: string | undefined };
@@ -344,6 +358,8 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     failedPipelines: schema.optional(
       schema.raw<Record<string, readonly ShaderDiagnostic[]>>({ type: "object" }),
     ),
+    stale: schema.optional(schema.literal(true)),
+    hint: schema.optional(schema.string()),
   }),
   async handle(params, app) {
     const renderer = rendererOf(app);
@@ -381,6 +397,7 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       likelyBlank: data.every((byte, i) => byte === data[i % 4]),
       meanColor,
       ...(failed.length > 0 && { failedPipelines: Object.fromEntries(failed) }),
+      ...lag(app, renderer),
     };
   },
 });
@@ -389,6 +406,14 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
 export interface Picked {
   readonly entity: Entity;
   readonly sceneId?: string | undefined;
+}
+
+/** A pick on a frame the World changed since: what the frame shows, `entity` null for nothing. */
+export interface StalePick {
+  readonly entity: Entity | null;
+  readonly sceneId?: string | undefined;
+  readonly stale: true;
+  readonly hint: string;
 }
 
 /** The Entity whose slot `id` names, alive and still in that pool slot since the last Extract. */
@@ -403,56 +428,70 @@ function pickedEntity(world: World, id: number): Picked | null {
   return sceneId === undefined ? { entity } : { entity, sceneId };
 }
 
-const pick: InspectionMethod<{ x: number; y: number }, Picked | null> = inspectionMethod({
+type Pick = Picked | StalePick | null;
+
+const pick: InspectionMethod<{ x: number; y: number }, Pick> = inspectionMethod({
   id: "render.pick",
   summary:
-    "The Entity drawn at window pixel (x, y) in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; null for none.",
+    "The Entity drawn at window pixel (x, y) in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
   effect: "read",
   params: schema.object({ x: schema.integer(), y: schema.integer() }),
   result: schema.union(
     schema.object({ entity: schema.integer(), sceneId: schema.optional(schema.string()) }),
+    schema.object({
+      entity: schema.union(schema.integer(), schema.literal(null)),
+      sceneId: schema.optional(schema.string()),
+      stale: schema.literal(true),
+      hint: schema.string(),
+    }),
     schema.literal(null),
   ),
-  async handle({ x, y }, app) {
+  async handle(params, app) {
     const renderer = rendererOf(app);
-    const target = lastTarget(renderer);
-    for (const [key, value, size] of [
-      ["x", x, target.width],
-      ["y", y, target.height],
-    ] as const) {
-      if (value < 0 || value >= size) {
-        throw new IcicleError(
-          "icicle.invalid_params",
-          `Invalid params: "${key}" must be in [0, ${size}).`,
-          { path: key },
-        );
-      }
-    }
-    const texels = renderer.views
-      .filter(
-        ({ target: t, viewport: [vx, vy, vw, vh], path }) =>
-          t === target &&
-          x >= vx &&
-          x < vx + vw &&
-          y >= vy &&
-          y < vy + vh &&
-          path.features.some((f) => renderer.sceneIdFeatures.has(f)),
-      )
-      .reverse()
-      .map((view) => ({ view, x, y }));
-    if (texels.length === 0) return null;
-    const buffer = renderer.session.device.createBuffer({
-      label: "pick readback",
-      size: 4 * texels.length,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    (await capture(renderer, { buffer, texels })).destroy();
-    await mapped(buffer);
-    const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
-    buffer.destroy();
-    return id === undefined ? null : pickedEntity(app.world, id);
+    const picked = await pickAt(app, renderer, params);
+    const behind = lag(app, renderer);
+    return behind ? { ...(picked ?? { entity: null }), ...behind } : picked;
   },
 });
+
+async function pickAt(app: App, renderer: Renderer, { x, y }: { x: number; y: number }) {
+  const target = lastTarget(renderer);
+  for (const [key, value, size] of [
+    ["x", x, target.width],
+    ["y", y, target.height],
+  ] as const) {
+    if (value < 0 || value >= size) {
+      throw new IcicleError(
+        "icicle.invalid_params",
+        `Invalid params: "${key}" must be in [0, ${size}).`,
+        { path: key },
+      );
+    }
+  }
+  const texels = renderer.views
+    .filter(
+      ({ target: t, viewport: [vx, vy, vw, vh], path }) =>
+        t === target &&
+        x >= vx &&
+        x < vx + vw &&
+        y >= vy &&
+        y < vy + vh &&
+        path.features.some((f) => renderer.sceneIdFeatures.has(f)),
+    )
+    .reverse()
+    .map((view) => ({ view, x, y }));
+  if (texels.length === 0) return null;
+  const buffer = renderer.session.device.createBuffer({
+    label: "pick readback",
+    size: 4 * texels.length,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  (await capture(renderer, { buffer, texels })).destroy();
+  await mapped(buffer);
+  const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
+  buffer.destroy();
+  return id === undefined ? null : pickedEntity(app.world, id);
+}
 
 type WindowSize = { width: number; height: number };
 
@@ -604,9 +643,15 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
       .addSystems(Render, [renderFrame]);
   },
-  async start({ registry, world, host }, { width, height }) {
+  async start({ registry, world, host, onStep }, { width, height }) {
     const { gpu } = host;
     if (!gpu) return;
+    // Writes between Steps move the Change Feed cursor; a Step's own writes are in its frame.
+    const feed = changeFeed(world);
+    let stepped = feed.cursor();
+    onStep(() => {
+      stepped = feed.cursor();
+    });
     const features = registry.entries(RenderFeatureKind);
     const paths = new Map(registry.entries(RenderPathKind).map((e) => [e.id, e.value]));
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
@@ -685,6 +730,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           return world.resource(RenderViews)?.views ?? [];
         },
         target: undefined,
+        stale: () => feed.cursor() !== stepped,
         snapshot: undefined,
         features: features.map((f) => f.id),
         sceneIdFeatures,
@@ -744,7 +790,7 @@ const lostDevices = new WeakSet<GPUDevice>();
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "render.screenshot": { params: ScreenshotParams; result: Screenshot };
-    "render.pick": { params: { x: number; y: number }; result: Picked | null };
+    "render.pick": { params: { x: number; y: number }; result: Pick };
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.get_path": { params: { id: string }; result: PathParams };

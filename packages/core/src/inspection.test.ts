@@ -126,8 +126,21 @@ test("app.info reports whether the App was built in Edit Mode or Play Mode", asy
   const app = createApp({ plugins: [InspectionPlugin], mode: "edit" });
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
     mode: "edit",
+    executor: "single",
   });
-  expect(await connect().client.call("app.info")).toEqual({ mode: "play" });
+  expect(await connect().client.call("app.info")).toEqual({ mode: "play", executor: "single" });
+});
+
+test("app.info names the Executor the App runs on, as built", async () => {
+  const counted = createApp({
+    plugins: [InspectionPlugin],
+    executor: ({ single }) => ({ ...single(), kind: "acme.counted" }),
+  });
+  expect(await createInspectionClient(serveInspection(counted)).call("app.info")).toMatchObject({
+    executor: "acme.counted",
+  });
+  // A Host that cannot share memory leaves `auto` on the Single-Thread Executor.
+  expect(await connect().client.call("app.info")).toMatchObject({ executor: "single" });
 });
 
 test("app.info names the Host the App runs on", async () => {
@@ -136,6 +149,7 @@ test("app.info names the Host the App runs on", async () => {
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
     mode: "play",
     host: "browser",
+    executor: "single",
   });
 });
 
