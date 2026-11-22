@@ -131,7 +131,7 @@ test("render.set_highlight outlines a picked Mesh in the Highlight color, leaves
   }
   const golden = fileURLToPath(new URL("golden/highlight-3d.png", import.meta.url));
   const result = await expectGolden(outlined, golden, { threshold: 0.05, ratio: 0.005 });
-  expect(result.status).toMatch(/match|updated/);
+  expect(result.status).toMatch(/^(match|updated)$/);
   expect((await features()).has("icicle.highlight")).toBe(true);
 
   await client.call("render.set_highlight", { entities: [] });
@@ -172,7 +172,7 @@ test("render.set_highlight outlines a Sprite of a 2D View drawn over the 3D View
   expect(edge.filter((i) => i % plain.width < 24).length).toBeGreaterThan(10);
   const golden = fileURLToPath(new URL("golden/highlight-2d-over-3d.png", import.meta.url));
   const result = await expectGolden(outlined, golden, { threshold: 0.05, ratio: 0.005 });
-  expect(result.status).toMatch(/match|updated/);
+  expect(result.status).toMatch(/^(match|updated)$/);
   await app.dispose();
 });
 
