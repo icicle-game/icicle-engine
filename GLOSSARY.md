@@ -99,3 +99,33 @@ _Avoid_: Viewport, Render target, Camera（相机是 ECS 实体，View 是它的
 **Graph Snapshot**:
 一次编译后 Render Graph 的可序列化记录：Pass、Graph Resource、执行顺序、剔除结果与逐 Pass 统计。
 _Avoid_: Frame capture, Graph dump, Debug view
+
+### GPU-driven 渲染
+
+**Shading Model**:
+材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。
+_Avoid_: Lighting model, Shader type, Material type
+
+**Material**:
+一个 Shading Model 加上它的参数和纹理引用构成的数据；可序列化，不包含着色器代码。
+_Avoid_: Shader, Material instance, Effect
+
+**Geometry Pool**:
+所有网格（包括形变后的网格）在 GPU 上的共享常驻存储，网格只以偏移引用其中的数据。
+_Avoid_: Mega buffer, Vertex buffer, Mesh buffer
+
+**Cluster**:
+网格切出的三角形块，三角形数有固定上限，是 GPU-driven 绘制的最小单位。
+_Avoid_: Meshlet, Chunk（留给 ECS）, Submesh
+
+**Instance Pool**:
+GPU 上每个可渲染实例一条记录的共享存储；一个实例在整个生命周期里占同一个槽位。
+_Avoid_: Instance buffer, Object buffer, Scene buffer
+
+**Draw Bucket**:
+一组共用同一 GPU pipeline 和绑定、由一次间接 draw 画完的可见 Cluster；Draw Bucket 的数量只取决于 Shading Model 和渲染状态的组合，与物体数量无关。
+_Avoid_: Batch, Bin, Draw call, Phase item
+
+**Texture Handle**:
+Material 引用纹理用的间接句柄，不直接指向某个 `GPUTexture`；它在不同 Capability Tier 下解析成不同的绑定方式。
+_Avoid_: Texture ID, Bindless index, Texture slot
