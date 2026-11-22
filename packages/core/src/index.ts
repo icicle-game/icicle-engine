@@ -1,4 +1,5 @@
 export { type App, type AppOptions, createApp, type RegistryReport } from "./app.ts";
+export type { Commands } from "./commands.ts";
 export {
   type AnyComponent,
   array,
@@ -48,6 +49,16 @@ export {
   vec4u,
   type Words,
 } from "./component.ts";
+export { ChildOf, Hierarchy } from "./hierarchy.ts";
+export {
+  added,
+  type LifecycleMessage,
+  type Message,
+  MessageKind,
+  type MessageValue,
+  message,
+  removed,
+} from "./message.ts";
 export {
   type Effect,
   type InspectionMethod,
@@ -131,10 +142,16 @@ export {
 export { type Mismatch, type Schema, type SchemaValue, schema } from "./schema.ts";
 export {
   type Access,
+  type CommandsParam,
+  commands,
+  type MessageReader,
+  type MessagesParam,
+  type MessageWriter,
   type Param,
   type Params,
   type ParamValues,
   type ResParam,
+  readMessages,
   res,
   resMut,
   type System,
@@ -145,6 +162,7 @@ export {
   system,
   type WorldParam,
   world,
+  writeMessages,
 } from "./system.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
 export {
