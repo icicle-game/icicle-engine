@@ -6,6 +6,7 @@ import {
   relayCall,
   relayPageWrite,
   relayWriteFile,
+  takeRelayFile,
 } from "./test/relay-commands.ts";
 
 // Default: the real GPU through ANGLE on Vulkan. WEBGPU_ADAPTER=swiftshader: Chromium's CPU fallback.
@@ -55,7 +56,14 @@ const config: ViteUserConfig = defineConfig({
             headless: true,
             provider: playwright({ launchOptions: { args: webgpuFlags } }),
             instances: [{ browser: "chromium" }],
-            commands: { openRelayPage, relayCall, relayPageWrite, relayWriteFile, closeRelayPage },
+            commands: {
+              openRelayPage,
+              relayCall,
+              relayPageWrite,
+              relayWriteFile,
+              takeRelayFile,
+              closeRelayPage,
+            },
           },
         },
       },

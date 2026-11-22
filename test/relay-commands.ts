@@ -81,6 +81,20 @@ export const relayWriteFile: BrowserCommand<
     ? rm(join(dirOf(root), path), { recursive: true, force: true })
     : writeFile(join(dirOf(root), path), text);
 
+/** The first bytes of the file at `path` under the relay page's root, which it then removes. */
+export const takeRelayFile: BrowserCommand<[path: string, bytes: number]> = async (
+  _,
+  path,
+  bytes,
+) => {
+  const root = dirOf("relay-page");
+  try {
+    return [...(await readFile(join(root, path))).subarray(0, bytes)];
+  } finally {
+    await rm(join(root, path.split("/")[0] as string), { recursive: true, force: true });
+  }
+};
+
 export const closeRelayPage: BrowserCommand<[root?: RelayRoot]> = async (
   _,
   root = "relay-page",

@@ -8,6 +8,7 @@ declare module "vitest/browser" {
     openRelayPage(apps: string[], options?: IcicleOptions, root?: RelayRoot): Promise<string>;
     relayCall(url: string, message: object): Promise<{ status: number; body: RpcResponse }>;
     relayPageWrite(path: string, text: string): Promise<string>;
+    takeRelayFile(path: string, bytes: number): Promise<number[]>;
     /** `null` removes the file or directory. */
     relayWriteFile(root: RelayRoot, path: string, text: string | null): Promise<void>;
     closeRelayPage(root?: RelayRoot): Promise<void>;
@@ -21,7 +22,7 @@ interface RpcResponse {
 
 let base: string;
 beforeAll(async () => {
-  base = await commands.openRelayPage(["a", "b"]);
+  base = await commands.openRelayPage(["a", "b", "render"]);
 });
 afterAll(() => commands.closeRelayPage());
 
@@ -46,6 +47,20 @@ test("the page writes a file under the Project root through the Relay", async ()
   expect(await commands.relayPageWrite(".icicle/out/note.txt", "written by the page")).toBe(
     "written by the page",
   );
+});
+
+test("render.screenshot in an App Worker writes its PNG under the Project root through the page", async () => {
+  const { body } = await commands.relayCall(`${base}/__icicle/rpc/render`, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "render.screenshot",
+    params: { path: ".icicle/out/shot.png" },
+  });
+  expect(body).toMatchObject({
+    result: { path: ".icicle/out/shot.png", width: 8, likelyBlank: false },
+  });
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  expect(await commands.takeRelayFile(".icicle/out/shot.png", 8)).toEqual(signature);
 });
 
 test("a read-only Relay refuses write and control methods with icicle.forbidden and answers reads", async () => {

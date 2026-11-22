@@ -26,7 +26,18 @@ export function browserHost(
     ...(gpu && { gpu }),
     ...(presentationTarget && { presentationTarget }),
     ...(threads && { spawnTaskWorker }),
-    ...(files && { files }),
+    ...(files && {
+      files,
+      async writeImage(path, { width, height, data }) {
+        // shortcut: the 2D canvas stores premultiplied alpha, so translucent pixels may come back
+        // off by one; encode the PNG directly if a browser screenshot ever needs exact alpha.
+        const image = new OffscreenCanvas(width, height);
+        const pixels = new ImageData(new Uint8ClampedArray(data), width, height);
+        (image.getContext("2d") as OffscreenCanvasRenderingContext2D).putImageData(pixels, 0, 0);
+        const png = await image.convertToBlob({ type: "image/png" });
+        await files.write(path, new Uint8Array(await png.arrayBuffer()));
+      },
+    }),
   };
 }
 
