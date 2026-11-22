@@ -1,4 +1,12 @@
-import { createApp, type Entity, layoutOf, Transform } from "@icicle-engine/core";
+import {
+  createApp,
+  createInspectionClient,
+  type Entity,
+  InspectionPlugin,
+  layoutOf,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { sortKey } from "../sprites/sort-key.ts";
 import {
@@ -120,6 +128,20 @@ test("Sprites draw by Sorting Layer, then order, then position on the layer's So
   app.step(0);
   expect(world.get(back, SortKey)).toEqual(sortKey(0, 0, -2));
   expect(drawn()).toEqual([first, back, front, ui]);
+});
+
+test("a Sprite that stays still leaves the Change Feed quiet", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, SpritePlugin] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.spawn_entity", { components: { "icicle.Sprite": {} } });
+  app.step(0);
+  const { cursor } = await client.call("world.changes", {});
+  app.step(0);
+  expect(await client.call("world.changes", { since: cursor })).toMatchObject({
+    structural: [],
+    changed: [],
+  });
 });
 
 test("a Sprite of zero size takes its Texture's size in meters, scaled by its UV rectangle", async () => {
