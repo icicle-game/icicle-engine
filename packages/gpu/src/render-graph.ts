@@ -245,6 +245,8 @@ export interface GraphSnapshot {
   /** Changes exactly when the frame's structure does; frames with equal hashes share one compile. */
   readonly hash: string;
   readonly tier: string;
+  /** The GPU Session's `generation`: 1 for the App's first device, one more after each device loss. */
+  readonly generation: number;
   /** The frame-scoped features that ran, in order, before every View. */
   readonly frameFeatures: readonly string[];
   readonly views: readonly SnapshotView[];
@@ -629,6 +631,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     const snapshot: Omit<GraphSnapshot, "pipelines"> = {
       hash: fnv1a(key),
       tier: session.tier,
+      generation: session.generation,
       frameFeatures: frame.frameFeatures,
       views: frame.views,
       passes: passes.map((p, i) => {

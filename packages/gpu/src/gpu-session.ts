@@ -22,6 +22,8 @@ interface MultiDrawPass extends GPURenderPassEncoder {
 export interface GpuSessionOptions {
   /** Forces a lower tier than the adapter supports, so lower tiers' paths run on capable hardware. */
   readonly tier?: CapabilityTier;
+  /** Which of the App's GPU Sessions this is; 1 by default. */
+  readonly generation?: number;
 }
 
 export interface ResourceStats {
@@ -33,6 +35,8 @@ export interface ResourceStats {
 export interface GpuSession {
   readonly device: GPUDevice;
   readonly tier: CapabilityTier;
+  /** 1 for the App's first GPU Session, one more for each that replaces a lost one. */
+  readonly generation: number;
   /** Async pipeline creation shared by every Pass; dropped with the session. */
   readonly pipelines: PipelineCache;
   /** Creates a labeled buffer that `stats` counts until it is destroyed. */
@@ -86,6 +90,7 @@ export async function createGpuSession(
   return {
     device,
     tier,
+    generation: options.generation ?? 1,
     pipelines: createPipelineCache(device),
     createBuffer: (descriptor) => track(device.createBuffer(descriptor), buffers),
     createTexture: (descriptor) => track(device.createTexture(descriptor), textures),
