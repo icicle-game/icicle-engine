@@ -381,9 +381,7 @@ test("a PBR scene renders as its Golden Image, the same at T1 and forced T0", as
   const t0 = await renderScene("T0");
 
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
-  expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
-    /^(match|updated)$/,
-  );
+  expect((await expectGolden(t1, golden)).status).toMatch(/^(match|updated)$/);
 });
 
 test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own normals", async () => {
@@ -583,7 +581,5 @@ test("the Destination 3D scene renders as its Golden Image, the same at T1 and f
 
   expect([t1Tier, t0Tier]).toEqual(["T1", "T0"]);
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
-  expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
-    /^(match|updated)$/,
-  );
+  expect((await expectGolden(t1, golden)).status).toMatch(/^(match|updated)$/);
 });

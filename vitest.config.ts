@@ -14,11 +14,14 @@ import { driveShowcaseDev, runShowcaseBuild } from "./test/showcase-commands.ts"
 
 // Default: the real GPU through ANGLE on Vulkan. WEBGPU_ADAPTER=swiftshader: Chromium's CPU fallback.
 // ANGLE must be on Vulkan or SwiftShader too: on its default GL backend, presenting a WebGPU canvas
-// destroys the device.
+// destroys the device. With SwiftShader, Chromium's own Vulkan must be SwiftShader as well: on the
+// system driver (lavapipe on a machine without a GPU) the page shows WebGPU canvases blank.
 const webgpuFlags = [
   "--enable-unsafe-webgpu",
   "--enable-features=Vulkan",
-  process.env.WEBGPU_ADAPTER === "swiftshader" ? "--use-angle=swiftshader" : "--use-angle=vulkan",
+  ...(process.env.WEBGPU_ADAPTER === "swiftshader"
+    ? ["--use-angle=swiftshader", "--use-vulkan=swiftshader"]
+    : ["--use-angle=vulkan"]),
 ];
 
 const config: ViteUserConfig = defineConfig({
@@ -45,6 +48,8 @@ const config: ViteUserConfig = defineConfig({
         },
       },
       {
+        // An App Worker the test page starts imports it; found mid-run, it would reload the page.
+        optimizeDeps: { include: ["@icicle-engine/render > wesl"] },
         server: {
           headers: {
             "Cross-Origin-Opener-Policy": "same-origin",

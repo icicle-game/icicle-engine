@@ -1,0 +1,47 @@
+import { createInspectionClient } from "@icicle-engine/core/protocol-client";
+import { connect, openProject } from "@icicle-engine/host-browser";
+import { expect, test } from "vitest";
+import { page } from "vitest/browser";
+
+/** The distinct colors the page shows where its canvas `#view` stands, as `r,g,b`. */
+async function shown(): Promise<Set<string>> {
+  const element = document.querySelector("#view") as Element;
+  const base64 = await page.screenshot({ element, save: false });
+  const png = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([png], { type: "image/png" }));
+  const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
+  context?.drawImage(image, 0, 0);
+  const data = context?.getImageData(0, 0, image.width, image.height).data ?? [];
+  const seen = new Set<string>();
+  for (let i = 0; i < data.length; i += 4) seen.add(data.slice(i, i + 3).join());
+  return seen;
+}
+
+/** Waits until the page shows the Game's frame: the left half orange, the right half the clear color. */
+async function drawn(): Promise<void> {
+  await expect.poll(async () => (await shown()).size, { timeout: 10_000 }).toBe(2);
+  expect([...(await shown())]).toContainEqual(expect.stringMatching(/^255,12[78],0$/));
+}
+
+test("host.dispose_app blanks and frees the page's canvas: each later host.create_app draws to it again, also after a rebuild", async () => {
+  const view = Object.assign(document.createElement("canvas"), {
+    id: "view",
+    width: 16,
+    height: 8,
+  });
+  document.body.append(view);
+  // The page hands every App the canvas it first made, as an Editor page does.
+  await openProject({ root: "/test/canvas-project/", canvas: () => view });
+  const host = createInspectionClient(connect());
+  for (let round = 1; round <= 3; round++) {
+    await host.call("host.create_app", { appId: "play", mode: "play" });
+    await drawn();
+    if (round === 2) {
+      await host.call("host.rebuild_app", { appId: "play" });
+      await drawn();
+    }
+    await host.call("host.dispose_app", { appId: "play" });
+    // The disposed App's last frame does not linger.
+    expect((await shown()).size).toBe(1);
+  }
+});

@@ -172,7 +172,7 @@ test("icicle.2d interleaves Sorting Layers and y order, blending premultiplied S
   const result = await expectGolden(
     image,
     fileURLToPath(new URL("golden/render-2d-layers.png", import.meta.url)),
-    { threshold: 2 / 255 },
+    { ratio: 0.001 },
   );
   expect(result.status).toMatch(/^(match|updated)$/);
   expect(draws).toBe(1);
@@ -225,7 +225,7 @@ test("Sprites of two Shading Models interleaved in draw order each shade by thei
   const result = await expectGolden(
     image,
     fileURLToPath(new URL("golden/render-2d-shading-models.png", import.meta.url)),
-    { threshold: 2 / 255 },
+    { ratio: 0.001 },
   );
   expect(result.status).toMatch(/^(match|updated)$/);
   expect(draws).toBe(4);

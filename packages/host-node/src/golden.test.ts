@@ -15,18 +15,23 @@ function strip(width: number, color: number[], odd: Record<number, number[]> = {
 const grey = [100, 100, 100, 255];
 
 test("images that differ only within the per-pixel threshold match", () => {
-  // 20/255 ≈ 0.078 is under the default threshold of 0.1.
-  const result = compareImages(strip(10, grey), strip(10, grey, { 3: [120, 100, 100, 255] }));
+  // The default threshold is 2/255.
+  const result = compareImages(strip(10, grey), strip(10, grey, { 3: [102, 100, 99, 255] }));
   expect(result).toMatchObject({ match: true, diffRatio: 0 });
-  expect(result.maxDelta).toBeCloseTo(20 / 255);
+  expect(result.maxDelta).toBeCloseTo(2 / 255);
+  expect(
+    compareImages(strip(10, grey), strip(10, grey, { 3: [103, 100, 100, 255] })),
+  ).toMatchObject({ diffRatio: 0.1 });
 });
 
 test("too many pixels past the threshold make a mismatch, and the diff marks them red", () => {
-  const actual = strip(1000, grey, { 7: [255, 100, 100, 255], 8: [0, 0, 0, 255] });
-  const result = compareImages(actual, strip(1000, grey));
-  expect(result).toMatchObject({ match: false, diffRatio: 0.002, maxDelta: 155 / 255 });
+  // The default ratio is 0.5%.
+  const actual = strip(200, grey, { 7: [255, 100, 100, 255], 8: [0, 0, 0, 255] });
+  const result = compareImages(actual, strip(200, grey));
+  expect(result).toMatchObject({ match: false, diffRatio: 0.01, maxDelta: 155 / 255 });
   expect([...result.diff.data.subarray(7 * 4, 9 * 4)]).toEqual([255, 0, 0, 255, 255, 0, 0, 255]);
-  expect(compareImages(actual, strip(1000, grey), { ratio: 0.002 }).match).toBe(true);
+  expect(compareImages(actual, strip(200, grey), { ratio: 0.01 }).match).toBe(true);
+  expect(compareImages(strip(200, grey, { 7: [0, 0, 0, 255] }), strip(200, grey)).match).toBe(true);
 });
 
 test("images of different sizes never match", () => {

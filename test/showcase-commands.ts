@@ -124,9 +124,6 @@ export const runShowcaseBuild: BrowserCommand<[]> = async (ctx) => {
       )
       .catch(() => {});
     const status = await page.textContent("#status");
-    // shortcut: on the CI runner a capture of the page shows the Worker's WebGPU canvas blank
-    // while its App renders; the canvas is checked only off CI, until that capture works there.
-    if (process.env.CI) return { status, canvas: null };
     let canvas = 0;
     for (let tries = 0; tries < 10 && canvas < 100; tries++) {
       await page.waitForTimeout(1000);
