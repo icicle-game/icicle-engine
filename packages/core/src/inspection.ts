@@ -113,8 +113,13 @@ const appInfo = inspectionMethod({
   handle: (_, app) => ({ mode: app.mode }),
 });
 
+export interface ServeOptions {
+  /** Refuses `write` and `control` methods with `icicle.forbidden`. */
+  readonly readOnly?: boolean;
+}
+
 /** Answers JSON-RPC 2.0 messages for `app`; every transport passes its messages through this. */
-export function serveInspection(app: App): Send {
+export function serveInspection(app: App, { readOnly = false }: ServeOptions = {}): Send {
   const entries = app.registry.entries(InspectionMethodKind);
   if (!entries.some((e) => e.plugin === InspectionPlugin.name)) {
     throw new Error(
@@ -135,6 +140,12 @@ export function serveInspection(app: App): Send {
         candidates: closest(method, [...methods.keys()]),
         hint: "Call rpc.discover to list every method.",
       });
+    }
+    if (readOnly && m.effect !== "read") {
+      throw new IcicleError(
+        "icicle.forbidden",
+        `Method "${method}" is a ${m.effect} method, and this connection is read-only.`,
+      );
     }
     const mismatch = m.params.check(params, "");
     if (mismatch) {

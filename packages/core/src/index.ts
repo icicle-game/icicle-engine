@@ -57,6 +57,7 @@ export {
   InspectionMethodKind,
   InspectionPlugin,
   inspectionMethod,
+  type ServeOptions,
   serveInspection,
 } from "./inspection.ts";
 export type { Log } from "./log.ts";

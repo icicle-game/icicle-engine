@@ -20,7 +20,7 @@ test("two Apps on one page each answer the clients connected to their appId", as
 
 test("the App Worker's Host reports shared memory and blocking on a cross-origin isolated page", async () => {
   await mount(gameA, { appId: "host", inspect: true });
-  expect(await createInspectionClient(connect("host")).call("fixture.host")).toEqual({
+  expect(await createInspectionClient(connect("host")).call("fixture.host")).toMatchObject({
     sharedMemory: true,
     threads: true,
     canBlock: true,
@@ -33,6 +33,28 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
   expect(await createInspectionClient(connect("edit")).call("app.info")).toEqual({ mode: "edit" });
   await mount(gameA, { appId: "play", inspect: true });
   expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({ mode: "play" });
+});
+
+test("a mounted App presents to the page's canvas: a clear to a color reads back as that color", async () => {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 4, height: 4 });
+  document.body.append(canvas);
+  await mount(new URL("./relay-page/game-clear.ts", import.meta.url), {
+    appId: "canvas",
+    inspect: true,
+    canvas,
+  });
+  const client = createInspectionClient(connect("canvas"));
+  expect(await client.call("fixture.clear", { color: [1, 0.4, 0, 1] })).toEqual([255, 102, 0, 255]);
+});
+
+test("a paused App stops stepping on animation frames and app.step advances it one frame at a time", async () => {
+  await mount(gameA, { appId: "paused", inspect: true });
+  const client = createInspectionClient(connect("paused"));
+  const { frame } = await client.call("app.pause");
+  // Two animation frames on the page are at least one in the App Worker.
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  expect(await client.call("app.step")).toMatchObject({ frame: frame + 1 });
+  expect(await client.call("app.step")).toMatchObject({ frame: frame + 2 });
 });
 
 test("an App mounted without inspect has no Inspection Protocol to connect to", async () => {

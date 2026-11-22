@@ -282,3 +282,26 @@ test("a call made from a System while the App steps fails with icicle.busy", asy
   await expect(during).rejects.toMatchObject({ code: -32000, kind: "icicle.busy" });
   expect(await client.call("game.add", { a: 1 })).toBe(1);
 });
+
+test("a read-only connection refuses write and control methods with icicle.forbidden and answers reads", async () => {
+  const method = (id: string, effect: "write" | "control") =>
+    inspectionMethod({ ...add, id, effect, handle: () => 0 });
+  const effects = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(InspectionMethodKind, add);
+      app.add(InspectionMethodKind, method("game.set", "write"));
+      app.add(InspectionMethodKind, method("game.pause", "control"));
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, effects] });
+  const client = createInspectionClient(serveInspection(app, { readOnly: true }));
+  expect(await client.call("game.add", { a: 1, b: 2 })).toBe(3);
+  for (const name of ["game.set", "game.pause"]) {
+    await expect(client.call(name, { a: 1 })).rejects.toMatchObject({
+      code: -32003,
+      kind: "icicle.forbidden",
+    });
+  }
+  expect(await createInspectionClient(serveInspection(app)).call("game.set", { a: 1 })).toBe(0);
+});

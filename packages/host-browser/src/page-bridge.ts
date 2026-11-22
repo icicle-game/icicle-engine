@@ -9,6 +9,8 @@ export interface MountOptions {
   readonly inspect?: boolean;
   /** `play` by default. */
   readonly mode?: AppMode;
+  /** The canvas the App presents to; the App Worker takes over drawing to it. */
+  readonly canvas?: HTMLCanvasElement;
 }
 
 export interface MountedApp {
@@ -28,8 +30,15 @@ const hot = (
     };
   }
 ).hot;
-/** The Relay's own client of each App. */
-const relayClients = new Map<string, Send>();
+/** The Relay's own client of each App; read-only when the Relay is. */
+const relayClients = new Map<string, { readonly readOnly: boolean; readonly send: Send }>();
+
+interface RelayRequest {
+  readonly id: number;
+  readonly appId: string;
+  readonly message: string;
+  readonly readOnly?: boolean;
+}
 
 /** Tells the Relay which Apps on this page it may route to. */
 function announce(): void {
@@ -38,18 +47,43 @@ function announce(): void {
 }
 
 hot?.on("vite:ws:connect", announce);
-hot?.on(
-  "icicle:rpc",
-  async ({ id, appId, message }: { id: number; appId: string; message: string }) => {
-    try {
-      const send = relayClients.get(appId) ?? connect(appId);
-      relayClients.set(appId, send);
-      hot.send("icicle:rpc", { id, response: await send(message) });
-    } catch (e) {
-      hot.send("icicle:rpc", { id, error: (e as Error).message });
+hot?.on("icicle:rpc", async ({ id, appId, message, readOnly = false }: RelayRequest) => {
+  try {
+    let client = relayClients.get(appId);
+    if (client?.readOnly !== readOnly) {
+      client = { readOnly, send: connect(appId, { readOnly }) };
+      relayClients.set(appId, client);
     }
-  },
-);
+    hot.send("icicle:rpc", { id, response: await client.send(message) });
+  } catch (e) {
+    hot.send("icicle:rpc", { id, error: (e as Error).message });
+  }
+});
+
+const writes = new Map<number, (error: string | undefined) => void>();
+let nextWrite = 0;
+hot?.on("icicle:write", ({ id, error }: { id: number; error?: string }) => {
+  writes.get(id)?.(error);
+  writes.delete(id);
+});
+
+/** Writes `data` to `path`, relative to the Project root, through the dev server's Relay. */
+export async function writeProjectFile(path: string, data: Uint8Array | string): Promise<void> {
+  if (!hot)
+    throw new Error(`Cannot write "${path}": only a page on the dev server can write files.`);
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  let binary = "";
+  // In chunks, so a large file does not overflow the argument list.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  const id = ++nextWrite;
+  const error = await new Promise<string | undefined>((done) => {
+    writes.set(id, done);
+    hot.send("icicle:write", { id, path, base64: btoa(binary) });
+  });
+  if (error !== undefined) throw new Error(error);
+}
 
 /**
  * Starts the Game (a module whose default export is its Plugin) in a new App Worker and steps it
@@ -57,7 +91,7 @@ hot?.on(
  */
 export async function mount(
   game: string | URL,
-  { appId = "main", inspect = false, mode = "play" }: MountOptions = {},
+  { appId = "main", inspect = false, mode = "play", canvas }: MountOptions = {},
 ): Promise<MountedApp> {
   if (apps.has(appId)) throw new Error(`An App with appId "${appId}" is already mounted.`);
   const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
@@ -71,7 +105,11 @@ export async function mount(
   const reply = await new Promise<{ error?: string }>((resolve) => {
     worker.onmessage = ({ data }) => resolve(data);
     worker.onerror = (e) => resolve({ error: e.message || "the App Worker failed to load" });
-    worker.postMessage({ game: String(game), inspect, mode });
+    const offscreen = canvas?.transferControlToOffscreen();
+    worker.postMessage(
+      { game: String(game), inspect, mode, canvas: offscreen },
+      offscreen ? [offscreen] : [],
+    );
   });
   if (reply.error !== undefined) {
     dispose();
@@ -81,8 +119,13 @@ export async function mount(
   return { appId, dispose };
 }
 
+export interface ConnectOptions {
+  /** Refuses `write` and `control` methods with `icicle.forbidden`. */
+  readonly readOnly?: boolean;
+}
+
 /** A new client of the App mounted as `appId`, on a port of its own. */
-export function connect(appId: string): Send {
+export function connect(appId: string, { readOnly = false }: ConnectOptions = {}): Send {
   const app = apps.get(appId);
   if (!app) {
     throw new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is mounted.`, {
@@ -95,7 +138,7 @@ export function connect(appId: string): Send {
     });
   }
   const { port1, port2 } = new MessageChannel();
-  app.worker.postMessage(null, [port2]);
+  app.worker.postMessage({ readOnly }, [port2]);
   const pending = new Map<number, (response: string | undefined) => void>();
   let next = 0;
   port1.onmessage = ({ data }: MessageEvent<{ seq: number; response?: string }>) => {
