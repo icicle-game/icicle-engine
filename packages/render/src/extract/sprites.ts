@@ -160,6 +160,15 @@ export interface SpritePool {
   upload(session: GpuSession): SpritePoolBuffers;
 }
 
+/** A Sprite's size in meters: its own, or when that is zero its Texture region's times `rect`. */
+export function spriteSize(
+  { size: [w, h], texture, rect }: Sprite,
+  textureSize: SpritePool["textureSize"],
+): [number, number] {
+  const [tw, th] = w === 0 && h === 0 ? textureSize(texture) : [0, 0];
+  return [w || tw * rect[2], h || th * rect[3]];
+}
+
 class Pool implements SpritePool {
   readonly sorted: SortedSprites = new SortedSprites();
   drawBucket: (material: number) => number = () => 0;
@@ -214,9 +223,7 @@ class Pool implements SpritePool {
     if (slot === undefined) return;
     const at = slot * recordWords;
     this.#before.set(this.#words.u32.subarray(at, at + recordWords));
-    const [w, h] = sprite.size;
-    const [tw, th] = w === 0 && h === 0 ? this.textureSize(sprite.texture) : [0, 0];
-    const size = [w || tw * sprite.rect[2], h || th * sprite.rect[3]];
+    const size = spriteSize(sprite, this.textureSize);
     for (const [name, field] of Object.entries(spriteRecord)) {
       const value =
         name === "transform" ? transform : name === "size" ? size : sprite[name as keyof Sprite];

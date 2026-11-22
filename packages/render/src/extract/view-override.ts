@@ -26,6 +26,7 @@ import {
 import { fromAffine, invert } from "../forward-plus/view-math.ts";
 import { Camera, type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
+import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
 
 /** A View Override: where the overridden View looks from and how it projects. */
@@ -261,21 +262,30 @@ export interface Bounds {
 const bounds: InspectionMethod<{ entities: EntityRef[] }, Bounds | null> = inspectionMethod({
   id: "render.bounds",
   summary:
-    "The world-space axis-aligned box around the resident Meshes the given Entities draw, as of their GlobalTransforms now; null when none draws one.",
+    "The world-space axis-aligned box around the resident Meshes and the Sprites the given Entities draw, as of their GlobalTransforms now; null when none draws one.",
   effect: "read",
   params: schema.object({ entities: schema.array(entityRef) }),
   result: schema.union(schema.object({ min: numbers, max: numbers }), schema.literal(null)),
   handle({ entities }, app) {
     const { world, registry } = app;
-    const meshes = registry.entries(ComponentKind).some((e) => e.value === MeshRenderer)
-      ? world.resource(MeshExtract)
-      : undefined;
+    const has = (c: unknown) => registry.entries(ComponentKind).some((e) => e.value === c);
+    const meshes = has(MeshRenderer) ? world.resource(MeshExtract) : undefined;
+    const sprites = has(Sprite) ? world.resource(SpritePool) : undefined;
+    /** The local box an Entity draws, min then max corner: its Mesh's, or its Sprite's quad. */
+    const localBox = (entity: Entity): readonly number[] | undefined => {
+      const renderer = meshes && world.get(entity, MeshRenderer);
+      if (renderer) return meshes?.resolve(renderer.mesh, renderer.material)?.mesh.aabb;
+      const sprite = sprites && world.get(entity, Sprite);
+      if (!(sprites && sprite)) return undefined;
+      const [w, h] = spriteSize(sprite, sprites.textureSize);
+      const [ax, ay] = sprite.anchor;
+      return [-ax * w, -ay * h, 0, (1 - ax) * w, (1 - ay) * h, 0];
+    };
     let box: Bounds | null = null;
     entities.forEach((ref, i) => {
       const entity = resolveEntity(world, ref, `entities[${i}]`);
-      const renderer = meshes && world.get(entity, MeshRenderer);
       const global = world.get(entity, GlobalTransform);
-      const aabb = renderer && meshes?.resolve(renderer.mesh, renderer.material)?.mesh.aabb;
+      const aabb = localBox(entity);
       if (!(aabb && global)) return;
       const m = global.matrix;
       const at = (k: number) => m[k] as number;
