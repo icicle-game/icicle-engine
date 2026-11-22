@@ -243,7 +243,12 @@ async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
     },
   ];
   const graph = createRenderGraph(session, {
-    features: [...forwardPlus.features, compositeFeature(session, views)],
+    features: [
+      ...forwardPlus.features,
+      compositeFeature(session, views),
+      // The Render Path ends in Debug Draw, which RenderPlugin registers; here it draws nothing.
+      { id: "icicle.debug_draw", setup() {} },
+    ],
   });
   graph.render(views.views);
   await forwardPlus.ready();

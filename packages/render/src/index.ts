@@ -17,6 +17,7 @@ export {
   projectionMatrix,
   type ViewTargets,
 } from "./extract/camera.ts";
+export type { DebugShape } from "./extract/debug-draw.ts";
 export { ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
 export {
   MeshExtract,

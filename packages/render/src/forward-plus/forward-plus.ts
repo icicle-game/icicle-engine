@@ -79,9 +79,9 @@ export interface DrawBucketState {
 export interface ForwardPlus {
   /** The Material Table the path draws; its headers list each Material's prepass, shadow and opaque Draw Bucket. */
   readonly materials: MaterialTable;
-  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, then the shared `icicle.tonemap`. */
+  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, then the shared `icicle.tonemap` and `icicle.debug_draw`. */
   readonly path: RenderPath;
-  /** Every feature of the path except `icicle.tonemap`, which Render Paths share. */
+  /** Every feature of the path except `icicle.tonemap` and `icicle.debug_draw`, which Render Paths share. */
   readonly features: readonly ViewFeature[];
   lighting: Lighting;
   /** Every Draw Bucket the Material Table knows, requesting the pipelines not yet requested. */
@@ -779,6 +779,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         "icicle.prepass",
         "icicle.opaque",
         "icicle.tonemap",
+        "icicle.debug_draw",
       ],
     },
     features: [cullFeature, shadowFeature, prepassFeature, opaqueFeature],

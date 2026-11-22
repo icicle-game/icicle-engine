@@ -118,7 +118,12 @@ async function scene(tier: CapabilityTier | undefined, models: ShadingModel[]) {
     },
   ];
   const graph = createRenderGraph(session, {
-    features: [...forwardPlus.features, compositeFeature(session, views)],
+    features: [
+      ...forwardPlus.features,
+      compositeFeature(session, views),
+      // The Render Path ends in Debug Draw, which RenderPlugin registers; here it draws nothing.
+      { id: "icicle.debug_draw", setup() {} },
+    ],
   });
   let entities = 0;
   return {
