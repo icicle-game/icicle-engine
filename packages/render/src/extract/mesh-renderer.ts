@@ -52,11 +52,6 @@ export interface MeshExtractTarget {
   readonly instances: InstancePool;
   /** Undefined while the Mesh or a Material is not resident; such an Entity gets no slots. */
   resolve(mesh: number, material: number): ResolvedMesh | undefined;
-  /**
-   * Makes resident the Assets that took effect this Step, in request order. Extract calls it
-   * first when there are any, then places every Entity again.
-   */
-  apply?(events: readonly { readonly asset: number; readonly event: string }[]): void;
 }
 
 export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<MeshExtractTarget>(
@@ -115,8 +110,8 @@ const extractMeshRenderers: System = system(
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
-    const events = [...loaded];
-    if (events.length > 0) target.apply?.(events);
+    // Assets that took effect may resolve differently, so every Entity is placed again.
+    const reload = [...loaded].length > 0;
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.
     for (const { entity } of removed) target.instances.free(entity);
     for (const { entity } of added) {
@@ -124,7 +119,7 @@ const extractMeshRenderers: System = system(
       if (row) place(target, entity, row[0].matrix, row[1].mesh, row[1].material);
     }
     const done = new Set<Chunk>();
-    const changed = events.length > 0 ? all.chunks() : [...moved.chunks(), ...edited.chunks()];
+    const changed = reload ? all.chunks() : [...moved.chunks(), ...edited.chunks()];
     for (const chunk of changed) {
       if (done.has(chunk)) continue;
       done.add(chunk);

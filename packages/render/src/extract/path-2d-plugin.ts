@@ -4,6 +4,7 @@ import {
   objectResource,
   type Plugin,
   ResourceKind,
+  SystemKind,
 } from "@icicle-engine/core";
 import type { RenderFeature } from "@icicle-engine/gpu";
 import {
@@ -14,11 +15,14 @@ import {
 } from "../features/path-2d.ts";
 import { MaterialPassKind } from "../materials/material-pass.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
+import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { SpritePlugin, SpritePool } from "./sprites.ts";
 import { RenderViews } from "./views.ts";
 
 export type Path2d = Path2dInstance;
+
+const noSlot = 0xffffffff;
 
 /** The `icicle.2d` an App renders with, made by Path2dPlugin once the GPU Session exists. */
 export const Path2d: ObjectResource<Path2d> = objectResource<Path2d>("icicle.Path2d", 1, {
@@ -27,12 +31,12 @@ export const Path2d: ObjectResource<Path2d> = objectResource<Path2d>("icicle.Pat
 
 /**
  * The 2D Render Path `icicle.2d`: its Material Pass and Render Features, all Registry Entries. At
- * start it makes the Path2d Resource, whose Material Table `Sprite.material` indexes, from every
- * registered Shading Model.
+ * start it makes the Path2d Resource from every registered Shading Model and feeds its Material
+ * Table to the asset residency, through which Sprites' texture and Material Assets resolve.
  */
 export const Path2dPlugin: Plugin = definePlugin({
   name: "icicle.2d",
-  requires: [RenderPlugin, SpritePlugin],
+  requires: [RenderPlugin, SpritePlugin, AssetResidencyPlugin],
   build(app) {
     app
       .add(MaterialPassKind, transparent2dMaterialPass)
@@ -45,22 +49,28 @@ export const Path2dPlugin: Plugin = definePlugin({
           world.resource(Path2d)?.features.find((f) => f.id === id) as RenderFeature,
       });
     }
-    app.order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.transparent2d"] });
+    app
+      .order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.transparent2d"] })
+      .order(SystemKind, "icicle.sprite.extract", { after: ["icicle.assetResidency"] });
   },
   start({ world, registry }) {
     const renderer = world.resource(Renderer);
     if (!renderer) return;
     const { session, pages, textures } = renderer;
-    world.insertResource(
-      Path2d,
-      createPath2d({
-        session,
-        pool: world.resource(SpritePool) as SpritePool,
-        views: world.resource(RenderViews) as RenderViews,
-        pages,
-        textures,
-        models: registry.entries(ShadingModelKind).map((e) => e.value),
-      }),
-    );
+    const pool = world.resource(SpritePool) as SpritePool;
+    const residency = world.resource(AssetResidency) as AssetResidency;
+    const path = createPath2d({
+      session,
+      pool,
+      views: world.resource(RenderViews) as RenderViews,
+      pages,
+      textures,
+      models: registry.entries(ShadingModelKind).map((e) => e.value),
+    });
+    const slotOf = residency.addMaterialTable(path.materials);
+    pool.textureHandle = (texture) => residency.textureHandle(texture);
+    // Material 0 is the table's own default; one not resident has no slot, so its segment does not draw.
+    pool.materialSlot = (material) => (material === 0 ? 0 : (slotOf(material) ?? noSlot));
+    world.insertResource(Path2d, path);
   },
 });

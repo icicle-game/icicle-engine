@@ -4,31 +4,62 @@ import {
   AssetsResource,
   createApp,
   definePlugin,
+  type Host,
   memoryAssetSource,
+  type PluginRef,
+  SystemKind,
   Transform,
   vec3f,
 } from "@icicle-engine/core";
-import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { param, texture } from "../materials/material-schema.ts";
 import { MaterialTable } from "../materials/material-table.ts";
 import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
-import { GeometryPool } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { readInstances } from "../test/decode.ts";
 import { encodeBakedTexture } from "../textures/baked-texture.ts";
-import { TexturePages } from "../textures/texture-pages.ts";
-import { TextureTable } from "../textures/texture-table.ts";
-import { AssetResidency } from "./asset-residency.ts";
-import { MeshExtract, MeshRenderer, MeshRendererPlugin } from "./mesh-renderer.ts";
+import {
+  AssetResidency,
+  AssetResidencyKind,
+  AssetResidencyPlugin,
+  createAssetResidency,
+  meshExtractTarget,
+} from "./asset-residency.ts";
+import { ForwardPlus } from "./forward-plus-plugin.ts";
+import {
+  MeshExtract,
+  type MeshExtractTarget,
+  MeshRenderer,
+  MeshRendererPlugin,
+} from "./mesh-renderer.ts";
+import { Path2d } from "./path-2d-plugin.ts";
+import { Renderer } from "./render-plugin.ts";
+import { RenderPlugins } from "./render-plugins.ts";
+import { SpritePool } from "./sprites.ts";
 
-const flat = defineShadingModel({
-  id: "acme.flat",
-  version: 1,
-  shader: { library: { name: "acme", edition: "2026_pre", modules: {} }, module: "acme::flat" },
-  schema: { color: param(vec3f, { max: 1 }), albedo: texture },
-});
+const host: Host = {
+  sharedMemory: false,
+  threads: false,
+  canBlock: false,
+  coreBudget: 1,
+  gpu: navigator.gpu,
+};
+
+/** A Shading Model with no shader, taking part in the Material Passes `participates` allows. */
+const model = (id: string, participates?: (pass: string) => boolean) =>
+  defineShadingModel({
+    id,
+    version: 1,
+    shader: {
+      library: { name: id.replace(".", "_"), edition: "2026_pre", modules: {} },
+      module: "x",
+    },
+    schema: { color: param(vec3f, { max: 1 }), albedo: texture },
+    ...(participates && { participates }),
+  });
+
+const flat = model("acme.flat");
 
 /** Three Sections, each one triangle, whose default Materials are red, blue and red. */
 const crate: BakedMesh = {
@@ -47,7 +78,7 @@ const crate: BakedMesh = {
   attributes: new Uint32Array(9),
 };
 
-const files = {
+const files: Record<string, string | Uint8Array> = {
   "crate.mesh": encodeBakedMesh(crate),
   "rust.tex": encodeBakedTexture({
     colorSpace: "srgb",
@@ -70,33 +101,46 @@ const files = {
   }),
 };
 
-test("a Mesh's Entities are drawn once it is resident, a Section to a slot, in consecutive slots", async () => {
+/** Starts an App on a GPU Host with `plugins` and a Plugin that serves `files` and adds `models`. */
+async function start(plugins: readonly PluginRef[], models = [flat]) {
   const acme = definePlugin({
-    name: "acme",
+    name: "acme.files",
     build(app) {
-      app.add(ShadingModelKind, flat).add(AssetSourceKind, memoryAssetSource("acme.files", files));
+      for (const m of models) app.add(ShadingModelKind, m);
+      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
     },
   });
-  const app = createApp({ plugins: [MeshRendererPlugin, acme] });
+  const app = createApp({
+    plugins: [...plugins, acme],
+    host,
+    configure: { "icicle.render": { width: 8, height: 8 } },
+  });
   await app.start();
-  const { world } = app;
-  const session = await createGpuSession(navigator.gpu);
-  const pages = new TexturePages(session, {
-    renderTargets: { format: "rgba8unorm", size: 4, layers: 1 },
-    bindGroup: 0,
-  });
-  const textures = new TextureTable(pages.white);
+  return app;
+}
+
+test("a Mesh's Entities are drawn once it is resident, a Section to a slot, in consecutive slots", async () => {
   const instances = new InstancePool();
-  const residency = new AssetResidency({
-    session,
-    assets: world.resource(AssetsResource) as AssetStore,
-    pages,
-    textures,
-    geometry: new GeometryPool(session),
-    materials: new MaterialTable({ models: [flat], passes: [], textures }),
-    instances,
+  const Meshes = definePlugin({
+    name: "acme.meshes",
+    requires: [AssetResidencyPlugin, MeshRendererPlugin],
+    build(app) {
+      app.order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] });
+    },
+    start({ world }) {
+      const residency = world.resource(AssetResidency) as AssetResidency;
+      const renderer = world.resource(Renderer) as Renderer;
+      const { textures } = renderer;
+      const table = new MaterialTable({ models: [flat], passes: [{ id: "acme.pass" }], textures });
+      world.insertResource(
+        MeshExtract,
+        meshExtractTarget(renderer.session, residency, table, instances),
+      );
+    },
   });
-  world.insertResource(MeshExtract, residency);
+  const app = await start([Meshes]);
+  const { world } = app;
+  const { session } = world.resource(Renderer) as Renderer;
 
   const mesh = app.assets.load("icicle.mesh:crate.mesh");
   const blue = app.assets.load("icicle.material:blue.material.json");
@@ -110,7 +154,6 @@ test("a Mesh's Entities are drawn once it is resident, a Section to a slot, in c
   expect(instances.slotsOf(a)).toEqual({ first: 0, count: 3 });
   expect(instances.slotsOf(b)).toEqual({ first: 3, count: 3 });
   const records = await readInstances(session, instances.upload(session), 6);
-  session.device.destroy();
 
   // Materials take Material Table slots in load order: blue 0, red 1. Material 0 means each Section's own.
   expect(records.map((r) => r.material)).toEqual([1, 0, 1, 0, 0, 0]);
@@ -124,4 +167,89 @@ test("a Mesh's Entities are drawn once it is resident, a Section to a slot, in c
     group: 8,
     sampler: "nearest-clamp",
   });
+  await app.dispose();
+});
+
+test("a Material Asset is written into the forward+ and 2D Material Tables whose Material Passes its Shading Model takes part in", async () => {
+  const models = [
+    model("acme.both"),
+    model("acme.solid", (pass) => pass !== "icicle.transparent2d"),
+    model("acme.decal", (pass) => pass === "icicle.transparent2d"),
+  ];
+  for (const m of models) {
+    files[`${m.id}.material.json`] = JSON.stringify({ shadingModel: `${m.id}@1` });
+  }
+  const app = await start([RenderPlugins], [flat, ...models]);
+  const crate = app.assets.load("icicle.mesh:crate.mesh");
+  const handles = models.map((m) => app.assets.load(`icicle.material:${m.id}.material.json`));
+  await app.assets.settled();
+  app.step(0);
+
+  const meshes = app.world.resource(MeshExtract) as MeshExtractTarget;
+  const sprites = app.world.resource(SpritePool) as SpritePool;
+  const noSlot = 0xffffffff;
+  // Whether a MeshRenderer and a Sprite with the Material resolve to a slot in their Path's table.
+  expect(
+    handles.map((h) => [
+      meshes.resolve(crate, h) !== undefined,
+      sprites.materialSlot(h) !== noSlot,
+    ]),
+  ).toEqual([
+    [true, true],
+    [true, false],
+    [false, true],
+  ]);
+
+  // A table fed later, such as another Render Path's, gets the resident Materials that take part in its pass.
+  const residency = app.world.resource(AssetResidency) as AssetResidency;
+  const { textures } = app.world.resource(Renderer) as Renderer;
+  const late = residency.addMaterialTable(
+    new MaterialTable({ models, passes: [{ id: "acme.late" }], textures }),
+  );
+  expect(handles.map((h) => late(h) !== undefined)).toEqual([true, true, false]);
+  await app.dispose();
+});
+
+test("a third-party Plugin replaces the asset residency that forward+ and 2D both draw from", async () => {
+  const fed: MaterialTable[] = [];
+  let applied = 0;
+  const Acme = definePlugin({
+    name: "acme",
+    requires: [RenderPlugins],
+    build(app) {
+      app.replace(AssetResidencyKind, "icicle.assetResidency", {
+        id: "acme.residency",
+        create({ session, world }) {
+          const { pages, textures } = world.resource(Renderer) as Renderer;
+          const assets = world.resource(AssetsResource) as AssetStore;
+          const engine = createAssetResidency({ session, assets, pages, textures });
+          return {
+            geometry: engine.geometry,
+            mesh: (mesh) => engine.mesh(mesh),
+            textureHandle: (texture) => engine.textureHandle(texture),
+            addMaterialTable(table) {
+              fed.push(table);
+              return engine.addMaterialTable(table);
+            },
+            apply(events) {
+              applied += events.length;
+              engine.apply(events);
+            },
+          };
+        },
+      });
+    },
+  });
+  const app = await start([Acme]);
+  app.assets.load("icicle.material:red.material.json");
+  await app.assets.settled();
+  app.step(0);
+
+  const forwardPlus = app.world.resource(ForwardPlus) as ForwardPlus;
+  const path2d = app.world.resource(Path2d) as Path2d;
+  expect(fed).toEqual([forwardPlus.materials, path2d.materials]);
+  // The red Material and its texture.
+  expect(applied).toBe(2);
+  expect(forwardPlus.materials.drawBuckets).toContain("icicle.opaque/acme.flat/opaque");
+  await app.dispose();
 });

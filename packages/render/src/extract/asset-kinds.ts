@@ -5,9 +5,10 @@ import {
   type JsonObject,
   type Plugin,
 } from "@icicle-engine/core";
+import { pbrShadingModel, unlitShadingModel } from "../forward-plus/shading-models.ts";
 import { type Material, readMaterial } from "../materials/material.ts";
 import { baseOf, defaultOf, texture } from "../materials/material-schema.ts";
-import { ShadingModelKind } from "../materials/shading-model.ts";
+import { type ShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
 import { type BakedTexture, decodeBakedTexture } from "../textures/baked-texture.ts";
 
@@ -58,12 +59,15 @@ export const MaterialAssetKind: AssetKind<Material> = {
   },
 };
 
-/** The Asset Kinds of Meshes, Textures and Materials. */
+/** The Asset Kinds of Meshes, Textures and Materials, and the Shading Models `icicle.pbr` and `icicle.unlit`. */
 export const RenderAssetsPlugin: Plugin = definePlugin({
   name: "icicle.renderAssets",
   build(app) {
     for (const kind of [MeshAssetKind, TextureAssetKind, MaterialAssetKind]) {
       app.add(AssetKindKind, kind as AssetKind);
+    }
+    for (const model of [pbrShadingModel, unlitShadingModel] as ShadingModel[]) {
+      app.add(ShadingModelKind, model);
     }
   },
 });

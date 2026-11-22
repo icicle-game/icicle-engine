@@ -94,6 +94,12 @@ export class MaterialTable {
     return bucket === noDrawBucket ? undefined : bucket;
   }
 
+  /** Whether the Material's Shading Model is in the table and takes part in one of its Material Passes. */
+  takesPart(material: Material): boolean {
+    const model = this.#models.get(material.shadingModel);
+    return !!model && this.#passes.some((pass) => drawBucket(pass, model, material) !== undefined);
+  }
+
   /** Stores a Material and returns its slot, which stays the same until `remove`. */
   add(material: Material): number {
     const slot = this.#free.pop() ?? this.#slots.length;

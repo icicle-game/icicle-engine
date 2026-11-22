@@ -25,8 +25,8 @@ import {
   camera3d,
   ForwardPlusPlugin,
   Path2dPlugin,
-  Renderer,
   RenderFeatureKind,
+  RenderPlugin,
   RenderPlugins,
   Sorting,
   Sprite,
@@ -40,10 +40,10 @@ interface Started {
   readonly shot: () => Promise<RgbaImage>;
 }
 
-/** Starts an App of the default render Plugins and the Importers, reading `files`. */
+/** Starts an App of the render `plugins`, the default ones unless given, and the Importers, reading `files`. */
 async function start(
   files: Readonly<Record<string, Uint8Array>>,
-  plugins: readonly PluginRef[] = [],
+  plugins: readonly PluginRef[] = [RenderPlugins],
 ): Promise<Started> {
   const images = new Map<string, RgbaImage>();
   const host: Host = {
@@ -61,7 +61,7 @@ async function start(
     build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
   });
   const app = createApp({
-    plugins: [InspectionPlugin, RenderPlugins, ImportersPlugin, Files, ...plugins],
+    plugins: [InspectionPlugin, ...plugins, ImportersPlugin, Files],
     host,
     configure: { "icicle.render": { width: 96, height: 64 } },
   });
@@ -137,8 +137,7 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it, and under
     world.spawn([Sprite, values], [Transform, { translation: [...at, 0] }], [Sorting, {}]);
   const green = sprite([-0.25, 0.1], { color: [0.2, 0.9, 0.3, 0.6], size: [0.3, 0.3] });
   await settle(app);
-  const { textures } = world.resource(Renderer) as Renderer;
-  sprite([0.25, -0.1], { texture: textures.handleOf(assets.info(texture).ref), size: [0.4, 0.2] });
+  sprite([0.25, -0.1], { texture, size: [0.4, 0.2] });
   app.step(1 / 60);
   await client.call("render.ready");
   app.step(1 / 60);
@@ -165,6 +164,79 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it, and under
   await app.dispose();
 });
 
+test("an App of only RenderPlugin and Path2dPlugin draws a Scene's Sprites whose texture and Material are Asset Paths", async () => {
+  const [w, k] = [
+    [255, 255, 255, 255],
+    [40, 40, 200, 255],
+  ];
+  const checker = encodePng({
+    width: 2,
+    height: 2,
+    data: new Uint8Array([w, k, k, w].flat()),
+  });
+  const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const sprite = (x: number, material?: string) => ({
+    components: {
+      "icicle.Sprite": {
+        texture: "icicle.texture:checker.png",
+        size: [0.4, 0.4],
+        ...(material && { material }),
+      },
+      "icicle.Transform": { translation: [x, 0, 0] },
+    },
+  });
+  const scene = {
+    format: "icicle.scene@1",
+    components: {
+      "icicle.Camera": 1,
+      "icicle.Projection": 1,
+      "icicle.Sprite": 1,
+      "icicle.Transform": 1,
+    },
+    entities: [
+      {
+        id: "camera",
+        components: {
+          "icicle.Camera": { path: "icicle.2d", clearColor: background },
+          "icicle.Projection": { kind: "orthographic", near: -1000, far: 1000 },
+        },
+      },
+      { id: "plain", ...sprite(-0.22) },
+      { id: "tinted", ...sprite(0.22, "icicle.material:tint.material.json") },
+    ],
+  };
+  const { app, client, shot } = await start(
+    {
+      "checker.png": checker,
+      "tint.material.json": json({
+        shadingModel: "icicle.unlit@1",
+        params: { baseColorFactor: [1, 0.3, 0.1, 1] },
+      }),
+      "sprites.scene.json": json(scene),
+    },
+    [RenderPlugin, Path2dPlugin],
+  );
+  app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.scene.json") }]);
+  await settle(app);
+  await client.call("render.ready");
+  app.step(1 / 60);
+
+  const plugins = app.registryReport().plugins.map((p) => p.name);
+  expect(plugins).toContain("icicle.assetResidency");
+  expect(plugins).not.toContain("icicle.forwardPlus");
+  await expectMatch(await shot(), "render-2d-scene-assets");
+
+  // A Sprite of size zero takes its texture's: 2 pixels at 100 per meter.
+  const texture = app.assets.load("icicle.texture:checker.png");
+  const sized = app.world.spawn([Sprite, { texture }], [Transform, {}]);
+  app.step(1 / 60);
+  expect(await client.call("render.bounds", { entities: [sized] })).toEqual({
+    min: [-0.01, -0.01, 0],
+    max: [0.01, 0.01, 0],
+  });
+  await app.dispose();
+});
+
 test("render.pick returns the topmost Sprite drawn at a pixel, and none where its texels are transparent", async () => {
   const [clear, solid] = [
     [0, 0, 0, 0],
@@ -181,7 +253,6 @@ test("render.pick returns the topmost Sprite drawn at a pixel, and none where it
   const texture = assets.load("icicle.texture:half.png");
   world.spawn(...camera2d({ clearColor: [0.02, 0.02, 0.05, 1] }));
   await settle(app);
-  const { textures } = world.resource(Renderer) as Renderer;
   // At 100 pixels per meter on the 96x64 window, the origin is pixel (48, 32) and +y is up.
   const sprite = (name: string, order: number, at: [number, number], values: Partial<Sprite>) =>
     world.spawn(
@@ -193,7 +264,7 @@ test("render.pick returns the topmost Sprite drawn at a pixel, and none where it
   sprite("back", 0, [-0.2, -0.05], { color: [0.9, 0.8, 0.1, 1], size: [0.3, 0.3] });
   sprite("front", 1, [0, 0.1], { color: [0.1, 0.3, 0.9, 1], size: [0.3, 0.3] });
   sprite("half", 2, [-0.15, -0.15], {
-    texture: textures.handleOf(assets.info(texture).ref),
+    texture,
     size: [0.4, 0.1],
   });
   app.step(1 / 60);

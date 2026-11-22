@@ -1,5 +1,6 @@
 import {
   added,
+  asset,
   type Component,
   ComponentKind,
   type ComponentValue,
@@ -39,6 +40,7 @@ import type { GpuSession } from "@icicle-engine/gpu";
 import { sortKey } from "../sprites/sort-key.ts";
 import { SortedSprites } from "../sprites/sorted-sprites.ts";
 import { uploadWords } from "../storage-words.ts";
+import { RenderAssetsPlugin } from "./asset-kinds.ts";
 
 /** The Sort Key of the Entity's Sorting and position; derived each Step. */
 export const SortKey: Component<{ readonly hi: Field<number>; readonly lo: Field<number> }> =
@@ -50,10 +52,10 @@ export const Sorting: Component<{ readonly layer: Field<number>; readonly order:
   component("icicle.Sorting", 1, { layer: u32, order: i32 }, { requires: [SortKey] });
 
 /**
- * A rectangle drawn with a Texture Handle region. `rect` is the UV rectangle `[x, y, width,
- * height]` within that region; `color` tints it; `size` is in meters, zero meaning the Texture's
- * own size; `anchor` is the pivot within the rectangle, `[0.5, 0.5]` being its center. `flags`
- * bit 0 flips it horizontally and bit 1 vertically. `material` 0 is the default `icicle.unlit`.
+ * A rectangle drawn with a Texture's region. `rect` is the UV rectangle `[x, y, width, height]`
+ * within that region; `color` tints it; `size` is in meters, zero meaning the Texture's own size;
+ * `anchor` is the pivot within the rectangle, `[0.5, 0.5]` being its center. `flags` bit 0 flips
+ * it horizontally and bit 1 vertically. `material` 0 is the default `icicle.unlit`.
  */
 export const Sprite: Component<{
   readonly texture: Field<number>;
@@ -67,13 +69,13 @@ export const Sprite: Component<{
   "icicle.Sprite",
   1,
   {
-    texture: u32,
+    texture: asset("icicle.texture"),
     rect: zeroReadsAs(vec4f, [0, 0, 1, 1]),
     color: zeroReadsAs(vec4f, [1, 1, 1, 1]),
     size: vec2f,
     anchor: zeroReadsAs(vec2f, [0.5, 0.5]),
     flags: u32,
-    material: u32,
+    material: asset("icicle.material"),
   },
   { track: true, requires: [Transform, Sorting] },
 );
@@ -150,9 +152,13 @@ export interface SpritePool {
   /** One `spriteRecord` per slot, by slot; a free slot's record is zero. */
   readonly records: Uint32Array;
   readonly sorted: SortedSprites;
-  /** The Draw Bucket of a Sprite's Material, which decides where segments cut. */
+  /** The Texture Handle a Sprite's texture Asset samples through; the Asset Handle itself by default. */
+  textureHandle: (texture: number) => number;
+  /** The Material Table slot of a Sprite's Material Asset; the Asset Handle itself by default. */
+  materialSlot: (material: number) => number;
+  /** The Draw Bucket of a Material Table slot, which decides where segments cut. */
   drawBucket: (material: number) => number;
-  /** A Texture Handle region's size in meters, its pixels over Pixels Per Unit; sizes zero-sized Sprites. */
+  /** A Sprite's texture Asset's region size in meters, its pixels over Pixels Per Unit; sizes zero-sized Sprites. */
   textureSize: (texture: number) => readonly [number, number];
   slotOf(e: Entity): number | undefined;
   entityOf(slot: number): Entity | undefined;
@@ -171,6 +177,8 @@ export function spriteSize(
 
 class Pool implements SpritePool {
   readonly sorted: SortedSprites = new SortedSprites();
+  textureHandle: (texture: number) => number = (texture) => texture;
+  materialSlot: (material: number) => number = (material) => material;
   drawBucket: (material: number) => number = () => 0;
   textureSize: (texture: number) => readonly [number, number] = () => [0, 0];
   readonly #slots = new Map<Entity, number>();
@@ -223,14 +231,19 @@ class Pool implements SpritePool {
     if (slot === undefined) return;
     const at = slot * recordWords;
     this.#before.set(this.#words.u32.subarray(at, at + recordWords));
-    const size = spriteSize(sprite, this.textureSize);
+    const material = this.materialSlot(sprite.material);
+    const resolved: Record<string, unknown> = {
+      transform,
+      size: spriteSize(sprite, this.textureSize),
+      texture: this.textureHandle(sprite.texture),
+      material,
+    };
     for (const [name, field] of Object.entries(spriteRecord)) {
-      const value =
-        name === "transform" ? transform : name === "size" ? size : sprite[name as keyof Sprite];
+      const value = name in resolved ? resolved[name] : sprite[name as keyof Sprite];
       field.write(this.#words, at + (offsets[name] as number) / 4, value);
     }
     if (this.#before.some((word, i) => word !== this.#words.u32[at + i])) this.#dirty.add(slot);
-    this.sorted.set(slot, key, this.drawBucket(sprite.material));
+    this.sorted.set(slot, key, this.drawBucket(material));
   }
 
   sort(): void {
@@ -304,7 +317,7 @@ const extract: System = system(
 /** Sprites and their Sort Keys, and the Sprite Pool that Extract keeps in step with them. */
 export const SpritePlugin: Plugin = definePlugin({
   name: "icicle.sprite",
-  requires: [TransformPlugin],
+  requires: [TransformPlugin, RenderAssetsPlugin],
   build(app) {
     app
       .add(ComponentKind, SortKey)
