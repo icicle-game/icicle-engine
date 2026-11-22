@@ -1,0 +1,161 @@
+import { cursorClass, type Query, type QuerySpec, type Term } from "./query.ts";
+import { defineKind, type Kind } from "./registry.ts";
+import type { AnyResource, ObjectResource, Resource, ResourceValue } from "./resource.ts";
+import type { Column, World, WorldData } from "./world.ts";
+
+/** Reads, or with `write` writes, one Resource. */
+export interface ResParam<R extends AnyResource = AnyResource, W extends boolean = boolean> {
+  readonly type: "res";
+  readonly resource: R;
+  readonly write: W;
+}
+
+/** The whole World, which makes the System an Exclusive System. */
+export interface WorldParam {
+  readonly type: "world";
+}
+
+export type Param = QuerySpec | ResParam | WorldParam;
+export type Params = Readonly<Record<string, Param>>;
+
+export const res = <R extends AnyResource>(resource: R): ResParam<R, false> => ({
+  type: "res",
+  resource,
+  write: false,
+});
+export const resMut = <R extends AnyResource>(resource: R): ResParam<R, true> => ({
+  type: "res",
+  resource,
+  write: true,
+});
+export const world = (): WorldParam => ({ type: "world" });
+
+type ParamValue<P> =
+  P extends QuerySpec<infer T>
+    ? Query<T>
+    : P extends ResParam<infer R, infer W>
+      ? R extends Resource
+        ? W extends true
+          ? ResourceValue<R>
+          : Readonly<ResourceValue<R>>
+        : R extends ObjectResource<infer T>
+          ? T
+          : never
+      : P extends WorldParam
+        ? World
+        : never;
+
+export type ParamValues<P extends Params> = { [K in keyof P]: ParamValue<P[K]> };
+
+/** A System as data: its registered id, the parameters it declares, and what it does with them. */
+export interface System<P extends Params = Params> {
+  readonly id: string;
+  readonly params: P;
+  run(params: ParamValues<P>): void;
+  /** Declared Pinned; a System is also Pinned when its Access says so. */
+  readonly pinned: boolean;
+}
+
+export interface SystemOptions {
+  readonly pinned?: boolean;
+}
+
+export function system<const P extends Params>(
+  id: string,
+  params: P,
+  run: (params: ParamValues<P>) => void,
+  options: SystemOptions = {},
+): System<P> {
+  return { id, params, run, pinned: options.pinned ?? false };
+}
+
+/** What a System reads and writes, by Component and Resource id, and where it must run. */
+export interface Access {
+  readonly read: readonly string[];
+  readonly write: readonly string[];
+  /** Runs alone and may change the World's structure. */
+  readonly exclusive: boolean;
+  /** Runs only on the App Thread. */
+  readonly pinned: boolean;
+}
+
+export function accessOf(s: System): Access {
+  const read = new Set<string>();
+  const write = new Set<string>();
+  let exclusive = false;
+  let pinned = s.pinned;
+  for (const p of Object.values(s.params)) {
+    if ("terms" in p) {
+      for (const { component, access } of p.terms as readonly Term[]) {
+        (access === "write" ? write : read).add(component.id);
+        pinned ||= component.object;
+      }
+    } else if (p.type === "world") {
+      exclusive = pinned = true;
+    } else {
+      (p.write ? write : read).add(p.resource.id);
+      pinned ||= p.resource.object;
+    }
+  }
+  return {
+    read: [...read].filter((id) => !write.has(id)).sort(),
+    write: [...write].sort(),
+    exclusive,
+    pinned,
+  };
+}
+
+/** Whether running the two Systems at once could change the result. */
+export const conflicts = (a: Access, b: Access): boolean =>
+  a.exclusive ||
+  b.exclusive ||
+  a.write.some((id) => b.write.includes(id) || b.read.includes(id)) ||
+  b.write.some((id) => a.read.includes(id));
+
+/** A live view of a Resource's value; it writes in place when `writable`. */
+export function resourceCursor<R extends Resource>(
+  w: WorldData,
+  r: R,
+  writable: boolean,
+): ResourceValue<R> {
+  const cursor = new (cursorClass(r, writable))();
+  cursor.column = w.resourceWords(r) as Column;
+  return cursor as unknown as ResourceValue<R>;
+}
+
+/** Binds a System's parameters to a World once; the returned function gives them for one run. */
+export function bindParams(s: System, w: WorldData): () => ParamValues<Params> {
+  const values: Record<string, unknown> = {};
+  const objects: [string, ObjectResource<unknown>][] = [];
+  for (const [name, p] of Object.entries(s.params)) {
+    if ("terms" in p) values[name] = w.query(p);
+    else if (p.type === "world") values[name] = w;
+    else if (p.resource.object) objects.push([name, p.resource]);
+    else values[name] = resourceCursor(w, p.resource, p.write);
+  }
+  return () => {
+    for (const [name, r] of objects) {
+      const value = w.resource(r);
+      if (value === undefined) {
+        throw new Error(`System "${s.id}" reads Resource "${r.id}", which has not been inserted.`);
+      }
+      values[name] = value;
+    }
+    return values as ParamValues<Params>;
+  };
+}
+
+/** A named group of Systems that constraints can target as one. */
+export interface SystemSet {
+  readonly id: string;
+}
+
+export const SystemSetKind: Kind<SystemSet> = defineKind<SystemSet>("icicle.systemSet", {
+  verbs: ["add", "disable", "order"],
+});
+
+/** Replacing a System keeps its Schedule, System Sets and anchors; its Access comes from the replacement. */
+export const SystemKind: Kind<System> = defineKind<System>("icicle.system", {
+  verbs: ["add", "replace", "disable", "order"],
+  anchorKinds: [SystemSetKind],
+});

@@ -83,8 +83,11 @@ export interface Query<T extends readonly Term[] = readonly Term[]> {
 
 const noColumn = undefined as unknown as Column;
 
-/** A class whose instances read, and when writable write, one row of a Component's column. */
-function cursorClass(c: Component, writable: boolean) {
+/** A class whose instances read, and when writable write, one row of a column with this schema. */
+export function cursorClass(
+  c: Pick<Component, "fields" | "layout">,
+  writable: boolean,
+): new () => { column: Column; base: number } {
   class Cursor {
     column = noColumn;
     base = 0;

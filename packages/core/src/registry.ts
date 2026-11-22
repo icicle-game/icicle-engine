@@ -11,6 +11,8 @@ export interface KindOptions<T extends Identified> {
   check?(value: T): string | undefined;
   /** Returns why `next` cannot stand in for `old`, or nothing when it can. */
   checkReplace?(old: T, next: T): string | undefined;
+  /** Other kinds whose ids this kind's anchors may name, besides its own. */
+  readonly anchorKinds?: readonly Kind<never>[];
 }
 
 /** A kind of Registry Entry, such as Component or System; every Plugin defines kinds through this same API. */
@@ -40,6 +42,8 @@ export interface Entry<T> {
 export interface Registry {
   /** Entries of one kind in registration order; an entry's position is its dense index. */
   entries<T extends Identified>(kind: Kind<T>): readonly Entry<T>[];
+  /** Kinds that have entries, in the order of their first entry. */
+  kinds(): readonly Kind<never>[];
 }
 
 /** Ids an entry must come before or after; how they apply is up to the kind's consumer. */
@@ -87,8 +91,27 @@ export interface RegistryOptions {
   readonly requires?: Readonly<Record<string, readonly string[]>>;
 }
 
-const idPattern = /^[a-z][a-z0-9]*(\.[A-Za-z0-9_]+)+$/;
+export const idPattern: RegExp = /^[a-z][a-z0-9]*(\.[A-Za-z0-9_]+)+$/;
 const namespaceOf = (name: string): string => name.split(".", 1)[0] ?? name;
+
+/** Namespaces of the engine's own Inspection Method groups; only `icicle` Plugins add entries in them. */
+export const reservedNamespaces: readonly string[] = [
+  "rpc",
+  "app",
+  "world",
+  "registry",
+  "schedule",
+  "scene",
+  "log",
+  "perf",
+  "render",
+  "physics",
+  "input",
+  "asset",
+];
+const mayAddIn = (plugin: string, id: string): boolean =>
+  namespaceOf(id) === namespaceOf(plugin) ||
+  (namespaceOf(plugin) === "icicle" && reservedNamespaces.includes(namespaceOf(id)));
 
 const list = (names: readonly string[]): string => {
   const quoted = names.map((n) => `"${n}"`);
@@ -204,7 +227,7 @@ function resolve(
         `${kind.id} "${id}" (Plugin "${plugin}") is not a valid id.`,
         hint,
       );
-    } else if (namespaceOf(id) !== namespaceOf(plugin)) {
+    } else if (!mayAddIn(plugin, id)) {
       const message = `Plugin "${plugin}" cannot add ${kind.id} "${id}": ids it adds must start with "${namespaceOf(plugin)}.".`;
       report(
         op,
@@ -284,7 +307,8 @@ function resolve(
     if (!entry) unknownId(op, what);
     for (const relation of ["before", "after"] as const) {
       for (const anchor of op[relation] ?? []) {
-        if (known(op.kind).has(anchor)) entry?.[relation].push(anchor);
+        const kinds = [op.kind, ...((op.kind.anchorKinds ?? []) as AnyKind[])];
+        if (kinds.some((k) => known(k).has(anchor))) entry?.[relation].push(anchor);
         else unknownId({ ...op, id: anchor }, `${what} ${relation} "${anchor}"`);
       }
     }
@@ -292,13 +316,14 @@ function resolve(
 
   if (issues.length > 0) throw new AppBuildError(issues);
   return {
+    kinds: () => [...byKind.keys()] as Kind<never>[],
     entries: <T extends Identified>(kind: Kind<T>) =>
       [...known(kind as AnyKind).values()] as unknown as Entry<T>[],
   };
 }
 
 /** Whether `outer` requires `inner`, directly or through other Plugins. */
-function isOuter(
+export function isOuter(
   requires: Readonly<Record<string, readonly string[]>>,
   outer: string,
   inner: string,
