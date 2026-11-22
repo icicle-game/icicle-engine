@@ -1,4 +1,10 @@
-import { type PickScene, startEditor, type Viewport } from "@icicle-engine/editor";
+import {
+  type LoggedCall,
+  logCalls,
+  type PickScene,
+  startEditor,
+  type Viewport,
+} from "@icicle-engine/editor";
 import { connect, openProject } from "@icicle-engine/host-browser";
 
 // This page is the Project's Host; the Editor drives it only through Inspection clients.
@@ -6,10 +12,13 @@ let viewport: Viewport | undefined;
 await openProject({ canvas: (appId) => viewport?.canvas(appId) });
 // The URL keeps the open Scene file, and after a crash, the main process adds `recover`.
 const url = new URL(location.href);
+// With `record`, `icicleEditorCalls` holds every call the Editor makes, for an agent to replay.
+const calls: LoggedCall[] | undefined = url.searchParams.has("record") ? [] : undefined;
+Object.assign(window, { icicleEditorCalls: calls });
 // The preload's Shell channel; absent in a plain browser.
 const shell = (window as { icicleShell?: { pickScene: PickScene } }).icicleShell;
 viewport = startEditor(document.body, {
-  connect,
+  connect: calls ? logCalls(connect, calls) : connect,
   pickScene: shell?.pickScene,
   scene: url.searchParams.get("scene") ?? undefined,
   recover: url.searchParams.has("recover"),
