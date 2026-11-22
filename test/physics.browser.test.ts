@@ -10,6 +10,8 @@ declare module "vitest/browser" {
 
 const pages = [
   { serve: "dev", isolated: true, build: "multithread", executor: "parallel" },
+  { serve: "build", isolated: true, build: "multithread", executor: "parallel" },
+  { serve: "build", isolated: false, build: "singlethread", executor: "single" },
 ] as const;
 
 for (const { serve, isolated, build, executor } of pages) {
