@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import type { GpuSession } from "./gpu-session.ts";
 import {
   createRenderGraph,
+  type GraphBuffer,
   type GraphTexture,
   type RenderFeature,
   type RenderGraphOptions,
@@ -463,4 +464,65 @@ test.each<[string, Omit<RenderGraphOptions, "features">, RenderFeature[], string
   expect(() => createRenderGraph(session, { features, ...options }).render([view(path)])).toThrow(
     message,
   );
+});
+
+test("a frame-scoped feature runs once before all Views, which read what it publishes", () => {
+  const { session, log } = fakeSession();
+  const deform: RenderFeature = {
+    id: "icicle.deform",
+    scope: "frame",
+    publishes: ["icicle.deformed"],
+    setup(graph) {
+      const deformed = graph.createBuffer("deformed", { size: 256 });
+      graph.computePass("deform", { writes: [[deformed, "storage"]] }, () => {});
+      graph.publish("icicle.deformed", deformed);
+    },
+  };
+  const draw: RenderFeature = {
+    id: "icicle.opaque",
+    setup(graph, view) {
+      const deformed = graph.published("icicle.deformed");
+      graph.rasterPass(
+        "opaque",
+        { color: [view.target], reads: [[deformed as GraphBuffer, "vertex"]] },
+        () => {},
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [draw, deform] });
+  const path = { id: "test.path", features: ["icicle.opaque"] };
+  graph.render([
+    { id: "main", path, target: canvas() },
+    { id: "minimap", path, target: canvas() },
+  ]);
+  expect(log.filter((l) => !l.startsWith("end"))).toEqual([
+    "compute frame/deform",
+    "render main/opaque [canvas load/store]",
+    "render minimap/opaque [canvas load/store]",
+    "submit",
+  ]);
+  const snapshot = graph.snapshot();
+  expect(snapshot.frameFeatures).toEqual(["icicle.deform"]);
+  expect(snapshot.resources.find((r) => r.name === "frame/deformed")?.lifetime).toEqual({
+    first: "frame/deform",
+    last: "minimap/opaque",
+  });
+});
+
+test("a frame-scoped pass no View reads from is culled", () => {
+  const { session } = fakeSession();
+  const idle: RenderFeature = {
+    id: "acme.idle",
+    scope: "frame",
+    setup(graph) {
+      const scratch = graph.createBuffer("scratch", { size: 16 });
+      graph.computePass("idle", { writes: [[scratch, "storage"]] }, () => {});
+    },
+  };
+  const graph = createRenderGraph(session, { features: [idle, drawing("icicle.opaque")] });
+  graph.render([view(["icicle.opaque"])]);
+  expect(graph.snapshot().passes[0]).toMatchObject({
+    id: "frame/idle",
+    culled: expect.any(String),
+  });
 });
