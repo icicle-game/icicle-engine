@@ -8,6 +8,7 @@
     { "path": "packages/physics-jolt" },
     { "path": "packages/host-browser" },
     { "path": "packages/host-node" },
+    { "path": "packages/cli" },
     { "path": "packages/importers" },
     { "path": "packages/vite" },
     { "path": "examples/hello" },

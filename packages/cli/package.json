@@ -1,0 +1,20 @@
+{
+  "name": "@icicle-engine/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "icicle": "./src/bin.ts"
+  },
+  "exports": {
+    ".": "./src/cli.ts"
+  },
+  "dependencies": {
+    "@icicle-engine/core": "workspace:^",
+    "@icicle-engine/host-node": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "vitest": "catalog:"
+  }
+}

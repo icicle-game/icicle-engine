@@ -8,11 +8,13 @@ export {
   type Tolerance,
 } from "./golden.ts";
 export {
+  exitCodeOf,
   nodeHost,
   type RunError,
   type RunOptions,
   type RunResult,
   runHeadless,
+  toRunError,
 } from "./headless.ts";
 export { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 export { decodePng, encodePng, type RgbaImage } from "./png.ts";

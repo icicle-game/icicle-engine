@@ -1,12 +1,12 @@
 import { expect, test } from "vitest";
-import { createApp } from "./app.ts";
+import { type AppMode, createApp } from "./app.ts";
 import { InspectionMethodKind, InspectionPlugin, inspectionMethod } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { type RunScript, runScript } from "./run-script.ts";
 import { schema } from "./schema.ts";
 import { Time } from "./time.ts";
 
-async function started() {
+async function started(mode: AppMode = "play") {
   let calls = 0;
   const frame = inspectionMethod({
     id: "game.frame",
@@ -21,10 +21,28 @@ async function started() {
       InspectionPlugin,
       definePlugin({ name: "game", build: (b) => void b.add(InspectionMethodKind, frame) }),
     ],
+    mode,
   });
   await app.start();
   return app;
 }
+
+test("in Edit Mode, where time stands still, a step's frame counts the Steps run", async () => {
+  const app = await started("edit");
+  let steps = 0;
+  const counting = Object.assign(Object.create(app), {
+    step(dt: number) {
+      app.step(dt);
+      steps++;
+    },
+  });
+  const report = await runScript(counting, {
+    format: "icicle.run@1",
+    steps: [{ frame: 2, call: "game.frame" }],
+  });
+  expect(report).toMatchObject({ ok: true, steps: [{ result: { frame: 0 } }] });
+  expect(steps).toBe(2);
+});
 
 test("a Run Script calls each method after its frame's Steps, frames in order and same frame in file order", async () => {
   const app = await started();
