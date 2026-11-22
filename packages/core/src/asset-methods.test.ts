@@ -177,7 +177,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and every Asset it imports to with its kind and state.",
+        "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },

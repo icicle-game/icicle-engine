@@ -358,6 +358,17 @@ test("asset.file gives Import Settings the Importer rejects, and why the import 
   });
 });
 
+test("asset.file still lists the Assets requested of a file whose import now fails, with their states", async () => {
+  const { app, client } = await serving({ "a.txt": "ab" });
+  app.assets.load("game.text:a.txt#lines/0");
+  await app.assets.settled();
+  app.step(0);
+  await client.call("asset.write", { path: "a.txt.import.json", json: { suffix: 1 } });
+  expect((await client.call("asset.file", { path: "a.txt" })).assets).toEqual([
+    { path: "a.txt#lines/0", kind: "game.text", state: "ready" },
+  ]);
+});
+
 test("asset.file finds an import for each file an Importer claims, of the one kind it produces, and for no other file", async () => {
   const { client } = await serving({ "b.txt": "x", "notes.md": "" });
   expect(await client.call("asset.file", { path: "b.txt" })).toEqual({

@@ -1,5 +1,5 @@
 import type { App } from "./app.ts";
-import { type AssetStore, AssetsResource, assetPath } from "./asset.ts";
+import { type AssetStore, AssetsResource, assetPath, parseAssetRef } from "./asset.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import { IcicleError, type InspectionMethods, type JsonValue } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
@@ -95,7 +95,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.file",
     summary:
-      "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and every Asset it imports to with its kind and state.",
+      "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state.",
     effect: "read",
     params: schema.object({ path: schema.string() }),
     result: schema.object({
@@ -118,22 +118,29 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       const store = storeOf(app);
       // shortcut: imports the file on every call; keep the last import per file if large glTFs make it slow.
       const found = await store.importFile(path);
-      if (!found) return { path, assets: [] };
-      const { importer, settings, result, error } = found;
-      const kindOf = importer.kindOf ?? (() => importer.produces[0] as string);
+      const { importer, settings, result, error } = found ?? {};
+      const kindOf = importer?.kindOf ?? (() => importer?.produces[0] as string);
+      const assets = Object.keys(result?.assets ?? {}).map((name) => ({
+        path: name === "" ? path : `${path}#${name}`,
+        kind: kindOf(name),
+      }));
       const refs = store.refs();
+      // Then the Assets requested of the file that the import did not make, as when it fails.
+      for (const ref of refs) {
+        const { kind, path: asset } = parseAssetRef(ref);
+        const listed = assets.some((a) => a.kind === kind && a.path === asset);
+        if (asset.split("#", 1)[0] === path && !listed) assets.push({ path: asset, kind });
+      }
       return {
         path,
-        importer: `${importer.id}@${importer.version}`,
+        ...(importer && { importer: `${importer.id}@${importer.version}` }),
         ...(settings !== undefined && { settings: settings as JsonValue }),
         ...(error !== undefined && { error }),
         ...(result && { dependencies: [...result.reads] }),
         ...(result && result.warnings.length > 0 && { warnings: [...result.warnings] }),
-        assets: Object.keys(result?.assets ?? {}).map((name) => {
-          const asset = name === "" ? path : `${path}#${name}`;
-          const kind = kindOf(name);
-          const handle = refs.indexOf(`${kind}:${asset}`) + 1;
-          return { path: asset, kind, ...(handle > 0 && { state: store.info(handle).state }) };
+        assets: assets.map((a) => {
+          const handle = refs.indexOf(`${a.kind}:${a.path}`) + 1;
+          return { ...a, ...(handle > 0 && { state: store.info(handle).state }) };
         }),
       };
     },

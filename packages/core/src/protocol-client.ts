@@ -197,19 +197,22 @@ export interface InspectionMethods {
   "asset.file": {
     /** A source file's Asset Path, without a `#` name. */
     params: { path: string };
-    /** Only `path` and no `assets` when no Importer claims the file. */
+    /** No `importer` and no import when no Importer claims the file. */
     result: {
       path: string;
       /** The `id@version` of the Importer that claims it. */
       importer?: string | undefined;
       /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.json`, even ones the Importer rejects. */
       settings?: JsonValue | undefined;
-      /** Why the import failed; it then lists no Assets. */
+      /** Why the import failed. */
       error?: string | undefined;
       /** The Asset Paths the import read. */
       dependencies?: string[] | undefined;
       warnings?: string[] | undefined;
-      /** Every Asset it imports to, the file's own first if it has one; `state` only for those requested. */
+      /**
+       * Every Asset the import makes, in its order, then those requested of the file that it does
+       * not make; `state` only for those requested.
+       */
       assets: {
         path: string;
         kind: string;
