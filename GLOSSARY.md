@@ -430,6 +430,64 @@ _Avoid_: Camera2D, Camera3D, Viewport
 一张 2D 图像的多少个纹素对应一米；决定 Sprite 的默认世界尺寸，也是像素对齐的基准。
 _Avoid_: PPU（缩写只用于代码）, Pixel scale, Sprite scale
 
+### 动画
+
+**Joint**:
+用来形变网格的 Entity，它的姿态就是它的 Transform；属于唯一一个 Skeleton，并在其中有一个序号。
+_Avoid_: Bone（VRM 的 humanoid bone 是 Joint 的语义名字，不是另一种东西）, Node, Armature bone
+
+**Skeleton**:
+给一组 Joint 编号的 Entity；这组 Joint 的姿态作为一个整体交给 GPU。
+_Avoid_: Armature, Rig, Skin
+
+**Skin**:
+Mesh 里把顶点绑到 Joint 上的那部分数据：每个顶点受哪几个 Joint 影响、各占多少权重，以及每个 Joint 的绑定姿态。
+_Avoid_: Skinning data, Rig, Bind pose（只是其中一部分）
+
+**Morph Target**:
+Mesh 携带的一组逐顶点位移（连同法线的变化），按权重叠加到网格上；一个 Mesh 的所有 Morph Target 共用一组权重。
+_Avoid_: Blend shape, Shape key, Morph
+
+**Deformer**:
+在剔除之前把实例形变后的顶点写进该实例专属顶点区的 Render Feature；蒙皮加 Morph Target 是引擎自带的那一个。
+_Avoid_: Skinner, GPU skinning, Vertex animation
+
+**Animation Clip**:
+随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。
+_Avoid_: Animation, Motion, Action, Track
+
+**Channel**:
+Animation Clip 里驱动一个 Animation Target 的一个属性的关键帧曲线。
+_Avoid_: Track, Curve, Sampler（glTF 的叫法）
+
+**Property Path**:
+Channel 所驱动的属性：Transform 的平移、旋转或缩放，Morph Target 权重，或者任一可动画 Component 的某个字段。
+_Avoid_: Binding path, Attribute path, Animation pointer
+
+**Animation Target**:
+可以被 Animation Clip 驱动的 Entity，以 Target Id 标识；Target Id 由它在导入场景中的名字路径得出，所以同一套骨架可以共用不同来源的 Animation Clip。
+_Avoid_: Animated node, Binding, Bone target
+
+**Animation Player**:
+挂在 Entity 上、同时以各自的时间、速度和权重播放少量 Animation Clip 的 Component；它驱动绑定到它的 Animation Target。
+_Avoid_: Animator, Animation controller, Mixer, State machine
+
+**Pose Modifier**:
+在 Transform 传播之后、根据世界空间姿态改写 Joint 局部姿态的 System，例如 Look At、Spring Bone、IK；它改完要让受影响子树的 GlobalTransform 重新一致。
+_Avoid_: Constraint, Animation post-process, IK solver（只是其中一种）
+
+**Expression**:
+VRM 角色一个有名字的表情（预设或自定义），它的权重映射成若干 Morph Target 权重和 Material 参数的变化。
+_Avoid_: BlendShape（VRM 0.x 的叫法）, Emotion, Face preset
+
+**Look At**:
+VRM 角色的视线：按目标相对头部的方向转动眼睛 Joint，或者改为驱动对应的 Expression。
+_Avoid_: Eye tracking, Gaze IK, Aim constraint
+
+**Spring Bone**:
+VRM 的二次运动：一串 Joint 按刚度、重力、阻力和自带的碰撞体做简化模拟，用于头发、裙摆和饰物；它不属于物理 Backend。
+_Avoid_: Dynamic bone, Jiggle bone, Cloth, Soft body
+
 ### 2D
 
 **Sprite**:
