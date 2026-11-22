@@ -23,6 +23,10 @@ export const FaultKind = {
   throw: 2,
   /** The System throws something that is not an Error. */
   throwNonError: 3,
+  /** The thread ends: a browser Worker calls `close()`, a Node one exits. Only for Task Pool Workers. */
+  exit: 4,
+  /** Nothing goes wrong; the System just runs. */
+  nothing: 5,
 } as const;
 
 type Kind = (typeof FaultKind)[keyof typeof FaultKind];
@@ -42,6 +46,12 @@ function goWrong(kind: Kind, where: string): void {
     void Promise.reject(new Error(`rejected on ${where}`));
   } else if (kind === FaultKind.throw) {
     throw new Error(`thrown by a System on ${where}`);
+  } else if (kind === FaultKind.nothing) {
+    return;
+  } else if (kind === FaultKind.exit) {
+    const { close } = globalThis as { close?: () => void };
+    if (close) close();
+    else process.exit(1);
   } else {
     throw undefined;
   }

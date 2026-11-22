@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { main } from "./cli.ts";
 
 const game = fileURLToPath(new URL("./test/game-counter.ts", import.meta.url));
@@ -299,7 +300,7 @@ test("a directory with an invalid Project Manifest exits 2", async () => {
 /** Starts `icicle serve` over HTTP in a plain Node process and resolves to its endpoint. */
 async function served(...flags: string[]) {
   const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
-  const target = flags[0] === dir ? (flags.shift() as string) : game;
+  const target = flags[0]?.startsWith(dir) ? (flags.shift() as string) : game;
   const child = spawn(process.execPath, [bin, "serve", target, "--http", "127.0.0.1:0", ...flags]);
   children.push(child);
   let stderr = "";
@@ -383,4 +384,110 @@ test.each([
     errors: [{ kind: "icicle.invalid_input" }],
   });
   expect(result.errors[0].message).toMatch(message);
+});
+
+describe("a Task Pool Worker whose thread ends", () => {
+  /** Writes a Game in `dir`: the faults fixture, whose TaskFault Entities go wrong on a Task Pool Worker. */
+  async function faultsGame() {
+    const faults = fileURLToPath(
+      new URL("../../host-node/src/fixtures/faults.ts", import.meta.url),
+    );
+    const path = join(dir, "faults.ts");
+    await writeFile(path, `export { FaultsPlugin as default } from ${JSON.stringify(faults)};\n`);
+    return path;
+  }
+  const spawnFault = (frame: number, kind: number) => ({
+    frame,
+    call: "world.spawn_entity",
+    params: { components: { "faults.TaskFault": { kind } } },
+  });
+  const at = String.raw`\(at file:\S*faults\.ts:\d+:\d+\)`;
+
+  /** Runs the CLI in a plain Node process, killed after 15 s so that a hang fails the test. */
+  async function icicleProcess(...args: string[]) {
+    const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+    const child = spawn(process.execPath, [bin, ...args], { timeout: 15_000 });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    const [code] = await once(child, "exit");
+    return { code, stdout };
+  }
+
+  test("run exits 3 with a Run Result naming the System, the Worker and the unhandled rejection that ended it", {
+    timeout: 20_000,
+  }, async () => {
+    const script = join(dir, "faults.run.json");
+    // FaultKind.reject, then FaultKind.nothing every frame: Node ends the Worker a task or two
+    // later, and the next Step needs it.
+    const steps = [spawnFault(0, 1), ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((f) => spawnFault(f, 5))];
+    await writeFile(script, JSON.stringify({ format: "icicle.run@1", steps }));
+    const args = ["--script", script, "--frames", "10", "--executor", "parallel", "--threads", "1"];
+    const { code, stdout } = await icicleProcess("run", await faultsGame(), ...args);
+    expect(code).toBe(3);
+    const result = JSON.parse(stdout);
+    expect(result).toMatchObject({ exitCode: 3, errors: [{ kind: "icicle.runtime_error" }] });
+    expect(result.frames).toBeLessThan(10);
+    expect(result.errors[0].message).toMatch(
+      new RegExp(
+        `^System "faults\\.task" failed: Task Pool Worker 1 died: Unhandled rejection: rejected on a Task Pool Worker ${at}$`,
+      ),
+    );
+  });
+
+  test("run exits 3 naming the System and the Worker when the Worker's thread exits during the System", {
+    timeout: 20_000,
+  }, async () => {
+    const script = join(dir, "faults.run.json");
+    // FaultKind.exit.
+    await writeFile(script, JSON.stringify({ format: "icicle.run@1", steps: [spawnFault(0, 4)] }));
+    const args = ["--script", script, "--frames", "1", "--executor", "parallel", "--threads", "1"];
+    const { code, stdout } = await icicleProcess("run", await faultsGame(), ...args);
+    expect(code).toBe(3);
+    expect(JSON.parse(stdout)).toMatchObject({
+      exitCode: 3,
+      frames: 0,
+      errors: [
+        {
+          kind: "icicle.runtime_error",
+          message:
+            'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
+        },
+      ],
+    });
+  });
+
+  test("serve logs the uncaught error that ended a Worker, naming it, then pauses at the Step that needs it, naming the System", {
+    timeout: 20_000,
+  }, async () => {
+    const url = await served(await faultsGame(), "--executor", "parallel", "--threads", "1");
+    // biome-ignore lint/suspicious/noExplicitAny: each call knows the result it asked for.
+    const rpc = async (method: string, params: object = {}): Promise<any> =>
+      JSON.parse((await icicle("rpc", "--url", url, method, JSON.stringify(params))).stdout);
+    const lastLogged = async () =>
+      (await rpc("log.read", { level: "error", source: "host" })).records.at(-1)?.msg;
+    const main = async () => (await rpc("host.apps"))[0];
+
+    await rpc("world.spawn_entity", { components: { "faults.TaskFault": { kind: 0 } } });
+    await rpc("app.resume");
+    const uncaught = new RegExp(
+      `^Task Pool Worker 1: Uncaught Error: thrown later on a Task Pool Worker ${at}$`,
+    );
+    await expect.poll(lastLogged).toMatch(uncaught);
+    expect(await main()).toMatchObject({
+      status: "running",
+      lastError: expect.stringMatching(uncaught),
+    });
+
+    await rpc("world.spawn_entity", { components: { "faults.TaskFault": { kind: 2 } } });
+    const paused = new RegExp(
+      `^The Driver paused: a Step failed: System "faults\\.task" failed: Task Pool Worker 1 died: Uncaught Error: thrown later on a Task Pool Worker ${at}$`,
+    );
+    await expect.poll(lastLogged).toMatch(paused);
+    expect(await main()).toMatchObject({
+      status: "paused",
+      lastError: expect.stringMatching(paused),
+    });
+  });
 });

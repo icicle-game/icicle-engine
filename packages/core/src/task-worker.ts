@@ -4,6 +4,7 @@ import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import { type BoundParams, bindParams } from "./system.ts";
 import {
+  DEATH_BYTES,
   encodeRecord,
   FAILED,
   type InitMessage,
@@ -22,10 +23,17 @@ interface Served {
   readonly bound: Map<string, { params: BoundParams; written: [string, unknown][] }>;
   readonly control: Int32Array;
   readonly result: SharedArrayBuffer;
+  readonly death: SharedArrayBuffer;
+  /** Set once the thread is ending. */
+  dead?: true;
 }
 
-/** Serves a Task Pool Worker on this thread: rebuilds the App it is sent, then runs slices of its Systems. */
-export function serveTaskWorker(port: TaskPort): void {
+/**
+ * Serves a Task Pool Worker on this thread: rebuilds the App it is sent, then runs slices of its
+ * Systems. The Host's Worker entry calls the returned function as the thread ends, with why, so
+ * the App Thread fails its Step instead of waiting for this Worker forever.
+ */
+export function serveTaskWorker(port: TaskPort): (reason: string) => void {
   let served: Served | undefined;
   port.onMessage((message) => {
     const m = message as InitMessage | RunMessage;
@@ -39,6 +47,17 @@ export function serveTaskWorker(port: TaskPort): void {
       );
     } else run(served as Served, m);
   });
+  return (reason) => {
+    if (!served || served.dead) return;
+    served.dead = true;
+    // Not the result buffer: the App Thread may still be reading the last task's result.
+    // Browsers' encodeInto refuses shared memory.
+    const bytes = encoder.encode(reason || "unknown").subarray(0, DEATH_BYTES);
+    new Uint8Array(served.death, 4).set(bytes);
+    Atomics.store(new Int32Array(served.death, 0, 1), 0, bytes.length);
+    Atomics.sub(served.control, 0, 1);
+    Atomics.notify(served.control, 0);
+  };
 }
 
 async function rebuild(init: InitMessage): Promise<Served> {
@@ -66,6 +85,7 @@ async function rebuild(init: InitMessage): Promise<Served> {
     bound: new Map(),
     control: new Int32Array(init.control),
     result: init.result,
+    death: init.death,
   };
 }
 
@@ -118,6 +138,8 @@ function run(s: Served, m: RunMessage): void {
       `its slices recorded ${bytes.length} bytes, over the ${RESULT_BYTES} a Worker can return.`,
     );
   }
+  // A Worker that died during the task has already counted itself done.
+  if (s.dead) return;
   new Int32Array(s.result, 0, 2).set([status, bytes.length]);
   new Uint8Array(s.result, 8, bytes.length).set(bytes);
   Atomics.sub(s.control, 0, 1);

@@ -15,6 +15,8 @@ import { encodePng } from "./png.ts";
 export type NodeHostOptions = Partial<NodeGpuOptions> &
   Partial<Pick<Host, "sharedMemory" | "threads" | "canBlock" | "coreBudget">> & {
     readonly root?: string;
+    /** Hears each error a Task Pool Worker does not catch, prefixed with its name, `Task Pool Worker <n>`. */
+    readonly onUncaught?: (message: string) => void;
   };
 
 /**
@@ -25,6 +27,7 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
   const { adapter = "software" } = options;
   const threads = options.threads ?? true;
   const root = resolve(options.root ?? ".");
+  let spawned = 0;
   return {
     sharedMemory: options.sharedMemory ?? true,
     threads,
@@ -45,10 +48,12 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     ...(threads && {
       spawnTaskWorker() {
         const worker = new Worker(new URL("./task-worker.ts", import.meta.url));
+        const name = `Task Pool Worker ${++spawned}`;
         // Alive until it reports in; after that an App that is never disposed must not keep the process alive.
         worker.once("message", () => worker.unref());
         const listeners: ((message: unknown) => void)[] = [];
         worker.on("message", (m) => {
+          if (m.type === "uncaught") options.onUncaught?.(`${name}: ${m.message}`);
           for (const l of listeners) l(m);
         });
         worker.on("error", (e) => {

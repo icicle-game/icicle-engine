@@ -4,7 +4,20 @@ import { serveTaskWorker } from "@icicle-engine/core";
 // The entry module of every Task Pool Worker the Node Host starts.
 const port = parentPort;
 if (!port) throw new Error("The Task Pool Worker entry must run in a worker thread.");
-serveTaskWorker({
+const died = serveTaskWorker({
   postMessage: (message) => port.postMessage(message),
   onMessage: (listener) => port.on("message", listener),
 });
+
+let uncaught: string | undefined;
+// Node ends a worker thread on an error nothing catches; the App Thread logs it.
+process.on("uncaughtExceptionMonitor", (e, origin) => {
+  const at = e instanceof Error && /file:\/\/\S+?:\d+:\d+/.exec(e.stack ?? "")?.[0];
+  const where = at ? ` (at ${at})` : "";
+  uncaught =
+    origin === "unhandledRejection"
+      ? `Unhandled rejection: ${e instanceof Error ? e.message : String(e)}${where}`
+      : `Uncaught ${String(e)}${where}`;
+  port.postMessage({ type: "uncaught", message: uncaught });
+});
+process.on("exit", (code) => died(uncaught ?? `its thread exited with code ${code}`));

@@ -205,11 +205,13 @@ export type AppInputs = Pick<
 
 /**
  * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
- * it and loads the Scene.
+ * it and loads the Scene. Each error a Task Pool Worker does not catch goes to the App's log, then
+ * to `onUncaught`.
  */
 export async function startApp(
   inputs: AppInputs,
   extra: readonly AddressedPlugin[] = [],
+  onUncaught?: (message: string) => void,
 ): Promise<App> {
   const {
     game,
@@ -239,7 +241,14 @@ export async function startApp(
       ...(assets ? [assetDirectory(resolve(assets))] : []),
       gameRef,
     ],
-    host: nodeHost({ ...(gpu && { adapter: gpu }), ...(root && { root }) }),
+    host: nodeHost({
+      ...(gpu && { adapter: gpu }),
+      ...(root && { root }),
+      onUncaught(message) {
+        app.log.write("error", "host", message);
+        onUncaught?.(message);
+      },
+    }),
     configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
     ...(executor && { executor }),
     ...(workers && { workers }),
