@@ -68,6 +68,15 @@ test("a Plugin may add only ids in its own Namespace, and ids must be namespace.
   ]);
 });
 
+test("only engine Plugins add ids in the reserved Namespaces of engine method groups", () => {
+  const builder = createRegistryBuilder();
+  builder.add("icicle.inspect", WidgetKind, { id: "world.query" });
+  builder.add("acme.tools", WidgetKind, { id: "world.cheat" });
+  expect(issuesOf(builder).map((i) => [i.code, i.id])).toEqual([
+    ["registry/namespace", "world.cheat"],
+  ]);
+});
+
 test("adding an id twice fails the build with one issue per duplicate, all collected at once", () => {
   const builder = createRegistryBuilder();
   builder.add("game", WidgetKind, { id: "game.a" });
