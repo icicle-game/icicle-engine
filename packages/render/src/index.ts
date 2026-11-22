@@ -1,4 +1,11 @@
-export { materialJsonSchema, type RenderState } from "./materials/material.ts";
+export {
+  type Material,
+  MaterialError,
+  type MaterialIssue,
+  materialJsonSchema,
+  type RenderState,
+  readMaterial,
+} from "./materials/material.ts";
 export {
   type MaterialParams,
   type ParamOptions,
