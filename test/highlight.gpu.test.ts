@@ -62,7 +62,6 @@ async function start(plugins: readonly PluginRef[] = []) {
     app.step(1 / 60);
   }
   const client = createInspectionClient(serveInspection(app));
-  await client.call("render.ready");
   const shot = async () => {
     const { path } = await client.call("render.screenshot", {});
     return images.get(path) as RgbaImage;
@@ -116,10 +115,8 @@ test("render.set_highlight outlines a picked Mesh in the Highlight color, leaves
     color: [1, 0, 1, 1],
   });
   expect(worldHash(app.world).hash).toBe(hash);
-  // The first frame drawing a Highlight requests its pipeline.
-  await shot();
-  await client.call("render.ready");
 
+  // The App stays paused: the first screenshot after the call already shows the outline.
   const outlined = await shot();
   const edge = changed(plain, outlined);
   expect(edge.length).toBeGreaterThan(20);
@@ -149,7 +146,6 @@ test("render.set_highlight outlines a Sprite of a 2D View drawn over the 3D View
     [Sorting, {}],
   );
   app.step(1 / 60);
-  await client.call("render.ready");
   const plain = await shot();
   const background = pixel(plain, 0);
 
@@ -158,8 +154,6 @@ test("render.set_highlight outlines a Sprite of a 2D View drawn over the 3D View
     entities: [sprite, cube?.entity as number],
     color: [1, 0, 1, 1],
   });
-  await shot();
-  await client.call("render.ready");
 
   const outlined = await shot();
   const edge = changed(plain, outlined);
@@ -186,8 +180,6 @@ test("a Plugin that disables icicle.highlight through the Registry turns the out
   const plain = await shot();
   const picked = await client.call("render.pick", { x: 48, y: 32 });
   await client.call("render.set_highlight", { entities: [picked?.entity as number] });
-  await shot();
-  await client.call("render.ready");
 
   expect(changed(plain, await shot())).toEqual([]);
   expect((await features()).has("icicle.highlight")).toBe(false);

@@ -102,11 +102,9 @@ async function start() {
   const crate = place("crate", 0);
   const barrel = place("barrel", 10);
   const client = createInspectionClient(serveInspection(app));
-  /** Steps twice once the Assets load, so the second frame draws with the pipelines the first requested. */
+  /** Steps once the Assets load; the App then stays paused. */
   const render = async () => {
     await app.assets.settled();
-    app.step(1 / 60);
-    await client.call("render.ready");
     app.step(1 / 60);
   };
   return { app, mesh, crate, barrel, render, client };
@@ -177,6 +175,9 @@ test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shadi
   app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   await render();
+  // The Graph Snapshot counts the Step's own draws, so that Step runs once its pipelines are ready.
+  await client.call("render.ready");
+  app.step(1 / 60);
 
   const { passes, pipelines } = await client.call("render.graph_snapshot");
   const buckets = (feature: string) => passes.find((p) => p.feature === feature)?.drawBuckets;
@@ -194,6 +195,34 @@ test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shadi
     diagnostics: [expect.objectContaining({ module: "acme::broken", line: 5 })],
   });
   expect(pipelines[key?.replace("acme.broken", "icicle.pbr") ?? ""]).toEqual({ status: "ready" });
+  await app.dispose();
+});
+
+test("render.screenshot of a paused frame whose pipeline fails still returns, naming the pipeline and why it failed", async () => {
+  const { app, mesh, render, client } = await start();
+  const material = app.assets.load("icicle.material:broken.material.json");
+  app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+
+  const { failedPipelines, likelyBlank } = await client.call("render.screenshot", {});
+  expect(likelyBlank).toBe(false);
+  const entries = Object.entries(failedPipelines ?? {});
+  expect(entries).toEqual([
+    [
+      expect.stringMatching(/^icicle\.opaque\/acme\.broken\/opaque\/T\d$/),
+      [expect.objectContaining({ module: "acme::broken", line: 5 })],
+    ],
+  ]);
+  await app.dispose();
+});
+
+test("render.screenshot names no failed pipeline when none failed", async () => {
+  const { app, render, client } = await start();
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+
+  expect(await client.call("render.screenshot", {})).not.toHaveProperty("failedPipelines");
   await app.dispose();
 });
 
@@ -246,8 +275,6 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   const client = createInspectionClient(serveInspection(app));
   await app.assets.settled();
-  app.step(1 / 60);
-  await client.call("render.ready");
   app.step(1 / 60);
 
   expect(await client.call("render.pick", { x: 24, y: 16 })).toEqual({

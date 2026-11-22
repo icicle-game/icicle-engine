@@ -570,8 +570,6 @@ async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | 
   const client = createInspectionClient(serveInspection(app));
   await assets.settled();
   app.step(1 / 60);
-  await client.call("render.ready");
-  app.step(1 / 60);
   const { path } = await client.call("render.screenshot", {});
   const tier = world.resource(Renderer)?.session.tier;
   await app.dispose();

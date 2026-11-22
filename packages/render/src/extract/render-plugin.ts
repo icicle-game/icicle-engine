@@ -32,6 +32,7 @@ import {
   type RenderFeature,
   type RenderGraph,
   type RenderPath,
+  type ShaderDiagnostic,
   type ViewFeature,
 } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
@@ -211,6 +212,23 @@ function renderAgain(renderer: Renderer, pick?: Renderer["pick"]): GPUTexture {
   return texture;
 }
 
+/**
+ * Renders the last Step's frame again once every pipeline it requests has settled, so it shows
+ * render-side state set since the Step, such as a Highlight whose pipeline it requests first.
+ */
+async function capture(renderer: Renderer, pick?: Renderer["pick"]): Promise<GPUTexture> {
+  const { pipelines } = renderer.session;
+  // A frame requests its pipelines as it renders; once they settle, the next one draws with them.
+  for (let attempt = 0; ; attempt++) {
+    const texture = renderAgain(renderer, pick);
+    const pending = pipelines.entries().some(([, p]) => p.status === "pending");
+    // shortcut: gives up after 3 frames in case each requests new pipelines; none does so far.
+    if (!pending || attempt === 2) return texture;
+    texture.destroy();
+    await pipelines.ready();
+  }
+}
+
 /** Copies an 8-bit RGBA texture to the CPU, rows top to bottom without padding. */
 async function readPixels({ device }: GpuSession, texture: GPUTexture): Promise<Uint8Array> {
   const { width, height } = texture;
@@ -254,6 +272,11 @@ export interface Screenshot {
   readonly likelyBlank: boolean;
   /** Mean RGBA, each 0 to 255. */
   readonly meanColor: readonly number[];
+  /**
+   * The pipelines requested so far that failed, by Graph Snapshot key, with why; absent when none
+   * did. What they draw is missing from the frame or drawn in the error color.
+   */
+  readonly failedPipelines?: Readonly<Record<string, readonly ShaderDiagnostic[]>>;
 }
 
 type ScreenshotParams = { name?: string | undefined; path?: string | undefined };
@@ -261,7 +284,7 @@ type ScreenshotParams = { name?: string | undefined; path?: string | undefined }
 const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
   id: "render.screenshot",
   summary:
-    "Writes the last completed Step's frame as a PNG file and returns its path and pixel statistics. A paused App renders that frame again without changing the World.",
+    "Writes the last completed Step's frame as a PNG file and returns its path and pixel statistics. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.",
   effect: "read",
   params: schema.object({
     /** `frame-<frame>` by default. */
@@ -279,6 +302,9 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     pixelHash: schema.string(),
     likelyBlank: schema.boolean(),
     meanColor: schema.array(schema.number()),
+    failedPipelines: schema.optional(
+      schema.raw<Record<string, readonly ShaderDiagnostic[]>>({ type: "object" }),
+    ),
   }),
   async handle(params, app) {
     const renderer = rendererOf(app);
@@ -286,10 +312,9 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     if (!host.writeImage) {
       throw new IcicleError("icicle.bad_state", "The Host cannot write files.");
     }
-    await renderer.session.pipelines.ready();
     // Time counts the Step once it ends, so this is the Step that rendered the frame.
     const { frame } = app.world.resource(Time);
-    const texture = renderAgain(renderer);
+    const texture = await capture(renderer);
     const { width, height } = texture;
     const data = await readPixels(renderer.session, texture);
     texture.destroy();
@@ -302,6 +327,10 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       for (let i = c; i < data.length; i += 4) sum += data[i] as number;
       return Math.round(sum / pixels);
     });
+    const failed = renderer.session.pipelines
+      .entries()
+      .filter(([, p]) => p.status === "failed")
+      .map(([key, p]) => [key, p.diagnostics]);
     return {
       name,
       frame,
@@ -312,6 +341,7 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       pixelHash: fnv1a(data),
       likelyBlank: data.every((byte, i) => byte === data[i % 4]),
       meanColor,
+      ...(failed.length > 0 && { failedPipelines: Object.fromEntries(failed) }),
     };
   },
 });
@@ -377,7 +407,7 @@ const pick: InspectionMethod<{ x: number; y: number }, Picked | null> = inspecti
       size: 4 * texels.length,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
-    renderAgain(renderer, { buffer, texels }).destroy();
+    (await capture(renderer, { buffer, texels })).destroy();
     await buffer.mapAsync(GPUMapMode.READ);
     const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
     buffer.destroy();
