@@ -108,3 +108,31 @@ export async function readInstances(
     };
   });
 }
+
+/** The first `count` u32 words of a storage buffer, as a shader reads them. */
+export async function readWords(
+  session: GpuSession,
+  buffer: GPUBuffer,
+  count: number,
+): Promise<number[]> {
+  // Halves of 16 bits survive the trip through f32 exactly.
+  const out = await decode(
+    session,
+    [],
+    /* wgsl */ `
+@group(0) @binding(0) var<storage, read> words: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
+  out[2u * id.x] = f32(words[id.x] & 0xffffu);
+  out[2u * id.x + 1u] = f32(words[id.x] >> 16u);
+}
+`,
+    [buffer],
+    count,
+    2 * count,
+  );
+  return Array.from(
+    { length: count },
+    (_, i) => (out[2 * i] as number) + 65536 * (out[2 * i + 1] as number),
+  );
+}
