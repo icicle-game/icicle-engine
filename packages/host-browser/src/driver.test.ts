@@ -4,6 +4,7 @@ import {
   InspectionPlugin,
   serveInspection,
   Time,
+  worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { realTimeDriver } from "./driver.ts";
@@ -45,6 +46,15 @@ test("after app.pause animation frames no longer step, and app.step advances exa
     frame: 5,
     time: expect.closeTo(1 / 60 + 1.5),
   });
+});
+
+test("app.step with hash also returns the World Hash after the last Step", async () => {
+  const { app, client, frame } = await driven();
+  frame(0);
+  await client.call("app.pause");
+  const { worldHash: hash } = await client.call("app.step", { hash: true });
+  expect(hash).toBe(worldHash(app.world).hash);
+  expect(await client.call("app.step")).not.toHaveProperty("worldHash");
 });
 
 test("app.step on a running App fails with icicle.bad_state", async () => {

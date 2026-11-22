@@ -7,6 +7,7 @@ import {
   type Plugin,
   schema,
   Time,
+  worldHash,
 } from "@icicle-engine/core";
 
 export interface RealTimeDriver {
@@ -51,14 +52,20 @@ export function realTimeDriver(
   });
   const step = inspectionMethod({
     id: "app.step",
-    summary: "Advances a paused App by `frames` Steps of `dt` seconds each.",
+    summary:
+      "Advances a paused App by `frames` Steps of `dt` seconds each; with `hash`, also returns the World Hash.",
     effect: "control",
     params: schema.object({
       frames: schema.optional(schema.integer()),
       dt: schema.optional(schema.number()),
+      hash: schema.optional(schema.boolean()),
     }),
-    result: schema.object({ frame: schema.integer(), time: schema.number() }),
-    handle: ({ frames = 1, dt = 1 / 60 }, app) => {
+    result: schema.object({
+      frame: schema.integer(),
+      time: schema.number(),
+      worldHash: schema.optional(schema.string()),
+    }),
+    handle: ({ frames = 1, dt = 1 / 60, hash = false }, app) => {
       if (!paused) {
         throw new IcicleError(
           "icicle.bad_state",
@@ -70,7 +77,7 @@ export function realTimeDriver(
       }
       for (let i = 0; i < frames; i++) app.step(dt);
       const { frame, elapsed } = app.world.resource(Time);
-      return { frame, time: elapsed };
+      return { frame, time: elapsed, ...(hash && { worldHash: worldHash(app.world).hash }) };
     },
   });
 
