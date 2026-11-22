@@ -9,41 +9,13 @@ import {
   type Tuple,
   vec3f,
   vec4f,
+  zeroReadsAs,
 } from "./component.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { opt, query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
 import { res, type System, SystemSetKind, system } from "./system.ts";
-
-const bits = new Float32Array(1);
-const asU32 = new Uint32Array(bits.buffer);
-
-/**
- * An f32 vector whose all-zero words read as `fallback`: each word holds the value's bits XOR
- * the fallback's, so every value, including zero, round-trips exactly.
- */
-function zeroReadsAs<V extends number[]>(base: Field<V>, fallback: V): Field<V> {
-  const masks = fallback.map((v) => {
-    bits[0] = v;
-    return asU32[0] as number;
-  });
-  return {
-    ...base,
-    json: { ...base.json, default: fallback },
-    write: (words, at, value) => {
-      masks.forEach((mask, i) => {
-        words.f32[at + i] = value[i] as number;
-        words.u32[at + i] = (words.u32[at + i] as number) ^ mask;
-      });
-    },
-    read: (words, at) =>
-      masks.map((mask, i) => {
-        asU32[0] = (words.u32[at + i] as number) ^ mask;
-        return bits[0] as number;
-      }) as V,
-  };
-}
 
 /** World-space affine transform, derived from the Transforms along the Hierarchy. */
 export const GlobalTransform: Component<{ readonly matrix: Field<Tuple<number, 12>> }> = component(

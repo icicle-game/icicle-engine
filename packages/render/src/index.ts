@@ -1,4 +1,14 @@
 export {
+  Sorting,
+  type SortingLayer,
+  SortingLayers,
+  SortKey,
+  Sprite,
+  SpritePlugin,
+  SpritePool,
+  spriteRecord,
+} from "./extract/sprites.ts";
+export {
   type Material,
   MaterialError,
   type MaterialIssue,
@@ -31,6 +41,8 @@ export type {
   ShaderVariant,
 } from "./shaders/link-shader.ts";
 export { ShaderLibraries } from "./shaders/shader-libraries.ts";
+export { sortKey } from "./sprites/sort-key.ts";
+export { type Segment, SortedSprites } from "./sprites/sorted-sprites.ts";
 export {
   type TexturePageGroup,
   TexturePages,
