@@ -77,6 +77,10 @@ test("a Material's JSON Schema carries each param's type, default, range and doc
         "renderState": {
           "additionalProperties": false,
           "properties": {
+            "additive": {
+              "default": false,
+              "type": "boolean",
+            },
             "alphaCutoff": {
               "default": 0.5,
               "maximum": 1,
@@ -139,7 +143,7 @@ test("reading Material JSON fills in a default for everything it leaves out", ()
   expect(material).toEqual({
     shadingModel: "acme.hair",
     params: { baseColor: [1, 1, 1, 1], baseColorTexture: null, shift: 0.2, highlight: "single" },
-    renderState: { alphaMode: "opaque", alphaCutoff: 0.5, doubleSided: false },
+    renderState: { alphaMode: "opaque", alphaCutoff: 0.5, doubleSided: false, additive: false },
     switches: { anisotropic: true },
   });
 });

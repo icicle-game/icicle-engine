@@ -65,10 +65,10 @@ test("a Material of an unknown Shading Model is rejected", () => {
   );
 });
 
-test("a header holds the Draw Buckets of at most six Material Passes", () => {
-  const seven = Array.from({ length: 7 }, (_, i) => ({ id: `acme.pass${i}` }));
+test("a header holds the Draw Buckets of at most five Material Passes", () => {
+  const six = Array.from({ length: 6 }, (_, i) => ({ id: `acme.pass${i}` }));
 
   expect(
-    () => new MaterialTable({ models: [hair], passes: seven, textures: new TextureTable() }),
-  ).toThrow(/7 Material Passes.*at most 6/);
+    () => new MaterialTable({ models: [hair], passes: six, textures: new TextureTable() }),
+  ).toThrow(/6 Material Passes.*at most 5/);
 });
