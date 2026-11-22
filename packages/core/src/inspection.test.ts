@@ -79,6 +79,7 @@ test("rpc.discover describes every method as OpenRPC, sorted by name whatever th
     "game.add",
     "game.reset",
     "log.read",
+    "perf.read",
     "rpc.discover",
   ]);
   const shown = ["game.add", "game.reset", "rpc.discover"];

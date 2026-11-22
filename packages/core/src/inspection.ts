@@ -1,9 +1,10 @@
 import type { App } from "./app.ts";
 import type { JsonObject } from "./component.ts";
 import { logRead } from "./log.ts";
+import { entityCount, PerfCounterKind, perfRead } from "./perf.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { IcicleError, type OpenRpcDocument, type Send } from "./protocol-client.ts";
-import { defineKind, editDistance, type Kind } from "./registry.ts";
+import { closest, defineKind, type Kind } from "./registry.ts";
 import { type Schema, schema } from "./schema.ts";
 
 /** What calling a method may do: read state, write World or asset data, or control how the App runs. */
@@ -24,6 +25,8 @@ export interface InspectionMethod<P = never, R = unknown> {
 
 // biome-ignore lint/suspicious/noExplicitAny: a method of any params and result.
 type AnyMethod = InspectionMethod<any, unknown>;
+
+export { closest } from "./registry.ts";
 
 export const InspectionMethodKind: Kind<AnyMethod> = defineKind<AnyMethod>(
   "icicle.inspection_method",
@@ -58,7 +61,11 @@ export function inspectionMethod<P, R>(method: InspectionMethod<P, R>): Inspecti
 export const InspectionPlugin: Plugin = definePlugin({
   name: "icicle.inspection",
   build(app) {
-    app.add(InspectionMethodKind, discover).add(InspectionMethodKind, logRead);
+    app
+      .add(InspectionMethodKind, discover)
+      .add(InspectionMethodKind, logRead)
+      .add(InspectionMethodKind, perfRead)
+      .add(PerfCounterKind, entityCount);
   },
 });
 
@@ -189,15 +196,4 @@ function failure(id: unknown, e: IcicleError): object {
     id,
     error: { code, message, data: { kind, hint, path, candidates, details } },
   };
-}
-
-/** Up to three of `names` within a few edits of `name`, closest first. */
-export function closest(name: string, names: readonly string[]): string[] {
-  const limit = Math.max(2, Math.floor(name.length / 3));
-  return names
-    .map((n) => ({ n, d: editDistance(name, n) }))
-    .filter(({ d }) => d <= limit)
-    .sort((a, b) => a.d - b.d || (a.n < b.n ? -1 : 1))
-    .slice(0, 3)
-    .map(({ n }) => n);
 }

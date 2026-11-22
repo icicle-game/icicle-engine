@@ -119,6 +119,17 @@ const list = (names: readonly string[]): string => {
   return `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}`;
 };
 
+/** Up to three of `names` within a few edits of `name`, closest first. */
+export function closest(name: string, names: readonly string[]): string[] {
+  const limit = Math.max(2, Math.floor(name.length / 3));
+  return names
+    .map((n) => ({ n, d: editDistance(name, n) }))
+    .filter(({ d }) => d <= limit)
+    .sort((a, b) => a.d - b.d || (a.n < b.n ? -1 : 1))
+    .slice(0, 3)
+    .map(({ n }) => n);
+}
+
 export function editDistance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {

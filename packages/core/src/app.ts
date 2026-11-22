@@ -80,6 +80,8 @@ export interface App {
   readonly world: World;
   /** Systems write to it through their `logger()` param, the Host directly with source `host`. */
   readonly log: Log;
+  /** Milliseconds the last Step spent in each Schedule and System; empty when the Host has no clock. */
+  readonly timings: Readonly<Record<string, Readonly<Record<string, number>>>>;
   /** True while a Step runs. */
   readonly stepping: boolean;
   /** Runs each Plugin's `start` in Plugin order; the App steps only after this. */
@@ -175,6 +177,9 @@ export function createApp(options: AppOptions): App {
       return [s.id, { systems, buffers }];
     }),
   );
+  const now = host.now?.bind(host);
+  let scheduleMs: Record<string, number> = {};
+  let systemMs: Record<string, number> = {};
   // The Single-Thread Executor: Systems one by one in linear order.
   const run = (id: string): void => {
     const { systems, buffers } = runs.get(id) ?? { systems: [], buffers: [] };
@@ -185,7 +190,12 @@ export function createApp(options: AppOptions): App {
       world.tick = (world.tick + 1) >>> 0;
       if (world.tick % CLAMP_EVERY === 0) clampTicks(world);
       if (exclusive) sync();
-      system.run(params());
+      if (!now) system.run(params());
+      else {
+        const start = now();
+        system.run(params());
+        systemMs[system.id] = (systemMs[system.id] ?? 0) + now() - start;
+      }
       if (exclusive) sync();
     }
     sync();
@@ -202,6 +212,9 @@ export function createApp(options: AppOptions): App {
     registry,
     world,
     log,
+    get timings() {
+      return now ? { schedules: scheduleMs, systems: systemMs } : {};
+    },
     get stepping() {
       return stepping;
     },
@@ -222,10 +235,13 @@ export function createApp(options: AppOptions): App {
         throw new RangeError(`dt must be a finite number of seconds >= 0, not ${dt}.`);
       }
       stepping = true;
+      scheduleMs = {};
+      systemMs = {};
       try {
         time.dt = dt;
         time.elapsed += dt;
         for (const { id } of schedules) {
+          const start = now?.() ?? 0;
           if (id === Startup) {
             if (!ranStartup) run(id);
           } else if (id === FixedUpdate) {
@@ -241,6 +257,7 @@ export function createApp(options: AppOptions): App {
             }
             time.dt = dt;
           } else run(id);
+          if (now) scheduleMs[id] = now() - start;
         }
         world.messages.endStep();
         ranStartup = true;

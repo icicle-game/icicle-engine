@@ -18,6 +18,17 @@ export interface InspectionMethods {
     /** `cursor` is where the next read continues. */
     result: { records: LogRecord[]; cursor: number };
   };
+  "perf.read": {
+    /** Counters to read; all by default. */
+    params: { names?: string[] | undefined };
+    result: {
+      frame: number;
+      /** Deterministic, so they can be asserted on. */
+      counters: Record<string, number>;
+      /** Milliseconds of the last Step by category, such as `schedules` and `systems`; empty without a Host clock. */
+      timings: Record<string, Record<string, number>>;
+    };
+  };
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";

@@ -68,6 +68,7 @@ export {
   message,
   removed,
 } from "./message.ts";
+export { type PerfCounter, PerfCounterKind } from "./perf.ts";
 export {
   type AnyPlugin,
   type AppBuilder,
