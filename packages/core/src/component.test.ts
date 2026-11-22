@@ -48,7 +48,7 @@ test("arrays stride by their padded element; entity is two u32 like a vec2u; enu
   });
 });
 
-test("a Component's JSON Schema describes each field and carries its version in x-icicle", () => {
+test("a Component's JSON Schema describes each field, marks Entity fields and carries its version in x-icicle", () => {
   const Path = component(
     "game.Path",
     3,
@@ -123,6 +123,9 @@ test("a Component's JSON Schema describes each field and carries its version in 
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer",
+          "x-icicle": {
+            "entity": true,
+          },
         },
         "xform": {
           "default": [

@@ -182,11 +182,19 @@ export const mat3x4f: Field<Tuple<number, 12>> = mat(3, 4);
 export const mat4x2f: Field<Tuple<number, 8>> = mat(4, 2);
 export const mat4x3f: Field<Tuple<number, 12>> = mat(4, 3);
 export const mat4x4f: Field<Tuple<number, 16>> = mat(4, 4);
-/** Stored as two u32, laid out like a `vec2<u32>`. */
+/**
+ * Stored as two u32, laid out like a `vec2<u32>`. Its JSON Schema marks it `x-icicle.entity`, so
+ * clients can tell it from a plain integer: writes also take a Scene Id in its place.
+ */
 export const entity: Field<Entity> = {
   align: 8,
   size: 8,
-  json: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  json: {
+    type: "integer",
+    minimum: 0,
+    maximum: Number.MAX_SAFE_INTEGER,
+    "x-icicle": { entity: true },
+  },
   write: (words, at, value) => {
     words.u32[at] = value % 2 ** 32;
     words.u32[at + 1] = Math.floor(value / 2 ** 32);

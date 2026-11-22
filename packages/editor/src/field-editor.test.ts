@@ -24,6 +24,21 @@ test("an Asset reference is a string that may be null", () => {
   });
 });
 
+test("an Entity field is picked by Scene Id, not edited as an integer", () => {
+  const entity = {
+    type: "integer",
+    minimum: 0,
+    maximum: Number.MAX_SAFE_INTEGER,
+    "x-icicle": { entity: true },
+  };
+  expect(fieldEditor({ ...entity, default: 0 })).toEqual({ kind: "entity" });
+  expect(fieldEditor({ type: "array", items: entity, minItems: 2, maxItems: 2 })).toEqual({
+    kind: "array",
+    length: 2,
+    items: { kind: "entity" },
+  });
+});
+
 test("a fixed-length array edits each item with the item's editor", () => {
   const vec3f = { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 };
   expect(fieldEditor(vec3f)).toEqual({
