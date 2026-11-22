@@ -1,0 +1,14 @@
+{
+  "name": "@icicle-engine/editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/editor.tsx"
+  },
+  "dependencies": {
+    "@icicle-engine/core": "workspace:^",
+    "@preact/signals": "catalog:",
+    "preact": "catalog:"
+  }
+}
