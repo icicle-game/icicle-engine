@@ -25,7 +25,11 @@ for (const { serve, isolated, build, executor } of pages) {
     timeout: 180_000,
   }, async () => {
     const { fall, stack } = await commands.runPhysicsPage(serve, isolated);
-    for (const run of [...fall, ...stack]) expect(run).toMatchObject({ build, executor });
+    for (const run of [...fall, ...stack]) {
+      expect(run).toMatchObject({ build, executor });
+      // A running Jolt worker thread has imported the contact collector from its data: URL.
+      expect(run.workerThreads > 0).toBe(build === "multithread");
+    }
 
     const [first, second] = fall;
     expect(second?.worldHash).toBe(first?.worldHash);
@@ -46,9 +50,10 @@ for (const { serve, isolated, build, executor } of pages) {
   });
 }
 
-test("on a production build whose Content Security Policy forbids data: imports, a Game with the Jolt multithread build fails to start, since Jolt's worker threads cannot load the contact collector", {
+test("on a production build whose Content Security Policy forbids data: imports, Jolt worker threads cannot load the contact collector, so none runs", {
   timeout: 180_000,
 }, async () => {
   const csp = "script-src 'self' 'wasm-unsafe-eval'";
-  await expect(commands.runPhysicsPage("build", true, csp)).rejects.toThrow(/failed to start/);
+  const { fall } = await commands.runPhysicsPage("build", true, csp);
+  expect(fall[0]).toMatchObject({ build: "multithread", workerThreads: 0 });
 });

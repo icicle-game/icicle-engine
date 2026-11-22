@@ -7,6 +7,8 @@ export interface PhysicsRun {
   readonly executor: string;
   readonly build: string;
   readonly activeBodies: number;
+  /** Jolt worker threads running, each with the contact collector it imported. */
+  readonly workerThreads: number;
   readonly entities: readonly { entity: number; sceneId?: string; translation: number[] }[];
   /** A raycast straight down the y axis from y = 10. */
   readonly ray: { hits: { entity: number; distance: number }[] };
@@ -23,7 +25,17 @@ async function run(game: URL, appId: string, workers: number): Promise<PhysicsRu
   const client = createInspectionClient(connect(appId));
   const { worldHash = "" } = await client.call("app.step", { frames: 180, hash: true });
   const { executor } = await client.call("registry.report");
-  const stats = (await client.call("physics.stats")) as Pick<PhysicsRun, "build" | "activeBodies">;
+  type Stats = Pick<PhysicsRun, "build" | "activeBodies" | "workerThreads">;
+  let stats = (await client.call("physics.stats")) as Stats;
+  // Jolt worker threads start on their own time; give a slow machine 10 s for the first one.
+  for (
+    let tries = 0;
+    stats.build === "multithread" && !stats.workerThreads && tries < 200;
+    tries++
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stats = (await client.call("physics.stats")) as Stats;
+  }
   const { entities } = await client.call("world.query", {
     with: ["icicle.SceneId", "icicle.Transform"],
   });
@@ -38,6 +50,7 @@ async function run(game: URL, appId: string, workers: number): Promise<PhysicsRu
     executor: executor.kind,
     build: stats.build,
     activeBodies: stats.activeBodies,
+    workerThreads: stats.workerThreads,
     entities: entities.map(({ entity, sceneId, components }) => ({
       entity,
       ...(sceneId !== undefined && { sceneId }),
