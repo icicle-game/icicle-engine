@@ -24,10 +24,12 @@ import {
 import { closest, type Kind } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import {
+  assetsOf,
   decodeFields,
   isObject,
   mapLeaves,
   NO_ENTITY,
+  refOf,
   SceneError,
   SceneId,
   sceneIdPattern,
@@ -99,16 +101,31 @@ type Valued = AnyComponent | AnyResource;
 const invalid = (path: string, message: string): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
 
-/** Checks the fields a POD value's JSON gives; `target` resolves each Entity given by EntityRef. */
+/**
+ * Checks the fields a POD value's JSON gives; `target` resolves each Entity given by EntityRef,
+ * and each Asset reference string loads to its Asset Handle.
+ */
 function decodeJson(
+  w: WorldData,
   fields: Fields,
   json: JsonValue,
   path: string,
   target: (ref: EntityRef, path: string) => Entity,
 ): Record<string, unknown> {
   try {
-    return decodeFields(fields, json, path, (v, at) =>
-      v === null ? NO_ENTITY : typeof v === "number" ? v : target(v as EntityRef, at),
+    return decodeFields(
+      fields,
+      json,
+      path,
+      (v, at) => (v === null ? NO_ENTITY : typeof v === "number" ? v : target(v as EntityRef, at)),
+      (ref, at) => {
+        if (ref === null) return 0;
+        try {
+          return assetsOf(w).load(ref);
+        } catch (e) {
+          throw new SceneError(at, (e as Error).message);
+        }
+      },
     );
   } catch (e) {
     if (!(e instanceof SceneError)) throw e;
@@ -116,14 +133,16 @@ function decodeJson(
   }
 }
 
-/** A value as JSON; `ref` writes each Entity it refers to. */
-function encode(x: Valued, value: unknown, ref: (e: Entity) => JsonValue): JsonValue {
+/** A value as JSON; `ref` writes each Entity it refers to, and Assets are their reference strings. */
+function encode(w: WorldData, x: Valued, value: unknown, ref: (e: Entity) => JsonValue): JsonValue {
   if (x.object) return value === undefined ? null : (x.serialize?.save(value) ?? null);
   const out: Record<string, JsonValue> = {};
   for (const [name, field] of Object.entries(x.fields)) {
-    out[name] = mapLeaves(field, (value as Record<string, unknown>)[name], (f, leaf) =>
-      f === entityField ? ref(leaf as Entity) : f === f32 ? shortestF32(leaf as number) : leaf,
-    ) as JsonValue;
+    out[name] = mapLeaves(field, (value as Record<string, unknown>)[name], (f, leaf) => {
+      if (f === entityField) return ref(leaf as Entity);
+      if (f.asset !== undefined) return refOf(w, leaf as number);
+      return f === f32 ? shortestF32(leaf as number) : leaf;
+    }) as JsonValue;
   }
   return out;
 }
@@ -213,13 +232,13 @@ function applyOps(
       if (!c.serialize) throw invalid(path, "has no JSON form, so it cannot be written");
       return json === null ? undefined : c.serialize.load(json);
     }
-    return decodeJson(c.fields, json, path, target);
+    return decodeJson(w, c.fields, json, path, target);
   };
   /** Whether a value holds the fields `want` gives, or for an Object value, equals it. */
   const holds = (c: Valued, value: unknown, want: JsonValue, path: string): boolean =>
     c.object
-      ? JSON.stringify(encode(c, value, ref)) === JSON.stringify(want)
-      : Object.entries(decodeJson(c.fields, want, path, target)).every(([name, v]) =>
+      ? JSON.stringify(encode(w, c, value, ref)) === JSON.stringify(want)
+      : Object.entries(decodeJson(w, c.fields, want, path, target)).every(([name, v]) =>
           sameValue(c.fields[name] as Field<unknown>, v, (value as Record<string, unknown>)[name]),
         );
   const decodeAll = (values: ComponentValues, path: string): [AnyComponent, unknown][] =>
@@ -243,7 +262,7 @@ function applyOps(
           `Entity ${e} does not hold the expected ${name}.`,
           {
             path: at,
-            details: { expected: want, actual: has ? encode(c, value, ref) : null },
+            details: { expected: want, actual: has ? encode(w, c, value, ref) : null },
           },
         );
       }
@@ -252,7 +271,7 @@ function applyOps(
   /** The JSON of every restorable Component of a snapshot. */
   const encodeState = (values: Map<AnyComponent, unknown>, to = ref): Record<string, JsonValue> => {
     const out: Record<string, JsonValue> = {};
-    for (const [c, v] of values) if (restorable(c)) out[c.id] = encode(c, v, to);
+    for (const [c, v] of values) if (restorable(c)) out[c.id] = encode(w, c, v, to);
     return out;
   };
 
@@ -314,7 +333,7 @@ function applyOps(
           const at = join(join(path, "components"), name);
           const c = componentNamed(w, name, at);
           if (!archetype.has(c)) throw invalid(at, `is not on Entity ${e}; insert it instead`);
-          const current = encode(c, w.get(e, c as never), (x) => x);
+          const current = encode(w, c, w.get(e, c as never), (x) => x);
           return [c, decode(c, mergePatch(current, patch), at)] as const;
         });
         return change(e, () => {
@@ -330,13 +349,13 @@ function applyOps(
             `Resource ${r.id} does not hold the expected value.`,
             {
               path: join(path, "expect"),
-              details: { expected: op.expect, actual: encode(r, was, ref) },
+              details: { expected: op.expect, actual: encode(w, r, was, ref) },
             },
           );
         }
         w.insertResource(r as never, decode(r, op.value, join(path, "value")) as never);
-        const now = encode(r, w.resource(r as never), ref);
-        const value = encode(r, was, ref);
+        const now = encode(w, r, w.resource(r as never), ref);
+        const value = encode(w, r, was, ref);
         return [null, () => [{ op: "set_resource", resource: r.id, value, expect: now }]];
       }
     }
@@ -350,13 +369,13 @@ function applyOps(
     const before = snapshot(w, e);
     write();
     const after = snapshot(w, e);
-    const now = (c: AnyComponent) => (after.has(c) ? encode(c, after.get(c), ref) : null);
+    const now = (c: AnyComponent) => (after.has(c) ? encode(w, c, after.get(c), ref) : null);
     const gained = [...after.keys()].filter((c) => !before.has(c));
     const restored: Record<string, JsonValue> = {};
     const expect: Record<string, JsonValue> = {};
     for (const c of gained) if (restorable(c)) expect[c.id] = now(c);
     for (const [c, old] of before) {
-      const was = encode(c, old, ref);
+      const was = encode(w, c, old, ref);
       if (!restorable(c) || JSON.stringify(was) === JSON.stringify(now(c))) continue;
       restored[c.id] = was;
       expect[c.id] = now(c);
@@ -504,7 +523,7 @@ function readComponents(
   const [archetype] = w.locate(e);
   const out: Record<string, JsonValue> = {};
   for (const c of only ?? archetype.components) {
-    if (archetype.has(c)) out[c.id] = encode(c, w.get(e, c as never), (x) => x);
+    if (archetype.has(c)) out[c.id] = encode(w, c, w.get(e, c as never), (x) => x);
   }
   return out;
 }
@@ -589,7 +608,7 @@ const worldGetResources: InspectionMethod<
     ];
     return {
       resources: Object.fromEntries(
-        all.map((r) => [r.id, encode(r, w.resource(r as never), (x) => x)]),
+        all.map((r) => [r.id, encode(w, r, w.resource(r as never), (x) => x)]),
       ),
     };
   },
@@ -626,7 +645,7 @@ const worldWriteMessages: InspectionMethod<
     const w = app.world as WorldData;
     const m = named(w, MessageKind, "Message", params.message, "message");
     const target = (ref: EntityRef, path: string) => resolve(w, ref, path);
-    const all = params.values.map((v, i) => decodeJson(m.fields, v, `values[${i}]`, target));
+    const all = params.values.map((v, i) => decodeJson(w, m.fields, v, `values[${i}]`, target));
     for (const value of all) w.messages.write(m, value);
     return null;
   },

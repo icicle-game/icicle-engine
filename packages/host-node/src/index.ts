@@ -1,3 +1,4 @@
+export { fileAssetSource } from "./file-asset-source.ts";
 export {
   type Comparison,
   compareImages,

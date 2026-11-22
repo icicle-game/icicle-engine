@@ -1,0 +1,289 @@
+import { enumOf, type Field, u32 } from "./component.ts";
+import { type Message, message } from "./message.ts";
+import { defineKind, type Kind, type Registry } from "./registry.ts";
+import { type ObjectResource, objectResource } from "./resource.ts";
+import { resMut, type System, system, writeMessages } from "./system.ts";
+
+/** Refers to an Asset within one run; 0 refers to none. Persisted as the Asset's reference string. */
+export type AssetHandle = number;
+
+export type AssetState = "loading" | "ready" | "failed" | "released";
+
+/** What an Asset Kind's `decode` may do besides reading its bytes. */
+export interface AssetContext {
+  /** The Asset Path being decoded, with its `#` name if any. */
+  readonly path: string;
+  /** Requests an Asset this one depends on; `settled()` waits for it too. */
+  load(ref: string): AssetHandle;
+}
+
+/** A kind of Asset: how a source file's bytes become the Asset's data. */
+export interface AssetKind<T = unknown> {
+  readonly id: string;
+  decode(bytes: Uint8Array, ctx: AssetContext): T | Promise<T>;
+}
+
+/** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
+export interface AssetSource {
+  readonly id: string;
+  /** `""` mounts it at the root; otherwise it ends with `/`. The longest matching prefix wins. */
+  readonly prefix: string;
+  read(path: string): Promise<Uint8Array>;
+  write?(path: string, bytes: Uint8Array): Promise<void>;
+}
+
+export const AssetKindKind: Kind<AssetKind> = defineKind<AssetKind>("icicle.assetKind", {
+  verbs: ["add", "replace", "disable"],
+});
+
+export const AssetSourceKind: Kind<AssetSource> = defineKind<AssetSource>("icicle.assetSource", {
+  verbs: ["add", "replace", "disable"],
+  check: ({ prefix }) =>
+    prefix === "" || prefix.endsWith("/") ? undefined : `its prefix "${prefix}" must end with "/"`,
+});
+
+/** Written at the start of a Step for each load that took effect, in request order. */
+export const AssetEvent: Message<{
+  readonly asset: Field<AssetHandle>;
+  readonly event: Field<"loaded" | "failed" | "reloaded">;
+}> = message("icicle.AssetEvent", { asset: u32, event: enumOf("loaded", "failed", "reloaded") });
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A Component Schema field referring to an Asset of one kind: an Asset Handle in memory, a reference string in Scenes. */
+export function asset(kind: string): Field<AssetHandle> {
+  return {
+    ...u32,
+    json: { type: ["string", "null"], pattern: `^${escapeRegExp(kind)}:` },
+    asset: kind,
+  };
+}
+
+/**
+ * The canonical form of an Asset Path: `.` and empty segments dropped. Throws for `..`, `:`,
+ * backslashes, absolute and empty paths.
+ */
+export function assetPath(path: string): string {
+  const hash = path.indexOf("#");
+  const file = hash < 0 ? path : path.slice(0, hash);
+  const name = hash < 0 ? "" : path.slice(hash);
+  const bad = (why: string) => new RangeError(`Asset Path "${path}" ${why}.`);
+  if (path.includes("\\")) throw bad("must use forward slashes");
+  if (path.includes(":")) throw bad('cannot contain ":"');
+  if (file.startsWith("/")) throw bad("must be relative");
+  const segments = file.split("/").filter((s) => s !== "" && s !== ".");
+  if (segments.includes("..")) throw bad('cannot contain ".."');
+  if (segments.length === 0) throw bad("names no file");
+  if (name === "#" || name.indexOf("#", 1) > 0) throw bad('needs one name after "#"');
+  return segments.join("/") + name;
+}
+
+/** Splits `"<Asset Kind>:<Asset Path>"`, canonicalizing the path. */
+export function parseAssetRef(ref: string): { readonly kind: string; readonly path: string } {
+  const colon = ref.indexOf(":");
+  if (colon < 1) throw new RangeError(`"${ref}" is not "<Asset Kind>:<Asset Path>".`);
+  return { kind: ref.slice(0, colon), path: assetPath(ref.slice(colon + 1)) };
+}
+
+/** An Asset Source over files held in memory, by path relative to its prefix. */
+export function memoryAssetSource(
+  id: string,
+  files: Readonly<Record<string, Uint8Array | string>>,
+  prefix = "",
+): AssetSource {
+  return {
+    id,
+    prefix,
+    read: async (path) => {
+      const file = files[path];
+      if (file === undefined) throw new Error(`No file "${path}".`);
+      return typeof file === "string" ? new TextEncoder().encode(file) : file.slice();
+    },
+  };
+}
+
+export interface AssetInfo {
+  /** The canonical reference string. */
+  readonly ref: string;
+  readonly state: AssetState;
+  /** Why it failed. */
+  readonly error?: string;
+}
+
+/** The App's Assets. Loads finish in the background but take effect only at the start of a Step. */
+export interface Assets {
+  /** The reference's Handle, allocated in request order; loading it again returns the same Handle. */
+  load(ref: string): AssetHandle;
+  /** Reads the Asset again; the new data replaces the old in place at the start of a Step, under the same Handle. */
+  reload(ref: string): AssetHandle;
+  /** Drops the data; the Handle still refers to the reference, and loading it again reuses the Handle. */
+  release(ref: string): void;
+  /** Resolves once every requested load, and every load those requested, has finished. */
+  settled(): Promise<void>;
+  /** Throws for a Handle no reference has. */
+  info(handle: AssetHandle): AssetInfo;
+  /** The data of a ready Asset. */
+  get(handle: AssetHandle): unknown;
+}
+
+/** The Assets as the engine sees them. */
+export interface AssetStore extends Assets {
+  /** Validates a reference against the registered Asset Kinds and returns its canonical form. */
+  canonical(ref: string): string;
+  /** Applies finished loads in request order and returns their events. */
+  apply(): { asset: AssetHandle; event: "loaded" | "failed" | "reloaded" }[];
+}
+
+interface Entry {
+  readonly handle: AssetHandle;
+  readonly ref: string;
+  readonly kind: AssetKind;
+  readonly path: string;
+  state: AssetState;
+  data: unknown;
+  error: string | undefined;
+  /** Raised by every new request, so an older request's result is ignored. */
+  generation: number;
+}
+
+interface Request {
+  readonly entry: Entry;
+  readonly generation: number;
+  readonly reload: boolean;
+  outcome?: { data: unknown } | { error: string };
+}
+
+export function createAssets(registry: Registry): AssetStore {
+  const enabled = <T>(kind: Kind<T & { id: string }>) =>
+    registry
+      .entries(kind)
+      .filter((e) => e.enabled)
+      .map((e) => e.value);
+  const kinds = new Map(enabled(AssetKindKind).map((k) => [k.id, k]));
+  const sources = enabled(AssetSourceKind).sort((a, b) => b.prefix.length - a.prefix.length);
+  const entries: Entry[] = [];
+  const byRef = new Map<string, Entry>();
+  const requests: Request[] = [];
+  const inflight = new Set<Promise<void>>();
+
+  const parse = (ref: string) => {
+    const { kind, path } = parseAssetRef(ref);
+    const k = kinds.get(kind);
+    if (!k) throw new RangeError(`"${ref}" names no registered Asset Kind "${kind}".`);
+    return { kind: k, path, ref: `${kind}:${path}` };
+  };
+  const read = async (path: string): Promise<Uint8Array> => {
+    const file = path.split("#", 1)[0] as string;
+    const source = sources.find((s) => file.startsWith(s.prefix));
+    if (!source) throw new Error(`No Asset Source mounts "${file}".`);
+    return source.read(file.slice(source.prefix.length));
+  };
+  const request = (entry: Entry, reload: boolean): void => {
+    entry.generation++;
+    if (entry.state === "released") entry.state = "loading";
+    const r: Request = { entry, generation: entry.generation, reload };
+    requests.push(r);
+    const ctx: AssetContext = { path: entry.path, load: (ref) => store.load(ref) };
+    const done: Promise<void> = (async () => {
+      try {
+        r.outcome = { data: await entry.kind.decode(await read(entry.path), ctx) };
+      } catch (e) {
+        r.outcome = { error: e instanceof Error ? e.message : String(e) };
+      }
+    })().then(() => {
+      inflight.delete(done);
+    });
+    inflight.add(done);
+  };
+  const bind = (ref: string): [Entry, boolean] => {
+    const { kind, path, ref: canonical } = parse(ref);
+    const found = byRef.get(canonical);
+    if (found) return [found, false];
+    const entry: Entry = {
+      handle: entries.length + 1,
+      ref: canonical,
+      kind,
+      path,
+      state: "loading",
+      data: undefined,
+      error: undefined,
+      generation: 0,
+    };
+    entries.push(entry);
+    byRef.set(canonical, entry);
+    return [entry, true];
+  };
+  const entryOf = (handle: AssetHandle): Entry => {
+    const entry = entries[handle - 1];
+    if (!entry) throw new RangeError(`No Asset has Handle ${handle}.`);
+    return entry;
+  };
+
+  const store: AssetStore = {
+    load(ref) {
+      const [entry, fresh] = bind(ref);
+      if (fresh || entry.state === "released") request(entry, false);
+      return entry.handle;
+    },
+    reload(ref) {
+      const [entry] = bind(ref);
+      request(entry, entry.state === "ready" || entry.state === "failed");
+      return entry.handle;
+    },
+    release(ref) {
+      const entry = byRef.get(parse(ref).ref);
+      if (!entry) return;
+      entry.generation++;
+      entry.state = "released";
+      entry.data = entry.error = undefined;
+    },
+    async settled() {
+      while (inflight.size > 0) await Promise.all(inflight);
+    },
+    info(handle) {
+      const { ref, state, error } = entryOf(handle);
+      return error === undefined ? { ref, state } : { ref, state, error };
+    },
+    get: (handle) => entryOf(handle).data,
+    canonical: (ref) => parse(ref).ref,
+    apply() {
+      const events: ReturnType<AssetStore["apply"]> = [];
+      let kept = 0;
+      for (const r of requests) {
+        const { entry, outcome } = r;
+        // A newer request, or a release, supersedes this one.
+        if (r.generation !== entry.generation) continue;
+        if (!outcome) {
+          requests[kept++] = r;
+          continue;
+        }
+        if ("error" in outcome) {
+          Object.assign(entry, { state: "failed", data: undefined, error: outcome.error });
+          events.push({ asset: entry.handle, event: "failed" });
+        } else {
+          Object.assign(entry, { state: "ready", data: outcome.data, error: undefined });
+          events.push({ asset: entry.handle, event: r.reload ? "reloaded" : "loaded" });
+        }
+      }
+      requests.length = kept;
+      return events;
+    },
+  };
+  return store;
+}
+
+/** Holds the App's Assets; not state, so the World Hash and Scenes leave it out. */
+export const AssetsResource: ObjectResource<AssetStore> = objectResource<AssetStore>(
+  "icicle.Assets",
+  1,
+  { state: false },
+);
+
+/** Runs first in each Step: finished loads take effect, in request order. */
+export const applyAssetLoads: System = system(
+  "icicle.applyAssetLoads",
+  { assets: resMut(AssetsResource), events: writeMessages(AssetEvent) },
+  ({ assets, events }) => {
+    for (const e of assets.apply()) events.write(e);
+  },
+);

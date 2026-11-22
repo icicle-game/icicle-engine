@@ -109,8 +109,8 @@ test("every System run gets a strictly greater World tick, so its Queries see ch
   const app = await started({ plugins: [game], configure: { "icicle.app": { fixedStep: 0.5 } } });
   app.step(1);
   app.step(0.5);
-  // Each Schedule's Sync Point takes a tick too, even with no Systems: startup and first take 1 and 2.
-  expect(ticks).toEqual([3, 5, 7, 8, 15, 17, 18]);
+  // Each Schedule's Sync Point takes a tick too, even with no Systems: startup takes 1, first runs the Assets System at 2 and syncs at 3.
+  expect(ticks).toEqual([4, 6, 8, 9, 17, 19, 20]);
 });
 
 test("a write between Steps is seen as changed by the next run of the last System", async () => {
@@ -347,6 +347,15 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.Assets",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "icicle.ChildOf",
           "kind": "icicle.component",
           "overriddenBy": null,
@@ -374,6 +383,24 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.AssetEvent",
+          "kind": "icicle.message",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.applyAssetLoads",
+          "kind": "icicle.system",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "acme.tick",
           "kind": "icicle.system",
           "overriddenBy": "game",
@@ -391,7 +418,7 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
         },
       ],
       "executor": "single",
-      "hash": "4621f43a6b666fb7",
+      "hash": "c1f5602ed83e7fbb",
       "kinds": [
         {
           "id": "icicle.schedule",
@@ -408,6 +435,12 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
         },
         {
           "id": "icicle.component",
+          "verbs": [
+            "add",
+          ],
+        },
+        {
+          "id": "icicle.message",
           "verbs": [
             "add",
           ],

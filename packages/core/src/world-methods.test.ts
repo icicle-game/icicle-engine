@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
+import { AssetKindKind, asset } from "./asset.ts";
 import { ComponentKind, component, entity, enumOf, f32, u32, vec3f } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { MessageKind, message } from "./message.ts";
@@ -295,4 +296,36 @@ test("messages written between Steps reach Systems in the next Step", async () =
   expect(bad).toMatchObject({ kind: "icicle.invalid_params", path: "values[0].damage" });
   app.step(1 / 60);
   expect(seen).toEqual([3, 0]);
+});
+
+test("asset fields travel as reference strings, which load the Asset", async () => {
+  const Label = component("game.Label", 1, { text: asset("game.text") });
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, Label).add(AssetKindKind, { id: "game.text", decode: () => "" });
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  const client = createInspectionClient(serveInspection(app));
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "game.Label": { text: "game.text:./a.txt" } },
+  });
+  const handle = app.world.get(entity, Label)?.text ?? 0;
+  expect(app.assets.info(handle).ref).toBe("game.text:a.txt");
+  const { components } = await client.call("world.get_components", { entity });
+  expect(components["game.Label"]).toEqual({ text: "game.text:a.txt" });
+
+  const bad = (text: string) =>
+    client
+      .call("world.spawn_entity", { components: { "game.Label": { text } } })
+      .catch((e: IcicleError) => e);
+  expect(await bad("game.mesh:a.glb")).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Label.text",
+  });
+  expect(await bad("game.text:../a.txt")).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Label.text",
+  });
 });

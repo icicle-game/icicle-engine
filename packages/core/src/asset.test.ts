@@ -1,0 +1,361 @@
+import { expect, test } from "vitest";
+import { createApp } from "./app.ts";
+import {
+  AssetEvent,
+  type AssetKind,
+  AssetKindKind,
+  type AssetSource,
+  AssetSourceKind,
+  asset,
+  memoryAssetSource,
+} from "./asset.ts";
+import { array, ComponentKind, component, jsonSchema } from "./component.ts";
+import { definePlugin } from "./plugin.ts";
+import { ResourceKind, resource } from "./resource.ts";
+import { loadScene, SceneError, saveScene, worldHash } from "./scene.ts";
+import { First } from "./schedule.ts";
+import { readMessages, system } from "./system.ts";
+
+const text: AssetKind<string> = {
+  id: "game.text",
+  decode: (bytes) => new TextDecoder().decode(bytes),
+};
+
+async function appWith(source: AssetSource, ...kinds: AssetKind[]) {
+  const events: string[] = [];
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(AssetSourceKind, source);
+      for (const k of [text, ...kinds]) app.add(AssetKindKind, k);
+      app.addSystems(First, [
+        system("game.events", { seen: readMessages(AssetEvent) }, ({ seen }) => {
+          for (const e of seen) events.push(`${e.event} ${e.asset}`);
+        }),
+      ]);
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  return { app, assets: app.assets, events };
+}
+
+test("a load takes effect at the start of the next Step, not when its read completes", async () => {
+  const { app, assets, events } = await appWith(
+    memoryAssetSource("game.files", { "a.txt": "hello" }),
+  );
+  const a = assets.load("game.text:a.txt");
+  expect(a).toBe(1);
+  expect(assets.info(a)).toEqual({ ref: "game.text:a.txt", state: "loading" });
+
+  await assets.settled();
+  expect(assets.info(a).state).toBe("loading");
+  expect(assets.get(a)).toBeUndefined();
+
+  app.step(0);
+  expect(assets.info(a).state).toBe("ready");
+  expect(assets.get(a)).toBe("hello");
+  expect(events).toEqual(["loaded 1"]);
+});
+
+test("Asset Paths are canonical, so spellings of one path share a Handle", async () => {
+  const { assets } = await appWith(memoryAssetSource("game.files", {}));
+  const a = assets.load("game.text:dir/a.txt#part/0");
+  expect(assets.load("game.text:./dir//a.txt#part/0")).toBe(a);
+  expect(assets.info(a).ref).toBe("game.text:dir/a.txt#part/0");
+  expect(assets.load("game.text:dir/A.txt#part/0")).not.toBe(a);
+});
+
+test.each([
+  ["game.text:../a.txt", 'Asset Path "../a.txt" cannot contain ".."'],
+  ["game.text:dir\\a.txt", 'Asset Path "dir\\a.txt" must use forward slashes'],
+  ["game.text:c:/a.txt", 'Asset Path "c:/a.txt" cannot contain ":"'],
+  ["game.text:/a.txt", 'Asset Path "/a.txt" must be relative'],
+  ["game.text:a.txt#", 'Asset Path "a.txt#" needs one name after "#"'],
+  ["game.text:", 'Asset Path "" names no file'],
+  ["a.txt", '"a.txt" is not "<Asset Kind>:<Asset Path>"'],
+  ["game.mesh:a.txt", '"game.mesh:a.txt" names no registered Asset Kind "game.mesh"'],
+])("load(%j) throws", async (ref, message) => {
+  const { assets } = await appWith(memoryAssetSource("game.files", {}));
+  expect(() => assets.load(ref)).toThrow(message);
+});
+
+test("an Asset Path is read from the source with the longest matching prefix, without the prefix and name", async () => {
+  const game = definePlugin({
+    name: "game",
+    build(b) {
+      b.add(
+        AssetSourceKind,
+        memoryAssetSource("game.files", { "@game/a.txt": "root", "b.txt": "root" }),
+      );
+      b.add(AssetSourceKind, memoryAssetSource("game.builtIn", { "a.txt": "built in" }, "@game/"));
+      b.add(AssetKindKind, text);
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const a = app.assets.load("game.text:@game/a.txt#x");
+  const b = app.assets.load("game.text:b.txt");
+  await app.assets.settled();
+  app.step(0);
+  expect([app.assets.get(a), app.assets.get(b)]).toEqual(["built in", "root"]);
+});
+
+test("an Asset Source prefix must end with a slash", () => {
+  const game = definePlugin({
+    name: "game",
+    build(b) {
+      b.add(AssetSourceKind, memoryAssetSource("game.files", {}, "@game"));
+    },
+  });
+  expect(() => createApp({ plugins: [game] })).toThrow('its prefix "@game" must end with "/"');
+});
+
+const Label = component("game.Label", 1, {
+  text: asset("game.text"),
+  more: array(asset("game.text"), 2),
+});
+
+async function labelApp(source: AssetSource, mode: "edit" | "play" = "play") {
+  const events: string[] = [];
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(AssetSourceKind, source).add(AssetKindKind, text).add(ComponentKind, Label);
+      app.addSystems(First, [
+        system("game.events", { seen: readMessages(AssetEvent) }, ({ seen }) => {
+          for (const e of seen) events.push(`${e.event} ${e.asset}`);
+        }),
+      ]);
+    },
+  });
+  const app = createApp({ plugins: [game], mode });
+  await app.start();
+  return { app, events };
+}
+
+test("Scenes hold reference strings, which load back as Handles", async () => {
+  const { app } = await labelApp(memoryAssetSource("game.files", {}));
+  const a = app.assets.load("game.text:a.txt");
+  app.world.spawn([Label, { text: a, more: [0, a] }]);
+  const { scene } = saveScene(app.world);
+  expect(scene.entities).toEqual([
+    {
+      id: "~0",
+      components: { "game.Label": { text: "game.text:a.txt", more: [null, "game.text:a.txt"] } },
+    },
+  ]);
+
+  const { app: other } = await labelApp(memoryAssetSource("game.files", {}));
+  other.assets.load("game.text:b.txt");
+  const [e] = loadScene(other.world, JSON.parse(JSON.stringify(scene)));
+  expect(other.world.get(e as number, Label)).toEqual({ text: 2, more: [0, 2] });
+  expect(other.assets.info(2).ref).toBe("game.text:a.txt");
+  expect(worldHash(other.world).hash).toBe(worldHash(app.world).hash);
+});
+
+test("a Resource's asset field round-trips through a Scene", async () => {
+  const Theme = resource("game.Theme", 1, { font: asset("game.text") });
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(AssetKindKind, text).add(ResourceKind, Theme);
+    },
+  });
+  const [a, b] = [createApp({ plugins: [game] }), createApp({ plugins: [game] })];
+  b.assets.load("game.text:other.txt");
+  a.world.insertResource(Theme, { font: a.assets.load("game.text:font.txt") });
+  loadScene(b.world, saveScene(a.world).scene);
+  expect(b.assets.info(b.world.resource(Theme).font).ref).toBe("game.text:font.txt");
+  expect(worldHash(b.world).hash).toBe(worldHash(a.world).hash);
+});
+
+test("the World Hash counts an Asset by its reference, not its Handle", async () => {
+  const { app: a } = await labelApp(memoryAssetSource("game.files", {}));
+  const { app: b } = await labelApp(memoryAssetSource("game.files", {}));
+  const [x, y] = ["x", "y"].map((n) => a.assets.load(`game.text:${n}.txt`)) as [number, number];
+  const [y2, x2] = ["y", "x"].map((n) => b.assets.load(`game.text:${n}.txt`)) as [number, number];
+  a.world.spawn([Label, { text: x, more: [y, 0] }]);
+  b.world.spawn([Label, { text: x2, more: [y2, 0] }]);
+  expect(x).not.toBe(x2);
+  expect(worldHash(b.world).hash).toBe(worldHash(a.world).hash);
+
+  b.world.spawn([Label, { text: y2, more: [x2, 0] }]);
+  a.world.spawn([Label, { text: y, more: [0, x] }]);
+  expect(worldHash(b.world).hash).not.toBe(worldHash(a.world).hash);
+});
+
+test("a reference of another Asset Kind fails the Scene at its field", async () => {
+  const { app } = await labelApp(memoryAssetSource("game.files", {}));
+  const scene = (more: unknown) => ({
+    format: "icicle.scene@1" as const,
+    components: { "game.Label": 1 },
+    entities: [{ id: "a", components: { "game.Label": { more } } }],
+  });
+  expect(() => loadScene(app.world, scene([null, "game.mesh:a.glb"]) as never)).toThrow(
+    new SceneError(
+      "entities[0].components.game.Label.more[1]",
+      'must be a "game.text" reference, not "game.mesh:a.glb"',
+    ),
+  );
+  expect(() => loadScene(app.world, scene([null, "game.text:../a.txt"]) as never)).toThrow(
+    'entities[0].components.game.Label.more[1] Asset Path "../a.txt" cannot contain ".."',
+  );
+});
+
+test("the JSON Schema of an asset field is a reference string of its kind", () => {
+  expect(jsonSchema(Label).properties).toEqual({
+    text: { type: ["string", "null"], pattern: "^game\\.text:", default: null },
+    more: {
+      type: "array",
+      items: { type: ["string", "null"], pattern: "^game\\.text:" },
+      minItems: 2,
+      maxItems: 2,
+      default: [null, null],
+    },
+  });
+});
+
+/** Runs a scenario whose reads finish after random delays; returns its events and World Hash. */
+async function shuffledRun(seed: number) {
+  let s = seed;
+  const delay = () => {
+    s = (s * 1103515245 + 12345) % 2 ** 31;
+    return s % 20;
+  };
+  const names = ["a", "b", "c", "d", "e", "f"];
+  const files = Object.fromEntries(names.map((n) => [`${n}.txt`, n]));
+  const delays = Object.fromEntries(names.map((n) => [`${n}.txt`, delay()]));
+  const { app, events } = await labelApp(slow(files, delays));
+  for (const n of names) {
+    const h = app.assets.load(`game.text:${n}.txt`);
+    app.world.spawn([Label, { text: h }]);
+    await app.assets.settled();
+    app.step(1 / 60);
+  }
+  return { events, hash: worldHash(app.world).hash, delays };
+}
+
+test("with reads finishing out of order, events and the World Hash are the same every run", async () => {
+  const one = await shuffledRun(1);
+  const two = await shuffledRun(7);
+  expect(two.delays).not.toEqual(one.delays);
+  expect(two.events).toEqual(one.events);
+  expect(two.hash).toBe(one.hash);
+});
+
+test("loads take effect in Edit Mode without changing the World Hash", async () => {
+  const { app } = await labelApp(memoryAssetSource("game.files", { "a.txt": "a" }), "edit");
+  app.world.spawn([Label, { text: app.assets.load("game.text:a.txt") }]);
+  const before = worldHash(app.world).hash;
+  await app.assets.settled();
+  app.step(1 / 60);
+  expect(app.assets.get(1)).toBe("a");
+  expect(worldHash(app.world).hash).toBe(before);
+});
+
+/** A source whose reads finish after the given delays, in milliseconds, by path. */
+function slow(files: Record<string, string>, delays: Record<string, number>): AssetSource {
+  const inner = memoryAssetSource("game.files", files);
+  return {
+    ...inner,
+    read: async (path) => {
+      await new Promise((resolve) => setTimeout(resolve, delays[path] ?? 0));
+      return inner.read(path);
+    },
+  };
+}
+
+test("finished loads take effect in request order, whatever order their reads finish in", async () => {
+  const files = { "a.txt": "a", "b.txt": "b", "c.txt": "c" };
+  const { app, assets, events } = await appWith(
+    slow(files, { "a.txt": 30, "b.txt": 0, "c.txt": 15 }),
+  );
+  const handles = ["a", "b", "c"].map((n) => assets.load(`game.text:${n}.txt`));
+  expect(handles).toEqual([1, 2, 3]);
+  await assets.settled();
+  app.step(0);
+  expect(events).toEqual(["loaded 1", "loaded 2", "loaded 3"]);
+});
+
+test("a failed load reports why, at the start of a Step", async () => {
+  const { app, assets, events } = await appWith(memoryAssetSource("game.files", {}));
+  const missing = assets.load("game.text:missing.txt");
+  await assets.settled();
+  app.step(0);
+  expect(assets.info(missing)).toEqual({
+    ref: "game.text:missing.txt",
+    state: "failed",
+    error: 'No file "missing.txt".',
+  });
+  expect(events).toEqual(["failed 1"]);
+});
+
+test("reload replaces the data in place under the same Handle", async () => {
+  const files: Record<string, string> = { "a.txt": "old" };
+  const { app, assets, events } = await appWith({
+    id: "game.files",
+    prefix: "",
+    read: async (path) => new TextEncoder().encode(files[path]),
+  });
+  const a = assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+
+  files["a.txt"] = "new";
+  expect(assets.reload("game.text:a.txt")).toBe(a);
+  await assets.settled();
+  expect(assets.get(a)).toBe("old");
+  app.step(0);
+  expect(assets.get(a)).toBe("new");
+  expect(events).toEqual(["loaded 1", "reloaded 1"]);
+});
+
+test("settled waits for the Assets a loading Asset depends on, and theirs", async () => {
+  // Each file lists the Assets it depends on.
+  const list: AssetKind<number[]> = {
+    id: "game.list",
+    decode: (bytes, ctx) =>
+      new TextDecoder()
+        .decode(bytes)
+        .split(" ")
+        .filter(Boolean)
+        .map((ref) => ctx.load(ref)),
+  };
+  const files = { "a.txt": "game.list:b.txt", "b.txt": "game.list:c.txt", "c.txt": "" };
+  const { app, assets, events } = await appWith(
+    slow(files, { "a.txt": 5, "b.txt": 10, "c.txt": 5 }),
+    list,
+  );
+  assets.load("game.list:a.txt");
+  await assets.settled();
+  app.step(0);
+  expect(events).toEqual(["loaded 1", "loaded 2", "loaded 3"]);
+  expect(assets.get(1)).toEqual([2]);
+});
+
+test("release drops the data but keeps the Handle for the next load", async () => {
+  const { app, assets } = await appWith(memoryAssetSource("game.files", { "a.txt": "a" }));
+  const a = assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+
+  assets.release("game.text:a.txt");
+  expect(assets.info(a).state).toBe("released");
+  expect(assets.get(a)).toBeUndefined();
+
+  expect(assets.load("game.text:a.txt")).toBe(a);
+  await assets.settled();
+  app.step(0);
+  expect(assets.get(a)).toBe("a");
+});
+
+test("a release cancels a load still in flight", async () => {
+  const { app, assets, events } = await appWith(slow({ "a.txt": "a" }, { "a.txt": 5 }));
+  const a = assets.load("game.text:a.txt");
+  assets.release("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+  expect(assets.info(a).state).toBe("released");
+  expect(events).toEqual([]);
+});

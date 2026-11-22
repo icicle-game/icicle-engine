@@ -22,6 +22,8 @@ export interface Field<V> {
   read(words: Words, at: number): V;
   /** The item type of a fixed-length array, vector or matrix. */
   readonly of?: Field<unknown>;
+  /** The Asset Kind an `asset(kind)` field refers to. */
+  readonly asset?: string;
   /** Type-only: the JS value of this field. */
   readonly value?: V;
 }
@@ -287,6 +289,13 @@ export const ComponentKind: Kind<AnyComponent> = defineKind<AnyComponent>("icicl
       : `its version must be a positive integer, not ${version}`,
 });
 
+/** A value as JSON, with no Asset as null. */
+const asJson = (field: Field<unknown>, value: unknown): JsonValue => {
+  const { of } = field;
+  if (of) return (value as unknown[]).map((v) => asJson(of, v));
+  return field.asset !== undefined ? null : (value as JsonValue);
+};
+
 /**
  * JSON Schema 2020-12 of a value with these fields, titled `id`. Each field's `default` is what
  * all-zero words read as, the value an omitted field gets.
@@ -300,7 +309,7 @@ export function fieldsSchema(id: string, fields: Fields): JsonObject {
       u32: new Uint32Array(buffer),
       i32: new Int32Array(buffer),
     };
-    properties[name] = { ...field.json, default: field.read(zero, 0) as JsonValue };
+    properties[name] = { ...field.json, default: asJson(field, field.read(zero, 0)) };
   }
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",

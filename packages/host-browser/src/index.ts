@@ -1,3 +1,4 @@
+export { fetchAssetSource } from "./fetch-asset-source.ts";
 export {
   type ConnectOptions,
   connect,
