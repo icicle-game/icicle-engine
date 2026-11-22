@@ -10,6 +10,7 @@ import {
   relayWriteFile,
   takeRelayFile,
 } from "./test/relay-commands.ts";
+import { driveShowcaseDev, runShowcaseBuild } from "./test/showcase-commands.ts";
 
 // Default: the real GPU through ANGLE on Vulkan. WEBGPU_ADAPTER=swiftshader: Chromium's CPU fallback.
 // ANGLE must be on Vulkan or SwiftShader too: on its default GL backend, presenting a WebGPU canvas
@@ -67,6 +68,8 @@ const config: ViteUserConfig = defineConfig({
               closeRelayPage,
               runPhysicsPage,
               runProjectPage,
+              driveShowcaseDev,
+              runShowcaseBuild,
             },
           },
         },

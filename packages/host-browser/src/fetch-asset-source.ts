@@ -1,18 +1,21 @@
 import type { AssetSource } from "@icicle-engine/core";
 
+/** The bytes of the file at `url`, named `path` in errors; a missing file fails the read. */
+export async function fetchFile(url: URL, path: string): Promise<Uint8Array> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(
+      `"${path}" could not be fetched: ${response.status} ${response.statusText}`.trimEnd(),
+    );
+  }
+  // A server with an SPA fallback, like Vite's, answers a missing file with its page.
+  if (!/\.html?$/.test(path) && response.headers.get("content-type")?.startsWith("text/html")) {
+    throw new Error(`"${path}" could not be fetched: the server sent an HTML page`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 /** A read-only Asset Source mounted at the root that fetches each path relative to `base`, which ends with `/`. */
 export function fetchAssetSource(id: string, base: string | URL): AssetSource {
-  return {
-    id,
-    prefix: "",
-    read: async (path) => {
-      const response = await fetch(new URL(path, base));
-      if (!response.ok) {
-        throw new Error(
-          `"${path}" could not be fetched: ${response.status} ${response.statusText}`.trimEnd(),
-        );
-      }
-      return new Uint8Array(await response.arrayBuffer());
-    },
-  };
+  return { id, prefix: "", read: (path) => fetchFile(new URL(path, base), path) };
 }

@@ -1,0 +1,70 @@
+{
+  "format": "icicle.run@1",
+  "steps": [
+    {
+      "frame": 0,
+      "call": "world.get_components",
+      "params": { "entity": "crate-2", "components": ["icicle.Transform"] },
+      "expect": {
+        "components": {
+          "icicle.Transform": {
+            "translation": [{ "$gte": -100 }, { "$approx": [3.5, 0.001] }, { "$gte": -100 }]
+          }
+        }
+      }
+    },
+    {
+      "frame": 120,
+      "call": "world.get_components",
+      "params": { "entity": "crate-2", "components": ["icicle.Transform"] },
+      "expect": {
+        "components": {
+          "icicle.Transform": { "translation": [{ "$gte": -100 }, { "$lte": 2 }, { "$gte": -100 }] }
+        }
+      }
+    },
+    {
+      "frame": 120,
+      "call": "render.graph_snapshot",
+      "expect": {
+        "views": [{ "path": "icicle.forwardPlus" }, { "path": "icicle.2d" }],
+        "passes": [
+          { "id": "camera-0/cull", "culled": null },
+          { "id": "camera-0/shadow", "culled": null, "draws": { "$lte": 2 } },
+          { "id": "camera-0/prepass", "culled": null, "draws": { "$lte": 2 } },
+          {
+            "id": "camera-0/opaque",
+            "culled": null,
+            "draws": { "$lte": 3 },
+            "drawBuckets": {
+              "icicle.opaque/icicle.pbr/opaque": 1,
+              "icicle.opaque/icicle.toon/opaque": 1
+            }
+          },
+          {
+            "id": "camera-0/outline",
+            "culled": null,
+            "draws": { "$lte": 1 },
+            "drawBuckets": { "icicle.outline/icicle.toon/opaque": 1 }
+          },
+          { "id": "camera-0/composite", "culled": null },
+          { "id": "camera-1/spriteView", "culled": null },
+          { "id": "camera-1/cull", "culled": null },
+          {
+            "id": "camera-1/sprites",
+            "culled": null,
+            "draws": { "$lte": 1 },
+            "drawBuckets": { "icicle.transparent2d/icicle.unlit/mask": 1 }
+          },
+          { "id": "camera-1/composite", "culled": null }
+        ]
+      }
+    },
+    {
+      "frame": 120,
+      "call": "perf.read",
+      "params": { "names": ["icicle.render.instances", "icicle.render.sprites"] },
+      "expect": { "counters": { "icicle.render.instances": 7, "icicle.render.sprites": 1 } }
+    }
+  ]
+}

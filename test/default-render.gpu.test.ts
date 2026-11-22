@@ -114,6 +114,27 @@ test("an App of only the default Plugins renders a glTF #scene seen by a 3D Came
   await app.dispose();
 });
 
+test("perf.read counts the 3D instances and the Sprites that Extract hands the GPU", async () => {
+  const { app, client } = await start({ "cube.glb": await cubeGlb() });
+  cubeScene(app);
+  const { world } = app;
+  const sprite = () => world.spawn([Sprite, { size: [0.3, 0.3] }], [Transform, {}], [Sorting, {}]);
+  const [first] = [sprite(), sprite()];
+  await settle(app);
+  const counts = async () =>
+    (
+      await client.call("perf.read", {
+        names: ["icicle.render.instances", "icicle.render.sprites"],
+      })
+    ).counters;
+  expect(await counts()).toEqual({ "icicle.render.instances": 1, "icicle.render.sprites": 2 });
+
+  world.despawn(first);
+  app.step(1 / 60);
+  expect(await counts()).toEqual({ "icicle.render.instances": 1, "icicle.render.sprites": 1 });
+  await app.dispose();
+});
+
 test("a 2D Camera's textured Sprites draw over the 3D View beneath it, and under it once their orders swap", async () => {
   const [w, k] = [
     [255, 255, 255, 255],

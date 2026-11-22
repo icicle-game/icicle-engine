@@ -1,5 +1,5 @@
 import { AssetKindKind, AssetSourceKind, createApp, definePlugin } from "@icicle-engine/core";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { fetchAssetSource } from "./fetch-asset-source.ts";
 
 // The dev server rewrites a file's `new URL(…, import.meta.url)` to where it serves the file, not a directory's.
@@ -21,6 +21,18 @@ test("an App loads a PNG the dev server serves", async () => {
   const bytes = app.assets.get(png) as Uint8Array;
   expect([...bytes.subarray(1, 4)].map((c) => String.fromCharCode(c)).join("")).toBe("PNG");
   expect(bytes.length).toBe(70);
+});
+
+test("a server that answers a missing file with its HTML page fails the read, as for a 404", async () => {
+  const page = new Response("<!doctype html>", { headers: { "content-type": "text/html" } });
+  const fetching = vi.spyOn(globalThis, "fetch").mockResolvedValue(page);
+  try {
+    await expect(
+      fetchAssetSource("game.files", fixtures).read("hero.glb.import.json"),
+    ).rejects.toThrow('"hero.glb.import.json" could not be fetched: the server sent an HTML page');
+  } finally {
+    fetching.mockRestore();
+  }
 });
 
 test("a file the server does not have fails to read, with its status", async () => {

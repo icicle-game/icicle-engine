@@ -13,6 +13,8 @@ import type { World } from "./world.ts";
 
 /** What the Host running the App can do; engine code checks these instead of probing globals. */
 export interface Host {
+  /** Which Host this is, such as `browser` or `node`; `app.info` reports it. */
+  readonly name?: string;
   /** Whether memory can be shared between threads. */
   readonly sharedMemory: boolean;
   /** Whether the Host can start threads. */

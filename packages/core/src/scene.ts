@@ -25,7 +25,7 @@ import {
   type Scene,
   type SceneEntity,
 } from "./protocol-client.ts";
-import type { Registry } from "./registry.ts";
+import { closest, type Registry } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import { schema } from "./schema.ts";
 import type { World, WorldData } from "./world.ts";
@@ -298,15 +298,27 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
 export class SceneError extends Error {
   /** Like `entities[2].components.game.Health.hp`. */
   readonly path: string;
-  constructor(path: string, message: string) {
+  /** What the value could have been, closest first. */
+  readonly candidates?: readonly string[];
+  readonly hint?: string;
+  constructor(
+    path: string,
+    message: string,
+    extra: { candidates?: readonly string[]; hint?: string } = {},
+  ) {
     super(`${path} ${message}`);
     this.name = "SceneError";
     this.path = path;
+    Object.assign(this, extra);
   }
 }
 
-const fail = (path: string, message: string): never => {
-  throw new SceneError(path, message);
+const fail = (
+  path: string,
+  message: string,
+  extra?: { candidates?: readonly string[]; hint?: string },
+): never => {
+  throw new SceneError(path, message, extra);
 };
 export const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -365,7 +377,13 @@ export function decodeFields(
   if (!isObject(json)) return fail(path, "must be an object");
   const value: Record<string, unknown> = {};
   for (const [name, v] of Object.entries(json)) {
-    const field = fields[name] ?? fail(`${path}.${name}`, "is not a field");
+    const names = Object.keys(fields);
+    const field =
+      fields[name] ??
+      fail(`${path}.${name}`, "is not a field", {
+        candidates: closest(name, names),
+        hint: `Its fields are ${names.join(", ")}.`,
+      });
     value[name] = leaves(field, v, `${path}.${name}`);
   }
   return value;

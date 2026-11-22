@@ -12,6 +12,7 @@ import {
   GlobalTransform,
   type ObjectResource,
   objectResource,
+  PerfCounterKind,
   type Plugin,
   query,
   ResourceKind,
@@ -149,6 +150,11 @@ export const MeshRendererPlugin: Plugin = definePlugin({
     app
       .add(ComponentKind, MeshRenderer)
       .add(ResourceKind, MeshExtract)
+      .add(PerfCounterKind, {
+        id: "icicle.render.instances",
+        // Before GPU culling: every MeshRenderer whose Mesh and Materials are resident.
+        read: (app) => app.world.resource(MeshExtract)?.instances.entities ?? 0,
+      })
       .addSystems(Extract, [extractMeshRenderers]);
   },
 });

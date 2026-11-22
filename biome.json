@@ -12,7 +12,9 @@
         "useImportExtensions": "error",
         "noUndeclaredDependencies": {
           "level": "error",
-          "options": { "devDependencies": ["**/*.test.ts", "**/*.config.ts", "**/test/**"] }
+          "options": {
+            "devDependencies": ["**/*.test.ts", "**/*.config.ts", "**/test/**", "**/scripts/**"]
+          }
         }
       },
       "suspicious": { "noImportCycles": "error", "noExplicitAny": "error" },

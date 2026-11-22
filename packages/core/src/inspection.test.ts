@@ -130,6 +130,15 @@ test("app.info reports whether the App was built in Edit Mode or Play Mode", asy
   expect(await connect().client.call("app.info")).toEqual({ mode: "play" });
 });
 
+test("app.info names the Host the App runs on", async () => {
+  const host = { sharedMemory: false, threads: false, canBlock: false, coreBudget: 1 };
+  const app = createApp({ plugins: [InspectionPlugin], host: { ...host, name: "browser" } });
+  expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
+    mode: "play",
+    host: "browser",
+  });
+});
+
 function buildIssues(plugins: readonly PluginRef[]) {
   try {
     createApp({ plugins });

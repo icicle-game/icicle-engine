@@ -29,6 +29,7 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
   const root = resolve(options.root ?? ".");
   let spawned = 0;
   return {
+    name: "node",
     sharedMemory: options.sharedMemory ?? true,
     threads,
     canBlock: options.canBlock ?? true,

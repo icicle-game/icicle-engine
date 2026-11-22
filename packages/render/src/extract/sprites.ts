@@ -16,6 +16,7 @@ import {
   mat3x4f,
   type ObjectResource,
   objectResource,
+  PerfCounterKind,
   type Plugin,
   PostUpdate,
   query,
@@ -336,6 +337,11 @@ export const SpritePlugin: Plugin = definePlugin({
       .add(ComponentKind, Sprite)
       .add(ResourceKind, SortingLayers)
       .add(ResourceKind, SpritePool)
+      .add(PerfCounterKind, {
+        id: "icicle.render.sprites",
+        // Before GPU culling: every Sprite in the Sprite Pool.
+        read: (app) => app.world.resource(SpritePool)?.sorted.slots.length ?? 0,
+      })
       .addSystems(PostUpdate, [keys], { after: ["icicle.transform"] })
       .addSystems(Extract, [extract]);
   },
