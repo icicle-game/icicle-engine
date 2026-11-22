@@ -38,6 +38,32 @@ _Avoid_: Server, Native, Desktop
 在 Node Host 上由固定步长 Driver 推进 App 的一次运行，不需要浏览器或显示器。
 _Avoid_: Offline run, CI mode, Batch mode
 
+### 线程与数据驻留
+
+**App Thread**:
+App 所在的那个线程：持有 World 的结构、执行 Step，并独占所有不能跨线程共享的状态，如 GPU Session、物理世界和非 POD 数据。一个 App 只有一个 App Thread。
+_Avoid_: Main thread（浏览器页面主线程是另一回事）, Coordinator, Sim worker, Engine worker, Game thread
+
+**Executor**:
+在一次 Step 里按冻结的调度运行 System 的可替换部件。内置 Single-Thread Executor 和 Parallel Executor 两种，前者是参照实现，任何 Executor 跑出的结果都必须与它相同。
+_Avoid_: Scheduler, Runner, Dispatcher, Job system
+
+**Task Pool**:
+Parallel Executor 为一个 App 预先启动的一组 Worker，只在 Page 里的组件数据上运行 System，从不改变 World 的结构。
+_Avoid_: Worker pool, Thread pool, Job system
+
+**Pinned System**:
+只能在 App Thread 上运行的 System，因为它要访问不能跨线程共享的状态。
+_Avoid_: Main-thread system, Local system, Exclusive system（独占是另一回事：指运行时不与其他 System 并发）
+
+**Page**:
+存放组件数据的固定大小内存块；有共享内存时所有线程共享同一份，没有时只在 App Thread 上，布局相同。
+_Avoid_: Arena, Heap, Block, Chunk（chunk 是 ECS 存储里的概念）
+
+**Extract**:
+Step 末尾在 App Thread 上的阶段：渲染侧只在这里读取 World，把本帧需要的数据上传到 GPU 或复制成自己的对象。
+_Avoid_: Snapshot, Render sync, Render prep, Frame copy
+
 ### 游戏内容
 
 **Game**:
