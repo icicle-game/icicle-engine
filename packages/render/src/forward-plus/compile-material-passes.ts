@@ -40,12 +40,15 @@ function everyMaterial(model: ShadingModel): Material[] {
 /**
  * Compiles every Draw Bucket the Shading Models can fall into, in every forward+ Material Pass,
  * at every Capability Tier the adapter reaches, each on its own GPU Session; the gpu-node check
- * for engine and third-party Shading Models alike.
+ * for engine and third-party Shading Models alike. A pass a model takes part in only for some
+ * params, such as an outline of non-zero width, is compiled too.
  */
 export async function compileMaterialPasses(
   gpu: GPU,
-  models: readonly ShadingModel[],
+  shadingModels: readonly ShadingModel[],
 ): Promise<CompiledDrawBucket[]> {
+  // A Draw Bucket's program does not depend on params, so default params stand in for every set.
+  const models = shadingModels.map(({ participates: _, ...model }) => model);
   const probe = await createGpuSession(gpu);
   const top = probe.tier;
   probe.device.destroy();
