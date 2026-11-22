@@ -68,6 +68,27 @@ test.each([
   await app.dispose();
 });
 
+test.each([
+  ["multithread", isolated],
+  ["singlethread", plain],
+])("a box that falls asleep keeps the pose and rest of its last step (%s)", async (_, host) => {
+  const app = await started(host);
+  const boxes = boxesOverGround(app.world);
+  for (let i = 0; i < 240; i++) app.step(1 / 60);
+  const { jolt, bodyInterface } = app.world.resource(JoltWorld) as JoltPhysics;
+  for (const box of boxes) {
+    expect(awake(app.world, box)).toBe(false);
+    const id = new jolt.BodyID(app.world.get(box, PhysicsHandle)?.handle as number);
+    const p = bodyInterface.GetPosition(id);
+    jolt.destroy(id);
+    expect(app.world.get(box, Transform)?.translation).toEqual(
+      [p.GetX(), p.GetY(), p.GetZ()].map(Math.fround),
+    );
+    expect(app.world.get(box, Velocity)).toEqual({ linear: [0, 0, 0], angular: [0, 0, 0] });
+  }
+  await app.dispose();
+});
+
 /** The World Hash after the boxes fall for 240 steps. */
 async function fallenHash(host: Host, config: JsonObject = {}): Promise<string> {
   const app = await started(host, config);

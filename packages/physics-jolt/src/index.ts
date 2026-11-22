@@ -7,6 +7,7 @@ import {
   First,
   FixedTime,
   logger,
+  type MessageWriter,
   type ObjectResource,
   objectResource,
   opt,
@@ -22,10 +23,13 @@ import {
   Transform,
   world,
   write,
+  writeMessages,
 } from "@icicle-engine/core";
 import {
   Collider,
   ColliderFlags,
+  CollisionEnded,
+  CollisionStarted,
   ExternalForce,
   ExternalImpulse,
   Gravity,
@@ -37,8 +41,21 @@ import {
   Velocity,
 } from "@icicle-engine/physics";
 import type Jolt from "jolt-physics/wasm";
+import {
+  ADDED,
+  type CollectorParams,
+  collectorScript,
+  DEACTIVATED,
+  installCollector,
+  RECORD,
+} from "./collector.ts";
 
 type JoltModule = typeof Jolt;
+/** What the official builds have that their types leave out. */
+type JoltExtras = {
+  _webidl_malloc(bytes: number): number;
+  configureWorkerScripts(url: string, params: unknown): void;
+};
 
 /** What the Jolt Backend exposes for Jolt-only features; Systems that use it are Pinned. */
 export interface JoltPhysics {
@@ -69,6 +86,19 @@ export type JoltConfig = {
 
 /** Numbers kept per body: translation, rotation, linear and angular velocity. */
 const LAST = 13;
+/** How many contact and activation records one Physics Step keeps; more are dropped and counted. */
+const RECORDS = 16384;
+
+/** Two bodies in contact whose collision is reported, `a` < `b`. */
+interface Touch {
+  readonly a: Entity;
+  readonly b: Entity;
+  readonly flags: number;
+  /** Handles of a and b. */
+  readonly handles: readonly [number, number];
+  /** Contacts between their sub-shapes. */
+  contacts: number;
+}
 
 interface State extends JoltPhysics {
   readonly joltInterface: Jolt.JoltInterface;
@@ -96,6 +126,15 @@ interface State extends JoltPhysics {
   readonly q: Jolt.Quat;
   readonly v: Jolt.Vec3;
   readonly w: Jolt.Vec3;
+  readonly contacts: Jolt.ContactListenerJS;
+  readonly activation: Jolt.BodyActivationListenerJS;
+  readonly collector: CollectorParams;
+  /** By the two handles, lower first. */
+  readonly touching: Map<string, Touch>;
+  /** Pairs whose body this prepare removed; they end at the next writeback. */
+  readonly ended: Touch[];
+  /** Records dropped because a Physics Step had more than the buffer holds. */
+  dropped: number;
 }
 
 const Backend: ObjectResource<State> = objectResource<State>("icicle.jolt.Jolt", 1, {
@@ -186,7 +225,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
         ? await import("jolt-physics/wasm-multithread")
         : await import("jolt-physics/wasm")
     ).default;
-    const J = await init();
+    const J = (await init()) as JoltModule & JoltExtras;
     const workerThreads = !multithread
       ? 0
       : config.workerThreads === "auto"
@@ -218,10 +257,28 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       anyMoving,
       n,
     );
+    // Jolt threads load the collector as they start, which creating the JoltInterface does.
+    const contacts = new J.ContactListenerJS();
+    const activation = new J.BodyActivationListenerJS();
+    const records = J._webidl_malloc(4 + RECORDS * RECORD * 4);
+    const reports = J._webidl_malloc(config.maxBodies);
+    J.HEAPU32[records >> 2] = 0;
+    J.HEAPU8.fill(0, reports, reports + config.maxBodies);
+    const collector: CollectorParams = {
+      contacts: J.getPointer(contacts),
+      activation: J.getPointer(activation),
+      records,
+      capacity: RECORDS,
+      reports,
+    };
+    installCollector(J, collector);
+    if (multithread) J.configureWorkerScripts(collectorScript, collector);
     const joltInterface = new J.JoltInterface(settings);
     for (const o of [settings, anyMoving, staticLayer, movingLayer]) J.destroy(o);
 
     const physicsSystem = joltInterface.GetPhysicsSystem();
+    physicsSystem.SetContactListener(contacts);
+    physicsSystem.SetBodyActivationListener(activation);
     // Jolt lets resting bodies sink 2 cm by default; keep it under 1 cm.
     const tuning = physicsSystem.GetPhysicsSettings();
     tuning.mPenetrationSlop = 0.005;
@@ -255,6 +312,12 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       q: new J.Quat(),
       v: new J.Vec3(),
       w: new J.Vec3(),
+      contacts,
+      activation,
+      collector,
+      touching: new Map(),
+      ended: [],
+      dropped: 0,
     };
     world.insertResource(Backend, state);
   },
@@ -263,7 +326,9 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     if (!s) return;
     const J = s.jolt;
     for (const id of s.ids) if (id) J.destroy(id);
-    for (const o of [s.active, s.created, s.r, s.q, s.v, s.w, s.joltInterface]) J.destroy(o);
+    for (const o of [s.active, s.created, s.r, s.q, s.v, s.w, s.joltInterface, s.contacts])
+      J.destroy(o);
+    J.destroy(s.activation);
   },
 });
 
@@ -325,6 +390,13 @@ const prepare = system(
       s.ids[index] = s.entities[index] = undefined;
       s.handles.delete(entity);
       s.kinematic.delete(entity);
+      J.HEAPU8[s.collector.reports + index] = 0;
+      // Its collisions end now rather than whenever Jolt reports the contacts gone.
+      for (const [key, touch] of s.touching) {
+        if (!touch.handles.includes(handle)) continue;
+        s.touching.delete(key);
+        s.ended.push(touch);
+      }
       const row = handles.get(entity);
       if (row) row[0].handle = NO_BODY;
     }
@@ -377,7 +449,10 @@ const prepare = system(
       settings.mAngularVelocity = s.v;
       settings.mFriction = collider.friction;
       settings.mRestitution = collider.restitution;
-      settings.mIsSensor = (collider.flags & ColliderFlags.sensor) !== 0;
+      const sensor = (collider.flags & ColliderFlags.sensor) !== 0;
+      settings.mIsSensor = sensor;
+      // A Sensor also sees static and kinematic bodies.
+      settings.mCollideKinematicVsNonDynamic = sensor;
       settings.mLinearDamping = body.linearDamping;
       settings.mAngularDamping = body.angularDamping;
       settings.mGravityFactor = body.gravityScale;
@@ -399,6 +474,8 @@ const prepare = system(
       s.ids[index] = new J.BodyID(h);
       s.entities[index] = entity;
       s.handles.set(entity, h);
+      J.HEAPU8[s.collector.reports + index] =
+        collider.flags & (ColliderFlags.sensor | ColliderFlags.events);
       if (body.kind === "kinematic") s.kinematic.add(entity);
       handle.handle = h;
       s.last.set([...t.translation, ...t.rotation, ...vel.linear, ...vel.angular], index * LAST);
@@ -479,18 +556,97 @@ const step = system("icicle.jolt.step", { w: world() }, ({ w }) => {
   s.joltInterface.Step(w.resource(FixedTime).step, w.resource(PhysicsSettings).collisionSteps);
 });
 
+/** Turns the step's contact records into sorted Collision Messages; gives the bodies that fell asleep. */
+function collisions(
+  s: State,
+  started: MessageWriter<typeof CollisionStarted>,
+  ended: MessageWriter<typeof CollisionEnded>,
+): number[] {
+  const { HEAPU32, HEAPF32, HEAPU8 } = s.jolt;
+  const { records, capacity, reports } = s.collector;
+  const count = Atomics.exchange(HEAPU32, records >> 2, 0);
+  s.dropped += Math.max(0, count - capacity);
+  // Net contacts gained by each pair, and where its first new contact is.
+  const changes = new Map<string, { h1: number; h2: number; net: number; at: number }>();
+  const asleep: number[] = [];
+  for (let i = 0; i < Math.min(count, capacity); i++) {
+    const at = (records >> 2) + 1 + i * RECORD;
+    const [kind, h1, h2] = HEAPU32.subarray(at, at + 3) as unknown as [number, number, number];
+    if (kind === DEACTIVATED) {
+      asleep.push(h1);
+      continue;
+    }
+    const key = h1 < h2 ? `${h1} ${h2}` : `${h2} ${h1}`;
+    const change = changes.get(key) ?? { h1, h2, net: 0, at: -1 };
+    changes.set(key, change);
+    if (kind !== ADDED) {
+      change.net--;
+      continue;
+    }
+    change.net++;
+    if (change.at < 0) Object.assign(change, { h1, h2, at });
+  }
+
+  type XYZ = [number, number, number];
+  const xyz = (at: number, sign: number): XYZ => [
+    sign * (HEAPF32[at] as number),
+    sign * (HEAPF32[at + 1] as number),
+    sign * (HEAPF32[at + 2] as number),
+  ];
+  const starts: { a: Entity; b: Entity; point: XYZ; normal: XYZ; flags: number }[] = [];
+  const ends = s.ended.splice(0);
+  for (const [key, { h1, h2, net, at }] of changes) {
+    const touch = s.touching.get(key);
+    if (touch) {
+      touch.contacts += net;
+      if (touch.contacts <= 0) {
+        s.touching.delete(key);
+        ends.push(touch);
+      }
+      continue;
+    }
+    const e1 = s.entityOf(h1);
+    const e2 = s.entityOf(h2);
+    // Gone bodies' pairs already ended when they were removed.
+    if (net <= 0 || e1 === undefined || e2 === undefined) continue;
+    const flags =
+      ((HEAPU8[reports + (h1 & INDEX)] as number) | (HEAPU8[reports + (h2 & INDEX)] as number)) &
+      ColliderFlags.sensor;
+    const flip = e2 < e1 ? -1 : 1;
+    const [a, b] = flip > 0 ? [e1, e2] : [e2, e1];
+    s.touching.set(key, { a, b, flags, handles: [h1, h2], contacts: net });
+    starts.push({
+      a,
+      b,
+      // shortcut: with several new sub-shape contacts in one step, which one gives the point
+      // depends on thread timing; compound Colliders will need the pick made deterministic.
+      point: xyz(at + 3, 1),
+      normal: xyz(at + 6, flip),
+      flags,
+    });
+  }
+  const byPair = (x: { a: Entity; b: Entity }, y: { a: Entity; b: Entity }) =>
+    x.a - y.a || x.b - y.b;
+  for (const m of starts.sort(byPair)) started.write(m);
+  for (const { a, b, flags } of ends.sort(byPair)) ended.write({ a, b, flags });
+  return asleep;
+}
+
 const writeback = system(
   "icicle.jolt.writeback",
-  { s: res(Backend), bodies: query([read(RigidBody), write(Transform), write(Velocity)]) },
-  ({ s, bodies }) => {
+  {
+    s: res(Backend),
+    bodies: query([read(RigidBody), write(Transform), write(Velocity)]),
+    started: writeMessages(CollisionStarted),
+    ended: writeMessages(CollisionEnded),
+  },
+  ({ s, bodies, started, ended }) => {
+    const asleep = collisions(s, started, ended);
     const { jolt: J, bodyInterface: bi, active, r, q, v, w, last } = s;
-    active.clear();
-    s.physicsSystem.GetActiveBodies(J.EBodyType_RigidBody, active);
-    for (let i = 0; i < active.size(); i++) {
-      const id = active.at(i);
+    const writeBack = (id: Jolt.BodyID) => {
       const index = id.GetIndex();
       const row = bodies.get(s.entities[index] as Entity);
-      if (!row) continue;
+      if (!row) return;
       const [body, t, vel] = row;
       const o = index * LAST;
       if (body.kind === "dynamic") {
@@ -505,6 +661,12 @@ const writeback = system(
       vel.angular = [w.GetX(), w.GetY(), w.GetZ()];
       last.set(vel.linear, o + 7);
       last.set(vel.angular, o + 10);
-    }
+    };
+    active.clear();
+    s.physicsSystem.GetActiveBodies(J.EBodyType_RigidBody, active);
+    for (let i = 0; i < active.size(); i++) writeBack(active.at(i));
+    // Bodies that fell asleep in this step moved in it too; Jolt has stopped them.
+    for (const h of asleep)
+      if (s.entityOf(h) !== undefined) writeBack(s.ids[h & INDEX] as Jolt.BodyID);
   },
 );
