@@ -1,0 +1,84 @@
+import type { MeshData } from "./geometry-pool.ts";
+
+/** A Morph Target of a Mesh: per-vertex offsets, carried for deformation. */
+export interface BakedMorphTarget {
+  readonly name: string;
+  /** The default weight. */
+  readonly weight: number;
+  /** Per vertex: position offset xyz. */
+  readonly positions: Float32Array;
+  /** Per vertex: normal offset xyz. */
+  readonly normals?: Float32Array;
+}
+
+/**
+ * A Mesh's Baked Data: what the Geometry Pool takes, each Section's default Material, and the
+ * skin and Morph Target streams carried as the source had them.
+ */
+export interface BakedMesh extends MeshData {
+  readonly sections: readonly {
+    /** Reference string of the Section's default Material. */
+    readonly material: string;
+    readonly firstCluster: number;
+    readonly clusterCount: number;
+  }[];
+  /** Per vertex: four joint indices into the source skin's joint list. */
+  readonly joints?: Uint16Array;
+  /** Per vertex: four unorm16 joint weights. */
+  readonly weights?: Uint16Array;
+  /** The source skin: each joint's Scene Id in the source's Scene (null outside it), and its inverse bind matrix. */
+  readonly skin?: {
+    readonly joints: readonly (string | null)[];
+    /** Column-major 4×4 per joint. */
+    readonly inverseBindMatrices: Float32Array;
+  };
+  readonly morphTargets?: readonly BakedMorphTarget[];
+}
+
+const arrays = { Float32Array, Uint32Array, Uint16Array, Uint8Array };
+type ArrayName = keyof typeof arrays;
+interface StreamRef {
+  readonly $stream: ArrayName;
+  readonly length: number;
+}
+
+const pad4 = (n: number): number => Math.ceil(n / 4) * 4;
+
+// Layout: u32 header length, the header as JSON with each typed array replaced by a stream
+// reference, zero padding to 4 bytes, then every stream in header order, each padded to 4 bytes.
+export function encodeBakedMesh(mesh: BakedMesh): Uint8Array {
+  const streams: ArrayBufferView[] = [];
+  const header = new TextEncoder().encode(
+    JSON.stringify(mesh, (_, value: unknown) => {
+      if (!ArrayBuffer.isView(value)) return value;
+      streams.push(value);
+      const name = value.constructor.name as ArrayName;
+      return { $stream: name, length: (value as Uint8Array).length } satisfies StreamRef;
+    }),
+  );
+  const start = pad4(4 + header.length);
+  const out = new Uint8Array(streams.reduce((n, s) => n + pad4(s.byteLength), start));
+  new DataView(out.buffer).setUint32(0, header.length, true);
+  out.set(header, 4);
+  let at = start;
+  for (const s of streams) {
+    out.set(new Uint8Array(s.buffer, s.byteOffset, s.byteLength), at);
+    at += pad4(s.byteLength);
+  }
+  return out;
+}
+
+export function decodeBakedMesh(bytes: Uint8Array): BakedMesh {
+  const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
+  let at = pad4(4 + length);
+  // JSON.parse revives leaves before their parents, so streams come back in header order.
+  return JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length)), (_, value) => {
+    if (typeof value !== "object" || value === null || !("$stream" in value)) return value;
+    const { $stream, length } = value as StreamRef;
+    const ctor = arrays[$stream];
+    const byteLength = length * ctor.BYTES_PER_ELEMENT;
+    const copy = bytes.slice(at, at + byteLength);
+    at += pad4(byteLength);
+    return new ctor(copy.buffer, 0, length);
+  }) as BakedMesh;
+}

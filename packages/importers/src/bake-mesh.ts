@@ -14,16 +14,16 @@ export interface MeshSource {
   readonly sections: readonly MeshSourceSection[];
 }
 
-export interface BakedSection {
+export interface ClusteredSection {
   readonly material: string;
   readonly firstCluster: number;
   readonly clusterCount: number;
 }
 
-export interface BakedMesh {
+export interface ClusteredMesh {
   /** Axis-aligned bounding box: min xyz, max xyz. */
   readonly bounds: Float32Array;
-  readonly sections: readonly BakedSection[];
+  readonly sections: readonly ClusteredSection[];
   /** Per Cluster: vertexOffset, triangleOffset, vertexCount, triangleCount. */
   readonly clusters: Uint32Array;
   /** Per Cluster: bounding sphere center xyz and radius, normal cone axis xyz and cutoff. */
@@ -46,7 +46,7 @@ const maxClusterTriangles = 128;
 export async function bakeMesh(
   source: MeshSource,
   options: MeshBakeOptions = {},
-): Promise<BakedMesh> {
+): Promise<ClusteredMesh> {
   const vertexCount = source.positions.length / 3;
   for (const s of source.sections) {
     const bad = s.indices.find((i) => i >= vertexCount);
@@ -75,7 +75,7 @@ export async function bakeMesh(
   const clusterBounds = new Float32Array(clusters.length * 2);
   const clusterVertices = new Uint32Array(parts.reduce((n, p) => n + p.m.vertices.length, 0));
   const clusterTriangles = new Uint8Array(parts.reduce((n, p) => n + p.m.triangles.length, 0));
-  const sections: BakedSection[] = [];
+  const sections: ClusteredSection[] = [];
   let c = 0;
   let v = 0;
   let t = 0;

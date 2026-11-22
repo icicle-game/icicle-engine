@@ -1,6 +1,6 @@
 // biome-ignore-all lint/style/noNonNullAssertion: typed arrays are indexed within their lengths.
 import { expect, test } from "vitest";
-import { type BakedMesh, bakeMesh } from "./bake-mesh.ts";
+import { bakeMesh, type ClusteredMesh } from "./bake-mesh.ts";
 
 // A wavy n×n quad grid, so clusters get distinct normal cones.
 function grid(n: number): { positions: Float32Array; indices: Uint32Array } {
@@ -32,7 +32,7 @@ function canonicalTriangles(indices: ArrayLike<number>): string[] {
   return out.sort();
 }
 
-function clusterTriangles(mesh: BakedMesh, first: number, count: number): number[] {
+function clusterTriangles(mesh: ClusteredMesh, first: number, count: number): number[] {
   const out: number[] = [];
   for (let c = first; c < first + count; c++) {
     const [vertexOffset, triangleOffset, , triangleCount] = mesh.clusters.subarray(
@@ -96,7 +96,7 @@ test("each Cluster's bounding sphere holds its vertices and its normal cone hold
 test("baking the same source twice gives byte-identical streams", async () => {
   const { positions, indices } = grid(100);
   const source = { positions, sections: [{ material: "m", indices }] };
-  const bytes = (mesh: BakedMesh) =>
+  const bytes = (mesh: ClusteredMesh) =>
     [
       mesh.bounds,
       mesh.clusters,

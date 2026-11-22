@@ -48,6 +48,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       settings: schema.optional(json),
       dependencies: schema.optional(schema.array(schema.string())),
       subAssets: schema.optional(schema.array(schema.string())),
+      warnings: schema.optional(schema.array(schema.string())),
     }),
     handle({ ref }, app) {
       const store = storeOf(app);

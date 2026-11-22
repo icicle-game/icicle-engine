@@ -136,6 +136,8 @@ export interface InspectionMethods {
       dependencies?: string[] | undefined;
       /** The names after `#` of the other Assets its source file imports to. */
       subAssets?: string[] | undefined;
+      /** What the import lost or approximated. */
+      warnings?: string[] | undefined;
     };
   };
   "asset.importers": {

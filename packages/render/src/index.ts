@@ -42,6 +42,12 @@ export {
   type ShadingModelOptions,
 } from "./materials/shading-model.ts";
 export {
+  type BakedMesh,
+  type BakedMorphTarget,
+  decodeBakedMesh,
+  encodeBakedMesh,
+} from "./pools/baked-mesh.ts";
+export {
   type GeometryMesh,
   GeometryPool,
   geometryLibrary,
