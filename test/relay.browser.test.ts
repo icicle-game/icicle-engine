@@ -26,6 +26,7 @@ test("an agent outside the browser calls rpc.discover on an App in the page thro
   const { status, body } = await call("/__icicle/rpc/a", "rpc.discover");
   expect(status).toBe(200);
   expect(body.result?.methods?.map((m) => m.name)).toEqual([
+    "app.info",
     "fixture.host",
     "fixture.name",
     "log.read",

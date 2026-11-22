@@ -216,11 +216,17 @@ test("Schedule Report", async () => {
     contested(app, true);
     app
       .add(SystemSetKind, { id: "game.physics" })
-      .addSystems(FixedUpdate, [note("game.step", [])], { in: ["game.physics"] });
+      .addSystems(FixedUpdate, [system("game.step", {}, () => {}, { edit: "run" })], {
+        in: ["game.physics"],
+      })
+      .addSystems(Extract, [
+        note("game.extract", []),
+        system("game.debug", {}, () => {}, { edit: "skip" }),
+      ]);
   });
   expect(app.scheduleReport()).toMatchInlineSnapshot(`
     {
-      "hash": "6171447926844bca",
+      "hash": "eeec27214cc51f11",
       "schedules": [
         {
           "ambiguities": [],
@@ -242,6 +248,7 @@ test("Schedule Report", async () => {
             {
               "after": [],
               "before": [],
+              "edit": "run",
               "enabled": true,
               "exclusive": false,
               "id": "game.step",
@@ -290,6 +297,7 @@ test("Schedule Report", async () => {
             {
               "after": [],
               "before": [],
+              "edit": "skip",
               "enabled": true,
               "exclusive": false,
               "id": "game.readA",
@@ -305,6 +313,7 @@ test("Schedule Report", async () => {
             {
               "after": [],
               "before": [],
+              "edit": "skip",
               "enabled": true,
               "exclusive": false,
               "id": "game.readB",
@@ -321,6 +330,7 @@ test("Schedule Report", async () => {
             {
               "after": [],
               "before": [],
+              "edit": "skip",
               "enabled": true,
               "exclusive": false,
               "id": "game.writeA",
@@ -339,6 +349,7 @@ test("Schedule Report", async () => {
                 "game.readA",
               ],
               "before": [],
+              "edit": "skip",
               "enabled": true,
               "exclusive": false,
               "id": "game.writeB",
@@ -370,7 +381,36 @@ test("Schedule Report", async () => {
           "ambiguities": [],
           "conflicts": [],
           "id": "icicle.extract",
-          "systems": [],
+          "systems": [
+            {
+              "after": [],
+              "before": [],
+              "edit": "run",
+              "enabled": true,
+              "exclusive": false,
+              "id": "game.extract",
+              "overriddenBy": null,
+              "pinned": true,
+              "plugin": "game",
+              "read": [],
+              "sets": [],
+              "write": [],
+            },
+            {
+              "after": [],
+              "before": [],
+              "edit": "skip",
+              "enabled": true,
+              "exclusive": false,
+              "id": "game.debug",
+              "overriddenBy": null,
+              "pinned": true,
+              "plugin": "game",
+              "read": [],
+              "sets": [],
+              "write": [],
+            },
+          ],
         },
         {
           "ambiguities": [],

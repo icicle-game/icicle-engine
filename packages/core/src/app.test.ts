@@ -5,6 +5,7 @@ import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { AppBuildError, type BuildIssue } from "./registry.ts";
 import { ResourceKind, resource } from "./resource.ts";
+import { worldHash } from "./scene.ts";
 import {
   Extract,
   First,
@@ -632,5 +633,66 @@ test("a Step runs the main sequence in order, startup only in the first Step, an
     "game.in.last",
     "game.in.extract",
     "game.in.render",
+  ]);
+});
+
+test("in Edit Mode, Steps leave the World Hash unchanged: startup, fixed update and update Systems are skipped and time stands still", async () => {
+  const spawn = system("game.spawn", { w: world(), rng: resMut(Rng) }, ({ w, rng }) => {
+    w.spawn([Position, { x: random(rng) }]);
+  });
+  const move = system("game.move", { q: query([write(Position)]) }, ({ q }) => {
+    q.forEach((p) => {
+      p.x += 1;
+    });
+  });
+  const game = definePlugin({
+    name: "game",
+    build: (app) => {
+      app
+        .add(ComponentKind, Position)
+        .addSystems(Startup, [spawn])
+        .addSystems(FixedUpdate, [move])
+        .addSystems(Update, [system("game.spawnMore", spawn.params, spawn.run)]);
+    },
+    start({ world }) {
+      world.spawn([Position, { x: 1 }]);
+    },
+  });
+  const app = await started({ plugins: [game], mode: "edit" });
+  const before = worldHash(app.world).hash;
+  for (let i = 0; i < 100; i++) app.step(1 / 60);
+  expect(worldHash(app.world).hash).toBe(before);
+});
+
+test("in Edit Mode, a System's edit option overrides its Schedule's default: run in startup runs, skip in postUpdate does not", async () => {
+  const log: string[] = [];
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app
+        .addSystems(Startup, [
+          note("game.setup", log),
+          system("game.setupRender", {}, () => log.push("game.setupRender"), { edit: "run" }),
+        ])
+        .addSystems(Update, [note("game.play", log)])
+        .addSystems(PostUpdate, [
+          note("game.derive", log),
+          system("game.animate", {}, () => log.push("game.animate"), { edit: "skip" }),
+        ]);
+    },
+  });
+  const app = await started({ plugins: [game], mode: "edit" });
+  app.step(0);
+  app.step(0);
+  expect(log).toEqual(["game.setupRender", "game.derive", "game.derive"]);
+  const play = await started({ plugins: [game] });
+  log.length = 0;
+  play.step(0);
+  expect(log).toEqual([
+    "game.setup",
+    "game.setupRender",
+    "game.play",
+    "game.derive",
+    "game.animate",
   ]);
 });
