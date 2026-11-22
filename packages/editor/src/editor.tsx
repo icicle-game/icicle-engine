@@ -10,6 +10,7 @@ import { RunControls } from "./run-controls.tsx";
 import { type PickScene, SceneBar } from "./scene-bar.tsx";
 import { controlViewport } from "./viewport.ts";
 
+export { type LoggedCall, logCalls } from "./call-log.ts";
 export type { PickScene } from "./scene-bar.tsx";
 
 export interface EditorOptions {

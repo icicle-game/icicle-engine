@@ -7,6 +7,7 @@ import { decode } from "fast-png";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { electronTestArgs } from "./electron-test-args.ts";
 import { serveProject } from "./server.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
@@ -773,20 +774,3 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
     .poll(() => inPage(`document.querySelector("[role=alertdialog]")?.textContent`))
     .toContain("The Editor closed unexpectedly");
 }, 60_000);
-
-/**
- * Switches for a test run: no Chromium sandbox (it needs a setuid helper); the real GPU through
- * ANGLE on Vulkan, or with WEBGPU_ADAPTER=swiftshader Chromium's CPU fallback; and without a
- * display, headless with a real screen size (it is 1×1 otherwise).
- */
-function electronTestArgs(): string[] {
-  return [
-    "--no-sandbox",
-    ...(process.env.WEBGPU_ADAPTER === "swiftshader"
-      ? ["--use-angle=swiftshader", "--enable-unsafe-webgpu"]
-      : ["--use-angle=vulkan"]),
-    ...(process.env.DISPLAY
-      ? []
-      : ["--ozone-platform=headless", "--ozone-override-screen-size=1280,800"]),
-  ];
-}

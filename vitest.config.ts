@@ -79,6 +79,8 @@ const config: ViteUserConfig = defineConfig({
           name: "electron",
           environment: "node",
           include: ["packages/*/src/**/*.electron.test.ts"],
+          // Each file opens test/editor-project in an Editor, and they write the same files there.
+          fileParallelism: false,
           // Starting Electron and its first App Worker takes seconds on a cold machine.
           hookTimeout: 60_000,
           testTimeout: 30_000,
