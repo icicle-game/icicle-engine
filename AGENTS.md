@@ -12,6 +12,10 @@ All coding tasks load the `ponytail` skill.
 
 All coding tasks follow TDD.
 
+## Conventions
+
+@docs/conventions.md
+
 ## Agent skills
 
 ### Issue tracker
