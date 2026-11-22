@@ -170,6 +170,30 @@ test("render.set_highlight outlines a Sprite of a 2D View drawn over the 3D View
   await app.dispose();
 });
 
+test("a turned, off-center Sprite highlighted alone is outlined just as when highlighted along with a Mesh", async () => {
+  const { app, client, shot } = await start();
+  app.world.spawn(...camera2d({ order: 1, clear: "none" }));
+  const sprite = app.world.spawn(
+    [Sprite, { color: [0.2, 0.9, 0.3, 1], size: [0.1, 0.16], anchor: [0.2, 0.9] }],
+    [Transform, { translation: [-0.55, 0.2, 0], rotation: [0, 0, Math.sin(0.4), Math.cos(0.4)] }],
+    [Sorting, {}],
+  );
+  app.step(1 / 60);
+  const plain = await shot();
+  const cube = (await client.call("render.pick", { x: 48, y: 32 }))?.entity as number;
+  const outline = async (entities: number[]) => {
+    await client.call("render.set_highlight", { entities, color: [1, 0, 1, 1] });
+    return changed(plain, await shot());
+  };
+
+  const cubeOnly = new Set(await outline([cube]));
+  const both = await outline([sprite, cube]);
+  const spriteOnly = await outline([sprite]);
+  expect(spriteOnly.length).toBeGreaterThan(10);
+  expect(spriteOnly).toEqual(both.filter((i) => !cubeOnly.has(i)));
+  await app.dispose();
+});
+
 test("a Plugin that disables icicle.highlight through the Registry turns the outline off", async () => {
   const NoHighlight = definePlugin({
     name: "acme",
