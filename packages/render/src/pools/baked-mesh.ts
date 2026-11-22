@@ -26,6 +26,12 @@ export interface BakedMesh extends MeshData {
   readonly joints?: Uint16Array;
   /** Per vertex: four unorm16 joint weights. */
   readonly weights?: Uint16Array;
+  /** The source skin: each joint's Scene Id in the source's Scene (null outside it), and its inverse bind matrix. */
+  readonly skin?: {
+    readonly joints: readonly (string | null)[];
+    /** Column-major 4×4 per joint. */
+    readonly inverseBindMatrices: Float32Array;
+  };
   readonly morphTargets?: readonly BakedMorphTarget[];
 }
 

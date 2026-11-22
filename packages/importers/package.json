@@ -7,6 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@gltf-transform/core": "catalog:",
+    "@gltf-transform/extensions": "catalog:",
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/render": "workspace:^",
     "fast-png": "catalog:",

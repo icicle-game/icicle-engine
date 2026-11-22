@@ -189,6 +189,7 @@ export {
   SceneId,
   saveScene,
   sceneSchema,
+  shortestF32,
   type WorldHash,
   worldHash,
 } from "./scene.ts";

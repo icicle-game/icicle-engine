@@ -199,6 +199,28 @@ function decodeImage(bytes: Uint8Array): Image {
   return { width, height, data };
 }
 
+/** A PNG or JPEG as a Texture placed as a whole Texture Page, with mips, as 3D Materials sample it. */
+export function bakeWrappedTexture(
+  bytes: Uint8Array,
+  colorSpace: "srgb" | "linear",
+  sampler: SamplerKind,
+): Uint8Array {
+  const image = decodeImage(bytes);
+  const levels = wrapLevels(image, sampler.startsWith("nearest"), colorSpace === "srgb");
+  const size = Math.sqrt((levels[0] as Uint8Array).length / 4);
+  return encodeBakedTexture({
+    colorSpace,
+    usage: "wrap",
+    sampler,
+    sourceSize: [image.width, image.height],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width: size,
+    height: size,
+    levels,
+  });
+}
+
 /** PNG and JPEG images, decoded in pure JS so every Host imports the same pixels. */
 export const imageImporter: Importer<ImageSettings> = {
   id: "icicle.image",

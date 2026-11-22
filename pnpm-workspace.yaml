@@ -5,6 +5,8 @@ packages:
 # Every external version is written once, here.
 catalog:
   "@biomejs/biome": 2.6.8
+  "@gltf-transform/core": ^4.5.1
+  "@gltf-transform/extensions": ^4.5.1
   "@types/node": ^24.0.0
   "@vitest/browser-playwright": ^5.1.1
   "@webgpu/types": ^0.1.74
