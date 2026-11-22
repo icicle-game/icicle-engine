@@ -162,6 +162,10 @@ export interface InspectionMethods {
       ref: string;
       handle: number;
       state: "loading" | "ready" | "failed" | "released";
+      /** Counts the requests to load or reload it, and its releases. */
+      generation: number;
+      /** Whether the latest request has yet to take effect; until it does, `state` is the earlier result. */
+      pending: boolean;
       error?: string | undefined;
       /** For an imported Asset, the `id@version` of the Importer. */
       importer?: string | undefined;
@@ -173,6 +177,44 @@ export interface InspectionMethods {
       subAssets?: string[] | undefined;
       /** What the import lost or approximated. */
       warnings?: string[] | undefined;
+    };
+  };
+  "asset.changes": {
+    /** From the start by default. */
+    params: { since?: number | undefined };
+    result: {
+      /** Each load that took effect, in order: `generation` is the request's. */
+      events: {
+        ref: string;
+        handle: number;
+        generation: number;
+        event: "loaded" | "failed" | "reloaded";
+        error?: string | undefined;
+      }[];
+      cursor: number;
+    };
+  };
+  "asset.file": {
+    /** A source file's Asset Path, without a `#` name. */
+    params: { path: string };
+    /** Only `path` and no `assets` when no Importer claims the file. */
+    result: {
+      path: string;
+      /** The `id@version` of the Importer that claims it. */
+      importer?: string | undefined;
+      /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.json`, even ones the Importer rejects. */
+      settings?: JsonValue | undefined;
+      /** Why the import failed; it then lists no Assets. */
+      error?: string | undefined;
+      /** The Asset Paths the import read. */
+      dependencies?: string[] | undefined;
+      warnings?: string[] | undefined;
+      /** Every Asset it imports to, the file's own first if it has one; `state` only for those requested. */
+      assets: {
+        path: string;
+        kind: string;
+        state?: "loading" | "ready" | "failed" | "released" | undefined;
+      }[];
     };
   };
   "asset.importers": {
@@ -191,7 +233,16 @@ export interface InspectionMethods {
       }[];
     };
   };
-  "asset.reload": { params: { ref: string }; result: { handle: number } };
+  "asset.load": {
+    params: { ref: string };
+    /** `generation` is the latest request's: a new one, or the earlier one it found. */
+    result: { handle: number; generation: number };
+  };
+  "asset.reload": {
+    params: { ref: string };
+    /** `generation` is the request's, which asset.info and asset.changes report once it takes effect. */
+    result: { handle: number; generation: number };
+  };
   "asset.write": {
     /** A file's Asset Path, and its contents: JSON, written indented, or base64 bytes. */
     params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };

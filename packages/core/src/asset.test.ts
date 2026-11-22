@@ -48,7 +48,12 @@ test("a load takes effect at the start of the next Step, not when its read compl
   );
   const a = assets.load("game.text:a.txt");
   expect(a).toBe(1);
-  expect(assets.info(a)).toEqual({ ref: "game.text:a.txt", state: "loading" });
+  expect(assets.info(a)).toEqual({
+    ref: "game.text:a.txt",
+    state: "loading",
+    generation: 1,
+    pending: true,
+  });
 
   await assets.settled();
   expect(assets.info(a).state).toBe("loading");
@@ -288,6 +293,8 @@ test("a failed load reports why, at the start of a Step", async () => {
   expect(assets.info(missing)).toEqual({
     ref: "game.text:missing.txt",
     state: "failed",
+    generation: 1,
+    pending: false,
     error: 'No file "missing.txt".',
   });
   expect(events).toEqual(["failed 1"]);
@@ -394,6 +401,25 @@ test("reread decodes a ready Asset's source again without changing the Asset or 
   expect(await assets.reread(a)).toBe("hello");
   app.step(0);
   expect(assets.get(a)).toBe("uploaded");
-  expect(assets.info(a)).toEqual({ ref: "game.text:a.txt", state: "ready" });
+  expect(assets.info(a)).toEqual({
+    ref: "game.text:a.txt",
+    state: "ready",
+    generation: 1,
+    pending: false,
+  });
   expect(events).toEqual(["loaded 1"]);
+});
+
+test("the Assets keep the newest 1000 to 2000 changes; a cursor before them reads from the oldest kept", async () => {
+  const files = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${i}.txt`, ""]));
+  const { app } = await appWith(memoryAssetSource("game.files", files));
+  const assets = app.world.resource(AssetsResource) as AssetStore;
+  for (let i = 0; i < 2000; i++) assets.load(`game.text:${i}.txt`);
+  await assets.settled();
+  app.step(0);
+  const { events, cursor } = assets.changes(0);
+  expect(cursor).toBe(2000);
+  expect(events.length).toBe(1000);
+  expect(events[0]?.ref).toBe("game.text:1000.txt");
+  expect(assets.changes(1999).events.map((e) => e.ref)).toEqual(["game.text:1999.txt"]);
 });

@@ -1,5 +1,6 @@
 export { type App, type AppMode, type AppOptions, createApp, type RegistryReport } from "./app.ts";
 export {
+  type AssetChange,
   type AssetContext,
   AssetEvent,
   type AssetHandle,

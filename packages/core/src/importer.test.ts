@@ -199,6 +199,8 @@ test("asset.info shows the import behind an Asset, and a rewritten .import.json 
     ref: "game.text:a.txt#lines/0",
     handle: 1,
     state: "ready",
+    generation: 1,
+    pending: false,
     importer: "game.upper@1",
     settings: { suffix: "" },
     dependencies: ["a.txt"],
@@ -208,6 +210,8 @@ test("asset.info shows the import behind an Asset, and a rewritten .import.json 
     ref: "game.text:a.md",
     handle: 2,
     state: "ready",
+    generation: 1,
+    pending: false,
   });
 
   await client.call("asset.write", { path: "a.txt.import.json", json: { suffix: "!" } });
@@ -288,4 +292,92 @@ test("an import's warnings come back with its result and show in asset.info", as
   expect(await client.call("asset.info", { ref: "game.text:a.txt" })).toMatchObject({
     warnings: ["tabs became spaces"],
   });
+});
+
+/** Like `upper`, and also imports `#count`, the number of lines, of another kind. */
+const split: Importer<{ suffix: string }> = {
+  ...upper,
+  id: "game.split",
+  extensions: [".split"],
+  produces: ["game.text", "game.count"],
+  kindOf: (name) => (name === "count" ? "game.count" : "game.text"),
+  async import(ctx) {
+    const assets = await upper.import(ctx);
+    return { ...assets, count: utf8(String(Object.keys(assets).length - 1)) };
+  },
+};
+
+async function serving(files: Record<string, string>) {
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "game",
+        build(app) {
+          app.add(AssetSourceKind, memoryAssetSource("game.files", files));
+          app.add(AssetKindKind, text).add(ImporterKind, upper).add(ImporterKind, split);
+        },
+      }),
+    ],
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  return { app, client };
+}
+
+test("asset.file reads a source file's Import Settings and lists every Asset it imports to, with its kind and state", async () => {
+  const { app, client } = await serving({
+    "a.split": "ab\ncd",
+    "a.split.import.json": '{ "suffix": "!" }',
+  });
+  app.assets.load("game.text:a.split#lines/1");
+  await app.assets.settled();
+  app.step(0);
+  expect(await client.call("asset.file", { path: "./a.split" })).toEqual({
+    path: "a.split",
+    importer: "game.split@1",
+    settings: { suffix: "!" },
+    dependencies: ["a.split"],
+    assets: [
+      { path: "a.split", kind: "game.text" },
+      { path: "a.split#lines/0", kind: "game.text" },
+      { path: "a.split#lines/1", kind: "game.text", state: "ready" },
+      { path: "a.split#count", kind: "game.count" },
+    ],
+  });
+});
+
+test("asset.file gives Import Settings the Importer rejects, and why the import failed", async () => {
+  const { client } = await serving({ "a.txt": "ab", "a.txt.import.json": '{ "suffix": 1 }' });
+  expect(await client.call("asset.file", { path: "a.txt" })).toEqual({
+    path: "a.txt",
+    importer: "game.upper@1",
+    settings: { suffix: 1 },
+    error: 'Import Settings of "a.txt" are invalid: suffix must be a string.',
+    assets: [],
+  });
+});
+
+test("asset.file finds an import for each file an Importer claims, of the one kind it produces, and for no other file", async () => {
+  const { client } = await serving({ "b.txt": "x", "notes.md": "" });
+  expect(await client.call("asset.file", { path: "b.txt" })).toEqual({
+    path: "b.txt",
+    importer: "game.upper@1",
+    settings: { suffix: "" },
+    dependencies: ["b.txt"],
+    assets: [
+      { path: "b.txt", kind: "game.text" },
+      { path: "b.txt#lines/0", kind: "game.text" },
+    ],
+  });
+  expect(await client.call("asset.file", { path: "notes.md" })).toEqual({
+    path: "notes.md",
+    assets: [],
+  });
+  for (const path of ["../b.txt", "b.txt#lines/0"]) {
+    expect(await client.call("asset.file", { path }).catch((e) => e)).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "path",
+    });
+  }
 });

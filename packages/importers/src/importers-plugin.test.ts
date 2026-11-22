@@ -4,20 +4,24 @@ import {
   AssetSourceKind,
   ComponentKind,
   createApp,
+  createInspectionClient,
   definePlugin,
   type Entity,
   Hierarchy,
+  InspectionPlugin,
   importAsset,
   type MaterialMapper,
   MaterialMapperKind,
   memoryAssetSource,
   SceneInstance,
+  serveInspection,
   Transform,
   TransformPlugin,
 } from "@icicle-engine/core";
 import { MeshRenderer, RenderAssetsPlugin } from "@icicle-engine/render";
 import { encode as encodePng } from "fast-png";
 import { expect, test } from "vitest";
+import { gltfImporter } from "./gltf-importer.ts";
 import { imageImporter } from "./image-importer.ts";
 import { ImportersPlugin } from "./importers-plugin.ts";
 import { gltfPbrMapper } from "./material-mappers.ts";
@@ -120,4 +124,37 @@ test("a glTF's #scene spawns under a Scene Instance, its MeshRenderers referring
     ref: "icicle.mesh:tri.glb#mesh/Tri",
     state: "ready",
   });
+});
+
+test("asset.file lists a glTF's Assets, each of the kind its name begins with", async () => {
+  const doc = new Document();
+  const positions = doc
+    .createAccessor()
+    .setType("VEC3")
+    .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+    .setBuffer(doc.createBuffer());
+  const mesh = doc
+    .createMesh("Tri")
+    .addPrimitive(doc.createPrimitive().setAttribute("POSITION", positions));
+  doc.createScene().addChild(doc.createNode("Body").setMesh(mesh));
+  const files = { "tri.glb": await new WebIO().writeBinary(doc) };
+  const game = definePlugin({
+    name: "icicle.testScene",
+    requires: [InspectionPlugin, ImportersPlugin, RenderAssetsPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files)),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  app.assets.load("icicle.mesh:tri.glb#mesh/Tri");
+  await app.assets.settled();
+  app.step(0);
+  const client = createInspectionClient(serveInspection(app));
+  expect((await client.call("asset.file", { path: "tri.glb" })).assets).toEqual([
+    // The Mesh requested its Material.
+    { path: "tri.glb#material/default", kind: "icicle.material", state: "ready" },
+    { path: "tri.glb#mesh/Tri", kind: "icicle.mesh", state: "ready" },
+    { path: "tri.glb#scene", kind: "icicle.scene" },
+  ]);
+  expect(gltfImporter.kindOf?.("vrm")).toBe("icicle.vrm");
+  expect(gltfImporter.kindOf?.("texture/0/linear")).toBe("icicle.texture");
 });

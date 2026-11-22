@@ -1,5 +1,12 @@
 import { enumOf, type Field, type JsonValue, u32 } from "./component.ts";
-import { claimedImporters, type Importer, importAsset, MaterialMapperKind } from "./importer.ts";
+import {
+  claimedImporters,
+  type Importer,
+  type ImportResult,
+  importAsset,
+  importSettings,
+  MaterialMapperKind,
+} from "./importer.ts";
 import { type Message, message } from "./message.ts";
 import { defineKind, type Kind, type Registry } from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
@@ -121,6 +128,10 @@ export interface AssetInfo {
   /** The canonical reference string. */
   readonly ref: string;
   readonly state: AssetState;
+  /** Counts the requests to load or reload it, and its releases; each request's result carries its count. */
+  readonly generation: number;
+  /** Whether the latest request has yet to take effect; until it does, `state` is the earlier result. */
+  readonly pending: boolean;
   /** Why it failed. */
   readonly error?: string;
   /** For an imported Asset, the `id@version` of the Importer. */
@@ -168,13 +179,41 @@ export interface AssetStore extends Assets {
   write(path: string, bytes: Uint8Array): Promise<void>;
   /** The enabled Importers. */
   importers(): readonly Importer[];
+  /**
+   * Imports a source file afresh with the Importer of its longest claimed file ending, as loading
+   * its Assets would; undefined when no Importer claims it. `settings` is absent when the Import
+   * Settings cannot be read, `result` when the import failed.
+   */
+  importFile(file: string): Promise<
+    | {
+        importer: Importer;
+        settings?: unknown;
+        result?: ImportResult;
+        error?: string;
+      }
+    | undefined
+  >;
   /** Replaces a ready Asset's data in place, as an upload does to drop the CPU copy. */
   replace(handle: AssetHandle, data: unknown): void;
   /** Reads and decodes the Asset's source again, leaving the Asset as it is, as a new GPU device needs data an upload dropped. */
   reread(handle: AssetHandle): Promise<unknown>;
   /** Applies finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: "loaded" | "failed" | "reloaded" }[];
+  /** The loads that took effect from the `since` cursor on, and the cursor after them. */
+  changes(since: number): { events: AssetChange[]; cursor: number };
 }
+
+/** A load that took effect: the request of `generation` made the Asset `ref` loaded, failed or reloaded. */
+export interface AssetChange {
+  readonly ref: string;
+  readonly handle: AssetHandle;
+  readonly generation: number;
+  readonly event: "loaded" | "failed" | "reloaded";
+  readonly error?: string;
+}
+
+// shortcut: keeps only the newest 1k to 2k changes; a client further behind reads asset.info instead.
+const CHANGES_KEPT = 1000;
 
 interface Entry {
   readonly handle: AssetHandle;
@@ -187,6 +226,7 @@ interface Entry {
   imported: Imported;
   /** Raised by every new request, so an older request's result is ignored. */
   generation: number;
+  pending: boolean;
 }
 
 interface Request {
@@ -210,6 +250,9 @@ export function createAssets(registry: Registry): AssetStore {
   const byRef = new Map<string, Entry>();
   const requests: Request[] = [];
   const inflight = new Set<Promise<void>>();
+  const changes: AssetChange[] = [];
+  /** How many changes were dropped from the front; cursors count every change ever made. */
+  let dropped = 0;
 
   const parse = (ref: string) => {
     const { kind, path } = parseAssetRef(ref);
@@ -262,6 +305,7 @@ export function createAssets(registry: Registry): AssetStore {
   };
   const request = (entry: Entry, reload: boolean): void => {
     entry.generation++;
+    entry.pending = true;
     if (entry.state === "released") entry.state = "loading";
     const r: Request = { entry, generation: entry.generation, reload };
     requests.push(r);
@@ -300,6 +344,7 @@ export function createAssets(registry: Registry): AssetStore {
       error: undefined,
       imported: {},
       generation: 0,
+      pending: false,
     };
     entries.push(entry);
     byRef.set(canonical, entry);
@@ -326,6 +371,7 @@ export function createAssets(registry: Registry): AssetStore {
       const entry = byRef.get(parse(ref).ref);
       if (!entry) return;
       entry.generation++;
+      entry.pending = false;
       entry.state = "released";
       entry.data = entry.error = undefined;
       entry.imported = {};
@@ -334,8 +380,15 @@ export function createAssets(registry: Registry): AssetStore {
       while (inflight.size > 0) await Promise.all(inflight);
     },
     info(handle) {
-      const { ref, state, error, imported } = entryOf(handle);
-      return { ref, state, ...(error !== undefined && { error }), ...imported };
+      const { ref, state, generation, pending, error, imported } = entryOf(handle);
+      return {
+        ref,
+        state,
+        generation,
+        pending,
+        ...(error !== undefined && { error }),
+        ...imported,
+      };
     },
     get: (handle) => entryOf(handle).data,
     replace(handle, data) {
@@ -353,6 +406,20 @@ export function createAssets(registry: Registry): AssetStore {
     },
     canonical: (ref) => parse(ref).ref,
     importers: () => importers,
+    async importFile(file) {
+      const importer = importers
+        .flatMap((i) => i.extensions.filter((e) => file.endsWith(e)).map((e) => [e, i] as const))
+        .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+      if (!importer) return undefined;
+      const readFile = (path: string) => read(assetPath(path));
+      const settings = await importSettings(importer, file, readFile).catch(() => undefined);
+      try {
+        const result = await importAsset(importer, file, readFile, materialMappers);
+        return { importer, settings, result };
+      } catch (e) {
+        return { importer, settings, error: e instanceof Error ? e.message : String(e) };
+      }
+    },
     refs: () => entries.map((e) => e.ref),
     async list(prefix) {
       const lists = await Promise.all(
@@ -379,6 +446,7 @@ export function createAssets(registry: Registry): AssetStore {
           requests[kept++] = r;
           continue;
         }
+        entry.pending = false;
         if ("error" in outcome) {
           Object.assign(entry, {
             state: "failed",
@@ -392,9 +460,18 @@ export function createAssets(registry: Registry): AssetStore {
           Object.assign(entry, { state: "ready", data, error: undefined, imported });
           events.push({ asset: entry.handle, event: r.reload ? "reloaded" : "loaded" });
         }
+        const { ref, handle, generation, error } = entry;
+        const event = (events.at(-1) as (typeof events)[number]).event;
+        changes.push({ ref, handle, generation, event, ...(error !== undefined && { error }) });
       }
       requests.length = kept;
+      // Dropping in halves keeps applying O(1) on average.
+      if (changes.length >= 2 * CHANGES_KEPT) dropped += changes.splice(0, CHANGES_KEPT).length;
       return events;
+    },
+    changes(since) {
+      const from = Math.max(since, dropped);
+      return { events: changes.slice(from - dropped), cursor: dropped + changes.length };
     },
   };
   return store;
