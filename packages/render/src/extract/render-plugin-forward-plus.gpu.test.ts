@@ -102,11 +102,9 @@ async function start() {
   const crate = place("crate", 0);
   const barrel = place("barrel", 10);
   const client = createInspectionClient(serveInspection(app));
-  /** Steps twice once the Assets load, so the second frame draws with the pipelines the first requested. */
+  /** Steps once the Assets load; the App then stays paused. */
   const render = async () => {
     await app.assets.settled();
-    app.step(1 / 60);
-    await client.call("render.ready");
     app.step(1 / 60);
   };
   return { app, mesh, crate, barrel, render, client };
@@ -177,6 +175,9 @@ test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shadi
   app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   await render();
+  // The Graph Snapshot counts the Step's own draws, so that Step runs once its pipelines are ready.
+  await client.call("render.ready");
+  app.step(1 / 60);
 
   const { passes, pipelines } = await client.call("render.graph_snapshot");
   const buckets = (feature: string) => passes.find((p) => p.feature === feature)?.drawBuckets;
@@ -246,8 +247,6 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   const client = createInspectionClient(serveInspection(app));
   await app.assets.settled();
-  app.step(1 / 60);
-  await client.call("render.ready");
   app.step(1 / 60);
 
   expect(await client.call("render.pick", { x: 24, y: 16 })).toEqual({

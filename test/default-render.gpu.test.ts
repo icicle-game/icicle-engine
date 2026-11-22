@@ -138,6 +138,7 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it, and under
   const green = sprite([-0.25, 0.1], { color: [0.2, 0.9, 0.3, 0.6], size: [0.3, 0.3] });
   await settle(app);
   sprite([0.25, -0.1], { texture, size: [0.4, 0.2] });
+  // The Graph Snapshot counts the Step's own draws, so that Step runs once its pipelines are ready.
   app.step(1 / 60);
   await client.call("render.ready");
   app.step(1 / 60);
@@ -218,8 +219,6 @@ test("an App of only RenderPlugin and Path2dPlugin draws a Scene's Sprites whose
   );
   app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.scene.json") }]);
   await settle(app);
-  await client.call("render.ready");
-  app.step(1 / 60);
 
   const plugins = app.registryReport().plugins.map((p) => p.name);
   expect(plugins).toContain("icicle.assetResidency");
@@ -267,8 +266,6 @@ test("render.pick returns the topmost Sprite drawn at a pixel, and none where it
     texture,
     size: [0.4, 0.1],
   });
-  app.step(1 / 60);
-  await client.call("render.ready");
   app.step(1 / 60);
 
   const pickAt = async (x: number, y: number) =>

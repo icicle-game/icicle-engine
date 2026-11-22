@@ -88,11 +88,10 @@ async function start(path: string) {
   await app.start();
   // 5 m from the z = 0 plane, where a 1 m square spans about 15 pixels.
   app.world.spawn(...camera3d({ path }), [Transform, { translation: [0, 0, 5] }]);
+  app.step(1 / 60);
   const client = createInspectionClient(serveInspection(app));
-  /** Steps a frame and screenshots it. */
+  /** Screenshots the last Step's frame; the App stays paused. */
   const shot = async () => {
-    app.step(1 / 60);
-    await client.call("render.ready");
     const screenshot = await client.call("render.screenshot", {});
     return { ...screenshot, image: written.get(screenshot.path) as RgbaImage };
   };
@@ -189,6 +188,7 @@ test("a Debug Draw layer stays until it is set again: null clears it from the ne
   await client.call("render.debug_draw", { layer: "a", shapes: line(1) });
   const both = await hash();
   expect(new Set([plain, onlyB, both]).size).toBe(3);
+  app.step(1 / 60);
   expect(await hash()).toBe(both);
 
   await client.call("render.debug_draw", { layer: "a", shapes: null });
