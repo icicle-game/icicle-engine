@@ -229,7 +229,9 @@ test("a third-party Plugin replaces and disables forward+ and 2D Render Features
     build(app) {
       app
         .replace(RenderFeatureKind, "icicle.opaque", flat("acme.opaque", [0.5, 0, 0, 1]))
+        // The outline reads the shadow map too.
         .disable(RenderFeatureKind, "icicle.shadow")
+        .disable(RenderFeatureKind, "icicle.outline")
         .replace(RenderFeatureKind, "icicle.transparent2d", flat("acme.sprites", [0, 0, 0.25, 0.5]))
         .disable(RenderFeatureKind, "icicle.sprite.cull");
     },
