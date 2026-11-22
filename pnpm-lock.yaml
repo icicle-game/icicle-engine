@@ -409,6 +409,10 @@ importers:
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(vite@8.3.8(@types/node@24.19.2))
 
   packages/vite:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

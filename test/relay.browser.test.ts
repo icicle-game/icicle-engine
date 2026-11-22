@@ -1,18 +1,22 @@
 import type { IcicleOptions } from "@icicle-engine/vite";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { commands } from "vitest/browser";
+import type { RelayRoot } from "./relay-commands.ts";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
-    openRelayPage(apps: string[], options?: IcicleOptions): Promise<string>;
+    openRelayPage(apps: string[], options?: IcicleOptions, root?: RelayRoot): Promise<string>;
     relayCall(url: string, message: object): Promise<{ status: number; body: RpcResponse }>;
     relayPageWrite(path: string, text: string): Promise<string>;
-    closeRelayPage(): Promise<void>;
+    /** `null` removes the file or directory. */
+    relayWriteFile(root: RelayRoot, path: string, text: string | null): Promise<void>;
+    closeRelayPage(root?: RelayRoot): Promise<void>;
   }
 }
 
 interface RpcResponse {
-  readonly result?: { readonly methods?: readonly { readonly name: string }[] } & object;
+  readonly result?: unknown;
+  readonly error?: { readonly code: number; readonly data: { readonly kind: string } };
 }
 
 let base: string;
@@ -27,7 +31,8 @@ const call = (path: string, method: string) =>
 test("an agent outside the browser calls rpc.discover on an App in the page through the Relay", async () => {
   const { status, body } = await call("/__icicle/rpc/a", "rpc.discover");
   expect(status).toBe(200);
-  expect(body.result?.methods?.map((m) => m.name)).toEqual(
+  const { methods } = body.result as { methods: { name: string }[] };
+  expect(methods.map((m) => m.name)).toEqual(
     expect.arrayContaining(["fixture.host", "fixture.name", "rpc.discover"]),
   );
 });

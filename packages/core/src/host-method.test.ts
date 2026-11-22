@@ -1,0 +1,82 @@
+import { expect, test } from "vitest";
+import { createApp } from "./app.ts";
+import { hostMethods, serveHost } from "./host-method.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
+import { createInspectionClient, type HostApp, IcicleError } from "./protocol-client.ts";
+
+const created: HostApp[] = [];
+const methods = hostMethods({
+  apps: () => created,
+  project: () => {
+    throw new IcicleError("icicle.bad_state", "No Project.");
+  },
+  createApp: ({ appId, mode }) => {
+    const app = { appId, mode, game: "game.ts", generation: 0, status: "running" } as const;
+    created.push(app);
+    return app;
+  },
+});
+
+async function appSend() {
+  const app = createApp({ plugins: [InspectionPlugin] });
+  await app.start();
+  return serveInspection(app);
+}
+
+test("a client's endpoint answers Host Methods itself and passes every other method to its App", async () => {
+  const client = createInspectionClient(serveHost(methods, await appSend()));
+  expect(await client.call("host.create_app", { appId: "edit", mode: "edit" })).toMatchObject({
+    appId: "edit",
+  });
+  expect(await client.call("host.apps")).toContainEqual(expect.objectContaining({ appId: "edit" }));
+  expect(await client.call("app.info")).toEqual({ mode: "play" });
+});
+
+test("rpc.discover lists the Host Methods among the App's", async () => {
+  const client = createInspectionClient(serveHost(methods, await appSend()));
+  const names = (await client.call("rpc.discover")).methods.map((m) => m.name);
+  expect(names).toEqual(
+    expect.arrayContaining(["app.info", "host.apps", "host.create_app", "host.project"]),
+  );
+  expect(names).toEqual(names.toSorted());
+  const apps = (await client.call("rpc.discover")).methods.find((m) => m.name === "host.apps");
+  expect(apps).toMatchObject({ "x-icicle-effect": "read", "x-icicle-plugin": "icicle.host" });
+});
+
+test("a batch mixing Host Methods and App methods answers each in order", async () => {
+  const send = serveHost(methods, await appSend());
+  const batch = [
+    { jsonrpc: "2.0", id: 1, method: "host.create_app", params: { appId: "b", mode: "play" } },
+    { jsonrpc: "2.0", id: 2, method: "app.info" },
+    { jsonrpc: "2.0", method: "host.create_app", params: { appId: "c", mode: "play" } },
+  ];
+  expect(JSON.parse((await send(JSON.stringify(batch))) as string)).toEqual([
+    { jsonrpc: "2.0", id: 1, result: expect.objectContaining({ appId: "b" }) },
+    { jsonrpc: "2.0", id: 2, result: { mode: "play" } },
+  ]);
+  expect(created).toContainEqual(expect.objectContaining({ appId: "c" }));
+});
+
+test("an endpoint with no App answers only Host Methods", async () => {
+  const client = createInspectionClient(serveHost(methods));
+  expect((await client.call("rpc.discover")).methods.map((m) => m.name)).toEqual([
+    "host.apps",
+    "host.create_app",
+    "host.project",
+  ]);
+  await expect(client.call("app.info")).rejects.toMatchObject({
+    kind: "icicle.method_not_found",
+    hint: expect.stringMatching(/host.create_app/),
+  });
+});
+
+test("Host Methods check their params, and a read-only endpoint refuses the ones that are not read", async () => {
+  const client = createInspectionClient(serveHost(methods, undefined, { readOnly: true }));
+  await expect(client.call("host.create_app", { appId: "x", mode: "edit" })).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+  });
+  await expect(
+    createInspectionClient(serveHost(methods)).call("host.create_app", {} as never),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "appId" });
+  expect(await client.call("host.apps")).toEqual(created);
+});

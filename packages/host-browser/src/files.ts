@@ -1,0 +1,105 @@
+/** Host IO in the browser: the Project's files on the dev server. */
+import {
+  type AddressedPlugin,
+  AssetSourceKind,
+  definePlugin,
+  type HostFiles,
+  type Plugin,
+} from "@icicle-engine/core";
+
+export function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  // In chunks, so a large file does not overflow the argument list.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/** What an App Worker asks the page for: a write, or a listing of a directory, under the Project root. */
+export type FileRequest =
+  | { readonly op: "write"; readonly path: string; readonly base64: string }
+  | { readonly op: "list"; readonly path: string };
+
+/** The page's answer to one FileRequest. */
+interface FileReply {
+  readonly id: number;
+  readonly paths?: readonly string[];
+  readonly error?: string;
+}
+
+const asked = new Map<number, (reply: FileReply) => void>();
+let nextAsk = 0;
+let listening = false;
+
+/** Asks the page, from the App Worker, to do one FileRequest. */
+function askPage(request: FileRequest): Promise<readonly string[] | undefined> {
+  // A dedicated worker's global scope talks to the page like a MessagePort.
+  const scope = globalThis as unknown as MessagePort;
+  if (!listening) {
+    listening = true;
+    scope.addEventListener("message", ({ data }: MessageEvent<{ fileReply?: FileReply }>) => {
+      if (!data?.fileReply) return;
+      asked.get(data.fileReply.id)?.(data.fileReply);
+      asked.delete(data.fileReply.id);
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const id = ++nextAsk;
+    asked.set(id, ({ paths, error }) =>
+      error === undefined ? resolve(paths) : reject(new Error(error)),
+    );
+    scope.postMessage({ fileRequest: { id, ...request } });
+  });
+}
+
+const inside = (path: string): string => {
+  if (path.startsWith("/") || path.split("/").includes("..")) {
+    throw new RangeError(`"${path}" is outside the Project root.`);
+  }
+  return path;
+};
+
+/**
+ * The App Worker's files under the Project root that the dev server serves at `root`: reads fetch
+ * them, while writes and listings go through the page on to the dev server.
+ */
+export function workerFiles(root: string): HostFiles {
+  return {
+    async read(path) {
+      const response = await fetch(new URL(inside(path), root));
+      if (!response.ok) {
+        throw new Error(`"${path}" could not be fetched: ${response.status}`);
+      }
+      return new Uint8Array(await response.arrayBuffer());
+    },
+    write: async (path, bytes) =>
+      void (await askPage({ op: "write", path, base64: toBase64(bytes) })),
+    list: async (path) => [...((await askPage({ op: "list", path })) ?? [])],
+  };
+}
+
+/** Serves the Project's asset root `dir` as the Asset Source `icicle.project`; `root` is the Project's URL. */
+export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = definePlugin({
+  name: "icicle.project",
+  defaults: { root: "/", dir: "assets" },
+  build(app, { root, dir }) {
+    const files = workerFiles(root);
+    const under = (path: string) => `${dir}/${path}`;
+    app.add(AssetSourceKind, {
+      id: "icicle.project",
+      prefix: "",
+      read: (path) => files.read(under(path)),
+      write: (path, bytes) => files.write(under(path), bytes),
+      list: () => files.list(dir),
+    });
+  },
+});
+
+/** ProjectAssetsPlugin by address, so Task Pool Workers can import it again. */
+export const projectAssets = (root: string, dir: string): AddressedPlugin => ({
+  module: import.meta.url,
+  export: "ProjectAssetsPlugin",
+  config: { root, dir },
+  plugin: ProjectAssetsPlugin,
+});

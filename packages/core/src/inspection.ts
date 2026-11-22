@@ -1,7 +1,9 @@
 import type { App } from "./app.ts";
 import { assetMethods } from "./asset-methods.ts";
 import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
+import { pausedOf } from "./driver.ts";
 import {
+  type AnyMethod,
   type Connection,
   type InspectionMethod,
   InspectionMethodKind,
@@ -79,35 +81,48 @@ const discover = inspectionMethod({
     methods: app.registry
       .entries(InspectionMethodKind)
       .toSorted((a, b) => (a.id < b.id ? -1 : 1))
-      .map(({ id, plugin, value }) => {
-        const { properties = {}, required = [] } = value.params.json as {
-          properties?: Record<string, JsonObject>;
-          required?: string[];
-        };
-        return {
-          name: id,
-          summary: value.summary,
-          paramStructure: "by-name" as const,
-          params: Object.entries(properties).map(([name, s]) => ({
-            name,
-            required: required.includes(name),
-            schema: s,
-          })),
-          result: { name: "result", schema: value.result.json },
-          "x-icicle-effect": value.effect,
-          "x-icicle-plugin": plugin,
-        };
-      }),
+      .map(({ plugin, value }) => describeMethod(value, plugin)),
   }),
 });
 
+/** A method's entry in `rpc.discover`. */
+export function describeMethod(
+  method: Pick<AnyMethod, "id" | "summary" | "effect" | "params" | "result">,
+  plugin: string,
+): OpenRpcDocument["methods"][number] {
+  const { properties = {}, required = [] } = method.params.json as {
+    properties?: Record<string, JsonObject>;
+    required?: string[];
+  };
+  return {
+    name: method.id,
+    summary: method.summary,
+    paramStructure: "by-name" as const,
+    params: Object.entries(properties).map(([name, s]) => ({
+      name,
+      required: required.includes(name),
+      schema: s,
+    })),
+    result: { name: "result", schema: method.result.json },
+    "x-icicle-effect": method.effect,
+    "x-icicle-plugin": plugin,
+  };
+}
+
 const appInfo = inspectionMethod({
   id: "app.info",
-  summary: "Describes how the App was built: its mode, edit or play.",
+  summary:
+    "Describes the App: its mode, edit or play, and whether its Driver has paused it (absent when nothing drives it).",
   effect: "read",
   params: schema.object({}),
-  result: schema.object({ mode: schema.enum("edit", "play") }),
-  handle: (_, app) => ({ mode: app.mode }),
+  result: schema.object({
+    mode: schema.enum("edit", "play"),
+    paused: schema.optional(schema.boolean()),
+  }),
+  handle: (_, app) => {
+    const paused = pausedOf(app);
+    return paused === undefined ? { mode: app.mode } : { mode: app.mode, paused };
+  },
 });
 
 export interface ServeOptions {
@@ -180,7 +195,7 @@ export function serveInspection(app: App, { readOnly = false, notify }: ServeOpt
       notify && ((method, params) => notify(JSON.stringify({ jsonrpc: "2.0", method, params }))),
   };
 
-  const call = async (method: string, params: unknown): Promise<unknown> => {
+  return jsonRpc(async (method, params) => {
     if (app.stepping) {
       throw new IcicleError("icicle.busy", "The App is in the middle of a Step.", {
         hint: "Inspection Methods run between Steps; call them from outside Systems.",
@@ -193,29 +208,44 @@ export function serveInspection(app: App, { readOnly = false, notify }: ServeOpt
         hint: "Call rpc.discover to list every method.",
       });
     }
-    if (readOnly && m.effect !== "read") {
-      throw new IcicleError(
-        "icicle.forbidden",
-        `Method "${method}" is a ${m.effect} method, and this connection is read-only.`,
-      );
-    }
-    const mismatch = m.params.check(params, "");
-    if (mismatch) {
-      const where = mismatch.path ? `"${mismatch.path}"` : "params";
-      const message = `Invalid params: ${where} ${mismatch.message}.`;
-      throw new IcicleError("icicle.invalid_params", message, { path: mismatch.path });
-    }
     try {
-      return (await m.handle(params, app, connection)) ?? null;
-    } catch (e) {
-      if (e instanceof IcicleError) throw e;
-      const message = `Method "${method}" failed: ${e instanceof Error ? e.message : String(e)}`;
-      throw new IcicleError("icicle.method_failed", message);
+      return await runMethod(m, params, readOnly, () => m.handle(params, app, connection));
     } finally {
       if (m.effect !== "read") pollSubscriptions(app);
     }
-  };
+  });
+}
 
+/** Checks access and params, then runs `handle`; any error but an IcicleError becomes `icicle.method_failed`. */
+export async function runMethod(
+  m: Pick<AnyMethod, "id" | "effect" | "params">,
+  params: unknown,
+  readOnly: boolean,
+  handle: () => unknown,
+): Promise<unknown> {
+  if (readOnly && m.effect !== "read") {
+    throw new IcicleError(
+      "icicle.forbidden",
+      `Method "${m.id}" is a ${m.effect} method, and this connection is read-only.`,
+    );
+  }
+  const mismatch = m.params.check(params, "");
+  if (mismatch) {
+    const where = mismatch.path ? `"${mismatch.path}"` : "params";
+    const message = `Invalid params: ${where} ${mismatch.message}.`;
+    throw new IcicleError("icicle.invalid_params", message, { path: mismatch.path });
+  }
+  try {
+    return (await handle()) ?? null;
+  } catch (e) {
+    if (e instanceof IcicleError) throw e;
+    const message = `Method "${m.id}" failed: ${e instanceof Error ? e.message : String(e)}`;
+    throw new IcicleError("icicle.method_failed", message);
+  }
+}
+
+/** Answers JSON-RPC 2.0 messages, single or batched, by calling `call` for each request. */
+export function jsonRpc(call: (method: string, params: unknown) => Promise<unknown>): Send {
   /** The response to one request, or nothing for a notification. */
   const answer = async (request: unknown): Promise<object | undefined> => {
     const r = request as Record<string, unknown> | null;

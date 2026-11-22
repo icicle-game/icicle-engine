@@ -220,10 +220,87 @@ test("schema --without leaves a Plugin out", async () => {
   expect(Object.keys(JSON.parse(stdout).registry.components)).not.toContain("game.Counter");
 });
 
+/** Makes `dir` a Project: its Game re-exports the test Game; it has one asset and a start Scene. */
+async function project() {
+  await mkdir(join(dir, "src"));
+  await mkdir(join(dir, "assets", "scenes"), { recursive: true });
+  await writeFile(
+    join(dir, "src", "game.ts"),
+    `export { default } from ${JSON.stringify(game)};\n`,
+  );
+  await writeFile(join(dir, "assets", "a.txt"), "hello");
+  const scene = {
+    format: "icicle.scene@1",
+    components: { "game.Counter": 1 },
+    entities: [{ id: "a", components: { "game.Counter": { n: 5 } } }],
+  };
+  await writeFile(join(dir, "assets", "scenes", "main.scene.json"), JSON.stringify(scene));
+  const manifest = {
+    format: "icicle.project@1",
+    game: "src/game.ts",
+    assets: "assets",
+    startScene: "assets/scenes/main.scene.json",
+  };
+  await writeFile(join(dir, "icicle.json"), JSON.stringify(manifest));
+  return manifest;
+}
+
+test("run of a Project directory runs its Game with its asset root and start Scene", async () => {
+  await project();
+  const script = join(dir, "checks.run.json");
+  const listed = {
+    frame: 0,
+    call: "asset.list",
+    expect: { paths: ["a.txt", "scenes/main.scene.json"] },
+  };
+  await writeFile(script, JSON.stringify({ format: "icicle.run@1", steps: [listed] }));
+  const byProject = await icicle("run", dir, "--frames", "2", "--script", script);
+  expect(byProject.code).toBe(0);
+  const explicit = await icicle(
+    ...["run", join(dir, "src", "game.ts"), "--frames", "2", "--script", script],
+    ...[
+      "--assets",
+      join(dir, "assets"),
+      "--scene",
+      join(dir, "assets", "scenes", "main.scene.json"),
+    ],
+  );
+  expect(JSON.parse(byProject.stdout).worldHash).toBe(JSON.parse(explicit.stdout).worldHash);
+  expect(JSON.parse(byProject.stdout)).toMatchObject({ expects: [{ ok: true }] });
+});
+
+test("serve of a Project directory answers host.project with its Project Manifest", async () => {
+  const manifest = await project();
+  const url = await served(dir);
+  const { stdout } = await icicle("rpc", "--url", url, "host.project");
+  expect(JSON.parse(stdout)).toEqual(manifest);
+  const path = ".icicle/editor/play.scene.json";
+  await icicle("rpc", "--url", url, "scene.save", JSON.stringify({ path }));
+  expect(JSON.parse(await readFile(join(dir, path), "utf8"))).toMatchObject({
+    entities: [{ id: "a" }],
+  });
+});
+
+test("schema of a Project directory describes its Game", async () => {
+  await project();
+  const { stdout } = await icicle("schema", dir);
+  expect(Object.keys(JSON.parse(stdout).registry.components)).toContain("game.Counter");
+});
+
+test("a directory with an invalid Project Manifest exits 2", async () => {
+  await writeFile(join(dir, "icicle.json"), JSON.stringify({ format: "icicle.project@1" }));
+  const { code, stdout } = await icicle("run", dir);
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout)).toMatchObject({
+    errors: [{ kind: "icicle.invalid_input", path: "game" }],
+  });
+});
+
 /** Starts `icicle serve` over HTTP in a plain Node process and resolves to its endpoint. */
 async function served(...flags: string[]) {
   const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
-  const child = spawn(process.execPath, [bin, "serve", game, "--http", "127.0.0.1:0", ...flags]);
+  const target = flags[0] === dir ? (flags.shift() as string) : game;
+  const child = spawn(process.execPath, [bin, "serve", target, "--http", "127.0.0.1:0", ...flags]);
   children.push(child);
   let stderr = "";
   for await (const chunk of child.stderr) {

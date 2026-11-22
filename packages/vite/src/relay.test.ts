@@ -65,17 +65,20 @@ async function page() {
       await new Promise<void>((resolve) => waiters.push(resolve));
     }
   };
-  return { ws, send, next };
+  return { ws, send, next, inbox };
 }
 
-/** Announces apps and answers every request with the appId it was routed to, or `read-only:<appId>`. */
-async function pageWithApps(apps: string[]) {
+/**
+ * Announces apps, and whether it hosts the Project, and answers every request with the appId it
+ * was routed to (`host` for none), or `read-only:<appId>`.
+ */
+async function pageWithApps(apps: string[], host = false) {
   const p = await page();
-  p.send("icicle:apps", { apps });
+  p.send("icicle:apps", { apps, host });
   await expect.poll(() => listedApps()).toEqual(expect.arrayContaining(apps));
   void (async () => {
     for (;;) {
-      const { id, appId, message, readOnly } = await p.next("icicle:rpc");
+      const { id, appId = "host", message, readOnly } = await p.next("icicle:rpc");
       const { id: rpcId } = JSON.parse(message as string);
       const result = readOnly ? `read-only:${appId}` : appId;
       p.send("icicle:rpc", {
@@ -117,6 +120,29 @@ test("the Relay routes a request to the App named in the path, or else the lates
     result: "edit",
   });
   expect((await (await rpc("/__icicle/rpc")).json()).result).toBe("play");
+});
+
+test("with no App open, a request without appId goes to the page that hosts the Project", async () => {
+  expect((await rpc("/__icicle/rpc")).status).toBe(404);
+  await pageWithApps([], true);
+  await expect.poll(async () => (await rpc("/__icicle/rpc")).status).toBe(200);
+  expect((await (await rpc("/__icicle/rpc")).json()).result).toBe("host");
+});
+
+test("a change to code the Project's Game module imports reaches pages as icicle:game-changed instead of a reload", async () => {
+  await mkdir(join(root, "src"));
+  await writeFile(join(root, "src", "game.ts"), 'import { n } from "./n.ts";\nexport default n;\n');
+  await writeFile(join(root, "src", "n.ts"), "export const n = 1;\n");
+  await writeFile(join(root, "src", "other.ts"), "export const m = 1;\n");
+  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
+  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  const p = await page();
+  // Loading the Game, as an App Worker does, puts it and its imports in the module graph.
+  expect((await fetch(`${base}/src/game.ts`)).ok).toBe(true);
+  expect((await fetch(`${base}/src/other.ts`)).ok).toBe(true);
+  await writeFile(join(root, "src", "n.ts"), "export const n = 2;\n");
+  expect(await p.next("icicle:game-changed")).toEqual({ file: "src/n.ts" });
+  expect(p.inbox.filter((m) => m.type !== "connected")).toEqual([]);
 });
 
 test("an appId no page has announced gets -32001 with the known appIds", async () => {
@@ -168,6 +194,26 @@ async function write(path: string, text: string) {
 test("a page writes files under the Project root through the Relay", async () => {
   expect(await write("assets/scenes/main.scene.json", "{}")).toEqual({ id: 1 });
   expect(await readFile(join(root, "assets/scenes/main.scene.json"), "utf8")).toBe("{}");
+});
+
+async function list(dir: string) {
+  const p = await page();
+  p.send("icicle:list", { id: 2, dir });
+  return p.next("icicle:list");
+}
+
+test("a page lists the files under a directory of the Project root through the Relay", async () => {
+  await write("assets/scenes/main.scene.json", "{}");
+  await write("assets/a.png", "");
+  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.scene.json"] });
+  expect(await list("missing")).toEqual({ id: 2, paths: [] });
+  await symlink(dir, join(root, "link"));
+  for (const path of ["..", dir, "link"]) {
+    expect(await list(path)).toEqual({
+      id: 2,
+      error: expect.stringContaining("outside the Project root"),
+    });
+  }
 });
 
 test("a write that would leave the Project root is refused and writes nothing", async () => {

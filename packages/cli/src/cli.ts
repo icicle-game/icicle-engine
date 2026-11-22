@@ -13,6 +13,7 @@ import {
 import {
   exitCodeOf,
   loadGame,
+  projectInputs,
   type RunOptions,
   runHeadless,
   type ServeOptions,
@@ -61,7 +62,8 @@ function threads(text: string | undefined): number | undefined {
 
 function gameOf(positionals: string[]): string {
   const [game, ...extra] = positionals;
-  if (game === undefined) throw usage("Name the Game module, as in `icicle run game.ts`.");
+  if (game === undefined)
+    throw usage("Name the Game module or Project directory, as in `icicle run game.ts`.");
   if (extra.length > 0) throw usage(`Unexpected arguments after the Game: ${extra.join(" ")}.`);
   return game;
 }
@@ -297,7 +299,7 @@ async function rpc(args: string[], io: Io): Promise<number> {
 async function schema(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: appFlags });
   const { game, ...options } = appInputs(values, positionals);
-  const plugins = [InspectionPlugin, await loadGame(game)];
+  const plugins = [InspectionPlugin, await loadGame((await projectInputs({ game })).game)];
   const app = createApp(defined<AppOptions>({ plugins, ...options }));
   const client = createInspectionClient(serveInspection(app));
   const registry = await client.call("registry.schema");

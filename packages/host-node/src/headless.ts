@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -17,6 +17,9 @@ import {
   type LogLevel,
   loadScene,
   type PluginRef,
+  type ProjectManifest,
+  parseProjectManifest,
+  projectManifestFile,
   type RunScript,
   runScript,
   type Scene,
@@ -34,7 +37,10 @@ import { nodeHost } from "./node-host.ts";
 import { decodePng } from "./png.ts";
 
 export interface RunOptions {
-  /** The Game's Plugin, or the path of a module whose default export is it. */
+  /**
+   * The Game's Plugin, the path of a module whose default export is it, or a Project directory,
+   * whose asset root and start Scene are then the defaults of `assets` and `scene`.
+   */
   readonly game: AnyPlugin | string;
   /** A Scene, or the path of a Scene file, loaded before the first Step. */
   readonly scene?: Scene | string;
@@ -54,6 +60,8 @@ export interface RunOptions {
   readonly configure?: Readonly<Record<string, JsonObject>>;
   /** A directory served as the Asset Source `icicle.files`, mounted at the root. */
   readonly assets?: string;
+  /** The root of Host IO, such as `scene.save`'s path: the Project directory; the working directory by default. */
+  readonly root?: string;
   /** The GPU adapter; `software` (lavapipe) by default. */
   readonly gpu?: NodeGpuOptions["adapter"];
   /** A Run Script, or the path of one. */
@@ -153,6 +161,32 @@ export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
   }
 }
 
+/** The Project whose root is `dir`, or nothing when `dir` is not a directory. */
+export async function openProject(
+  dir: string,
+): Promise<{ readonly root: string; readonly manifest: ProjectManifest } | undefined> {
+  if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return undefined;
+  const manifest = parseProjectManifest(
+    await readJson<unknown>(join(dir, projectManifestFile), "Project Manifest"),
+  );
+  return { root: resolve(dir), manifest };
+}
+
+/** `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start Scene. */
+export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> {
+  const project = typeof inputs.game === "string" ? await openProject(inputs.game) : undefined;
+  if (!project) return inputs;
+  const { root, manifest } = project;
+  const scene = inputs.scene ?? (manifest.startScene && join(root, manifest.startScene));
+  return {
+    ...inputs,
+    game: join(root, manifest.game),
+    assets: inputs.assets ?? join(root, manifest.assets),
+    root: inputs.root ?? root,
+    ...(scene && { scene }),
+  };
+}
+
 /** What an App is built and started from. */
 export type AppInputs = Pick<
   RunOptions,
@@ -166,6 +200,7 @@ export type AppInputs = Pick<
   | "without"
   | "configure"
   | "assets"
+  | "root"
 >;
 
 /**
@@ -173,14 +208,27 @@ export type AppInputs = Pick<
  * it and loads the Scene.
  */
 export async function startApp(
-  { game, scene, seed = 0, executor, workers, gpu, mode, without, configure, assets }: AppInputs,
+  inputs: AppInputs,
   extra: readonly AddressedPlugin[] = [],
 ): Promise<App> {
+  const {
+    game,
+    scene,
+    seed = 0,
+    executor,
+    workers,
+    gpu,
+    mode,
+    without,
+    configure,
+    assets,
+    root,
+  } = await projectInputs(inputs);
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
   // Task Pool Workers import the roots again, so the Parallel Executor gets them by address. The
   // Game is addressed only then, so `auto` keeps a Headless run on the App Thread.
-  const root: PluginRef =
+  const gameRef: PluginRef =
     executor === "parallel" && typeof game === "string"
       ? { module: pathToFileURL(resolve(game)).href, plugin }
       : plugin;
@@ -189,9 +237,9 @@ export async function startApp(
       addressedInspectionPlugin,
       ...extra,
       ...(assets ? [assetDirectory(resolve(assets))] : []),
-      root,
+      gameRef,
     ],
-    host: nodeHost(gpu && { adapter: gpu }),
+    host: nodeHost({ ...(gpu && { adapter: gpu }), ...(root && { root }) }),
     configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
     ...(executor && { executor }),
     ...(workers && { workers }),

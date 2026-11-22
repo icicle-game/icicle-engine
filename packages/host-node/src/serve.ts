@@ -2,9 +2,17 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
-import { type Send, serveInspection } from "@icicle-engine/core";
-import { addressedDriver, pauseDriver } from "./driver.ts";
-import { type AppInputs, startApp } from "./headless.ts";
+import {
+  addressedDriver,
+  drive,
+  hostMethods,
+  IcicleError,
+  type Send,
+  serveHost,
+  serveInspection,
+  stopDriver,
+} from "@icicle-engine/core";
+import { type AppInputs, openProject, startApp } from "./headless.ts";
 
 export interface ServeOptions extends AppInputs {
   /** Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc` instead of stdio, which cannot push notifications; port 15710 by default, 0 picks a free one. */
@@ -27,23 +35,52 @@ export interface Serving {
 }
 
 /**
- * Starts the Game's App and serves its Inspection Protocol over stdio or local HTTP. Its Driver
- * starts paused: the App steps by `app.step`, or in real time after `app.resume`.
+ * Starts the Game's App and serves its Inspection Protocol over stdio or local HTTP, with the Host
+ * Methods `host.apps` and `host.project` (its one App is `main`). Its Driver starts paused: the App
+ * steps by `app.step`, or in real time after `app.resume`.
  */
 export async function serve(options: ServeOptions): Promise<Serving> {
   const app = await startApp(options, [addressedDriver]);
+  let paused = true;
+  const onPausedChange = (now: boolean) => {
+    paused = now;
+  };
+  drive(app, (frame) => setTimeout(() => frame(performance.now()), 1000 / 60), {
+    paused,
+    onPausedChange,
+  });
   const readOnly = options.readOnly ?? false;
   const dispose = () => {
-    pauseDriver(app);
+    stopDriver(app);
     return app.dispose();
   };
+  const project = typeof options.game === "string" ? await openProject(options.game) : undefined;
+  const game = typeof options.game === "string" ? options.game : options.game.name;
+  const host = hostMethods({
+    apps: () => [
+      {
+        appId: "main",
+        mode: app.mode,
+        game: project ? project.manifest.game : game,
+        generation: 0,
+        status: paused ? "paused" : "running",
+      },
+    ],
+    project: () => {
+      if (project) return project.manifest;
+      throw new IcicleError("icicle.bad_state", "The App was served from a Game, not a Project.", {
+        hint: "Serve a Project directory, one with icicle.json, to have a Project.",
+      });
+    },
+  });
   if (options.http) {
-    const send = serveInspection(app, { readOnly });
+    const send = serveHost(host, serveInspection(app, { readOnly }), { readOnly });
     return serveHttp(send, options.http.port ?? 15710, dispose);
   }
 
   const { input = process.stdin, output = process.stdout } = options;
-  const send = serveInspection(app, { readOnly, notify: (n) => output.write(`${n}\n`) });
+  const notify = (n: string) => output.write(`${n}\n`);
+  const send = serveHost(host, serveInspection(app, { readOnly, notify }), { readOnly });
   const lines = createInterface({ input, crlfDelay: Infinity });
   const closed = (async () => {
     // One message at a time, so responses come back in request order.

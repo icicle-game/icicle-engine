@@ -15,7 +15,7 @@ import {
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
-import { definePlugin } from "./plugin.ts";
+import { definePlugin, type Host, type HostFiles } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
 import { Rng } from "./time.ts";
@@ -239,13 +239,17 @@ test("a Scene that does not fit the App fails with where it is wrong, before the
 });
 
 function serve(...components: AnyComponent[]) {
+  return serveOn(undefined, ...components);
+}
+
+function serveOn(host: Host | undefined, ...components: AnyComponent[]) {
   const game = definePlugin({
     name: "game",
     build(app) {
       for (const c of components) app.add(ComponentKind, c);
     },
   });
-  const app = createApp({ plugins: [InspectionPlugin, game] });
+  const app = createApp({ plugins: [InspectionPlugin, game], ...(host && { host }) });
   return createInspectionClient(serveInspection(app));
 }
 
@@ -260,7 +264,7 @@ test("scene.save then scene.load in replace mode gives back the World Hash, here
   const saved = await client.call("world.hash");
   const { scene, uncovered } = await client.call("scene.save");
   expect(uncovered).toEqual([]);
-  expect(scene.entities.map((e) => e.id)).toEqual(["player", "~1"]);
+  expect(scene?.entities.map((e) => e.id)).toEqual(["player", "~1"]);
 
   await client.call("world.spawn_entity", { components: { "game.Health": {} } });
   const { entities } = await client.call("scene.load", { scene, mode: "replace" });
@@ -329,5 +333,47 @@ test("scene.schema describes this App's Scene files, with Entities as Scene Ids"
       },
       resources: { properties: { "icicle.Rng": { properties: { state: { type: "integer" } } } } },
     },
+  });
+});
+
+test("scene.save and scene.load take a Project path and go through the Host's files", async () => {
+  const files = new Map<string, Uint8Array>();
+  const hostFiles: HostFiles = {
+    read: async (path) => files.get(path) ?? Promise.reject(new Error(`No file "${path}".`)),
+    write: async (path, bytes) => void files.set(path, bytes),
+    list: async () => [...files.keys()],
+  };
+  const host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: true,
+    coreBudget: 1,
+    files: hostFiles,
+  };
+  const client = serveOn(host, Health);
+  await client.call("world.spawn_entity", { sceneId: "player", components: { "game.Health": {} } });
+  const saved = await client.call("world.hash");
+  const path = ".icicle/editor/play.scene.json";
+  expect(await client.call("scene.save", { path })).toEqual({ path, uncovered: [] });
+  const text = new TextDecoder().decode(files.get(path));
+  expect(JSON.parse(text)).toMatchObject({ format: "icicle.scene@1" });
+
+  await client.call("world.spawn_entity", { components: {} });
+  expect(await client.call("scene.load", { path, mode: "replace" })).toEqual({
+    entities: [expect.any(Number)],
+  });
+  expect(await client.call("world.hash")).toEqual(saved);
+
+  await expect(
+    client.call("scene.load", { path: "missing.json", mode: "replace" }),
+  ).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "path",
+  });
+  await expect(client.call("scene.load", { mode: "replace" })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+  });
+  await expect(serve(Health).call("scene.save", { path })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
   });
 });

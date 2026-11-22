@@ -1,4 +1,4 @@
-import type { Host, TaskWorker } from "@icicle-engine/core";
+import type { Host, HostFiles, TaskWorker } from "@icicle-engine/core";
 
 /**
  * What the browser scope the App Thread runs in can do; shared memory needs cross-origin isolation.
@@ -11,6 +11,7 @@ export function browserHost(
     readonly Worker?: unknown;
   },
   canvas?: { getContext(contextId: "webgpu"): GPUCanvasContext | null },
+  files?: HostFiles,
 ): Host {
   const isolated = scope.crossOriginIsolated;
   const { gpu } = scope.navigator;
@@ -25,6 +26,7 @@ export function browserHost(
     ...(gpu && { gpu }),
     ...(presentationTarget && { presentationTarget }),
     ...(threads && { spawnTaskWorker }),
+    ...(files && { files }),
   };
 }
 

@@ -69,8 +69,16 @@ export {
   type Words,
   zeroReadsAs,
 } from "./component.ts";
+export { addressedDriver, type DriveOptions, DriverPlugin, drive, stopDriver } from "./driver.ts";
 export type { Executor, ExecutorContext, ExecutorFactory } from "./executor.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
+export {
+  type HostHandlers,
+  type HostMethod,
+  type HostServeOptions,
+  hostMethods,
+  serveHost,
+} from "./host-method.ts";
 export {
   type ImportContext,
   type Importer,
@@ -109,6 +117,7 @@ export {
   type AppBuilder,
   definePlugin,
   type Host,
+  type HostFiles,
   importPlugin,
   type Plugin,
   type PluginAddress,
@@ -120,6 +129,7 @@ export {
   type TaskPort,
   type TaskWorker,
 } from "./plugin.ts";
+export { parseProjectManifest, projectManifestFile } from "./project.ts";
 export {
   type Applied,
   type AppliedOne,
@@ -129,6 +139,8 @@ export {
   type EntityInfo,
   type EntityRef,
   type ExecutorChoice,
+  type HostApp,
+  type HostAppsChanged,
   IcicleError,
   type IcicleErrorDetails,
   type InspectionClient,
@@ -136,6 +148,7 @@ export {
   type LogLevel,
   type LogRecord,
   type OpenRpcDocument,
+  type ProjectManifest,
   type RpcNotify,
   type Send,
   type WorldOp,

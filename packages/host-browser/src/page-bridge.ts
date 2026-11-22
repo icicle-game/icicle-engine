@@ -1,6 +1,18 @@
-/** The Page Bridge: the page main thread's side of every App Worker on the page. */
-import type { AppMode } from "@icicle-engine/core";
-import { IcicleError, type Send } from "@icicle-engine/core/protocol-client";
+/** The Page Bridge: the page main thread's side of every App Worker on the page, and their Host. */
+import {
+  type AppMode,
+  createInspectionClient,
+  type HostApp,
+  hostMethods,
+  IcicleError,
+  type ProjectManifest,
+  parseProjectManifest,
+  projectManifestFile,
+  type Scene,
+  type Send,
+  serveHost,
+} from "@icicle-engine/core";
+import { type FileRequest, toBase64 } from "./files.ts";
 
 export interface MountOptions {
   /** Names the App among the page's Apps; `main` by default. */
@@ -23,7 +35,34 @@ export interface MountedApp {
   dispose(): void;
 }
 
-const apps = new Map<string, { readonly worker: Worker; readonly inspect: boolean }>();
+interface Mounted {
+  /** Replaced by each rebuild. */
+  worker: Worker;
+  canvas: HTMLCanvasElement | undefined;
+  readonly inspect: boolean;
+  readonly mode: AppMode;
+  /** The URL the App Worker imports the Game from. */
+  readonly url: string;
+  /** The Game as `host.apps` names it. */
+  readonly game: string;
+  /** The Project's asset root, for an App the Host created. */
+  readonly assets: string | undefined;
+  readonly workers: number | undefined;
+  generation: number;
+  paused: boolean;
+  lastError?: string;
+}
+
+const apps = new Map<string, Mounted>();
+/** appIds whose App is still starting. */
+const starting = new Set<string>();
+/** What to do when each Worker stops: fail the calls still waiting on it. */
+const onStop = new WeakMap<Worker, Set<() => void>>();
+/** Every client that can take notifications, to tell of changes to the Apps. */
+const listeners = new Set<(message: string) => void>();
+let project:
+  | { readonly root: URL; readonly manifest: ProjectManifest; readonly options: ProjectOptions }
+  | undefined;
 
 /** Vite's HMR channel to the dev server, where the Relay is; absent in production builds. */
 const hot = (
@@ -34,137 +73,433 @@ const hot = (
     };
   }
 ).hot;
-/** The Relay's own client of each App; read-only when the Relay is. */
+/** The Relay's own client of each App, and of the Host alone under ""; read-only when the Relay is. */
 const relayClients = new Map<string, { readonly readOnly: boolean; readonly send: Send }>();
 
 interface RelayRequest {
   readonly id: number;
-  readonly appId: string;
+  /** Absent for the Host alone. */
+  readonly appId?: string;
   readonly message: string;
   readonly readOnly?: boolean;
 }
 
-/** Tells the Relay which Apps on this page it may route to. */
+/** Tells the Relay which Apps on this page it may route to, and whether the page is a Project's Host. */
 function announce(): void {
   const open = [...apps].filter(([, app]) => app.inspect).map(([appId]) => appId);
-  hot?.send("icicle:apps", { apps: open });
+  hot?.send("icicle:apps", { apps: open, host: project !== undefined });
 }
 
 hot?.on("vite:ws:connect", announce);
-hot?.on("icicle:rpc", async ({ id, appId, message, readOnly = false }: RelayRequest) => {
+/** Answers one Relay request; it may wait on the App, which may wait on the dev server. */
+async function answerRelay({ id, appId, message, readOnly = false }: RelayRequest): Promise<void> {
   try {
-    let client = relayClients.get(appId);
+    let client = relayClients.get(appId ?? "");
     if (client?.readOnly !== readOnly) {
       client = { readOnly, send: connect(appId, { readOnly }) };
-      relayClients.set(appId, client);
+      relayClients.set(appId ?? "", client);
     }
-    hot.send("icicle:rpc", { id, response: await client.send(message) });
+    hot?.send("icicle:rpc", { id, response: await client.send(message) });
   } catch (e) {
-    hot.send("icicle:rpc", { id, error: (e as Error).message });
+    hot?.send("icicle:rpc", { id, error: (e as Error).message });
   }
+}
+// Not awaited: Vite runs HMR listeners one at a time, and the App's answer may need a later event.
+hot?.on("icicle:rpc", (request: RelayRequest) => void answerRelay(request));
+
+let rebuildTimer: ReturnType<typeof setTimeout> | undefined;
+// The dev server saw the Project's Game code change: rebuild its Edit Apps once the edits settle.
+hot?.on("icicle:game-changed", () => {
+  clearTimeout(rebuildTimer);
+  rebuildTimer = setTimeout(() => {
+    for (const [appId, app] of apps) {
+      if (app.mode === "edit" && app.game === project?.manifest.game) {
+        rebuild(appId).catch(() => {});
+      }
+    }
+  }, 200);
 });
 
-const writes = new Map<number, (error: string | undefined) => void>();
-let nextWrite = 0;
-hot?.on("icicle:write", ({ id, error }: { id: number; error?: string }) => {
-  writes.get(id)?.(error);
-  writes.delete(id);
-});
+interface ServerReply {
+  readonly id: number;
+  readonly error?: string;
+  readonly paths?: readonly string[];
+}
+const asks = new Map<number, (reply: ServerReply) => void>();
+let nextAsk = 0;
+for (const event of ["icicle:write", "icicle:list"]) {
+  hot?.on(event, (reply: ServerReply) => {
+    asks.get(reply.id)?.(reply);
+    asks.delete(reply.id);
+  });
+}
+
+/** Asks the dev server to do one thing with the Project's files. */
+function askServer(event: string, data: object): Promise<ServerReply> {
+  if (!hot) {
+    return Promise.reject(
+      new Error("Only a page on the dev server can reach the Project's files."),
+    );
+  }
+  const id = ++nextAsk;
+  return new Promise((resolve, reject) => {
+    asks.set(id, (reply) =>
+      reply.error === undefined ? resolve(reply) : reject(new Error(reply.error)),
+    );
+    hot.send(event, { id, ...data });
+  });
+}
 
 /** Writes `data` to `path`, relative to the Project root, through the dev server's Relay. */
 export async function writeProjectFile(path: string, data: Uint8Array | string): Promise<void> {
-  if (!hot)
-    throw new Error(`Cannot write "${path}": only a page on the dev server can write files.`);
   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  let binary = "";
-  // In chunks, so a large file does not overflow the argument list.
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  await askServer("icicle:write", { path, base64: toBase64(bytes) });
+}
+
+/** Does what an App Worker asks of the Project's files, and answers it. */
+async function serveFiles(worker: Worker, request: FileRequest & { id: number }): Promise<void> {
+  const { id, op, path } = request;
+  try {
+    const reply =
+      op === "list"
+        ? await askServer("icicle:list", { dir: path })
+        : await askServer("icicle:write", { path, base64: request.base64 });
+    worker.postMessage({ fileReply: { id, paths: reply.paths } });
+  } catch (e) {
+    worker.postMessage({ fileReply: { id, error: (e as Error).message } });
   }
-  const id = ++nextWrite;
-  const error = await new Promise<string | undefined>((done) => {
-    writes.set(id, done);
-    hot.send("icicle:write", { id, path, base64: btoa(binary) });
+}
+
+export interface ProjectOptions {
+  /** The URL the dev server serves the Project root at; the page's origin by default. */
+  readonly root?: string | URL;
+  /** The canvas each App that `host.create_app` creates presents to; none by default. */
+  readonly canvas?: (appId: string) => HTMLCanvasElement | undefined;
+}
+
+/**
+ * Opens the Project the dev server serves: reads its Project Manifest, and makes this page its
+ * Host, where `host.create_app` builds Apps from its Game module and a change to the Game's code
+ * rebuilds its Edit Apps.
+ */
+export async function openProject(options: ProjectOptions = {}): Promise<ProjectManifest> {
+  const root = new URL(options.root ?? "/", location.href);
+  const url = new URL(projectManifestFile, root);
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new IcicleError("icicle.invalid_input", `No Project Manifest at ${url}.`, {
+      hint: `Serve a Project directory, one with ${projectManifestFile}, from the dev server.`,
+    });
+  }
+  const manifest = parseProjectManifest(await response.json());
+  project = { root, manifest, options };
+  announce();
+  return manifest;
+}
+
+/** Starts an App Worker and resolves once its App has started; if it fails, stops the Worker and rejects. */
+async function startWorker(
+  url: string,
+  options: {
+    inspect: boolean;
+    mode: AppMode;
+    paused: boolean;
+    assets?: string;
+    workers?: number;
+    canvas?: HTMLCanvasElement;
+  },
+): Promise<Worker> {
+  const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
+  worker.addEventListener("message", ({ data }) => {
+    if (data.fileRequest) void serveFiles(worker, data.fileRequest);
   });
-  if (error !== undefined) throw new Error(error);
+  const root = String(project?.root ?? new URL("/", location.href));
+  const reply = await new Promise<{ error?: string }>((resolve) => {
+    worker.onmessage = ({ data }) => data.fileRequest || resolve(data);
+    worker.onerror = (e) => resolve({ error: e.message || "the App Worker failed to load" });
+    const { canvas, ...start } = options;
+    const offscreen = canvas?.transferControlToOffscreen();
+    worker.postMessage(
+      { game: url, root, ...start, canvas: offscreen },
+      offscreen ? [offscreen] : [],
+    );
+  });
+  if (reply.error !== undefined) {
+    worker.terminate();
+    throw new Error(`The Game ${url} failed to start: ${reply.error}`);
+  }
+  return worker;
+}
+
+function stopWorker(worker: Worker): void {
+  worker.terminate();
+  for (const fail of onStop.get(worker) ?? []) fail();
+}
+
+/** A new port to the App in `worker`; calls still waiting when the Worker stops fail. */
+function openPort(worker: Worker, readOnly: boolean, notify?: (message: string) => void): Send {
+  const { port1, port2 } = new MessageChannel();
+  worker.postMessage({ readOnly, push: notify !== undefined }, [port2]);
+  const pending = new Map<number, { resolve(response?: string): void; reject(e: Error): void }>();
+  let next = 0;
+  port1.onmessage = ({
+    data,
+  }: MessageEvent<{ seq: number; response?: string } | { notification: string }>) => {
+    if ("notification" in data) return notify?.(data.notification);
+    pending.get(data.seq)?.resolve(data.response);
+    pending.delete(data.seq);
+  };
+  if (!onStop.has(worker)) onStop.set(worker, new Set());
+  onStop.get(worker)?.add(() => {
+    const gone = new IcicleError("icicle.bad_state", "The App stopped before it answered.");
+    for (const p of pending.values()) p.reject(gone);
+    pending.clear();
+  });
+  return (message) =>
+    new Promise((resolve, reject) => {
+      const seq = ++next;
+      pending.set(seq, { resolve, reject });
+      port1.postMessage({ seq, message });
+    });
+}
+
+/** The Page Bridge's own client of the App in `worker`. */
+const clientOf = (worker: Worker) => createInspectionClient(openPort(worker, false));
+
+const unknownApp = (appId: string) =>
+  new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is mounted.`, {
+    candidates: [...apps.keys()],
+  });
+
+function hostApp(appId: string, app: Mounted): HostApp {
+  const { mode, game, generation, paused, lastError } = app;
+  const status = paused ? "paused" : "running";
+  return { appId, mode, game, generation, status, ...(lastError !== undefined && { lastError }) };
+}
+
+const listApps = (): HostApp[] => [...apps].map(([appId, app]) => hostApp(appId, app));
+
+/** Tells the Relay and every listening client that the Apps changed. */
+function changed(): void {
+  announce();
+  const message = JSON.stringify({
+    jsonrpc: "2.0",
+    method: "host.apps_changed",
+    params: { apps: listApps() },
+  });
+  for (const notify of listeners) notify(message);
+}
+
+/** Follows the App Worker's pause and resume. */
+function watch(app: Mounted): void {
+  const { worker } = app;
+  worker.onmessage = ({ data }: MessageEvent<{ paused?: boolean }>) => {
+    if (app.worker !== worker || data.paused === undefined) return;
+    app.paused = data.paused;
+    changed();
+  };
+}
+
+async function mountAs(
+  url: string,
+  game: string,
+  { appId = "main", inspect = false, mode = "play", canvas, paused = false, workers }: MountOptions,
+  { scene, assets }: { scene?: unknown; assets?: string } = {},
+): Promise<MountedApp> {
+  if (apps.has(appId) || starting.has(appId)) {
+    throw new IcicleError("icicle.bad_state", `An App with appId "${appId}" is already mounted.`, {
+      hint: "Dispose it first.",
+    });
+  }
+  starting.add(appId);
+  let worker: Worker;
+  try {
+    worker = await startWorker(url, {
+      inspect,
+      mode,
+      paused,
+      ...(assets !== undefined && { assets }),
+      ...(workers !== undefined && { workers }),
+      ...(canvas && { canvas }),
+    });
+    if (scene !== undefined) {
+      const loading = clientOf(worker).call("scene.load", {
+        scene: scene as Scene,
+        mode: "replace",
+      });
+      await loading.catch((e) => {
+        stopWorker(worker);
+        throw e;
+      });
+    }
+  } finally {
+    starting.delete(appId);
+  }
+  const app: Mounted = {
+    worker,
+    canvas,
+    inspect,
+    mode,
+    url,
+    game,
+    assets,
+    workers,
+    generation: 0,
+    paused,
+  };
+  apps.set(appId, app);
+  watch(app);
+  changed();
+  return { appId, dispose: () => dispose(appId) };
 }
 
 /**
  * Starts the Game (a module whose default export is its Plugin) in a new App Worker and steps it
  * every animation frame; resolves once the App has started.
  */
-export async function mount(
-  game: string | URL,
-  { appId = "main", inspect = false, mode = "play", canvas, workers, paused }: MountOptions = {},
-): Promise<MountedApp> {
-  if (apps.has(appId)) throw new Error(`An App with appId "${appId}" is already mounted.`);
-  const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
-  apps.set(appId, { worker, inspect });
-  const dispose = () => {
-    worker.terminate();
-    apps.delete(appId);
-    relayClients.delete(appId);
-    announce();
-  };
-  const reply = await new Promise<{ error?: string }>((resolve) => {
-    worker.onmessage = ({ data }) => resolve(data);
-    worker.onerror = (e) => resolve({ error: e.message || "the App Worker failed to load" });
-    const offscreen = canvas?.transferControlToOffscreen();
-    worker.postMessage(
-      {
-        game: new URL(game, location.href).href,
-        inspect,
-        mode,
-        canvas: offscreen,
-        workers,
-        paused,
-      },
-      offscreen ? [offscreen] : [],
-    );
-  });
-  if (reply.error !== undefined) {
-    dispose();
-    throw new Error(`The Game ${game} failed to start: ${reply.error}`);
-  }
-  announce();
-  return { appId, dispose };
+export function mount(game: string | URL, options: MountOptions = {}): Promise<MountedApp> {
+  return mountAs(new URL(game, location.href).href, String(game), options);
 }
+
+function dispose(appId: string): void {
+  const app = apps.get(appId);
+  if (!app) return;
+  apps.delete(appId);
+  stopWorker(app.worker);
+  changed();
+}
+
+/** Builds the App anew from its Game module and carries its World over as a Scene. */
+async function rebuild(appId: string): Promise<HostApp> {
+  const app = apps.get(appId);
+  if (!app) throw unknownApp(appId);
+  if (!app.inspect) {
+    throw new IcicleError("icicle.bad_state", `The App "${appId}" was mounted without inspect.`, {
+      hint: "Only an App with the Inspection Protocol can carry its World over.",
+    });
+  }
+  const old = app.worker;
+  // The old App Worker owns the canvas, so the new one draws to a copy that replaces it.
+  const canvas = app.canvas?.cloneNode() as HTMLCanvasElement | undefined;
+  try {
+    const { scene } = await clientOf(old).call("scene.save");
+    const { mode, paused, assets, workers } = app;
+    const worker = await startWorker(app.url, {
+      inspect: true,
+      mode,
+      paused,
+      ...(assets !== undefined && { assets }),
+      ...(workers !== undefined && { workers }),
+      ...(canvas && { canvas }),
+    });
+    try {
+      await clientOf(worker).call("scene.load", { scene, mode: "replace" });
+      if (apps.get(appId) !== app || app.worker !== old) throw new Error("it changed meanwhile");
+    } catch (e) {
+      stopWorker(worker);
+      throw e;
+    }
+    app.worker = worker;
+    app.generation++;
+    delete app.lastError;
+    watch(app);
+    stopWorker(old);
+    if (canvas) app.canvas?.replaceWith(canvas);
+    app.canvas = canvas;
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    if (apps.get(appId) === app) {
+      app.lastError = reason;
+      changed();
+    }
+    throw new IcicleError(
+      "icicle.method_failed",
+      `Rebuilding "${appId}" failed, so it keeps running its earlier build: ${reason}`,
+    );
+  }
+  changed();
+  return hostApp(appId, app);
+}
+
+const noProject = () =>
+  new IcicleError("icicle.bad_state", "This page has no Project open.", {
+    hint: "Call openProject on the page first.",
+  });
+
+async function readScene(path: string, root: URL): Promise<unknown> {
+  const response = await fetch(new URL(path, root));
+  if (!response.ok) {
+    throw new IcicleError("icicle.invalid_params", `Cannot read the Scene "${path}".`, {
+      path: "scene",
+    });
+  }
+  return response.json();
+}
+
+const methods = hostMethods({
+  apps: listApps,
+  project: () => {
+    if (!project) throw noProject();
+    return project.manifest;
+  },
+  async createApp({ appId, mode, scene, paused = false }) {
+    if (!project) throw noProject();
+    const { root, manifest, options } = project;
+    const loaded = scene === undefined ? undefined : await readScene(scene, root);
+    const canvas = options.canvas?.(appId);
+    const url = String(new URL(manifest.game, root));
+    await mountAs(
+      url,
+      manifest.game,
+      { appId, inspect: true, mode, paused, ...(canvas && { canvas }) },
+      { scene: loaded, assets: manifest.assets },
+    );
+    return hostApp(appId, apps.get(appId) as Mounted);
+  },
+  disposeApp({ appId }) {
+    if (!apps.has(appId)) throw unknownApp(appId);
+    dispose(appId);
+    return null;
+  },
+  rebuildApp: ({ appId }) => rebuild(appId),
+});
 
 export interface ConnectOptions {
   /** Refuses `write` and `control` methods with `icicle.forbidden`. */
   readonly readOnly?: boolean;
-  /** Receives the App's JSON-RPC notifications; without it, the client cannot `rpc.subscribe`. */
+  /**
+   * Receives JSON-RPC notifications: the App's, and the Host's `host.apps_changed`; without it,
+   * the client cannot `rpc.subscribe`.
+   */
   readonly notify?: ((message: string) => void) | undefined;
 }
 
-/** A new client of the App mounted as `appId`, on a port of its own. */
-export function connect(appId: string, { readOnly = false, notify }: ConnectOptions = {}): Send {
-  const app = apps.get(appId);
-  if (!app) {
-    throw new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is mounted.`, {
-      candidates: [...apps.keys()],
-    });
+/**
+ * A new client, on a port of its own, of the App mounted as `appId`, or of the Host alone without
+ * one. Either way it can call the Host Methods; an App's client follows it through rebuilds.
+ */
+export function connect(appId?: string, { readOnly = false, notify }: ConnectOptions = {}): Send {
+  let send: Send | undefined;
+  if (appId !== undefined) {
+    const app = apps.get(appId);
+    if (!app) throw unknownApp(appId);
+    if (!app.inspect) {
+      throw new IcicleError("icicle.forbidden", `The App "${appId}" was mounted without inspect.`, {
+        hint: "Mount it with { inspect: true } to open the Inspection Protocol.",
+      });
+    }
+    let worker: Worker | undefined;
+    let port: Send | undefined;
+    send = (message) => {
+      const current = apps.get(appId);
+      if (!current) return Promise.reject(unknownApp(appId));
+      if (current.worker !== worker || !port) {
+        worker = current.worker;
+        port = openPort(worker, readOnly, notify);
+      }
+      return port(message);
+    };
   }
-  if (!app.inspect) {
-    throw new IcicleError("icicle.forbidden", `The App "${appId}" was mounted without inspect.`, {
-      hint: "Mount it with { inspect: true } to open the Inspection Protocol.",
-    });
-  }
-  const { port1, port2 } = new MessageChannel();
-  app.worker.postMessage({ readOnly, push: notify !== undefined }, [port2]);
-  const pending = new Map<number, (response: string | undefined) => void>();
-  let next = 0;
-  port1.onmessage = ({
-    data,
-  }: MessageEvent<{ seq: number; response?: string } | { notification: string }>) => {
-    if ("notification" in data) return notify?.(data.notification);
-    pending.get(data.seq)?.(data.response);
-    pending.delete(data.seq);
-  };
-  return (message) =>
-    new Promise((resolve) => {
-      const seq = ++next;
-      pending.set(seq, resolve);
-      port1.postMessage({ seq, message });
-    });
+  if (notify) listeners.add(notify);
+  return serveHost(methods, send, { readOnly });
 }
