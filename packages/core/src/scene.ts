@@ -1,3 +1,4 @@
+import { type AssetHandle, type AssetStore, AssetsResource } from "./asset.ts";
 import {
   type AnyComponent,
   type Component,
@@ -92,22 +93,31 @@ const zeroWords = (bytes: number): Words => {
   };
 };
 
-/** The words of a POD value with every Entity mapped through `rank`. */
+/** The words of a POD value with its leaves mapped through `leaf`. */
 function podBytes(
   fields: Fields,
   layout: Layout,
   value: unknown,
-  rank: (e: Entity) => number,
+  leaf: (field: Field<unknown>, value: unknown) => unknown,
 ): Uint8Array {
   const words = zeroWords(layout.size);
   for (const [name, field] of Object.entries(fields)) {
-    const v = mapLeaves(field, (value as Record<string, unknown>)[name], (f, x) =>
-      f === entity ? rank(x as Entity) : x,
-    );
+    const v = mapLeaves(field, (value as Record<string, unknown>)[name], leaf);
     field.write(words, (layout.offsets[name] as number) / 4, v);
   }
   return new Uint8Array(words.u32.buffer);
 }
+
+/** The App's Assets, which turn Asset Handles into reference strings and back. */
+export const assetsOf = (w: WorldData): AssetStore => {
+  const assets = w.registry.entries(ResourceKind).some((e) => e.value === AssetsResource)
+    ? w.resource(AssetsResource)
+    : undefined;
+  if (!assets) throw new Error("This World has no Assets, so it cannot resolve Asset Handles.");
+  return assets;
+};
+export const refOf = (w: WorldData, handle: AssetHandle): string | null =>
+  handle === 0 ? null : assetsOf(w).info(handle).ref;
 
 /** The World Hash and the ids of what it cannot cover. */
 export interface WorldHash {
@@ -134,9 +144,19 @@ export function worldHash(world: World): WorldHash {
     number(bytes.length);
     h.bytes(bytes);
   };
+  // An Asset counts by its reference string, so the hash does not depend on Handle allocation order.
+  const refs: string[] = [];
+  const leaf = (f: Field<unknown>, x: unknown) => {
+    if (f === entity) return rank(x as Entity);
+    if (f.asset === undefined) return x;
+    refs.push(refOf(w, x as AssetHandle) ?? "");
+    return 0;
+  };
   const value = (x: AnyComponent | AnyResource, v: unknown) => {
-    if (!x.object) h.bytes(podBytes(x.fields, x.layout, v, rank));
-    else text(JSON.stringify(v === undefined ? null : x.serialize?.save(v)));
+    if (x.object) return text(JSON.stringify(v === undefined ? null : x.serialize?.save(v)));
+    refs.length = 0;
+    h.bytes(podBytes(x.fields, x.layout, v, leaf));
+    for (const ref of refs) text(ref);
   };
 
   number(components.length);
@@ -218,7 +238,13 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
       field.write(words, 0, value);
       if (!refersToEntities(field) && words.u32.every((word) => word === 0)) continue;
       out[name] = mapLeaves(field, value, (f, leaf) =>
-        f === entity ? idOf(leaf as Entity) : f === f32 ? shortestF32(leaf as number) : leaf,
+        f === entity
+          ? idOf(leaf as Entity)
+          : f.asset !== undefined
+            ? refOf(w, leaf as AssetHandle)
+            : f === f32
+              ? shortestF32(leaf as number)
+              : leaf,
       ) as JsonValue;
     }
     return out;
@@ -275,17 +301,26 @@ export const sceneIdPattern: RegExp = /^[A-Za-z0-9_.:/-]+$/;
 
 /**
  * Checks the JSON of a value with these fields and returns the value to write; fields it leaves
- * out stay out. `entityOf` turns each Entity leaf into the Entity to write. Throws SceneError.
+ * out stay out. `entityOf` turns each Entity leaf into the Entity to write; `assetOf`, when
+ * given, turns each Asset leaf, a reference string of the field's Asset Kind or null, into the
+ * value to write. Throws SceneError.
  */
 export function decodeFields(
   fields: Fields,
   json: unknown,
   path: string,
   entityOf: (v: unknown, path: string) => unknown,
+  assetOf?: (ref: string | null, path: string) => unknown,
 ): Record<string, unknown> {
   const leaf = (f: Field<unknown>, v: unknown, at: string): unknown => {
     const { json } = f;
     if (f === entity) return entityOf(v, at);
+    if (f.asset !== undefined && assetOf) {
+      if (v !== null && (typeof v !== "string" || v.slice(0, v.indexOf(":")) !== f.asset)) {
+        return fail(at, `must be a "${f.asset}" reference, not ${JSON.stringify(v)}`);
+      }
+      return assetOf(v, at);
+    }
     if (Array.isArray(json.enum)) {
       return json.enum.includes(v as JsonValue) ? v : fail(at, `must be one of ${json.enum}`);
     }
@@ -398,10 +433,23 @@ export function loadScene(
     for (let v = version; v < x.version; v++)
       json = (x as AnyComponent).migrate[v]?.(json as never);
     if (x.object) return x.serialize?.load(json as JsonValue);
-    return decodeFields(x.fields, json, path, (v, at) =>
-      v === null
-        ? -1
-        : (positions.get(v as string) ?? fail(at, "must be the id of an Entity in the file")),
+    return decodeFields(
+      x.fields,
+      json,
+      path,
+      (v, at) =>
+        v === null
+          ? -1
+          : (positions.get(v as string) ?? fail(at, "must be the id of an Entity in the file")),
+      // An Asset stays its canonical reference string until the whole Scene has been checked.
+      (ref, at) => {
+        if (ref === null) return null;
+        try {
+          return assetsOf(w).canonical(ref);
+        } catch (e) {
+          return fail(at, (e as Error).message);
+        }
+      },
     );
   };
 
@@ -431,20 +479,28 @@ export function loadScene(
     );
     for (const e of all) if (w.alive(e)) w.despawn(e);
   }
-  // Components that refer to Entities go in once every Entity exists, so a parent may come after its child.
-  const spawned = plans.map(({ now }) => w.spawn(...(now as never[])));
+  const spawned: Entity[] = [];
+  /** The value to write: Entities and Assets resolved to this World's. */
   const resolve = (c: AnyComponent, value: unknown) =>
-    Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([name, v]) => [
-        name,
-        mapLeaves((c as Component).fields[name] as Field<unknown>, v, (f, x) =>
-          f === entity ? (x === -1 ? NO_ENTITY : spawned[x as number]) : x,
-        ),
-      ]),
-    );
+    c.object
+      ? value
+      : Object.fromEntries(
+          Object.entries(value as Record<string, unknown>).map(([name, v]) => [
+            name,
+            mapLeaves((c as Component).fields[name] as Field<unknown>, v, (f, x) => {
+              if (f === entity) return x === -1 ? NO_ENTITY : spawned[x as number];
+              if (f.asset === undefined) return x;
+              return x === null ? 0 : assetsOf(w).load(x as string);
+            }),
+          ]),
+        );
+  // Components that refer to Entities go in once every Entity exists, so a parent may come after its child.
+  for (const { now } of plans) {
+    spawned.push(w.spawn(...(now.map(([c, v]) => [c, resolve(c, v)]) as never[])));
+  }
   plans.forEach(({ later }, i) => {
     for (const [c, value] of later)
-      w.insert(spawned[i] as Entity, c as Component, resolve(c, value));
+      w.insert(spawned[i] as Entity, c as Component, resolve(c, value) as never);
   });
   for (const [r, value] of values) w.insertResource(r as never, value as never);
   return spawned;

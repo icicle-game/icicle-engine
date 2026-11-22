@@ -1,4 +1,20 @@
 export { type App, type AppMode, type AppOptions, createApp, type RegistryReport } from "./app.ts";
+export {
+  type AssetContext,
+  AssetEvent,
+  type AssetHandle,
+  type AssetInfo,
+  type AssetKind,
+  AssetKindKind,
+  type AssetSource,
+  AssetSourceKind,
+  type AssetState,
+  type Assets,
+  asset,
+  assetPath,
+  memoryAssetSource,
+  parseAssetRef,
+} from "./asset.ts";
 export type { Commands } from "./commands.ts";
 export {
   type AnyComponent,

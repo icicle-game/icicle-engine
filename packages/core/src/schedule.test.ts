@@ -226,7 +226,7 @@ test("Schedule Report", async () => {
   });
   expect(app.scheduleReport()).toMatchInlineSnapshot(`
     {
-      "hash": "eeec27214cc51f11",
+      "hash": "b23c5fbd5d50154a",
       "schedules": [
         {
           "ambiguities": [],
@@ -238,7 +238,25 @@ test("Schedule Report", async () => {
           "ambiguities": [],
           "conflicts": [],
           "id": "icicle.first",
-          "systems": [],
+          "systems": [
+            {
+              "after": [],
+              "before": [],
+              "edit": "run",
+              "enabled": true,
+              "exclusive": false,
+              "id": "icicle.applyAssetLoads",
+              "overriddenBy": null,
+              "pinned": true,
+              "plugin": "icicle.app",
+              "read": [],
+              "sets": [],
+              "write": [
+                "icicle.AssetEvent",
+                "icicle.Assets",
+              ],
+            },
+          ],
         },
         {
           "ambiguities": [],

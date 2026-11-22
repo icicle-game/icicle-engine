@@ -1,8 +1,10 @@
+import { AssetEvent, type Assets, AssetsResource, applyAssetLoads, createAssets } from "./asset.ts";
 import type { CommandBuffer } from "./commands.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
+import { MessageKind } from "./message.ts";
 import {
   type AppBuilder,
   definePlugin,
@@ -22,6 +24,7 @@ import { SceneId } from "./scene.ts";
 import {
   type AmbiguityPolicy,
   buildSchedules,
+  First,
   FixedUpdate,
   mainSchedules,
   type Placement,
@@ -61,6 +64,8 @@ export interface App {
   readonly registry: Registry;
   /** Read and change it directly between Steps. */
   readonly world: World;
+  /** Loads requested between Steps take effect at the start of a later Step. */
+  readonly assets: Assets;
   /** Systems write to it through their `logger()` param, the Host directly with source `host`. */
   readonly log: Log;
   /** Milliseconds the last Step spent in each Schedule and System; empty when the Host has no clock. */
@@ -92,6 +97,8 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
     });
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
     app.add(ComponentKind, ChildOf).add(ResourceKind, Hierarchy).add(ComponentKind, SceneId);
+    app.add(ResourceKind, AssetsResource).add(MessageKind, AssetEvent);
+    app.addSystems(First, [applyAssetLoads]);
   },
 });
 
@@ -145,6 +152,8 @@ export function createApp(options: AppOptions): App {
   const appConfig = (resolution.plugins[0] as ResolvedPlugin).config as AppConfig;
   world.insertResource(FixedTime, { step: appConfig.fixedStep, maxSteps: appConfig.maxFixedSteps });
   world.insertResource(Rng, { state: appConfig.seed });
+  const assets = createAssets(registry);
+  world.insertResource(AssetsResource, assets);
   const time = resourceCursor(world, Time, true);
   const fixed = resourceCursor(world, FixedTime, true);
   const log = createLog(() => time.frame);
@@ -203,6 +212,7 @@ export function createApp(options: AppOptions): App {
     mode,
     registry,
     world,
+    assets,
     log,
     get timings() {
       return now ? { schedules: scheduleMs, systems: systemMs } : {};
