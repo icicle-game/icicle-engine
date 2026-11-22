@@ -1,5 +1,5 @@
 import { definePlugin, type Plugin } from "@icicle-engine/core";
-import { camera2d, RenderFeatureKind, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
+import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
 
 const shader = /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
@@ -12,7 +12,7 @@ const shader = /* wgsl */ `
 }
 `;
 
-/** A Project's Game that paints the left half of each View of its one Camera. */
+/** A Project's Game that paints the left half of each View; its start Scene holds one Camera. */
 const game: Plugin = definePlugin({
   name: "fixture",
   requires: [RenderPlugin],
@@ -36,10 +36,6 @@ const game: Plugin = definePlugin({
         },
       })
       .add(RenderPathKind, { id: "fixture.path", features: ["fixture.half"] });
-  },
-  // shortcut: spawned here, not kept in a Scene: a Scene cannot hold a Camera's `path` (a string field) yet.
-  start({ world }) {
-    world.spawn(...camera2d({ path: "fixture.path" }));
   },
 });
 export default game;
