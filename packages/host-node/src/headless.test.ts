@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   AssetEvent,
   AssetKindKind,
@@ -59,6 +60,13 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
+});
+
+test("a Game module runs on a Task Pool of the given size to the World Hash it reaches on one thread", async () => {
+  const swarm = fileURLToPath(new URL("./test/game-swarm.ts", import.meta.url));
+  const single = await run({ game: swarm, frames: 20, executor: "single" });
+  const parallel = await run({ game: swarm, frames: 20, executor: "parallel", workers: 2 });
+  expect(parallel).toMatchObject({ ok: true, worldHash: single.worldHash });
 });
 
 test("runs N frames from a Scene and reports the Run Result, with the log as JSONL", async () => {

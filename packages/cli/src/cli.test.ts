@@ -166,6 +166,17 @@ test("a missing GPU exits 4", async () => {
   expect(JSON.parse(stdout)).toMatchObject({ exitCode: 4, errors: [{ kind: "icicle.gpu" }] });
 });
 
+test("--executor parallel --threads 2 reaches the World Hash of --executor single", async () => {
+  const hash = async (...args: string[]) => {
+    const { code, stdout } = await icicle("run", game, "--frames", "3", ...args);
+    expect(code).toBe(0);
+    return JSON.parse(stdout).worldHash;
+  };
+  expect(await hash("--executor", "parallel", "--threads", "2")).toBe(
+    await hash("--executor", "single"),
+  );
+});
+
 test("--mode edit runs Steps without Simulation Systems", async () => {
   const { code, stdout, stderr } = await icicle("run", game, "--mode", "edit", "--frames", "2");
   expect(code).toBe(0);
@@ -249,6 +260,7 @@ test.each([
   [["run", game, "--config", "game"], /--config/],
   [["run", game, "--config", "game={"], /--config/],
   [["run", game, "--mode", "pause"], /--mode/],
+  [["run", game, "--threads", "0"], /--threads/],
 ])("usage error %j exits 2 with an invalid_input error on stdout", async (args, message) => {
   const { code, stdout } = await icicle(...args);
   expect(code).toBe(2);
