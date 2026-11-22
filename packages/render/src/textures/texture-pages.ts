@@ -53,12 +53,12 @@ interface Pages {
 
 const firstPageBinding = 1 + samplerKinds.length;
 
-/** One white or magenta pixel, packed into an atlas. */
+/** One white or magenta pixel, packed into an atlas; with no source size, a zero-sized Sprite of it stays invisible. */
 const solid = (color: readonly number[]): BakedTexture => ({
   colorSpace: "srgb",
   usage: "atlas",
   sampler: "nearest-clamp",
-  sourceSize: [1, 1],
+  sourceSize: [0, 0],
   pixelsPerUnit: 1,
   anchor: [0.5, 0.5],
   width: 1,
@@ -164,7 +164,10 @@ export class TexturePages {
         `No Texture Page Group holds ${texture.usage} ${format} Textures${size}.`,
       );
     }
-    return wrap ? this.#addWhole(index, texture) : this.#addPacked(index, texture);
+    const entry = wrap ? this.#addWhole(index, texture) : this.#addPacked(index, texture);
+    const [width, height] = texture.sourceSize;
+    const size = [width / texture.pixelsPerUnit, height / texture.pixelsPerUnit] as const;
+    return { ...entry, size };
   }
 
   /** Frees a `wrap` Texture's page for reuse. */

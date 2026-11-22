@@ -28,6 +28,8 @@ export interface TextureTableEntry {
   readonly sampler: SamplerKind;
   /** The texture's region of the page; the whole page by default. */
   readonly rect?: UvRect;
+  /** Its source pixels over its Pixels Per Unit: a zero-sized Sprite's size in meters. */
+  readonly size?: readonly [number, number];
 }
 
 const rows = 2;
@@ -41,6 +43,7 @@ const wholePage: UvRect = { x: 0, y: 0, width: 1, height: 1 };
 export class TextureTable {
   readonly #handles = new Map<string, number>();
   readonly #unplaced: TextureTableEntry | undefined;
+  readonly #sizes: (readonly [number, number] | undefined)[] = [];
   // Rows of handle 0, which means no texture.
   #words = new Uint32Array(4 * rows);
   #dirty = true;
@@ -67,11 +70,18 @@ export class TextureTable {
   }
 
   /** Points the texture's handle at where its pixels now live. */
-  place(ref: string, { group, layer, sampler, rect = wholePage }: TextureTableEntry): void {
-    const at = 4 * rows * this.handleOf(ref);
+  place(ref: string, { group, layer, sampler, rect = wholePage, size }: TextureTableEntry): void {
+    const handle = this.handleOf(ref);
+    const at = 4 * rows * handle;
     this.#words.set([group, layer, samplerKinds.indexOf(sampler), 0], at);
     new Float32Array(this.#words.buffer).set([rect.x, rect.y, rect.width, rect.height], at + 4);
+    this.#sizes[handle] = size;
     this.#dirty = true;
+  }
+
+  /** The size in meters of the texture a handle points at; zero when it has none. */
+  sizeOf(handle: number): readonly [number, number] {
+    return this.#sizes[handle] ?? [0, 0];
   }
 
   /** Writes changed entries to the GPU; the returned buffer replaces the previous one when it grows. */

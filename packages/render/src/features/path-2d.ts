@@ -287,7 +287,7 @@ export const path2d: RenderPath = {
 
 export interface Path2dOptions {
   readonly session: GpuSession;
-  /** Its Draw Bucket hook is set to the path's Material Table. */
+  /** Its hooks are pointed at the path: Draw Buckets at its Material Table, Texture sizes at `textures`. */
   readonly pool: SpritePool;
   readonly views: { readonly views: readonly CameraView[] };
   /** Built with `bindGroup: 0`. */
@@ -335,6 +335,7 @@ export function createPath2d({
   });
   materials.add(readMaterial({ shadingModel: "icicle.unlit@1" }, [unlitShadingModel]));
   pool.drawBucket = (material) => materials.drawBucketOf(material, 0) ?? -1;
+  pool.textureSize = (texture) => textures.sizeOf(texture);
 
   const libraries = new ShaderLibraries();
   for (const library of [

@@ -39,6 +39,8 @@ interface Scene {
   readonly materials: MaterialTable;
   /** The Texture Handle of a 2x2 checker. */
   readonly checker: number;
+  readonly pages: TexturePages;
+  readonly textures: TextureTable;
 }
 
 /** Renders one Step of `scene` through `icicle.2d` onto a 64x64 target, 10 pixels per meter. */
@@ -86,7 +88,7 @@ async function render2d(
   world.spawn(camera, [Projection, { ...projection[1], pixelsPerUnit: 10 }]);
   const pool = world.resource(SpritePool) as SpritePool;
   const { materials, features } = createPath2d({ session, pool, views, pages, textures, models });
-  scene({ world, materials, checker: textures.handleOf("checker") });
+  scene({ world, materials, checker: textures.handleOf("checker"), pages, textures });
   app.step(0);
 
   const graph = createRenderGraph(session, {
@@ -220,6 +222,35 @@ test("Sprites of two Shading Models interleaved in draw order each shade by thei
   );
   expect(result.status).toMatch(/match|updated/);
   expect(draws).toBe(4);
+});
+
+test("a Sprite of size zero takes its Texture's source size over its Pixels Per Unit", async () => {
+  const { image } = await render2d("T1", ({ world, pages, textures }) => {
+    // One white pixel baked from a 20x10 source at 10 Pixels Per Unit: 2 m by 1 m.
+    textures.place(
+      "banner",
+      pages.add({
+        colorSpace: "srgb",
+        usage: "atlas",
+        sampler: "nearest-clamp",
+        sourceSize: [20, 10],
+        pixelsPerUnit: 10,
+        anchor: [0.5, 0.5],
+        width: 1,
+        height: 1,
+        levels: [new Uint8Array([255, 255, 255, 255])],
+      }),
+    );
+    world.spawn([Sprite, { texture: textures.handleOf("banner") }], at(0, 0));
+  });
+  const white: [number, number][] = [];
+  for (let i = 0; i < size * size; i++) {
+    if (image.data[4 * i] === 255) white.push([i % size, Math.floor(i / size)]);
+  }
+  // The View shows 10 pixels per meter, so 20x10 pixels around the center.
+  expect(white).toHaveLength(200);
+  expect(white[0]).toEqual([22, 27]);
+  expect(white.at(-1)).toEqual([41, 36]);
 });
 
 test("forced T0 draws what T1 draws, segment by segment, across more Sprites than one workgroup culls at once", async () => {
