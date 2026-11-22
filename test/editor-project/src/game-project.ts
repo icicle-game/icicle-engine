@@ -1,4 +1,5 @@
 import {
+  asset,
   ComponentKind,
   component,
   definePlugin,
@@ -35,10 +36,13 @@ const Spin = component("fixture.Spin", 1, {
   label: fixedString(16),
 });
 
+/** Refers to a Mesh, as a model would; nothing draws it. */
+const Model = component("fixture.Model", 1, { mesh: asset("icicle.mesh") });
+
 /**
- * A Project's Game that owns `fixture.Spin`, has Sprites, drawn by the 2D Render Path `icicle.2d`,
- * and imports their images, and paints the left half of each View; its start Scene holds one
- * Camera.
+ * A Project's Game that owns `fixture.Spin` and `fixture.Model`, has Sprites, drawn by the 2D
+ * Render Path `icicle.2d`, imports their images and its glTFs, and paints the left half of each
+ * View; its start Scene holds one Camera.
  */
 const game: Plugin = definePlugin({
   name: "fixture",
@@ -46,6 +50,7 @@ const game: Plugin = definePlugin({
   build(app) {
     app
       .add(ComponentKind, Spin)
+      .add(ComponentKind, Model)
       .add(RenderFeatureKind, {
         id: "fixture.half",
         setup(graph, view) {

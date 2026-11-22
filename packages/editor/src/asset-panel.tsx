@@ -25,11 +25,12 @@ const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
 
 /** The Project's source files, and the import of the selected one with its Import Settings. */
 export function AssetsPanel({ session }: { session: Session }): JSX.Element {
-  const { client, report } = session;
+  const { client, subscribe, report } = session;
   const browser = useMemo(() => assetBrowser(client), [client]);
   useEffect(() => {
     browser.load().catch(report);
-  }, [browser, report]);
+    subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
+  }, [browser, subscribe, report]);
   const selected = browser.selected.value;
 
   const folder = ({ folders, files }: Folder): JSX.Element => (
@@ -76,18 +77,15 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
 
 function Details({ browser, report }: { browser: AssetBrowser; report: Session["report"] }) {
   const importer = browser.importer.value;
-  const info = browser.info.value;
+  const file = browser.file.value;
   const rows: [string, string | undefined][] = [
     ["File", browser.selected.value],
-    ["Importer", importer && `${importer.id}@${importer.version}`],
-    ["Asset", info?.ref],
-    ["State", info?.state],
-    ["Error", info?.error],
-    ["Reads", info?.dependencies?.join(", ")],
-    ["Sub-assets", info?.subAssets?.join(", ")],
-    ["Warnings", info?.warnings?.join("; ")],
+    ["Importer", file?.importer],
+    ["Error", file?.error],
+    ["Reads", file?.dependencies?.join(", ")],
+    ["Warnings", file?.warnings?.join("; ")],
   ];
-  const settings = (info?.settings ?? importer?.defaults ?? {}) as JsonObject;
+  const settings = (file?.settings ?? importer?.defaults ?? {}) as JsonObject;
   const fields = ((importer?.settings as JsonObject | undefined)?.properties ?? {}) as Record<
     string,
     JsonValue
@@ -100,7 +98,23 @@ function Details({ browser, report }: { browser: AssetBrowser; report: Session["
             value && [<dt key={`${term}:`}>{term}</dt>, <dd key={term}>{value}</dd>],
         )}
       </dl>
-      {info && (
+      {file && file.assets.length > 0 && (
+        <ul data-assets aria-label="Assets of the file">
+          {file.assets.map(({ path, kind, state }) => (
+            <li key={`${kind}:${path}`} data-asset={path}>
+              <button
+                type="button"
+                draggable
+                onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
+              >
+                {path.includes("#") ? path.slice(path.indexOf("#")) : path}
+              </button>{" "}
+              <code>{kind}</code> <span data-state>{state}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {importer && file && (
         <fieldset data-settings>
           <legend>Import Settings</legend>
           {Object.entries(fields).map(([key, schema]) => {
