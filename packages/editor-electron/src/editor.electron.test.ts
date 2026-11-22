@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { decode } from "fast-png";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
-import { afterAll, beforeAll, expect, onTestFinished, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { serveProject } from "./server.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
@@ -305,6 +305,181 @@ test("undoing a field another client has changed since asks; Force sets the undo
   await expect
     .poll(async () => (await componentsOf("post"))["icicle.Transform"]?.translation)
     .toEqual([0, 0, 0]);
+});
+
+describe("the viewport", () => {
+  interface View {
+    target: string;
+    override: boolean;
+    viewport: number[];
+    view: number[];
+    projection: number[];
+  }
+  /** The View on the window an editor camera overrides: the lowest-order one. */
+  const windowView = async () =>
+    ((await relayCall("/__icicle/rpc/edit", "render.view_info")) as { views: View[] }).views.find(
+      (v) => v.target === "window",
+    ) as View;
+  /** Where a world point lands in a View: its window pixel and its normalized device coordinates. */
+  function land({ view, projection, viewport: [, , w = 0, h = 0] }: View, point: number[]) {
+    const times = (m: number[], v: number[]) =>
+      [0, 1, 2, 3].map((r) => v.reduce((s, x, c) => s + (m[4 * c + r] as number) * x, 0));
+    const [x = 0, y = 0, , clipW = 1] = times(projection, times(view, [...point, 1]));
+    const ndc = [x / clipW, y / clipW];
+    return { ndc, pixel: [((ndc[0] as number) + 1) * (w / 2), (1 - (ndc[1] as number)) * (h / 2)] };
+  }
+  const canvas = () => page.locator("[data-panel=viewport] canvas");
+  /** The page position of a window pixel of the viewport. */
+  async function onPage([x = 0, y = 0]: number[]): Promise<[number, number]> {
+    const box = await canvas().boundingBox();
+    const [, , w = 1, h = 1] = (await windowView()).viewport;
+    if (!box) throw new Error("The viewport is not shown.");
+    return [box.x + (x * box.width) / w, box.y + (y * box.height) / h];
+  }
+  const nextFrame = () => page.evaluate(() => new Promise(requestAnimationFrame));
+
+  // A 2 m square Sprite 2 m right of the origin, under a 2D Camera at the origin.
+  beforeAll(async () => {
+    await relayCall("/__icicle/rpc/edit", "world.mutate_components", {
+      entity: "camera",
+      components: { "icicle.Camera": { path: "icicle.2d" } },
+    });
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: {
+        "icicle.Transform": { translation: [2, 0, 0] },
+        "icicle.Sprite": { color: [0.5, 0.5, 0.5, 1], size: [2, 2] },
+      },
+      sceneId: "tile",
+    });
+  });
+
+  test.skipIf(!realGpu)(
+    "clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined",
+    async () => {
+      /** The pixels of the default Highlight color, orange, in a screenshot. */
+      const outline = async () => {
+        await relayCall("/__icicle/rpc/edit", "render.screenshot", {
+          path: ".icicle/out/pick.png",
+        });
+        const shot = decode(await readFile(`${project}/.icicle/out/pick.png`));
+        const pixels: number[][] = [];
+        for (let i = 0; i < shot.width * shot.height; i++) {
+          const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
+          if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) {
+            pixels.push([i % shot.width, Math.floor(i / shot.width)]);
+          }
+        }
+        return pixels;
+      };
+      expect(await outline()).toEqual([]);
+
+      const view = await windowView();
+      await page.mouse.click(...(await onPage(land(view, [2, 0, 0]).pixel)));
+      await expect
+        .poll(() => page.locator("[data-panel=inspector] h2").textContent())
+        .toBe("Inspector · tile");
+
+      await expect.poll(async () => (await outline()).length).toBeGreaterThan(100);
+      // Every outline pixel is just outside the Sprite's edge.
+      const [left = 0, top = 0] = land(view, [1, 1, 0]).pixel;
+      const [right = 0, bottom = 0] = land(view, [3, -1, 0]).pixel;
+      for (const [x = 0, y = 0] of await outline()) {
+        const inside = x >= left + 1 && x < right - 1 && y >= top + 1 && y < bottom - 1;
+        const near = x >= left - 4 && x < right + 4 && y >= top - 4 && y < bottom + 4;
+        expect({ x, y, inside, near }).toEqual({ x, y, inside: false, near: true });
+      }
+    },
+  );
+
+  test("dragging the Gizmo's x handle changes only translation[0], and one undo takes the drag back", async () => {
+    await select("tile");
+    const before = (await componentsOf("tile"))["icicle.Transform"];
+    const hash = await worldHash();
+    const view = await windowView();
+    // 40 window pixels along the x handle, which starts at the Sprite's center.
+    const [x, y] = land(view, [2, 0, 0]).pixel as [number, number];
+    const [fromX, fromY] = await onPage([x + 40, y]);
+    const [toX] = await onPage([x + 140, y]);
+    await page.mouse.move(fromX, fromY);
+    await page.mouse.down();
+    for (let frame = 1; frame <= 30; frame++) {
+      // Drifting off the axis too: only the part along it counts.
+      await page.mouse.move(fromX + ((toX - fromX) * frame) / 30, fromY + frame);
+      await nextFrame();
+    }
+    await page.mouse.up();
+
+    // 100 window pixels at the View's scale.
+    const moved = 100 / (((view.projection[0] as number) * (view.viewport[2] as number)) / 2);
+    await expect
+      .poll(
+        async () =>
+          (
+            (await componentsOf("tile"))["icicle.Transform"]?.translation as number[] | undefined
+          )?.[0],
+      )
+      .toBeCloseTo(2 + moved, 1);
+    const after = (await componentsOf("tile"))["icicle.Transform"] as { translation: number[] };
+    expect(after).toEqual({ ...before, translation: [after.translation[0], 0, 0] });
+
+    await toolbarButton("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
+  test("moving the editor camera changes the View it looks through, not the World Hash", async () => {
+    const hash = await worldHash();
+    const start = await windowView();
+    const box = await canvas().boundingBox();
+    if (!box) throw new Error("The viewport is not shown.");
+    const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+    // Orbit with the right button, pan with the middle one, then zoom with the wheel.
+    for (const button of ["right", "middle"] as const) {
+      await page.mouse.move(cx, cy);
+      await page.mouse.down({ button });
+      for (let frame = 1; frame <= 10; frame++) {
+        await page.mouse.move(cx + frame * 5, cy + frame * 3);
+        await nextFrame();
+      }
+      await page.mouse.up({ button });
+    }
+    await page.mouse.wheel(0, 200);
+    await expect
+      .poll(async () => {
+        const v = await windowView();
+        return v.override && v.view.some((x, i) => Math.abs(x - (start.view[i] as number)) > 1e-3);
+      })
+      .toBe(true);
+    expect(await worldHash()).toBe(hash);
+
+    // F focuses on the Selection: its center comes to the middle of the View.
+    await select("tile");
+    await canvas().focus();
+    await page.keyboard.press("f");
+    await expect
+      .poll(async () => land(await windowView(), [2, 0, 0]).ndc.map((v) => Math.abs(v) < 1e-3))
+      .toEqual([true, true]);
+    expect(await worldHash()).toBe(hash);
+  });
+
+  test("the viewport sizes the window to its panel", async () => {
+    /** The canvas's size in device pixels, and the window size the View has. */
+    const sizes = async () => ({
+      panel: await canvas().evaluate((c) =>
+        [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
+      ),
+      window: (await windowView()).viewport.slice(2),
+    });
+    const before = await sizes();
+    await editor.evaluate(({ BrowserWindow }) => {
+      const [window] = BrowserWindow.getAllWindows();
+      const [width = 0, height = 0] = window?.getSize() ?? [];
+      window?.setSize(width - 200, height - 100);
+    });
+    await expect.poll(async () => (await sizes()).panel).not.toEqual(before.panel);
+    const { panel } = await sizes();
+    // The resize waits for the panel to settle, then takes a Step, which is slow on a CPU adapter.
+    await expect.poll(async () => (await sizes()).window, { timeout: 20_000 }).toEqual(panel);
+  });
 });
 
 const saved = ".icicle/test/saved.scene.json";

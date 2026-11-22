@@ -14,8 +14,8 @@ export interface SceneFile {
   /** Saves the World to `path`, by default the Scene's own. */
   save(path?: string): Promise<void>;
   /**
-   * Rereads the World Hash after the World changed, and once changes pause for the recovery
-   * delay, saves the World as the Scene's recovery Scene.
+   * Rereads the World Hash after the World changed, and once changes to it pause for the
+   * recovery delay, saves the World as the Scene's recovery Scene.
    */
   changed(): Promise<void>;
 }
@@ -61,11 +61,14 @@ export async function sceneFile(
       saved.value = current.value = await hash();
     },
     async changed() {
+      const now = await hash();
+      // The Change Feed also reports Components a Step rewrites as they were, like derived ones.
+      if (now === current.value) return;
+      current.value = now;
       clearTimeout(pending);
       pending = setTimeout(() => {
         client.call("scene.save", { path: recoveryPath(at.value) }).catch(report);
       }, recoveryDelay);
-      current.value = await hash();
     },
   };
 }

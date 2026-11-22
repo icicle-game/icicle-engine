@@ -93,3 +93,15 @@ test("a change saves the Scene's recovery Scene once changes pause; a World reco
   expect(recovered.path.value).toBe("assets/main.scene.json");
   expect(recoveryPath(undefined)).toBe(".icicle/editor/recovery/untitled.scene.json");
 });
+
+test("reads of the Change Feed that leave the World Hash as it was, like a Step rewriting derived Components, do not put off the recovery save", async () => {
+  const { client, files, moveTo } = await setup();
+  const scene = await sceneFile(client, "assets/main.scene.json", { recoveryDelay: 50 });
+  await moveTo(3);
+  await scene.changed();
+  for (let i = 0; i < 20; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await scene.changed();
+  }
+  expect(files.has(recoveryPath("assets/main.scene.json"))).toBe(true);
+});
