@@ -15,6 +15,7 @@ import { InspectorPanel, type Session, TreePanel } from "./panels.tsx";
 import { type PickScene, SceneBar } from "./scene-bar.tsx";
 import { recoveryPath, sceneFile } from "./scene-file.ts";
 import { undoStack } from "./undo-stack.ts";
+import { controlViewport } from "./viewport.ts";
 
 export type { PickScene } from "./scene-bar.tsx";
 
@@ -139,6 +140,7 @@ export function startEditor(
     await tree.load();
     effect(() => sceneChanged?.(scene.path.value));
     session.value = { client, tree, inspect, schemas, report, undo: undoStack(client), scene };
+    controlViewport(session.value, viewport);
   }
 }
 

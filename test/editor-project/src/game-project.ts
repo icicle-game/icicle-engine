@@ -10,10 +10,10 @@ import {
 } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
 import {
+  Path2dPlugin,
   RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
-  SpritePlugin,
 } from "@icicle-engine/render";
 
 const shader = /* wgsl */ `
@@ -36,12 +36,13 @@ const Spin = component("fixture.Spin", 1, {
 });
 
 /**
- * A Project's Game that owns `fixture.Spin`, has Sprites and imports its images, and paints the
- * left half of each View; its start Scene holds one Camera.
+ * A Project's Game that owns `fixture.Spin`, has Sprites, drawn by the 2D Render Path `icicle.2d`,
+ * and imports their images, and paints the left half of each View; its start Scene holds one
+ * Camera.
  */
 const game: Plugin = definePlugin({
   name: "fixture",
-  requires: [RenderPlugin, SpritePlugin, ImportersPlugin],
+  requires: [RenderPlugin, Path2dPlugin, ImportersPlugin],
   build(app) {
     app
       .add(ComponentKind, Spin)
