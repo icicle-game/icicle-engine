@@ -30,14 +30,17 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       mode: data.mode,
     });
     await app.start();
-    // Every later message hands over one client port.
-    const serve = data.inspect && {
-      full: serveInspection(app),
-      readOnly: serveInspection(app, { readOnly: true }),
-    };
-    scope.onmessage = ({ data, ports: [port] }: MessageEvent<{ readOnly: boolean }>) => {
-      if (!(serve && port)) return;
-      const send = data.readOnly ? serve.readOnly : serve.full;
+    // Every later message hands over one client port, whose client may want notifications.
+    const inspect = data.inspect;
+    scope.onmessage = ({
+      data,
+      ports: [port],
+    }: MessageEvent<{ readOnly: boolean; push: boolean }>) => {
+      if (!(inspect && port)) return;
+      const notify = data.push
+        ? (notification: string) => port.postMessage({ notification })
+        : undefined;
+      const send = serveInspection(app, { readOnly: data.readOnly, notify });
       port.onmessage = async ({ data }: MessageEvent<{ seq: number; message: string }>) =>
         port.postMessage({ seq: data.seq, response: await send(data.message) });
     };

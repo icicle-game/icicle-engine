@@ -122,10 +122,12 @@ export async function mount(
 export interface ConnectOptions {
   /** Refuses `write` and `control` methods with `icicle.forbidden`. */
   readonly readOnly?: boolean;
+  /** Receives the App's JSON-RPC notifications; without it, the client cannot `rpc.subscribe`. */
+  readonly notify?: ((message: string) => void) | undefined;
 }
 
 /** A new client of the App mounted as `appId`, on a port of its own. */
-export function connect(appId: string, { readOnly = false }: ConnectOptions = {}): Send {
+export function connect(appId: string, { readOnly = false, notify }: ConnectOptions = {}): Send {
   const app = apps.get(appId);
   if (!app) {
     throw new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is mounted.`, {
@@ -138,10 +140,13 @@ export function connect(appId: string, { readOnly = false }: ConnectOptions = {}
     });
   }
   const { port1, port2 } = new MessageChannel();
-  app.worker.postMessage({ readOnly }, [port2]);
+  app.worker.postMessage({ readOnly, push: notify !== undefined }, [port2]);
   const pending = new Map<number, (response: string | undefined) => void>();
   let next = 0;
-  port1.onmessage = ({ data }: MessageEvent<{ seq: number; response?: string }>) => {
+  port1.onmessage = ({
+    data,
+  }: MessageEvent<{ seq: number; response?: string } | { notification: string }>) => {
+    if ("notification" in data) return notify?.(data.notification);
     pending.get(data.seq)?.(data.response);
     pending.delete(data.seq);
   };

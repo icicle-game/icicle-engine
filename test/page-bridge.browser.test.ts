@@ -69,3 +69,31 @@ test("a Game that fails to start rejects the mount and frees its appId", async (
   await mount(gameB, { appId: "broken", inspect: true });
   expect(await createInspectionClient(connect("broken")).call("fixture.name")).toBe("b");
 });
+
+test("a client connected with notify hears of an Entity another client spawned within one frame, until it unsubscribes", async () => {
+  await mount(gameA, { appId: "push", inspect: true });
+  const inbox: { method: string; params: { subscription: number } }[] = [];
+  const subscriber = createInspectionClient(
+    connect("push", { notify: (message) => inbox.push(JSON.parse(message)) }),
+  );
+  const agent = createInspectionClient(connect("push"));
+  const frame = () => new Promise((done) => requestAnimationFrame(done));
+  const { subscription } = await subscriber.call("rpc.subscribe", {
+    method: "world.changes",
+    params: { components: ["icicle.SceneId"] },
+  });
+
+  await agent.call("world.spawn_entity", { components: {}, sceneId: "hero" });
+  await frame();
+  expect(inbox).toMatchObject([
+    { method: "rpc.notify", params: { subscription, result: { structural: [{ kind: "spawn" }] } } },
+  ]);
+
+  await subscriber.call("rpc.unsubscribe", { subscription });
+  await agent.call("world.spawn_entity", { components: {}, sceneId: "villain" });
+  await frame();
+  expect(inbox).toHaveLength(1);
+  await expect(agent.call("rpc.subscribe", { method: "world.changes" })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+});

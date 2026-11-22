@@ -105,7 +105,7 @@ export interface ServeOptions {
   /** Refuses `write` and `control` methods with `icicle.forbidden`. */
   readonly readOnly?: boolean;
   /** Sends this client one JSON-RPC notification; without it, the client cannot `rpc.subscribe`. */
-  readonly notify?: (message: string) => void;
+  readonly notify?: ((message: string) => void) | undefined;
 }
 
 const schemas = schema.raw<Record<string, JsonObject>>({

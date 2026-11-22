@@ -57,3 +57,13 @@ test("the plugin's headers make the page cross-origin isolated, so the App gets 
     sharedMemory: true,
   });
 });
+
+test("the Relay is HTTP and cannot push, so rpc.subscribe through it fails with icicle.bad_state", async () => {
+  const { body } = await commands.relayCall(`${base}/__icicle/rpc/a`, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "rpc.subscribe",
+    params: { method: "world.changes" },
+  });
+  expect(body).toMatchObject({ error: { data: { kind: "icicle.bad_state" } } });
+});
