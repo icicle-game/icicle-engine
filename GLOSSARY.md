@@ -291,7 +291,7 @@ _Avoid_: Frame capture, Graph dump, Debug view
 ### GPU-driven 渲染
 
 **Shading Model**:
-材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。由一份 Material Schema 和一组签名固定的着色函数构成，以带命名空间的注册名加版本号标识。
+材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。由一份 Material Schema、一组签名固定的着色函数和可选的 Instance Schema 构成，以带命名空间的注册名加版本号标识。
 _Avoid_: Lighting model, Shader type, Material type
 
 **Material**:
@@ -306,12 +306,16 @@ _Avoid_: Material layout, Property block, Uniform layout, Parameter struct
 Material 里会改变 GPU 固定功能状态的那几项，例如 alpha 模式和是否双面；它和 Shading Model 一起决定 Material 落入哪个 Draw Bucket。
 _Avoid_: Pipeline state, Material flags, Blend mode（泛指时）
 
+**Instance Schema**:
+Shading Model 对逐实例额外数据的声明，数据取自实例所属 Entity 上的一个 Component；不带这个 Component 的实例没有这份数据。
+_Avoid_: Per-instance material, Material property block, Instance params
+
 **Material Table**:
 GPU 上存放所有 Material 记录的共享存储；一个 Material 在生命周期里占同一个槽位。
 _Avoid_: Material buffer, Uniform buffer, Material array
 
 **Material Pass**:
-按 Draw Bucket 绘制 Material 的一类 Pass，例如 prepass、阴影、不透明和描边；它给出调用 Shading Model 的入口着色器和固定功能状态，并决定哪些 Material 参加。
+按 Draw Bucket 绘制 Material 的一类 Pass，例如 prepass、阴影、不透明和描边；它给出调用 Shading Model 的入口着色器和固定功能状态，并决定哪些 Material 参加，例如只接纳实现了它所要求的可选着色函数的 Shading Model。
 _Avoid_: Phase, Light mode, Shader pass, Render queue
 
 **Geometry Pool**:
@@ -333,6 +337,24 @@ _Avoid_: Batch, Bin, Draw call, Phase item
 **Texture Handle**:
 Material 或 Sprite 引用一张纹理（或其中一块矩形区域）用的间接句柄，不直接指向某个 `GPUTexture`；它在不同 Capability Tier 下解析成不同的绑定方式。
 _Avoid_: Texture ID, Bindless index, Texture slot
+
+### 二次元（NPR）
+
+**Hull Outline**:
+把网格沿 Outline Normal 外扩、只画背面得到的外轮廓线；它是逐 Material 绘制的几何，不是后处理。
+_Avoid_: Outline pass, Back-face outline, Silhouette（泛指轮廓）
+
+**Outline Normal**:
+网格为 Hull Outline 外扩另存的一套平滑法线：同一位置上的顶点共用一个方向，硬边处的外壳因此不会裂开。
+_Avoid_: Smooth normal, Baked normal, Outline vector
+
+**Screen-space Line**:
+在深度、法线或实例 ID 不连续的地方由后处理画出的线，用于场景线和内线；线宽以像素计，与网格无关。
+_Avoid_: Edge detection, Post outline, Sobel line
+
+**Face Shadow Map**:
+脸部 Material 上的阈值图：每个纹素记录光从哪个水平角度起照亮这里，运行时按头部朝向与光向的夹角决定明暗。
+_Avoid_: SDF face shadow, Face ramp, Face lightmap
 
 ### 着色器
 
