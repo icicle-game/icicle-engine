@@ -35,6 +35,7 @@ export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOpt
 
 const maxSwitchCombinations = 8;
 
+/** Throws when the Material Schema holds a type a Material cannot store, or switches exceed the limit. */
 export function defineShadingModel<const S extends Fields>(
   options: ShadingModelOptions<S>,
 ): ShadingModel<S> {
