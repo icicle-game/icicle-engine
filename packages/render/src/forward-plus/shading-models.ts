@@ -1,0 +1,240 @@
+import { f32, vec3f, vec4f } from "@icicle-engine/core";
+import { param, texture } from "../materials/material-schema.ts";
+import { defineShadingModel, type ShadingModel } from "../materials/shading-model.ts";
+import type { ShaderLibrary } from "../shaders/link-shader.ts";
+
+/**
+ * The engine's Shader Library `icicle`. `icicle::shading` holds the inputs a Shading Model
+ * receives, `icicle::gi` the GI function, and `icicle::pbr`, `icicle::unlit` and
+ * `icicle::position_only` the engine's Shading Models.
+ */
+export const icicleLibrary: ShaderLibrary = {
+  name: "icicle",
+  edition: "2026_pre",
+  modules: {
+    "./shading.wesl": /* wgsl */ `
+const light_directional = 0u;
+
+/** What a Material Pass knows about the surface point it shades. */
+struct SurfaceInput {
+  position: vec3f,
+  /** Interpolated and facing the viewer on a double-sided Material's back faces. */
+  normal: vec3f,
+  /** xyz, and w the bitangent sign. */
+  tangent: vec4f,
+  uv0: vec2f,
+  /** Screen-space gradients of uv0, for icicle_texture::sample. */
+  uv0_ddx: vec2f,
+  uv0_ddy: vec2f,
+  color: vec4f,
+  /** Instance Pool slot. */
+  instance: u32,
+  front_facing: bool,
+}
+
+/** One light's contribution at a surface point. */
+struct LightSample {
+  /** Unit vector toward the light. */
+  direction: vec3f,
+  /** Linear, intensity and attenuation included, shadow not. */
+  color: vec3f,
+  /** 0 fully shadowed to 1 fully lit. */
+  shadow: f32,
+  kind: u32,
+}
+`,
+    "./gi.wesl": /* wgsl */ `
+var<private> sky: vec3f;
+var<private> ground: vec3f;
+
+/** Light arriving from direction \`dir\`: a hemisphere blending ground below into sky above. */
+fn irradiance(dir: vec3f) -> vec3f {
+  return mix(ground, sky, saturate(dir.y * 0.5 + 0.5));
+}
+
+/** Set by the Material Pass before it calls any Shading Model. */
+fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
+  sky = sky_color;
+  ground = ground_color;
+}
+`,
+    "./pbr.wesl": /* wgsl */ `
+import icicle_pbr_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+import icicle::gi::irradiance;
+import icicle_texture::sample;
+
+const pi = 3.14159265;
+
+struct Surface {
+  albedo: vec3f,
+  alpha: f32,
+  n: vec3f,
+  metallic: f32,
+  roughness: f32,
+  emissive: vec3f,
+  occlusion: f32,
+}
+
+fn texel(handle: u32, i: SurfaceInput) -> vec4f {
+  return sample(handle, i.uv0, i.uv0_ddx, i.uv0_ddy);
+}
+
+fn surface(p: Params, i: SurfaceInput) -> Surface {
+  let base = p.base_color_factor * texel(p.base_color_texture, i) * i.color;
+  // glTF packs roughness in green and metalness in blue.
+  let mr = texel(p.metallic_roughness_texture, i);
+  var n = normalize(i.normal);
+  if (p.normal_texture != 0u) {
+    let t = normalize(i.tangent.xyz);
+    let b = cross(n, t) * i.tangent.w;
+    let m = (texel(p.normal_texture, i).xyz * 2.0 - 1.0) * vec3f(vec2f(p.normal_texture_scale), 1.0);
+    n = normalize(t * m.x + b * m.y + n * m.z);
+  }
+  let occlusion = 1.0 + p.occlusion_strength * (texel(p.occlusion_texture, i).r - 1.0);
+  return Surface(
+    base.rgb,
+    base.a,
+    n,
+    p.metallic_factor * mr.b,
+    p.roughness_factor * mr.g,
+    p.emissive_factor * texel(p.emissive_texture, i).rgb,
+    occlusion,
+  );
+}
+
+fn f0(s: Surface) -> vec3f {
+  return mix(vec3f(0.04), s.albedo, s.metallic);
+}
+
+/** GGX specular with height-correlated Smith visibility, plus Lambert diffuse. */
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
+  let ndl = saturate(dot(s.n, l.direction));
+  let ndv = max(dot(s.n, v), 1e-4);
+  let h = normalize(l.direction + v);
+  let ndh = saturate(dot(s.n, h));
+  let a = max(s.roughness * s.roughness, 1e-3);
+  let a2 = a * a;
+  let k = ndh * ndh * (a2 - 1.0) + 1.0;
+  let d = a2 / (pi * k * k);
+  let vis = 0.5 / (ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2) + 1e-5);
+  let f = f0(s) + (1.0 - f0(s)) * pow(1.0 - saturate(dot(v, h)), 5.0);
+  let diffuse = (1.0 - f) * (1.0 - s.metallic) * s.albedo / pi;
+  return (diffuse + d * vis * f) * l.color * l.shadow * ndl;
+}
+
+fn indirect(s: Surface, v: vec3f) -> vec3f {
+  let diffuse = s.albedo * (1.0 - s.metallic) * irradiance(s.n);
+  return (diffuse + f0(s) * irradiance(reflect(-v, s.n))) * s.occlusion;
+}
+
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
+  return vec4f(lit + s.emissive, s.alpha);
+}
+
+fn coverage(p: Params, i: SurfaceInput) -> f32 {
+  return p.base_color_factor.a * texel(p.base_color_texture, i).a * i.color.a;
+}
+`,
+    "./unlit.wesl": /* wgsl */ `
+import icicle_unlit_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+import icicle_texture::sample;
+
+struct Surface {
+  color: vec4f,
+}
+
+fn surface(p: Params, i: SurfaceInput) -> Surface {
+  return Surface(p.base_color_factor * sample(p.base_color_texture, i.uv0, i.uv0_ddx, i.uv0_ddy) * i.color);
+}
+
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
+  return vec3f(0.0);
+}
+
+fn indirect(s: Surface, v: vec3f) -> vec3f {
+  return vec3f(0.0);
+}
+
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
+  return s.color;
+}
+
+fn coverage(p: Params, i: SurfaceInput) -> f32 {
+  return surface(p, i).color.a;
+}
+`,
+    "./position_only.wesl": /* wgsl */ `
+import icicle_position_only_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+
+struct Surface {
+  unused: f32,
+}
+
+fn surface(p: Params, i: SurfaceInput) -> Surface {
+  return Surface(0.0);
+}
+
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
+  return vec3f(0.0);
+}
+
+fn indirect(s: Surface, v: vec3f) -> vec3f {
+  return vec3f(0.0);
+}
+
+/** Where a pass asks it for color, it stands in for a pipeline that failed: magenta. */
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
+  return vec4f(1.0, 0.0, 1.0, 1.0);
+}
+`,
+  },
+};
+
+const unit = { min: 0, max: 1 };
+
+/** glTF metallic-roughness: params named as in glTF, with glTF's defaults. */
+export const pbrShadingModel: ShadingModel = defineShadingModel({
+  id: "icicle.pbr",
+  version: 1,
+  shader: { library: icicleLibrary, module: "icicle::pbr" },
+  schema: {
+    baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorTexture: texture,
+    metallicFactor: param(f32, { default: 1, ...unit }),
+    roughnessFactor: param(f32, { default: 1, ...unit }),
+    metallicRoughnessTexture: texture,
+    normalTexture: texture,
+    normalTextureScale: param(f32, { default: 1 }),
+    occlusionTexture: texture,
+    occlusionStrength: param(f32, { default: 1, ...unit }),
+    emissiveFactor: param(vec3f, { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
+    emissiveTexture: texture,
+  },
+  functions: ["coverage"],
+});
+
+/** Base color only, untouched by light. */
+export const unlitShadingModel: ShadingModel = defineShadingModel({
+  id: "icicle.unlit",
+  version: 1,
+  shader: { library: icicleLibrary, module: "icicle::unlit" },
+  schema: {
+    baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorTexture: texture,
+  },
+  functions: ["coverage"],
+});
+
+/**
+ * The program prepass and shadow share for Materials that neither deform nor alpha-test; drawn
+ * with color, it is the error color of a Draw Bucket whose own pipeline failed.
+ */
+export const positionOnlyShadingModel: ShadingModel = defineShadingModel({
+  id: "icicle.positionOnly",
+  version: 1,
+  shader: { library: icicleLibrary, module: "icicle::position_only" },
+  schema: {},
+});

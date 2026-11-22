@@ -17,6 +17,7 @@ export {
   projectionMatrix,
   type ViewTargets,
 } from "./extract/camera.ts";
+export { ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
 export {
   MeshExtract,
   type MeshExtractTarget,
@@ -37,6 +38,27 @@ export {
 export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
 export { compositeFeature } from "./features/composite.ts";
 export { type Path2dOptions, path2d, path2dFeatures } from "./features/path-2d.ts";
+export {
+  type CompiledDrawBucket,
+  compileMaterialPasses,
+} from "./forward-plus/compile-material-passes.ts";
+export {
+  createForwardPlus,
+  type DrawBucketState,
+  type ForwardPlus,
+  type ForwardPlusOptions,
+  type Lighting,
+  materialPasses,
+  opaqueMaterialPass,
+  prepassMaterialPass,
+  shadowMaterialPass,
+} from "./forward-plus/forward-plus.ts";
+export {
+  icicleLibrary,
+  pbrShadingModel,
+  positionOnlyShadingModel,
+  unlitShadingModel,
+} from "./forward-plus/shading-models.ts";
 export {
   type Material,
   MaterialError,

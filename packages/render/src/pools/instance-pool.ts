@@ -73,6 +73,13 @@ export class InstancePool {
     return this.#entities.length;
   }
 
+  /** Clusters of every record together: no Draw Bucket of a View can hold more. */
+  get clusterCount(): number {
+    let sum = 0;
+    for (let s = 0; s < this.length; s++) sum += this.#words.u32[s * recordWords + 17] ?? 0;
+    return sum;
+  }
+
   /** Takes `count` contiguous slots for the Entity, reusing freed ones first; returns the first slot. */
   allocate(entity: number, count: number): number {
     const hole = this.#free.findIndex((range) => range.count >= count);

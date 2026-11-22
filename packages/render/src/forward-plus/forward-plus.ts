@@ -1,0 +1,802 @@
+import type {
+  CachedPipeline,
+  GpuSession,
+  GraphBuffer,
+  GraphBuilder,
+  GraphTexture,
+  PassResources,
+  PipelineStatus,
+  RenderPath,
+  ShaderDiagnostic,
+  ViewFeature,
+} from "@icicle-engine/gpu";
+import type { CameraView } from "../extract/camera.ts";
+import type { MaterialPass } from "../materials/material-pass.ts";
+import { snakeCase } from "../materials/material-schema.ts";
+import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
+import type { ShadingModel } from "../materials/shading-model.ts";
+import { type GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
+import { type InstancePool, instancePoolLibrary } from "../pools/instance-pool.ts";
+import type { ShaderLibrary } from "../shaders/link-shader.ts";
+import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import type { TexturePages } from "../textures/texture-pages.ts";
+import { samplerKinds, type TextureTable } from "../textures/texture-table.ts";
+import { icicleLibrary, positionOnlyShadingModel } from "./shading-models.ts";
+import { fitCascade, fromAffine, frustumPlanes, invert, multiply } from "./view-math.ts";
+
+/** Writes depth, view-space normal and Instance Pool slot + 1 for every opaque Cluster in view. */
+export const prepassMaterialPass: MaterialPass = { id: "icicle.prepass", positionOnly: true };
+/** Writes the sun's shadow cascade. */
+export const shadowMaterialPass: MaterialPass = { id: "icicle.shadow", positionOnly: true };
+/** Shades with one directional light and hemisphere ambient where the prepass depth is equal. */
+export const opaqueMaterialPass: MaterialPass = { id: "icicle.opaque" };
+
+/** The forward+ Material Passes, in the order a Material Table header lists them. */
+export const materialPasses: readonly MaterialPass[] = [
+  prepassMaterialPass,
+  shadowMaterialPass,
+  opaqueMaterialPass,
+];
+
+type Rgb = readonly [number, number, number];
+
+/** The skeleton's light: one sun and a sky/ground hemisphere. */
+export interface Lighting {
+  /** Toward the sun; normalized when used. */
+  readonly sunDirection: Rgb;
+  /** Linear RGB, intensity included. */
+  readonly sunColor: Rgb;
+  /** Linear RGB light arriving from straight up. */
+  readonly sky: Rgb;
+  /** Linear RGB light arriving from straight down. */
+  readonly ground: Rgb;
+}
+
+export interface ForwardPlusOptions {
+  readonly session: GpuSession;
+  /** The Shading Models Materials may use; `icicle.positionOnly` is always added. */
+  readonly models: Iterable<ShadingModel>;
+  readonly geometry: GeometryPool;
+  readonly instances: InstancePool;
+  readonly textures: TextureTable;
+  /** Built with `bindGroup: 1`. */
+  readonly pages: TexturePages;
+  /** The frame's Views; each feature finds its View here by id. */
+  readonly views: { readonly views: readonly CameraView[] };
+  /** Edge of the square shadow map, in texels; 2048 by default. */
+  readonly shadowMapSize?: number;
+  /** How far from the camera the shadow cascade reaches, in meters; 50 by default. */
+  readonly shadowDistance?: number;
+}
+
+/** A Draw Bucket and the state of its pipeline. */
+export interface DrawBucketState {
+  readonly drawBucket: string;
+  readonly status: PipelineStatus;
+  readonly diagnostics: readonly ShaderDiagnostic[];
+}
+
+export interface ForwardPlus {
+  /** The Material Table the path draws; its headers list each Material's prepass, shadow and opaque Draw Bucket. */
+  readonly materials: MaterialTable;
+  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, then the shared `icicle.tonemap`. */
+  readonly path: RenderPath;
+  /** Every feature of the path except `icicle.tonemap`, which Render Paths share. */
+  readonly features: readonly ViewFeature[];
+  lighting: Lighting;
+  /** Every Draw Bucket the Material Table knows, requesting the pipelines not yet requested. */
+  drawBuckets(): DrawBucketState[];
+  /** Resolves once every Draw Bucket's pipeline has settled. */
+  ready(): Promise<void>;
+}
+
+const vertexStage = 1;
+const fragmentStage = 2;
+const computeStage = 4;
+// Unrolls to a triangle list of 128 triangles, the most a Cluster has.
+const verticesPerCluster = 384;
+// The fixed part of a Draw Bucket's dynamic offset at T0.
+const offsetAlignment = 256;
+const viewWords = 124;
+
+const draw = /* wgsl */ `
+import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, uv, color};
+import icicle_instance_pool::Instance;
+import icicle::shading::SurfaceInput;
+
+struct View {
+  clip_from_world: mat4x4f,
+  view_from_world: mat4x4f,
+  light_clip_from_world: mat4x4f,
+  camera: vec4f,
+  /** Toward the sun. */
+  sun_direction: vec4f,
+  sun_color: vec4f,
+  sky: vec4f,
+  ground: vec4f,
+  /** x: normal offset in meters, y: depth bias. */
+  shadow: vec4f,
+  camera_planes: array<vec4f, 6>,
+  shadow_planes: array<vec4f, 6>,
+  /** Instance Pool slots, Draw Buckets, visible Cluster capacity of each Draw Bucket. */
+  counts: vec4u,
+}
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> geometry: array<u32>;
+@group(0) @binding(2) var<storage, read> instances: array<Instance>;
+@group(0) @binding(3) var<storage, read> materials: array<vec4u>;
+@group(0) @binding(4) var<storage, read> visible: array<vec2u>;
+@if(icicle_tier_t0) @group(0) @binding(5) var<uniform> bucket: vec4u;
+
+@group(2) @binding(0) var shadow_map: texture_depth_2d_array;
+@group(2) @binding(1) var shadow_sampler: sampler_comparison;
+
+// T0 has no firstInstance, so the Draw Bucket's first visible Cluster comes by dynamic offset.
+@if(icicle_tier_t0) fn first_visible() -> u32 { return bucket.x; }
+@if(!icicle_tier_t0) fn first_visible() -> u32 { return 0u; }
+
+struct Varyings {
+  @builtin(position) @invariant clip: vec4f,
+  @location(0) world: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) tangent: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) color: vec4f,
+  @location(5) @interpolate(flat) slot: u32,
+  @location(6) @interpolate(flat) material: u32,
+}
+
+/** Corner \`vertex_index\` of visible Cluster \`instance_index\`; corners past its triangles collapse. */
+fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
+  var out: Varyings;
+  let entry = visible[first_visible() + instance_index];
+  let c = cluster(&geometry, entry.y);
+  if (vertex_index / 3u >= c.triangle_count) { return out; }
+  let inst = instances[entry.x];
+  let corner = cluster_vertex(&geometry, c, vertex_index);
+  let deformed = inst.deform_vertex_base + corner;
+  let unchanged = inst.static_vertex_base + corner;
+  let world = vec4f(position(&geometry, deformed), 1.0) * inst.world;
+  out.clip = clip_from_world * vec4f(world, 1.0);
+  out.world = world;
+  // shortcut: normals go through the world matrix itself, right under uniform scale only; pass the inverse transpose once non-uniform scale shows.
+  out.normal = vec4f(normal(&geometry, deformed), 0.0) * inst.world;
+  let t = tangent(&geometry, deformed);
+  out.tangent = vec4f(vec4f(t.xyz, 0.0) * inst.world, t.w);
+  out.uv = uv(&geometry, unchanged);
+  out.color = color(&geometry, unchanged);
+  out.slot = entry.x;
+  out.material = inst.material;
+  return out;
+}
+
+fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
+  // Back faces reach a pass only on double-sided Materials, whose normals then face the viewer.
+  let n = select(-in.normal, in.normal, front);
+  return SurfaceInput(in.world, n, in.tangent, in.uv, dpdx(in.uv), dpdy(in.uv), in.color, in.slot, front);
+}
+
+/** How much sun reaches \`world\`: 1 outside the cascade, filtered by the hardware compare otherwise. */
+fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
+  let p = view.light_clip_from_world * vec4f(world + n * view.shadow.x, 1.0);
+  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
+  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
+  return textureSampleCompareLevel(shadow_map, shadow_sampler, at, 0, p.z + view.shadow.y);
+}
+`;
+
+const cull = /* wgsl */ `
+import icicle_instance_pool::Instance;
+import icicle_material_table::{draw_bucket, no_draw_bucket};
+import icicle_forward_plus::draw::View;
+
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> instances: array<Instance>;
+@group(0) @binding(2) var<storage, read> materials: array<vec4u>;
+@group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> visible: array<vec2u>;
+
+const pass_count = ${materialPasses.length}u;
+const shadow_pass = ${materialPasses.indexOf(shadowMaterialPass)}u;
+
+@if(icicle_tier_t0) fn first_instance(b: u32) -> u32 { return 0u; }
+@if(!icicle_tier_t0) fn first_instance(b: u32) -> u32 { return b * view.counts.z; }
+
+/** Empties every Draw Bucket's indirect draw. */
+@compute @workgroup_size(64) fn reset(@builtin(global_invocation_id) id: vec3u) {
+  let b = id.x;
+  if (b >= view.counts.y) { return; }
+  atomicStore(&draws[4u * b], ${verticesPerCluster}u);
+  atomicStore(&draws[4u * b + 1u], 0u);
+  atomicStore(&draws[4u * b + 2u], 0u);
+  atomicStore(&draws[4u * b + 3u], first_instance(b));
+}
+
+fn inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
+  var p = planes;
+  for (var k = 0u; k < 6u; k++) {
+    if (dot(p[k].xyz, sphere.xyz) + p[k].w < -sphere.w) { return false; }
+  }
+  return true;
+}
+
+/** Appends each instance's Clusters to its Material's Draw Bucket in every pass that sees it. */
+@compute @workgroup_size(64) fn cull(@builtin(global_invocation_id) id: vec3u) {
+  let slot = id.x;
+  if (slot >= view.counts.x) { return; }
+  let inst = instances[slot];
+  if (inst.cluster_count == 0u) { return; }
+  let w = inst.world;
+  let scale = max(
+    length(vec3f(w[0].x, w[1].x, w[2].x)),
+    max(length(vec3f(w[0].y, w[1].y, w[2].y)), length(vec3f(w[0].z, w[1].z, w[2].z))),
+  );
+  let sphere = vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale);
+  let in_view = inside(view.camera_planes, sphere);
+  let in_cascade = inside(view.shadow_planes, sphere);
+  for (var p = 0u; p < pass_count; p++) {
+    let b = draw_bucket(&materials, inst.material, p);
+    if (b == no_draw_bucket || !select(in_view, in_cascade, p == shadow_pass)) { continue; }
+    let first = b * view.counts.z + atomicAdd(&draws[4u * b + 1u], inst.cluster_count);
+    for (var k = 0u; k < inst.cluster_count; k++) {
+      visible[first + k] = vec2u(slot, inst.first_cluster + k);
+    }
+  }
+}
+`;
+
+// Each Material Pass entry module starts with `import <Shading Model module> as model;` and
+// `import <params library> as params;`.
+const alphaTest = /* wgsl */ `
+@if(icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {
+  let h = header(&materials, material);
+  if (model::coverage(params::load(&materials, h.params), input) < h.alpha_cutoff) { discard; }
+}
+@if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
+`;
+
+const entries: Record<string, string> = {
+  prepass: /* wgsl */ `
+import icicle_forward_plus::draw::{view, materials, vertex, surface_input, Varyings};
+import icicle_material_table::header;
+import icicle::shading::SurfaceInput;
+${alphaTest}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  return vertex(v, i, view.clip_from_world);
+}
+
+struct Prepass {
+  @location(0) normal: vec4f,
+  @location(1) id: u32,
+}
+
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> Prepass {
+  let input = surface_input(in, front);
+  alpha_test(input, in.material);
+  let n = normalize((view.view_from_world * vec4f(input.normal, 0.0)).xyz);
+  return Prepass(vec4f(n, 0.0), in.slot + 1u);
+}
+`,
+  shadow: /* wgsl */ `
+import icicle_forward_plus::draw::{view, materials, vertex, surface_input, Varyings};
+import icicle_material_table::header;
+import icicle::shading::SurfaceInput;
+${alphaTest}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  return vertex(v, i, view.light_clip_from_world);
+}
+
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) {
+  alpha_test(surface_input(in, front), in.material);
+}
+`,
+  opaque: /* wgsl */ `
+import icicle_forward_plus::draw::{view, materials, vertex, surface_input, sun_shadow, Varyings};
+import icicle_material_table::header;
+import icicle::shading::{LightSample, light_directional};
+import icicle::gi::set_hemisphere;
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  return vertex(v, i, view.clip_from_world);
+}
+
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let input = surface_input(in, front);
+  let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
+  let v = normalize(view.camera.xyz - in.world);
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  let sun = LightSample(
+    normalize(view.sun_direction.xyz),
+    view.sun_color.rgb,
+    sun_shadow(in.world, input.normal),
+    light_directional,
+  );
+  let lit = model::indirect(s, v) + model::direct(s, sun, v);
+  return vec4f(model::resolve(s, lit, v).rgb, 1.0);
+}
+`,
+};
+
+/** The View a feature runs for, by `context.id`. */
+function cameraView(views: { readonly views: readonly CameraView[] }, id: string): CameraView {
+  const view = views.views.find((v) => v.id === id);
+  if (!view) throw new Error(`View "${id}" is not in the extracted View list`);
+  return view;
+}
+
+const passName = (pass: MaterialPass): string => pass.id.slice("icicle.".length);
+
+/** The forward+ Shader Library: shared draw and cull modules, and each Material Pass's entry module per Shading Model. */
+function forwardPlusLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
+  const modules: Record<string, string> = { "./draw.wesl": draw, "./cull.wesl": cull };
+  for (const model of models) {
+    for (const pass of materialPasses) {
+      modules[`./${passName(pass)}/${snakeCase(model.id)}.wesl`] =
+        `import ${model.shader.module} as model;\nimport ${model.params.name} as params;\n${entries[passName(pass)]}`;
+    }
+  }
+  return { name: "icicle_forward_plus", edition: "2026_pre", modules };
+}
+
+/** Throws when the Shading Model's module declares a binding: it reaches data only through its params and `icicle_texture`. */
+function checkBindings({ id, shader: { library, module } }: ShadingModel): void {
+  const path = module.split("::").slice(1).join("/") || "lib";
+  if (/@(group|binding)\s*\(/.test(library.modules[`./${path}.wesl`] ?? "")) {
+    throw new Error(
+      `Shading Model ${id} declares a binding in ${module}; it may only read its params and textures through icicle_texture.`,
+    );
+  }
+}
+
+/** The default 3D Render Path, `icicle.forwardPlus`, with the Material Table it draws from. */
+export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
+  const { session, geometry, instances, textures, pages, views } = options;
+  const { device, tier } = session;
+  const shadowMapSize = options.shadowMapSize ?? 2048;
+  const shadowDistance = options.shadowDistance ?? 50;
+  const models = new Map<string, ShadingModel>();
+  for (const model of [positionOnlyShadingModel, ...options.models]) {
+    checkBindings(model);
+    models.set(model.id, model);
+  }
+  const materials = new MaterialTable({
+    models: models.values(),
+    passes: materialPasses,
+    textures,
+  });
+  const libraries = new ShaderLibraries();
+  for (const library of [
+    icicleLibrary,
+    geometryLibrary,
+    instancePoolLibrary,
+    materialTableLibrary,
+    pages.library,
+    forwardPlusLibrary(models.values()),
+    ...[...models.values()].flatMap((m) => [m.params, m.shader.library]),
+  ]) {
+    libraries.register(library);
+  }
+
+  const storage = (binding: number, visibility: number): GPUBindGroupLayoutEntry => ({
+    binding,
+    visibility,
+    buffer: { type: "read-only-storage" },
+  });
+  const drawLayout = device.createBindGroupLayout({
+    label: "icicle.forwardPlus.draw",
+    entries: [
+      { binding: 0, visibility: vertexStage | fragmentStage, buffer: { type: "uniform" } },
+      ...[1, 2, 3, 4].map((b) => storage(b, vertexStage | fragmentStage)),
+      ...(tier === "T0"
+        ? [
+            {
+              binding: 5,
+              visibility: vertexStage,
+              buffer: { type: "uniform" as const, hasDynamicOffset: true },
+            },
+          ]
+        : []),
+    ],
+  });
+  const pagesLayout = device.createBindGroupLayout({
+    label: "icicle.forwardPlus.texturePages",
+    entries: [
+      storage(0, fragmentStage),
+      ...samplerKinds.map((_, i) => ({
+        binding: 1 + i,
+        visibility: fragmentStage,
+        sampler: { type: "filtering" as const },
+      })),
+      ...pages.groups.map((_, i) => ({
+        binding: 1 + samplerKinds.length + i,
+        visibility: fragmentStage,
+        texture: { sampleType: "float" as const, viewDimension: "2d-array" as const },
+      })),
+    ],
+  });
+  const shadowLayout = device.createBindGroupLayout({
+    label: "icicle.forwardPlus.shadow",
+    entries: [
+      {
+        binding: 0,
+        visibility: fragmentStage,
+        texture: { sampleType: "depth", viewDimension: "2d-array" },
+      },
+      { binding: 1, visibility: fragmentStage, sampler: { type: "comparison" } },
+    ],
+  });
+  const cullLayout = device.createBindGroupLayout({
+    label: "icicle.forwardPlus.cull",
+    entries: [
+      { binding: 0, visibility: computeStage, buffer: { type: "uniform" } },
+      storage(1, computeStage),
+      storage(2, computeStage),
+      { binding: 3, visibility: computeStage, buffer: { type: "storage" } },
+      { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
+    ],
+  });
+  const passLayouts: Record<string, GPUPipelineLayout> = {
+    [prepassMaterialPass.id]: device.createPipelineLayout({
+      bindGroupLayouts: [drawLayout, pagesLayout],
+    }),
+    [shadowMaterialPass.id]: device.createPipelineLayout({
+      bindGroupLayouts: [drawLayout, pagesLayout],
+    }),
+    [opaqueMaterialPass.id]: device.createPipelineLayout({
+      bindGroupLayouts: [drawLayout, pagesLayout, shadowLayout],
+    }),
+  };
+  const shadowSampler = device.createSampler({
+    label: "icicle.shadow",
+    compare: "greater-equal",
+    magFilter: "linear",
+    minFilter: "linear",
+  });
+
+  const link = (root: string, conditions: Record<string, boolean> = {}) =>
+    libraries.link({ root, tier, features: device.features, conditions });
+  const cullPipeline = (entryPoint: string) =>
+    session.pipelines.compute(`icicle.cull/${entryPoint}/${tier}`, {
+      shader: () => link("icicle_forward_plus::cull"),
+      descriptor: {
+        layout: device.createPipelineLayout({ bindGroupLayouts: [cullLayout] }),
+        compute: { entryPoint },
+      },
+    });
+  const culling = [cullPipeline("reset"), cullPipeline("cull")] as const;
+
+  const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
+  function pipelineOf(key: string): CachedPipeline<GPURenderPipeline> {
+    let cached = pipelines.get(key);
+    if (cached) return cached;
+    const [passId = "", program = "", state = ""] = key.split("/");
+    const [modelId = "", ...on] = program.split("+");
+    const model = models.get(modelId) as ShadingModel;
+    const pass = materialPasses.find((p) => p.id === passId) as MaterialPass;
+    const conditions: Record<string, boolean> = { icicle_alpha_mask: state.startsWith("mask") };
+    for (const name of model.switches) {
+      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = on.includes(name);
+    }
+    const root = (m: ShadingModel) => `icicle_forward_plus::${passName(pass)}::${snakeCase(m.id)}`;
+    const opaque = pass === opaqueMaterialPass;
+    const targets: GPUColorTargetState[] = opaque
+      ? [{ format: "rgba16float" }]
+      : pass === prepassMaterialPass
+        ? [{ format: "rgba16float" }, { format: "r32uint" }]
+        : [];
+    cached = session.pipelines.render(`${key}/${tier}`, {
+      shader: () => link(root(model), conditions),
+      // A failed opaque Draw Bucket still draws, in the error color.
+      ...(opaque && { fallback: link(root(positionOnlyShadingModel)) }),
+      descriptor: {
+        label: key,
+        layout: passLayouts[passId] as GPUPipelineLayout,
+        vertex: { entryPoint: "vs" },
+        fragment: { entryPoint: "fs", targets },
+        primitive: { cullMode: state.endsWith("doubleSided") ? "none" : "back" },
+        depthStencil: {
+          format: "depth32float",
+          depthWriteEnabled: !opaque,
+          depthCompare: opaque ? "equal" : "greater",
+        },
+      },
+    });
+    pipelines.set(key, cached);
+    return cached;
+  }
+
+  const viewBuffers = new Map<string, GPUBuffer>();
+  let bases: GPUBuffer | undefined;
+
+  /** Writes the View's uniforms: matrices, light, cascade, culling planes and counts. */
+  function writeView(view: CameraView, buckets: number, capacity: number): GPUBuffer {
+    let buffer = viewBuffers.get(view.id);
+    if (!buffer) {
+      buffer = session.createBuffer({
+        label: `icicle.view.${view.id}`,
+        size: 4 * viewWords,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      viewBuffers.set(view.id, buffer);
+    }
+    const viewFromWorld = invert(fromAffine(view.transform));
+    const clipFromWorld = multiply(view.projection, viewFromWorld);
+    const { sunDirection, sunColor, sky, ground } = forwardPlus.lighting;
+    const cascade = fitCascade(clipFromWorld, sunDirection, {
+      distance: shadowDistance,
+      casters: shadowDistance,
+      size: shadowMapSize,
+    });
+    const words = new Float32Array(viewWords);
+    const t = view.transform;
+    words.set([...clipFromWorld, ...viewFromWorld, ...cascade.clipFromWorld]);
+    words.set([t[3], t[7], t[11], 1] as number[], 48);
+    words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
+    words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
+    words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
+    new Uint32Array(words.buffer).set([instances.length, buckets, capacity, 0], 120);
+    device.queue.writeBuffer(buffer, 0, words);
+    return buffer;
+  }
+
+  /** Writes each Draw Bucket's first visible Cluster at its T0 dynamic offset. */
+  function writeBases(buckets: number, capacity: number): GPUBuffer {
+    const size = offsetAlignment * Math.max(1, buckets);
+    if (!bases || bases.size < size) {
+      bases?.destroy();
+      bases = session.createBuffer({
+        label: "icicle.forwardPlus.bases",
+        size,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+    }
+    const words = new Uint32Array(size / 4);
+    for (let b = 0; b < buckets; b++) words[(offsetAlignment / 4) * b] = b * capacity;
+    device.queue.writeBuffer(bases, 0, words);
+    return bases;
+  }
+
+  const cullFeature: ViewFeature = {
+    id: "icicle.cull",
+    publishes: [
+      "icicle.view",
+      "icicle.geometryPool",
+      "icicle.instancePool",
+      "icicle.materials",
+      "icicle.texturePages",
+      "icicle.drawBuckets",
+      "icicle.visibleClusters",
+    ],
+    setup(graph, context) {
+      const view = cameraView(views, context.id);
+      // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
+      forwardPlus.drawBuckets();
+      const buckets = materials.drawBuckets.length;
+      const capacity = instances.clusterCount;
+      const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets, capacity));
+      const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
+      const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
+      const draws = graph.createBuffer("icicle.drawBuckets", { size: Math.max(16, 16 * buckets) });
+      // shortcut: every Draw Bucket has room for every Cluster; size each from its Materials' instances once scenes outgrow a storage binding.
+      const visible = graph.createBuffer("icicle.visibleClusters", {
+        size: Math.max(16, 8 * buckets * capacity),
+      });
+      graph.publish("icicle.view", uniforms);
+      graph.publish(
+        "icicle.geometryPool",
+        graph.importBuffer("icicle.geometryPool", geometry.buffer),
+      );
+      graph.publish("icicle.instancePool", instanceBuffer);
+      graph.publish("icicle.materials", materialBuffer);
+      graph.publish(
+        "icicle.texturePages",
+        graph.importBuffer("icicle.texturePages", textures.upload(session)),
+      );
+      graph.publish("icicle.drawBuckets", draws);
+      graph.publish("icicle.visibleClusters", visible);
+      graph.computePass(
+        "cull",
+        {
+          reads: [
+            [uniforms, "uniform"],
+            [instanceBuffer, "storage"],
+            [materialBuffer, "storage"],
+          ],
+          writes: [
+            [draws, "storage"],
+            [visible, "storage"],
+          ],
+        },
+        (pass, r) => {
+          const [reset, cull] = culling;
+          if (!reset.pipeline || !cull.pipeline || buckets === 0) return;
+          pass.setBindGroup(
+            0,
+            device.createBindGroup({
+              layout: cullLayout,
+              entries: [uniforms, instanceBuffer, materialBuffer, draws, visible].map(
+                (handle, binding) => ({ binding, resource: { buffer: r.buffer(handle) } }),
+              ),
+            }),
+          );
+          pass.setPipeline(reset.pipeline);
+          pass.dispatchWorkgroups(Math.ceil(buckets / 64));
+          if (instances.length === 0) return;
+          pass.setPipeline(cull.pipeline);
+          pass.dispatchWorkgroups(Math.ceil(instances.length / 64));
+        },
+      );
+    },
+  };
+
+  /** The published buffers a Material Pass reads, and the encoder that draws its Draw Buckets. */
+  function drawing(graph: GraphBuilder, pass: MaterialPass) {
+    const buffers = [
+      "icicle.view",
+      "icicle.geometryPool",
+      "icicle.instancePool",
+      "icicle.materials",
+      "icicle.visibleClusters",
+    ].map((name) => graph.published(name) as GraphBuffer);
+    const draws = graph.published("icicle.drawBuckets") as GraphBuffer;
+    const table = graph.published("icicle.texturePages") as GraphBuffer;
+    const capacity = instances.clusterCount;
+    const offsets =
+      tier === "T0"
+        ? graph.importBuffer(`${pass.id}.bases`, writeBases(materials.drawBuckets.length, capacity))
+        : undefined;
+    const reads = [
+      [buffers[0], "uniform"],
+      ...buffers.slice(1).map((b) => [b, "storage"]),
+      [draws, "indirect"],
+      [table, "storage"],
+      ...(offsets ? [[offsets, "uniform"]] : []),
+    ] as [GraphBuffer, "uniform" | "storage" | "indirect"][];
+    const encode = (encoder: GPURenderPassEncoder, r: PassResources): void => {
+      if (!culling[0].pipeline || !culling[1].pipeline) return;
+      const group = device.createBindGroup({
+        layout: drawLayout,
+        entries: [
+          ...buffers.map((handle, binding) => ({
+            binding,
+            resource: { buffer: r.buffer(handle) },
+          })),
+          ...(offsets ? [{ binding: 5, resource: { buffer: r.buffer(offsets), size: 16 } }] : []),
+        ],
+      });
+      encoder.setBindGroup(1, pages.bindGroup(pagesLayout, r.buffer(table)));
+      const keys = materials.drawBuckets;
+      const ready = keys.map((key) =>
+        key.startsWith(`${pass.id}/`) ? pipelineOf(key).pipeline : undefined,
+      );
+      const args = r.buffer(draws);
+      for (let b = 0; b < keys.length; ) {
+        const pipeline = ready[b];
+        if (!pipeline) {
+          b++;
+          continue;
+        }
+        // Adjacent Draw Buckets on one pipeline go out as one multi-draw where the tier has it.
+        let count = 1;
+        while (!offsets && ready[b + count] === pipeline) count++;
+        encoder.setPipeline(pipeline);
+        encoder.setBindGroup(0, group, offsets ? [offsetAlignment * b] : []);
+        session.multiDrawIndirect(encoder, args, 16 * b, count);
+        b += count;
+      }
+    };
+    return { reads, encode };
+  }
+
+  const viewSize = (id: string): [number, number] => {
+    const [, , width, height] = cameraView(views, id).viewport;
+    return [width, height];
+  };
+
+  const shadowFeature: ViewFeature = {
+    id: "icicle.shadow",
+    after: ["icicle.cull"],
+    publishes: ["icicle.shadowMap", "icicle.shadowCascades"],
+    setup(graph) {
+      const map = graph.createTexture("icicle.shadowMap", {
+        format: "depth32float",
+        size: [shadowMapSize, shadowMapSize],
+        clear: 0,
+      });
+      const { reads, encode } = drawing(graph, shadowMaterialPass);
+      graph.rasterPass("shadow", { depth: map, reads }, encode);
+      graph.publish("icicle.shadowMap", map);
+      // The cascade's matrix is `light_clip_from_world` of the View's uniforms.
+      graph.publish("icicle.shadowCascades", graph.published("icicle.view"));
+    },
+  };
+
+  const prepassFeature: ViewFeature = {
+    id: "icicle.prepass",
+    after: ["icicle.shadow"],
+    publishes: ["icicle.sceneDepth", "icicle.sceneNormal", "icicle.sceneId"],
+    setup(graph, context) {
+      const size = viewSize(context.id);
+      const depth = graph.createTexture("icicle.sceneDepth", {
+        format: "depth32float",
+        size,
+        clear: 0,
+      });
+      const normal = graph.createTexture("icicle.sceneNormal", { format: "rgba16float", size });
+      const id = graph.createTexture("icicle.sceneId", { format: "r32uint", size });
+      const { reads, encode } = drawing(graph, prepassMaterialPass);
+      graph.rasterPass("prepass", { color: [normal, id], depth, reads }, encode);
+      graph.publish("icicle.sceneDepth", depth);
+      graph.publish("icicle.sceneNormal", normal);
+      graph.publish("icicle.sceneId", id);
+    },
+  };
+
+  const opaqueFeature: ViewFeature = {
+    id: "icicle.opaque",
+    after: ["icicle.prepass"],
+    publishes: ["icicle.sceneColor"],
+    setup(graph, context) {
+      const view = cameraView(views, context.id);
+      const color = graph.createTexture("icicle.sceneColor", {
+        format: "rgba16float",
+        size: [view.viewport[2], view.viewport[3]],
+        clear: view.clearColor ?? [0, 0, 0, 0],
+      });
+      const depth = graph.published("icicle.sceneDepth") as GraphTexture;
+      const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const { reads, encode } = drawing(graph, opaqueMaterialPass);
+      graph.rasterPass(
+        "opaque",
+        { color: [color], depth, reads: [...reads, [map, "sampled"]] },
+        (encoder, r) => {
+          encoder.setBindGroup(
+            2,
+            device.createBindGroup({
+              layout: shadowLayout,
+              entries: [
+                { binding: 0, resource: r.texture(map).createView({ dimension: "2d-array" }) },
+                { binding: 1, resource: shadowSampler },
+              ],
+            }),
+          );
+          encode(encoder, r);
+        },
+      );
+      graph.publish("icicle.sceneColor", color);
+    },
+  };
+
+  const forwardPlus: ForwardPlus = {
+    materials,
+    path: {
+      id: "icicle.forwardPlus",
+      options: { tonemap: "pbrNeutral" },
+      features: [
+        "icicle.cull",
+        "icicle.shadow",
+        "icicle.prepass",
+        "icicle.opaque",
+        "icicle.tonemap",
+      ],
+    },
+    features: [cullFeature, shadowFeature, prepassFeature, opaqueFeature],
+    lighting: {
+      sunDirection: [0.4, 1, 0.3],
+      sunColor: [3, 3, 3],
+      sky: [0.3, 0.35, 0.4],
+      ground: [0.1, 0.08, 0.06],
+    },
+    drawBuckets: () =>
+      materials.drawBuckets.map((key) => {
+        const { status, diagnostics } = pipelineOf(key);
+        return { drawBucket: key, status, diagnostics };
+      }),
+    async ready() {
+      forwardPlus.drawBuckets();
+      await session.pipelines.ready();
+    },
+  };
+  return forwardPlus;
+}
