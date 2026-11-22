@@ -28,6 +28,7 @@
         "examples/*/src/**",
         "!packages/host-*/**",
         "!packages/cli/**",
+        "!packages/vite/**",
         "!**/*.test.ts",
         "!examples/*/src/main.ts"
       ],
