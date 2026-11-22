@@ -224,8 +224,8 @@ function oneModuleGraph(
         own ??= `${chunkUrl(id)}.href`;
         return own;
       }
-      // Other files, such as Wasm, are Vite's assets.
-      if (!/\.[mc]?[jt]s$/.test(path) || path.includes("${")) return match;
+      // Other files, such as Wasm, are Vite's assets; root-relative and absolute URLs stay as they are.
+      if (!/\.[mc]?[jt]s$/.test(path) || /^\/|^[a-z][\w+.-]*:|\$\{/i.test(path)) return match;
       return chunkUrl(resolve(dirname(id), path));
     },
   );
