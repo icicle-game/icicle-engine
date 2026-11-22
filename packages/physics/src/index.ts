@@ -1,4 +1,200 @@
-import { definePlugin, FixedUpdate, type Plugin, SystemSetKind, system } from "@icicle-engine/core";
+import {
+  array,
+  type Component,
+  ComponentKind,
+  component,
+  definePlugin,
+  enumOf,
+  type Field,
+  FixedUpdate,
+  f32,
+  type Plugin,
+  type Resource,
+  ResourceKind,
+  resource,
+  SystemSetKind,
+  system,
+  type Tuple,
+  u32,
+  vec2f,
+  vec3f,
+  withDefault,
+} from "@icicle-engine/core";
+
+type Num = Field<number>;
+type Vec2 = Field<Tuple<number, 2>>;
+type Vec3 = Field<Tuple<number, 3>>;
+
+/** Bits of `RigidBody.flags` and `RigidBody2D.flags`. */
+export const RigidBodyFlags = { canSleep: 1, ccd: 2 } as const;
+/** Bits of `Collider.flags` and `Collider2D.flags`. */
+export const ColliderFlags = { sensor: 1, events: 2 } as const;
+
+/** Every Collision Layer bit. */
+const allLayers = 2 ** 32 - 1;
+
+type RigidBodyFields = {
+  /** static never moves; dynamic is moved by the simulation; kinematic is moved by gameplay. */
+  readonly kind: Field<"static" | "dynamic" | "kinematic">;
+  /** Kilograms; zero or less computes it from the Colliders' density. */
+  readonly mass: Num;
+  readonly linearDamping: Num;
+  readonly angularDamping: Num;
+  readonly gravityScale: Num;
+  /** `RigidBodyFlags` bits. */
+  readonly flags: Num;
+};
+const rigidBodyFields = (): RigidBodyFields => ({
+  kind: enumOf("static", "dynamic", "kinematic"),
+  mass: f32,
+  linearDamping: withDefault(f32, 0.05),
+  angularDamping: withDefault(f32, 0.05),
+  gravityScale: withDefault(f32, 1),
+  flags: withDefault(u32, RigidBodyFlags.canSleep),
+});
+
+/** Surface and filtering shared by 2D and 3D Colliders. */
+type SurfaceFields = {
+  readonly friction: Num;
+  readonly restitution: Num;
+  /** kg/m³, for Rigid Bodies whose mass is computed. */
+  readonly density: Num;
+  /** Collision Layers: two Colliders interact when each one's `layers` meets the other's `mask`. */
+  readonly layers: Num;
+  readonly mask: Num;
+  /** `ColliderFlags` bits. */
+  readonly flags: Num;
+};
+const surfaceFields = (): SurfaceFields => ({
+  friction: withDefault(f32, 0.2),
+  restitution: f32,
+  density: withDefault(f32, 1000),
+  layers: withDefault(u32, 1),
+  mask: withDefault(u32, allLayers),
+  flags: u32,
+});
+
+/** The Backend's id of the body it built for this Entity; all bits set until it has built one. */
+export const PhysicsHandle: Component<{ readonly handle: Num }> = component(
+  "icicle.PhysicsHandle",
+  1,
+  { handle: withDefault(u32, allLayers) },
+  { derived: true },
+);
+
+/** Linear velocity in m/s and angular velocity in rad/s, both in world space. */
+export const Velocity: Component<{ readonly linear: Vec3; readonly angular: Vec3 }> = component(
+  "icicle.Velocity",
+  1,
+  { linear: vec3f, angular: vec3f },
+);
+
+/** A 3D Rigid Body; its Entity must be a root, and its Transform is its pose. */
+export const RigidBody: Component<RigidBodyFields> = component(
+  "icicle.RigidBody",
+  1,
+  rigidBodyFields(),
+  { requires: [Velocity, PhysicsHandle], track: true },
+);
+
+/** A 3D Collider of a Rigid Body on the same Entity; changing the shape rebuilds it. */
+export const Collider: Component<
+  {
+    readonly shape: Field<"box" | "sphere" | "capsule" | "cylinder">;
+    readonly halfExtents: Vec3;
+    /** Of a sphere, or of a capsule's or cylinder's cross-section. */
+    readonly radius: Num;
+    /** Half the length of a capsule's or cylinder's straight part, along Y. */
+    readonly halfHeight: Num;
+  } & SurfaceFields
+> = component(
+  "icicle.Collider",
+  1,
+  {
+    shape: enumOf("box", "sphere", "capsule", "cylinder"),
+    halfExtents: withDefault(vec3f, [0.5, 0.5, 0.5]),
+    radius: withDefault(f32, 0.5),
+    halfHeight: withDefault(f32, 0.5),
+    ...surfaceFields(),
+  },
+  { track: true },
+);
+
+/** Applied at every Physics Step until changed: force in N, torque in N·m, in world space. */
+export const ExternalForce: Component<{ readonly force: Vec3; readonly torque: Vec3 }> = component(
+  "icicle.ExternalForce",
+  1,
+  { force: vec3f, torque: vec3f },
+);
+
+/** Applied at the next Physics Step, then cleared: linear in N·s, angular in N·m·s, in world space. */
+export const ExternalImpulse: Component<{ readonly linear: Vec3; readonly angular: Vec3 }> =
+  component("icicle.ExternalImpulse", 1, { linear: vec3f, angular: vec3f });
+
+/** Velocity in the XY plane: m/s, and rad/s about Z. */
+export const Velocity2D: Component<{ readonly linear: Vec2; readonly angular: Num }> = component(
+  "icicle.Velocity2D",
+  1,
+  { linear: vec2f, angular: f32 },
+);
+
+/** A Rigid Body in the XY plane; it moves in x, y and about Z, and never touches 3D Rigid Bodies. */
+export const RigidBody2D: Component<RigidBodyFields> = component(
+  "icicle.RigidBody2D",
+  1,
+  rigidBodyFields(),
+  { requires: [Velocity2D, PhysicsHandle], track: true },
+);
+
+/** A Collider in the XY plane of a 2D Rigid Body on the same Entity. */
+export const Collider2D: Component<
+  {
+    readonly shape: Field<"circle" | "box" | "capsule" | "polygon">;
+    readonly halfExtents: Vec2;
+    readonly radius: Num;
+    /** Half the length of a capsule's straight part, along Y. */
+    readonly halfHeight: Num;
+    /** A convex polygon's corners; only the first `vertexCount` count. */
+    readonly vertices: Field<Tuple<Tuple<number, 2>, 8>>;
+    readonly vertexCount: Num;
+  } & SurfaceFields
+> = component(
+  "icicle.Collider2D",
+  1,
+  {
+    shape: enumOf("circle", "box", "capsule", "polygon"),
+    halfExtents: withDefault(vec2f, [0.5, 0.5]),
+    radius: withDefault(f32, 0.5),
+    halfHeight: withDefault(f32, 0.5),
+    vertices: array(vec2f, 8),
+    vertexCount: u32,
+    ...surfaceFields(),
+  },
+  { track: true },
+);
+
+/** Like ExternalForce, in the XY plane: torque is about Z. */
+export const ExternalForce2D: Component<{ readonly force: Vec2; readonly torque: Num }> = component(
+  "icicle.ExternalForce2D",
+  1,
+  { force: vec2f, torque: f32 },
+);
+
+/** Like ExternalImpulse, in the XY plane: angular is about Z. */
+export const ExternalImpulse2D: Component<{ readonly linear: Vec2; readonly angular: Num }> =
+  component("icicle.ExternalImpulse2D", 1, { linear: vec2f, angular: f32 });
+
+/** Acceleration of gravity in m/s²; 2D Rigid Bodies use its x and y. */
+export const Gravity: Resource<{ readonly value: Vec3 }> = resource("icicle.Gravity", 1, {
+  value: withDefault(vec3f, [0, -9.81, 0]),
+});
+
+/** How the Physics Step runs: `collisionSteps` collision passes per step. */
+export const PhysicsSettings: Resource<{ readonly collisionSteps: Num }> = resource(
+  "icicle.PhysicsSettings",
+  1,
+  { collisionSteps: withDefault(u32, 1) },
+);
 
 /** The System Set in fixedUpdate that writes to the Physics World, runs the Physics Step, then writes back. */
 export const PhysicsSet = "icicle.physics";
@@ -11,7 +207,23 @@ export const PhysicsPlugin: Plugin = definePlugin({
   name: "icicle.physics",
   requires: ["icicle.physics"],
   build(app) {
+    for (const c of [
+      PhysicsHandle,
+      Velocity,
+      RigidBody,
+      Collider,
+      ExternalForce,
+      ExternalImpulse,
+      Velocity2D,
+      RigidBody2D,
+      Collider2D,
+      ExternalForce2D,
+      ExternalImpulse2D,
+    ])
+      app.add(ComponentKind, c);
     app
+      .add(ResourceKind, Gravity)
+      .add(ResourceKind, PhysicsSettings)
       .add(SystemSetKind, { id: PhysicsSet })
       .addSystems(FixedUpdate, [slot("prepare")], { in: [PhysicsSet] })
       .addSystems(FixedUpdate, [slot("step")], {
