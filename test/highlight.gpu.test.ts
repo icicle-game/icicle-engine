@@ -15,7 +15,7 @@ import {
 } from "@icicle-engine/core";
 import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { ImportersPlugin } from "@icicle-engine/importers";
-import { camera3d, RenderPlugins } from "@icicle-engine/render";
+import { camera3d, RenderFeatureKind, RenderPlugin, RenderPlugins } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { cubeGlb } from "./cube-glb.ts";
 
@@ -127,6 +127,24 @@ test("render.set_highlight outlines a picked Mesh in the Highlight color, leaves
   expect((await features()).has("icicle.highlight")).toBe(true);
 
   await client.call("render.set_highlight", { entities: [] });
+  expect(changed(plain, await shot())).toEqual([]);
+  expect((await features()).has("icicle.highlight")).toBe(false);
+  await app.dispose();
+});
+
+test("a Plugin that disables icicle.highlight through the Registry turns the outline off", async () => {
+  const NoHighlight = definePlugin({
+    name: "acme",
+    requires: [RenderPlugin],
+    build: (app) => void app.disable(RenderFeatureKind, "icicle.highlight"),
+  });
+  const { app, client, shot, features } = await start([NoHighlight]);
+  const plain = await shot();
+  const picked = await client.call("render.pick", { x: 48, y: 32 });
+  await client.call("render.set_highlight", { entities: [picked?.entity as number] });
+  await shot();
+  await client.call("render.ready");
+
   expect(changed(plain, await shot())).toEqual([]);
   expect((await features()).has("icicle.highlight")).toBe(false);
   await app.dispose();
