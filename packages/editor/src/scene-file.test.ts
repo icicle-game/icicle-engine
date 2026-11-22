@@ -7,7 +7,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
-import { sceneFile } from "./scene-file.ts";
+import { recoveryPath, sceneFile } from "./scene-file.ts";
 
 async function setup() {
   const files = new Map<string, Uint8Array>();
@@ -80,18 +80,16 @@ test("a new Scene is empty and has no file until saved as one; opening a file re
   expect(await hash()).toBe(other);
 });
 
-test("a change saves a recovery Scene once changes pause, and recover loads it back unsaved", async () => {
-  const { client, files, moveTo, hash } = await setup();
+test("a change saves the Scene's recovery Scene once changes pause; a World recovered from it is unsaved", async () => {
+  const { client, files, moveTo } = await setup();
   const scene = await sceneFile(client, "assets/main.scene.json", { recoveryDelay: 10 });
   await moveTo(3);
   await scene.changed();
-  const changed = await hash();
-  await vi.waitFor(() => expect(files.has(".icicle/editor/recovery/main.scene.json")).toBe(true));
+  expect(recoveryPath("assets/main.scene.json")).toBe(".icicle/editor/recovery/main.scene.json");
+  await vi.waitFor(() => expect(files.has(recoveryPath("assets/main.scene.json"))).toBe(true));
 
-  // As after a crash: the Scene opened again from its file.
-  await scene.open("assets/main.scene.json");
-  await scene.recover();
-  expect(await hash()).toBe(changed);
-  expect(scene.unsaved.value).toBe(true);
-  expect(scene.path.value).toBe("assets/main.scene.json");
+  const recovered = await sceneFile(client, "assets/main.scene.json", { recovered: true });
+  expect(recovered.unsaved.value).toBe(true);
+  expect(recovered.path.value).toBe("assets/main.scene.json");
+  expect(recoveryPath(undefined)).toBe(".icicle/editor/recovery/untitled.scene.json");
 });

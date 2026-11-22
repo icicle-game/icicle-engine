@@ -18,29 +18,30 @@ export interface SceneFile {
    * delay, saves the World as the Scene's recovery Scene.
    */
   changed(): Promise<void>;
-  /** Replaces the World with the Scene's recovery Scene, which stays unsaved. */
-  recover(): Promise<void>;
 }
 
+/** Where the World of the Scene file at `path` is saved to recover it after a crash. */
+export const recoveryPath = (path: string | undefined): string =>
+  `.icicle/editor/recovery/${path?.split("/").pop() ?? "untitled.scene.json"}`;
+
 /**
- * The Scene at `path` the World holds now, as saved. `report` hears of a recovery save that
- * failed; `recoveryDelay` is in milliseconds.
+ * The Scene at `path` the World holds now: as saved, or `recovered` from its recovery Scene and
+ * so unsaved. `report` hears of a recovery save that failed; `recoveryDelay` is in milliseconds.
  */
 export async function sceneFile(
   client: InspectionClient,
   path: string | undefined,
-  { report = console.error, recoveryDelay = 2000 } = {} as {
-    report?: (error: Error) => void;
-    recoveryDelay?: number;
-  },
+  {
+    report = console.error,
+    recoveryDelay = 2000,
+    recovered = false,
+  }: { report?: (error: Error) => void; recoveryDelay?: number; recovered?: boolean } = {},
 ): Promise<SceneFile> {
   const hash = async () => (await client.call("world.hash")).hash;
   const at = signal(path);
-  const saved = signal(await hash());
-  const current = signal(saved.value);
-  /** `.icicle/editor/recovery/<file name>`, for each Scene file. */
-  const recovery = () =>
-    `.icicle/editor/recovery/${at.value?.split("/").pop() ?? "untitled.scene.json"}`;
+  const current = signal(await hash());
+  // What the file holds is not known after a recovery, only that it is not this.
+  const saved = signal(recovered ? "" : current.value);
   let pending: ReturnType<typeof setTimeout> | undefined;
   /** Replaces the World with a Scene that is saved as it is. */
   const load = async (params: { path: string } | { scene: Scene }, path?: string) => {
@@ -62,12 +63,8 @@ export async function sceneFile(
     async changed() {
       clearTimeout(pending);
       pending = setTimeout(() => {
-        client.call("scene.save", { path: recovery() }).catch(report);
+        client.call("scene.save", { path: recoveryPath(at.value) }).catch(report);
       }, recoveryDelay);
-      current.value = await hash();
-    },
-    async recover() {
-      await client.call("scene.load", { path: recovery(), mode: "replace" });
       current.value = await hash();
     },
   };

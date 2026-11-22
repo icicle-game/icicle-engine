@@ -25,12 +25,14 @@ export interface UndoStack {
    * drops the step, and for an undo, goes on to undo the next one.
    */
   resolve(choice: "force" | "discard"): Promise<void>;
+  /** Forgets every step, as when the World is replaced by another Scene. */
+  clear(): void;
 }
 
 /** An Undo Group: the ops that take it back, or for one undone, the ops that redo it. */
 interface Group {
   readonly ops: readonly WorldOp[];
-  readonly gesture?: object;
+  readonly gesture?: object | undefined;
 }
 type Stack = Signal<readonly Group[]>;
 
@@ -45,7 +47,9 @@ export function undoStack(client: InspectionClient): UndoStack {
   async function move(from: Stack, to: Stack, force = false): Promise<void> {
     const group = from.value.at(-1);
     if (!group || conflict.value) return;
-    const ops = force ? group.ops.map(({ expect: _, ...op }) => op as WorldOp) : group.ops;
+    const ops = force
+      ? group.ops.map(({ expect: _, ...op }: WorldOp & { expect?: unknown }) => op as WorldOp)
+      : group.ops;
     try {
       const { inverse } = await client.call("world.apply", { ops });
       from.value = from.value.slice(0, -1);
@@ -81,6 +85,10 @@ export function undoStack(client: InspectionClient): UndoStack {
       if (choice === "force") return move(from, to, true);
       from.value = from.value.slice(0, -1);
       if (from === done) await move(done, undone);
+    },
+    clear() {
+      done.value = undone.value = [];
+      blocked = conflict.value = undefined;
     },
   };
 }
