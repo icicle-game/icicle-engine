@@ -194,7 +194,7 @@ export interface CameraView extends View {
   /** x, y, width and height in pixels, from the target's top-left corner. */
   readonly viewport: readonly [number, number, number, number];
   /** Premultiplied; undefined when the View keeps what earlier Views drew. */
-  readonly clearColor: readonly [number, number, number, number] | undefined;
+  readonly clearColor: [number, number, number, number] | undefined;
   readonly layers: number;
   /** Clip from view, column-major like a WGSL `mat4x4f`. */
   readonly projection: readonly number[];
