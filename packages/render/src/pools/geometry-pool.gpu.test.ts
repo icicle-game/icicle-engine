@@ -187,6 +187,43 @@ test("a released Mesh's ranges take later Meshes that fit, and the Meshes around
   session.device.destroy();
 });
 
+test("the outline direction is a vertex's Outline Normal, or its normal where the Mesh has none", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  // Octahedral +x and -z.
+  const outlined = pool.add({
+    ...quad,
+    outlineNormals: new Uint32Array([0x00007fff, 0x7fff7fff, 0x00007fff, 0x00007fff]),
+  });
+  // The next Mesh takes this one's vertices and must not inherit its Outline Normals.
+  pool.release(pool.add({ ...quad, outlineNormals: new Uint32Array(4).fill(0x00007fff) }));
+  const { outlineNormals: _, ...withoutOutlineNormals } = quad;
+  const plain = pool.add({
+    ...withoutOutlineNormals,
+    normals: new Float32Array(Array.from({ length: 4 }, () => [0, 3, 0, 1, 0, 0, 1]).flat()),
+  });
+  const main = /* wgsl */ `
+import icicle_geometry::outline_direction;
+
+@group(0) @binding(0) var<storage, read> geometry: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+const vertices = array(${outlined.vertexBase}u, ${outlined.vertexBase + 1}u, ${plain.vertexBase}u);
+
+@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
+  let d = outline_direction(&geometry, vertices[id.x]);
+  for (var k = 0u; k < 3u; k++) { out[3u * id.x + k] = d[k]; }
+}
+`;
+  const directions = await decode(session, [geometryLibrary], main, [pool.buffer], 3, 9);
+  session.device.destroy();
+
+  expect(plain.vertexBase).toBe(4);
+  expect(directions.map((v) => Math.round(v * 1000) / 1000 || 0)).toEqual([
+    1, 0, 0, 0, 0, -1, 0, 1, 0,
+  ]);
+});
+
 test("a Mesh whose vertex streams disagree on the vertex count is rejected", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pool = new GeometryPool(session);

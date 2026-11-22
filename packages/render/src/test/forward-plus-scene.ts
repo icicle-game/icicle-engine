@@ -44,6 +44,54 @@ export const square: MeshData = {
   ]),
 };
 
+/** A unit sphere of 8 rings by 8 segments, counter-clockwise from outside: one closed Cluster. */
+export const sphere: MeshData = (() => {
+  const positions: number[] = [];
+  const uvs: [number, number][] = [];
+  const triangles: number[] = [];
+  const n = 8;
+  for (let r = 0; r <= n; r++) {
+    const theta = (Math.PI * r) / n;
+    for (let s = 0; s <= n; s++) {
+      const phi = (2 * Math.PI * s) / n;
+      positions.push(
+        Math.sin(theta) * Math.cos(phi),
+        Math.cos(theta),
+        -Math.sin(theta) * Math.sin(phi),
+      );
+      uvs.push([s / n, r / n]);
+    }
+  }
+  for (let r = 0; r < n; r++) {
+    for (let s = 0; s < n; s++) {
+      const a = r * (n + 1) + s;
+      const b = a + n + 1;
+      triangles.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  const vertices = uvs.length;
+  return {
+    bounds: new Float32Array([-1, -1, -1, 1, 1, 1]),
+    sections: [{ firstCluster: 0, clusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, vertices, triangles.length / 3]),
+    clusterBounds: new Float32Array(8),
+    clusterVertices: new Uint32Array(Array.from({ length: vertices }, (_, v) => v)),
+    clusterTriangles: new Uint8Array(triangles),
+    positions: new Float32Array(positions),
+    // The normal is the position; tangents are unused without normal textures.
+    normals: new Float32Array(
+      Array.from({ length: vertices }, (_, v) => [
+        ...positions.slice(3 * v, 3 * v + 3),
+        1,
+        0,
+        0,
+        1,
+      ]).flat(),
+    ),
+    attributes: attributes(uvs),
+  };
+})();
+
 export interface ForwardPlusScene {
   readonly session: GpuSession;
   readonly forwardPlus: ForwardPlus;
@@ -63,13 +111,14 @@ export interface ForwardPlusScene {
 
 /**
  * A forward+ scene seen by one camera 3 m away on +Z, looking down -Z with a 45° field of view,
- * rendered into a `size`-pixel square target.
+ * rendered into a `size`-pixel square target, with the Render Features in `disable` turned off.
  */
 export async function forwardPlusScene(
   gpu: GPU,
   tier: CapabilityTier | undefined,
   models: ShadingModel[],
   size = 8,
+  disable: readonly string[] = [],
 ): Promise<ForwardPlusScene> {
   const session = await createGpuSession(gpu, tier ? { tier } : {});
   const geometry = new GeometryPool(session);
@@ -128,6 +177,7 @@ export async function forwardPlusScene(
       // The Render Path ends in Debug Draw, which RenderPlugin registers; here it draws nothing.
       { id: "icicle.debug_draw", setup() {} },
     ],
+    disable,
   });
   let entities = 0;
   return {

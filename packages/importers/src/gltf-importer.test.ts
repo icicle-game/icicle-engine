@@ -384,7 +384,7 @@ test("with the toon Plugin, a VRM's Material loads checked against icicle.toon@1
     params: { shadeColorFactor: [0.5, 0.4, 0.4], shadingToonyFactor: 0.95, receiveShadowFactor: 1 },
   });
   expect(app.assets.info(hero).warnings).toEqual([
-    "icicle.toon@1 does not evaluate params.normalTexture, params.normalTextureScale, params.shadingShiftTexture, params.shadingShiftTextureScale, params.outlineWidthMode, params.outlineWidthFactor yet; they are kept but change nothing.",
+    "icicle.toon@1 does not evaluate params.normalTexture, params.normalTextureScale, params.shadingShiftTexture, params.shadingShiftTextureScale yet; they are kept but change nothing.",
   ]);
   expect(app.assets.info(bad)).toMatchObject({
     state: "failed",

@@ -18,7 +18,7 @@ export interface MeshData {
   readonly positions: Float32Array;
   /** Per vertex: normal xyz, then tangent xyzw. */
   readonly normals: Float32Array;
-  /** Per vertex: octahedral snorm16x2 Outline Normal. */
+  /** Per vertex: octahedral snorm16x2 Outline Normal; outline passes use the normal when absent. */
   readonly outlineNormals?: Uint32Array;
   /** Per vertex: UV as two f32, then vertex color as unorm8x4. */
   readonly attributes: Uint32Array;
@@ -55,6 +55,7 @@ const streams: readonly { readonly counter: Counter; readonly words: number }[] 
   { counter: "triangleWords", words: 1 }, // Cluster triangles, four bytes a word
 ];
 const headerWords = 8;
+const noOutlineNormal = 0x80008000;
 const firstCapacity: Record<Counter, number> = {
   vertices: 4096,
   clusters: 256,
@@ -124,9 +125,22 @@ fn tangent(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
   return vec4f(float(g, 1u, i), float(g, 1u, i + 1u), float(g, 1u, i + 2u), float(g, 1u, i + 3u));
 }
 
-/** Octahedral snorm16x2, x in the low half: unpack with unpack2x16snorm. */
+/** Octahedral snorm16x2, x in the low half: unpack with unpack2x16snorm; no_outline_normal where the Mesh has none. */
 fn outline_normal(g: ptr<storage, array<u32>, read>, v: u32) -> u32 {
   return word(g, 2u, v);
+}
+
+// Both halves at -32768, which no direction encodes to.
+const no_outline_normal = ${noOutlineNormal}u;
+
+/** The unit direction a Hull Outline pushes vertex v out along: its Outline Normal, or its normal where the Mesh has none. */
+fn outline_direction(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
+  let packed = outline_normal(g, v);
+  if (packed == no_outline_normal) { return normalize(normal(g, v)); }
+  let e = unpack2x16snorm(packed);
+  let z = 1.0 - abs(e.x) - abs(e.y);
+  let folded = (1.0 - abs(e.yx)) * select(vec2f(-1.0), vec2f(1.0), e >= vec2f(0.0));
+  return normalize(vec3f(select(e, folded, z < 0.0), z));
 }
 
 fn uv(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
@@ -231,7 +245,7 @@ export class GeometryPool {
     const data = [
       mesh.positions,
       mesh.normals,
-      mesh.outlineNormals,
+      mesh.outlineNormals ?? new Uint32Array(vertexCount).fill(noOutlineNormal),
       mesh.attributes,
       clusters,
       mesh.clusterBounds,

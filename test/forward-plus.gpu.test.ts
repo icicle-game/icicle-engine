@@ -1,18 +1,36 @@
 import { fileURLToPath } from "node:url";
+import {
+  AssetSourceKind,
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  InspectionPlugin,
+  memoryAssetSource,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
+import { encodeOctahedral } from "@icicle-engine/importers";
 import {
   type CameraView,
+  camera3d,
   compositeFeature,
   createForwardPlus,
+  encodeBakedMesh,
+  ForwardPlus,
   GeometryPool,
   InstancePool,
   type MeshData,
+  MeshRenderer,
   pbrShadingModel,
   projectionMatrix,
+  Renderer,
+  RenderPlugins,
   readMaterial,
   TexturePages,
   TextureTable,
+  ToonPlugin,
   unlitShadingModel,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
@@ -116,6 +134,42 @@ function floor(): MeshData {
     [0, 1, 1, 1, 1, 0, 0, 0],
     [0, 1, 2, 0, 2, 3],
   );
+}
+
+/** A cube of edge 2 centered on the origin, a flat normal per face, with baked Outline Normals. */
+function cube(): MeshData {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  for (const axis of [0, 1, 2]) {
+    for (const sign of [1, -1]) {
+      const n = [0, 0, 0];
+      n[axis] = sign;
+      // u and v span the face so that u x v = n, counter-clockwise from outside.
+      const u = [0, 0, 0];
+      const v = [0, 0, 0];
+      u[(axis + 1) % 3] = 1;
+      v[(axis + 2) % 3] = sign;
+      const first = positions.length / 3;
+      for (const [a, b] of [
+        [-1, -1],
+        [1, -1],
+        [1, 1],
+        [-1, 1],
+      ] as const) {
+        positions.push(...n.map((c, i) => c + a * (u[i] as number) + b * (v[i] as number)));
+        normals.push(...n);
+        uvs.push((a + 1) / 2, (1 - b) / 2);
+      }
+      indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+    }
+  }
+  // The faces around a corner average to the corner's own direction, as baking welds them.
+  const outlineNormals = Uint32Array.from({ length: positions.length / 3 }, (_, v) =>
+    encodeOctahedral(...(positions.slice(3 * v, 3 * v + 3) as Vec3)),
+  );
+  return { ...clustered(positions, normals, uvs, indices), outlineNormals };
 }
 
 /** World from view for a camera at `eye` looking at `at`, row-major 3x4. */
@@ -277,6 +331,191 @@ test("a PBR scene renders as its Golden Image, the same at T1 and forced T0", as
   const t1 = await renderScene("T1");
   const t0 = await renderScene("T0");
 
+  expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
+  expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
+    /match|updated/,
+  );
+});
+
+/** The adapter features that lift a GPU Session above each tier. */
+const above = {
+  T0: [
+    "indirect-first-instance",
+    "multi-draw-indirect",
+    "chromium-experimental-multi-draw-indirect",
+    "chromium-experimental-sampling-resource-table",
+  ],
+  T1: [
+    "multi-draw-indirect",
+    "chromium-experimental-multi-draw-indirect",
+    "chromium-experimental-sampling-resource-table",
+  ],
+};
+
+/** `navigator.gpu` with the adapter's features above `tier` hidden, so an App's GPU Session runs at `tier`. */
+const gpuAt = (tier: keyof typeof above): GPU =>
+  ({
+    async requestAdapter(options?: GPURequestAdapterOptions) {
+      const adapter = await navigator.gpu.requestAdapter(options);
+      if (!adapter) return null;
+      const features = new Set([...adapter.features].filter((f) => !above[tier].includes(f)));
+      return new Proxy(adapter, {
+        get(target, key) {
+          if (key === "features") return features;
+          const value = Reflect.get(target, key);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    },
+  }) as unknown as GPU;
+
+/** A Material file of `shadingModel` with `params`. */
+const materialFile = (shadingModel: string, params: object) =>
+  JSON.stringify({ shadingModel, params });
+
+const toonOutline = (
+  base: number[],
+  shade: number[],
+  outline: number[],
+  mode: string,
+  width: number,
+) =>
+  materialFile("icicle.toon@1", {
+    baseColorFactor: base,
+    shadeColorFactor: shade,
+    shadingToonyFactor: 0.95,
+    outlineWidthMode: mode,
+    outlineWidthFactor: width,
+    outlineColorFactor: outline,
+    outlineLightingMixFactor: 0.3,
+  });
+
+/** A Mesh file of `mesh`, its one Section drawn with the floor's Material unless overridden. */
+const meshFile = (mesh: MeshData) =>
+  encodeBakedMesh({
+    ...mesh,
+    sections: (mesh.sections as MeshData["sections"]).map((s) => ({
+      ...s,
+      material: "icicle.material:floor.material.json",
+    })),
+  });
+
+/**
+ * The Destination's 3D scene through the default render Plugins and the toon Plugin: on a PBR
+ * floor, a PBR sphere, a toon sphere outlined in screen heights and a toon box outlined in
+ * meters, whose shadow falls on the toon sphere; one sun with its cascade, hemisphere GI and
+ * PBR Neutral. Returns the screenshot and the tier it ran at.
+ */
+async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | undefined]> {
+  const files = {
+    "ball.mesh": meshFile(sphere()),
+    "floor.mesh": meshFile(floor()),
+    "box.mesh": meshFile(cube()),
+    "floor.material.json": materialFile("icicle.pbr@1", {
+      baseColorFactor: [0.6, 0.62, 0.6, 1],
+      metallicFactor: 0,
+      roughnessFactor: 0.9,
+    }),
+    "red.material.json": materialFile("icicle.pbr@1", {
+      baseColorFactor: [0.8, 0.1, 0.08, 1],
+      metallicFactor: 0,
+      roughnessFactor: 0.35,
+    }),
+    // Shade hue far from the base hue, outlined 2 pixels wide.
+    "peach.material.json": toonOutline(
+      [0.95, 0.55, 0.4, 1],
+      [0.35, 0.2, 0.6],
+      [0.12, 0.06, 0.1],
+      "screenCoordinates",
+      0.0125,
+    ),
+    "sky.material.json": toonOutline(
+      [0.35, 0.65, 0.95, 1],
+      [0.15, 0.2, 0.5],
+      [0.04, 0.06, 0.14],
+      "worldCoordinates",
+      0.06,
+    ),
+  };
+  const Scene = definePlugin({
+    name: "acme",
+    requires: [RenderPlugins, ToonPlugin],
+    build: (app) => app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+  });
+  const images = new Map<string, RgbaImage>();
+  const app = createApp({
+    plugins: [InspectionPlugin, Scene],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu,
+      writeImage: async (path, image) => void images.set(path, image),
+    },
+    configure: { "icicle.render": { width: 256, height: 160 } },
+  });
+  await app.start();
+  const { world, assets } = app;
+  const place = (
+    mesh: string,
+    material: string,
+    translation: Vec3,
+    scale: number,
+    yaw = 0,
+  ): void => {
+    world.spawn(
+      [
+        MeshRenderer,
+        {
+          mesh: assets.load(`icicle.mesh:${mesh}.mesh`),
+          material: assets.load(`icicle.material:${material}.material.json`),
+        },
+      ],
+      [
+        Transform,
+        {
+          translation,
+          rotation: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)],
+          scale: [scale, scale, scale],
+        },
+      ],
+    );
+  };
+  place("floor", "floor", [0, 0, 0], 1);
+  place("ball", "red", [-2.2, 0.8, 0.2], 0.8);
+  place("ball", "peach", [0, 1, 0.2], 1);
+  place("box", "sky", [2, 0.65, 0.8], 0.65, Math.PI / 5);
+  // From (0, 3.2, 7.5), pitched down to look at (0, 0.8, 0).
+  const pitch = -Math.atan2(2.4, 7.5);
+  world.spawn(...camera3d({ clearColor: [0.42, 0.6, 0.85, 1] }), [
+    Transform,
+    { translation: [0, 3.2, 7.5], rotation: [Math.sin(pitch / 2), 0, 0, Math.cos(pitch / 2)] },
+  ]);
+  const forwardPlus = world.resource(ForwardPlus) as ForwardPlus;
+  forwardPlus.lighting = {
+    sunDirection: [1, 0.6, 0.25],
+    sunColor: [1.1, 1.06, 1],
+    sky: [0.32, 0.36, 0.45],
+    ground: [0.12, 0.1, 0.08],
+  };
+  const client = createInspectionClient(serveInspection(app));
+  await assets.settled();
+  app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
+  const { path } = await client.call("render.screenshot", {});
+  const tier = world.resource(Renderer)?.session.tier;
+  await app.dispose();
+  return [images.get(path) as RgbaImage, tier];
+}
+
+test("the Destination 3D scene renders as its Golden Image, the same at T1 and forced T0", async () => {
+  const [t1, t1Tier] = await destinationScene(gpuAt("T1"));
+  const [t0, t0Tier] = await destinationScene(gpuAt("T0"));
+  const golden = fileURLToPath(new URL("golden/destination-3d.png", import.meta.url));
+
+  expect([t1Tier, t0Tier]).toEqual(["T1", "T0"]);
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
   expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
     /match|updated/,

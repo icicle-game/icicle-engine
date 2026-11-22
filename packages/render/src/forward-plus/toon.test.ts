@@ -98,6 +98,10 @@ test("the JSON Schema marks every param icicle.toon does not evaluate yet", () =
     "shadingToonyFactor",
     "receiveShadowFactor",
     "giEqualizationFactor",
+    "outlineWidthMode",
+    "outlineWidthFactor",
+    "outlineColorFactor",
+    "outlineLightingMixFactor",
   ];
   const schema = params();
 

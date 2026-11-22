@@ -62,7 +62,13 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     }
     for (const pass of materialPasses) app.add(MaterialPassKind, pass);
     app.add(ResourceKind, ForwardPlus).add(RenderPathKind, forwardPlusPath);
-    for (const id of ["icicle.cull", "icicle.shadow", "icicle.prepass", "icicle.opaque"]) {
+    for (const id of [
+      "icicle.cull",
+      "icicle.shadow",
+      "icicle.prepass",
+      "icicle.opaque",
+      "icicle.outline",
+    ]) {
       app.add(RenderFeatureKind, {
         id,
         create: ({ world }) =>
