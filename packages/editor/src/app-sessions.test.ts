@@ -1,0 +1,247 @@
+// The test stands in for the Host: it builds Apps, serves them and answers the Host Methods.
+import {
+  type App,
+  type AppMode,
+  createApp,
+  createInspectionClient,
+  type Host,
+  type HostApp,
+  hostMethods,
+  InspectionPlugin,
+  type Send,
+  serveHost,
+  serveInspection,
+  TransformPlugin,
+} from "@icicle-engine/core";
+import { expect, test, vi } from "vitest";
+import { appSessions } from "./app-sessions.ts";
+
+/** A Host with a Project whose start Scene holds the Entity `crate`, like the Page Bridge's. */
+async function fakeHost() {
+  const files = new Map<string, Uint8Array>();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    files: {
+      read: async (path) => files.get(path) ?? Promise.reject(new Error(`No file ${path}.`)),
+      write: async (path, bytes) => void files.set(path, bytes),
+      list: async () => [...files.keys()],
+    },
+  };
+  /** Whether the Game's code now throws when an App is built from it. */
+  let broken = false;
+  const build = async (mode: AppMode) => {
+    if (broken) throw new Error("broken build");
+    const app = createApp({ plugins: [InspectionPlugin, TransformPlugin], host, mode });
+    await app.start();
+    return app;
+  };
+  const clientOf = (app: App) => createInspectionClient(serveInspection(app));
+
+  const apps = new Map<
+    string,
+    { app: App; mode: AppMode; generation: number; lastError?: string }
+  >();
+  const list = (): HostApp[] =>
+    [...apps].map(([appId, { mode, generation, lastError }]) => ({
+      appId,
+      mode,
+      game: "src/game.ts",
+      generation,
+      status: "running",
+      ...(lastError !== undefined && { lastError }),
+    }));
+  const listeners = new Set<(message: string) => void>();
+  const changed = () => {
+    const message = JSON.stringify({
+      jsonrpc: "2.0",
+      method: "host.apps_changed",
+      params: { apps: list() },
+    });
+    for (const notify of listeners) notify(message);
+  };
+  const listed = (appId: string) => list().find((a) => a.appId === appId) as HostApp;
+  const methods = hostMethods({
+    apps: list,
+    project: () => ({
+      format: "icicle.project@1",
+      game: "src/game.ts",
+      assets: "assets",
+      startScene: "main.scene.json",
+    }),
+    async createApp({ appId, mode, scene }) {
+      const app = await build(mode);
+      if (scene !== undefined)
+        await clientOf(app).call("scene.load", { path: scene, mode: "replace" });
+      apps.set(appId, { app, mode, generation: 0 });
+      changed();
+      return listed(appId);
+    },
+    disposeApp({ appId }) {
+      apps.delete(appId);
+      changed();
+      return null;
+    },
+    async rebuildApp({ appId }) {
+      const built = apps.get(appId);
+      if (!built) throw new Error(`No App ${appId}.`);
+      try {
+        const { scene } = await clientOf(built.app).call("scene.save");
+        const app = await build(built.mode);
+        await clientOf(app).call("scene.load", { scene, mode: "replace" });
+        built.app = app;
+        built.generation++;
+        delete built.lastError;
+      } catch (e) {
+        built.lastError = (e as Error).message;
+        changed();
+        throw e;
+      }
+      changed();
+      return listed(appId);
+    },
+  });
+
+  /** appIds whose App is stuck in a Step, so it answers nothing; the Host still answers. */
+  const stuck = new Set<string>();
+  /** Like the Page Bridge's: an App's client follows it to each new build. */
+  const connect = (appId?: string, { notify }: { notify?: (message: string) => void } = {}) => {
+    if (notify) listeners.add(notify);
+    let served: { app: App; send: Send } | undefined;
+    const send: Send | undefined =
+      appId === undefined
+        ? undefined
+        : (message) => {
+            const { app } = apps.get(appId) ?? {};
+            if (!app) throw new Error(`No App ${appId}.`);
+            if (stuck.has(appId)) return new Promise<never>(() => {});
+            if (served?.app !== app) served = { app, send: serveInspection(app, { notify }) };
+            return served.send(message);
+          };
+    return serveHost(methods, send);
+  };
+
+  const seed = await build("edit");
+  await clientOf(seed).call("world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "crate",
+  });
+  await clientOf(seed).call("scene.save", { path: "main.scene.json" });
+  return {
+    connect,
+    /** A client of `appId` as an agent outside the Editor has it. */
+    agent: (appId?: string) => createInspectionClient(connect(appId)),
+    breakGame: (now: boolean) => {
+      broken = now;
+    },
+    stick: (appId: string) => void stuck.add(appId),
+  };
+}
+
+const names = (sessions: ReturnType<typeof appSessions>) =>
+  [...(sessions.session.value?.tree.entities.value.values() ?? [])].map((e) => e.sceneId);
+
+test("opening creates the Edit App on the start Scene and shows its Session", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+
+  expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
+  await expect.poll(() => names(sessions)).toEqual(["crate"]);
+  expect(sessions.shown.value).toBe("edit");
+});
+
+test("playing shows a Play App of the Edit World with the Selection carried over; stopping leaves the Edit World as it was", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.session.value).toBeDefined();
+  const edit = sessions.session.value;
+  await edit?.inspect.select("crate");
+  const before = await host.agent("edit").call("world.hash");
+
+  await sessions.play();
+  expect(sessions.shown.value).toBe("play");
+  await expect.poll(() => sessions.session.value?.inspect.selected.value?.sceneId).toBe("crate");
+  await host.agent("play").call("world.spawn_entity", { components: {}, sceneId: "bullet" });
+  await expect.poll(() => names(sessions)).toContain("bullet");
+
+  await sessions.stop();
+  expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
+  expect(sessions.session.value).toBe(edit);
+  expect(edit?.inspect.selected.value?.sceneId).toBe("crate");
+  expect(await host.agent("edit").call("world.hash")).toEqual(before);
+});
+
+test("after a rebuild the Session follows the new build: the Selection stays on its Scene Id and the Change Feed flows again", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.session.value).toBeDefined();
+  const first = sessions.session.value;
+  await first?.inspect.select("crate");
+
+  await host.agent().call("host.rebuild_app", { appId: "edit" });
+  await expect.poll(() => sessions.session.value).not.toBe(first);
+  expect(sessions.session.value?.inspect.selected.value?.sceneId).toBe("crate");
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await expect.poll(() => names(sessions)).toContain("lamp");
+  // Panels subscribe the new build through its Session.
+  const heard: unknown[] = [];
+  await sessions.session.value?.subscribe("world.changes", (changes) => heard.push(changes));
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "post" });
+  await expect.poll(() => heard.length).toBe(1);
+});
+
+test("when the Play App answers nothing for 2 s the Editor says so, and Stop still disposes it", async () => {
+  const host = await fakeHost();
+  const problems: string[] = [];
+  const sessions = appSessions(host.connect, (e) => problems.push(e.message));
+  await sessions.open();
+  host.stick("play");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await sessions.play();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(problems).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(problems).toEqual(['The App "play" is not responding.']);
+  } finally {
+    vi.useRealTimers();
+  }
+  await sessions.stop();
+  expect(sessions.shown.value).toBe("edit");
+  expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
+});
+
+test("when the Edit App is rebuilt during Play, the Play App runs on and is marked as running the earlier code until it stops", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await sessions.play();
+  expect(sessions.playOutdated.value).toBe(false);
+
+  await host.agent().call("host.rebuild_app", { appId: "edit" });
+  expect(sessions.playOutdated.value).toBe(true);
+  await sessions.stop();
+  expect(sessions.playOutdated.value).toBe(false);
+  await sessions.play();
+  expect(sessions.playOutdated.value).toBe(false);
+});
+
+test("when a rebuild fails, the Session stays on the old build and the App's lastError says why", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.session.value).toBeDefined();
+  const first = sessions.session.value;
+
+  host.breakGame(true);
+  await expect(host.agent().call("host.rebuild_app", { appId: "edit" })).rejects.toThrow();
+  expect(sessions.apps.value[0]?.lastError).toBe("broken build");
+  expect(sessions.session.value).toBe(first);
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await expect.poll(() => names(sessions)).toContain("lamp");
+});

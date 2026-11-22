@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { decode } from "fast-png";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
@@ -50,9 +51,13 @@ beforeAll(async () => {
   await untilAnnounced("edit");
 });
 
+/** Rewrites the Game's `version.ts`, as a developer would while the Editor runs. */
+const writeVersion = (source: string) => writeFile(`${project}/src/version.ts`, source);
+
 afterAll(async () => {
   await editor?.close();
   await server?.close();
+  await writeVersion("export const version = 1;\n");
   await rm(`${project}/.icicle`, { recursive: true, force: true });
 });
 
@@ -69,7 +74,7 @@ test("the Editor opens the Project in an Edit App that agents see through the Re
   expect(total).toBe(1);
 });
 
-test("the status bar shows the Edit App's app.info", async () => {
+test("the status bar shows the mode and status of the App shown", async () => {
   await expect
     .poll(() => page.locator("[data-panel=status]").textContent())
     .toContain("edit · running");
@@ -89,13 +94,17 @@ test.skipIf(!realGpu)(
   },
 );
 
+/** The color in the middle of the left quarter of the viewport, which the Game paints magenta. */
+const leftQuarter = async () => {
+  const shot = decode(
+    await page.locator("[data-panel=viewport] canvas:not([hidden])").screenshot(),
+  );
+  const at =
+    shot.channels * (Math.floor(shot.height / 2) * shot.width + Math.floor(shot.width / 4));
+  return [...shot.data.slice(at, at + 3)];
+};
+
 test.skipIf(!realGpu)("the viewport shows the frame the Edit App presents", async () => {
-  const leftQuarter = async () => {
-    const shot = decode(await page.locator("[data-panel=viewport] canvas").screenshot());
-    const at =
-      shot.channels * (Math.floor(shot.height / 2) * shot.width + Math.floor(shot.width / 4));
-    return [...shot.data.slice(at, at + 3)];
-  };
   // The compositor may show the canvas a few frames after the App first presents to it.
   await expect.poll(leftQuarter, { timeout: 10_000 }).toEqual([255, 0, 255]);
 });
@@ -584,6 +593,141 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
   ).toEqual({ outlineNormals: true });
 });
 
+const editRpc = "/__icicle/rpc/edit";
+const playRpc = "/__icicle/rpc/play";
+const hostApps = async () => (await relayCall("/__icicle/rpc", "host.apps")) as HostApp[];
+const editApp = async () => (await hostApps()).find((a) => a.appId === "edit") as HostApp;
+const frameOfPlay = async () =>
+  ((await relayCall(playRpc, "world.hash")) as { frame: number }).frame;
+/** The window's View as an agent reads it: where the editor camera, if any, looks from. */
+const windowView = async () =>
+  (
+    (await relayCall(editRpc, "render.view_info")) as {
+      views: { target: string; override: boolean; view: number[] }[];
+    }
+  ).views.find((v) => v.target === "window");
+/** Whether the viewport shows a frame: a canvas no App presents to stays one flat color. */
+const presenting = async () => {
+  const shot = decode(
+    await page.locator("[data-panel=viewport] canvas:not([hidden])").screenshot(),
+  );
+  const first = shot.data.slice(0, 3).join();
+  for (let i = 0; i < shot.width * shot.height; i++) {
+    if (shot.data.slice(shot.channels * i, shot.channels * i + 3).join() !== first) return true;
+  }
+  return false;
+};
+const untilStopped = () =>
+  expect
+    .poll(async () => (await hostApps()).map((a) => a.appId), { interval: 20 })
+    .toEqual(["edit"]);
+
+test("Run plays the Edit World in a Play App where a rigid body falls; after Stop the Edit App's World Hash is as before", async () => {
+  await relayCall(editRpc, "world.spawn_entity", {
+    components: {
+      "icicle.Transform": { translation: [0, 3, 0] },
+      "icicle.RigidBody": { kind: "dynamic" },
+      "icicle.Collider": {},
+    },
+    sceneId: "box",
+  });
+  const before = await relayCall(editRpc, "world.hash");
+
+  await toolbarButton("Run").click();
+  await expect.poll(frameOfPlay, { timeout: 10_000 }).toBeGreaterThanOrEqual(60);
+  const { components } = (await relayCall(playRpc, "world.get_components", { entity: "box" })) as {
+    components: Record<string, { translation: number[] }>;
+  };
+  expect(components["icicle.Transform"]?.translation[1]).toBeLessThan(3);
+  await expect
+    .poll(() => page.locator("[data-panel=status]").textContent())
+    .toContain("play · running");
+
+  await toolbarButton("Stop").click();
+  await untilStopped();
+  expect(await relayCall(editRpc, "world.hash")).toEqual(before);
+});
+
+test("Pause, then Step: one Step advances the Play App by one frame", async () => {
+  await toolbarButton("Run").click();
+  await toolbarButton("Pause").click();
+  await expect.poll(() => toolbarButton("Step").isEnabled()).toBe(true);
+  const frame = await frameOfPlay();
+  await toolbarButton("Step").click();
+  await expect.poll(frameOfPlay).toBe(frame + 1);
+  await toolbarButton("Stop").click();
+  await untilStopped();
+});
+
+test("Stop ends a Play App stuck in a Step within 2 s", async () => {
+  await relayCall(editRpc, "world.spawn_entity", {
+    components: { "fixture.Hang": {} },
+    sceneId: "hang",
+  });
+  await toolbarButton("Run").click();
+  // Stuck: a call to the Play App goes unanswered (and fails once it is disposed).
+  const unanswered = () =>
+    Promise.race([
+      relayCall(playRpc, "app.info").then(
+        () => false,
+        () => false,
+      ),
+      new Promise((resolve) => setTimeout(resolve, 1_000, true)),
+    ]);
+  await expect.poll(unanswered, { timeout: 15_000 }).toBe(true);
+  const start = Date.now();
+  await toolbarButton("Stop").click();
+  await untilStopped();
+  expect(Date.now() - start).toBeLessThan(2_000);
+  await relayCall(editRpc, "world.despawn_entity", { entity: "hang" });
+});
+
+test("a change to the Game's code rebuilds the Edit App: generation +1, the World, Selection and editor camera carry over, the viewport still shows it", async () => {
+  await relayCall(editRpc, "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "lamp",
+  });
+  await treeRow("lamp").click();
+  const before = await relayCall(editRpc, "world.hash");
+  // The viewport tests above left an editor camera on.
+  const camera = await windowView();
+  expect(camera?.override).toBe(true);
+  const { generation } = await editApp();
+
+  await writeVersion("export const version = 2;\n");
+  await expect
+    .poll(async () => (await editApp()).generation, { timeout: 10_000 })
+    .toBe(generation + 1);
+  expect(await relayCall(editRpc, "fixture.version")).toBe(2);
+  expect(await relayCall(editRpc, "world.hash")).toEqual(before);
+  // The Editor shows the new build's Change Feed, and the Selection is the same Scene Id there.
+  await relayCall(editRpc, "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "lamp-2",
+  });
+  await expect.poll(() => treeRow("lamp-2").count()).toBe(1);
+  expect(await page.locator("[data-panel=tree] [aria-current=true]").textContent()).toBe("lamp");
+  expect(await inspected("icicle.Transform").count()).toBe(1);
+  // The Editor sends its render-side state to the new build.
+  await expect.poll(windowView).toEqual(camera);
+  if (realGpu) await expect.poll(presenting, { timeout: 10_000 }).toBe(true);
+});
+
+test("when the changed Game throws, the old Edit App runs on and the viewport shows the error", async () => {
+  const { generation } = await editApp();
+  const error = page.locator("[data-panel=viewport] [role=alert]");
+
+  await writeVersion('export const version = 0;\nthrow new Error("broken build");\n');
+  await expect.poll(() => error.textContent(), { timeout: 10_000 }).toContain("broken build");
+  expect(await editApp()).toMatchObject({ generation, status: "running" });
+  expect(await relayCall(editRpc, "fixture.version")).toBe(2);
+  if (realGpu) expect(await presenting()).toBe(true);
+
+  await writeVersion("export const version = 3;\n");
+  await expect.poll(() => error.count(), { timeout: 10_000 }).toBe(0);
+  expect(await editApp()).toMatchObject({ generation: generation + 1 });
+});
+
 // Last: it reloads the page.
 test("after its renderer crashes, the window reloads and the Editor recovers the World it had", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
@@ -610,24 +754,25 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
       ({ webContents }, script) => webContents.getAllWebContents()[0]?.executeJavaScript(script),
       script,
     );
+  // On a CPU-only CI runner, the reloaded page runs its first script up to ~20 s after the crash.
   await expect
     .poll(() => inPage(`document.querySelector("[data-panel=status]")?.textContent`), {
-      timeout: 20_000,
+      timeout: 45_000,
     })
     .toContain("edit · running");
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));
 
   expect(await worldHash()).toBe(before);
-  // Recovered, so unsaved: the file holds the World from before. The toolbar shows up a little
-  // after the status does.
+  // Recovered, so unsaved: the file holds the World from before. The status shows the Edit App
+  // once the Host lists it; its Session, and so the Scene bar, comes after.
   await expect
     .poll(() => inPage(`document.querySelector("[data-unsaved]")?.dataset.unsaved`))
     .toBe("true");
-  expect(await inPage(`document.querySelector("[role=alertdialog]")?.textContent`)).toContain(
-    "The Editor closed unexpectedly",
-  );
-});
+  await expect
+    .poll(() => inPage(`document.querySelector("[role=alertdialog]")?.textContent`))
+    .toContain("The Editor closed unexpectedly");
+}, 60_000);
 
 /**
  * Switches for a test run: no Chromium sandbox (it needs a setuid helper); the real GPU through

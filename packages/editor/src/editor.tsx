@@ -1,35 +1,19 @@
 /** The Editor: a client of the Inspection Protocol like any agent, with a window onto the Project. */
 
-import {
-  type Changes,
-  createInspectionClient,
-  type Send,
-} from "@icicle-engine/core/protocol-client";
-import { effect, type Signal, signal } from "@preact/signals";
+import { effect, type Signal, signal, untracked } from "@preact/signals";
 import { type JSX, render } from "preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { type AppSessions, appSessions, type Connect } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
-import { entityTree } from "./entity-tree.ts";
-import { inspector } from "./inspector.ts";
+import type { EditorCamera } from "./editor-camera.ts";
 import { InspectorPanel, type Session, TreePanel } from "./panels.tsx";
+import { RunControls } from "./run-controls.tsx";
 import { type PickScene, SceneBar } from "./scene-bar.tsx";
-import { recoveryPath, sceneFile } from "./scene-file.ts";
-import { undoStack } from "./undo-stack.ts";
 import { controlViewport } from "./viewport.ts";
 
 export type { PickScene } from "./scene-bar.tsx";
 
 export interface EditorOptions {
-  /**
-   * Opens a client of the App `appId`, or of the Host alone without one, on the same endpoint
-   * agents reach through the Relay; `notify` receives its notifications.
-   */
-  readonly connect: (
-    appId?: string,
-    options?: { readonly notify?: (message: string) => void },
-  ) => Send;
-  /** The canvas the Host gives the Edit App to present to. */
-  readonly viewport: HTMLCanvasElement;
+  readonly connect: Connect;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
   /** The Scene file to open instead of the start Scene, as on a reload. */
@@ -38,6 +22,11 @@ export interface EditorOptions {
   readonly recover?: boolean | undefined;
   /** Hears which Scene file is open, so a reload can open it again. */
   readonly sceneChanged?: ((path: string | undefined) => void) | undefined;
+}
+
+export interface Viewport {
+  /** A new canvas in the viewport, sized to it, for the Host to give the App `appId`. */
+  canvas(appId: string): HTMLCanvasElement;
 }
 
 const css = `
@@ -50,8 +39,15 @@ const css = `
 }
 .icicle-editor > * { background: var(--panel); overflow: hidden; padding: 4px 8px; }
 .icicle-editor h2 { margin: 0; font-size: 11px; text-transform: uppercase; color: var(--muted); }
-.icicle-editor [data-panel=viewport] { padding: 0; }
-.icicle-editor [data-panel=viewport] canvas { display: block; width: 100%; height: 100%; }
+.icicle-editor [data-panel=viewport] { padding: 0; position: relative; }
+.icicle-editor .frames { width: 100%; height: 100%; }
+.icicle-editor .frames canvas { display: block; width: 100%; height: 100%; }
+.icicle-editor .frames canvas[hidden] { display: none; }
+.icicle-editor [data-panel=viewport] [role=alert] {
+  position: absolute; inset: auto 0 0; margin: 0; padding: 8px; max-height: 50%; overflow: auto;
+  white-space: pre-wrap; color: #e87b7b; background: #1b1d21e0;
+}
+.icicle-editor [data-panel=toolbar] { display: flex; gap: 4px; align-items: center; }
 .icicle-editor [data-panel=status] { color: var(--muted); }
 .icicle-editor [data-panel=status] [role=alert] { color: #e87b7b; margin-left: 1em; }
 .icicle-editor [data-panel=tree], .icicle-editor [data-panel=inspector] { overflow: auto; }
@@ -73,115 +69,113 @@ const css = `
 .icicle-editor code { word-break: break-all; color: var(--muted); }
 `;
 
-/** Opens the Project's start Scene in an Edit App and shows the Editor in `root`. */
+/**
+ * Opens the Project's start Scene in an Edit App and shows the Editor in `root`; the page gives
+ * the Host the Editor's `canvas` for each App it creates.
+ */
 export function startEditor(
   root: HTMLElement,
-  { connect, viewport, pickScene, scene: reopen, recover = false, sceneChanged }: EditorOptions,
-): void {
+  { connect, pickScene, scene, recover = false, sceneChanged }: EditorOptions,
+): Viewport {
   const status = signal("opening…");
   const problem = signal("");
-  const session = signal<Session | undefined>(undefined);
   const report = (e: Error) => {
     problem.value = e.message;
   };
   const recovering = signal(false);
+  const apps = appSessions(connect, report);
   render(
     <Editor
-      viewport={viewport}
+      apps={apps}
       status={status}
       problem={problem}
-      session={session}
+      report={report}
       toolbar={(s) => <SceneBar session={s} pickScene={pickScene} recovering={recovering} />}
     />,
     root,
   );
-  open().catch((e: Error) => {
-    status.value = `Opening the Project failed: ${e.message}`;
+  apps.open({ path: scene, recover }).then(
+    (recovered) => {
+      recovering.value = recovered;
+    },
+    (e: Error) => {
+      status.value = `Opening the Project failed: ${e.message}`;
+    },
+  );
+  effect(() => {
+    const scene = apps.edit.value?.scene;
+    if (scene) sceneChanged?.(scene.path.value);
   });
-
-  async function open(): Promise<void> {
-    const host = createInspectionClient(connect());
-    const { startScene } = await host.call("host.project");
-    const path = reopen ?? startScene;
-    const create = (scene: string | undefined) =>
-      host.call("host.create_app", { appId: "edit", mode: "edit", scene });
-    // A new App, not a load into this one: that keeps the World Hash it had before the crash.
-    recovering.value =
-      recover &&
-      (await create(recoveryPath(path)).then(
-        () => true,
-        () => false,
-      ));
-    if (!recovering.value) await create(path);
-    const client = createInspectionClient(connect("edit", { notify }));
-    const tree = entityTree(client);
-    const inspect = inspector(client);
-    const scene = await sceneFile(client, path, { report, recovered: recovering.value });
-    /** What hears each subscription's results, by subscription. */
-    const listeners = new Map<number, (result: unknown) => void>();
-    function notify(message: string): void {
-      const { method, params } = JSON.parse(message);
-      // Every change to the Apps, a pause or a rebuild among them, may change what app.info says.
-      if (method === "host.apps_changed") refresh().catch(report);
-      if (method === "rpc.notify" && params.result)
-        listeners.get(params.subscription)?.(params.result);
+  // The viewport shows the canvas of the App shown; a rebuild replaces an App's canvas by a copy.
+  effect(() => {
+    const listed = apps.apps.value;
+    const shown = apps.shown.value;
+    for (const canvas of root.querySelectorAll<HTMLCanvasElement>("[data-app]")) {
+      canvas.hidden = canvas.dataset.app !== shown || !listed.some((a) => a.appId === shown);
     }
-    const subscribe: Session["subscribe"] = async (method, listener) => {
-      const { subscription } = await client.call("rpc.subscribe", { method });
-      listeners.set(subscription, listener as (result: unknown) => void);
-    };
-    const refresh = async () => {
-      const { mode, paused } = await client.call("app.info");
-      status.value = `${mode} · ${paused ? "paused" : "running"}`;
-    };
-    await refresh();
-    const { components: schemas } = await client.call("registry.schema");
-    // Subscribed before the first read, so no change falls between the two.
-    await subscribe("world.changes", (changes: Changes) => {
-      tree.apply(changes).catch(report);
-      inspect.apply(changes).catch(report);
-      scene.changed().catch(report);
-    });
-    await tree.load();
-    effect(() => sceneChanged?.(scene.path.value));
-    const undo = undoStack(client);
-    session.value = { client, subscribe, tree, inspect, schemas, report, undo, scene };
-    controlViewport(session.value, viewport);
-  }
+  });
+  // The Edit App's viewport, set up again on each of its builds: the old App took its render-side
+  // state (editor camera, Highlight, Gizmo, window size) with it, and its canvas is a new copy.
+  let camera: () => EditorCamera | undefined = () => undefined;
+  effect(() => {
+    const edit = apps.edit.value;
+    const canvas = root.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
+    if (!edit || !canvas) return;
+    const carried = camera();
+    camera = untracked(() => controlViewport(edit, canvas, carried));
+  });
+  return {
+    canvas(appId) {
+      const frames = root.querySelector(".frames") as HTMLElement;
+      // Left by an earlier App of that appId, now gone.
+      for (const old of frames.querySelectorAll(`[data-app="${appId}"]`)) old.remove();
+      const canvas = root.ownerDocument.createElement("canvas");
+      canvas.dataset.app = appId;
+      canvas.hidden = true;
+      canvas.width = Math.round(frames.clientWidth * devicePixelRatio);
+      canvas.height = Math.round(frames.clientHeight * devicePixelRatio);
+      frames.append(canvas);
+      return canvas;
+    },
+  };
 }
 
 function Editor({
-  viewport,
+  apps,
   status,
   problem,
-  session,
+  report,
   toolbar,
 }: {
-  viewport: HTMLCanvasElement;
+  apps: AppSessions;
   status: Signal<string>;
   problem: Signal<string>;
-  session: Signal<Session | undefined>;
+  report: (error: Error) => void;
   toolbar: (session: Session) => JSX.Element;
 }) {
-  const slot = useRef<HTMLDivElement>(null);
-  // Runs within render, so the canvas has its size before the Host hands it to the Edit App.
-  useLayoutEffect(() => {
-    const panel = slot.current;
-    if (!panel) return;
-    panel.append(viewport);
-    viewport.width = Math.round(panel.clientWidth * devicePixelRatio);
-    viewport.height = Math.round(panel.clientHeight * devicePixelRatio);
-  }, [viewport]);
+  const session = apps.session;
+  const shown = apps.apps.value.find((a) => a.appId === apps.shown.value);
   return (
     <div class="icicle-editor">
       <style>{css}</style>
       <div data-panel="toolbar" style={{ gridArea: "toolbar" }}>
         {session.value && toolbar(session.value)}
+        <RunControls apps={apps} report={report} />
       </div>
       <section data-panel="tree" style={{ gridArea: "tree" }}>
         {session.value ? <TreePanel session={session.value} /> : <h2>Entities</h2>}
       </section>
-      <div data-panel="viewport" style={{ gridArea: "viewport" }} ref={slot} />
+      <div data-panel="viewport" style={{ gridArea: "viewport" }}>
+        {/* Holds the Apps' canvases, which Preact leaves alone. */}
+        <div class="frames" />
+        {/* A failed rebuild's, or the Game's own at run time; a good rebuild clears it. */}
+        {shown?.lastError !== undefined && (
+          <pre role="alert">
+            The {shown.appId} App's last error:{"\n"}
+            {shown.lastError}
+          </pre>
+        )}
+      </div>
       <section data-panel="inspector" style={{ gridArea: "inspector" }}>
         {session.value ? <InspectorPanel session={session.value} /> : <h2>Inspector</h2>}
       </section>
@@ -189,7 +183,8 @@ function Editor({
         {session.value ? <AssetsPanel session={session.value} /> : <h2>Assets</h2>}
       </section>
       <footer data-panel="status" style={{ gridArea: "status" }}>
-        {status.value}
+        {shown ? `${shown.mode} · ${shown.status}` : status.value}
+        {apps.playOutdated.value && " · the Game's code changed: Stop and Run again to play it"}
         <span role="alert">{problem.value}</span>
       </footer>
     </div>
