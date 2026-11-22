@@ -163,6 +163,84 @@ test("overriding an id that is not registered fails, suggesting the closest regi
   ]);
 });
 
+test("before/after anchors from any Plugin accumulate on the entry; unknown anchors fail", () => {
+  const builder = createRegistryBuilder();
+  for (const id of ["icicle.move", "icicle.transform", "icicle.render"]) {
+    builder.add("icicle.core", WidgetKind, { id });
+  }
+  builder.order("game", WidgetKind, "icicle.move", { before: ["icicle.render"] });
+  builder.order("acme.ik", WidgetKind, "icicle.move", { after: ["icicle.transform"] });
+  expect(builder.build().entries(WidgetKind)[0]).toMatchObject({
+    before: ["icicle.render"],
+    after: ["icicle.transform"],
+  });
+
+  builder.order("game", WidgetKind, "icicle.move", { after: ["icicle.transfrom"] });
+  expect(issuesOf(builder)).toEqual([
+    {
+      code: "registry/unknown-id",
+      kind: "test.widget",
+      id: "icicle.transfrom",
+      plugins: ["game"],
+      message:
+        'Plugin "game" orders test.widget "icicle.move" after "icicle.transfrom", which is not registered.',
+      hint: 'Did you mean "icicle.transform"?',
+    },
+  ]);
+});
+
+test("a kind allows only the verbs it declares", () => {
+  const DataKind = defineKind<Widget>("test.data", { verbs: ["add"] });
+  const builder = createRegistryBuilder();
+  builder.add("icicle.core", DataKind, { id: "icicle.Transform" });
+  builder.replace("game", DataKind, "icicle.Transform", { id: "game.Transform" });
+  builder.disable("game.x", DataKind, "icicle.Transform");
+  builder.order("game", DataKind, "icicle.Transform", { after: [] });
+  expect(issuesOf(builder)).toEqual(
+    ["replace", "disable", "order"].map((verb) =>
+      expect.objectContaining({
+        code: "registry/verb-not-allowed",
+        message: expect.stringContaining(`cannot ${verb} test.data "icicle.Transform"`),
+      }),
+    ),
+  );
+});
+
+test("a kind rejects invalid entries and replacements that break its contract", () => {
+  interface Feature {
+    readonly id: string;
+    readonly publishes: readonly string[];
+  }
+  const FeatureKind = defineKind<Feature>("test.feature", {
+    verbs: ["add", "replace"],
+    check: (f) => (f.publishes.length > 0 ? undefined : "it publishes nothing"),
+    checkReplace: (old, next) => {
+      const missing = old.publishes.find((p) => !next.publishes.includes(p));
+      return missing && `it does not publish "${missing}"`;
+    },
+  });
+  const builder = createRegistryBuilder();
+  builder.add("icicle.render", FeatureKind, { id: "icicle.opaque", publishes: ["icicle.color"] });
+  builder.add("icicle.render", FeatureKind, { id: "icicle.empty", publishes: [] });
+  builder.replace("acme.cheap", FeatureKind, "icicle.opaque", { id: "acme.cheap", publishes: [] });
+  expect(issuesOf(builder)).toEqual([
+    expect.objectContaining({
+      code: "registry/invalid-entry",
+      id: "icicle.empty",
+      plugins: ["icicle.render"],
+      message:
+        'test.feature "icicle.empty" (Plugin "icicle.render") is invalid: it publishes nothing.',
+    }),
+    expect.objectContaining({
+      code: "registry/contract",
+      id: "icicle.opaque",
+      plugins: ["acme.cheap"],
+      message:
+        'Plugin "acme.cheap" cannot replace test.feature "icicle.opaque": it does not publish "icicle.color".',
+    }),
+  ]);
+});
+
 test("one Plugin overriding the same entry twice is a conflict", () => {
   const builder = createRegistryBuilder();
   builder.add("icicle.render", WidgetKind, cull);
