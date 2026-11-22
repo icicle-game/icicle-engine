@@ -39,7 +39,7 @@ import {
 } from "./scene.ts";
 import { type Schema, schema } from "./schema.ts";
 import { Time } from "./time.ts";
-import type { WorldData } from "./world.ts";
+import type { World, WorldData } from "./world.ts";
 
 type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
 type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
@@ -55,7 +55,7 @@ const describe = (w: WorldData, e: Entity): EntityInfo => {
 };
 
 /** The live Entity a number or Scene Id names. */
-function resolve(w: WorldData, ref: EntityRef, path: string): Entity {
+export function resolveEntity(w: World, ref: EntityRef, path: string): Entity {
   if (typeof ref === "number") {
     if (w.alive(ref)) return ref;
     throw new IcicleError("icicle.no_entity", `Entity ${ref} is not alive.`, {
@@ -200,7 +200,7 @@ function applyOps(
   const insert = w.insert as (e: Entity, c: AnyComponent, value: unknown) => void;
   const target = (ref: EntityRef, path: string): Entity => {
     const local = typeof ref === "string" ? /^~(\d+)$/.exec(ref) : null;
-    if (!local) return resolve(w, ref, path);
+    if (!local) return resolveEntity(w, ref, path);
     const e = spawned[Number(local[1])];
     if (e !== undefined && w.alive(e)) return e;
     throw new IcicleError(
@@ -414,10 +414,13 @@ function applyOps(
   return { results, inverse };
 }
 
-const entityRef = schema.raw<EntityRef>({ type: ["integer", "string"] }, (v, path) =>
-  Number.isSafeInteger(v) || typeof v === "string"
-    ? undefined
-    : { path, message: "must be an Entity number or a Scene Id" },
+/** An Entity number or a Scene Id, as Inspection Method params take Entities. */
+export const entityRef: Schema<EntityRef> = schema.raw<EntityRef>(
+  { type: ["integer", "string"] },
+  (v, path) =>
+    Number.isSafeInteger(v) || typeof v === "string"
+      ? undefined
+      : { path, message: "must be an Entity number or a Scene Id" },
 );
 const values = schema.raw<ComponentValues>(
   { type: "object", additionalProperties: true },
@@ -542,7 +545,7 @@ const worldGetComponents: InspectionMethod<
   result: schema.object({ ...entityShape, components: values }) as never,
   handle({ entity, components }, app) {
     const w = app.world as WorldData;
-    const e = resolve(w, entity, "entity");
+    const e = resolveEntity(w, entity, "entity");
     const only = components?.map((name, i) => componentNamed(w, name, `components[${i}]`));
     return { ...describe(w, e), components: readComponents(w, e, only) };
   },
@@ -647,7 +650,7 @@ const worldWriteMessages: InspectionMethod<
   handle(params, app) {
     const w = app.world as WorldData;
     const m = named(w, MessageKind, "Message", params.message, "message");
-    const target = (ref: EntityRef, path: string) => resolve(w, ref, path);
+    const target = (ref: EntityRef, path: string) => resolveEntity(w, ref, path);
     const all = params.values.map((v, i) => decodeJson(w, m.fields, v, `values[${i}]`, target));
     for (const value of all) w.messages.write(m, value);
     return null;

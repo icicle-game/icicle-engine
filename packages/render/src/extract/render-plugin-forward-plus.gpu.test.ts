@@ -3,11 +3,13 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  type Entity,
   InspectionPlugin,
   ResourceKind,
   SceneId,
   serveInspection,
   Transform,
+  worldHash,
 } from "@icicle-engine/core";
 import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
@@ -37,7 +39,11 @@ const square: MeshData = {
   attributes: new Uint32Array(12),
 };
 
-test("render.pick on a forward+ frame returns the Entity whose Instance Pool slot the prepass wrote", async () => {
+/**
+ * An 8x8 forward+ App with a PBR square named `crate` at the origin and one named `barrel` 10 m
+ * along +X, both placed straight into the Instance Pool.
+ */
+async function start() {
   const session = await createGpuSession(navigator.gpu);
   const adapter = (await navigator.gpu.requestAdapter()) as GPUAdapter;
   // The forward+ features are built on `session`, so the App's GPU Session must share its device.
@@ -79,39 +85,107 @@ test("render.pick on a forward+ frame returns the Entity whose Instance Pool slo
   });
   app = createApp({
     plugins: [InspectionPlugin, Scene],
-    host: { sharedMemory: false, threads: false, canBlock: false, coreBudget: 1, gpu },
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu,
+      writeImage: async () => {},
+    },
     configure: { "icicle.render": { width: 8, height: 8 } },
   });
   await app.start();
   const { world } = app;
-  world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
-  const crate = world.spawn([SceneId, "crate"]);
   instances.allocate(world.spawn(), 1);
-  const slot = instances.allocate(crate, 1);
   const mesh = geometry.add(square);
-  instances.write(slot, {
-    world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
-    bounds: mesh.bounds,
-    firstCluster: mesh.sections[0]?.firstCluster ?? 0,
-    clusterCount: 1,
-    material: forwardPlus.materials.add(
-      readMaterial({ shadingModel: "icicle.pbr@1" }, [pbrShadingModel]),
-    ),
-    flags: 0,
-    deformVertexBase: mesh.vertexBase,
-    staticVertexBase: mesh.vertexBase,
-    instanceData: 0,
-  });
+  const material = forwardPlus.materials.add(
+    readMaterial({ shadingModel: "icicle.pbr@1", params: { emissiveFactor: [1, 1, 1] } }, [
+      pbrShadingModel,
+    ]),
+  );
+  const place = (name: string, x: number): Entity => {
+    const entity = world.spawn([SceneId, name]);
+    instances.write(instances.allocate(entity, 1), {
+      world: [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0],
+      bounds: mesh.bounds,
+      firstCluster: mesh.sections[0]?.firstCluster ?? 0,
+      clusterCount: 1,
+      material,
+      flags: 0,
+      deformVertexBase: mesh.vertexBase,
+      staticVertexBase: mesh.vertexBase,
+      instanceData: 0,
+    });
+    return entity;
+  };
+  const crate = place("crate", 0);
+  const barrel = place("barrel", 10);
   world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
-  app.step(1 / 60);
-  await forwardPlus.ready();
-  app.step(1 / 60);
+  /** Steps twice, so the second frame draws with the pipelines the first one requested. */
+  const render = async () => {
+    app.step(1 / 60);
+    await forwardPlus.ready();
+    app.step(1 / 60);
+  };
+  return { app, crate, barrel, render, client: createInspectionClient(serveInspection(app)) };
+}
 
-  const client = createInspectionClient(serveInspection(app));
+test("render.pick on a forward+ frame returns the Entity whose Instance Pool slot the prepass wrote", async () => {
+  const { app, crate, render, client } = await start();
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+
   expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
     entity: crate,
     sceneId: "crate",
   });
   expect(await client.call("render.pick", { x: 0, y: 0 })).toBeNull();
+  await app.dispose();
+});
+
+test("after render.set_view_override, screenshot and pick see the overridden View while the World Hash holds", async () => {
+  const { app, barrel, render, client } = await start();
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+  const hash = worldHash(app.world).hash;
+  const before = await client.call("render.screenshot", {});
+
+  await client.call("render.set_view_override", {
+    override: {
+      transform: { translation: [10, 0, 6], rotation: [0, 0, 0, 1] },
+      projection: { kind: "perspective", fovY: Math.PI / 4, near: 0.1, far: 100 },
+    },
+  });
+
+  // From twice as far, the barrel fills less of the frame than the crate did.
+  const after = await client.call("render.screenshot", {});
+  expect([before.likelyBlank, after.likelyBlank]).toEqual([false, false]);
+  expect(after.pixelHash).not.toBe(before.pixelHash);
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+    entity: barrel,
+    sceneId: "barrel",
+  });
+  expect(worldHash(app.world).hash).toBe(hash);
+  await app.dispose();
+});
+
+test("with no Camera, render.set_view_override renders a View of the default 3D Render Path", async () => {
+  const { app, crate, render, client } = await start();
+  await client.call("render.set_view_override", {
+    override: {
+      transform: { translation: [0, 0, 3], rotation: [0, 0, 0, 1] },
+      projection: { kind: "perspective", near: 0.1, far: 100 },
+    },
+  });
+  await render();
+
+  expect((await client.call("render.view_info", {})).views).toMatchObject([
+    { camera: null, target: "window", path: "icicle.forwardPlus", viewport: [0, 0, 8, 8] },
+  ]);
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+    entity: crate,
+    sceneId: "crate",
+  });
   await app.dispose();
 });

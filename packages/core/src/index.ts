@@ -275,3 +275,4 @@ export {
   type World,
   type WorldOptions,
 } from "./world.ts";
+export { entityRef, resolveEntity } from "./world-methods.ts";
