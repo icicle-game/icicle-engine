@@ -333,20 +333,30 @@ function resolve(
   };
 }
 
-/** Whether `outer` requires `inner`, directly or through other Plugins. */
-export function isOuter(
+/** Whether `from` requires `to`, directly or through other Plugins. */
+function reaches(
   requires: Readonly<Record<string, readonly string[]>>,
-  outer: string,
-  inner: string,
+  from: string,
+  to: string,
 ): boolean {
   const seen = new Set<string>();
-  const stack = [outer];
+  const stack = [from];
   for (let p = stack.pop(); p !== undefined; p = stack.pop()) {
     for (const required of requires[p] ?? []) {
-      if (required === inner) return true;
+      if (required === to) return true;
       if (!seen.has(required)) stack.push(required);
       seen.add(required);
     }
   }
   return false;
 }
+
+/**
+ * Whether `outer` requires `inner` and not the other way round. A Backend that requires the
+ * Plugin needing its contract closes a loop, so the two are peers, and no Plugin is outer to itself.
+ */
+export const isOuter = (
+  requires: Readonly<Record<string, readonly string[]>>,
+  outer: string,
+  inner: string,
+): boolean => reaches(requires, outer, inner) && !reaches(requires, inner, outer);
