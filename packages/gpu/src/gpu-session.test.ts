@@ -38,3 +38,20 @@ test("multi-draw without a resource table stays T1", async () => {
   );
   expect(session.tier).toBe("T1");
 });
+
+const t2 = ["indirect-first-instance", "multi-draw-indirect", table, "subgroups"];
+
+test.each([
+  ["T1", ["indirect-first-instance", "subgroups"]],
+  ["T0", ["subgroups"]],
+] as const)("forcing %s leaves the features above it off the device", async (tier, features) => {
+  const session = await createGpuSession(fakeGpu(t2), { tier });
+  expect(session.tier).toBe(tier);
+  expect([...session.device.features].sort()).toEqual(features);
+});
+
+test("forcing a tier above what the adapter supports fails", async () => {
+  await expect(
+    createGpuSession(fakeGpu(["indirect-first-instance"]), { tier: "T2" }),
+  ).rejects.toThrow("The adapter supports at most T1, so T2 cannot be forced");
+});
