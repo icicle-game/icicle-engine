@@ -235,12 +235,18 @@ importers:
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:packages/core
+      '@icicle-engine/gpu':
+        specifier: workspace:^
+        version: link:packages/gpu
       '@icicle-engine/host-browser':
         specifier: workspace:^
         version: link:packages/host-browser
       '@icicle-engine/host-node':
         specifier: workspace:^
         version: link:packages/host-node
+      '@icicle-engine/render':
+        specifier: workspace:^
+        version: link:packages/render
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:packages/vite
