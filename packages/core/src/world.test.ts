@@ -1,0 +1,288 @@
+import { expect, expectTypeOf, test } from "vitest";
+import {
+  type AnyComponent,
+  array,
+  ComponentKind,
+  type ComponentValue,
+  component,
+  type Entity,
+  entity,
+  enumOf,
+  f32,
+  i32,
+  mat2x2f,
+  objectComponent,
+  tag,
+  u32,
+  vec3f,
+} from "./component.ts";
+import { AppBuildError, createRegistryBuilder } from "./registry.ts";
+import { type Archetype, type Chunk, type Column, createWorld, type World } from "./world.ts";
+
+function registryOf(...components: AnyComponent[]) {
+  const builder = createRegistryBuilder();
+  for (const c of components) builder.add("game", ComponentKind, c);
+  return builder.build();
+}
+
+const Path = component("game.Path", 1, {
+  speed: f32,
+  offset: i32,
+  ids: array(u32, 2),
+  points: array(vec3f, 2),
+  xform: mat2x2f,
+  target: entity,
+  mode: enumOf("idle", "run"),
+});
+
+test("a spawned Entity reads back every field it was given", () => {
+  const world = createWorld(registryOf(Path));
+  const value: ComponentValue<typeof Path> = {
+    speed: 1.5,
+    offset: -7,
+    ids: [3, 4_000_000_000],
+    points: [
+      [1, 2, 3],
+      [4, 5, 6],
+    ],
+    xform: [1, 0, 0, 1],
+    target: 5 * 2 ** 32 + 9,
+    mode: "run",
+  };
+  const e = world.spawn([Path, value]);
+  expect(world.get(e, Path)).toEqual(value);
+});
+
+const Velocity = component("game.Velocity", 1, { v: vec3f });
+const Player = tag("game.Player");
+const Brain = objectComponent<{ mood: string }>("game.Brain", 1);
+
+const pathOf = (speed: number, mode: "idle" | "run") => ({
+  ...{ speed, offset: 0, ids: [0, 0], xform: [0, 0, 0, 0], target: 0, mode },
+  points: [
+    [0, 0, 0],
+    [0, 0, 0],
+  ],
+});
+
+test("values stay the same while an Entity moves between Archetypes", () => {
+  const world = createWorld(registryOf(Path, Velocity, Player, Brain));
+  const brain = { mood: "calm" };
+  const a = world.spawn([Path, { speed: 2, mode: "run" }], [Brain, brain]);
+  const b = world.spawn([Path, { speed: 3 }], [Brain, { mood: "angry" }]);
+
+  world.insert(a, Velocity, { v: [1, 2, 3] });
+  world.insert(a, Player);
+  expect(world.get(a, Path)).toEqual(pathOf(2, "run"));
+  expect(world.get(a, Brain)).toBe(brain);
+  expect(world.get(a, Velocity)).toEqual({ v: [1, 2, 3] });
+  expect(world.get(a, Player)).toEqual({});
+
+  world.remove(a, Velocity);
+  expect(world.get(a, Velocity)).toBeUndefined();
+  expect(world.get(a, Path)).toEqual(pathOf(2, "run"));
+  expect(world.get(a, Brain)).toBe(brain);
+  expect(world.get(b, Path)).toEqual(pathOf(3, "idle"));
+  expect(world.get(b, Brain)).toEqual({ mood: "angry" });
+
+  world.insert(a, Path, { speed: 9 });
+  expect(world.get(a, Path)).toEqual(pathOf(9, "idle"));
+});
+
+test("a despawned Entity is rejected even after its index is reused, and indices are reused first in, first out", () => {
+  const world = createWorld(registryOf(Velocity, Player));
+  const [a, b, c] = [world.spawn([Player]), world.spawn([Player]), world.spawn([Player])];
+  world.despawn(b);
+  world.despawn(a);
+  const [d, e, f] = [world.spawn([Player]), world.spawn([Player]), world.spawn([Player])];
+  expect([d, e, f]).toEqual([1 + 2 ** 32, 0 + 2 ** 32, 3]);
+  expect([a, b, c].map((x) => world.alive(x))).toEqual([false, false, true]);
+  expect(world.alive(d)).toBe(true);
+
+  const stale = `Entity ${a} is not alive.`;
+  expect(() => world.get(a, Player)).toThrow(stale);
+  expect(() => world.insert(a, Player)).toThrow(stale);
+  expect(() => world.remove(a, Player)).toThrow(stale);
+  expect(() => world.despawn(a)).toThrow(stale);
+  for (const bogus of [-1, 0.5, 4, Number.NaN, 2 ** 53]) {
+    expect(world.alive(bogus)).toBe(false);
+    expect(() => world.get(bogus, Player)).toThrow(`Entity ${bogus} is not alive.`);
+  }
+});
+
+test("an index whose generation runs out is retired instead of reused", () => {
+  const world = createWorld(registryOf(Player));
+  let e = world.spawn();
+  for (let i = 1; i < 2 ** 21; i++) {
+    world.despawn(e);
+    e = world.spawn();
+  }
+  expect(e).toBe((2 ** 21 - 1) * 2 ** 32);
+  world.despawn(e);
+  expect(world.spawn()).toBe(1);
+});
+
+const rowsOf = (world: World) =>
+  world.archetypes.map((a) => a.chunks.map((c) => [...c.entities.subarray(0, c.length)]));
+
+test("the last row fills a hole, and a Chunk that empties goes back to its Page for the next Chunk", () => {
+  const world = createWorld(registryOf(Velocity), { chunkRows: 4 });
+  const [e0, e1, e2, e3, e4] = Array.from({ length: 5 }, () => world.spawn([Velocity])) as [
+    Entity,
+    Entity,
+    Entity,
+    Entity,
+    Entity,
+  ];
+  const [archetype] = world.archetypes as [Archetype];
+  const freed = archetype.chunks[1]?.entities as Float64Array;
+  expect(rowsOf(world)).toEqual([[[e0, e1, e2, e3], [e4]]]);
+
+  world.despawn(e1);
+  expect(rowsOf(world)).toEqual([[[e0, e4, e2, e3]]]);
+
+  const e5 = world.spawn([Velocity]);
+  expect(rowsOf(world)).toEqual([[[e0, e4, e2, e3], [e5]]]);
+  const reused = archetype.chunks[1]?.entities as Float64Array;
+  expect([reused.buffer, reused.byteOffset]).toEqual([freed.buffer, freed.byteOffset]);
+});
+
+test("iteration follows Archetype creation, then Chunk allocation, then row", () => {
+  const world = createWorld(registryOf(Velocity, Player), { chunkRows: 2 });
+  const e0 = world.spawn([Velocity]);
+  const e1 = world.spawn([Velocity], [Player]);
+  const e2 = world.spawn([Velocity]);
+  const e3 = world.spawn([Velocity]);
+  const e4 = world.spawn();
+  expect(rowsOf(world)).toEqual([[[e0, e2], [e3]], [[e1]], [[e4]]]);
+
+  world.insert(e0, Player);
+  world.remove(e1, Player);
+  expect(rowsOf(world)).toEqual([[[e3, e2], [e1]], [[e0]], [[e4]]]);
+  expect(world.archetypes.map((a) => a.components.map((c) => c.id))).toEqual([
+    ["game.Velocity"],
+    ["game.Velocity", "game.Player"],
+    [],
+  ]);
+});
+
+test("a Chunk exposes each Component as typed views over its WGSL-laid-out words", () => {
+  const world = createWorld(registryOf(Path, Player, Brain));
+  const far: Partial<ComponentValue<typeof Path>> = {
+    speed: 1,
+    points: [
+      [0, 0, 0],
+      [7, 8, 9],
+    ],
+    target: 2 ** 32 + 5,
+  };
+  world.spawn([Path, far], [Player], [Brain, { mood: "calm" }]);
+  world.spawn([Path, { speed: 2, mode: "run" }], [Player], [Brain, { mood: "angry" }]);
+  const [archetype] = world.archetypes as [Archetype];
+  const [chunk] = archetype.chunks as [Chunk];
+  const path = chunk.column(Path) as Column;
+
+  expect([archetype.has(Player), archetype.has(Velocity)]).toEqual([true, false]);
+  expect(chunk.column(Player)).toBeUndefined();
+  expect(path.stride).toBe(20);
+  expect(path.at).toEqual({
+    speed: 0,
+    offset: 1,
+    ids: 2,
+    points: 4,
+    xform: 12,
+    target: 16,
+    mode: 18,
+  });
+  expect([0, 1].map((row) => path.f32[row * path.stride + (path.at.speed as number)])).toEqual([
+    1, 2,
+  ]);
+  expect(path.f32.slice(8, 11)).toEqual(new Float32Array([7, 8, 9]));
+  expect(path.u32.slice(16, 18)).toEqual(new Uint32Array([5, 1]));
+  expect(path.u32[path.stride + (path.at.mode as number)]).toBe(1);
+  expect(chunk.objects(Brain)?.slice(0, chunk.length)).toEqual([
+    { mood: "calm" },
+    { mood: "angry" },
+  ]);
+});
+
+const Slot = component("game.Slot", 1, { slot: u32 });
+const Global = component("game.Global", 1, { x: f32 }, { requires: [Slot] });
+const Local = component("game.Local", 1, { x: f32 }, { requires: [Global] });
+
+test("Required Components come along with their defaults in the same move, unless already given", () => {
+  const world = createWorld(registryOf(Slot, Global, Local, Player));
+  const a = world.spawn([Local, { x: 1 }]);
+  expect([world.get(a, Local), world.get(a, Global), world.get(a, Slot)]).toEqual([
+    { x: 1 },
+    { x: 0 },
+    { slot: 0 },
+  ]);
+
+  const b = world.spawn([Player], [Global, { x: 5 }]);
+  world.insert(b, Slot, { slot: 7 });
+  world.insert(b, Local, { x: 2 });
+  expect([world.get(b, Local), world.get(b, Global), world.get(b, Slot)]).toEqual([
+    { x: 2 },
+    { x: 5 },
+    { slot: 7 },
+  ]);
+
+  const c = world.spawn([Player]);
+  world.insert(c, Local);
+  expect(world.get(c, Slot)).toEqual({ slot: 0 });
+  expect(world.archetypes.map((x) => x.components.map((y) => y.id))).toEqual([
+    ["game.Slot", "game.Global", "game.Local"],
+    ["game.Slot", "game.Global", "game.Player"],
+    ["game.Slot", "game.Global", "game.Local", "game.Player"],
+    ["game.Player"],
+  ]);
+});
+
+test("a Required Component that is not registered fails the build", () => {
+  expect(() => createWorld(registryOf(Global))).toThrow(
+    expect.objectContaining({
+      constructor: AppBuildError,
+      issues: [
+        expect.objectContaining({
+          code: "component/unregistered-required",
+          kind: "icicle.component",
+          id: "game.Global",
+          message: 'Component "game.Global" requires "game.Slot", which is not registered.',
+        }),
+      ],
+    }),
+  );
+});
+
+test("World methods take and give values typed by the Component Schema", () => {
+  const world = createWorld(registryOf(Velocity, Brain, Player));
+  const e = world.spawn([Velocity, { v: [1, 2, 3] }], [Brain, { mood: "calm" }], [Player]);
+  expectTypeOf(world.get(e, Velocity)).toEqualTypeOf<{ v: [number, number, number] } | undefined>();
+  expectTypeOf(world.get(e, Brain)).toEqualTypeOf<{ mood: string } | undefined>();
+  // @ts-expect-error a field Velocity lacks
+  world.spawn([Velocity, { w: 1 }]);
+  // @ts-expect-error a value that is not a Brain
+  world.insert(e, Brain, 3);
+  // @ts-expect-error Velocity's value is a vec3
+  world.insert(e, Velocity, { v: [1, 2] });
+});
+
+test("an unregistered Component or a bad Chunk or Page size is rejected", () => {
+  const world = createWorld(registryOf(Player));
+  expect(() => world.spawn([Velocity])).toThrow('Component "game.Velocity" is not registered.');
+  for (const chunkRows of [0, 3, 1.5]) {
+    expect(() => createWorld(registryOf(Player), { chunkRows })).toThrow(
+      `chunkRows must be a power of two, not ${chunkRows}.`,
+    );
+  }
+  expect(() => createWorld(registryOf(Player), { pageBytes: 100 })).toThrow(
+    "pageBytes must be a positive multiple of 16, not 100.",
+  );
+});
+
+test("a Chunk larger than a Page gets a Page of its own", () => {
+  const world = createWorld(registryOf(Path), { chunkRows: 4, pageBytes: 64 });
+  const e = world.spawn([Path, { speed: 4 }]);
+  expect(world.get(e, Path)?.speed).toBe(4);
+});

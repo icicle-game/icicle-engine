@@ -5,12 +5,23 @@ export interface JsonObject {
   readonly [key: string]: JsonValue;
 }
 
+/** Typed views over the same 4-byte words, so any field reads and writes its own type in place. */
+export interface Words {
+  readonly f32: Float32Array;
+  readonly u32: Uint32Array;
+  readonly i32: Int32Array;
+}
+
 /** A Component Schema field type: its WGSL storage layout and the JS value it holds. */
 export interface Field<V> {
   readonly align: number;
   readonly size: number;
   /** JSON Schema of the field's value. */
   readonly json: JsonObject;
+  /** Writes `value` starting at word `at`. */
+  write(words: Words, at: number, value: V): void;
+  /** Reads the value starting at word `at`; all-zero words read as the default value. */
+  read(words: Words, at: number): V;
   /** Type-only: the JS value of this field. */
   readonly value?: V;
 }
@@ -24,14 +35,27 @@ export interface Layout {
   readonly offsets: Readonly<Record<string, number>>;
 }
 
-export interface Component<F extends Fields = Fields> {
+/** Turns a value saved at one version into the value of the next version. */
+export type Migration = (old: never) => unknown;
+
+/** What every kind of Component declares besides its value. */
+export interface ComponentTraits {
   readonly id: string;
   readonly version: number;
+  /** Derived data is recomputed from state, so the World Hash and Scenes leave it out. */
+  readonly derived: boolean;
+  /** Required Components: inserting this one adds any of them the Entity lacks, with default values. */
+  readonly requires: readonly AnyComponent[];
+  /** Whether adding and removing this Component produces Lifecycle Messages. */
+  readonly track: boolean;
+  /** Keyed by the version each Migration upgrades from. */
+  readonly migrate: Readonly<Record<number, Migration>>;
+}
+
+export interface Component<F extends Fields = Fields> extends ComponentTraits {
   readonly object: false;
   readonly fields: F;
   readonly layout: Layout;
-  /** Derived data is recomputed from state, so the World Hash and Scenes leave it out. */
-  readonly derived: boolean;
 }
 
 /** Saves an Object Component value as JSON and loads it back. */
@@ -41,11 +65,8 @@ export interface Serializer<T> {
 }
 
 /** A Component whose value is any JS object, kept only on the App Thread. */
-export interface ObjectComponent<T> {
-  readonly id: string;
-  readonly version: number;
+export interface ObjectComponent<T> extends ComponentTraits {
   readonly object: true;
-  readonly derived: boolean;
   /** Without it, the World Hash and Scenes list this Component as uncovered. */
   readonly serialize: Serializer<T> | undefined;
 }
@@ -54,7 +75,19 @@ export type AnyComponent = Component | ObjectComponent<unknown>;
 
 export interface ComponentOptions {
   readonly derived?: boolean;
+  readonly requires?: readonly AnyComponent[];
+  readonly track?: boolean;
+  readonly migrate?: Readonly<Record<number, Migration>>;
 }
+
+const traits = (id: string, version: number, options: ComponentOptions): ComponentTraits => ({
+  id,
+  version,
+  derived: options.derived ?? false,
+  requires: options.requires ?? [],
+  track: options.track ?? false,
+  migrate: options.migrate ?? {},
+});
 
 export interface ObjectComponentOptions<T> extends ComponentOptions {
   readonly serialize?: Serializer<T>;
@@ -74,30 +107,53 @@ export type ComponentValue<C extends Component> = {
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
 
-const scalar = (json: JsonObject): Field<number> => ({ align: 4, size: 4, json });
-const fixed = <V>(item: Field<unknown>, n: number, align: number, size: number): Field<V> => ({
+const scalar = (json: JsonObject, view: keyof Words): Field<number> => ({
+  align: 4,
+  size: 4,
+  json,
+  write: (words, at, value) => {
+    words[view][at] = value;
+  },
+  read: (words, at) => words[view][at] as number,
+});
+/** `n` items of one type; item `i` starts at word `word(i)`. */
+const fixed = <V>(
+  item: Field<unknown>,
+  n: number,
+  align: number,
+  size: number,
+  word: (i: number) => number,
+): Field<V> => ({
   align,
   size,
   json: { type: "array", items: item.json, minItems: n, maxItems: n },
+  write: (words, at, value) => {
+    for (let i = 0; i < n; i++) item.write(words, at + word(i), (value as readonly unknown[])[i]);
+  },
+  read: (words, at) => Array.from({ length: n }, (_, i) => item.read(words, at + word(i))) as V,
 });
 const vec = <V>(item: Field<number>, n: number): Field<V> =>
-  fixed(item, n, n === 2 ? 8 : 16, n * 4);
+  fixed(item, n, n === 2 ? 8 : 16, n * 4, (i) => i);
 
 /** An index plus a generation packed in one safe integer. */
 export type Entity = number;
 
-export const f32: Field<number> = scalar({ type: "number" });
-export const i32: Field<number> = scalar({
-  type: "integer",
-  minimum: -(2 ** 31),
-  maximum: 2 ** 31 - 1,
-});
-export const u32: Field<number> = scalar({ type: "integer", minimum: 0, maximum: 2 ** 32 - 1 });
+export const f32: Field<number> = scalar({ type: "number" }, "f32");
+export const i32: Field<number> = scalar(
+  { type: "integer", minimum: -(2 ** 31), maximum: 2 ** 31 - 1 },
+  "i32",
+);
+export const u32: Field<number> = scalar(
+  { type: "integer", minimum: 0, maximum: 2 ** 32 - 1 },
+  "u32",
+);
 
 // Each column is a vecR, so a column's stride is the vecR alignment.
 const mat = <V>(c: number, r: number): Field<V> => {
   const column = vec(f32, r);
-  return fixed(f32, c * r, column.align, c * roundUp(column.align, column.size));
+  const columnWords = roundUp(column.align, column.size) / 4;
+  const word = (i: number) => Math.floor(i / r) * columnWords + (i % r);
+  return fixed(f32, c * r, column.align, c * columnWords * 4, word);
 };
 
 export const vec2f: Field<Tuple<number, 2>> = vec(f32, 2);
@@ -124,16 +180,32 @@ export const entity: Field<Entity> = {
   align: 8,
   size: 8,
   json: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  write: (words, at, value) => {
+    words.u32[at] = value % 2 ** 32;
+    words.u32[at + 1] = Math.floor(value / 2 ** 32);
+  },
+  read: (words, at) => (words.u32[at] as number) + (words.u32[at + 1] as number) * 2 ** 32,
 };
 
 /** A fixed-length array; each element is padded to its alignment. */
 export function array<V, const N extends number>(of: Field<V>, length: N): Field<Tuple<V, N>> {
-  return fixed(of, length, of.align, length * roundUp(of.align, of.size));
+  const step = roundUp(of.align, of.size) / 4;
+  return fixed(of, length, of.align, length * step * 4, (i) => i * step);
 }
 
-/** One of the given names, stored as its u32 index. */
+/** One of the given names, stored as its u32 index; zero reads as the first name. */
 export function enumOf<const N extends string>(...names: N[]): Field<N> {
-  return { align: 4, size: 4, json: { enum: names } };
+  return {
+    align: 4,
+    size: 4,
+    json: { enum: names },
+    write: (words, at, value) => {
+      const index = names.indexOf(value);
+      if (index < 0) throw new RangeError(`"${value}" is not one of ${names.join(", ")}.`);
+      words.u32[at] = index;
+    },
+    read: (words, at) => names[words.u32[at] as number] as N,
+  };
 }
 
 function layoutOf(fields: Fields): Layout {
@@ -154,13 +226,12 @@ export function component<const F extends Fields>(
   fields: F,
   options: ComponentOptions = {},
 ): Component<F> {
-  const derived = options.derived ?? false;
-  return { id, version, object: false, fields, layout: layoutOf(fields), derived };
+  return { ...traits(id, version, options), object: false, fields, layout: layoutOf(fields) };
 }
 
 /** A Component without fields: it takes no column. */
-export function tag(id: string): Component<Record<never, never>> {
-  return component(id, 1, {});
+export function tag(id: string, options: ComponentOptions = {}): Component<Record<never, never>> {
+  return component(id, 1, {}, options);
 }
 
 export function objectComponent<T>(
@@ -168,8 +239,7 @@ export function objectComponent<T>(
   version: number,
   options: ObjectComponentOptions<T> = {},
 ): ObjectComponent<T> {
-  const derived = options.derived ?? false;
-  return { id, version, object: true, derived, serialize: options.serialize };
+  return { ...traits(id, version, options), object: true, serialize: options.serialize };
 }
 
 /** Components are data contracts: only their owner changes them, by raising the version. */
