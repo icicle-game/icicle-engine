@@ -1,4 +1,4 @@
-import { enumOf, type Field, u32 } from "./component.ts";
+import { enumOf, type Field, type JsonValue, u32 } from "./component.ts";
 import { claimedImporters, type Importer, importAsset } from "./importer.ts";
 import { type Message, message } from "./message.ts";
 import { defineKind, type Kind, type Registry } from "./registry.ts";
@@ -119,7 +119,17 @@ export interface AssetInfo {
   readonly state: AssetState;
   /** Why it failed. */
   readonly error?: string;
+  /** For an imported Asset, the `id@version` of the Importer. */
+  readonly importer?: string;
+  /** The Import Settings it was imported with. */
+  readonly settings?: JsonValue;
+  /** The Asset Paths the import read. */
+  readonly dependencies?: string[];
+  /** The names after `#` of the Assets the source file imports to, besides itself. */
+  readonly subAssets?: string[];
 }
+
+type Imported = Pick<AssetInfo, "importer" | "settings" | "dependencies" | "subAssets">;
 
 /** The App's Assets. Loads finish in the background but take effect only at the start of a Step. */
 export interface Assets {
@@ -147,6 +157,8 @@ export interface AssetStore extends Assets {
   list(prefix: string): Promise<string[]>;
   /** Writes a source file through the Asset Source that mounts it; a RangeError when none can. */
   write(path: string, bytes: Uint8Array): Promise<void>;
+  /** The enabled Importers. */
+  importers(): readonly Importer[];
   /** Applies finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: "loaded" | "failed" | "reloaded" }[];
 }
@@ -159,6 +171,7 @@ interface Entry {
   state: AssetState;
   data: unknown;
   error: string | undefined;
+  imported: Imported;
   /** Raised by every new request, so an older request's result is ignored. */
   generation: number;
 }
@@ -167,7 +180,7 @@ interface Request {
   readonly entry: Entry;
   readonly generation: number;
   readonly reload: boolean;
-  outcome?: { data: unknown } | { error: string };
+  outcome?: { data: unknown; imported: Imported } | { error: string };
 }
 
 export function createAssets(registry: Registry): AssetStore {
@@ -210,14 +223,22 @@ export function createAssets(registry: Registry): AssetStore {
     return found;
   };
   // shortcut: each Asset of a file imports the whole file again; share one import per file when sprite sheets get large.
-  const baked = async (entry: Entry): Promise<Uint8Array> => {
+  const baked = async (entry: Entry): Promise<[Uint8Array, Imported]> => {
     const [file, name = ""] = entry.path.split("#") as [string, string?];
     const importer = importerOf(entry.kind.id, file);
-    if (!importer) return read(file);
-    const { assets } = await importAsset(importer, file, (path) => read(assetPath(path)));
-    const data = assets[name];
+    if (!importer) return [await read(file), {}];
+    const result = await importAsset(importer, file, (path) => read(assetPath(path)));
+    const data = result.assets[name];
     if (!data) throw new Error(`Importer "${importer.id}" made no Asset "${entry.path}".`);
-    return data;
+    return [
+      data,
+      {
+        importer: `${importer.id}@${importer.version}`,
+        settings: result.settings as JsonValue,
+        dependencies: [...result.reads],
+        subAssets: Object.keys(result.assets).filter((n) => n !== ""),
+      },
+    ];
   };
   const request = (entry: Entry, reload: boolean): void => {
     entry.generation++;
@@ -227,7 +248,8 @@ export function createAssets(registry: Registry): AssetStore {
     const ctx: AssetContext = { path: entry.path, load: (ref) => store.load(ref) };
     const done: Promise<void> = (async () => {
       try {
-        r.outcome = { data: await entry.kind.decode(await baked(entry), ctx) };
+        const [bytes, imported] = await baked(entry);
+        r.outcome = { data: await entry.kind.decode(bytes, ctx), imported };
       } catch (e) {
         r.outcome = { error: e instanceof Error ? e.message : String(e) };
       }
@@ -248,6 +270,7 @@ export function createAssets(registry: Registry): AssetStore {
       state: "loading",
       data: undefined,
       error: undefined,
+      imported: {},
       generation: 0,
     };
     entries.push(entry);
@@ -277,16 +300,18 @@ export function createAssets(registry: Registry): AssetStore {
       entry.generation++;
       entry.state = "released";
       entry.data = entry.error = undefined;
+      entry.imported = {};
     },
     async settled() {
       while (inflight.size > 0) await Promise.all(inflight);
     },
     info(handle) {
-      const { ref, state, error } = entryOf(handle);
-      return error === undefined ? { ref, state } : { ref, state, error };
+      const { ref, state, error, imported } = entryOf(handle);
+      return { ref, state, ...(error !== undefined && { error }), ...imported };
     },
     get: (handle) => entryOf(handle).data,
     canonical: (ref) => parse(ref).ref,
+    importers: () => importers,
     refs: () => entries.map((e) => e.ref),
     async list(prefix) {
       const lists = await Promise.all(
@@ -314,10 +339,16 @@ export function createAssets(registry: Registry): AssetStore {
           continue;
         }
         if ("error" in outcome) {
-          Object.assign(entry, { state: "failed", data: undefined, error: outcome.error });
+          Object.assign(entry, {
+            state: "failed",
+            data: undefined,
+            error: outcome.error,
+            imported: {},
+          });
           events.push({ asset: entry.handle, event: "failed" });
         } else {
-          Object.assign(entry, { state: "ready", data: outcome.data, error: undefined });
+          const { data, imported } = outcome;
+          Object.assign(entry, { state: "ready", data, error: undefined, imported });
           events.push({ asset: entry.handle, event: r.reload ? "reloaded" : "loaded" });
         }
       }

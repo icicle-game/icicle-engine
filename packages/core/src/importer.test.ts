@@ -1,8 +1,17 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { type AssetKind, AssetKindKind, AssetSourceKind, memoryAssetSource } from "./asset.ts";
+import {
+  type AssetKind,
+  AssetKindKind,
+  AssetSourceKind,
+  type AssetStore,
+  AssetsResource,
+  memoryAssetSource,
+} from "./asset.ts";
 import { type Importer, ImporterKind, importAsset } from "./importer.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
+import { createInspectionClient } from "./protocol-client.ts";
 import { schema } from "./schema.ts";
 
 const text: AssetKind<string> = {
@@ -64,11 +73,12 @@ test("a file an Importer claims loads as the Baked Data it imports, by the name 
 });
 
 test("Import Settings come from the file's .import.json, and a reload imports with changed ones", async () => {
-  const files: Record<string, string> = { "a.txt": "ab", "a.txt.import.json": '{ "suffix": "!" }' };
+  const files = { "a.txt": "ab", "a.txt.import.json": '{ "suffix": "!" }' };
   const app = await appWith(files, upper);
   expect(await loaded(app, "game.text:a.txt")).toBe("AB!");
 
-  files["a.txt.import.json"] = '{ "importer": "game.upper@1", "suffix": "?" }';
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  await store.write("a.txt.import.json", utf8('{ "importer": "game.upper@1", "suffix": "?" }'));
   const a = app.assets.reload("game.text:a.txt");
   await app.assets.settled();
   app.step(0);
@@ -76,7 +86,7 @@ test("Import Settings come from the file's .import.json, and a reload imports wi
 });
 
 test("the import key changes with the Importer version, the Import Settings and every file read", async () => {
-  const files: Record<string, string> = { "a.txt": "ab", "b.txt": "x" };
+  const files = { "a.txt": "ab", "b.txt": "x" };
   const withDep: Importer<{ suffix: string }> = {
     ...upper,
     async import(ctx) {
@@ -91,12 +101,12 @@ test("the import key changes with the Importer version, the Import Settings and 
   expect((await run()).key).toBe(first.key);
 
   expect((await run({ ...withDep, version: 2 })).key).not.toBe(first.key);
-  files["b.txt"] = "y";
+  await source.write?.("b.txt", utf8("y"));
   const depChanged = await run();
   expect(depChanged.key).not.toBe(first.key);
-  files["a.txt.import.json"] = '{ "suffix": "" }';
+  await source.write?.("a.txt.import.json", utf8('{ "suffix": "" }'));
   expect((await run()).key).toBe(depChanged.key);
-  files["a.txt.import.json"] = '{ "suffix": "!" }';
+  await source.write?.("a.txt.import.json", utf8('{ "suffix": "!" }'));
   expect((await run()).key).not.toBe(depChanged.key);
 });
 
@@ -110,7 +120,7 @@ const lower: Importer<{ suffix: string }> = {
 const game = definePlugin({
   name: "game",
   build(app) {
-    app.add(AssetSourceKind, memoryAssetSource("game.files", { "a.txt": "aB" }));
+    app.add(AssetSourceKind, memoryAssetSource("game.files", { "a.txt": "aB", "a.md": "x" }));
     app.add(AssetKindKind, text).add(ImporterKind, upper);
   },
 });
@@ -148,4 +158,56 @@ test.each([
 ])("Import Settings %s fail the load", async (json, message) => {
   const app = await appWith({ "a.txt": "ab", "a.txt.import.json": json }, upper);
   expect(await loaded(app, "game.text:a.txt")).toContain(message);
+});
+
+test("asset.importers lists the Importers with their Import Settings schema and defaults", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  expect(await client.call("asset.importers")).toEqual({
+    importers: [
+      {
+        id: "game.upper",
+        version: 1,
+        extensions: [".txt"],
+        produces: ["game.text"],
+        settings: upper.settings.json,
+        defaults: { suffix: "" },
+      },
+    ],
+  });
+});
+
+test("asset.info shows the import behind an Asset, and a rewritten .import.json after asset.reload", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const settle = async () => {
+    await app.assets.settled();
+    app.step(0);
+  };
+  app.assets.load("game.text:a.txt#lines/0");
+  app.assets.load("game.text:a.md");
+  await settle();
+  expect(await client.call("asset.info", { ref: "game.text:a.txt#lines/0" })).toEqual({
+    ref: "game.text:a.txt#lines/0",
+    handle: 1,
+    state: "ready",
+    importer: "game.upper@1",
+    settings: { suffix: "" },
+    dependencies: ["a.txt"],
+    subAssets: ["lines/0"],
+  });
+  expect(await client.call("asset.info", { ref: "game.text:a.md" })).toEqual({
+    ref: "game.text:a.md",
+    handle: 2,
+    state: "ready",
+  });
+
+  await client.call("asset.write", { path: "a.txt.import.json", json: { suffix: "!" } });
+  await client.call("asset.reload", { ref: "game.text:a.txt#lines/0" });
+  await settle();
+  expect(await client.call("asset.info", { ref: "game.text:a.txt#lines/0" })).toMatchObject({
+    settings: { suffix: "!" },
+  });
 });

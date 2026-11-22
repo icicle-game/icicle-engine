@@ -77,6 +77,8 @@ export interface ImportResult {
   readonly key: string;
   /** The Asset Paths read, in order. */
   readonly reads: readonly string[];
+  /** The Import Settings it ran with. */
+  readonly settings: unknown;
   /** Baked Data by the name after `#`. */
   readonly assets: Readonly<Record<string, Uint8Array>>;
 }
@@ -134,5 +136,5 @@ export async function importAsset<S>(
     text(reads[i] as string);
     hasher.bytes(bytes);
   }
-  return { key: hasher.digest(), reads, assets };
+  return { key: hasher.digest(), reads, settings, assets };
 }
