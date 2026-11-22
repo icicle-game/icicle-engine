@@ -1,0 +1,202 @@
+import type { App } from "./app.ts";
+import type { JsonObject, JsonValue } from "./component.ts";
+import { serveInspection } from "./inspection.ts";
+import { IcicleError } from "./protocol-client.ts";
+import { type Mismatch, type Schema, schema } from "./schema.ts";
+import { Time } from "./time.ts";
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+/** Inspection Method calls by frame, each optionally with the result it must match. */
+export interface RunScript {
+  readonly format: "icicle.run@1";
+  readonly steps: readonly {
+    /** Runs after this many Steps; calls of one frame run in file order. */
+    readonly frame: number;
+    readonly call: string;
+    readonly params?: JsonObject;
+    readonly expect?: JsonValue;
+  }[];
+}
+
+/** What one Run Script step did, at its position in the file. */
+export interface StepOutcome {
+  readonly index: number;
+  readonly frame: number;
+  readonly call: string;
+  /** Absent when the call failed. */
+  readonly result?: unknown;
+  /** The failed call's IcicleError fields. */
+  readonly error?: {
+    readonly code: number;
+    readonly kind: string;
+    readonly message: string;
+    readonly hint?: string;
+    readonly path?: string;
+    readonly candidates?: readonly string[];
+    readonly details?: unknown;
+  };
+  /** Only for steps that have an expect. */
+  readonly expect?: { readonly ok: boolean; readonly diff?: readonly Difference[] };
+}
+
+/** Where a result differs from what was expected; `actual` is absent when the result lacks the path. */
+export interface Difference {
+  /** Like `items[0].name`; empty for the result itself. */
+  readonly path: string;
+  readonly expected: JsonValue;
+  readonly actual?: unknown;
+}
+
+export interface RunScriptReport {
+  /** No call failed and every expect matched. */
+  readonly ok: boolean;
+  /** In file order. */
+  readonly steps: readonly StepOutcome[];
+}
+
+export interface RunScriptOptions {
+  /** Seconds each Step advances; 1/60 by default. */
+  readonly dt?: number;
+}
+
+/** Steps the started App by fixed `dt` and calls each step's method once its frame is reached. */
+export async function runScript(
+  app: App,
+  script: RunScript,
+  { dt = 1 / 60 }: RunScriptOptions = {},
+): Promise<RunScriptReport> {
+  const mismatch = runScriptSchema.check(script, "");
+  if (mismatch) {
+    const where = mismatch.path ? `"${mismatch.path}"` : "it";
+    const message = `Invalid Run Script: ${where} ${mismatch.message}.`;
+    throw new IcicleError("icicle.invalid_script", message, { path: mismatch.path });
+  }
+  const send = serveInspection(app);
+  const order = script.steps.map((step, index) => ({ ...step, index }));
+  order.sort((a, b) => a.frame - b.frame);
+  const done = app.world.resource(Time).frame;
+  const late = order[0];
+  if (late && late.frame < done) {
+    const message = `steps[${late.index}] runs at frame ${late.frame}, but the App has already run ${done} Steps.`;
+    throw new IcicleError("icicle.bad_state", message);
+  }
+  const steps: StepOutcome[] = [];
+  for (const { index, frame, call, params, expect } of order) {
+    while (app.world.resource(Time).frame < frame) app.step(dt);
+    const request = { jsonrpc: "2.0", id: index, method: call, params };
+    const { result, error } = JSON.parse((await send(JSON.stringify(request))) as string);
+    const outcome: Mutable<StepOutcome> = error
+      ? { index, frame, call, error: { code: error.code, message: error.message, ...error.data } }
+      : { index, frame, call, result };
+    if (expect !== undefined) {
+      const diff = error ? [] : differences(expect, result, "");
+      outcome.expect = diff.length > 0 ? { ok: false, diff } : { ok: !error };
+    }
+    steps[index] = outcome;
+  }
+  return { ok: steps.every((s) => !s.error && s.expect?.ok !== false), steps };
+}
+
+const isNumber = (arg: unknown): boolean => typeof arg === "number";
+
+interface Operator {
+  /** Checked when the script is read, so `test` can trust its argument. */
+  valid(arg: unknown): boolean;
+  readonly shape: string;
+  // biome-ignore lint/suspicious/noExplicitAny: `valid` has checked the argument.
+  test(n: number, arg: any): boolean;
+}
+
+/** Number tests an expect can hold in place of a value, keyed by their single property. */
+const operators: Readonly<Record<string, Operator>> = {
+  $approx: {
+    valid: (arg) => Array.isArray(arg) && arg.length === 2 && arg.every(isNumber),
+    shape: "[value, tolerance]",
+    test: (n, [v, tolerance]) => Math.abs(n - v) <= tolerance,
+  },
+  $gte: { valid: isNumber, shape: "a number", test: (n, min) => n >= min },
+  $lte: { valid: isNumber, shape: "a number", test: (n, max) => n <= max },
+};
+
+/** The operator an expected object stands for, with its argument, if it is one. */
+function operatorOf(value: object): [string, unknown] | undefined {
+  const entries = Object.entries(value);
+  const [key] = entries[0] ?? [];
+  return entries.length === 1 && key?.startsWith("$")
+    ? (entries[0] as [string, unknown])
+    : undefined;
+}
+
+function checkExpect(value: unknown, path: string): Mismatch | undefined {
+  if (Array.isArray(value)) {
+    for (const [i, item] of value.entries()) {
+      const problem = checkExpect(item, `${path}[${i}]`);
+      if (problem) return problem;
+    }
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null) return undefined;
+  const found = operatorOf(value);
+  if (found) {
+    const [key, arg] = found;
+    const op = operators[key];
+    if (!op) return { path: join(path, key), message: "is not $approx, $gte or $lte" };
+    return op.valid(arg) ? undefined : { path: join(path, key), message: `must be ${op.shape}` };
+  }
+  for (const [key, item] of Object.entries(value)) {
+    const problem = checkExpect(item, join(path, key));
+    if (problem) return problem;
+  }
+  return undefined;
+}
+
+const runScriptSchema: Schema<unknown> = schema.object({
+  format: schema.literal("icicle.run@1"),
+  steps: schema.array(
+    schema.object({
+      frame: schema.raw<number>({ type: "integer", minimum: 0 }, (v, path) =>
+        Number.isSafeInteger(v) && (v as number) >= 0
+          ? undefined
+          : { path, message: "must be an integer >= 0" },
+      ),
+      call: schema.string(),
+      params: schema.optional(
+        schema.raw<JsonObject>({ type: "object" }, (v, path) =>
+          typeof v === "object" && v !== null && !Array.isArray(v)
+            ? undefined
+            : { path, message: "must be an object" },
+        ),
+      ),
+      expect: schema.optional(schema.raw<JsonValue>({}, checkExpect)),
+    }),
+  ),
+});
+
+const join = (path: string, key: string): string => (path ? `${path}.${key}` : key);
+
+/**
+ * Objects match when every expected key matches; arrays need the same length and matching items;
+ * `{$approx:[v,tol]}`, `{$gte:n}` and `{$lte:n}` compare numbers; anything else must be equal.
+ */
+function differences(expected: JsonValue, actual: unknown, path: string): Difference[] {
+  const miss = (): Difference[] => [
+    actual === undefined ? { path, expected } : { path, expected, actual },
+  ];
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return miss();
+    return expected.flatMap((item, i) => differences(item, actual[i], `${path}[${i}]`));
+  }
+  if (typeof expected !== "object" || expected === null) {
+    return expected === actual ? [] : miss();
+  }
+  const found = operatorOf(expected);
+  if (found) {
+    const [key, arg] = found;
+    return typeof actual === "number" && operators[key]?.test(actual, arg) ? [] : miss();
+  }
+  if (typeof actual !== "object" || actual === null || Array.isArray(actual)) return miss();
+  return Object.entries(expected).flatMap(([key, item]) =>
+    differences(item as JsonValue, (actual as Record<string, unknown>)[key], join(path, key)),
+  );
+}

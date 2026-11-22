@@ -2,6 +2,7 @@ import type { CommandBuffer } from "./commands.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
+import { createLog, type Log } from "./log.ts";
 import {
   type AppBuilder,
   definePlugin,
@@ -77,6 +78,10 @@ export interface App {
   readonly registry: Registry;
   /** Read and change it directly between Steps. */
   readonly world: World;
+  /** Systems write to it through their `logger()` param, the Host directly with source `host`. */
+  readonly log: Log;
+  /** Milliseconds the last Step spent in each Schedule and System; empty when the Host has no clock. */
+  readonly timings: Readonly<Record<string, Readonly<Record<string, number>>>>;
   /** True while a Step runs. */
   readonly stepping: boolean;
   /** Runs each Plugin's `start` in Plugin order; the App steps only after this. */
@@ -156,6 +161,7 @@ export function createApp(options: AppOptions): App {
   world.insertResource(Rng, { state: appConfig.seed });
   const time = resourceCursor(world, Time, true);
   const fixed = resourceCursor(world, FixedTime, true);
+  const log = createLog(() => time.frame);
 
   const runs = new Map(
     schedules.map((s) => {
@@ -166,11 +172,14 @@ export function createApp(options: AppOptions): App {
         .map(({ entry, access }) => ({
           system: entry.value,
           exclusive: access.exclusive,
-          params: bindParams(entry.value, world, buffers),
+          params: bindParams(entry.value, world, buffers, log),
         }));
       return [s.id, { systems, buffers }];
     }),
   );
+  const now = host.now?.bind(host);
+  let scheduleMs: Record<string, number> = {};
+  let systemMs: Record<string, number> = {};
   // The Single-Thread Executor: Systems one by one in linear order.
   const run = (id: string): void => {
     const { systems, buffers } = runs.get(id) ?? { systems: [], buffers: [] };
@@ -181,7 +190,12 @@ export function createApp(options: AppOptions): App {
       world.tick = (world.tick + 1) >>> 0;
       if (world.tick % CLAMP_EVERY === 0) clampTicks(world);
       if (exclusive) sync();
-      system.run(params());
+      if (!now) system.run(params());
+      else {
+        const start = now();
+        system.run(params());
+        systemMs[system.id] = (systemMs[system.id] ?? 0) + now() - start;
+      }
       if (exclusive) sync();
     }
     sync();
@@ -197,6 +211,10 @@ export function createApp(options: AppOptions): App {
   return {
     registry,
     world,
+    log,
+    get timings() {
+      return now ? { schedules: scheduleMs, systems: systemMs } : {};
+    },
     get stepping() {
       return stepping;
     },
@@ -217,10 +235,13 @@ export function createApp(options: AppOptions): App {
         throw new RangeError(`dt must be a finite number of seconds >= 0, not ${dt}.`);
       }
       stepping = true;
+      scheduleMs = {};
+      systemMs = {};
       try {
         time.dt = dt;
         time.elapsed += dt;
         for (const { id } of schedules) {
+          const start = now?.() ?? 0;
           if (id === Startup) {
             if (!ranStartup) run(id);
           } else if (id === FixedUpdate) {
@@ -236,6 +257,7 @@ export function createApp(options: AppOptions): App {
             }
             time.dt = dt;
           } else run(id);
+          if (now) scheduleMs[id] = now() - start;
         }
         world.messages.endStep();
         ranStartup = true;

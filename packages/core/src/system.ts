@@ -1,5 +1,8 @@
 import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
+import type { JsonValue } from "./component.ts";
+import type { Log } from "./log.ts";
 import type { Message, MessageValue } from "./message.ts";
+import type { LogLevel } from "./protocol-client.ts";
 import { cursorClass, type Query, type QuerySpec, type Term } from "./query.ts";
 import { defineKind, type Kind } from "./registry.ts";
 import type { AnyResource, ObjectResource, Resource, ResourceValue } from "./resource.ts";
@@ -37,7 +40,17 @@ export interface MessageWriter<M extends Message> {
   write(value: Partial<MessageValue<M>>): void;
 }
 
-export type Param = QuerySpec | ResParam | WorldParam | CommandsParam | MessagesParam;
+/** Writes log records with the System's registered name as their source. */
+export interface LogParam {
+  readonly type: "log";
+}
+
+/** What a System writes log records through. */
+export type Logger = {
+  readonly [L in LogLevel]: (msg: string, data?: JsonValue) => void;
+};
+
+export type Param = QuerySpec | ResParam | WorldParam | CommandsParam | MessagesParam | LogParam;
 export type Params = Readonly<Record<string, Param>>;
 
 export const res = <R extends AnyResource>(resource: R): ResParam<R, false> => ({
@@ -51,6 +64,7 @@ export const resMut = <R extends AnyResource>(resource: R): ResParam<R, true> =>
   write: true,
 });
 export const world = (): WorldParam => ({ type: "world" });
+export const logger = (): LogParam => ({ type: "log" });
 export const commands = (): CommandsParam => ({ type: "commands" });
 export const readMessages = <M extends Message>(message: M): MessagesParam<M, false> => ({
   type: "messages",
@@ -82,7 +96,9 @@ type ParamValue<P> =
             ? W extends true
               ? MessageWriter<M>
               : MessageReader<M>
-            : never;
+            : P extends LogParam
+              ? Logger
+              : never;
 
 export type ParamValues<P extends Params> = { [K in keyof P]: ParamValue<P[K]> };
 
@@ -172,6 +188,7 @@ export function bindParams(
   s: System,
   w: WorldData,
   buffers: CommandBuffer[],
+  log: Log,
 ): () => ParamValues<Params> {
   const values: Record<string, unknown> = {};
   const objects: [string, ObjectResource<unknown>][] = [];
@@ -189,6 +206,15 @@ export function bindParams(
         const unread = w.messages.reader(m);
         values[name] = { [Symbol.iterator]: () => unread()[Symbol.iterator]() };
       }
+    } else if (p.type === "log") {
+      const write = (level: LogLevel) => (msg: string, data?: JsonValue) =>
+        log.write(level, s.id, msg, data);
+      values[name] = {
+        debug: write("debug"),
+        info: write("info"),
+        warn: write("warn"),
+        error: write("error"),
+      };
     } else if (p.resource.object) objects.push([name, p.resource]);
     else values[name] = resourceCursor(w, p.resource, p.write);
   }

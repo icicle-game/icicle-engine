@@ -75,7 +75,15 @@ test("rpc.discover describes every method as OpenRPC, sorted by name whatever th
   const a = await connect([late, InspectionPlugin, game]).client.call("rpc.discover");
   const b = await connect([game, late, InspectionPlugin]).client.call("rpc.discover");
   expect(a).toEqual(b);
-  expect(a).toEqual({
+  expect(a.methods.map((m) => m.name)).toEqual([
+    "game.add",
+    "game.reset",
+    "log.read",
+    "perf.read",
+    "rpc.discover",
+  ]);
+  const shown = ["game.add", "game.reset", "rpc.discover"];
+  expect({ ...a, methods: a.methods.filter((m) => shown.includes(m.name)) }).toEqual({
     openrpc: "1.3.2",
     info: { title: "icicle", version: "0.0.0" },
     methods: [

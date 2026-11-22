@@ -21,6 +21,8 @@ export interface Host {
   readonly canBlock: boolean;
   /** How many cores the App may use. */
   readonly coreBudget: number;
+  /** Milliseconds from an arbitrary start; with it the App times each Schedule and System. */
+  now?(): number;
 }
 
 /** What a Plugin's `start` and `dispose` get: the frozen Registry, the World and the Host. */

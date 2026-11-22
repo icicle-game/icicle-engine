@@ -6,6 +6,42 @@
  */
 export interface InspectionMethods {
   "rpc.discover": { params: Record<never, never>; result: OpenRpcDocument };
+  "log.read": {
+    params: {
+      /** A cursor from an earlier read; 0 by default. */
+      since?: number | undefined;
+      /** The lowest level to return. */
+      level?: LogLevel | undefined;
+      source?: string | undefined;
+      limit?: number | undefined;
+    };
+    /** `cursor` is where the next read continues. */
+    result: { records: LogRecord[]; cursor: number };
+  };
+  "perf.read": {
+    /** Counters to read; all by default. */
+    params: { names?: string[] | undefined };
+    result: {
+      frame: number;
+      /** Deterministic, so they can be asserted on. */
+      counters: Record<string, number>;
+      /** Milliseconds of the last Step by category, such as `schedules` and `systems`; empty without a Host clock. */
+      timings: Record<string, Record<string, number>>;
+    };
+  };
+}
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+/** One log record; it has no wall time, so the same inputs give the same log. */
+export interface LogRecord {
+  /** Steps run before it was written. */
+  readonly frame: number;
+  readonly level: LogLevel;
+  /** A System's registered name, a Plugin's Namespace, or `host`. */
+  readonly source: string;
+  readonly msg: string;
+  readonly data?: unknown;
 }
 
 /** What `rpc.discover` returns: an OpenRPC 1.3 document with methods sorted by name. */
