@@ -12,6 +12,22 @@ All coding tasks load the `ponytail` skill.
 
 All coding tasks follow TDD.
 
+## Commands
+
+pnpm 12.21.0 is required (`engines.pnpm` makes older pnpm fail). Get it with `corepack enable pnpm` (set `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` when not on a TTY) or `npm i -g pnpm@12.21.0`. Inside the repo run tools with `pnpm exec` / `pnpm dlx`; `npx` is rejected.
+
+- TDD loop: `pnpm test` (unit + gpu-node, no browser). One file: `pnpm vitest run <file>`. Watch: `pnpm vitest --project unit`. Rerun failures: `pnpm vitest run --last-failed`.
+- `pnpm typecheck` (incremental `tsc -b`), `pnpm check --reporter=concise` (Biome), `pnpm fix` (apply Biome fixes and formatting).
+- Before committing: `pnpm verify` (check + typecheck + test + test:browser).
+
+Test layers, chosen by file suffix:
+
+- `*.test.ts`: unit, Node, no GPU.
+- `*.gpu.test.ts`: gpu-node, Node + Dawn. `navigator.gpu` is preinstalled and is lavapipe; `ICICLE_GPU=hardware` switches to the real GPU. Needs `mesa-vulkan-drivers`.
+- `*.browser.test.ts`: browser, headless Chromium (`pnpm test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
+
+A new package needs a row in the allowed-edge table in `test/package-graph.test.ts`, a `tsconfig.json` whose `references` match its `@icicle-engine/*` dependencies, and an entry in the root `tsconfig.json`.
+
 ## Conventions
 
 @docs/conventions.md
