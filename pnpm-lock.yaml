@@ -185,6 +185,9 @@ catalogs:
     '@webgpu/types':
       specifier: ^0.1.74
       version: 0.1.74
+    jolt-physics:
+      specifier: ^1.1.2
+      version: 1.1.2
     meshoptimizer:
       specifier: ^1.3.0
       version: 1.3.0
@@ -311,6 +314,25 @@ importers:
         specifier: workspace:^
         version: link:../core
     devDependencies:
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(vite@8.3.8(@types/node@24.19.2))
+
+  packages/physics-jolt:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
+      '@icicle-engine/physics':
+        specifier: workspace:^
+        version: link:../physics
+      jolt-physics:
+        specifier: 'catalog:'
+        version: 1.1.2
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
       vitest:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(vite@8.3.8(@types/node@24.19.2))
@@ -780,6 +802,9 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  jolt-physics@1.1.2:
+    resolution: {integrity: sha512-rkwIYyagu1O7Kl4LbeUcfoYDKAHXcBl6KuJEXjGLcPWTrWO81sCB5IOMnMkiIjpgr+HnVqcAySAKnYlVW5mKXg==}
 
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
@@ -1368,6 +1393,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  jolt-physics@1.1.2: {}
 
   lightningcss-android-arm64@1.33.0:
     optional: true
