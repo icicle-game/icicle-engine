@@ -96,6 +96,14 @@ function compose(a: readonly number[], b: readonly number[]): number[] {
   return m;
 }
 
+/** The GlobalTransform matrix of a Transform under a parent's GlobalTransform matrix, or of a root's without one. */
+export function globalMatrix(
+  t: Readonly<Transform>,
+  parent?: readonly number[],
+): Tuple<number, 12> {
+  return (parent ? compose(parent, local(t)) : local(t)) as Tuple<number, 12>;
+}
+
 const propagate: System = system(
   "icicle.transform.propagate",
   {
@@ -114,7 +122,7 @@ const propagate: System = system(
       const row = transforms.get(e);
       if (!row) return;
       const [t, g] = row;
-      g.matrix = (parent ? compose(parent, local(t)) : local(t)) as Tuple<number, 12>;
+      g.matrix = globalMatrix(t, parent);
       const matrix = g.matrix;
       for (const child of hierarchy.children(e)) place(child, matrix);
     };
