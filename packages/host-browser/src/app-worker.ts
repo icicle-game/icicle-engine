@@ -67,6 +67,13 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       onPausedChange: (paused) => scope.postMessage({ paused }),
     });
   } catch (e) {
-    scope.postMessage({ error: e instanceof Error ? e.message : String(e) });
+    scope.postMessage({ error: describe(e) });
   }
 };
+
+/** The error's message, and the file, line and column it was thrown at when its stack tells. */
+function describe(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  const at = /(?:https?|blob|file):\/\/\S+?:\d+:\d+/.exec(e.stack ?? "")?.[0];
+  return at === undefined || e.message.includes(at) ? e.message : `${e.message} (at ${at})`;
+}

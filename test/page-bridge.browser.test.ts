@@ -172,3 +172,17 @@ test("host.dispose_app drops an App; its clients then fail with icicle.unknown_n
   ).toBe(null);
   await expect(client.call("app.info")).rejects.toMatchObject({ kind: "icicle.unknown_name" });
 });
+
+test("when a module the Game imports throws, mount fails with the error's message and the file and line it was thrown at", async () => {
+  const game = new URL("./relay-page/game-throws.ts", import.meta.url);
+  await expect(mount(game, { appId: "throws" })).rejects.toThrow(
+    /the thrower module failed.*thrower\.ts[^:\s]*:\d+:\d+/,
+  );
+});
+
+test("when an error nothing catches stops the App Worker while the App starts, mount fails with its message and file", async () => {
+  const game = new URL("./relay-page/game-uncaught.ts", import.meta.url);
+  await expect(mount(game, { appId: "uncaught" })).rejects.toThrow(
+    /thrown outside the start.*game-uncaught\.ts[^:\s]*:\d+:\d+/,
+  );
+});

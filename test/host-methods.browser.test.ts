@@ -108,6 +108,8 @@ test("when the changed Game throws, the old App keeps running and lastError says
   await expect
     .poll(async () => (await edit()).lastError, { timeout: 10_000 })
     .toMatch(/broken build/);
+  // Where it was thrown: the Game's own file is fine, the module it imports is not.
+  expect((await edit()).lastError).toMatch(/version\.ts[^:\s]*:2:\d+/);
   expect(await edit()).toMatchObject({ generation, status: "running" });
   expect(await call("edit", "fixture.version")).toBe(2);
 
