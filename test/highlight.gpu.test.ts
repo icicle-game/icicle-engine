@@ -15,7 +15,15 @@ import {
 } from "@icicle-engine/core";
 import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { ImportersPlugin } from "@icicle-engine/importers";
-import { camera3d, RenderFeatureKind, RenderPlugin, RenderPlugins } from "@icicle-engine/render";
+import {
+  camera2d,
+  camera3d,
+  RenderFeatureKind,
+  RenderPlugin,
+  RenderPlugins,
+  Sorting,
+  Sprite,
+} from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { cubeGlb } from "./cube-glb.ts";
 
@@ -129,6 +137,42 @@ test("render.set_highlight outlines a picked Mesh in the Highlight color, leaves
   await client.call("render.set_highlight", { entities: [] });
   expect(changed(plain, await shot())).toEqual([]);
   expect((await features()).has("icicle.highlight")).toBe(false);
+  await app.dispose();
+});
+
+test("render.set_highlight outlines a Sprite of a 2D View drawn over the 3D View along with the Mesh", async () => {
+  const { app, client, shot } = await start();
+  app.world.spawn(...camera2d({ order: 1, clear: "none" }));
+  const sprite = app.world.spawn(
+    [Sprite, { color: [0.2, 0.9, 0.3, 1], size: [0.12, 0.12] }],
+    [Transform, { translation: [-0.33, 0.12, 0] }],
+    [Sorting, {}],
+  );
+  app.step(1 / 60);
+  await client.call("render.ready");
+  const plain = await shot();
+  const background = pixel(plain, 0);
+
+  const cube = await client.call("render.pick", { x: 48, y: 32 });
+  await client.call("render.set_highlight", {
+    entities: [sprite, cube?.entity as number],
+    color: [1, 0, 1, 1],
+  });
+  await shot();
+  await client.call("render.ready");
+
+  const outlined = await shot();
+  const edge = changed(plain, outlined);
+  for (const i of edge) {
+    expect(pixel(outlined, i)).toEqual(magenta);
+    expect(pixel(plain, i)).toEqual(background);
+    expect(nearShape(plain, i, background, 2)).toBe(true);
+  }
+  // Outlined pixels left of the cube's, around the Sprite.
+  expect(edge.filter((i) => i % plain.width < 24).length).toBeGreaterThan(10);
+  const golden = fileURLToPath(new URL("golden/highlight-2d-over-3d.png", import.meta.url));
+  const result = await expectGolden(outlined, golden, { threshold: 0.05, ratio: 0.005 });
+  expect(result.status).toMatch(/match|updated/);
   await app.dispose();
 });
 
