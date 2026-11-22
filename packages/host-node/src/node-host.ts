@@ -1,9 +1,11 @@
+import { mkdir, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { Host } from "@icicle-engine/core";
 import { nodeFiles } from "./file-asset-source.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
+import { encodePng } from "./png.ts";
 
 /**
  * The GPU adapter, capabilities to report other than Node's own, to run the App as a more
@@ -22,6 +24,7 @@ export type NodeHostOptions = Partial<NodeGpuOptions> &
 export function nodeHost(options: NodeHostOptions = {}): Host {
   const { adapter = "software" } = options;
   const threads = options.threads ?? true;
+  const root = resolve(options.root ?? ".");
   return {
     sharedMemory: options.sharedMemory ?? true,
     threads,
@@ -29,7 +32,13 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     coreBudget: options.coreBudget ?? availableParallelism(),
     // A method of the global, so it must stay bound to it.
     now: () => performance.now(),
-    files: nodeFiles(resolve(options.root ?? ".")),
+    files: nodeFiles(root),
+    // Node is local and trusted, so an image may go anywhere, like a Headless run's `out`.
+    async writeImage(path, image) {
+      const target = resolve(root, path);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, encodePng(image));
+    },
     get gpu() {
       return createNodeGpu({ adapter });
     },
