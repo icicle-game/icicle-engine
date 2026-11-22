@@ -380,7 +380,10 @@ describe("the viewport", () => {
       .poll(() => page.locator("[data-panel=inspector] h2").textContent())
       .toBe("Inspector · tile");
 
-    await expect.poll(async () => (await outline()).length).toBeGreaterThan(100);
+    // Each try reads a screenshot back, which takes up to 0.8 s on SwiftShader.
+    await expect
+      .poll(async () => (await outline()).length, { timeout: 10_000 })
+      .toBeGreaterThan(100);
     // Every outline pixel is just outside the Sprite's edge.
     const [left = 0, top = 0] = land(view, [1, 1, 0]).pixel;
     const [right = 0, bottom = 0] = land(view, [3, -1, 0]).pixel;
@@ -625,7 +628,9 @@ test("Run plays the Edit World in a Play App where a rigid body falls; after Sto
   const before = await relayCall(editRpc, "world.hash");
 
   await toolbarButton("Run").click();
-  await expect.poll(frameOfPlay, { timeout: 10_000 }).toBeGreaterThanOrEqual(60);
+  // On SwiftShader the Play App starts in 2–5 s, and the GPU process, drawing it and the hidden
+  // Edit App, gives it 8–17 frames a second.
+  await expect.poll(frameOfPlay, { timeout: 20_000 }).toBeGreaterThanOrEqual(60);
   const { components } = (await relayCall(playRpc, "world.get_components", { entity: "box" })) as {
     components: Record<string, { translation: number[] }>;
   };
