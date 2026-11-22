@@ -328,6 +328,15 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.SceneId",
+          "kind": "icicle.component",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "game.Position",
           "kind": "icicle.component",
           "overriddenBy": null,
@@ -354,7 +363,7 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
         },
       ],
       "executor": "single",
-      "hash": "0b53b31219a3a34f",
+      "hash": "4621f43a6b666fb7",
       "kinds": [
         {
           "id": "icicle.schedule",

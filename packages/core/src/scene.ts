@@ -5,7 +5,12 @@ import {
   entity,
   type Field,
   type Fields,
+  f32,
+  type JsonValue,
   type Layout,
+  type ObjectComponent,
+  objectComponent,
+  type Words,
 } from "./component.ts";
 import { createHasher } from "./hash.ts";
 import type { Registry } from "./registry.ts";
@@ -53,6 +58,15 @@ function covered(world: WorldData): Entity[] {
   return all.sort((a, b) => a - b);
 }
 
+const zeroWords = (bytes: number): Words => {
+  const buffer = new ArrayBuffer(bytes);
+  return {
+    f32: new Float32Array(buffer),
+    u32: new Uint32Array(buffer),
+    i32: new Int32Array(buffer),
+  };
+};
+
 /** The words of a POD value with every Entity mapped through `rank`. */
 function podBytes(
   fields: Fields,
@@ -60,19 +74,14 @@ function podBytes(
   value: unknown,
   rank: (e: Entity) => number,
 ): Uint8Array {
-  const buffer = new ArrayBuffer(layout.size);
-  const words = {
-    f32: new Float32Array(buffer),
-    u32: new Uint32Array(buffer),
-    i32: new Int32Array(buffer),
-  };
+  const words = zeroWords(layout.size);
   for (const [name, field] of Object.entries(fields)) {
     const v = mapLeaves(field, (value as Record<string, unknown>)[name], (f, x) =>
       f === entity ? rank(x as Entity) : x,
     );
     field.write(words, (layout.offsets[name] as number) / 4, v);
   }
-  return new Uint8Array(buffer);
+  return new Uint8Array(words.u32.buffer);
 }
 
 /** The World Hash and the ids of what it cannot cover. */
@@ -127,4 +136,111 @@ export function worldHash(world: World): WorldHash {
     value(r, w.resource(r as never));
   }
   return { hash: h.digest(), uncovered };
+}
+
+/**
+ * An Entity's stable name, valid across runs, made of `[A-Za-z0-9_.:/-]`.
+ * Unique within a World; Scenes refer to Entities by it.
+ */
+export const SceneId: ObjectComponent<string> = objectComponent<string>("icicle.SceneId", 1, {
+  serialize: { save: (id) => id, load: (json) => json as string },
+});
+
+/** One Entity of a Scene: its Scene Id, or `~<rank>` for an Entity without one. */
+export interface SceneEntity {
+  readonly id: string;
+  /** Values by registered Component name. */
+  readonly components: Readonly<Record<string, JsonValue>>;
+}
+
+/** A Scene file's contents; Entities are listed in the order they spawn. */
+export interface Scene {
+  readonly format: "icicle.scene@1";
+  /** The version of each Component the file uses. */
+  readonly components: Readonly<Record<string, number>>;
+  readonly resourceVersions?: Readonly<Record<string, number>>;
+  /** State Resource values by registered name. */
+  readonly resources?: Readonly<Record<string, JsonValue>>;
+  readonly entities: readonly SceneEntity[];
+}
+
+/** The shortest decimal that reads back as the same f32. */
+const shortestF32 = (x: number): number => {
+  for (let digits = 1; digits < 9; digits++) {
+    const y = Number(x.toPrecision(digits));
+    if (Object.is(Math.fround(y), x)) return y;
+  }
+  return x;
+};
+
+const refersToEntities = (field: Field<unknown>): boolean =>
+  field === entity || (field.of !== undefined && refersToEntities(field.of));
+
+/** Every Component that inserting `c` adds, directly or not. */
+const requiredBy = (c: AnyComponent, into = new Set<AnyComponent>()): Set<AnyComponent> => {
+  for (const r of c.requires) {
+    if (!into.has(r)) requiredBy(r, into.add(r));
+  }
+  return into;
+};
+
+/**
+ * The World as Scene data, covering exactly what the World Hash covers: loading it into an
+ * empty World gives the same World Hash. Entities without a Scene Id stay without one.
+ */
+export function saveScene(world: World): { scene: Scene; uncovered: readonly string[] } {
+  const w = world as WorldData;
+  const { components, resources, uncovered } = coverage(w.registry);
+  const entities = covered(w);
+  const ranks = new Map(entities.map((e, i) => [e, i]));
+  const idOf = (e: Entity): string | null => {
+    const rank = ranks.get(e);
+    if (rank === undefined) return null;
+    return w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : `~${rank}`;
+  };
+  /** The JSON of a value, without the fields that hold their default. */
+  const json = (x: AnyComponent | AnyResource, v: unknown): JsonValue => {
+    if (x.object) return x.serialize?.save(v) ?? null;
+    const out: Record<string, JsonValue> = {};
+    for (const [name, field] of Object.entries(x.fields)) {
+      const value = (v as Record<string, unknown>)[name];
+      const words = zeroWords(field.size);
+      field.write(words, 0, value);
+      if (!refersToEntities(field) && words.u32.every((word) => word === 0)) continue;
+      out[name] = mapLeaves(field, value, (f, leaf) =>
+        f === entity ? idOf(leaf as Entity) : f === f32 ? shortestF32(leaf as number) : leaf,
+      ) as JsonValue;
+    }
+    return out;
+  };
+
+  const used = new Set<AnyComponent>();
+  const saved = entities.map((e): SceneEntity => {
+    const [archetype] = w.locate(e);
+    const own = components.filter((c) => archetype.has(c) && c !== SceneId);
+    const required = new Set(own.flatMap((c) => [...requiredBy(c)]));
+    const values: Record<string, JsonValue> = {};
+    for (const c of own) {
+      const value = json(c, w.get(e, c as never));
+      const allDefault = !c.object && Object.keys(value as object).length === 0;
+      if (allDefault && required.has(c)) continue;
+      values[c.id] = value;
+      used.add(c);
+    }
+    return { id: idOf(e) as string, components: values };
+  });
+
+  const versions = (xs: Iterable<AnyComponent | AnyResource>) =>
+    Object.fromEntries([...xs].map((x) => [x.id, x.version]));
+  const present = resources.filter((r) => !r.object || w.resource(r as never) !== undefined);
+  const scene: Scene = {
+    format: "icicle.scene@1",
+    components: versions(components.filter((c) => used.has(c))),
+    ...(present.length > 0 && {
+      resourceVersions: versions(present),
+      resources: Object.fromEntries(present.map((r) => [r.id, json(r, w.resource(r as never))])),
+    }),
+    entities: saved,
+  };
+  return { scene, uncovered };
 }

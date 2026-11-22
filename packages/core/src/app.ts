@@ -16,6 +16,7 @@ import {
 import { MAX_TICK_AGE } from "./query.ts";
 import { createRegistryBuilder, type Registry } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
+import { SceneId } from "./scene.ts";
 import {
   type AmbiguityPolicy,
   buildSchedules,
@@ -107,7 +108,7 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
       if (previous) app.order(ScheduleKind, id, { after: [previous] });
     });
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
-    app.add(ComponentKind, ChildOf).add(ResourceKind, Hierarchy);
+    app.add(ComponentKind, ChildOf).add(ResourceKind, Hierarchy).add(ComponentKind, SceneId);
   },
 });
 
