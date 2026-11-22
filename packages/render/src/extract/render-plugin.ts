@@ -83,6 +83,8 @@ export interface Renderer {
   readonly paths: Map<string, RenderPath>;
   /** The texture the window Views render to in the coming frame. */
   window(): GPUTexture;
+  /** The window size `render.set_window_size` asked for, until the next frame takes it. */
+  resize: WindowSize | undefined;
   /** The last rendered Step's Views as RenderViews holds them, onto the window texture `target`. */
   readonly views: readonly CameraView[];
   target: GPUTexture | undefined;
@@ -382,6 +384,35 @@ const pick: InspectionMethod<{ x: number; y: number }, Picked | null> = inspecti
   },
 });
 
+type WindowSize = { width: number; height: number };
+
+const setWindowSize: InspectionMethod<WindowSize, Record<never, never>> = inspectionMethod({
+  id: "render.set_window_size",
+  summary:
+    "Resizes the window, in pixels, from the next frame; the Views on it get viewports and projections for the new size. The World is unchanged.",
+  effect: "control",
+  params: schema.object({ width: schema.integer(), height: schema.integer() }),
+  result: schema.object({}),
+  handle({ width, height }, app) {
+    const renderer = rendererOf(app);
+    const max = renderer.session.device.limits.maxTextureDimension2D;
+    for (const [key, value] of [
+      ["width", width],
+      ["height", height],
+    ] as const) {
+      if (value < 1 || value > max) {
+        throw new IcicleError(
+          "icicle.invalid_params",
+          `Invalid params: "${key}" must be in [1, ${max}].`,
+          { path: key },
+        );
+      }
+    }
+    renderer.resize = { width, height };
+    return {};
+  },
+});
+
 const ready: InspectionMethod<Record<never, never>, Record<never, never>> = inspectionMethod({
   id: "render.ready",
   summary: "Resolves once every pipeline requested so far has compiled or failed.",
@@ -496,6 +527,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         create: ({ session, world }) =>
           compositeFeature(session, world.resource(RenderViews) as RenderViews),
       })
+      .add(InspectionMethodKind, setWindowSize)
       .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
       .addSystems(Render, [renderFrame]);
   },
@@ -531,15 +563,26 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
     const presented = host.presentationTarget;
     presented?.configure({ device: session.device, format: "rgba8unorm", usage });
-    const own = presented
-      ? undefined
-      : session.createTexture({
-          label: "window",
-          size: [width, height],
-          format: "rgba8unorm",
-          usage,
-        });
-    const window = () => own ?? (presented as GPUCanvasContext).getCurrentTexture();
+    const texture = (size: WindowSize) =>
+      session.createTexture({
+        label: "window",
+        size: [size.width, size.height],
+        format: "rgba8unorm",
+        usage,
+      });
+    let own = presented ? undefined : texture({ width, height });
+    const window = (): GPUTexture => {
+      const size = renderer?.resize;
+      if (renderer) renderer.resize = undefined;
+      if (size && presented) {
+        presented.canvas.width = size.width;
+        presented.canvas.height = size.height;
+      } else if (size) {
+        own?.destroy();
+        own = texture(size);
+      }
+      return own ?? (presented as GPUCanvasContext).getCurrentTexture();
+    };
     world.insertResource(RenderViews, { targets: { window: window(), paths: [] }, views: [] });
     renderer = {
       host,
@@ -552,6 +595,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       textures: new TextureTable(pages.white),
       paths,
       window,
+      resize: undefined,
       // A View Override changes RenderViews between Steps, and a capture must render that.
       get views() {
         return world.resource(RenderViews)?.views ?? [];
@@ -577,6 +621,7 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.get_path": { params: { id: string }; result: PathParams };
     "render.set_path": { params: PathParams; result: PathParams };
+    "render.set_window_size": { params: WindowSize; result: Record<never, never> };
     "render.debug_draw": {
       params: { layer: string; shapes: DebugShape[] | null };
       result: Record<never, never>;

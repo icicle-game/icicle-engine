@@ -18,7 +18,7 @@ import { expect, test } from "vitest";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { camera3d } from "./camera.ts";
 import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
-import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { SpritePool } from "./sprites.ts";
 
 const shader = /* wgsl */ `
@@ -234,5 +234,37 @@ test("render.set_path changes which features a Render Path runs from the next fr
   app.step(1 / 60);
   const { views } = await client.call("render.graph_snapshot");
   expect(views).toEqual([{ id: `camera-${camera}`, path: "acme.path", features: ["acme.ids"] }]);
+  await app.dispose();
+});
+
+test("render.set_window_size resizes the window from the next frame: viewports, projections and screenshots follow, the World as it was", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  const hash = worldHash(app.world).hash;
+
+  expect(await client.call("render.set_window_size", { width: 3, height: 3 })).toEqual({});
+  expect(worldHash(app.world).hash).toBe(hash);
+  expect(await client.call("render.screenshot", {})).toMatchObject({ width: 4, height: 2 });
+
+  app.step(1 / 60);
+  const [view] = (await client.call("render.view_info", {})).views;
+  expect(view?.viewport).toEqual([0, 0, 3, 3]);
+  // Default perspective, fovY π/4, now on a square viewport.
+  expect(view?.projection[0]).toBeCloseTo(2.4142136, 5);
+  expect(view?.projection[5]).toBeCloseTo(2.4142136, 5);
+  expect(await client.call("render.screenshot", {})).toMatchObject({ width: 3, height: 3 });
+  await app.dispose();
+});
+
+test("render.set_window_size rejects a zero size and one past the device's largest texture", async () => {
+  const { app, client } = await start();
+  const max = app.world.resource(Renderer)?.session.device.limits.maxTextureDimension2D as number;
+  await expect(
+    client.call("render.set_window_size", { width: 0, height: 2 }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "width" });
+  await expect(
+    client.call("render.set_window_size", { width: 4, height: max + 1 }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "height" });
   await app.dispose();
 });
