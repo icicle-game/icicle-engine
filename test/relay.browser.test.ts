@@ -154,6 +154,21 @@ describe("errors nothing catches in an App's Workers", () => {
       lastError: expect.stringMatching(rejected),
     });
   });
+
+  test("a Task Pool Worker's error thrown outside any task, and its unhandled rejection, reach the App's log and lastError naming that Worker, and the App keeps running", async () => {
+    await fault("TaskFault", FaultKind.throwLater);
+    const thrown = new RegExp(`^Task Pool Worker 1: .*thrown later on a Task Pool Worker ${at}$`);
+    await logged(thrown);
+    expect(await app()).toMatchObject({ status: "running", lastError: expect.stringMatching(thrown) });
+
+    await fault("TaskFault", FaultKind.reject);
+    const rejected = new RegExp(`^Task Pool Worker 1: .*rejected on a Task Pool Worker ${at}$`);
+    await logged(rejected);
+    expect(await app()).toMatchObject({
+      status: "running",
+      lastError: expect.stringMatching(rejected),
+    });
+  });
 });
 
 test("a read-only Relay refuses write and control methods with icicle.forbidden and answers reads", async () => {

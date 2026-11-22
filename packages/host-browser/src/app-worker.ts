@@ -19,18 +19,23 @@ const scope = globalThis as unknown as MessagePort;
 /** Set once the App has started; until then an error nothing catches fails the start. */
 let started: App | undefined;
 
-/** Writes an error nothing caught to the App's log and tells the page, instead of only the console. */
-function uncaught(event: Event, message: string): void {
-  if (!started) return;
-  event.preventDefault();
+/**
+ * Writes an error nothing caught to the App's log and tells the page, instead of only the console;
+ * false before the App has started.
+ */
+function uncaught(message: string): boolean {
+  if (!started) return false;
   console.error(message);
   started.log.write("error", "host", message);
   scope.postMessage({ lastError: message });
+  return true;
 }
-addEventListener("error", (e) => uncaught(e, located(e, "an error")));
-addEventListener("unhandledrejection", (e) =>
-  uncaught(e, `Unhandled rejection: ${describe(e.reason)}`),
-);
+addEventListener("error", (e) => {
+  if (uncaught(located(e, "an error"))) e.preventDefault();
+});
+addEventListener("unhandledrejection", (e) => {
+  if (uncaught(`Unhandled rejection: ${describe(e.reason)}`)) e.preventDefault();
+});
 
 interface Start {
   /** An absolute URL, so Task Pool Workers import the same module. */
@@ -59,7 +64,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         ...(assets === undefined ? [] : [projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, data.canvas, workerFiles(root)),
+      host: browserHost(globalThis, data.canvas, workerFiles(root), uncaught),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
     });
