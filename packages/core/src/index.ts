@@ -1,3 +1,4 @@
+export { type App, type AppOptions, createApp, type RegistryReport } from "./app.ts";
 export {
   type AnyComponent,
   array,
@@ -48,6 +49,18 @@ export {
   type Words,
 } from "./component.ts";
 export {
+  type AnyPlugin,
+  type AppBuilder,
+  definePlugin,
+  type Host,
+  type Plugin,
+  type PluginContext,
+  type PluginGroup,
+  type PluginRef,
+  pluginGroup,
+  type SystemPlacement,
+} from "./plugin.ts";
+export {
   type Filters,
   opt,
   type Query,
@@ -74,6 +87,48 @@ export {
   type RegistryOptions,
   type Verb,
 } from "./registry.ts";
+export {
+  type AnyResource,
+  type ObjectResource,
+  objectResource,
+  type Resource,
+  ResourceKind,
+  type ResourceOptions,
+  type ResourceValue,
+  resource,
+} from "./resource.ts";
+export {
+  type AmbiguityPolicy,
+  Extract,
+  First,
+  FixedUpdate,
+  Last,
+  PostUpdate,
+  Render,
+  type Schedule,
+  ScheduleKind,
+  type ScheduleReport,
+  Startup,
+  Update,
+} from "./schedule.ts";
+export {
+  type Access,
+  type Param,
+  type Params,
+  type ParamValues,
+  type ResParam,
+  res,
+  resMut,
+  type System,
+  SystemKind,
+  type SystemOptions,
+  type SystemSet,
+  SystemSetKind,
+  system,
+  type WorldParam,
+  world,
+} from "./system.ts";
+export { FixedTime, Rng, random, Time } from "./time.ts";
 export {
   type Archetype,
   type Chunk,

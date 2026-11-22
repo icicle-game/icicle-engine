@@ -9,6 +9,13 @@ import {
 } from "./component.ts";
 import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
+import {
+  type AnyResource,
+  type ObjectResource,
+  type Resource,
+  ResourceKind,
+  type ResourceValue,
+} from "./resource.ts";
 
 export interface WorldOptions {
   /** Rows per Chunk; a power of two. */
@@ -70,6 +77,13 @@ export interface World {
   query<const T extends readonly Term[]>(spec: QuerySpec<T>): Query<T>;
   /** The change tick that writes are stamped with; the Schedule raises it before each System run. */
   tick: number;
+  /** Sets a Resource's value; omitted fields are zero. */
+  insertResource<R extends Resource>(r: R, value?: Partial<ResourceValue<R>>): void;
+  insertResource<T>(r: ObjectResource<T>, value: T): void;
+  /** A copy of the value; every registered Resource has one, zeroed until inserted. */
+  resource<R extends Resource>(r: R): ResourceValue<R>;
+  /** Undefined until inserted. */
+  resource<T>(r: ObjectResource<T>): T | undefined;
 }
 
 interface Info {
@@ -119,6 +133,8 @@ export interface WorldData extends World {
   readonly archetypes: readonly ArchetypeData[];
   /** Where a live Entity's row is; throws for an Entity that is not alive. */
   locate(e: Entity): Row;
+  /** The words a Resource's value lives in. */
+  resourceWords(r: Resource): Words;
 }
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
@@ -214,7 +230,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return words[at] === Math.floor(e / INDEX);
   };
 
-  // shortcut: ticks are compared without wrapping; the Schedule must clamp them before 2 ** 32.
+  // Ticks are u32 and wrap; Queries compare them by signed distance, and the App clamps old ones.
   let tick = 0;
   const chunkTable: ChunkData[] = [];
   const freeChunkIds: number[] = [];
@@ -384,8 +400,50 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return row;
   };
 
+  // shortcut: each Resource has its own buffer outside the Pages; move them into Pages for the Task Pool.
+  const resources = new Map<AnyResource, Words | { object: unknown }>();
+  for (const { value: r } of registry.entries(ResourceKind)) {
+    if (r.object) resources.set(r, { object: undefined });
+    else {
+      const buffer = new ArrayBuffer(Math.max(4, r.layout.size));
+      resources.set(r, {
+        f32: new Float32Array(buffer),
+        u32: new Uint32Array(buffer),
+        i32: new Int32Array(buffer),
+      });
+    }
+  }
+  const resourceAt = (r: AnyResource) => {
+    const held = resources.get(r);
+    if (!held) throw new Error(`Resource "${r.id}" is not registered.`);
+    return held;
+  };
+
   const world = {
     archetypes,
+    resourceWords: (r: Resource) => resourceAt(r) as Words,
+    insertResource(r: AnyResource, value?: unknown) {
+      const held = resourceAt(r);
+      if (r.object) {
+        (held as { object: unknown }).object = value;
+        return;
+      }
+      const words = held as Words;
+      words.u32.fill(0);
+      for (const [name, field] of Object.entries(r.fields)) {
+        const v = (value as Record<string, unknown> | undefined)?.[name];
+        if (v !== undefined) field.write(words, (r.layout.offsets[name] as number) / 4, v);
+      }
+    },
+    resource(r: AnyResource) {
+      const held = resourceAt(r);
+      if (r.object) return (held as { object: unknown }).object;
+      const value: Record<string, unknown> = {};
+      for (const [name, field] of Object.entries(r.fields)) {
+        value[name] = field.read(held as Words, (r.layout.offsets[name] as number) / 4);
+      }
+      return value;
+    },
     get tick() {
       return tick;
     },

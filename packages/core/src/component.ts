@@ -100,8 +100,8 @@ export type Tuple<T, N extends number, R extends T[] = []> = number extends N
     ? R
     : Tuple<T, N, [...R, T]>;
 
-/** The JS value of a Component: one property per field. */
-export type ComponentValue<C extends Component> = {
+/** The JS value of a Component, or of anything else with a Component Schema: one property per field. */
+export type ComponentValue<C extends { readonly fields: Fields }> = {
   -readonly [K in keyof C["fields"]]: C["fields"][K] extends Field<infer V> ? V : never;
 };
 

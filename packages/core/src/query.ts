@@ -81,10 +81,16 @@ export interface Query<T extends readonly Term[] = readonly Term[]> {
   get(e: Entity): TermValues<T> | undefined;
 }
 
+/** Change ticks older than this, relative to the World tick, count as this old so wrapped comparisons stay right. */
+export const MAX_TICK_AGE: number = 2 ** 30;
+
 const noColumn = undefined as unknown as Column;
 
-/** A class whose instances read, and when writable write, one row of a Component's column. */
-function cursorClass(c: Component, writable: boolean) {
+/** A class whose instances read, and when writable write, one row of a column with this schema. */
+export function cursorClass(
+  c: Pick<Component, "fields" | "layout">,
+  writable: boolean,
+): new () => { column: Column; base: number } {
   class Cursor {
     column = noColumn;
     base = 0;
@@ -159,17 +165,25 @@ export function bindQuery<T extends readonly Term[]>(
   };
 
   // A run is everything done at one World tick; `changed` compares against the previous run's.
-  let tick = -1;
-  let lastRun = -1;
+  // Ticks are u32 that wrap, so they compare by signed distance; the first run sees every Chunk as changed.
+  let tick: number | undefined;
+  let lastRun: number | undefined;
   const begin = (): void => {
     if (world.tick === tick) return;
     lastRun = tick;
     tick = world.tick;
+    // A run older than this would compare wrongly once the tick wraps; treat it as this old.
+    if (lastRun !== undefined && (tick - lastRun) >>> 0 > MAX_TICK_AGE) {
+      lastRun = (tick - MAX_TICK_AGE) >>> 0;
+    }
   };
   /** Whether the Chunk passes `changed`; if so, marks its written columns as changed now. */
   const reach = (chunk: ChunkData, match: Match): boolean => {
-    for (const slot of match.changed) if ((chunk.ticks[slot] as number) <= lastRun) return false;
-    for (const slot of match.writes) chunk.ticks[slot] = tick;
+    for (const slot of match.changed) {
+      if (lastRun !== undefined && (((chunk.ticks[slot] as number) - lastRun) | 0) <= 0)
+        return false;
+    }
+    for (const slot of match.writes) chunk.ticks[slot] = tick as number;
     return true;
   };
 
