@@ -3,3 +3,5 @@ node_modules/
 dist/
 *.tsbuildinfo
 .vitest/
+__golden__/*.actual.png
+__golden__/*.diff.png
