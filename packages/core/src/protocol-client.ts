@@ -16,6 +16,36 @@ export interface InspectionMethods {
     result: { subscription: number; result: unknown };
   };
   "rpc.unsubscribe": { params: { subscription: number }; result: null };
+  "app.info": {
+    params: Record<never, never>;
+    /** `paused` only when a Driver drives the App. */
+    result: { mode: "edit" | "play"; paused?: boolean };
+  };
+  // The Host answers host.* itself, on the same endpoint as its Apps.
+  "host.apps": { params: Record<never, never>; result: readonly HostApp[] };
+  "host.create_app": {
+    /** `scene` is a Project path loaded after start; `paused` starts the App's Driver paused. */
+    params: {
+      appId: string;
+      mode: "edit" | "play";
+      scene?: string | undefined;
+      paused?: boolean | undefined;
+    };
+    result: HostApp;
+  };
+  "host.dispose_app": { params: { appId: string }; result: null };
+  /** Rebuilds the App from the current Game module with the same World; on failure the old App stays. */
+  "host.rebuild_app": { params: { appId: string }; result: HostApp };
+  "host.project": { params: Record<never, never>; result: ProjectManifest };
+  // A real-time Driver adds the next three.
+  "app.pause": { params: Record<never, never>; result: { frame: number } };
+  "app.resume": { params: Record<never, never>; result: { frame: number } };
+  "app.step": {
+    /** `frames` is 1 and `dt` 1/60 by default. */
+    params: { frames?: number | undefined; dt?: number | undefined; hash?: boolean | undefined };
+    /** `time` is the seconds elapsed over every Step; `worldHash` is there only with `hash`. */
+    result: { frame: number; time: number; worldHash?: string };
+  };
   "log.read": {
     params: {
       /** A cursor from an earlier read; 0 by default. */
@@ -105,12 +135,17 @@ export interface InspectionMethods {
   "schedule.report": { params: Record<never, never>; result: ScheduleReport };
   "scene.schema": { params: Record<never, never>; result: JsonObject };
   "scene.save": {
-    params: Record<never, never>;
-    result: { scene: Scene; uncovered: readonly string[] };
+    /** A Project path to write the Scene to instead of returning it. */
+    params: { path?: string | undefined };
+    /** `scene` without `path`, `path` with it. */
+    result: { scene?: Scene | undefined; path?: string | undefined; uncovered: readonly string[] };
   };
   "scene.load": {
-    /** `replace` despawns every Entity first; `additive` fails on a Scene Id the World already has. */
-    params: { scene: Scene; mode: "replace" | "additive" };
+    /**
+     * The Scene itself or the Project path of its file, one of the two. `replace` despawns every
+     * Entity first; `additive` fails on a Scene Id the World already has.
+     */
+    params: { scene?: Scene | undefined; path?: string | undefined; mode: "replace" | "additive" };
     /** The spawned Entities in file order. */
     result: { entities: number[] };
   };
@@ -379,6 +414,39 @@ export interface RpcNotify {
   readonly subscription: number;
   readonly result?: unknown;
   readonly error?: { readonly kind: string; readonly message: string };
+}
+
+/** One of the Host's Apps, as `host.apps` lists it. */
+export interface HostApp {
+  readonly appId: string;
+  readonly mode: "edit" | "play";
+  /** The Game module the App was built from. */
+  readonly game: string;
+  /** 0 when created; each successful rebuild adds 1. */
+  readonly generation: number;
+  /** Whether its Driver steps it or has paused it. */
+  readonly status: "running" | "paused";
+  /** Why the last rebuild failed; the App kept running its earlier build. */
+  readonly lastError?: string;
+}
+
+/** The notification a Host sends each client that can take one when its Apps change. */
+export interface HostAppsChanged {
+  readonly method: "host.apps_changed";
+  readonly params: { readonly apps: readonly HostApp[] };
+}
+
+/** `icicle.json` in the Project root; its paths are relative to that root. */
+export interface ProjectManifest {
+  readonly format: "icicle.project@1";
+  /** The Game module: its default export is the Game's Plugin. */
+  readonly game: string;
+  /** The asset root, which Asset Paths are relative to. */
+  readonly assets: string;
+  /** The Scene the Project opens with. */
+  readonly startScene?: string;
+  /** Project-wide settings, such as import defaults. */
+  readonly settings?: JsonObject;
 }
 
 /** Sends one JSON-RPC message and resolves to the response, or to nothing for notifications. */

@@ -1,5 +1,5 @@
 /** Browser commands that play an external agent: a dev server with the Relay, its page, and HTTP calls. */
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type IcicleOptions, icicle } from "@icicle-engine/vite";
@@ -7,19 +7,20 @@ import type { Page } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
 import type { BrowserCommand } from "vitest/node";
 
-const root = fileURLToPath(new URL("./relay-page", import.meta.url));
-let server: ViteDevServer | undefined;
-let page: Page | undefined;
+/** The directories under `test/` that a dev server can serve. */
+export type RelayRoot = "relay-page" | "relay-project";
 
-/** Serves `relay-page/` with the icicle plugin, opens it, and waits until it has announced `apps`. */
-export const openRelayPage: BrowserCommand<[apps: string[], options?: IcicleOptions]> = async (
-  ctx,
-  apps,
-  options,
-) => {
-  await closeRelayPage(ctx);
-  server = await createServer({
-    root,
+const dirOf = (root: RelayRoot) => fileURLToPath(new URL(`./${root}`, import.meta.url));
+/** One dev server and page per root, so test files on different roots run side by side. */
+const open = new Map<RelayRoot, { server: ViteDevServer; page: Page }>();
+
+/** Serves `root` with the icicle plugin, opens it, and waits until it has announced `apps`. */
+export const openRelayPage: BrowserCommand<
+  [apps: string[], options?: IcicleOptions, root?: RelayRoot]
+> = async (ctx, apps, options, root = "relay-page") => {
+  await closeRelayPage(ctx, root);
+  const server = await createServer({
+    root: dirOf(root),
     configFile: false,
     logLevel: "silent",
     plugins: [icicle(options)],
@@ -27,7 +28,8 @@ export const openRelayPage: BrowserCommand<[apps: string[], options?: IcicleOpti
   });
   await server.listen();
   const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
-  page = await ctx.context.newPage();
+  const page = await ctx.context.newPage();
+  open.set(root, { server, page });
   await page.goto(`${base}/`);
   for (let tries = 0; ; tries++) {
     const listed = (await (await fetch(`${base}/__icicle/apps`)).json()) as { appId: string }[];
@@ -54,13 +56,16 @@ export const relayPageWrite: BrowserCommand<[path: string, text: string]> = asyn
   path,
   text,
 ) => {
-  await page?.evaluate(
-    ({ path, text }) =>
-      (
-        globalThis as unknown as { writeProjectFile(p: string, t: string): Promise<void> }
-      ).writeProjectFile(path, text),
-    { path, text },
-  );
+  await open
+    .get("relay-page")
+    ?.page.evaluate(
+      ({ path, text }) =>
+        (
+          globalThis as unknown as { writeProjectFile(p: string, t: string): Promise<void> }
+        ).writeProjectFile(path, text),
+      { path, text },
+    );
+  const root = dirOf("relay-page");
   try {
     return await readFile(join(root, path), "utf8");
   } finally {
@@ -68,9 +73,20 @@ export const relayPageWrite: BrowserCommand<[path: string, text: string]> = asyn
   }
 };
 
-export const closeRelayPage: BrowserCommand<[]> = async () => {
-  await page?.close();
-  page = undefined;
-  await server?.close();
-  server = undefined;
+/** Writes a file under `root` from Node, the way an agent or a code editor would; `null` removes it. */
+export const relayWriteFile: BrowserCommand<
+  [root: RelayRoot, path: string, text: string | null]
+> = (_, root, path, text) =>
+  text === null
+    ? rm(join(dirOf(root), path), { recursive: true, force: true })
+    : writeFile(join(dirOf(root), path), text);
+
+export const closeRelayPage: BrowserCommand<[root?: RelayRoot]> = async (
+  _,
+  root = "relay-page",
+) => {
+  const opened = open.get(root);
+  open.delete(root);
+  await opened?.page.close();
+  await opened?.server.close();
 };

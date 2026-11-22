@@ -181,3 +181,15 @@ test("HTTP cannot push, so rpc.subscribe fails there with icicle.bad_state", asy
   const { body } = await post(serving.url as string, JSON.stringify(subscribe));
   expect(JSON.parse(body)).toMatchObject({ error: { data: { kind: "icicle.bad_state" } } });
 });
+
+test("serve answers the Host Methods host.apps and host.project for its one App", async () => {
+  const client = createInspectionClient(await overStdio());
+  expect(await client.call("host.apps")).toEqual([
+    { appId: "main", mode: "play", game: "game", generation: 0, status: "paused" },
+  ]);
+  await client.call("app.resume");
+  expect(await client.call("host.apps")).toMatchObject([{ status: "running" }]);
+  await expect(client.call("host.project")).rejects.toMatchObject({ kind: "icicle.bad_state" });
+  const names = (await client.call("rpc.discover")).methods.map((m) => m.name);
+  expect(names).toEqual(expect.arrayContaining(["host.apps", "host.project", "game.poke"]));
+});

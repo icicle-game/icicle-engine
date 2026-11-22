@@ -5,6 +5,7 @@ import {
   type AssetSource,
   AssetSourceKind,
   definePlugin,
+  type HostFiles,
   type Plugin,
 } from "@icicle-engine/core";
 
@@ -47,5 +48,24 @@ export function fileAssetSource(id: string, root: string): AssetSource {
       (await readdir(root, { recursive: true, withFileTypes: true }))
         .filter((e) => e.isFile())
         .map((e) => relative(root, join(e.parentPath, e.name)).split(sep).join("/")),
+  };
+}
+
+/** Host IO over the directory `root`: the files under it, which a path cannot leave. */
+export function nodeFiles(root: string): HostFiles {
+  const files = fileAssetSource("icicle.project", root);
+  return {
+    read: files.read,
+    write: files.write as HostFiles["write"],
+    async list(dir) {
+      if (dir.split(/[\\/]/).includes("..") || isAbsolute(dir)) {
+        throw new RangeError(`"${dir}" is outside the Project root.`);
+      }
+      const listed = fileAssetSource("icicle.project", join(root, dir)).list;
+      return (await listed?.().catch((e: NodeJS.ErrnoException) => {
+        if (e.code === "ENOENT") return [];
+        throw e;
+      })) as string[];
+    },
   };
 }

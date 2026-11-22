@@ -1,0 +1,120 @@
+import type { HostApp } from "@icicle-engine/core/protocol-client";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { commands } from "vitest/browser";
+
+// The Project's page opens it and creates the Edit App "edit"; the agent here works only through
+// the Relay's HTTP endpoint, as one outside the browser would.
+let base: string;
+beforeAll(async () => {
+  base = await commands.openRelayPage(["edit"], {}, "relay-project");
+});
+afterAll(async () => {
+  await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 1;\n");
+  await commands.relayWriteFile("relay-project", ".icicle", null);
+  await commands.relayWriteFile("relay-project", "assets/notes", null);
+  await commands.closeRelayPage("relay-project");
+});
+
+let id = 0;
+/** Calls `method` at `/__icicle/rpc/<appId>`, or at `/__icicle/rpc` without one; resolves to its result. */
+// biome-ignore lint/suspicious/noExplicitAny: each test knows the result it asked for.
+async function call(appId: string | undefined, method: string, params?: object): Promise<any> {
+  const path = appId === undefined ? "/__icicle/rpc" : `/__icicle/rpc/${appId}`;
+  const { body } = await commands.relayCall(`${base}${path}`, {
+    jsonrpc: "2.0",
+    id: ++id,
+    method,
+    params,
+  });
+  if (body.error) throw Object.assign(new Error(JSON.stringify(body.error)), body.error.data);
+  return body.result;
+}
+
+const edit = async (): Promise<HostApp> =>
+  ((await call("edit", "host.apps")) as HostApp[]).find((a) => a.appId === "edit") as HostApp;
+const hash = async () => (await call("edit", "world.hash")).hash as string;
+
+test("the page creates its Edit App from the Project Manifest's Game and start Scene", async () => {
+  expect(await call(undefined, "host.project")).toMatchObject({ game: "src/game-project.ts" });
+  expect(await edit()).toMatchObject({
+    mode: "edit",
+    game: "src/game-project.ts",
+    status: "running",
+  });
+  expect(await call("edit", "world.query", { with: ["icicle.SceneId"] })).toMatchObject({
+    entities: [expect.anything()],
+  });
+});
+
+test("an agent creates a Play App, steps it and disposes it, and the Edit App's World Hash stays the same", async () => {
+  const before = await hash();
+  expect(
+    await call(undefined, "host.create_app", {
+      appId: "play",
+      mode: "play",
+      scene: "assets/scenes/main.scene.json",
+      paused: true,
+    }),
+  ).toMatchObject({ appId: "play", mode: "play", generation: 0, status: "paused" });
+  expect(await call("play", "app.step", { frames: 3 })).toMatchObject({ frame: 3 });
+  expect(await call("play", "world.hash")).toMatchObject({ frame: 3 });
+  expect(await call("edit", "host.dispose_app", { appId: "play" })).toBe(null);
+  expect(((await call("edit", "host.apps")) as HostApp[]).map((a) => a.appId)).toEqual(["edit"]);
+  expect(await hash()).toBe(before);
+});
+
+test("the Play flow: scene.save to a Project path, then host.create_app on that file", async () => {
+  const path = ".icicle/editor/play.scene.json";
+  await call("edit", "world.spawn_entity", { sceneId: "added", components: {} });
+  expect(await call("edit", "scene.save", { path })).toEqual({ path, uncovered: [] });
+  await call(undefined, "host.create_app", {
+    appId: "run",
+    mode: "play",
+    scene: path,
+    paused: true,
+  });
+  expect((await call("run", "world.hash")).hash).toBe(await hash());
+  await call(undefined, "host.dispose_app", { appId: "run" });
+});
+
+test("an App the Host creates reads and writes assets under the Project's asset root", async () => {
+  expect(await call("edit", "asset.list")).toEqual({ paths: ["scenes/main.scene.json"] });
+  await call("edit", "asset.write", { path: "notes/a.json", json: { n: 1 } });
+  expect(await call("edit", "asset.list", { prefix: "notes/" })).toEqual({
+    paths: ["notes/a.json"],
+  });
+  const written = await fetch(`${base}/assets/notes/a.json`);
+  expect(await written.json()).toEqual({ n: 1 });
+});
+
+test("a change to the Game's code rebuilds the Edit App: generation +1, new code, same World Hash", async () => {
+  const before = await hash();
+  const { generation } = await edit();
+  await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 2;\n");
+  await expect
+    .poll(async () => (await edit()).generation, { timeout: 10_000 })
+    .toBe(generation + 1);
+  expect(await call("edit", "fixture.version")).toBe(2);
+  expect(await hash()).toBe(before);
+});
+
+test("when the changed Game throws, the old App keeps running and lastError says why", async () => {
+  const { generation } = await edit();
+  await commands.relayWriteFile(
+    "relay-project",
+    "src/version.ts",
+    'export const version = 0;\nthrow new Error("broken build");\n',
+  );
+  await expect
+    .poll(async () => (await edit()).lastError, { timeout: 10_000 })
+    .toMatch(/broken build/);
+  expect(await edit()).toMatchObject({ generation, status: "running" });
+  expect(await call("edit", "fixture.version")).toBe(2);
+
+  await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 3;\n");
+  await expect
+    .poll(async () => (await edit()).generation, { timeout: 10_000 })
+    .toBe(generation + 1);
+  expect(await edit()).not.toHaveProperty("lastError");
+  expect(await call("edit", "fixture.version")).toBe(3);
+});

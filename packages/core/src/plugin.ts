@@ -32,6 +32,8 @@ export interface Host {
   readonly presentationTarget?: Pick<GPUCanvasContext, "configure" | "getCurrentTexture">;
   /** Starts a Task Pool Worker whose thread serves `serveTaskWorker`; absent when the Host cannot. */
   spawnTaskWorker?(): TaskWorker;
+  /** Host IO: files by path relative to the Project root, which they cannot leave. */
+  readonly files?: HostFiles;
 }
 
 /** One end of a message channel between the App Thread and a Task Pool Worker. */
@@ -43,6 +45,15 @@ export interface TaskPort {
 /** A Task Pool Worker as the App Thread holds it; a Worker that fails to load reports it as a message. */
 export interface TaskWorker extends TaskPort {
   terminate(): void;
+}
+
+/** Files under the Project root; every path is relative to it, with `/` between parts. */
+export interface HostFiles {
+  read(path: string): Promise<Uint8Array>;
+  /** Creates the directories on the way. */
+  write(path: string, bytes: Uint8Array): Promise<void>;
+  /** Every file's path under the directory `dir` (`""` for the root), relative to `dir`. */
+  list(dir: string): Promise<string[]>;
 }
 
 /** What a Plugin's `start` and `dispose` get: the frozen Registry, the World and the Host. */

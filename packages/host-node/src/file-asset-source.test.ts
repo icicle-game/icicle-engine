@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { fileAssetSource } from "./file-asset-source.ts";
+import { nodeHost } from "./node-host.ts";
 
 const tempRoot = () => mkdtemp(join(tmpdir(), "icicle-assets-"));
 
@@ -34,3 +35,15 @@ test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
     await expect(source.write?.(path, new Uint8Array())).rejects.toThrow("outside");
   },
 );
+
+test("the Node Host's files are those under its root, which they cannot leave", async () => {
+  const root = await tempRoot();
+  const files = nodeHost({ root }).files;
+  await files?.write(".icicle/editor/play.scene.json", new TextEncoder().encode("{}"));
+  expect(await readFile(join(root, ".icicle/editor/play.scene.json"), "utf8")).toBe("{}");
+  expect(new TextDecoder().decode(await files?.read(".icicle/editor/play.scene.json"))).toBe("{}");
+  expect(await files?.list(".icicle")).toEqual(["editor/play.scene.json"]);
+  expect(await files?.list("missing")).toEqual([]);
+  await expect(files?.read("../outside.txt")).rejects.toThrow("outside");
+  await expect(files?.list("..")).rejects.toThrow("outside");
+});

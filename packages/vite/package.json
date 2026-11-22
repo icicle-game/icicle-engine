@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@icicle-engine/core": "workspace:^"
+  },
   "peerDependencies": {
     "vite": "catalog:"
   },

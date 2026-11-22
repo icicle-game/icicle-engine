@@ -30,9 +30,15 @@ test("the App Worker's Host reports shared memory and blocking on a cross-origin
 
 test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
   await mount(gameA, { appId: "edit", inspect: true, mode: "edit" });
-  expect(await createInspectionClient(connect("edit")).call("app.info")).toEqual({ mode: "edit" });
+  expect(await createInspectionClient(connect("edit")).call("app.info")).toEqual({
+    mode: "edit",
+    paused: false,
+  });
   await mount(gameA, { appId: "play", inspect: true });
-  expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({ mode: "play" });
+  expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({
+    mode: "play",
+    paused: false,
+  });
 });
 
 test("a mounted App presents to the page's canvas: a clear to a color reads back as that color", async () => {
@@ -111,4 +117,58 @@ test("a client connected with notify hears of an Entity another client spawned w
   await expect(agent.call("rpc.subscribe", { method: "world.changes" })).rejects.toMatchObject({
     kind: "icicle.bad_state",
   });
+});
+
+test("a client connected with no appId reaches the Host: host.apps lists the page's Apps and their status", async () => {
+  await mount(gameA, { appId: "listed", inspect: true });
+  const host = createInspectionClient(connect());
+  expect(await host.call("host.apps")).toContainEqual({
+    appId: "listed",
+    mode: "play",
+    game: String(gameA),
+    generation: 0,
+    status: "running",
+  });
+  await createInspectionClient(connect("listed")).call("app.pause");
+  expect(await host.call("host.apps")).toContainEqual(
+    expect.objectContaining({ appId: "listed", status: "paused" }),
+  );
+  await expect(host.call("app.info")).rejects.toMatchObject({ kind: "icicle.method_not_found" });
+  await expect(host.call("host.create_app", { appId: "x", mode: "play" })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+});
+
+test("clients connected with notify hear host.apps_changed when an App is mounted or disposed", async () => {
+  const heard: { method: string; params: { apps: { appId: string }[] } }[] = [];
+  connect(undefined, { notify: (message) => heard.push(JSON.parse(message)) });
+  const app = await mount(gameA, { appId: "noticed", inspect: true });
+  expect(heard.at(-1)).toMatchObject({ method: "host.apps_changed" });
+  expect(heard.at(-1)?.params.apps.map((a) => a.appId)).toContain("noticed");
+  app.dispose();
+  expect(heard.at(-1)?.params.apps.map((a) => a.appId)).not.toContain("noticed");
+});
+
+test("host.rebuild_app swaps in a new App with the same World and the next generation; clients follow it", async () => {
+  await mount(gameA, { appId: "rebuilt", inspect: true, mode: "edit" });
+  const client = createInspectionClient(connect("rebuilt"));
+  await client.call("world.spawn_entity", { components: {}, sceneId: "kept" });
+  const { hash } = await client.call("world.hash");
+  const host = createInspectionClient(connect());
+  expect(await host.call("host.rebuild_app", { appId: "rebuilt" })).toMatchObject({
+    appId: "rebuilt",
+    mode: "edit",
+    generation: 1,
+  });
+  expect((await client.call("world.hash")).hash).toBe(hash);
+  expect(await client.call("app.info")).toMatchObject({ mode: "edit" });
+});
+
+test("host.dispose_app drops an App; its clients then fail with icicle.unknown_name", async () => {
+  await mount(gameA, { appId: "dropped", inspect: true });
+  const client = createInspectionClient(connect("dropped"));
+  expect(
+    await createInspectionClient(connect()).call("host.dispose_app", { appId: "dropped" }),
+  ).toBe(null);
+  await expect(client.call("app.info")).rejects.toMatchObject({ kind: "icicle.unknown_name" });
 });

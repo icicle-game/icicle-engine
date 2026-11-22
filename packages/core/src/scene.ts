@@ -1,3 +1,4 @@
+import type { App } from "./app.ts";
 import { type AssetHandle, type AssetStore, AssetsResource } from "./asset.ts";
 import {
   type AnyComponent,
@@ -18,6 +19,7 @@ import {
 import { createHasher } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import type { InspectionMethod } from "./inspection.ts";
+import type { HostFiles } from "./plugin.ts";
 import {
   IcicleError,
   type InspectionMethods,
@@ -580,6 +582,24 @@ const sceneJson = schema.raw<Scene>({ type: "object" }, (v, path) =>
   isObject(v) ? undefined : { path, message: "must be an object" },
 );
 
+function filesOf(app: App): HostFiles {
+  const { files } = app.host;
+  if (files) return files;
+  throw new IcicleError("icicle.bad_state", "This Host has no files to read or write a Scene in.", {
+    hint: "Pass the Scene itself instead of a path.",
+  });
+}
+
+async function readSceneFile(app: App, path: string): Promise<Scene> {
+  const files = filesOf(app);
+  try {
+    return JSON.parse(new TextDecoder().decode(await files.read(path)));
+  } catch (e) {
+    const message = `Invalid params: cannot read the Scene "${path}": ${(e as Error).message}`;
+    throw new IcicleError("icicle.invalid_params", message, { path: "path" });
+  }
+}
+
 /** The `scene.*` Inspection Methods. */
 export const sceneMethods: readonly InspectionMethod<never, unknown>[] = [
   {
@@ -595,18 +615,39 @@ export const sceneMethods: readonly InspectionMethod<never, unknown>[] = [
     summary:
       "Saves the World as Scene JSON, covering what the World Hash covers, and lists what it cannot cover.",
     effect: "read",
-    params: schema.object({}),
-    result: schema.object({ scene: sceneJson, uncovered: schema.array(schema.string()) }),
-    handle: (_, app) => saveScene(app.world),
+    params: schema.object({ path: schema.optional(schema.string()) }),
+    result: schema.object({
+      scene: schema.optional(sceneJson),
+      path: schema.optional(schema.string()),
+      uncovered: schema.array(schema.string()),
+    }),
+    async handle({ path }, app) {
+      const saved = saveScene(app.world);
+      if (path === undefined) return saved;
+      const text = `${JSON.stringify(saved.scene, null, 2)}\n`;
+      await filesOf(app).write(path, new TextEncoder().encode(text));
+      return { path, uncovered: saved.uncovered };
+    },
   } satisfies InspectionMethod<Params<"scene.save">, Result<"scene.save">>,
   {
     id: "scene.load",
     summary:
       "Loads Scene JSON: replace despawns every Entity first, additive fails on a Scene Id already in use.",
     effect: "write",
-    params: schema.object({ scene: sceneJson, mode: schema.enum("replace", "additive") }),
+    params: schema.object({
+      scene: schema.optional(sceneJson),
+      path: schema.optional(schema.string()),
+      mode: schema.enum("replace", "additive"),
+    }),
     result: schema.object({ entities: schema.array(schema.integer()) }),
-    handle({ scene, mode }, app) {
+    async handle({ scene: given, path, mode }, app) {
+      if ((given === undefined) === (path === undefined)) {
+        throw new IcicleError(
+          "icicle.invalid_params",
+          "Invalid params: give one of scene and path.",
+        );
+      }
+      const scene = given ?? (await readSceneFile(app, path as string));
       const w = app.world as WorldData;
       // Writes between Steps count as one System run, so change detection sees them.
       w.tick = (w.tick + 1) >>> 0;

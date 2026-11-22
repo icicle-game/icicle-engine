@@ -84,6 +84,8 @@ export type AppMode = "edit" | "play";
 /** An engine instance: the caller owns it and advances it with `step`. */
 export interface App {
   readonly mode: AppMode;
+  /** What the Host provides; a single-threaded Host without a GPU or files by default. */
+  readonly host: Host;
   readonly registry: Registry;
   /** Read and change it directly between Steps. */
   readonly world: World;
@@ -250,6 +252,7 @@ export function createApp(options: AppOptions): App {
 
   return {
     mode,
+    host,
     registry,
     world,
     assets,

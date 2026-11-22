@@ -1,58 +1,68 @@
-import {
-  type AddressedPlugin,
-  type App,
-  definePlugin,
-  IcicleError,
-  InspectionMethodKind,
-  inspectionMethod,
-  type Plugin,
-  schema,
-  Time,
-  worldHash,
-} from "@icicle-engine/core";
+import type { App } from "./app.ts";
+import { InspectionMethodKind, inspectionMethod } from "./inspection-method.ts";
+import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
+import { IcicleError } from "./protocol-client.ts";
+import { worldHash } from "./scene.ts";
+import { schema } from "./schema.ts";
+import { Time } from "./time.ts";
 
-/** Each driven App's timer while it steps in real time, and the time of its last real-time Step. */
-const driving = new WeakMap<
-  App,
-  { timer?: NodeJS.Timeout | undefined; last?: number | undefined }
->();
-const stateOf = (app: App) => {
-  const state = driving.get(app) ?? {};
+export interface DriveOptions {
+  /** Starts paused, stepping only by `app.step` until `app.resume`. */
+  readonly paused?: boolean;
+  /** Hears each pause and resume, including the pause after a Step throws. */
+  readonly onPausedChange?: (paused: boolean) => void;
+}
+
+interface Driving {
+  paused: boolean;
+  last?: number | undefined;
+  /** Each run of frames has its own number, so a frame requested before a pause never steps. */
+  run: number;
+  requestFrame?: ((callback: (now: number) => void) => unknown) | undefined;
+  onPausedChange?: ((paused: boolean) => void) | undefined;
+}
+
+/** Each App's Driver state, created by `drive` or the first `app.pause`. */
+const driving = new WeakMap<App, Driving>();
+const stateOf = (app: App): Driving => {
+  const state = driving.get(app) ?? { paused: false, run: 0 };
   driving.set(app, state);
   return state;
 };
 
-/** Stops the App's real-time stepping until `app.resume`. */
-export function pauseDriver(app: App): void {
-  const state = stateOf(app);
-  clearTimeout(state.timer);
-  state.timer = undefined;
+/** Whether the Driver has paused `app`; undefined when nothing drives it. */
+export const pausedOf = (app: App): boolean | undefined => driving.get(app)?.paused;
+
+function setPaused(state: Driving, paused: boolean): void {
+  if (state.paused === paused) return;
+  state.paused = paused;
+  state.onPausedChange?.(paused);
 }
 
-function run(app: App): void {
-  const state = stateOf(app);
-  state.timer = setTimeout(() => {
-    const now = performance.now();
+function loop(app: App, state: Driving): void {
+  const mine = ++state.run;
+  const { requestFrame } = state;
+  if (!requestFrame) return;
+  const frame = (now: number) => {
+    if (mine !== state.run || state.paused) return;
     try {
       // In Edit Mode it is the Edit Driver, whose Steps all have dt 0.
       app.step(state.last === undefined || app.mode === "edit" ? 0 : (now - state.last) / 1000);
     } catch (e) {
-      pauseDriver(app);
+      setPaused(state, true);
       app.log.write("error", "host", `The Driver paused: a Step failed: ${(e as Error).message}`);
       return;
     }
     state.last = now;
-    run(app);
-  }, 1000 / 60);
+    requestFrame(frame);
+  };
+  requestFrame(frame);
 }
 
 const frameOf = (app: App) => ({ frame: app.world.resource(Time).frame });
 const frameResult = schema.object({ frame: schema.integer() });
 
-/**
- * The Driver of a served App: paused at first, so it steps only by `app.step`; after
- * `app.resume` it steps about 60 times a second with dt from the Host clock.
- */
+/** Adds `app.pause`, `app.resume` and `app.step`, which control the real-time Driver of `drive`. */
 export const DriverPlugin: Plugin = definePlugin({
   name: "icicle.driver",
   build: (b) =>
@@ -66,7 +76,7 @@ export const DriverPlugin: Plugin = definePlugin({
           params: schema.object({}),
           result: frameResult,
           handle: (_, app) => {
-            pauseDriver(app);
+            setPaused(stateOf(app), true);
             return frameOf(app);
           },
         }),
@@ -81,10 +91,11 @@ export const DriverPlugin: Plugin = definePlugin({
           result: frameResult,
           handle: (_, app) => {
             const state = stateOf(app);
-            if (state.timer === undefined) {
+            if (state.paused) {
+              setPaused(state, false);
               // The first Step after resuming has dt 0, not the time spent paused.
               state.last = undefined;
-              run(app);
+              loop(app, state);
             }
             return frameOf(app);
           },
@@ -108,7 +119,7 @@ export const DriverPlugin: Plugin = definePlugin({
             worldHash: schema.optional(schema.string()),
           }),
           handle: ({ frames = 1, dt = 1 / 60, hash = false }, app) => {
-            if (stateOf(app).timer !== undefined) {
+            if (!stateOf(app).paused) {
               throw new IcicleError(
                 "icicle.bad_state",
                 "The App is running; only a paused App steps by hand.",
@@ -133,3 +144,26 @@ export const addressedDriver: AddressedPlugin = {
   export: "DriverPlugin",
   plugin: DriverPlugin,
 };
+
+/**
+ * The real-time Driver: steps the started App, which has DriverPlugin, once per frame with dt
+ * from the frame timestamps, until paused. `requestFrame` calls back once, at the next frame,
+ * with a timestamp in milliseconds: `requestAnimationFrame`, or a timer.
+ */
+export function drive(
+  app: App,
+  requestFrame: (callback: (now: number) => void) => unknown,
+  { paused = false, onPausedChange }: DriveOptions = {},
+): void {
+  const state = stateOf(app);
+  Object.assign(state, { paused, requestFrame, onPausedChange, last: undefined });
+  if (!paused) loop(app, state);
+}
+
+/** Stops the App's real-time stepping for good. */
+export function stopDriver(app: App): void {
+  const state = stateOf(app);
+  state.requestFrame = undefined;
+  state.paused = true;
+  state.run++;
+}

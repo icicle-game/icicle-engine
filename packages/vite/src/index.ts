@@ -1,7 +1,9 @@
-import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import type { Plugin } from "vite";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { parseProjectManifest, projectManifestFile } from "@icicle-engine/core";
+import { type EnvironmentModuleNode, normalizePath, type Plugin } from "vite";
 
 /** The Page Bridge's end of the HMR channel: its client object stays the same while it is connected. */
 type PageClient = { send(event: string, payload?: unknown): void };
@@ -19,32 +21,81 @@ export interface IcicleOptions {
   readonly timeout?: number;
 }
 
+/** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
+function gameOf(root: string): string | undefined {
+  try {
+    const json = JSON.parse(readFileSync(join(root, projectManifestFile), "utf8"));
+    return normalizePath(resolve(root, parseProjectManifest(json).game));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `game` is among the modules or what imports them, directly or not. */
+function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolean {
+  const seen = new Set<EnvironmentModuleNode>();
+  const stack = [...modules];
+  for (let m = stack.pop(); m; m = stack.pop()) {
+    if (m.file === game) return true;
+    if (seen.has(m)) continue;
+    seen.add(m);
+    stack.push(...m.importers);
+  }
+  return false;
+}
+
 /**
  * The icicle dev server plugin: cross-origin isolation headers, and the Relay that lets agents
- * call the page's Apps at `POST /__icicle/rpc[/<appId>]`, list them at `GET /__icicle/apps`, and
- * lets the page write files under the Project root (the Vite root).
+ * call the page's Apps at `POST /__icicle/rpc[/<appId>]` (without one, the latest App, or the
+ * Host when there is none), list them at `GET /__icicle/apps`, and lets the page write files
+ * under the Project root (the Vite root). A change to the code of the Project's Game module
+ * reaches pages as the `icicle:game-changed` event instead of an update or reload.
  */
 export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {}): Plugin {
   return {
     name: "icicle",
     config: () => ({ server: { headers: isolation }, preview: { headers: isolation } }),
+    hotUpdate({ file, modules, timestamp, server }) {
+      if (this.environment.name !== "client") return;
+      const game = gameOf(server.config.root);
+      if (game === undefined || !imports(game, modules)) return;
+      // App Workers load the Game anew on a rebuild, so they must get the changed code.
+      const invalidated = new Set<EnvironmentModuleNode>();
+      for (const m of modules) {
+        this.environment.moduleGraph.invalidateModule(m, invalidated, timestamp, true);
+      }
+      const path = normalizePath(relative(server.config.root, file));
+      this.environment.hot.send({
+        type: "custom",
+        event: "icicle:game-changed",
+        data: { file: path },
+      });
+      return [];
+    },
     configureServer(server) {
       const root = server.config.root;
       // appId → the page that has it; Map order is registration order, so the last is the latest.
       const apps = new Map<string, PageClient>();
+      // The pages that host a Project, latest last.
+      const hosts = new Set<PageClient>();
       const pending = new Map<number, { page: PageClient; done(reply: RpcReply): void }>();
       let next = 0;
 
       const forget = (page: PageClient) => {
         for (const [appId, owner] of apps) if (owner === page) apps.delete(appId);
+        hosts.delete(page);
       };
-      server.ws.on("icicle:apps", ({ apps: ids }: { apps: string[] }, page: PageClient) => {
-        forget(page);
-        for (const id of ids) {
-          apps.delete(id);
-          apps.set(id, page);
-        }
-      });
+      server.ws.on(
+        "icicle:apps",
+        (announced: { apps: string[]; host?: boolean }, page: PageClient) => {
+          forget(page);
+          for (const id of announced.apps) {
+            apps.delete(id);
+            apps.set(id, page);
+          }
+          if (announced.host) hosts.add(page);
+        },
+      );
       server.ws.on("vite:client:disconnect", (_: unknown, page: PageClient) => {
         forget(page);
         for (const [id, p] of pending) {
@@ -66,6 +117,14 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         }
       });
 
+      server.ws.on("icicle:list", async ({ id, dir }: ListRequest, page: PageClient) => {
+        try {
+          page.send("icicle:list", { id, paths: await listInside(root, dir) });
+        } catch (e) {
+          page.send("icicle:list", { id, error: (e as Error).message });
+        }
+      });
+
       server.middlewares.use(async (req, res, next_) => {
         const path = new URL(req.url ?? "/", "http://localhost").pathname;
         const rpc = /^\/__icicle\/rpc(?:\/([^/]+))?$/.exec(path);
@@ -82,8 +141,8 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         }
         if (req.method !== "POST") return reply(res, 405, { error: "POST a JSON-RPC message." });
         const appId = rpc[1] ?? [...apps.keys()].at(-1);
-        const page = appId === undefined ? undefined : apps.get(appId);
-        if (appId === undefined || !page) {
+        const page = appId === undefined ? [...hosts].at(-1) : apps.get(appId);
+        if (!page) {
           const message =
             appId === undefined ? "No page has an App open to the Relay." : `No App "${appId}".`;
           return reply(
@@ -109,7 +168,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
           page.send("icicle:rpc", { id, appId, message, readOnly });
         });
         if (answer === undefined) {
-          const message = `The App "${appId}" did not answer within ${timeout} ms; it may be stuck in a Step.`;
+          const message = `The App "${appId ?? "host"}" did not answer within ${timeout} ms; it may be stuck in a Step.`;
           return reply(res, 504, rpcError(-32010, "icicle.timeout", message, []));
         }
         if (answer.error !== undefined) {
@@ -134,6 +193,12 @@ interface WriteRequest {
   /** Relative to the Project root. */
   readonly path: string;
   readonly base64: string;
+}
+
+interface ListRequest {
+  readonly id: number;
+  /** Relative to the Project root; `""` is the root itself. */
+  readonly dir: string;
 }
 
 const localNames = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -186,4 +251,19 @@ async function writeInside(root: string, path: string, bytes: Uint8Array): Promi
   if (real === undefined || !within(await realpath(root), real)) throw outside;
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, bytes);
+}
+
+/** Every file under `dir` (relative to `root`, which it must not leave), relative to `dir`, sorted. */
+async function listInside(root: string, dir: string): Promise<string[]> {
+  const target = resolve(root, dir);
+  const outside = new Error(`"${dir}" is outside the Project root.`);
+  if (target !== root && !within(root, target)) throw outside;
+  const real = await realpath(target).catch(() => undefined);
+  if (real === undefined) return [];
+  const realRoot = await realpath(root);
+  if (real !== realRoot && !within(realRoot, real)) throw outside;
+  return (await readdir(real, { recursive: true, withFileTypes: true }))
+    .filter((e) => e.isFile())
+    .map((e) => relative(real, join(e.parentPath, e.name)).split(sep).join("/"))
+    .sort();
 }
