@@ -60,7 +60,7 @@ fn bucket(slot: u32, pass_index: u32) -> f32 {
     return;
   }
   let p = acme_hair_params::load(&table, h.params);
-  let t = textures[p.base_color_texture];
+  let t = textures[2u * p.base_color_texture];
   out[o + 3u] = p.shift;
   out[o + 4u] = p.base_color.x; out[o + 5u] = p.base_color.y;
   out[o + 6u] = p.base_color.z; out[o + 7u] = p.base_color.w;

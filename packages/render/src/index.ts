@@ -32,7 +32,13 @@ export type {
 } from "./shaders/link-shader.ts";
 export { ShaderLibraries } from "./shaders/shader-libraries.ts";
 export {
+  type TexturePageGroup,
+  TexturePages,
+  type TexturePagesOptions,
+} from "./textures/texture-pages.ts";
+export {
   type SamplerKind,
   TextureTable,
   type TextureTableEntry,
+  type UvRect,
 } from "./textures/texture-table.ts";
