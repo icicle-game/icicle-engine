@@ -1,6 +1,7 @@
 import {
   type App,
   type Entity,
+  GlobalTransform,
   type InspectionMethod,
   inspectionMethod,
   type ObjectResource,
@@ -8,9 +9,10 @@ import {
   type World,
 } from "@icicle-engine/core";
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
+import { type CameraView, clipFromWorld } from "./camera.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
-import { SpritePool } from "./sprites.ts";
+import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
 import { RenderViews } from "./views.ts";
 
 type HighlightParams = { entities: Entity[]; color?: number[] | undefined };
@@ -75,6 +77,56 @@ const shader: ShaderSource = {
   },
 };
 
+/** The world-space corners of a Sprite's quad, as the 2D path places them. */
+function quad(m: readonly number[], sprite: Sprite, [w, h]: readonly number[]): number[][] {
+  const [ax = 0, ay = 0] = sprite.anchor;
+  return [0, 1, 2, 3].map((k) => {
+    const [x, y] = [((k & 1) - ax) * (w as number), ((k >> 1) - ay) * (h as number)];
+    return [0, 1, 2].map(
+      (r) => (m[4 * r] as number) * x + (m[4 * r + 1] as number) * y + (m[4 * r + 3] as number),
+    );
+  });
+}
+
+/**
+ * The scissor rect, in target pixels, the outline around `corners` can show in: their screen box
+ * grown by its 2 texels, within the viewport. All of the viewport without corners, or when one is
+ * behind the camera. Shading only there keeps the pass cheap on a CPU adapter, where its cost grows
+ * with every pixel shaded.
+ */
+function reach(
+  view: CameraView,
+  corners: number[][] | undefined,
+): [number, number, number, number] {
+  const [vx, vy, vw, vh] = view.viewport;
+  const whole: [number, number, number, number] = [vx, vy, vw, vh];
+  if (!corners) return whole;
+  const clip = clipFromWorld(view);
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x = 0, y = 0, z = 0] of corners) {
+    const row = (r: number) =>
+      (clip[r] as number) * x +
+      (clip[4 + r] as number) * y +
+      (clip[8 + r] as number) * z +
+      (clip[12 + r] as number);
+    const w = row(3);
+    if (!(w > 0)) return whole;
+    const [px, py] = [vx + ((row(0) / w + 1) * vw) / 2, vy + ((1 - row(1) / w) * vh) / 2];
+    [left, top, right, bottom] = [
+      Math.min(left, px),
+      Math.min(top, py),
+      Math.max(right, px),
+      Math.max(bottom, py),
+    ];
+  }
+  // 2 texels of outline, and 1 more for rounding.
+  const x0 = Math.max(vx, Math.floor(left) - 3);
+  const y0 = Math.max(vy, Math.floor(top) - 3);
+  const x1 = Math.min(vx + vw, Math.ceil(right) + 3);
+  const y1 = Math.min(vy + vh, Math.ceil(bottom) + 3);
+  return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
+}
+
 /**
  * Highlight: `icicle.highlight`, a Render Feature that outlines the highlighted Entities over each
  * View's target after `icicle.tonemap`, read from the View's `icicle.sceneId`, and
@@ -96,15 +148,27 @@ export function highlight(check: (app: App) => unknown): {
       setup(graph, context) {
         const instances = optional(world, MeshExtract)?.instances;
         const sprites = optional(world, SpritePool);
+        const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
+        if (!view) return;
         const ids: number[] = [];
+        /** World-space corners of the highlighted Sprites' quads; undefined once a Mesh is highlighted. */
+        let corners: number[][] | undefined = [];
         for (const e of entities) {
           const slots = instances?.slotsOf(e);
           if (slots) for (let s = 1; s <= slots.count; s++) ids.push(slots.first + s);
+          // A Mesh's Hull Outline may reach past its bounds, so its outline is looked for everywhere.
+          if (slots && slots.count > 0) corners = undefined;
           const sprite = sprites?.slotOf(e);
-          if (sprite !== undefined) ids.push((spriteBit | (sprite + 1)) >>> 0);
+          if (sprite === undefined) continue;
+          ids.push((spriteBit | (sprite + 1)) >>> 0);
+          const m = world.get(e, GlobalTransform)?.matrix;
+          const drawn = world.get(e, Sprite);
+          if (!(m && drawn && sprites)) corners = undefined;
+          else corners?.push(...quad(m, drawn, spriteSize(drawn, sprites.textureSize)));
         }
-        const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
-        if (ids.length === 0 || !view) return;
+        if (ids.length === 0) return;
+        const scissor = reach(view, corners);
+        if (scissor[2] <= 0 || scissor[3] <= 0) return;
         let sceneId: GraphTexture;
         try {
           sceneId = graph.published("icicle.sceneId");
@@ -152,6 +216,7 @@ export function highlight(check: (app: App) => unknown): {
             const { pipeline } = cached;
             if (!pipeline) return;
             pass.setViewport(...view.viewport, 0, 1);
+            pass.setScissorRect(...scissor);
             pass.setPipeline(pipeline);
             pass.setBindGroup(
               0,

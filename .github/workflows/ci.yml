@@ -49,7 +49,7 @@ jobs:
             .vitest/attachments/
           if-no-files-found: ignore
 
-  # The Editor in Electron, headless; SwiftShader skips its frame checks. Kept out of `pnpm verify`.
+  # The Editor in Electron, headless, on SwiftShader. Kept out of `pnpm verify`.
   electron:
     runs-on: ubuntu-24.04
     steps:
