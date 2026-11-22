@@ -157,13 +157,14 @@ export class MaterialTable {
       i32: new Int32Array(bytes),
     };
     this.#slots.forEach((slot, index) => {
+      const header = 4 * headerRows * index;
+      // Instances may still point at a removed Material's slot; they draw nowhere.
+      words.u32.fill(noDrawBucket, header + firstBucketWord, header + 4 * headerRows);
       if (!slot) return;
       const base = bases.get(slot) ?? 0;
-      const header = 4 * headerRows * index;
       words.u32[header] = base;
       words.f32[header + 1] = slot.material.renderState.alphaCutoff;
       words.u32[header + 2] = Number(slot.material.renderState.additive);
-      words.u32.fill(noDrawBucket, header + firstBucketWord, header + 4 * headerRows);
       words.u32.set(slot.buckets, header + firstBucketWord);
       for (const [name, field] of Object.entries(slot.model.schema)) {
         const at = 4 * base + (slot.model.layout.offsets[name] ?? 0) / 4;

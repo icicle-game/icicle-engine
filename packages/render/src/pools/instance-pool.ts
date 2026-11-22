@@ -73,11 +73,16 @@ export class InstancePool {
     return this.#entities.length;
   }
 
-  /** Clusters of every record together: no Draw Bucket of a View can hold more. */
-  get clusterCount(): number {
-    let sum = 0;
-    for (let s = 0; s < this.length; s++) sum += this.#words.u32[s * recordWords + 17] ?? 0;
-    return sum;
+  /** Clusters of every record together, by Material Table slot. */
+  clustersByMaterial(): Map<number, number> {
+    const sums = new Map<number, number>();
+    const { u32 } = this.#words;
+    for (let s = 0; s < this.length; s++) {
+      const clusters = u32[s * recordWords + 17] ?? 0;
+      const material = u32[s * recordWords + 18] ?? 0;
+      if (clusters > 0) sums.set(material, (sums.get(material) ?? 0) + clusters);
+    }
+    return sums;
   }
 
   /** Takes `count` contiguous slots for the Entity, reusing freed ones first; returns the first slot. */

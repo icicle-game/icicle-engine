@@ -55,6 +55,7 @@ fn bucket(slot: u32, pass_index: u32) -> f32 {
   out[o + 13u] = select(0.0, 1.0, h.additive);
   out[o + 1u] = bucket(slot, 0u);
   out[o + 2u] = bucket(slot, 1u);
+  if (slot == 3u) { return; }
   if (slot == 1u) {
     let p = acme_unlit_params::load(&table, h.params);
     out[o + 3u] = p.color.x; out[o + 4u] = p.color.y; out[o + 5u] = p.color.z;
@@ -97,6 +98,7 @@ test("a compute shader decodes from the GPU Material Table exactly what the Mate
   materials.add(read({ shadingModel: "acme.unlit@1", params: { color: [4, 5, 6] } }));
   const changed = materials.add(read({ params: { shift: 7 } }));
   materials.set(changed, read({ params: { shift: -1 } }));
+  materials.remove(materials.add(read({ params: { shift: 3 } })));
 
   const libraries = new ShaderLibraries();
   for (const model of [hair, unlit]) {
@@ -113,7 +115,7 @@ test("a compute shader decodes from the GPU Material Table exactly what the Mate
   const pipeline = cached.pipeline;
   if (!pipeline) throw new Error(cached.diagnostics.map((d) => d.message).join("\n"));
 
-  const size = 3 * outputs * 4;
+  const size = 4 * outputs * 4;
   const out = device.createBuffer({
     size,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
@@ -136,7 +138,7 @@ test("a compute shader decodes from the GPU Material Table exactly what the Mate
       ],
     }),
   );
-  pass.dispatchWorkgroups(3);
+  pass.dispatchWorkgroups(4);
   pass.end();
   encoder.copyBufferToBuffer(out, 0, readback, 0, size);
   device.queue.submit([encoder.finish()]);
@@ -149,10 +151,12 @@ test("a compute shader decodes from the GPU Material Table exactly what the Mate
 
   // Per slot: alpha cutoff, prepass and opaque Draw Bucket, then the params, then whether it is additive.
   // Hair params end with the Texture Handle and its texture table entry: group, layer, sampler.
+  // A removed Material's slot falls into no Draw Bucket.
   expect(decoded).toEqual([
     ...[0.3, 0, 1, 0.25, 0.1, 0.2, 0.3, 1, 1, 1, 2, 5, 3, 1],
     ...[0.5, -1, 2, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0],
     ...[0.5, 3, 4, -1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0],
+    ...[0, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   ]);
   expect(materials.drawBuckets).toEqual([
     "icicle.prepass/acme.hair/mask",

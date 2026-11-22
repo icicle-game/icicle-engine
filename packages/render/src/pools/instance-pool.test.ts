@@ -22,25 +22,30 @@ test("an Entity keeps its contiguous slots, and freed slots are reused", () => {
   expect(pool.length).toBe(9);
 });
 
-test("clusterCount sums the Clusters of every record, freed ones counting none", () => {
+test("clustersByMaterial sums the Clusters of every record per Material, freed ones counting none", () => {
   const pool = new InstancePool();
-  const record = (clusterCount: number) => ({
+  const record = (clusterCount: number, material: number) => ({
     world: Array(12).fill(0),
     bounds: [0, 0, 0, 1],
     firstCluster: 0,
     clusterCount,
-    material: 0,
+    material,
     flags: 0,
     deformVertexBase: 0,
     staticVertexBase: 0,
     instanceData: 0,
   });
-  pool.write(pool.allocate(100, 1), record(3));
+  pool.write(pool.allocate(100, 1), record(3, 0));
   const two = pool.allocate(200, 2);
-  pool.write(two, record(4));
-  pool.write(two + 1, record(5));
-  expect(pool.clusterCount).toBe(12);
+  pool.write(two, record(4, 0));
+  pool.write(two + 1, record(5, 2));
+  expect(pool.clustersByMaterial()).toEqual(
+    new Map([
+      [0, 7],
+      [2, 5],
+    ]),
+  );
 
   pool.free(200);
-  expect(pool.clusterCount).toBe(3);
+  expect(pool.clustersByMaterial()).toEqual(new Map([[0, 3]]));
 });

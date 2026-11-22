@@ -139,7 +139,7 @@ test("where a shadow falls, a toon surface shows its shade color instead of goin
   expect(Math.min(...shadowed.slice(0, 3))).toBeGreaterThan(40);
 });
 
-test("icicle.toon compiles in every Material Pass and Render State at every Capability Tier, one Draw Bucket each", async () => {
+test("icicle.toon compiles in every Material Pass and Render State at every Capability Tier, one Draw Bucket each, outline included though its default width keeps it out", async () => {
   const results = await compileMaterialPasses(navigator.gpu, [toonShadingModel]);
 
   expect(results.filter((r) => r.status !== "ready")).toEqual([]);
@@ -149,6 +149,10 @@ test("icicle.toon compiles in every Material Pass and Render State at every Capa
     "icicle.opaque/icicle.toon/mask,doubleSided",
     "icicle.opaque/icicle.toon/opaque",
     "icicle.opaque/icicle.toon/opaque,doubleSided",
+    "icicle.outline/icicle.toon/mask",
+    "icicle.outline/icicle.toon/mask,doubleSided",
+    "icicle.outline/icicle.toon/opaque",
+    "icicle.outline/icicle.toon/opaque,doubleSided",
     "icicle.prepass/icicle.toon/mask",
     "icicle.prepass/icicle.toon/mask,doubleSided",
     "icicle.shadow/icicle.toon/mask",
