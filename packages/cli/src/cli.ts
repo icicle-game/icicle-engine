@@ -1,11 +1,22 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
-import { IcicleError, type JsonObject } from "@icicle-engine/core";
+import {
+  type AppOptions,
+  createApp,
+  createInspectionClient,
+  IcicleError,
+  InspectionPlugin,
+  type JsonObject,
+  serveInspection,
+} from "@icicle-engine/core";
 import {
   exitCodeOf,
+  loadGame,
   type RunOptions,
   runHeadless,
+  type ServeOptions,
+  serve,
   type Tolerance,
   toRunError,
 } from "@icicle-engine/host-node";
@@ -22,6 +33,9 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
   const [command = "", ...rest] = args;
   try {
     if (command === "run") return await run(rest, io);
+    if (command === "schema") return await schema(rest, io);
+    if (command === "serve") return await serveCommand(rest, io);
+    if (command === "rpc") return await rpc(rest, io);
     throw usage(`Unknown command "${command}"; use run, serve, rpc or schema.`);
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
@@ -39,8 +53,9 @@ function integer(flag: string, text: string | undefined): number | undefined {
 }
 
 function gameOf(positionals: string[]): string {
-  const [game] = positionals;
+  const [game, ...extra] = positionals;
   if (game === undefined) throw usage("Name the Game module, as in `icicle run game.ts`.");
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Game: ${extra.join(" ")}.`);
   return game;
 }
 
@@ -178,4 +193,98 @@ async function run(args: string[], io: Io): Promise<number> {
   }
   io.stdout.write(json);
   return result.exitCode;
+}
+
+/** `--http` alone serves on the default port; it may name `[host:]port`. */
+function withHttpDefault(args: string[]): string[] {
+  return args.map((arg, i) =>
+    arg === "--http" && !/^[\w.[\]:-]*:\d+$|^\d+$/.test(args[i + 1] ?? "") ? "--http=15710" : arg,
+  );
+}
+
+async function serveCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: withHttpDefault(args),
+    allowPositionals: true,
+    options: {
+      ...appFlags,
+      scene: { type: "string" },
+      seed: { type: "string" },
+      stdio: { type: "boolean" },
+      http: { type: "string" },
+      "read-only": { type: "boolean" },
+    },
+  });
+  if (values.stdio && values.http !== undefined) throw usage("Pick one of --stdio and --http.");
+  const port = values.http === undefined ? undefined : /(?:^|:)(\d+)$/.exec(values.http)?.[1];
+  if (values.http !== undefined && port === undefined)
+    throw usage(`--http takes [host:]port, not "${values.http}".`);
+  const serving = await serve(
+    defined<ServeOptions>({
+      ...appInputs(values, positionals),
+      scene: values.scene,
+      seed: integer("seed", values.seed),
+      http: port === undefined ? undefined : { port: Number(port) },
+      readOnly: values["read-only"],
+      input: undefined,
+      output: undefined,
+    }),
+  );
+  if (serving.url) {
+    const record = {
+      level: "info",
+      source: "cli",
+      msg: `Serving at ${serving.url}`,
+      url: serving.url,
+    };
+    io.stderr.write(`${JSON.stringify(record)}\n`);
+  }
+  const close = () => void serving.close();
+  process.once("SIGINT", close).once("SIGTERM", close);
+  await serving.closed;
+  process.off("SIGINT", close).off("SIGTERM", close);
+  return 0;
+}
+
+async function rpc(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { url: { type: "string", default: "http://127.0.0.1:15710/__icicle/rpc" } },
+  });
+  const [method, paramsJson = "{}"] = positionals;
+  if (method === undefined) throw usage("Name the method, as in `icicle rpc app.info`.");
+  let params: unknown;
+  try {
+    params = JSON.parse(paramsJson);
+  } catch (e) {
+    throw usage(`The params are not JSON: ${(e as Error).message}`);
+  }
+  const { url } = values;
+  const client = createInspectionClient(async (message) => {
+    const response = await fetch(url, { method: "POST", body: message }).catch((e: Error) => {
+      throw usage(
+        `Cannot reach an App at ${url}: ${(e.cause as Error | undefined)?.message ?? e.message}`,
+      );
+    });
+    const text = await response.text();
+    if (!response.ok) throw usage(`${url} answered ${response.status}: ${text}`);
+    return text;
+  });
+  const result = await client.call(method, params as never);
+  io.stdout.write(`${JSON.stringify(result)}\n`);
+  return 0;
+}
+
+/** Builds the App without starting it, so no Plugin reaches for a GPU. */
+async function schema(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: appFlags });
+  const { game, ...options } = appInputs(values, positionals);
+  const plugins = [InspectionPlugin, await loadGame(game)];
+  const app = createApp(defined<AppOptions>({ plugins, ...options }));
+  const client = createInspectionClient(serveInspection(app));
+  const registry = await client.call("registry.schema");
+  const scene = await client.call("scene.schema");
+  io.stdout.write(`${JSON.stringify({ registry, scene })}\n`);
+  return 0;
 }

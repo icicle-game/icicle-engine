@@ -9,6 +9,7 @@ export {
 } from "./golden.ts";
 export {
   exitCodeOf,
+  loadGame,
   nodeHost,
   type RunError,
   type RunOptions,

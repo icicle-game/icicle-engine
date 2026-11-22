@@ -148,7 +148,8 @@ async function readJson<T>(source: T | string, what: string): Promise<T> {
   }
 }
 
-async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
+/** The Game Plugin itself, or the default export of the module at its path. */
+export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
   if (typeof game !== "string") return game;
   try {
     const plugin = (await import(pathToFileURL(resolve(game)).href)).default as AnyPlugin;

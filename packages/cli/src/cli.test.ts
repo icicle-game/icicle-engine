@@ -1,3 +1,4 @@
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -146,7 +147,75 @@ test("--mode edit runs Steps without Simulation Systems", async () => {
   expect(stderr).toBe("");
 });
 
+test("schema prints the Registry and Scene schemas without starting the App or using a GPU", async () => {
+  // A started App would fail: this config throws icicle.gpu from the Game's start.
+  const { code, stdout } = await icicle("schema", game, "--config", 'game={"fail":"gpu"}');
+  expect(code).toBe(0);
+  const { registry, scene } = JSON.parse(stdout);
+  expect(Object.keys(registry.components)).toContain("game.Counter");
+  expect(scene).toMatchObject({ type: "object" });
+});
+
+test("schema --without leaves a Plugin out", async () => {
+  const { stdout } = await icicle("schema", game, "--without", "game");
+  expect(Object.keys(JSON.parse(stdout).registry.components)).not.toContain("game.Counter");
+});
+
+/** Starts `icicle serve` over HTTP in a plain Node process and resolves to its endpoint. */
+async function served(...flags: string[]) {
+  const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+  const child = spawn(process.execPath, [bin, "serve", game, "--http", "127.0.0.1:0", ...flags]);
+  children.push(child);
+  let stderr = "";
+  for await (const chunk of child.stderr) {
+    stderr += chunk;
+    const url = /"url":"([^"]+)"/.exec(stderr)?.[1];
+    if (url) return url;
+  }
+  throw new Error(`icicle serve exited without serving: ${stderr}`);
+}
+const children: ChildProcess[] = [];
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill();
+});
+
+test("rpc sends one call to a served App and prints its result", async () => {
+  const url = await served();
+  const step = await icicle("rpc", "--url", url, "app.step", '{"frames":2}');
+  expect(step.code).toBe(0);
+  expect(JSON.parse(step.stdout)).toMatchObject({ frame: 2 });
+  const info = await icicle("rpc", "--url", url, "app.info");
+  expect(JSON.parse(info.stdout)).toMatchObject({ mode: "play" });
+
+  const missing = await icicle("rpc", "--url", url, "app.stepp");
+  expect(missing.code).toBe(2);
+  expect(JSON.parse(missing.stdout)).toMatchObject({
+    exitCode: 2,
+    errors: [{ kind: "icicle.method_not_found", candidates: expect.arrayContaining(["app.step"]) }],
+  });
+});
+
+test("a read-only serve refuses control methods", async () => {
+  const url = await served("--read-only");
+  const { code, stdout } = await icicle("rpc", "--url", url, "app.step");
+  expect(code).toBe(3);
+  expect(JSON.parse(stdout)).toMatchObject({ errors: [{ kind: "icicle.forbidden" }] });
+});
+
+test("serve exits by the run's rules when the App cannot start", async () => {
+  const { code, stdout } = await icicle("serve", join(dir, "nope.ts"), "--http", "127.0.0.1:0");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout)).toMatchObject({ errors: [{ kind: "icicle.invalid_input" }] });
+});
+
 test.each([
+  [["schema"], /Game/],
+  [["rpc"], /method/],
+  [["rpc", "app.info", "{"], /params/],
+  [["rpc", "--url", "http://127.0.0.1:1/__icicle/rpc", "app.info"], /reach/],
+  [["serve", game, "--http", "nowhere"], /nowhere/],
+  [["serve", game, "--http=nowhere"], /--http/],
+  [["serve", game, "--stdio", "--http"], /--stdio/],
   [["run", game, "--frams", "2"], /--frams/],
   [["run"], /Game/],
   [["run", game, "--frames", "two"], /--frames/],
