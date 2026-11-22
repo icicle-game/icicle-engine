@@ -6,6 +6,7 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  type Entity,
   type Host,
   type InspectionClient,
   InspectionPlugin,
@@ -20,6 +21,7 @@ import type { RenderFeature } from "@icicle-engine/gpu";
 import { encodePng, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { ImportersPlugin } from "@icicle-engine/importers";
 import {
+  Camera,
   camera2d,
   camera3d,
   ForwardPlusPlugin,
@@ -151,10 +153,12 @@ async function settle(app: App): Promise<void> {
 
 const golden = (name: string) => fileURLToPath(new URL(`golden/${name}.png`, import.meta.url));
 
-/** Spawns the cube's Scene Instance and a 3D Camera 3 m in front of it. */
-function cubeScene({ world, assets }: App): void {
+const background: [number, number, number, number] = [0.02, 0.02, 0.05, 1];
+
+/** Spawns the cube's Scene Instance and a 3D Camera 3 m in front of it, and returns the Camera. */
+function cubeScene({ world, assets }: App): Entity {
   world.spawn([SceneInstance, { scene: assets.load("icicle.scene:cube.glb#scene") }]);
-  world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
+  return world.spawn(...camera3d({ clearColor: background }), [
     Transform,
     { translation: [0, 0, 3] },
   ]);
@@ -176,7 +180,7 @@ test("an App of only the default Plugins renders a glTF #scene seen by a 3D Came
   await app.dispose();
 });
 
-test("a 2D Camera's textured Sprites draw over the 3D View beneath it", async () => {
+test("a 2D Camera's textured Sprites draw over the 3D View beneath it, and under it once their orders swap", async () => {
   const [w, k] = [
     [255, 255, 255, 255],
     [40, 40, 200, 255],
@@ -191,13 +195,13 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it", async ()
     "cube.glb": await cubeGlb(),
     "checker.png": checker,
   });
-  cubeScene(app);
+  const camera3 = cubeScene(app);
   const { world, assets } = app;
   const texture = assets.load("icicle.texture:checker.png");
-  world.spawn(...camera2d({ order: 1, clear: "none" }));
+  const camera2 = world.spawn(...camera2d({ order: 1, clear: "none" }));
   const sprite = (at: [number, number], values: Partial<Sprite>) =>
     world.spawn([Sprite, values], [Transform, { translation: [...at, 0] }], [Sorting, {}]);
-  sprite([-0.25, 0.1], { color: [0.2, 0.9, 0.3, 0.6], size: [0.3, 0.3] });
+  const green = sprite([-0.25, 0.1], { color: [0.2, 0.9, 0.3, 0.6], size: [0.3, 0.3] });
   await settle(app);
   const { textures } = world.resource(Renderer) as Renderer;
   sprite([0.25, -0.1], { texture: textures.handleOf(assets.info(texture).ref), size: [0.4, 0.2] });
@@ -209,6 +213,21 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it", async ()
   const { passes } = await client.call("render.graph_snapshot");
   const sprites = passes.find((p) => p.feature === "icicle.transparent2d");
   expect(sprites?.drawBuckets).toEqual({ "icicle.transparent2d/icicle.unlit/opaque": 1 });
+
+  // The green Sprite covers the cube's top left corner at (33, 25); only the cube shows at (40, 45).
+  const pickAt = async (x: number, y: number) =>
+    (await client.call("render.pick", { x, y }))?.entity ?? null;
+  const cube = await pickAt(40, 45);
+  expect([cube === null, cube === green]).toEqual([false, false]);
+  expect(await pickAt(33, 25)).toBe(green);
+  expect(await pickAt(5, 60)).toBeNull();
+
+  world.insert(camera3, Camera, { path: "icicle.forwardPlus", clearColor: background, order: 1 });
+  world.insert(camera2, Camera, { path: "icicle.2d", clear: "none", order: 0 });
+  app.step(1 / 60);
+  // The 3D View clears to an opaque color, so on top it hides the 2D View entirely.
+  await expectMatch(await shot(), "default-render-3d");
+  expect(await pickAt(33, 25)).toBe(cube);
   await app.dispose();
 });
 
