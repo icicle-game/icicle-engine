@@ -16,7 +16,7 @@ declare module "vitest/browser" {
       shot: Call;
       written: number;
     }>;
-    runShowcaseBuild(): Promise<{ status: string; canvas: number }>;
+    runShowcaseBuild(): Promise<{ status: string; canvas: number; logs: string[] }>;
   }
 }
 
@@ -42,7 +42,7 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
 test("a production build of the showcase runs and draws on a static server with cross-origin isolation", {
   timeout,
 }, async () => {
-  const { status, canvas } = await commands.runShowcaseBuild();
+  const { status, canvas, logs } = await commands.runShowcaseBuild();
   expect(status).toBe("Running.");
-  expect(canvas).toBeGreaterThan(100);
+  expect(canvas, logs.join("\n")).toBeGreaterThan(100);
 });

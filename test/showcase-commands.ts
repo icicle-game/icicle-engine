@@ -110,18 +110,23 @@ export const runShowcaseBuild: BrowserCommand<[]> = async (ctx) => {
     },
   });
   const page = await ctx.context.newPage();
+  // What the page printed, to tell why it drew nothing.
+  const logs: string[] = [];
+  page.on("console", (m) => void logs.push(`${m.type()}: ${m.text()}`));
+  page.on("pageerror", (e) => void logs.push(`pageerror: ${e.message}`));
   try {
     await page.goto(String(server.resolvedUrls?.local[0]));
+    await page.bringToFront();
     await page.waitForFunction(() => document.querySelector("#status")?.textContent, undefined, {
       timeout: 60_000,
     });
     // The canvas shows the scene once its Assets have loaded and a frame has presented.
     let canvas = 0;
-    for (let tries = 0; tries < 60 && canvas < 100; tries++) {
-      await page.waitForTimeout(500);
+    for (let tries = 0; tries < 30 && canvas < 100; tries++) {
+      await page.waitForTimeout(1000);
       canvas = colors(await page.locator("#view").screenshot());
     }
-    return { status: await page.textContent("#status"), canvas };
+    return { status: await page.textContent("#status"), canvas, logs };
   } finally {
     await page.close();
     await server.close();
