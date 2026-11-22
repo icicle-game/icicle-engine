@@ -10,6 +10,7 @@ import {
   jsonSchema,
   type Layout,
   loadScene,
+  PostUpdate,
   query,
   read,
   readMessages,
@@ -364,4 +365,17 @@ test("between Physics Steps, a moving body's GlobalTransform shows its pose inte
   expect(settled[7]).toBe(5);
   expect(shown(child)[7]).toBeCloseTo(5 + 2 * Math.sin(angle(settled)), 4);
   expect(shown(ground)).toEqual([1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0]);
+});
+
+test("Systems ordered after the Transform propagation also run after the interpolation", () => {
+  // Like the Sort Key System: it reads GlobalTransform and only knows about icicle.transform.
+  const reader = system("acme.read", { q: query([read(GlobalTransform)]) }, () => {});
+  const game = definePlugin({
+    name: "acme.game",
+    build: (app) => void app.addSystems(PostUpdate, [reader], { after: ["icicle.transform"] }),
+  });
+  const app = createApp({ plugins: [TransformPlugin, game, stub], ambiguity: "error" });
+  const systems = app.scheduleReport().schedules.find((s) => s.id === PostUpdate)?.systems ?? [];
+  const ids = systems.map((s) => s.id);
+  expect(ids.indexOf("acme.read")).toBeGreaterThan(ids.indexOf("icicle.physics.interpolate"));
 });

@@ -392,6 +392,10 @@ export const PhysicsPlugin: Plugin = definePlugin({
         after: ["icicle.physics.step"],
       })
       .addSystems(FixedUpdate, [record], { in: [PhysicsSet], after: ["icicle.physics.writeback"] })
-      .addSystems(PostUpdate, [interpolate], { after: ["icicle.transform"] });
+      // Inside icicle.transform, so whatever reads GlobalTransform after the set sees interpolated poses.
+      .addSystems(PostUpdate, [interpolate], {
+        in: ["icicle.transform"],
+        after: ["icicle.transform.propagate"],
+      });
   },
 });
