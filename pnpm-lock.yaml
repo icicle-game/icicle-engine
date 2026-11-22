@@ -261,6 +261,9 @@ importers:
 
   packages/render:
     dependencies:
+      '@icicle-engine/gpu':
+        specifier: workspace:^
+        version: link:../gpu
       wesl:
         specifier: 'catalog:'
         version: 0.7.31

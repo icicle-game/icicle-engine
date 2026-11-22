@@ -1,5 +1,4 @@
 export type {
-  CapabilityTier,
   LinkedShader,
   ShaderLibrary,
   ShaderSourceLocation,

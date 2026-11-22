@@ -1,4 +1,5 @@
 // The only file that imports wesl: swapping the linker touches nothing else.
+import type { CapabilityTier } from "@icicle-engine/gpu";
 import { BundleResolver, composeResolvers, linkRegistry } from "wesl";
 
 /** Importable shader modules shipped as a TS module: WESL source strings keyed by file path. */
@@ -9,15 +10,13 @@ export interface ShaderLibrary {
   readonly modules: Readonly<Record<string, string>>;
 }
 
-export type CapabilityTier = "T0" | "T1" | "T2";
-
 /** Which Shader Variant to link: the root module plus the values of every link condition. */
 export interface ShaderVariant {
   /** Module holding the entry points, e.g. `acme_toon::main`. */
   readonly root: string;
   readonly tier: CapabilityTier;
-  /** Optional Features of the GPU Session; `shader-f16` sets `icicle_feature_shader_f16`. */
-  readonly features?: Iterable<GPUFeatureName>;
+  /** Optional Features of the GPU Session (`device.features`); `shader-f16` sets `icicle_feature_shader_f16`. */
+  readonly features?: Iterable<string>;
   /** Material Pass, Render State and Shading Model switch conditions, each `<namespace>_<name>`. */
   readonly conditions?: Readonly<Record<string, boolean>>;
 }
