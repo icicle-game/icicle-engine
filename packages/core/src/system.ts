@@ -1,3 +1,5 @@
+import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
+import type { Message, MessageValue } from "./message.ts";
 import { cursorClass, type Query, type QuerySpec, type Term } from "./query.ts";
 import { defineKind, type Kind } from "./registry.ts";
 import type { AnyResource, ObjectResource, Resource, ResourceValue } from "./resource.ts";
@@ -15,7 +17,27 @@ export interface WorldParam {
   readonly type: "world";
 }
 
-export type Param = QuerySpec | ResParam | WorldParam;
+/** Commands that apply at the next Sync Point. */
+export interface CommandsParam {
+  readonly type: "commands";
+}
+
+/** Reads, or with `write` writes, one Message type. */
+export interface MessagesParam<M extends Message = Message, W extends boolean = boolean> {
+  readonly type: "messages";
+  readonly message: M;
+  readonly write: W;
+}
+
+/** Iterating gives the Messages written since this System last iterated them, oldest first. */
+export type MessageReader<M extends Message> = Iterable<Readonly<MessageValue<M>>>;
+
+export interface MessageWriter<M extends Message> {
+  /** Omitted fields are zero. */
+  write(value: Partial<MessageValue<M>>): void;
+}
+
+export type Param = QuerySpec | ResParam | WorldParam | CommandsParam | MessagesParam;
 export type Params = Readonly<Record<string, Param>>;
 
 export const res = <R extends AnyResource>(resource: R): ResParam<R, false> => ({
@@ -29,6 +51,17 @@ export const resMut = <R extends AnyResource>(resource: R): ResParam<R, true> =>
   write: true,
 });
 export const world = (): WorldParam => ({ type: "world" });
+export const commands = (): CommandsParam => ({ type: "commands" });
+export const readMessages = <M extends Message>(message: M): MessagesParam<M, false> => ({
+  type: "messages",
+  message,
+  write: false,
+});
+export const writeMessages = <M extends Message>(message: M): MessagesParam<M, true> => ({
+  type: "messages",
+  message,
+  write: true,
+});
 
 type ParamValue<P> =
   P extends QuerySpec<infer T>
@@ -43,7 +76,13 @@ type ParamValue<P> =
           : never
       : P extends WorldParam
         ? World
-        : never;
+        : P extends CommandsParam
+          ? Commands
+          : P extends MessagesParam<infer M, infer W>
+            ? W extends true
+              ? MessageWriter<M>
+              : MessageReader<M>
+            : never;
 
 export type ParamValues<P extends Params> = { [K in keyof P]: ParamValue<P[K]> };
 
@@ -92,7 +131,9 @@ export function accessOf(s: System): Access {
       }
     } else if (p.type === "world") {
       exclusive = pinned = true;
-    } else {
+    } else if (p.type === "messages") {
+      (p.write ? write : read).add(p.message.id);
+    } else if (p.type === "res") {
       (p.write ? write : read).add(p.resource.id);
       pinned ||= p.resource.object;
     }
@@ -123,14 +164,32 @@ export function resourceCursor<R extends Resource>(
   return cursor as unknown as ResourceValue<R>;
 }
 
-/** Binds a System's parameters to a World once; the returned function gives them for one run. */
-export function bindParams(s: System, w: WorldData): () => ParamValues<Params> {
+/**
+ * Binds a System's parameters to a World once; the returned function gives them for one run.
+ * Each Commands parameter's buffer is appended to `buffers`.
+ */
+export function bindParams(
+  s: System,
+  w: WorldData,
+  buffers: CommandBuffer[],
+): () => ParamValues<Params> {
   const values: Record<string, unknown> = {};
   const objects: [string, ObjectResource<unknown>][] = [];
   for (const [name, p] of Object.entries(s.params)) {
     if ("terms" in p) values[name] = w.query(p);
     else if (p.type === "world") values[name] = w;
-    else if (p.resource.object) objects.push([name, p.resource]);
+    else if (p.type === "commands") {
+      const buffer = createCommandBuffer();
+      buffers.push(buffer);
+      values[name] = buffer;
+    } else if (p.type === "messages") {
+      const { message: m } = p;
+      if (p.write) values[name] = { write: (value: unknown) => w.messages.write(m, value) };
+      else {
+        const unread = w.messages.reader(m);
+        values[name] = { [Symbol.iterator]: () => unread()[Symbol.iterator]() };
+      }
+    } else if (p.resource.object) objects.push([name, p.resource]);
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
   return () => {

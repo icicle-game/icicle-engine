@@ -310,6 +310,33 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.Hierarchy",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.ChildOf",
+          "kind": "icicle.component",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "game.Position",
+          "kind": "icicle.component",
+          "overriddenBy": null,
+          "plugin": "game",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "acme.tick",
           "kind": "icicle.system",
           "overriddenBy": "game",
@@ -325,18 +352,9 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "overriddenBy": "game",
           "plugin": "acme.base",
         },
-        {
-          "after": [],
-          "before": [],
-          "enabled": true,
-          "id": "game.Position",
-          "kind": "icicle.component",
-          "overriddenBy": null,
-          "plugin": "game",
-        },
       ],
       "executor": "single",
-      "hash": "12b3adff161d657e",
+      "hash": "0b53b31219a3a34f",
       "kinds": [
         {
           "id": "icicle.schedule",
@@ -352,18 +370,18 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           ],
         },
         {
+          "id": "icicle.component",
+          "verbs": [
+            "add",
+          ],
+        },
+        {
           "id": "icicle.system",
           "verbs": [
             "add",
             "replace",
             "disable",
             "order",
-          ],
-        },
-        {
-          "id": "icicle.component",
-          "verbs": [
-            "add",
           ],
         },
       ],
