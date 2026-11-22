@@ -1,0 +1,44 @@
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { commands } from "vitest/browser";
+
+declare module "vitest/browser" {
+  interface BrowserCommands {
+    openRelayPage(apps: string[]): Promise<string>;
+    relayCall(url: string, message: object): Promise<{ status: number; body: RpcResponse }>;
+    closeRelayPage(): Promise<void>;
+  }
+}
+
+interface RpcResponse {
+  readonly result?: { readonly methods?: readonly { readonly name: string }[] } & object;
+}
+
+let base: string;
+beforeAll(async () => {
+  base = await commands.openRelayPage(["a", "b"]);
+});
+afterAll(() => commands.closeRelayPage());
+
+const call = (path: string, method: string) =>
+  commands.relayCall(`${base}${path}`, { jsonrpc: "2.0", id: 1, method });
+
+test("an agent outside the browser calls rpc.discover on an App in the page through the Relay", async () => {
+  const { status, body } = await call("/__icicle/rpc/a", "rpc.discover");
+  expect(status).toBe(200);
+  expect(body.result?.methods?.map((m) => m.name)).toEqual([
+    "fixture.host",
+    "fixture.name",
+    "rpc.discover",
+  ]);
+});
+
+test("the Relay routes by appId to the right one of the page's two Apps", async () => {
+  expect((await call("/__icicle/rpc/a", "fixture.name")).body.result).toBe("a");
+  expect((await call("/__icicle/rpc/b", "fixture.name")).body.result).toBe("b");
+});
+
+test("the plugin's headers make the page cross-origin isolated, so the App gets shared memory", async () => {
+  expect((await call("/__icicle/rpc/a", "fixture.host")).body.result).toMatchObject({
+    sharedMemory: true,
+  });
+});

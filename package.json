@@ -30,11 +30,13 @@
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/host-browser": "workspace:^",
     "@icicle-engine/host-node": "workspace:^",
+    "@icicle-engine/vite": "workspace:^",
     "@types/node": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@webgpu/types": "catalog:",
     "playwright": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }
