@@ -9,19 +9,6 @@ import {
   Time,
 } from "@icicle-engine/core";
 
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "app.pause": { params: Record<never, never>; result: { frame: number } };
-    "app.resume": { params: Record<never, never>; result: { frame: number } };
-    "app.step": {
-      /** `frames` is 1 and `dt` 1/60 by default. */
-      params: { frames?: number | undefined; dt?: number | undefined };
-      /** `time` is the seconds elapsed over every Step. */
-      result: { frame: number; time: number };
-    };
-  }
-}
-
 export interface RealTimeDriver {
   /** Adds `app.pause`, `app.resume` and `app.step`; the App must have it to be driven. */
   readonly plugin: Plugin;
@@ -99,7 +86,8 @@ export function realTimeDriver(
     drive(app) {
       const frame = (now: number) => {
         if (!paused) {
-          app.step(last === undefined ? 0 : (now - last) / 1000);
+          // In Edit Mode it is the Edit Driver, whose Steps all have dt 0.
+          app.step(last === undefined || app.mode === "edit" ? 0 : (now - last) / 1000);
           last = now;
         }
         requestFrame(frame);

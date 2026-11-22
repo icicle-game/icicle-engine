@@ -9,6 +9,8 @@ export interface MountOptions {
   readonly inspect?: boolean;
   /** `play` by default. */
   readonly mode?: AppMode;
+  /** The canvas the App presents to; the App Worker takes over drawing to it. */
+  readonly canvas?: HTMLCanvasElement;
 }
 
 export interface MountedApp {
@@ -57,7 +59,7 @@ hot?.on(
  */
 export async function mount(
   game: string | URL,
-  { appId = "main", inspect = false, mode = "play" }: MountOptions = {},
+  { appId = "main", inspect = false, mode = "play", canvas }: MountOptions = {},
 ): Promise<MountedApp> {
   if (apps.has(appId)) throw new Error(`An App with appId "${appId}" is already mounted.`);
   const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
@@ -71,7 +73,11 @@ export async function mount(
   const reply = await new Promise<{ error?: string }>((resolve) => {
     worker.onmessage = ({ data }) => resolve(data);
     worker.onerror = (e) => resolve({ error: e.message || "the App Worker failed to load" });
-    worker.postMessage({ game: String(game), inspect, mode });
+    const offscreen = canvas?.transferControlToOffscreen();
+    worker.postMessage(
+      { game: String(game), inspect, mode, canvas: offscreen },
+      offscreen ? [offscreen] : [],
+    );
   });
   if (reply.error !== undefined) {
     dispose();
@@ -81,8 +87,13 @@ export async function mount(
   return { appId, dispose };
 }
 
+export interface ConnectOptions {
+  /** Refuses `write` and `control` methods with `icicle.forbidden`. */
+  readonly readOnly?: boolean;
+}
+
 /** A new client of the App mounted as `appId`, on a port of its own. */
-export function connect(appId: string): Send {
+export function connect(appId: string, { readOnly = false }: ConnectOptions = {}): Send {
   const app = apps.get(appId);
   if (!app) {
     throw new IcicleError("icicle.unknown_name", `No App with appId "${appId}" is mounted.`, {
@@ -95,7 +106,7 @@ export function connect(appId: string): Send {
     });
   }
   const { port1, port2 } = new MessageChannel();
-  app.worker.postMessage(null, [port2]);
+  app.worker.postMessage({ readOnly }, [port2]);
   const pending = new Map<number, (response: string | undefined) => void>();
   let next = 0;
   port1.onmessage = ({ data }: MessageEvent<{ seq: number; response?: string }>) => {
