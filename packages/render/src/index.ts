@@ -26,6 +26,13 @@ export {
   type ResolvedMesh,
 } from "./extract/mesh-renderer.ts";
 export {
+  type RenderConfig,
+  Renderer,
+  RenderFeatureKind,
+  RenderPathKind,
+  RenderPlugin,
+} from "./extract/render-plugin.ts";
+export {
   Sorting,
   type SortingLayer,
   SortingLayers,

@@ -1,0 +1,133 @@
+import {
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  Extract,
+  type Host,
+  InspectionPlugin,
+  res,
+  serveInspection,
+  system,
+  Time,
+  worldHash,
+} from "@icicle-engine/core";
+import type { RenderFeature } from "@icicle-engine/gpu";
+import { expect, test } from "vitest";
+import { camera3d } from "./camera.ts";
+import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+
+const shader = /* wgsl */ `
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
+  return vec4f(p, 0.0, 1.0);
+}
+
+@fragment fn fs() -> @location(0) vec4f {
+  return vec4f(1.0);
+}
+`;
+
+/** The color Extract last handed the render side, from the number of the Step it ends. */
+let tint = [0, 0, 0, 0];
+const pipelines = new WeakMap<GPUDevice, GPURenderPipeline>();
+const constant: GPUBlendComponent = { srcFactor: "constant", dstFactor: "zero" };
+
+/** Fills the left half of the View target with the tint of the frame it is set up in. */
+const fill: RenderFeature = {
+  id: "acme.fill",
+  setup(graph, view) {
+    const color = [...tint];
+    graph.rasterPass("fill", { color: [view.target] }, (pass, { device }) => {
+      let pipeline = pipelines.get(device);
+      if (!pipeline) {
+        const module = device.createShaderModule({ code: shader });
+        const blend = { color: constant, alpha: constant };
+        pipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module },
+          fragment: { module, targets: [{ format: "rgba8unorm", blend }] },
+        });
+        pipelines.set(device, pipeline);
+      }
+      pass.setPipeline(pipeline);
+      pass.setBlendConstant(color);
+      pass.setScissorRect(0, 0, view.width / 2, view.height);
+      pass.draw(3);
+    });
+  },
+};
+
+const extractTint = system("acme.tint", { time: res(Time) }, ({ time }) => {
+  tint = [(time.frame + 1) / 10, 0.5, 0, 1];
+});
+
+const Game = definePlugin({
+  name: "acme",
+  requires: [RenderPlugin],
+  build(app) {
+    app
+      .add(RenderFeatureKind, fill)
+      .add(RenderPathKind, { id: "acme.path", features: ["acme.fill"] })
+      .addSystems(Extract, [extractTint]);
+  },
+});
+
+interface Image {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
+async function start() {
+  const written = new Map<string, Image>();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    gpu: navigator.gpu,
+    async writeImage(path, image) {
+      written.set(path, image);
+    },
+  };
+  const app = createApp({
+    plugins: [InspectionPlugin, Game],
+    host,
+    configure: { "icicle.render": { width: 4, height: 2 } },
+  });
+  await app.start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  return { app, written, client: createInspectionClient(serveInspection(app)) };
+}
+
+test("a paused App's screenshot re-renders the last completed Step: twice the same pixels, World unchanged", async () => {
+  const { app, written, client } = await start();
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const frame = app.world.resource(Time).frame;
+  const hash = worldHash(app.world).hash;
+
+  const first = await client.call("render.screenshot", { name: "first", path: "out/first.png" });
+  const second = await client.call("render.screenshot", { name: "second", path: "out/second.png" });
+
+  const lit = [Math.round((frame / 10) * 255), 128, 0, 255];
+  expect(first).toEqual({
+    name: "first",
+    frame,
+    view: "window",
+    path: "out/first.png",
+    width: 4,
+    height: 2,
+    pixelHash: expect.stringMatching(/^[0-9a-f]{8}$/),
+    likelyBlank: false,
+    meanColor: lit.map((c) => Math.round(c / 2)),
+  });
+  expect(second).toMatchObject({ frame, pixelHash: first.pixelHash });
+  const pixels = [...(written.get("out/first.png")?.data ?? [])];
+  expect(pixels.slice(0, 8)).toEqual([...lit, ...lit]);
+  expect(pixels.slice(8, 16)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(written.get("out/second.png")?.data).toEqual(written.get("out/first.png")?.data);
+  expect(app.world.resource(Time).frame).toBe(frame);
+  expect(worldHash(app.world).hash).toBe(hash);
+  await app.dispose();
+});
