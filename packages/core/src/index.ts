@@ -126,6 +126,14 @@ export {
   resource,
 } from "./resource.ts";
 export {
+  type Difference,
+  type RunScript,
+  type RunScriptOptions,
+  type RunScriptReport,
+  runScript,
+  type StepOutcome,
+} from "./run-script.ts";
+export {
   type AmbiguityPolicy,
   Extract,
   First,
