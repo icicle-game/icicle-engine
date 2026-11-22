@@ -55,3 +55,26 @@ test("selecting an Entity that is gone leaves nothing selected", async () => {
   await inspect.select(42);
   expect(inspect.selected.value).toBeUndefined();
 });
+
+test("a change to the Entity selected before does not take the Selection back from one still being read", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const spawn = async (sceneId: string) =>
+    (await client.call("world.spawn_entity", { components: { "icicle.Transform": {} }, sceneId }))
+      .entity;
+  const [first, second] = [await spawn("first"), await spawn("second")];
+  const inspect = inspector(client);
+  await inspect.select(first);
+
+  // A Change Feed read touching `first` arrives while `second` is being selected.
+  const selecting = inspect.select(second);
+  const changes: Changes = {
+    cursor: "",
+    structural: [],
+    changed: [{ entity: first, components: ["icicle.Transform"] }],
+  };
+  await Promise.all([selecting, inspect.apply(changes)]);
+
+  expect(inspect.selected.value).toEqual({ entity: second, sceneId: "second" });
+});

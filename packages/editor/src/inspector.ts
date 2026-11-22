@@ -28,12 +28,20 @@ const gone = (e: unknown): undefined => {
 export function inspector(client: InspectionClient): Inspector {
   const selected = signal<EntityInfo | undefined>(undefined);
   const components = signal<ComponentValues>({});
+  /** The last select asked for, by number and Entity; only its read is shown. */
+  let asked = 0;
+  let wanted: EntityRef | undefined;
+  let shown = 0;
 
   async function select(entity: EntityRef | undefined): Promise<void> {
+    const mine = ++asked;
+    wanted = entity;
     const read =
       entity === undefined
         ? undefined
         : await client.call("world.get_components", { entity }).catch(gone);
+    if (mine !== asked) return;
+    shown = mine;
     const { components: values = {}, ...info } = read ?? {};
     selected.value = read && (info as EntityInfo);
     components.value = values;
@@ -44,6 +52,8 @@ export function inspector(client: InspectionClient): Inspector {
     components,
     select,
     async apply({ structural, changed }) {
+      // The Selection is changing: read the Entity it changes to afresh instead.
+      if (shown !== asked) return select(wanted);
       const entity = selected.value?.entity;
       if (entity === undefined) return;
       if (structural.some((s) => s.entity === entity && s.kind === "despawn")) {
