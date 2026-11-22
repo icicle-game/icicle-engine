@@ -348,6 +348,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
         // Each (layers, mask) combination has four object layers.
         layersOf: (id) =>
           state.collisionLayers[state.bodyInterface.GetObjectLayer(id) >> 2]?.[0] ?? 0,
+        planar: (id) => state.planar[id.GetIndex()] === true,
       }),
     );
   },

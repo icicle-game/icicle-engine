@@ -4,9 +4,16 @@ import {
   type Host,
   Transform,
   TransformPlugin,
+  transform2d,
   type World,
 } from "@icicle-engine/core";
-import { Collider, PhysicsQueries, RigidBody } from "@icicle-engine/physics";
+import {
+  Collider,
+  Collider2D,
+  PhysicsQueries,
+  RigidBody,
+  RigidBody2D,
+} from "@icicle-engine/physics";
 import { expect, test } from "vitest";
 import { JoltPhysicsPlugin } from "./index.ts";
 
@@ -91,4 +98,61 @@ test("a shape cast gives the first box the shape sweeps into", async () => {
   expect(hit?.entity).toBe(top);
   expect(hit?.distance).toBeCloseTo(1, 2);
   expect(hit?.normal.map((x) => Math.round(x))).toEqual([0, 1, 0]);
+});
+
+/** A static unit 2D box at (x, y) whose Transform sits at depth z. */
+const box2d = (world: World, x: number, y: number, z = 0, layers = 1): Entity =>
+  world.spawn(
+    [Transform, { ...transform2d(x, y), translation: [x, y, z] }],
+    [RigidBody2D],
+    [Collider2D, { shape: "box", layers }],
+  );
+
+test("2D queries see only 2D bodies, whatever their depth, and 3D queries only 3D ones", async () => {
+  const app = await started();
+  const boxes = [0, 3, 6].map((x, i) => box2d(app.world, x, 0, [5, -2, 0][i], 1 << i));
+  const solid = box(app.world, [0, 0, 0]);
+  app.step(1 / 60);
+  const pq = queries(app.world);
+
+  const hit = pq.raycast2d([-5, 0], [2, 0], 50);
+  expect(hit?.entity).toBe(boxes[0]);
+  expect(hit?.distance).toBeCloseTo(4.5, 4);
+  expect(hit?.point.map((x) => +x.toFixed(4))).toEqual([-0.5, 0]);
+  expect(hit?.normal.map((x) => Math.round(x))).toEqual([-1, 0]);
+  expect(pq.raycast2d([-5, 0], [1, 0], 50, { mask: 0b100 })?.entity).toBe(boxes[2]);
+  expect(pq.raycastAll2d([-5, 0], [1, 0], 50).map((h) => [h.entity, h.distance])).toEqual([
+    [boxes[0], expect.closeTo(4.5, 4)],
+    [boxes[1], expect.closeTo(7.5, 4)],
+    [boxes[2], expect.closeTo(10.5, 4)],
+  ]);
+  expect(pq.raycast([0, 0, 5], [0, 0, -1], 50)?.entity).toBe(solid);
+
+  const cast = pq.shapeCast2d(
+    { shape: "circle", radius: 0.5 },
+    { translation: [3, 5], angle: 0 },
+    [0, -1],
+    10,
+  );
+  expect(cast?.entity).toBe(boxes[1]);
+  expect(cast?.distance).toBeCloseTo(4, 2);
+  expect(cast?.normal.map((x) => Math.round(x))).toEqual([0, 1]);
+  expect(
+    pq.overlap2d(
+      {
+        shape: "polygon",
+        vertices: [
+          [0, 0],
+          [3, 0],
+          [3, 1],
+        ],
+      },
+      { translation: [0, 0], angle: 0 },
+    ),
+  ).toEqual(boxes.slice(0, 2));
+  expect(
+    pq.overlap2d({ shape: "box", halfExtents: [0.1, 0.1] }, { translation: [1.5, 0], angle: 0 }),
+  ).toEqual([]);
+  expect(pq.pointQuery2d([6.2, 0.3])).toEqual([boxes[2]]);
+  expect(pq.pointQuery([0, 0, 0])).toEqual([solid]);
 });
