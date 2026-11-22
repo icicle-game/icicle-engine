@@ -11,6 +11,15 @@ const config: ViteUserConfig = defineConfig({
           exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts"],
         },
       },
+      {
+        test: {
+          name: "gpu-node",
+          environment: "node",
+          // A native Dawn crash takes down one child process, not the runner.
+          pool: "forks",
+          include: ["packages/*/src/**/*.gpu.test.ts", "test/**/*.gpu.test.ts"],
+        },
+      },
     ],
   },
 });
