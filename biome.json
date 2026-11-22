@@ -88,6 +88,7 @@
                       "Field",
                       "Fields",
                       "JsonObject",
+                      "JsonValue",
                       "i32",
                       "Kind",
                       "Layout",

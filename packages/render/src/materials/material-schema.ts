@@ -4,6 +4,7 @@ import {
   f32,
   i32,
   type JsonObject,
+  type JsonValue,
   type Layout,
   u32,
   vec2f,
@@ -115,4 +116,13 @@ ${loads.join("")}  );
 }
 `;
   return { name: `${snakeCase(id)}_params`, edition: "2026_pre", modules: { "./lib.wesl": code } };
+}
+
+/** The value a Material gets for a param it leaves out. */
+export function defaultOf(field: Field<unknown>): JsonValue {
+  const { json } = field;
+  if (json.default !== undefined) return json.default;
+  if (Array.isArray(json.enum)) return json.enum[0] ?? null;
+  if (baseOf(field) === texture) return null;
+  return json.type === "array" ? Array<number>(Number(json.minItems)).fill(0) : 0;
 }
