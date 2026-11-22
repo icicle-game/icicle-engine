@@ -6,6 +6,16 @@
  */
 export interface InspectionMethods {
   "rpc.discover": { params: Record<never, never>; result: OpenRpcDocument };
+  /**
+   * Reads a read method that takes `since` (like `world.changes`) now, then again after every Step
+   * and write; each read that returns a non-empty list comes as an `rpc.notify` notification.
+   */
+  "rpc.subscribe": {
+    params: { method: string; params?: JsonObject | undefined };
+    /** `result` is the first read; the notifications continue from its cursor. */
+    result: { subscription: number; result: unknown };
+  };
+  "rpc.unsubscribe": { params: { subscription: number }; result: null };
   "log.read": {
     params: {
       /** A cursor from an earlier read; 0 by default. */
@@ -306,6 +316,13 @@ type Result<M> = M extends keyof InspectionMethods
     ? R
     : never
   : unknown;
+
+/** The params of an `rpc.notify` notification: a subscription's new read, or the error that ended it. */
+export interface RpcNotify {
+  readonly subscription: number;
+  readonly result?: unknown;
+  readonly error?: { readonly kind: string; readonly message: string };
+}
 
 /** Sends one JSON-RPC message and resolves to the response, or to nothing for notifications. */
 export type Send = (message: string) => Promise<string | undefined>;

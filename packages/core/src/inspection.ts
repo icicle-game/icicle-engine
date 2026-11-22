@@ -1,5 +1,11 @@
 import type { App } from "./app.ts";
 import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
+import {
+  type Connection,
+  type InspectionMethod,
+  InspectionMethodKind,
+  inspectionMethod,
+} from "./inspection-method.ts";
 import { logRead } from "./log.ts";
 import { MessageKind } from "./message.ts";
 import { entityCount, PerfCounterKind, perfRead } from "./perf.ts";
@@ -12,61 +18,21 @@ import {
   type ScheduleReport,
   type Send,
 } from "./protocol-client.ts";
-import { closest, defineKind, type Kind } from "./registry.ts";
+import { closest, type Kind } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { sceneMethods } from "./scene.ts";
-import { type Schema, schema } from "./schema.ts";
+import { schema } from "./schema.ts";
+import { pollSubscriptions, subscribe, unsubscribe } from "./subscription.ts";
 import { worldMethods } from "./world-methods.ts";
 
-/** What calling a method may do: read state, write World or asset data, or control how the App runs. */
-export type Effect = "read" | "write" | "control";
-
-/** One operation of the Inspection Protocol; its id is the method name. */
-export interface InspectionMethod<P = never, R = unknown> {
-  /** `<Namespace>.<snake_case>`, like `world.get_components`. */
-  readonly id: string;
-  readonly summary: string;
-  readonly effect: Effect;
-  /** Named params, so always an object Schema. */
-  readonly params: Schema<P>;
-  readonly result: Schema<R>;
-  /** Runs on the App Thread between Steps with params that match `params`. */
-  handle(params: P, app: App): R | Promise<R>;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: a method of any params and result.
-type AnyMethod = InspectionMethod<any, unknown>;
-
+export {
+  type Connection,
+  type Effect,
+  type InspectionMethod,
+  InspectionMethodKind,
+  inspectionMethod,
+} from "./inspection-method.ts";
 export { closest } from "./registry.ts";
-
-export const InspectionMethodKind: Kind<AnyMethod> = defineKind<AnyMethod>(
-  "icicle.inspection_method",
-  {
-    verbs: ["add", "replace"],
-    check({ id, params }) {
-      if (!/^[a-z][a-z0-9]*\.[a-z][a-z0-9_]*$/.test(id)) {
-        return "method names look like <Namespace>.<snake_case>, such as world.get_components";
-      }
-      if (params.json.type !== "object") return "its params must be an object Schema";
-      return undefined;
-    },
-    // Callers of the method keep working only if what they send and get back is unchanged.
-    checkReplace(old, next) {
-      if (next.effect !== old.effect) return `its effect must stay ${old.effect}`;
-      const same = (a: Schema<unknown>, b: Schema<unknown>) =>
-        JSON.stringify(a.json) === JSON.stringify(b.json);
-      if (!same(old.params, next.params) || !same(old.result, next.result)) {
-        return "its params and result Schemas must stay the same";
-      }
-      return undefined;
-    },
-  },
-);
-
-/** Infers a method's params and result types from its Schemas. */
-export function inspectionMethod<P, R>(method: InspectionMethod<P, R>): InspectionMethod<P, R> {
-  return method;
-}
 
 /** The Inspection Protocol itself; an App answers requests only when it has this Plugin. */
 export const InspectionPlugin: Plugin = definePlugin({
@@ -82,6 +48,8 @@ export const InspectionPlugin: Plugin = definePlugin({
       registrySchema,
       registryReport,
       scheduleReport,
+      subscribe,
+      unsubscribe,
       ...worldMethods,
       ...sceneMethods,
     ]) {
@@ -136,6 +104,8 @@ const appInfo = inspectionMethod({
 export interface ServeOptions {
   /** Refuses `write` and `control` methods with `icicle.forbidden`. */
   readonly readOnly?: boolean;
+  /** Sends this client one JSON-RPC notification; without it, the client cannot `rpc.subscribe`. */
+  readonly notify?: (message: string) => void;
 }
 
 const schemas = schema.raw<Record<string, JsonObject>>({
@@ -188,7 +158,7 @@ const scheduleReport: InspectionMethod<Record<never, never>, ScheduleReport> = {
 };
 
 /** Answers JSON-RPC 2.0 messages for `app`; every transport passes its messages through this. */
-export function serveInspection(app: App, { readOnly = false }: ServeOptions = {}): Send {
+export function serveInspection(app: App, { readOnly = false, notify }: ServeOptions = {}): Send {
   const entries = app.registry.entries(InspectionMethodKind);
   if (!entries.some((e) => e.plugin === InspectionPlugin.name)) {
     throw new Error(
@@ -196,6 +166,10 @@ export function serveInspection(app: App, { readOnly = false }: ServeOptions = {
     );
   }
   const methods = new Map(entries.map((e) => [e.id, e.value]));
+  const connection: Connection = {
+    notify:
+      notify && ((method, params) => notify(JSON.stringify({ jsonrpc: "2.0", method, params }))),
+  };
 
   const call = async (method: string, params: unknown): Promise<unknown> => {
     if (app.stepping) {
@@ -223,11 +197,13 @@ export function serveInspection(app: App, { readOnly = false }: ServeOptions = {
       throw new IcicleError("icicle.invalid_params", message, { path: mismatch.path });
     }
     try {
-      return (await m.handle(params, app)) ?? null;
+      return (await m.handle(params, app, connection)) ?? null;
     } catch (e) {
       if (e instanceof IcicleError) throw e;
       const message = `Method "${method}" failed: ${e instanceof Error ? e.message : String(e)}`;
       throw new IcicleError("icicle.method_failed", message);
+    } finally {
+      if (m.effect !== "read") pollSubscriptions(app);
     }
   };
 

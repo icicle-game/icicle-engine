@@ -1,0 +1,116 @@
+import { expect, test } from "vitest";
+import { createApp } from "./app.ts";
+import { ComponentKind, component, f32 } from "./component.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
+import { definePlugin } from "./plugin.ts";
+import { createInspectionClient } from "./protocol-client.ts";
+import { query, write } from "./query.ts";
+import { Update } from "./schedule.ts";
+import { system } from "./system.ts";
+
+const Health = component("game.Health", 1, { hp: f32 });
+const Poison = component("game.Poison", 1, { dose: f32 });
+const poison = system("game.poison", { q: query([write(Poison)]) }, ({ q }) =>
+  q.forEach((p) => {
+    p.dose += 1;
+  }),
+);
+const game = definePlugin({
+  name: "game",
+  build: (app) =>
+    void app.add(ComponentKind, Health).add(ComponentKind, Poison).addSystems(Update, [poison]),
+});
+
+async function start() {
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  /** A client whose notifications land in `inbox`, parsed. */
+  const pushing = () => {
+    const inbox: { method: string; params: Record<string, unknown> }[] = [];
+    const client = createInspectionClient(
+      serveInspection(app, { notify: (message) => inbox.push(JSON.parse(message)) }),
+    );
+    return { client, inbox };
+  };
+  return { app, pushing, other: createInspectionClient(serveInspection(app)) };
+}
+
+test("a subscriber to world.changes is notified once of another client's spawn, and not after unsubscribing", async () => {
+  const { app, pushing, other } = await start();
+  const { client, inbox } = pushing();
+  const { subscription } = await client.call("rpc.subscribe", { method: "world.changes" });
+
+  const spawned = await other.call("world.spawn_entity", { components: { "game.Health": {} } });
+  app.step(1 / 60);
+  expect(inbox).toEqual([
+    {
+      jsonrpc: "2.0",
+      method: "rpc.notify",
+      params: {
+        subscription,
+        result: {
+          cursor: spawned.cursor,
+          structural: [{ kind: "spawn", entity: spawned.entity, components: ["game.Health"] }],
+          changed: [{ entity: spawned.entity, components: ["game.Health"] }],
+        },
+      },
+    },
+  ]);
+
+  await client.call("rpc.unsubscribe", { subscription });
+  await other.call("world.spawn_entity", { components: { "game.Health": {} } });
+  app.step(1 / 60);
+  expect(inbox).toHaveLength(1);
+});
+
+test("a subscriber hears of a System's writes after each Step, filtered by the params it gave", async () => {
+  const { app, pushing, other } = await start();
+  const { entity } = await other.call("world.spawn_entity", {
+    components: { "game.Health": {}, "game.Poison": {} },
+  });
+  const { client, inbox } = pushing();
+  const { subscription, result } = await client.call("rpc.subscribe", {
+    method: "world.changes",
+    params: { components: ["game.Poison"] },
+  });
+  expect(result).toMatchObject({ structural: [], changed: [] });
+
+  app.step(1 / 60);
+  app.step(1 / 60);
+  expect(inbox.map((n) => n.params)).toEqual([
+    {
+      subscription,
+      result: expect.objectContaining({ changed: [{ entity, components: ["game.Poison"] }] }),
+    },
+    {
+      subscription,
+      result: expect.objectContaining({ changed: [{ entity, components: ["game.Poison"] }] }),
+    },
+  ]);
+});
+
+test("only a client that can be pushed to subscribes, to a read method with since, and unsubscribes only its own", async () => {
+  const { pushing, other } = await start();
+  await expect(other.call("rpc.subscribe", { method: "world.changes" })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  const { client } = pushing();
+  await expect(client.call("rpc.subscribe", { method: "world.chnages" })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "method",
+    candidates: ["world.changes"],
+  });
+  await expect(client.call("rpc.subscribe", { method: "world.hash" })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "method",
+  });
+  await expect(
+    client.call("rpc.subscribe", { method: "world.changes", params: { since: 3 } }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "params.since" });
+
+  const { subscription } = await client.call("rpc.subscribe", { method: "log.read" });
+  await expect(pushing().client.call("rpc.unsubscribe", { subscription })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "subscription",
+  });
+});
