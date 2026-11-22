@@ -1,0 +1,260 @@
+import {
+  type AnyComponent,
+  type Component,
+  ComponentKind,
+  type ComponentValue,
+  type Entity,
+  type ObjectComponent,
+  type Words,
+} from "./component.ts";
+import type { Registry } from "./registry.ts";
+
+export interface WorldOptions {
+  /** Rows per Chunk; a power of two. */
+  readonly chunkRows?: number;
+  /** Bytes per Page; a Chunk larger than this gets a Page of its own size. */
+  readonly pageBytes?: number;
+}
+
+/** One Component's column in a Chunk: views over its words, row 0 first. */
+export interface Column extends Words {
+  /** Words per row. */
+  readonly stride: number;
+  /** Word offset of each field within a row. */
+  readonly at: Readonly<Record<string, number>>;
+}
+
+/** A fixed number of rows of one Archetype; rows below `length` are live. */
+export interface Chunk {
+  readonly length: number;
+  /** The Entity in each row. */
+  readonly entities: Float64Array;
+  /** Undefined when the Archetype lacks the Component or it is a Tag. */
+  column(c: Component): Column | undefined;
+}
+
+export interface Archetype {
+  /** In registration order. */
+  readonly components: readonly AnyComponent[];
+  has(c: AnyComponent): boolean;
+  /** In allocation order. */
+  readonly chunks: readonly Chunk[];
+}
+
+/** A Component to add and its value; omitted fields are zero. */
+export type Init<C extends AnyComponent = AnyComponent> = C extends Component
+  ? readonly [C, Partial<ComponentValue<C>>?]
+  : C extends ObjectComponent<infer T>
+    ? readonly [C, T?]
+    : never;
+
+/** Entities and their Components; this API changes structure directly and runs between Steps. */
+export interface World {
+  spawn(...components: Init[]): Entity;
+  get<C extends Component>(e: Entity, c: C): ComponentValue<C> | undefined;
+  get<T>(e: Entity, c: ObjectComponent<T>): T | undefined;
+  /** Iteration order: Archetype creation, then Chunk allocation, then row. */
+  readonly archetypes: readonly Archetype[];
+}
+
+interface Info {
+  readonly c: AnyComponent;
+  readonly dense: number;
+  /** Words per row; zero for Tags and Object Components. */
+  readonly stride: number;
+  readonly at: Readonly<Record<string, number>>;
+}
+
+interface Page {
+  readonly buffer: ArrayBuffer;
+  top: number;
+}
+
+interface ChunkData extends Chunk {
+  length: number;
+  readonly id: number;
+  /** By Archetype slot. */
+  readonly columns: readonly (Column | undefined)[];
+  readonly objects: readonly (unknown[] | undefined)[];
+}
+
+interface ArchetypeData extends Archetype {
+  readonly key: string;
+  readonly infos: readonly Info[];
+  readonly slots: ReadonlyMap<AnyComponent, number>;
+  /** Byte offset of each slot's column within a Chunk. */
+  readonly offsets: readonly number[];
+  readonly bytes: number;
+  readonly chunks: ChunkData[];
+}
+
+const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
+const INDEX = 2 ** 32;
+/** Location table words per Entity index: generation, Archetype, Chunk, row. */
+const LOC = 4;
+
+export function createWorld(registry: Registry, options: WorldOptions = {}): World {
+  const rows = options.chunkRows ?? 256;
+  const pageBytes = options.pageBytes ?? 2 ** 20;
+
+  const infos = new Map<AnyComponent, Info>();
+  registry.entries(ComponentKind).forEach(({ value: c }, dense) => {
+    const at: Record<string, number> = {};
+    if (!c.object)
+      for (const [name, bytes] of Object.entries(c.layout.offsets)) at[name] = bytes / 4;
+    infos.set(c, { c, dense, stride: c.object ? 0 : c.layout.size / 4, at });
+  });
+  const infoOf = (c: AnyComponent): Info => {
+    const info = infos.get(c);
+    if (!info) throw new Error(`Component "${c.id}" is not registered.`);
+    return info;
+  };
+
+  const pages: Page[] = [];
+  const allocate = (bytes: number): [Page, number] => {
+    for (const page of pages) {
+      if (page.top + bytes <= page.buffer.byteLength) {
+        page.top += bytes;
+        return [page, page.top - bytes];
+      }
+    }
+    const page = { buffer: new ArrayBuffer(Math.max(pageBytes, bytes)), top: bytes };
+    pages.push(page);
+    return [page, 0];
+  };
+
+  const locPages: Uint32Array[] = [];
+  const perLocPage = pageBytes / 4 / LOC;
+  const loc = (index: number): [Uint32Array, number] => {
+    const page = Math.floor(index / perLocPage);
+    while (locPages.length <= page) locPages.push(new Uint32Array(allocate(pageBytes)[0].buffer));
+    return [locPages[page] as Uint32Array, (index % perLocPage) * LOC];
+  };
+  let indices = 0;
+
+  const chunkTable: ChunkData[] = [];
+  const archetypes: ArchetypeData[] = [];
+  const byKey = new Map<string, ArchetypeData>();
+  const archetypeOf = (members: readonly Info[]): ArchetypeData => {
+    const sorted = [...new Set(members)].sort((a, b) => a.dense - b.dense);
+    const key = sorted.map((i) => i.dense).join(",");
+    const found = byKey.get(key);
+    if (found) return found;
+    const offsets: number[] = [];
+    let end = rows * 8;
+    for (const info of sorted) {
+      end = roundUp(16, end);
+      offsets.push(end);
+      end += rows * info.stride * 4;
+    }
+    const slots = new Map(sorted.map((info, slot) => [info.c, slot]));
+    const archetype: ArchetypeData = {
+      key,
+      infos: sorted,
+      slots,
+      offsets,
+      bytes: roundUp(16, end),
+      components: sorted.map((i) => i.c),
+      has: (c) => slots.has(c),
+      chunks: [],
+    };
+    archetypes.push(archetype);
+    byKey.set(key, archetype);
+    return archetype;
+  };
+
+  const newChunk = (archetype: ArchetypeData): ChunkData => {
+    const [page, offset] = allocate(archetype.bytes);
+    const { buffer } = page;
+    const columns = archetype.infos.map((info, slot) => {
+      if (info.stride === 0) return undefined;
+      const start = offset + (archetype.offsets[slot] as number);
+      const words = rows * info.stride;
+      return {
+        f32: new Float32Array(buffer, start, words),
+        u32: new Uint32Array(buffer, start, words),
+        i32: new Int32Array(buffer, start, words),
+        stride: info.stride,
+        at: info.at,
+      };
+    });
+    const objects = archetype.infos.map((info) =>
+      info.c.object ? new Array<unknown>(rows) : undefined,
+    );
+    const chunk: ChunkData = {
+      length: 0,
+      id: chunkTable.length,
+      entities: new Float64Array(buffer, offset, rows),
+      columns,
+      objects,
+      column: (c) => {
+        const slot = archetype.slots.get(c);
+        return slot === undefined ? undefined : columns[slot];
+      },
+    };
+    chunkTable.push(chunk);
+    archetype.chunks.push(chunk);
+    return chunk;
+  };
+
+  const write = (chunk: ChunkData, row: number, slot: number, info: Info, value: unknown): void => {
+    const objects = chunk.objects[slot];
+    if (objects) {
+      objects[row] = value;
+      return;
+    }
+    const column = chunk.columns[slot];
+    if (!column || info.c.object) return;
+    const base = row * column.stride;
+    column.u32.fill(0, base, base + column.stride);
+    for (const [name, field] of Object.entries(info.c.fields)) {
+      const v = (value as Record<string, unknown> | undefined)?.[name];
+      if (v !== undefined) field.write(column, base + (info.at[name] as number), v);
+    }
+  };
+
+  const read = (chunk: ChunkData, row: number, slot: number, info: Info): unknown => {
+    const objects = chunk.objects[slot];
+    if (objects) return objects[row];
+    const value: Record<string, unknown> = {};
+    const column = chunk.columns[slot];
+    if (!column || info.c.object) return value;
+    const base = row * column.stride;
+    for (const [name, field] of Object.entries(info.c.fields)) {
+      value[name] = field.read(column, base + (info.at[name] as number));
+    }
+    return value;
+  };
+
+  const locate = (e: Entity): [ArchetypeData, ChunkData, number] => {
+    const [words, at] = loc(e % INDEX);
+    const chunk = chunkTable[words[at + 2] as number] as ChunkData;
+    return [archetypes[words[at + 1] as number] as ArchetypeData, chunk, words[at + 3] as number];
+  };
+
+  return {
+    archetypes,
+    spawn(...inits) {
+      const archetype = archetypeOf(inits.map(([c]) => infoOf(c)));
+      const index = indices++;
+      const [words, at] = loc(index);
+      const e = index + (words[at] as number) * INDEX;
+      const last = archetype.chunks.at(-1);
+      const chunk = last && last.length < rows ? last : newChunk(archetype);
+      const row = chunk.length++;
+      chunk.entities[row] = e;
+      words.set([archetypes.indexOf(archetype), chunk.id, row], at + 1);
+      for (const [c, value] of inits) {
+        const slot = archetype.slots.get(c) as number;
+        write(chunk, row, slot, archetype.infos[slot] as Info, value);
+      }
+      return e;
+    },
+    get(e: Entity, c: AnyComponent) {
+      const [archetype, chunk, row] = locate(e);
+      const slot = archetype.slots.get(c);
+      if (slot === undefined) return undefined;
+      return read(chunk, row, slot, archetype.infos[slot] as Info);
+    },
+  } as World;
+}
