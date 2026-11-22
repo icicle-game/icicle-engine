@@ -6,6 +6,7 @@ import {
   FixedUpdate,
   loadScene,
   readMessages,
+  res,
   SystemKind,
   saveScene,
   system,
@@ -29,6 +30,7 @@ import {
   Gravity,
   PhysicsHandle,
   PhysicsPlugin,
+  PhysicsQueries,
   PhysicsSet,
   PhysicsSettings,
   RigidBody,
@@ -219,4 +221,40 @@ test("collisions the Backend reports at writeback reach gameplay as CollisionSta
     { a: 1, b: 2, point: [0, 0.5, 0], normal: [0, 1, 0], flags: 0 },
     { a: 3, b: 4, flags: 1 },
   ]);
+});
+
+test("the Backend inserts PhysicsQueries at start; Systems that use it run on the App Thread", async () => {
+  const backend = definePlugin({
+    name: "acme.physics",
+    provides: "icicle.physics",
+    requires: [PhysicsPlugin],
+    build() {},
+    start({ world }) {
+      const raycast: PhysicsQueries["raycast"] = (origin, dir, maxDistance, filter) =>
+        filter?.mask === 0
+          ? null
+          : { entity: 5, distance: maxDistance / 2, point: origin, normal: dir };
+      world.insertResource(PhysicsQueries, { raycast } as PhysicsQueries);
+    },
+  });
+  const hits: unknown[] = [];
+  const game = definePlugin({
+    name: "game",
+    requires: [backend],
+    build(app) {
+      const aim = system("game.aim", { pq: res(PhysicsQueries) }, ({ pq }) => {
+        hits.push(
+          pq.raycast([0, 1, 0], [0, 0, -1], 50),
+          pq.raycast([0, 1, 0], [0, 0, -1], 50, { mask: 0 }),
+        );
+      });
+      app.addSystems(Update, [aim]);
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  app.step(1 / 60);
+  expect(hits).toEqual([{ entity: 5, distance: 25, point: [0, 1, 0], normal: [0, 0, -1] }, null]);
+  const update = app.scheduleReport().schedules.find((s) => s.id === Update);
+  expect(update?.systems.find((s) => s.id === "game.aim")?.pinned).toBe(true);
 });
