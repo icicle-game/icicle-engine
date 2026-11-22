@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AssetSource } from "@icicle-engine/core";
 
 /** An Asset Source over a directory, mounted at the root; it reads and writes only inside `root`. */
@@ -22,5 +22,9 @@ export function fileAssetSource(id: string, root: string): AssetSource {
       await mkdir(dirname(file), { recursive: true });
       await writeFile(file, bytes);
     },
+    list: async () =>
+      (await readdir(root, { recursive: true, withFileTypes: true }))
+        .filter((e) => e.isFile())
+        .map((e) => relative(root, join(e.parentPath, e.name)).split(sep).join("/")),
   };
 }

@@ -30,6 +30,8 @@ export interface AssetSource {
   readonly prefix: string;
   read(path: string): Promise<Uint8Array>;
   write?(path: string, bytes: Uint8Array): Promise<void>;
+  /** Every file's path, relative to the prefix. */
+  list?(): Promise<string[]>;
 }
 
 export const AssetKindKind: Kind<AssetKind> = defineKind<AssetKind>("icicle.assetKind", {
@@ -91,14 +93,22 @@ export function memoryAssetSource(
   files: Readonly<Record<string, Uint8Array | string>>,
   prefix = "",
 ): AssetSource {
+  const held = new Map(
+    Object.entries(files).map(([path, file]) => [
+      path,
+      typeof file === "string" ? new TextEncoder().encode(file) : file.slice(),
+    ]),
+  );
   return {
     id,
     prefix,
     read: async (path) => {
-      const file = files[path];
+      const file = held.get(path);
       if (file === undefined) throw new Error(`No file "${path}".`);
-      return typeof file === "string" ? new TextEncoder().encode(file) : file.slice();
+      return file.slice();
     },
+    write: async (path, bytes) => void held.set(path, bytes.slice()),
+    list: async () => [...held.keys()],
   };
 }
 
@@ -130,6 +140,12 @@ export interface Assets {
 export interface AssetStore extends Assets {
   /** Validates a reference against the registered Asset Kinds and returns its canonical form. */
   canonical(ref: string): string;
+  /** The reference of each Handle, at index Handle - 1. */
+  refs(): readonly string[];
+  /** The Asset Paths of the source files under `prefix`, sorted. */
+  list(prefix: string): Promise<string[]>;
+  /** Writes a source file through the Asset Source that mounts it; a RangeError when none can. */
+  write(path: string, bytes: Uint8Array): Promise<void>;
   /** Applies finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: "loaded" | "failed" | "reloaded" }[];
 }
@@ -172,9 +188,11 @@ export function createAssets(registry: Registry): AssetStore {
     if (!k) throw new RangeError(`"${ref}" names no registered Asset Kind "${kind}".`);
     return { kind: k, path, ref: `${kind}:${path}` };
   };
+  const mount = (file: string): AssetSource | undefined =>
+    sources.find((s) => file.startsWith(s.prefix));
   const read = async (path: string): Promise<Uint8Array> => {
     const file = path.split("#", 1)[0] as string;
-    const source = sources.find((s) => file.startsWith(s.prefix));
+    const source = mount(file);
     if (!source) throw new Error(`No Asset Source mounts "${file}".`);
     return source.read(file.slice(source.prefix.length));
   };
@@ -246,6 +264,21 @@ export function createAssets(registry: Registry): AssetStore {
     },
     get: (handle) => entryOf(handle).data,
     canonical: (ref) => parse(ref).ref,
+    refs: () => entries.map((e) => e.ref),
+    async list(prefix) {
+      const lists = await Promise.all(
+        sources.map(async (s) => (await s.list?.())?.map((path) => s.prefix + path) ?? []),
+      );
+      // A source's file under a longer prefix than its own is shadowed by that prefix's source.
+      return lists
+        .flatMap((paths, i) => paths.filter((p) => p.startsWith(prefix) && mount(p) === sources[i]))
+        .sort();
+    },
+    async write(path, bytes) {
+      const source = mount(path);
+      if (!source?.write) throw new RangeError(`No writable Asset Source mounts "${path}".`);
+      await source.write(path.slice(source.prefix.length), bytes);
+    },
     apply() {
       const events: ReturnType<AssetStore["apply"]> = [];
       let kept = 0;

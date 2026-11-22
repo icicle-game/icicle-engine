@@ -1,4 +1,5 @@
 import type { App } from "./app.ts";
+import { assetMethods } from "./asset-methods.ts";
 import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
 import {
   type Connection,
@@ -52,6 +53,7 @@ export const InspectionPlugin: Plugin = definePlugin({
       unsubscribe,
       ...worldMethods,
       ...sceneMethods,
+      ...assetMethods,
     ]) {
       app.add(InspectionMethodKind, m);
     }

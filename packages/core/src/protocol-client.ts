@@ -114,6 +114,28 @@ export interface InspectionMethods {
     /** The spawned Entities in file order. */
     result: { entities: number[] };
   };
+  "asset.list": {
+    /** Lists every file by default. */
+    params: { prefix?: string | undefined };
+    result: { paths: string[] };
+  };
+  "asset.info": {
+    /** A reference string, `"<Asset Kind>:<Asset Path>"`. */
+    params: { ref: string };
+    result: {
+      /** The canonical reference string. */
+      ref: string;
+      handle: number;
+      state: "loading" | "ready" | "failed" | "released";
+      error?: string | undefined;
+    };
+  };
+  "asset.reload": { params: { ref: string }; result: { handle: number } };
+  "asset.write": {
+    /** A file's Asset Path, and its contents: JSON, written indented, or base64 bytes. */
+    params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };
+    result: null;
+  };
 }
 
 /**

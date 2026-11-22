@@ -18,6 +18,14 @@ test("reads and writes files under its root", async () => {
   expect([...(await source.read("dir/b.bin"))]).toEqual([1, 2, 3]);
 });
 
+test("lists every file under its root by forward-slash path", async () => {
+  const root = await tempRoot();
+  const source = fileAssetSource("game.files", root);
+  await source.write?.("a.txt", new Uint8Array());
+  await source.write?.("dir/sub/b.png", new Uint8Array());
+  expect((await source.list?.())?.sort()).toEqual(["a.txt", "dir/sub/b.png"]);
+});
+
 test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
   "refuses %j, which is outside its root",
   async (path) => {
