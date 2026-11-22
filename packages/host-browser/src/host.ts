@@ -44,6 +44,7 @@ export function browserHost(
     };
   };
   return {
+    name: "browser",
     sharedMemory: isolated,
     threads,
     // Atomics.wait needs a SharedArrayBuffer.

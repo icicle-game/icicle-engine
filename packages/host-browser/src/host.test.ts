@@ -8,6 +8,7 @@ test("without cross-origin isolation the Host has no shared memory and cannot bl
     Worker: class {},
   };
   expect(browserHost(scope)).toEqual({
+    name: "browser",
     sharedMemory: false,
     threads: true,
     canBlock: false,
