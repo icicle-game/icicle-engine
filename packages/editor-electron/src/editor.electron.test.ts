@@ -477,7 +477,8 @@ describe("the viewport", () => {
     });
     await expect.poll(async () => (await sizes()).panel).not.toEqual(before.panel);
     const { panel } = await sizes();
-    await expect.poll(async () => (await sizes()).window).toEqual(panel);
+    // The resize waits for the panel to settle, then takes a Step, which is slow on a CPU adapter.
+    await expect.poll(async () => (await sizes()).window, { timeout: 20_000 }).toEqual(panel);
   });
 });
 
