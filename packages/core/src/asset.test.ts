@@ -11,6 +11,7 @@ import {
 } from "./asset.ts";
 import { array, ComponentKind, component, jsonSchema } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
+import { ResourceKind, resource } from "./resource.ts";
 import { loadScene, SceneError, saveScene, worldHash } from "./scene.ts";
 import { First } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
@@ -151,6 +152,22 @@ test("Scenes hold reference strings, which load back as Handles", async () => {
   expect(other.world.get(e as number, Label)).toEqual({ text: 2, more: [0, 2] });
   expect(other.assets.info(2).ref).toBe("game.text:a.txt");
   expect(worldHash(other.world).hash).toBe(worldHash(app.world).hash);
+});
+
+test("a Resource's asset field round-trips through a Scene", async () => {
+  const Theme = resource("game.Theme", 1, { font: asset("game.text") });
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(AssetKindKind, text).add(ResourceKind, Theme);
+    },
+  });
+  const [a, b] = [createApp({ plugins: [game] }), createApp({ plugins: [game] })];
+  b.assets.load("game.text:other.txt");
+  a.world.insertResource(Theme, { font: a.assets.load("game.text:font.txt") });
+  loadScene(b.world, saveScene(a.world).scene);
+  expect(b.assets.info(b.world.resource(Theme).font).ref).toBe("game.text:font.txt");
+  expect(worldHash(b.world).hash).toBe(worldHash(a.world).hash);
 });
 
 test("the World Hash counts an Asset by its reference, not its Handle", async () => {

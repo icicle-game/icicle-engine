@@ -226,8 +226,8 @@ export function createAssets(registry: Registry): AssetStore {
       return entry.handle;
     },
     reload(ref) {
-      const [entry, fresh] = bind(ref);
-      request(entry, !fresh && entry.state !== "released");
+      const [entry] = bind(ref);
+      request(entry, entry.state === "ready" || entry.state === "failed");
       return entry.handle;
     },
     release(ref) {
@@ -286,4 +286,4 @@ export const applyAssetLoads: System = system(
   ({ assets, events }) => {
     for (const e of assets.apply()) events.write(e);
   },
-) as System;
+);

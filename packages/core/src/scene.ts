@@ -481,7 +481,7 @@ export function loadScene(
   }
   const spawned: Entity[] = [];
   /** The value to write: Entities and Assets resolved to this World's. */
-  const resolve = (c: AnyComponent, value: unknown) =>
+  const resolve = (c: AnyComponent | AnyResource, value: unknown) =>
     c.object
       ? value
       : Object.fromEntries(
@@ -502,7 +502,7 @@ export function loadScene(
     for (const [c, value] of later)
       w.insert(spawned[i] as Entity, c as Component, resolve(c, value) as never);
   });
-  for (const [r, value] of values) w.insertResource(r as never, value as never);
+  for (const [r, value] of values) w.insertResource(r as never, resolve(r, value) as never);
   return spawned;
 }
 
