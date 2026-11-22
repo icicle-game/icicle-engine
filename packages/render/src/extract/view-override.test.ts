@@ -10,6 +10,7 @@ import { expect, test } from "vitest";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { MeshExtract, MeshRenderer, MeshRendererPlugin } from "./mesh-renderer.ts";
+import { Sprite, SpritePlugin, SpritePool } from "./sprites.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
 
 /** Mesh handle 7: a box from (0, -1, 0) to (2, 1, 0.5). */
@@ -54,5 +55,35 @@ test("render.bounds is the world AABB around the resident Meshes of the given En
     max: [7, 4, 1],
   });
   expect(await client.call("render.bounds", { entities: [unloaded, world.spawn()] })).toBeNull();
+  await app.dispose();
+});
+
+test("render.bounds is the world AABB around the quads of the given Sprites", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, SpritePlugin, ViewOverridePlugin] });
+  await app.start();
+  const { world } = app;
+  (world.resource(SpritePool) as SpritePool).textureSize = (texture) =>
+    texture === 3 ? [4, 2] : [0, 0];
+  // 2 m by 1 m pivoting a quarter along its top edge, scaled by 2, turned 90° about +Z, moved 5 m along +X.
+  const turned = world.spawn(
+    [Sprite, { size: [2, 1], anchor: [0.25, 1] }],
+    [GlobalTransform, { matrix: [0, -2, 0, 5, 2, 0, 0, 0, 0, 0, 2, 0] }],
+  );
+  // Sized by half of its 4 m by 2 m Texture, centered on (0, 0, -1).
+  world.spawn(
+    [SceneId, "behind"],
+    [Sprite, { texture: 3, rect: [0, 0, 0.5, 0.5] }],
+    [GlobalTransform, { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1] }],
+  );
+  const client = createInspectionClient(serveInspection(app));
+
+  expect(await client.call("render.bounds", { entities: [turned] })).toEqual({
+    min: [5, -1, 0],
+    max: [7, 3, 0],
+  });
+  expect(await client.call("render.bounds", { entities: [turned, "behind"] })).toEqual({
+    min: [-1, -1, -1],
+    max: [7, 3, 0],
+  });
   await app.dispose();
 });
