@@ -1,4 +1,11 @@
-import { AppBuildError, createRegistryBuilder, enumOf, f32, vec3f } from "@icicle-engine/core";
+import {
+  AppBuildError,
+  createRegistryBuilder,
+  enumOf,
+  type Fields,
+  f32,
+  vec3f,
+} from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import {
   defineShadingModel,
@@ -26,7 +33,7 @@ function replaceHair(replacement: ShadingModel) {
 }
 
 test("a Shading Model is replaced by id with one whose Material Schema keeps every param", () => {
-  const brighter = defineShadingModel({
+  const brighter = defineShadingModel<Fields>({
     ...hair,
     shader: { library, module: "game::hair" },
     schema: { ...hair.schema, sparkle: vec3f },
@@ -39,7 +46,7 @@ test("a Shading Model is replaced by id with one whose Material Schema keeps eve
 });
 
 test("a replacement that would break existing Materials is rejected with every reason", () => {
-  const broken = defineShadingModel({
+  const broken = defineShadingModel<Fields>({
     ...hair,
     version: 2,
     schema: { shift: vec3f, highlight: enumOf("double", "single") },
@@ -53,7 +60,7 @@ test("a replacement that would break existing Materials is rejected with every r
       'param "shift" is vec3f instead of f32; param "highlight" changes its enum values; ' +
       'it lacks switch "anisotropic"; it lacks shading function "coverage".',
   );
-  expect(replaceHair(defineShadingModel({ ...hair, schema: { shift: f32 } }))).toThrow(
+  expect(replaceHair(defineShadingModel<Fields>({ ...hair, schema: { shift: f32 } }))).toThrow(
     'it lacks param "highlight"',
   );
 });

@@ -6,7 +6,7 @@ export {
   type RenderState,
   readMaterial,
 } from "./materials/material.ts";
-export { type MaterialPass, MaterialPassKind } from "./materials/material-pass.ts";
+export { drawBucket, type MaterialPass, MaterialPassKind } from "./materials/material-pass.ts";
 export {
   type MaterialParams,
   type ParamOptions,

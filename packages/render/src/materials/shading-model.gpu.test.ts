@@ -1,4 +1,4 @@
-import { enumOf, f32, i32, vec2f, vec3f, vec4u } from "@icicle-engine/core";
+import { enumOf, type Fields, f32, i32, vec2f, vec3f, vec4u } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { defineShadingModel, param, ShaderLibraries, texture } from "../index.ts";
 
@@ -104,7 +104,7 @@ import acme_hair_params::load;
 });
 
 test("a Shading Model without params still gets a Params module that compiles", async () => {
-  const bare = defineShadingModel({ ...model, id: "acme.bare", schema: {} });
+  const bare = defineShadingModel<Fields>({ ...model, id: "acme.bare", schema: {} });
   const libraries = new ShaderLibraries();
   libraries.register(bare.params);
   libraries.register({

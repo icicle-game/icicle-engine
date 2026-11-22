@@ -1,6 +1,12 @@
 import { defineKind, type Fields, type Kind, type Layout, layoutOf } from "@icicle-engine/core";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
-import { baseOf, paramsLibrary, snakeCase, wgslTypeOf } from "./material-schema.ts";
+import {
+  baseOf,
+  type MaterialParams,
+  paramsLibrary,
+  snakeCase,
+  wgslTypeOf,
+} from "./material-schema.ts";
 
 export interface ShadingModelOptions<S extends Fields> {
   /** `<namespace>.<name>`, e.g. `icicle.pbr`. */
@@ -14,6 +20,8 @@ export interface ShadingModelOptions<S extends Fields> {
   readonly switches?: readonly string[];
   /** Optional shading functions the module defines, such as `coverage` or `deform`. */
   readonly functions?: readonly string[];
+  /** Whether a Material with these params takes part in a Material Pass; all do when left out. */
+  participates?(pass: string, params: MaterialParams<S>): boolean;
 }
 
 export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOptions<S> {
