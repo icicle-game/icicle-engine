@@ -176,11 +176,23 @@ describe("errors nothing catches in an App's Workers", () => {
     });
   });
 
-  // Last: it leaves the App paused.
+  // It leaves the App paused, with the fault Entity still there.
+  let unfinished: number;
   test("when a Task Pool Worker cannot finish its task, the App pauses with an error naming the System and the Worker instead of hanging", async () => {
-    await fault("TaskFault", FaultKind.throwNonError);
+    unfinished = (await fault("TaskFault", FaultKind.throwNonError)).entity;
     const reason =
       'The Driver paused: a Step failed: System "faults.task" failed on Task Pool Worker 1: undefined';
+    await logged(new RegExp(`^${reason.replace(/[.()]/g, "\\$&")}$`));
+    expect(await app()).toMatchObject({ status: "paused", lastError: reason });
+  });
+
+  // Last: the App's only Task Pool Worker is gone for good.
+  test("when a Task Pool Worker calls close(), the App pauses with an error naming the System and the Worker instead of hanging", async () => {
+    await rpc("world.despawn_entity", { entity: unfinished });
+    await fault("TaskFault", FaultKind.exit);
+    await rpc("app.resume");
+    const reason =
+      'The Driver paused: a Step failed: System "faults.task" failed: Task Pool Worker 1 died: it called close()';
     await logged(new RegExp(`^${reason.replace(/[.()]/g, "\\$&")}$`));
     expect(await app()).toMatchObject({ status: "paused", lastError: reason });
   });

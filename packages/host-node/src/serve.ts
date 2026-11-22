@@ -40,10 +40,14 @@ export interface Serving {
  * steps by `app.step`, or in real time after `app.resume`.
  */
 export async function serve(options: ServeOptions): Promise<Serving> {
-  const app = await startApp(options, [addressedDriver]);
+  let lastError: string | undefined;
+  const app = await startApp(options, [addressedDriver], (message) => {
+    lastError = message;
+  });
   let paused = true;
-  const onPausedChange = (now: boolean) => {
+  const onPausedChange = (now: boolean, reason?: string) => {
     paused = now;
+    lastError = reason ?? lastError;
   };
   drive(app, (frame) => setTimeout(() => frame(performance.now()), 1000 / 60), {
     paused,
@@ -64,6 +68,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
         game: project ? project.manifest.game : game,
         generation: 0,
         status: paused ? "paused" : "running",
+        ...(lastError && { lastError }),
       },
     ],
     project: () => {

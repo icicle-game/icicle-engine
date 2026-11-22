@@ -21,6 +21,8 @@ export interface InitMessage extends TaskPoolInit {
   readonly control: SharedArrayBuffer;
   /** Where the Worker writes each task's result. */
   readonly result: SharedArrayBuffer;
+  /** Where the Worker writes why its thread ended: a length word, then UTF-8. */
+  readonly death: SharedArrayBuffer;
 }
 
 /** Runs slices [from, to) of the System at `position` in the Schedule. */
@@ -55,6 +57,8 @@ export interface SliceResult {
 export const RESULT_BYTES: number = 4 * 2 ** 20;
 export const OK = 1;
 export const FAILED = 2;
+/** Bytes of each Worker's death buffer, after its length word. */
+export const DEATH_BYTES = 1024;
 
 /** JSON keeps every number bit-exact: -0, NaN and the infinities are tagged. */
 export const numberReplacer = (_key: string, v: unknown): unknown =>
@@ -106,9 +110,10 @@ export function createTaskPool(
   init: TaskPoolInit,
 ): TaskPool {
   const control = new Int32Array(new SharedArrayBuffer(4));
-  const workers = Array.from({ length: size }, () => {
+  const workers = Array.from({ length: size }, (_, i) => {
     const worker = spawn();
     const result = new SharedArrayBuffer(8 + RESULT_BYTES);
+    const death = new SharedArrayBuffer(4 + DEATH_BYTES);
     const ready = new Promise<void>((resolve, reject) => {
       worker.onMessage((message) => {
         const m = message as { type: string; message?: string };
@@ -117,10 +122,11 @@ export function createTaskPool(
           reject(new Error(`A Task Pool Worker could not start: ${m.message}`));
       });
     });
-    const message: InitMessage = { type: "init", ...init, control: control.buffer, result };
+    const message: InitMessage = { type: "init", ...init, control: control.buffer, result, death };
     worker.postMessage(message);
-    return { worker, result, ready, pages: 0 };
+    return { worker, n: i + 1, result, death: new Int32Array(death), ready, pages: 0 };
   });
+  const dead = () => workers.find((w) => Atomics.load(w.death, 0) > 0);
   const ready = Promise.all(workers.map((w) => w.ready)).then(() => {});
   // An App that is never started never awaits this.
   ready.catch(() => {});
@@ -149,9 +155,22 @@ export function createTaskPool(
         w.pages = layout.pages;
         w.worker.postMessage(message);
       });
-      // shortcut: a Worker that dies mid-task blocks this forever; wait with a timeout and check liveness if that happens.
-      for (let left = Atomics.load(control, 0); left > 0; left = Atomics.load(control, 0)) {
+      // A dying Worker writes why, then changes the count and wakes this wait, so the healthy
+      // path needs no timeout.
+      // shortcut: a thread killed without running its exit hooks (out of memory) still blocks this
+      // forever; add a timed wait and a liveness probe if a Host ever reports such deaths.
+      for (
+        let left = Atomics.load(control, 0);
+        left > 0 && !dead();
+        left = Atomics.load(control, 0)
+      ) {
         Atomics.wait(control, 0, left);
+      }
+      const died = dead();
+      if (died) {
+        const { buffer } = died.death;
+        const why = decoder.decode(new Uint8Array(buffer, 4, died.death[0]).slice());
+        throw new Error(`System "${system.id}" failed: Task Pool Worker ${died.n} died: ${why}`);
       }
 
       const messages = new Map<string, Message>();
@@ -160,12 +179,12 @@ export function createTaskPool(
       }
       const component = (id: string) => components?.get(id) as AnyComponent;
       const pair = ([id, value]: EncodedPair): Pair => [component(id), value];
-      for (const [i, { result }] of workers.entries()) {
+      for (const { n, result } of workers) {
         const [status, length] = new Int32Array(result, 0, 2) as unknown as [number, number];
         // TextDecoder does not take views of shared memory.
         const text = decoder.decode(new Uint8Array(result, 8, length).slice());
         if (status !== OK) {
-          throw new Error(`System "${system.id}" failed on Task Pool Worker ${i + 1}: ${text}`);
+          throw new Error(`System "${system.id}" failed on Task Pool Worker ${n}: ${text}`);
         }
         for (const slice of JSON.parse(text, numberReviver) as SliceResult[]) {
           for (const records of slice.commands) {
