@@ -119,7 +119,8 @@ test("the Host picks the build, and the core budget less two, at most 15, picks 
   expect(await picked({ ...isolated, threads: false })).toEqual(["singlethread", 0]);
   expect(await picked(isolated, { build: "singlethread" })).toEqual(["singlethread", 0]);
   expect(await picked(isolated, { workerThreads: 2 })).toEqual(["multithread", 2]);
-});
+  // Seven Wasm instances, four with a pthread pool each, take seconds on a busy two-core runner.
+}, 30_000);
 
 /** Whether the Physics World is simulating the Entity's body rather than letting it sleep. */
 function awake(world: World, e: Entity): boolean {
