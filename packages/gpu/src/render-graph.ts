@@ -1,3 +1,4 @@
+import { type FeatureSlot, orderFeatures } from "./feature-order.ts";
 import type { GpuSession } from "./gpu-session.ts";
 
 /** An opaque, unversioned handle to a texture in one frame's Render Graph. */
@@ -106,17 +107,35 @@ export interface GraphBuilder {
   ): void;
 }
 
-export interface RenderFeature {
+interface FeatureBase {
   readonly id: string;
   /** Feature ids this one runs before. */
   readonly before?: readonly string[];
   /** Feature ids this one runs after. */
   readonly after?: readonly string[];
-  /** The Published Resource names this feature publishes in every View it runs in. */
+  /** The Published Resource names this feature publishes wherever it runs. */
   readonly publishes?: readonly string[];
-  /** Adds this feature's resources and passes; runs every frame for every View whose path enables it. */
+}
+
+/** A Render Feature that runs once per View whose Render Path enables it. */
+export interface ViewFeature extends FeatureBase {
+  readonly scope?: "view";
+  /** Adds this feature's resources and passes to one View; runs every frame. */
   setup(graph: GraphBuilder, view: ViewContext): void;
 }
+
+/**
+ * A Render Feature that runs once per frame, before every View, such as work that all Views
+ * share. Its passes and resources are named under `frame/`, and every View can read what it
+ * publishes.
+ */
+export interface FrameFeature extends FeatureBase {
+  readonly scope: "frame";
+  /** Adds this feature's resources and passes to the frame; runs every frame. */
+  setup(graph: GraphBuilder): void;
+}
+
+export type RenderFeature = ViewFeature | FrameFeature;
 
 /** The features one View runs, as data; their order comes from their anchors and registration order. */
 export interface RenderPath {
@@ -134,6 +153,13 @@ export interface View {
 export interface RenderGraphOptions {
   /** Every registered Render Feature, in registration order. */
   readonly features: readonly RenderFeature[];
+  /**
+   * Replacements by registered feature id. A replacement runs under the id, position and anchors
+   * of the feature it replaces, and must publish everything that feature publishes.
+   */
+  readonly replace?: Readonly<Record<string, RenderFeature>>;
+  /** Registered feature ids that never run, whatever a Render Path names. */
+  readonly disable?: readonly string[];
   /**
    * Checks each frame's declarations against WebGPU's usage rules before encoding, and each pass's
    * resource lookups against its declarations, throwing errors that name the pass and resource.
@@ -200,6 +226,8 @@ export interface GraphSnapshot {
   /** Changes exactly when the frame's structure does; frames with equal hashes share one compile. */
   readonly hash: string;
   readonly tier: string;
+  /** The frame-scoped features that ran, in order, before every View. */
+  readonly frameFeatures: readonly string[];
   readonly views: readonly SnapshotView[];
   readonly passes: readonly SnapshotPass[];
   readonly resources: readonly SnapshotResource[];
@@ -241,6 +269,7 @@ interface PassNode {
 }
 
 interface Frame {
+  frameFeatures: string[];
   readonly views: SnapshotView[];
   readonly resources: ResourceNode[];
   readonly passes: PassNode[];
@@ -301,7 +330,8 @@ const culledReason = "no Graph Output depends on its writes";
 /** Creates the Render Graph that builds, compiles and executes each frame on `session`'s device. */
 export function createRenderGraph(session: GpuSession, options: RenderGraphOptions): RenderGraph {
   const { device } = session;
-  const { features, validate = true } = options;
+  const { validate = true } = options;
+  const slots = orderFeatures(options.features, options.replace ?? {}, options.disable ?? []);
   const transientAttachment = globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT ?? 0;
   // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
   const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
@@ -314,7 +344,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
   let last: { compiled: Compiled; counts: readonly (readonly number[])[] } | undefined;
 
   function build(views: readonly View[]): Frame {
-    const frame: Frame = { views: [], resources: [], passes: [] };
+    const frame: Frame = { frameFeatures: [], views: [], resources: [], passes: [] };
     const texture = (node: Omit<ResourceNode, "type">): GraphTexture => ({
       type: "texture",
       index: frame.resources.push({ ...node, type: "texture" }) - 1,
@@ -332,19 +362,20 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       output: false,
       object,
     });
-    for (const view of views) {
-      const published = new Map<string, GraphResource>();
-      const target = texture({ ...imported(`${view.id}/target`, view.target), output: true });
-      const context: ViewContext = {
-        id: view.id,
-        width: view.target.width,
-        height: view.target.height,
-        target,
-        options: view.path.options ?? {},
-      };
-      const enabled = features.filter((f) => view.path.features.includes(f.id));
-      frame.views.push({ id: view.id, path: view.path.id, features: enabled.map((f) => f.id) });
-      for (const feature of enabled) {
+    // Published Resources and enabled feature ids by scope: "frame", then each View id.
+    const publishedIn = new Map<string, Map<string, GraphResource>>();
+    const enabledIn = new Map<string, Set<string>>();
+    /** Runs the setup of the enabled `slots` in one scope; returns their ids. */
+    const scope = (
+      scopeId: string,
+      enabled: readonly FeatureSlot<RenderFeature>[],
+      context: ViewContext | undefined,
+    ): string[] => {
+      const publishedHere = new Map<string, GraphResource>();
+      publishedIn.set(scopeId, publishedHere);
+      enabledIn.set(scopeId, new Set(enabled.map((s) => s.id)));
+      for (const slot of enabled) {
+        const { feature } = slot;
         const pass = (
           name: string,
           kind: PassKind,
@@ -354,10 +385,10 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           const color = (d.color ?? []).map((h) => h.index);
           const attachments = d.depth ? [...color, d.depth.index] : color;
           frame.passes.push({
-            id: `${view.id}/${name}`,
+            id: `${scopeId}/${name}`,
             kind,
-            feature: feature.id,
-            view: view.id,
+            feature: slot.id,
+            view: scopeId,
             accesses: [
               ...attachments.map((resource) => ({
                 resource,
@@ -372,15 +403,37 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             execute,
           });
         };
-        const owned = (name: string, d: TextureDescriptor) => ({
-          name: `${view.id}/${name}`,
-          kind: "transient" as const,
-          format: d.format,
-          size: d.size ?? [context.width, context.height],
-          ...(d.clear === undefined ? {} : { clear: d.clear }),
-          usage: 0,
-          output: false,
-        });
+        const owned = (name: string, d: TextureDescriptor) => {
+          const size = d.size ?? (context && [context.width, context.height]);
+          if (!size) throw new Error(`Texture "${scopeId}/${name}" needs a size outside a View`);
+          return {
+            name: `${scopeId}/${name}`,
+            kind: "transient" as const,
+            format: d.format,
+            size,
+            ...(d.clear === undefined ? {} : { clear: d.clear }),
+            usage: 0,
+            output: false,
+          };
+        };
+        const published = (name: string, fromScope = scopeId): GraphResource => {
+          const resource =
+            publishedIn.get(fromScope)?.get(name) ??
+            (fromScope === scopeId ? publishedIn.get("frame")?.get(name) : undefined);
+          if (resource) return resource;
+          const reads = `Render Feature "${slot.id}" reads "${name}"`;
+          const publisher = slots.find((s) => s.feature.publishes?.includes(name));
+          if (!publisher) throw new Error(`${reads}, which no Render Feature publishes`);
+          const where = publisher.feature.scope === "frame" ? "frame" : fromScope;
+          if (!enabledIn.get(where)?.has(publisher.id)) {
+            throw new Error(
+              `${reads}, but "${publisher.id}", which publishes it, is disabled in View "${where}"`,
+            );
+          }
+          throw new Error(
+            `${reads} before "${publisher.id}" publishes it; anchor it after "${publisher.id}"`,
+          );
+        };
         const graph: GraphBuilder = {
           createTexture: (name, d) => texture(owned(name, d)),
           history(name, d) {
@@ -400,16 +453,16 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           },
           createBuffer: (name, d) =>
             buffer({
-              name: `${view.id}/${name}`,
+              name: `${scopeId}/${name}`,
               kind: "transient",
               size: [d.size],
               usage: 0,
               output: false,
             }),
-          importTexture: (name, object) => texture(imported(`${view.id}/${name}`, object)),
+          importTexture: (name, object) => texture(imported(`${scopeId}/${name}`, object)),
           importBuffer: (name, object) =>
             buffer({
-              name: `${view.id}/${name}`,
+              name: `${scopeId}/${name}`,
               kind: "imported",
               size: [object.size],
               usage: object.usage,
@@ -419,14 +472,53 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           output(resource) {
             (frame.resources[resource.index] as ResourceNode).output = true;
           },
-          publish: (name, resource) => published.set(name, resource),
-          published: ((name: string) => published.get(name)) as GraphBuilder["published"],
+          publish(name, resource) {
+            if (!feature.publishes?.includes(name)) {
+              throw new Error(
+                `Render Feature "${slot.id}" publishes "${name}" without declaring it in \`publishes\``,
+              );
+            }
+            publishedHere.set(name, resource);
+          },
+          published: published as GraphBuilder["published"],
           rasterPass: (name, d, execute) => pass(name, "raster", d, execute),
           computePass: (name, d, execute) => pass(name, "compute", d, execute),
           copyPass: (name, d, execute) => pass(name, "copy", d, execute),
         };
-        feature.setup(graph, context);
+        if (feature.scope === "frame") feature.setup(graph);
+        else feature.setup(graph, context as ViewContext);
       }
+      return enabled.map((s) => s.id);
+    };
+    frame.frameFeatures = scope(
+      "frame",
+      slots.filter((s) => !s.disabled && s.feature.scope === "frame"),
+      undefined,
+    );
+    for (const view of views) {
+      if (view.id === "frame") throw new Error('"frame" is reserved and cannot be a View id');
+      const missing = view.path.features.find((id) => !slots.some((s) => s.id === id));
+      if (missing !== undefined) {
+        throw new Error(
+          `Render Path "${view.path.id}" names unregistered Render Feature "${missing}"`,
+        );
+      }
+      const target = texture({ ...imported(`${view.id}/target`, view.target), output: true });
+      const context: ViewContext = {
+        id: view.id,
+        width: view.target.width,
+        height: view.target.height,
+        target,
+        options: view.path.options ?? {},
+      };
+      const enabled = slots.filter(
+        (s) => !s.disabled && s.feature.scope !== "frame" && view.path.features.includes(s.id),
+      );
+      frame.views.push({
+        id: view.id,
+        path: view.path.id,
+        features: scope(view.id, enabled, context),
+      });
     }
     return frame;
   }
@@ -508,6 +600,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     const snapshot: GraphSnapshot = {
       hash: "",
       tier: session.tier,
+      frameFeatures: frame.frameFeatures,
       views: frame.views,
       passes: passes.map((p, i) => {
         let attachment = 0;

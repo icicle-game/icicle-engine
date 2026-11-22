@@ -4,7 +4,9 @@ import {
   createRenderGraph,
   type GraphTexture,
   type RenderFeature,
+  type RenderGraphOptions,
   type View,
+  type ViewFeature,
 } from "./render-graph.ts";
 
 declare module "./render-graph.ts" {
@@ -343,5 +345,122 @@ test("a pass reaching for a resource it did not declare is an error", () => {
   const graph = createRenderGraph(session, { features: [feature] });
   expect(() => graph.render([view(["test.sneaky"])])).toThrow(
     'Pass "main/present" uses "main/color" without declaring it',
+  );
+});
+
+/** A feature with one pass that writes the View target, so it is never culled. */
+const drawing = (id: string, extra: Partial<ViewFeature> = {}): ViewFeature => ({
+  id,
+  setup(graph, view) {
+    graph.rasterPass(id, { color: [view.target] }, () => {});
+  },
+  ...extra,
+});
+
+test("features run in before/after anchor order, ties broken by registration order", () => {
+  const { session } = fakeSession();
+  const features = [
+    drawing("icicle.opaque"),
+    drawing("icicle.tonemap"),
+    drawing("acme.outline", { after: ["icicle.opaque"], before: ["icicle.tonemap"] }),
+    drawing("acme.ssao", { before: ["icicle.opaque"] }),
+    drawing("acme.unused"),
+  ];
+  const graph = createRenderGraph(session, { features });
+  graph.render([view(["icicle.tonemap", "acme.outline", "icicle.opaque", "acme.ssao"])]);
+  const order = ["acme.ssao", "icicle.opaque", "acme.outline", "icicle.tonemap"];
+  expect(graph.snapshot().views[0]?.features).toEqual(order);
+  expect(graph.snapshot().passes.map((p) => p.feature)).toEqual(order);
+});
+
+test("a replacement runs under the replaced id and position; a disabled feature does not run", () => {
+  const { session } = fakeSession();
+  const graph = createRenderGraph(session, {
+    features: [drawing("icicle.cull"), drawing("icicle.opaque"), drawing("icicle.bloom")],
+    replace: { "icicle.cull": drawing("acme.hizCull") },
+    disable: ["icicle.bloom"],
+  });
+  graph.render([view(["icicle.cull", "icicle.opaque", "icicle.bloom"])]);
+  const { views, passes } = graph.snapshot();
+  expect(views[0]?.features).toEqual(["icicle.cull", "icicle.opaque"]);
+  expect(passes.map((p) => [p.id, p.feature])).toEqual([
+    ["main/acme.hizCull", "icicle.cull"],
+    ["main/icicle.opaque", "icicle.opaque"],
+  ]);
+});
+
+const publisher = drawing("icicle.prepass", {
+  publishes: ["icicle.sceneDepth"],
+  setup(graph) {
+    graph.publish("icicle.sceneDepth", graph.createTexture("depth", { format: "depth32float" }));
+  },
+});
+const reader = drawing("acme.outline", {
+  setup(graph) {
+    graph.published("icicle.sceneDepth");
+  },
+});
+
+test.each<[string, Omit<RenderGraphOptions, "features">, RenderFeature[], string[], string]>([
+  [
+    "anchors that form a cycle",
+    {},
+    [drawing("a", { after: ["b"] }), drawing("b", { after: ["a"] })],
+    ["a", "b"],
+    'Render Features "a", "b" have cyclic before/after anchors',
+  ],
+  [
+    "a replacement that drops a Published Resource",
+    { replace: { "icicle.prepass": drawing("acme.prepass") } },
+    [publisher],
+    ["icicle.prepass"],
+    '"acme.prepass" cannot replace Render Feature "icicle.prepass": it does not publish "icicle.sceneDepth"',
+  ],
+  [
+    "replacing an unregistered feature",
+    { replace: { "icicle.nope": drawing("acme.x") } },
+    [],
+    [],
+    'No Render Feature "icicle.nope" is registered',
+  ],
+  [
+    "a path naming an unregistered feature",
+    {},
+    [],
+    ["icicle.nope"],
+    'Render Path "test.path" names unregistered Render Feature "icicle.nope"',
+  ],
+  [
+    "publishing an undeclared name",
+    {},
+    [drawing("acme.x", { setup: (graph, v) => graph.publish("acme.color", v.target) })],
+    ["acme.x"],
+    'Render Feature "acme.x" publishes "acme.color" without declaring it in `publishes`',
+  ],
+  [
+    "reading what a disabled feature publishes",
+    { disable: ["icicle.prepass"] },
+    [publisher, reader],
+    ["icicle.prepass", "acme.outline"],
+    'Render Feature "acme.outline" reads "icicle.sceneDepth", but "icicle.prepass", which publishes it, is disabled in View "main"',
+  ],
+  [
+    "reading before the publisher runs",
+    {},
+    [reader, publisher],
+    ["icicle.prepass", "acme.outline"],
+    'Render Feature "acme.outline" reads "icicle.sceneDepth" before "icicle.prepass" publishes it; anchor it after "icicle.prepass"',
+  ],
+  [
+    "reading what no feature publishes",
+    {},
+    [reader],
+    ["acme.outline"],
+    'Render Feature "acme.outline" reads "icicle.sceneDepth", which no Render Feature publishes',
+  ],
+])("%s is an error", (_, options, features, path, message) => {
+  const { session } = fakeSession();
+  expect(() => createRenderGraph(session, { features, ...options }).render([view(path)])).toThrow(
+    message,
   );
 });
