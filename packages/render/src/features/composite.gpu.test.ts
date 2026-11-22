@@ -85,3 +85,60 @@ test("each View tonemaps its scene color and composites it over the target insid
   ]);
   device.destroy();
 });
+
+test("a Render Path with the pbrNeutral tonemap option compresses highlights and keeps hue", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const { device } = session;
+  const target = device.createTexture({
+    size: [2, 1],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+  const path = {
+    id: "test.path",
+    features: ["test.scene", "icicle.tonemap"],
+    options: { tonemap: "pbrNeutral" },
+  };
+  const views = [
+    { ...view("mid", target, [0, 0, 1, 1], { r: 0.5, g: 0.5, b: 0.5, a: 1 }), path },
+    { ...view("bright", target, [1, 0, 1, 1], { r: 4, g: 2, b: 0.5, a: 1 }), path },
+  ];
+  const scene: RenderFeature = {
+    id: "test.scene",
+    publishes: ["icicle.sceneColor"],
+    setup(graph, context) {
+      const v = views.find((x) => x.id === context.id) as (typeof views)[number];
+      const color = graph.createTexture("color", {
+        format: "rgba16float",
+        size: [1, 1],
+        clear: v.sceneColor,
+      });
+      graph.rasterPass("scene", { color: [color] }, () => {});
+      graph.publish("icicle.sceneColor", color);
+    },
+  };
+  const graph = createRenderGraph(session, {
+    features: [scene, compositeFeature(session, { views })],
+  });
+  graph.render(views);
+  await session.pipelines.ready();
+  graph.render(views);
+
+  const readback = device.createBuffer({
+    size: 256,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture: target }, { buffer: readback, bytesPerRow: 256 }, [2, 1]);
+  device.queue.submit([encoder.finish()]);
+  await readback.mapAsync(GPUMapMode.READ);
+  const [r0, g0, b0, , r1, g1, b1] = Array.from(new Uint8Array(readback.getMappedRange()));
+  readback.unmap();
+  device.destroy();
+
+  // PBR Neutral takes 0.5 to 0.46, which sRGB-encodes to 181 rather than 188.
+  expect([r0, g0, b0].map((v) => Math.abs((v as number) - 181) <= 1)).toEqual([true, true, true]);
+  // Highlights stay below white with red over green over blue, instead of clamping to 255.
+  expect(r1).toBeLessThan(255);
+  expect((r1 as number) > (g1 as number) && (g1 as number) > (b1 as number)).toBe(true);
+});
