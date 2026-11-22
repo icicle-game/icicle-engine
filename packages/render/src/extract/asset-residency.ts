@@ -1,14 +1,67 @@
-import type { AssetHandle, AssetStore } from "@icicle-engine/core";
+import {
+  AssetEvent,
+  type AssetHandle,
+  type AssetStore,
+  AssetsResource,
+  defineKind,
+  definePlugin,
+  type Entry,
+  Extract,
+  type Kind,
+  type ObjectResource,
+  objectResource,
+  type Plugin,
+  ResourceKind,
+  readMessages,
+  type System,
+  system,
+  world,
+} from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { Material } from "../materials/material.ts";
 import type { MaterialTable } from "../materials/material-table.ts";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
-import type { GeometryMesh, GeometryPool } from "../pools/geometry-pool.ts";
+import { type GeometryMesh, GeometryPool } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
 import type { TextureTable, TextureTableEntry } from "../textures/texture-table.ts";
+import { RenderAssetsPlugin } from "./asset-kinds.ts";
 import type { MeshExtractTarget, ResolvedMesh } from "./mesh-renderer.ts";
+import { Renderer, type RenderFeatureContext, RenderPlugin } from "./render-plugin.ts";
+
+/** A Mesh as it is resident in the Geometry Pool, and each Section's default Material. */
+export interface ResidentMesh {
+  readonly mesh: GeometryMesh;
+  readonly materials: readonly AssetHandle[];
+}
+
+/**
+ * Keeps Meshes, Textures and Materials resident on the GPU as their loads take effect, for every
+ * Render Path to draw from: Meshes in `geometry`, Textures behind the Renderer's Texture Table,
+ * Materials in each Material Table fed to it.
+ */
+export interface AssetResidency {
+  readonly geometry: GeometryPool;
+  /** Undefined while the Mesh is not resident. */
+  mesh(mesh: AssetHandle): ResidentMesh | undefined;
+  /** The Texture Handle a Texture samples through, white until it is resident; 0 for none. */
+  textureHandle(texture: AssetHandle): number;
+  /**
+   * Feeds a Render Path's Material Table: each resident Material, now and whenever a load takes
+   * effect, goes into it while its Shading Model takes part in one of the table's Material Passes.
+   * Returns a Material's slot there, undefined while it has none.
+   */
+  addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined;
+  /** Makes resident the Assets that took effect this Step, in request order. */
+  apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void;
+}
+
+export const AssetResidency: ObjectResource<AssetResidency> = objectResource<AssetResidency>(
+  "icicle.AssetResidency",
+  1,
+  { state: false },
+);
 
 export interface AssetResidencyOptions {
   readonly session: GpuSession;
@@ -16,47 +69,50 @@ export interface AssetResidencyOptions {
   readonly pages: TexturePages;
   /** Textures are placed in it by reference string; give it `pages.white` for those not placed yet. */
   readonly textures: TextureTable;
-  readonly geometry: GeometryPool;
-  /** Resolves texture params through `textures`. */
-  readonly materials: MaterialTable;
-  readonly instances: InstancePool;
 }
 
 /**
- * Keeps Meshes, Textures and Materials resident on the GPU as their loads take effect: Meshes in
- * the Geometry Pool, Textures in the Texture Pages behind the Texture Table, Materials in the
- * Material Table. A reload replaces what was there under the same handles; a Texture that fails
- * samples as magenta. Uploading replaces a Mesh's or Texture's data in the Assets with where it
- * now lives, dropping the CPU copy. As the MeshExtract target, it resolves MeshRenderers.
+ * The engine's asset residency. A reload replaces what was there under the same handles; a Texture
+ * that fails samples as magenta. Uploading replaces a Mesh's or Texture's data in the Assets with
+ * where it now lives, dropping the CPU copy.
  */
-export class AssetResidency implements MeshExtractTarget {
-  readonly session: GpuSession;
-  readonly instances: InstancePool;
+export function createAssetResidency(options: AssetResidencyOptions): AssetResidency {
+  return new Residency(options);
+}
+
+class Residency implements AssetResidency {
+  readonly geometry: GeometryPool;
   readonly #options: AssetResidencyOptions;
   readonly #textures = new Map<AssetHandle, TextureTableEntry>();
-  readonly #meshes = new Map<
-    AssetHandle,
-    { readonly mesh: GeometryMesh; readonly materials: readonly AssetHandle[] }
-  >();
-  readonly #materials = new Map<AssetHandle, number>();
+  readonly #meshes = new Map<AssetHandle, ResidentMesh>();
+  /** Resident Materials, texture params by their canonical reference. */
+  readonly #materials = new Map<AssetHandle, Material>();
+  /** Each Material Table's slots by Material. */
+  readonly #tables = new Map<MaterialTable, Map<AssetHandle, number>>();
 
   constructor(options: AssetResidencyOptions) {
     this.#options = options;
-    this.session = options.session;
-    this.instances = options.instances;
+    this.geometry = new GeometryPool(options.session);
   }
 
-  resolve(mesh: AssetHandle, material: AssetHandle): ResolvedMesh | undefined {
-    const resident = this.#meshes.get(mesh);
-    if (!resident) return undefined;
-    const handles = material === 0 ? resident.materials : resident.materials.map(() => material);
-    const slots = handles.map((h) => this.#materials.get(h));
-    if (slots.some((slot) => slot === undefined)) return undefined;
-    return { mesh: resident.mesh, materials: slots as number[] };
+  mesh(mesh: AssetHandle): ResidentMesh | undefined {
+    return this.#meshes.get(mesh);
+  }
+
+  textureHandle(texture: AssetHandle): number {
+    const { assets, textures } = this.#options;
+    return texture === 0 ? 0 : textures.handleOf(assets.info(texture).ref);
+  }
+
+  addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined {
+    const slots = new Map<AssetHandle, number>();
+    this.#tables.set(table, slots);
+    for (const [asset, material] of this.#materials) this.#write(table, slots, asset, material);
+    return (material) => slots.get(material);
   }
 
   apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void {
-    const { assets, pages, textures, geometry, materials } = this.#options;
+    const { assets, pages, textures } = this.#options;
     for (const { asset, event } of events) {
       const { ref } = assets.info(asset);
       const failed = event === "failed";
@@ -78,11 +134,11 @@ export class AssetResidency implements MeshExtractTarget {
         }
         case "icicle.mesh": {
           const old = this.#meshes.get(asset);
-          if (old) geometry.release(old.mesh);
+          if (old) this.geometry.release(old.mesh);
           this.#meshes.delete(asset);
           if (failed) break;
           const baked = data as BakedMesh;
-          const mesh = geometry.add(baked);
+          const mesh = this.geometry.add(baked);
           // Already requested by the Mesh's decode, so these only look the Handles up.
           const defaults = baked.sections.map((s) => assets.load(s.material));
           this.#meshes.set(asset, { mesh, materials: defaults });
@@ -90,28 +146,122 @@ export class AssetResidency implements MeshExtractTarget {
           break;
         }
         case "icicle.material": {
-          const slot = this.#materials.get(asset);
-          if (failed) {
-            if (slot !== undefined) materials.remove(slot);
-            this.#materials.delete(asset);
-            break;
+          let resident: Material | undefined;
+          if (failed) this.#materials.delete(asset);
+          else {
+            // Texture params refer to Textures by their canonical reference, as they are placed.
+            const material = data as Material;
+            const params = Object.fromEntries(
+              Object.entries(material.params).map(([name, value]) => [
+                name,
+                typeof value === "string" && value.startsWith("icicle.texture:")
+                  ? assets.canonical(value)
+                  : value,
+              ]),
+            );
+            resident = { ...material, params };
+            this.#materials.set(asset, resident);
           }
-          // Texture params refer to Textures by their canonical reference, as they are placed.
-          const material = data as Material;
-          const params = Object.fromEntries(
-            Object.entries(material.params).map(([name, value]) => [
-              name,
-              typeof value === "string" && value.startsWith("icicle.texture:")
-                ? assets.canonical(value)
-                : value,
-            ]),
-          );
-          const resident = { ...material, params };
-          if (slot === undefined) this.#materials.set(asset, materials.add(resident));
-          else materials.set(slot, resident);
+          for (const [table, slots] of this.#tables) this.#write(table, slots, asset, resident);
           break;
         }
       }
     }
   }
+
+  /** Puts the Material in the table if it takes part there, else takes it out. */
+  #write(
+    table: MaterialTable,
+    slots: Map<AssetHandle, number>,
+    asset: AssetHandle,
+    material: Material | undefined,
+  ): void {
+    const slot = slots.get(asset);
+    if (material && table.takesPart(material)) {
+      if (slot === undefined) slots.set(asset, table.add(material));
+      else table.set(slot, material);
+    } else if (slot !== undefined) {
+      table.remove(slot);
+      slots.delete(asset);
+    }
+  }
 }
+
+/**
+ * Where Extract puts MeshRenderers for a Render Path that draws them from `instances` with the
+ * Materials of `table`, which this fed to the residency. An Entity whose Mesh or a Material is not
+ * resident in the table gets no slots.
+ */
+export function meshExtractTarget(
+  session: GpuSession,
+  residency: AssetResidency,
+  table: MaterialTable,
+  instances: InstancePool,
+): MeshExtractTarget {
+  const slotOf = residency.addMaterialTable(table);
+  return {
+    session,
+    instances,
+    resolve(mesh, material): ResolvedMesh | undefined {
+      const resident = residency.mesh(mesh);
+      if (!resident) return undefined;
+      const handles = material === 0 ? resident.materials : resident.materials.map(() => material);
+      const slots = handles.map(slotOf);
+      if (slots.some((slot) => slot === undefined)) return undefined;
+      return { mesh: resident.mesh, materials: slots as number[] };
+    },
+  };
+}
+
+/** Makes the asset residency for an App; a Plugin replaces the entry to change how Assets become resident. */
+export interface AssetResidencyFactory {
+  readonly id: string;
+  create(context: RenderFeatureContext): AssetResidency;
+}
+
+/** The asset residency AssetResidencyPlugin makes, the entry `icicle.assetResidency`. */
+export const AssetResidencyKind: Kind<AssetResidencyFactory> = defineKind<AssetResidencyFactory>(
+  "icicle.assetResidency",
+  { verbs: ["add", "replace"] },
+);
+
+const applyAssets: System = system(
+  "icicle.assetResidency",
+  { world: world(), loaded: readMessages(AssetEvent) },
+  ({ world, loaded }) => {
+    const events = [...loaded];
+    if (events.length > 0) world.resource(AssetResidency)?.apply(events);
+  },
+);
+
+/**
+ * The AssetResidency Resource every Render Path draws from, made at start by the entry
+ * `icicle.assetResidency`, and the Extract System `icicle.assetResidency` that applies each Step's
+ * Asset loads to it; Systems that read it order themselves after that one.
+ */
+export const AssetResidencyPlugin: Plugin = definePlugin({
+  name: "icicle.assetResidency",
+  requires: [RenderPlugin, RenderAssetsPlugin],
+  build(app) {
+    app
+      .add(ResourceKind, AssetResidency)
+      .add(AssetResidencyKind, {
+        id: "icicle.assetResidency",
+        create: ({ session, world }) => {
+          const { pages, textures } = world.resource(Renderer) as Renderer;
+          const assets = world.resource(AssetsResource) as AssetStore;
+          return createAssetResidency({ session, assets, pages, textures });
+        },
+      })
+      .addSystems(Extract, [applyAssets]);
+  },
+  start({ world, registry }) {
+    const renderer = world.resource(Renderer);
+    if (!renderer) return;
+    // The Plugin added it, so it is there, perhaps replaced.
+    const [{ value }] = registry
+      .entries(AssetResidencyKind)
+      .filter((e) => e.id === "icicle.assetResidency") as [Entry<AssetResidencyFactory>];
+    world.insertResource(AssetResidency, value.create({ session: renderer.session, world }));
+  },
+});

@@ -350,7 +350,7 @@ export function createPath2d({
   });
   materials.add(readMaterial({ shadingModel: "icicle.unlit@1" }, [unlitShadingModel]));
   pool.drawBucket = (material) => materials.drawBucketOf(material, 0) ?? -1;
-  pool.textureSize = (texture) => textures.sizeOf(texture);
+  pool.textureSize = (texture) => textures.sizeOf(pool.textureHandle(texture));
 
   const libraries = new ShaderLibraries();
   for (const library of [

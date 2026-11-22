@@ -1,6 +1,4 @@
 import {
-  type AssetStore,
-  AssetsResource,
   definePlugin,
   Extract,
   type ObjectResource,
@@ -8,6 +6,7 @@ import {
   type Plugin,
   ResourceKind,
   type System,
+  SystemKind,
   system,
   Time,
   world,
@@ -19,16 +18,11 @@ import {
   forwardPlusPath,
   materialPasses,
 } from "../forward-plus/forward-plus.ts";
-import {
-  pbrShadingModel,
-  positionOnlyShadingModel,
-  unlitShadingModel,
-} from "../forward-plus/shading-models.ts";
+import { positionOnlyShadingModel } from "../forward-plus/shading-models.ts";
 import { MaterialPassKind } from "../materials/material-pass.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
-import { GeometryPool } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
-import { AssetResidency } from "./asset-residency.ts";
+import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset-residency.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { RenderViews } from "./views.ts";
@@ -51,15 +45,13 @@ const extractTime: System = system("icicle.forwardPlus.time", { world: world() }
 /**
  * The default 3D Render Path `icicle.forwardPlus`: its Shading Models, Material Passes and Render
  * Features, all Registry Entries. At start it makes the ForwardPlus Resource from every registered
- * Shading Model and keeps Meshes, Textures and Materials resident for MeshRenderers.
+ * Shading Model, feeds its Material Table to the asset residency and draws MeshRenderers from it.
  */
 export const ForwardPlusPlugin: Plugin = definePlugin({
   name: "icicle.forwardPlus",
-  requires: [RenderPlugin, MeshRendererPlugin],
+  requires: [RenderPlugin, MeshRendererPlugin, AssetResidencyPlugin],
   build(app) {
-    for (const model of [pbrShadingModel, unlitShadingModel, positionOnlyShadingModel]) {
-      app.add(ShadingModelKind, model);
-    }
+    app.add(ShadingModelKind, positionOnlyShadingModel);
     for (const pass of materialPasses) app.add(MaterialPassKind, pass);
     app.add(ResourceKind, ForwardPlus).add(RenderPathKind, forwardPlusPath);
     for (const id of [
@@ -77,18 +69,19 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     }
     app
       .order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.opaque"] })
+      .order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] })
       .addSystems(Extract, [extractTime]);
   },
   start({ world, registry }) {
     const renderer = world.resource(Renderer);
     if (!renderer) return;
     const { session, pages, textures } = renderer;
-    const geometry = new GeometryPool(session);
+    const residency = world.resource(AssetResidency) as AssetResidency;
     const instances = new InstancePool();
     const forwardPlus = createForwardPlus({
       session,
       models: registry.entries(ShadingModelKind).map((e) => e.value),
-      geometry,
+      geometry: residency.geometry,
       instances,
       textures,
       pages,
@@ -97,15 +90,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     world.insertResource(ForwardPlus, forwardPlus);
     world.insertResource(
       MeshExtract,
-      new AssetResidency({
-        session,
-        assets: world.resource(AssetsResource) as AssetStore,
-        pages,
-        textures,
-        geometry,
-        materials: forwardPlus.materials,
-        instances,
-      }),
+      meshExtractTarget(session, residency, forwardPlus.materials, instances),
     );
   },
 });
