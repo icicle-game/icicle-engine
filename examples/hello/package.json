@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "devDependencies": {
+    "@icicle-engine/vite": "workspace:^",
     "vite": "catalog:"
   }
 }

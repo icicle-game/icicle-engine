@@ -1,14 +1,9 @@
+import { icicle } from "@icicle-engine/vite";
 import { defineConfig, type UserConfig } from "vite";
 
-// Cross-origin isolation unlocks SharedArrayBuffer for the worker paths.
-const isolation = {
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "Cross-Origin-Embedder-Policy": "require-corp",
-};
-
 const config: UserConfig = defineConfig({
-  server: { headers: isolation, forwardConsole: true },
-  preview: { headers: isolation },
+  plugins: [icicle()],
+  server: { forwardConsole: true },
 });
 
 export default config;

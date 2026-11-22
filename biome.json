@@ -28,6 +28,7 @@
         "examples/*/src/**",
         "!packages/host-*/**",
         "!packages/cli/**",
+        "!packages/vite/**",
         "!**/*.test.ts",
         "!examples/*/src/main.ts"
       ],
@@ -62,7 +63,7 @@
       }
     },
     {
-      "includes": ["**/*.config.ts", "examples/*/src/game.ts"],
+      "includes": ["**/*.config.ts", "examples/*/src/game.ts", "test/**/game-*.ts"],
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
     },
     {

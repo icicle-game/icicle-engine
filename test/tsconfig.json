@@ -6,5 +6,9 @@
     "types": ["@webgpu/types", "node"]
   },
   "include": ["**/*.ts", "../vitest.config.ts"],
-  "references": [{ "path": "../packages/host-node" }]
+  "references": [
+    { "path": "../packages/core" },
+    { "path": "../packages/host-browser" },
+    { "path": "../packages/host-node" }
+  ]
 }

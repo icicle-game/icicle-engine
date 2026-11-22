@@ -1,5 +1,6 @@
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
+import { closeRelayPage, openRelayPage, relayCall } from "./test/relay-commands.ts";
 
 // Default: the real GPU through ANGLE on Vulkan. WEBGPU_ADAPTER=swiftshader: Chromium's CPU fallback.
 // ANGLE must be on Vulkan or SwiftShader too: on its default GL backend, presenting a WebGPU canvas
@@ -48,6 +49,7 @@ const config: ViteUserConfig = defineConfig({
             headless: true,
             provider: playwright({ launchOptions: { args: webgpuFlags } }),
             instances: [{ browser: "chromium" }],
+            commands: { openRelayPage, relayCall, closeRelayPage },
           },
         },
       },
