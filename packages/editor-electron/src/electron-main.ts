@@ -1,10 +1,15 @@
 /**
- * The Electron main process: one window on the Editor page of a Project's dev server. It holds no
- * World and speaks no protocol; the page does everything else. Run as `electron electron-main.ts <url>`.
+ * The Electron main process: one window on the Editor page of a Project's dev server, and the
+ * native dialogs that pick its Scene files. It holds no World, speaks no protocol and reads or
+ * writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
+ * the Project directory in ICICLE_EDITOR_PROJECT (the current directory by default).
  */
-import { app, BrowserWindow } from "electron";
+import { isAbsolute, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
 
 const url = new URL(process.argv.at(-1) ?? "");
+const project = process.env.ICICLE_EDITOR_PROJECT ?? process.cwd();
 
 // Chromium keeps only the last --enable-features, so ours joins any given on the command line.
 // WebGPU on Linux needs Vulkan.
@@ -14,16 +19,43 @@ if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU === "1") {
   app.commandLine.appendSwitch("enable-unsafe-webgpu");
 }
 
+// The page's Shell channel: a Scene file picked in a native dialog, as a Project path.
+ipcMain.handle("icicle-editor:pick-scene", async (event, purpose: "open" | "save") => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window) return undefined;
+  const options = { defaultPath: project, filters: [{ name: "Scene", extensions: ["json"] }] };
+  const picked =
+    purpose === "open"
+      ? (await dialog.showOpenDialog(window, { ...options, properties: ["openFile"] })).filePaths[0]
+      : (await dialog.showSaveDialog(window, options)).filePath;
+  if (!picked) return undefined;
+  const path = relative(project, picked);
+  // Host IO stays within the Project; a path outside it would only fail there.
+  if (path.startsWith("..") || isAbsolute(path))
+    throw new Error(`${picked} is outside the Project.`);
+  return path.split("\\").join("/");
+});
+
 app.on("window-all-closed", () => app.quit());
 // Not a top-level await: Electron becomes ready only after the main module has finished loading.
 void app.whenReady().then(() => {
-  const window = new BrowserWindow({ width: 1280, height: 800, title: "icicle editor" });
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    title: "icicle editor",
+    webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
+  });
   const { webContents } = window;
   // The window shows the dev server and nothing else.
   webContents.on("will-navigate", (event, target) => {
     if (new URL(target).origin !== url.origin) event.preventDefault();
   });
   webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  webContents.on("render-process-gone", () => webContents.reload());
+  // The page offers to recover its World when loaded with `recover`.
+  webContents.on("render-process-gone", () => {
+    const page = new URL(webContents.getURL() || url.href);
+    page.searchParams.set("recover", "");
+    void webContents.loadURL(page.href);
+  });
   return window.loadURL(url.href);
 });

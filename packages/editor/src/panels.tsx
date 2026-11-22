@@ -5,9 +5,12 @@ import type {
   JsonValue,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
+import { dragNumber } from "./drag-number.ts";
 import { type EntityTree, entityName, freshSceneId, type TreeEntity } from "./entity-tree.ts";
 import { type FieldEditor, fieldEditor } from "./field-editor.ts";
 import type { Inspector } from "./inspector.ts";
+import type { SceneFile } from "./scene-file.ts";
+import type { UndoStack } from "./undo-stack.ts";
 
 /** What the panels work with once the Edit App is open. */
 export interface Session {
@@ -16,6 +19,9 @@ export interface Session {
   readonly inspect: Inspector;
   /** `registry.schema` of each Component. */
   readonly schemas: Readonly<Record<string, JsonObject>>;
+  /** Every write of the Editor goes through it, so it can be undone. */
+  readonly undo: UndoStack;
+  readonly scene: SceneFile;
   /** Shows what went wrong with a call. */
   readonly report: (error: Error) => void;
 }
@@ -25,7 +31,7 @@ const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityR
   sceneId ?? entity;
 
 export function TreePanel({ session }: { session: Session }): JSX.Element {
-  const { client, tree, inspect, report } = session;
+  const { undo, tree, inspect, report } = session;
   const entities = tree.entities.value;
   const children = new Map<number | undefined, TreeEntity[]>();
   for (const e of entities.values()) {
@@ -39,23 +45,22 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
   const spawn = async () => {
     const taken = new Set([...entities.values()].flatMap((e) => e.sceneId ?? []));
     const sceneId = freshSceneId("icicle.Transform", taken);
-    const { entity } = await client.call("world.spawn_entity", {
-      components: { "icicle.Transform": {} },
-      sceneId,
-    });
-    await inspect.select(entity);
+    const { results } = await undo.apply([
+      { op: "spawn", components: { "icicle.Transform": {} }, sceneId },
+    ]);
+    await inspect.select(results[0]?.entity);
   };
   /** Makes `child` a child of `parent`, or a root without one. */
   const reparent = (child: TreeEntity, parent?: TreeEntity) =>
-    parent
-      ? client.call("world.insert_components", {
-          entity: ref(child),
-          components: { "icicle.ChildOf": { parent: ref(parent) } },
-        })
-      : client.call("world.remove_components", {
-          entity: ref(child),
-          components: ["icicle.ChildOf"],
-        });
+    undo.apply([
+      parent
+        ? {
+            op: "insert",
+            entity: ref(child),
+            components: { "icicle.ChildOf": { parent: ref(parent) } },
+          }
+        : { op: "remove", entity: ref(child), components: ["icicle.ChildOf"] },
+    ]);
   const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -92,7 +97,7 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
           aria-label="Despawn Entity"
           disabled={selected === undefined}
           onClick={() =>
-            selected && client.call("world.despawn_entity", { entity: ref(selected) }).catch(report)
+            selected && undo.apply([{ op: "despawn", entity: ref(selected) }]).catch(report)
           }
         >
           −
@@ -107,7 +112,7 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
 }
 
 export function InspectorPanel({ session }: { session: Session }): JSX.Element {
-  const { client, inspect, schemas, report } = session;
+  const { undo, inspect, schemas, report } = session;
   const selected = inspect.selected.value;
   if (!selected) return <h2>Inspector</h2>;
   const entity = ref(selected);
@@ -121,9 +126,9 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
       {Object.entries(values).map(([name, value]) => {
         const schema = schemas[name] ?? {};
         const fields = (schema.properties ?? {}) as Record<string, JsonValue>;
-        const mutate = (field: string, v: JsonValue) =>
-          client
-            .call("world.mutate_components", { entity, components: { [name]: { [field]: v } } })
+        const mutate = (field: string, v: JsonValue, gesture?: object) =>
+          undo
+            .apply([{ op: "mutate", entity, components: { [name]: { [field]: v } } }], gesture)
             .catch(report);
         return (
           <fieldset key={name} data-component={name} disabled={meta(schema).derived}>
@@ -133,9 +138,7 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
                 type="button"
                 aria-label={`Remove ${name}`}
                 onClick={() =>
-                  client
-                    .call("world.remove_components", { entity, components: [name] })
-                    .catch(report)
+                  undo.apply([{ op: "remove", entity, components: [name] }]).catch(report)
                 }
               >
                 ×
@@ -151,7 +154,7 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
                     label={field}
                     editor={fieldEditor(s)}
                     value={(value as JsonObject)[field] ?? null}
-                    commit={(v) => mutate(field, v)}
+                    commit={(v, gesture) => mutate(field, v, gesture)}
                   />
                 </div>
               ))
@@ -165,9 +168,7 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
         onChange={(event) => {
           const name = event.currentTarget.value;
           // Omitted fields take their schema default.
-          client
-            .call("world.insert_components", { entity, components: { [name]: {} } })
-            .catch(report);
+          undo.apply([{ op: "insert", entity, components: { [name]: {} } }]).catch(report);
         }}
       >
         <option value="">Add Component…</option>
@@ -196,7 +197,8 @@ function Field({
   label: string;
   editor: FieldEditor;
   value: JsonValue;
-  commit: (value: JsonValue) => void;
+  /** Writes of one drag pass the same gesture. */
+  commit: (value: JsonValue, gesture?: object) => void;
 }) {
   switch (editor.kind) {
     case "number":
@@ -208,6 +210,7 @@ function Field({
           key={String(value)}
           defaultValue={String(value)}
           onChange={(event) => commit(Number(event.currentTarget.value))}
+          onPointerDown={dragNumber(value as number, editor.integer ? 1 : 0.1, commit)}
         />
       );
     case "boolean":
@@ -255,7 +258,12 @@ function Field({
               label={`${label}[${i}]`}
               editor={editor.items}
               value={item}
-              commit={(v) => commit(items.map((old, j) => (j === i ? v : old)))}
+              commit={(v, gesture) =>
+                commit(
+                  items.map((old, j) => (j === i ? v : old)),
+                  gesture,
+                )
+              }
             />
           ))}
         </span>

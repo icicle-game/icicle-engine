@@ -63,6 +63,9 @@ jobs:
       # Electron needs the same system libraries as Chromium.
       - run: pnpm exec playwright install-deps chromium
 
+      # lavapipe: the headless `icicle run` that checks a saved Scene renders on it.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+
       - run: pnpm test:electron
         env:
           WEBGPU_ADAPTER: swiftshader

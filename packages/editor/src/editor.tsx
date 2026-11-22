@@ -5,12 +5,17 @@ import {
   createInspectionClient,
   type Send,
 } from "@icicle-engine/core/protocol-client";
-import { type Signal, signal } from "@preact/signals";
-import { render } from "preact";
+import { effect, type Signal, signal } from "@preact/signals";
+import { type JSX, render } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import { InspectorPanel, type Session, TreePanel } from "./panels.tsx";
+import { type PickScene, SceneBar } from "./scene-bar.tsx";
+import { recoveryPath, sceneFile } from "./scene-file.ts";
+import { undoStack } from "./undo-stack.ts";
+
+export type { PickScene } from "./scene-bar.tsx";
 
 export interface EditorOptions {
   /**
@@ -23,6 +28,14 @@ export interface EditorOptions {
   ) => Send;
   /** The canvas the Host gives the Edit App to present to. */
   readonly viewport: HTMLCanvasElement;
+  /** Native file dialogs, where the Editor has them. */
+  readonly pickScene?: PickScene | undefined;
+  /** The Scene file to open instead of the start Scene, as on a reload. */
+  readonly scene?: string | undefined;
+  /** Whether to open the Scene's recovery Scene, if it has one, as after a crash. */
+  readonly recover?: boolean | undefined;
+  /** Hears which Scene file is open, so a reload can open it again. */
+  readonly sceneChanged?: ((path: string | undefined) => void) | undefined;
 }
 
 const css = `
@@ -59,14 +72,27 @@ const css = `
 `;
 
 /** Opens the Project's start Scene in an Edit App and shows the Editor in `root`. */
-export function startEditor(root: HTMLElement, { connect, viewport }: EditorOptions): void {
+export function startEditor(
+  root: HTMLElement,
+  { connect, viewport, pickScene, scene: reopen, recover = false, sceneChanged }: EditorOptions,
+): void {
   const status = signal("opening…");
   const problem = signal("");
   const session = signal<Session | undefined>(undefined);
   const report = (e: Error) => {
     problem.value = e.message;
   };
-  render(<Editor viewport={viewport} status={status} problem={problem} session={session} />, root);
+  const recovering = signal(false);
+  render(
+    <Editor
+      viewport={viewport}
+      status={status}
+      problem={problem}
+      session={session}
+      toolbar={(s) => <SceneBar session={s} pickScene={pickScene} recovering={recovering} />}
+    />,
+    root,
+  );
   open().catch((e: Error) => {
     status.value = `Opening the Project failed: ${e.message}`;
   });
@@ -74,10 +100,21 @@ export function startEditor(root: HTMLElement, { connect, viewport }: EditorOpti
   async function open(): Promise<void> {
     const host = createInspectionClient(connect());
     const { startScene } = await host.call("host.project");
-    await host.call("host.create_app", { appId: "edit", mode: "edit", scene: startScene });
+    const path = reopen ?? startScene;
+    const create = (scene: string | undefined) =>
+      host.call("host.create_app", { appId: "edit", mode: "edit", scene });
+    // A new App, not a load into this one: that keeps the World Hash it had before the crash.
+    recovering.value =
+      recover &&
+      (await create(recoveryPath(path)).then(
+        () => true,
+        () => false,
+      ));
+    if (!recovering.value) await create(path);
     const client = createInspectionClient(connect("edit", { notify }));
     const tree = entityTree(client);
     const inspect = inspector(client);
+    const scene = await sceneFile(client, path, { report, recovered: recovering.value });
     function notify(message: string): void {
       const { method, params } = JSON.parse(message);
       // Every change to the Apps, a pause or a rebuild among them, may change what app.info says.
@@ -87,6 +124,7 @@ export function startEditor(root: HTMLElement, { connect, viewport }: EditorOpti
         const changes = params.result as Changes;
         tree.apply(changes).catch(report);
         inspect.apply(changes).catch(report);
+        scene.changed().catch(report);
       }
     }
     const refresh = async () => {
@@ -98,7 +136,8 @@ export function startEditor(root: HTMLElement, { connect, viewport }: EditorOpti
     // Subscribed before the first read, so no change falls between the two.
     await client.call("rpc.subscribe", { method: "world.changes" });
     await tree.load();
-    session.value = { client, tree, inspect, schemas, report };
+    effect(() => sceneChanged?.(scene.path.value));
+    session.value = { client, tree, inspect, schemas, report, undo: undoStack(client), scene };
   }
 }
 
@@ -107,11 +146,13 @@ function Editor({
   status,
   problem,
   session,
+  toolbar,
 }: {
   viewport: HTMLCanvasElement;
   status: Signal<string>;
   problem: Signal<string>;
   session: Signal<Session | undefined>;
+  toolbar: (session: Session) => JSX.Element;
 }) {
   const slot = useRef<HTMLDivElement>(null);
   // Runs within render, so the canvas has its size before the Host hands it to the Edit App.
@@ -125,7 +166,9 @@ function Editor({
   return (
     <div class="icicle-editor">
       <style>{css}</style>
-      <div data-panel="toolbar" style={{ gridArea: "toolbar" }} />
+      <div data-panel="toolbar" style={{ gridArea: "toolbar" }}>
+        {session.value && toolbar(session.value)}
+      </div>
       <section data-panel="tree" style={{ gridArea: "tree" }}>
         {session.value ? <TreePanel session={session.value} /> : <h2>Entities</h2>}
       </section>

@@ -1,5 +1,7 @@
-import { rm } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { decode } from "fast-png";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
@@ -9,6 +11,7 @@ import { serveProject } from "./server.ts";
 /** A Project whose Game paints the left half of its View magenta. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
+const run = promisify(execFile);
 
 let server: ViteDevServer;
 let base: string;
@@ -41,6 +44,7 @@ beforeAll(async () => {
   base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
   editor = await _electron.launch({
     args: [...electronTestArgs(), main, `${base}/__icicle/editor/`],
+    env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
   });
   page = await editor.firstWindow();
   await untilAnnounced("edit");
@@ -202,21 +206,138 @@ test("Entities are spawned, reparented by drag and drop, and despawned in the en
   await expect(componentsOf("Transform-1")).rejects.toThrow("icicle.no_entity");
 });
 
+const worldHash = async () =>
+  ((await relayCall("/__icicle/rpc/edit", "world.hash")) as { hash: string }).hash;
+const toolbarButton = (name: string) =>
+  page.locator("[data-panel=toolbar]").getByRole("button", { name, exact: true });
+/** Selects an Entity in the tree and waits for the inspector to show it. */
+async function select(name: string): Promise<void> {
+  await treeRow(name).click();
+  await expect
+    .poll(() => page.locator("[data-panel=inspector] h2").textContent())
+    .toBe(`Inspector · ${name}`);
+}
+
+test("dragging a number for 30 frames makes one Undo Group: one undo takes it all back", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "slider",
+  });
+  await select("slider");
+  const before = await worldHash();
+  const box = await inspected("icicle.Transform").getByLabel("translation[0]").boundingBox();
+  if (!box) throw new Error("The translation[0] field is not shown.");
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let frame = 1; frame <= 30; frame++) {
+    await page.mouse.move(x + frame * 4, y);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  await page.mouse.up();
+  await expect
+    .poll(async () => (await componentsOf("slider"))["icicle.Transform"]?.translation)
+    .not.toEqual([0, 0, 0]);
+  const after = await worldHash();
+
+  await toolbarButton("Undo").click();
+  await expect.poll(worldHash).toBe(before);
+  await toolbarButton("Redo").click();
+  await expect.poll(worldHash).toBe(after);
+});
+
+test("undoing a field another client has changed since asks; Force sets the undo target anyway", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "post",
+  });
+  await select("post");
+  const x = inspected("icicle.Transform").getByLabel("translation[0]");
+  await x.fill("4");
+  await x.press("Enter");
+  await expect
+    .poll(async () => (await componentsOf("post"))["icicle.Transform"]?.translation)
+    .toEqual([4, 0, 0]);
+  await relayCall("/__icicle/rpc/edit", "world.mutate_components", {
+    entity: "post",
+    components: { "icicle.Transform": { translation: [9, 0, 0] } },
+  });
+
+  await toolbarButton("Undo").click();
+  await expect
+    .poll(() => page.getByRole("alertdialog").textContent())
+    .toContain("post's icicle.Transform was changed by another client.");
+  await page.getByRole("button", { name: "Force", exact: true }).click();
+  await expect
+    .poll(async () => (await componentsOf("post"))["icicle.Transform"]?.translation)
+    .toEqual([0, 0, 0]);
+});
+
+const saved = ".icicle/test/saved.scene.json";
+const unsaved = () => page.locator("[data-unsaved]").getAttribute("data-unsaved");
+
+test("a Scene saved as a file runs headless to the same World Hash, and undoing to the save point leaves nothing unsaved", async () => {
+  await editor.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+  }, `${project}/${saved}`);
+  await expect.poll(unsaved).toBe("true");
+  await toolbarButton("Save As…").click();
+  await expect.poll(unsaved).toBe("false");
+  const cli = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
+  const { stdout } = await run(process.execPath, [
+    ...[cli, "run", project, "--scene", `${project}/${saved}`, "--frames", "0"],
+  ]);
+  expect(JSON.parse(stdout).worldHash).toBe(await worldHash());
+
+  await select("post");
+  const x = inspected("icicle.Transform").getByLabel("translation[0]");
+  await x.fill("2");
+  await x.press("Enter");
+  await expect.poll(unsaved).toBe("true");
+  await toolbarButton("Undo").click();
+  await expect.poll(unsaved).toBe("false");
+});
+
 // Last: it reloads the page.
-test("after its renderer crashes, the window reloads and the Editor opens the Project again", async () => {
+test("after its renderer crashes, the window reloads and the Editor recovers the World it had", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "survivor",
+  });
+  const before = await worldHash();
+  // The Scene saved last was the file saved as, so its recovery Scene is named after that file.
+  await expect
+    .poll(
+      () => readFile(`${project}/.icicle/editor/recovery/saved.scene.json`, "utf8").catch(() => ""),
+      {
+        timeout: 10_000,
+      },
+    )
+    .toContain("survivor");
+
   await editor.evaluate(({ webContents }) =>
     webContents.getAllWebContents()[0]?.forcefullyCrashRenderer(),
   );
   // Playwright gives up on a crashed page, so the main process reads the reloaded one.
-  const status = () =>
-    editor.evaluate(({ webContents }) =>
-      webContents
-        .getAllWebContents()[0]
-        ?.executeJavaScript(`document.querySelector("[data-panel=status]")?.textContent`),
+  const inPage = (script: string) =>
+    editor.evaluate(
+      ({ webContents }, script) => webContents.getAllWebContents()[0]?.executeJavaScript(script),
+      script,
     );
-  await expect.poll(status, { timeout: 20_000 }).toContain("edit · running");
+  await expect
+    .poll(() => inPage(`document.querySelector("[data-panel=status]")?.textContent`), {
+      timeout: 20_000,
+    })
+    .toContain("edit · running");
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));
+
+  expect(await worldHash()).toBe(before);
+  // Recovered, so unsaved: the file holds the World from before.
+  expect(await inPage(`document.querySelector("[data-unsaved]").dataset.unsaved`)).toBe("true");
+  expect(await inPage(`document.querySelector("[role=alertdialog]")?.textContent`)).toContain(
+    "The Editor closed unexpectedly",
+  );
 });
 
 /**
