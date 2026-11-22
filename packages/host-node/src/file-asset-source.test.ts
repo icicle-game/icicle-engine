@@ -1,0 +1,28 @@
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { fileAssetSource } from "./file-asset-source.ts";
+
+const tempRoot = () => mkdtemp(join(tmpdir(), "icicle-assets-"));
+
+test("reads and writes files under its root", async () => {
+  const root = await tempRoot();
+  await writeFile(join(root, "a.txt"), "hello");
+  const source = fileAssetSource("game.files", root);
+  expect(source.prefix).toBe("");
+  expect(new TextDecoder().decode(await source.read("a.txt"))).toBe("hello");
+
+  await source.write?.("dir/b.bin", new Uint8Array([1, 2, 3]));
+  expect([...(await readFile(join(root, "dir/b.bin")))]).toEqual([1, 2, 3]);
+  expect([...(await source.read("dir/b.bin"))]).toEqual([1, 2, 3]);
+});
+
+test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
+  "refuses %j, which is outside its root",
+  async (path) => {
+    const source = fileAssetSource("game.files", await tempRoot());
+    await expect(source.read(path)).rejects.toThrow(`"${path}" is outside the Asset Source root`);
+    await expect(source.write?.(path, new Uint8Array())).rejects.toThrow("outside");
+  },
+);
