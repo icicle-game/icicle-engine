@@ -16,7 +16,7 @@ import {
   vec3f,
 } from "./component.ts";
 import { createRegistryBuilder } from "./registry.ts";
-import { type Archetype, createWorld, type World } from "./world.ts";
+import { type Archetype, type Chunk, type Column, createWorld, type World } from "./world.ts";
 
 function registryOf(...components: AnyComponent[]) {
   const builder = createRegistryBuilder();
@@ -144,4 +144,63 @@ test("the last row fills a hole, and a Chunk that empties goes back to its Page 
   expect(rowsOf(world)).toEqual([[[e0, e4, e2, e3], [e5]]]);
   const reused = archetype.chunks[1]?.entities as Float64Array;
   expect([reused.buffer, reused.byteOffset]).toEqual([freed.buffer, freed.byteOffset]);
+});
+
+test("iteration follows Archetype creation, then Chunk allocation, then row", () => {
+  const world = createWorld(registryOf(Velocity, Player), { chunkRows: 2 });
+  const e0 = world.spawn([Velocity]);
+  const e1 = world.spawn([Velocity], [Player]);
+  const e2 = world.spawn([Velocity]);
+  const e3 = world.spawn([Velocity]);
+  const e4 = world.spawn();
+  expect(rowsOf(world)).toEqual([[[e0, e2], [e3]], [[e1]], [[e4]]]);
+
+  world.insert(e0, Player);
+  world.remove(e1, Player);
+  expect(rowsOf(world)).toEqual([[[e3, e2], [e1]], [[e0]], [[e4]]]);
+  expect(world.archetypes.map((a) => a.components.map((c) => c.id))).toEqual([
+    ["game.Velocity"],
+    ["game.Velocity", "game.Player"],
+    [],
+  ]);
+});
+
+test("a Chunk exposes each Component as typed views over its WGSL-laid-out words", () => {
+  const world = createWorld(registryOf(Path, Player, Brain));
+  const far = {
+    speed: 1,
+    points: [
+      [0, 0, 0],
+      [7, 8, 9],
+    ],
+    target: 2 ** 32 + 5,
+  } as const;
+  world.spawn([Path, far], [Player], [Brain, { mood: "calm" }]);
+  world.spawn([Path, { speed: 2, mode: "run" }], [Player], [Brain, { mood: "angry" }]);
+  const [archetype] = world.archetypes as [Archetype];
+  const [chunk] = archetype.chunks as [Chunk];
+  const path = chunk.column(Path) as Column;
+
+  expect([archetype.has(Player), archetype.has(Velocity)]).toEqual([true, false]);
+  expect(chunk.column(Player)).toBeUndefined();
+  expect(path.stride).toBe(20);
+  expect(path.at).toEqual({
+    speed: 0,
+    offset: 1,
+    ids: 2,
+    points: 4,
+    xform: 12,
+    target: 16,
+    mode: 18,
+  });
+  expect([0, 1].map((row) => path.f32[row * path.stride + (path.at.speed as number)])).toEqual([
+    1, 2,
+  ]);
+  expect(path.f32.slice(8, 11)).toEqual(new Float32Array([7, 8, 9]));
+  expect(path.u32.slice(16, 18)).toEqual(new Uint32Array([5, 1]));
+  expect(path.u32[path.stride + (path.at.mode as number)]).toBe(1);
+  expect(chunk.objects(Brain)?.slice(0, chunk.length)).toEqual([
+    { mood: "calm" },
+    { mood: "angry" },
+  ]);
 });

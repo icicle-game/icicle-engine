@@ -31,6 +31,8 @@ export interface Chunk {
   readonly entities: Float64Array;
   /** Undefined when the Archetype lacks the Component or it is a Tag. */
   column(c: Component): Column | undefined;
+  /** The App Thread array of an Object Component; undefined when the Archetype lacks it. */
+  objects<T>(c: ObjectComponent<T>): T[] | undefined;
 }
 
 export interface Archetype {
@@ -88,7 +90,7 @@ interface ChunkData extends Chunk {
   readonly offset: number;
   /** By Archetype slot. */
   readonly columns: readonly (Column | undefined)[];
-  readonly objects: readonly (unknown[] | undefined)[];
+  readonly held: readonly (unknown[] | undefined)[];
 }
 
 interface ArchetypeData extends Archetype {
@@ -213,7 +215,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         at: info.at,
       };
     });
-    const objects = archetype.infos.map((info) =>
+    const held = archetype.infos.map((info) =>
       info.c.object ? new Array<unknown>(rows) : undefined,
     );
     const chunk: ChunkData = {
@@ -223,10 +225,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       offset,
       entities: new Float64Array(buffer, offset, rows),
       columns,
-      objects,
+      held,
       column: (c) => {
         const slot = archetype.slots.get(c);
         return slot === undefined ? undefined : columns[slot];
+      },
+      objects: <T>(c: ObjectComponent<T>) => {
+        const slot = archetype.slots.get(c);
+        return slot === undefined ? undefined : (held[slot] as T[]);
       },
     };
     chunkTable[chunk.id] = chunk;
@@ -238,7 +244,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const write = (at: Row, c: AnyComponent, value: unknown): void => {
     const [archetype, chunk, row] = at;
     const slot = archetype.slots.get(c) as number;
-    const objects = chunk.objects[slot];
+    const objects = chunk.held[slot];
     if (objects) objects[row] = value;
     const column = chunk.columns[slot];
     if (!column || c.object) return;
@@ -253,7 +259,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const read = ([archetype, chunk, row]: Row, c: AnyComponent): unknown => {
     const slot = archetype.slots.get(c);
     if (slot === undefined) return undefined;
-    const objects = chunk.objects[slot];
+    const objects = chunk.held[slot];
     if (objects) return objects[row];
     const value: Record<string, unknown> = {};
     const column = chunk.columns[slot];
@@ -288,8 +294,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     from.infos.forEach(({ c }, s) => {
       const d = to.slots.get(c);
       if (d === undefined) return;
-      const objects = src.objects[s];
-      if (objects) (dst.objects[d] as unknown[])[dstRow] = objects[srcRow];
+      const objects = src.held[s];
+      if (objects) (dst.held[d] as unknown[])[dstRow] = objects[srcRow];
       const column = src.columns[s];
       if (!column) return;
       const n = column.stride;
@@ -312,7 +318,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const [words, at] = loc(moved % INDEX);
       words.set([chunk.id, row], at + 2);
     }
-    for (const objects of tail.objects) if (objects) objects[tailRow] = undefined;
+    for (const objects of tail.held) if (objects) objects[tailRow] = undefined;
     if (tail.length > 0) return;
     archetype.chunks.pop();
     freeChunkIds.push(tail.id);
