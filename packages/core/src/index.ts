@@ -69,6 +69,7 @@ export {
 } from "./component.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {
+  type Connection,
   type Effect,
   type InspectionMethod,
   InspectionMethodKind,
@@ -115,6 +116,7 @@ export {
   type LogLevel,
   type LogRecord,
   type OpenRpcDocument,
+  type RpcNotify,
   type Send,
   type WorldOp,
 } from "./protocol-client.ts";

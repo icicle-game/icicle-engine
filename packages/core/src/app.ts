@@ -76,6 +76,8 @@ export interface App {
   start(): Promise<void>;
   /** Advances one frame by `dt` seconds. */
   step(dt: number): void;
+  /** Calls `listener` after every Step that completes from now on. */
+  onStep(listener: () => void): void;
   /** Runs `dispose` of each started Plugin in reverse order. */
   dispose(): Promise<void>;
   registryReport(): RegistryReport;
@@ -206,6 +208,7 @@ export function createApp(options: AppOptions): App {
   const started: ResolvedPlugin[] = [];
   let stepping = false;
   let ranStartup = false;
+  const stepListeners: (() => void)[] = [];
   const registryReport = makeRegistryReport(registry, resolution.plugins, resolution.backends);
 
   return {
@@ -271,6 +274,10 @@ export function createApp(options: AppOptions): App {
       } finally {
         stepping = false;
       }
+      for (const listener of stepListeners) listener();
+    },
+    onStep(listener) {
+      stepListeners.push(listener);
     },
     async dispose() {
       state = "disposed";

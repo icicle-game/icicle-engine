@@ -7,11 +7,11 @@ import { serveDriver } from "./driver.ts";
 import { type AppInputs, startApp } from "./headless.ts";
 
 export interface ServeOptions extends AppInputs {
-  /** Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc` instead of stdio; port 15710 by default, 0 picks a free one. */
+  /** Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc` instead of stdio, which cannot push notifications; port 15710 by default, 0 picks a free one. */
   readonly http?: { readonly port?: number };
   /** stdio's input, one JSON-RPC message per line; stdin by default. */
   readonly input?: NodeJS.ReadableStream;
-  /** stdio's output, one response per line; stdout by default. */
+  /** stdio's output, one response or notification per line; stdout by default. */
   readonly output?: { write(text: string): unknown };
   /** Answers write and control methods with `icicle.forbidden`. */
   readonly readOnly?: boolean;
@@ -33,14 +33,18 @@ export interface Serving {
 export async function serve(options: ServeOptions): Promise<Serving> {
   const driver = serveDriver();
   const app = await startApp(options, [driver.plugin]);
-  const send = serveInspection(app, { readOnly: options.readOnly ?? false });
+  const readOnly = options.readOnly ?? false;
   const dispose = () => {
     driver.stop();
     return app.dispose();
   };
-  if (options.http) return serveHttp(send, options.http.port ?? 15710, dispose);
+  if (options.http) {
+    const send = serveInspection(app, { readOnly });
+    return serveHttp(send, options.http.port ?? 15710, dispose);
+  }
 
   const { input = process.stdin, output = process.stdout } = options;
+  const send = serveInspection(app, { readOnly, notify: (n) => output.write(`${n}\n`) });
   const lines = createInterface({ input, crlfDelay: Infinity });
   const closed = (async () => {
     // One message at a time, so responses come back in request order.
