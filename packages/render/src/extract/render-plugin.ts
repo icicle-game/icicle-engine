@@ -1,5 +1,6 @@
 import {
   type App,
+  closest,
   defineKind,
   definePlugin,
   type Entity,
@@ -63,6 +64,8 @@ export interface Renderer {
   target: GPUTexture | undefined;
   /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
   snapshot: GraphSnapshot | undefined;
+  /** Every registered Render Feature id. */
+  readonly features: readonly string[];
   /** Registered Render Features that publish `icicle.sceneId`. */
   readonly sceneIdFeatures: ReadonlySet<string>;
   /** While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each. */
@@ -357,6 +360,92 @@ const pick: InspectionMethod<{ x: number; y: number }, Picked | null> = inspecti
   },
 });
 
+const ready: InspectionMethod<Record<never, never>, Record<never, never>> = inspectionMethod({
+  id: "render.ready",
+  summary: "Resolves once every pipeline requested so far has compiled or failed.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({}),
+  async handle(_, app) {
+    await rendererOf(app).session.pipelines.ready();
+    return {};
+  },
+});
+
+const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
+  id: "render.graph_snapshot",
+  summary:
+    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, and resources.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.raw<GraphSnapshot>({ type: "object" }),
+  handle(_, app) {
+    const renderer = rendererOf(app);
+    lastTarget(renderer);
+    return renderer.snapshot ?? renderer.graph.snapshot();
+  },
+});
+
+const pathSchema = {
+  id: schema.string(),
+  features: schema.array(schema.string()),
+  options: schema.optional(schema.raw<Record<string, unknown>>({ type: "object" })),
+};
+
+type PathParams = {
+  id: string;
+  features: string[];
+  options?: Record<string, unknown> | undefined;
+};
+
+/** The Render Path `id` as `render.set_path` last left it, as JSON. */
+function pathOf(renderer: Renderer, id: string): PathParams {
+  const path = renderer.paths.get(id);
+  if (!path) {
+    throw new IcicleError("icicle.unknown_name", `No Render Path "${id}" is registered.`, {
+      path: "id",
+      candidates: closest(id, [...renderer.paths.keys()]),
+    });
+  }
+  const { features, options } = path;
+  return { id, features: [...features], ...(options && { options }) };
+}
+
+const getPath: InspectionMethod<{ id: string }, PathParams> = inspectionMethod({
+  id: "render.get_path",
+  summary: "A Render Path as data: the Render Features it enables and their options.",
+  effect: "read",
+  params: schema.object({ id: schema.string() }),
+  result: schema.object(pathSchema),
+  handle: ({ id }, app) => pathOf(rendererOf(app), id),
+});
+
+const setPath: InspectionMethod<PathParams, PathParams> = inspectionMethod({
+  id: "render.set_path",
+  summary:
+    "Replaces a registered Render Path's features and options; every View running it renders with them from the next frame.",
+  effect: "control",
+  params: schema.object(pathSchema),
+  result: schema.object(pathSchema),
+  handle({ id, features, options }, app) {
+    const renderer = rendererOf(app);
+    pathOf(renderer, id);
+    features.forEach((feature, i) => {
+      if (renderer.features.includes(feature)) return;
+      throw new IcicleError(
+        "icicle.unknown_name",
+        `No Render Feature "${feature}" is registered.`,
+        {
+          path: `features.${i}`,
+          candidates: closest(feature, renderer.features),
+        },
+      );
+    });
+    renderer.paths.set(id, options ? { id, features, options } : { id, features });
+    return pathOf(renderer, id);
+  },
+});
+
 /** The size of the window when the Host presents nowhere, as in a Headless run. */
 export type RenderConfig = { readonly width: number; readonly height: number };
 
@@ -373,6 +462,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(ResourceKind, Renderer)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
+      .add(InspectionMethodKind, ready)
+      .add(InspectionMethodKind, graphSnapshot)
+      .add(InspectionMethodKind, getPath)
+      .add(InspectionMethodKind, setPath)
       .addSystems(Extract, [extractFrame])
       .addSystems(Render, [renderFrame]);
   },
@@ -417,6 +510,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       views: [],
       target: undefined,
       snapshot: undefined,
+      features: features.map((f) => f.id),
       sceneIdFeatures: new Set(
         features.filter((f) => f.value.publishes?.includes("icicle.sceneId")).map((f) => f.id),
       ),
@@ -433,5 +527,9 @@ declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "render.screenshot": { params: ScreenshotParams; result: Screenshot };
     "render.pick": { params: { x: number; y: number }; result: Picked | null };
+    "render.ready": { params: Record<never, never>; result: Record<never, never> };
+    "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
+    "render.get_path": { params: { id: string }; result: PathParams };
+    "render.set_path": { params: PathParams; result: PathParams };
   }
 }

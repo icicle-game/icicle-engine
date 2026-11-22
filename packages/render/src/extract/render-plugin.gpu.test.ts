@@ -105,6 +105,7 @@ interface Image {
 }
 
 async function start() {
+  ids.clear();
   const written = new Map<string, Image>();
   const host: Host = {
     sharedMemory: false,
@@ -191,5 +192,47 @@ test("render.pick reads the Pick ID under a pixel of the topmost View there: Ins
   await expect(client.call("render.pick", { x: 4, y: 0 })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
   });
+  await app.dispose();
+});
+
+test("render.graph_snapshot is the last Step's Graph Snapshot, which screenshots and picks leave as it was", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  expect(await client.call("render.ready")).toEqual({});
+  const snapshot = await client.call("render.graph_snapshot");
+  await client.call("render.screenshot", {});
+  await client.call("render.pick", { x: 0, y: 0 });
+  expect(await client.call("render.graph_snapshot")).toEqual(snapshot);
+  await expect(`${JSON.stringify(snapshot, null, 2)}\n`).toMatchFileSnapshot(
+    "./__snapshots__/render-graph-snapshot.json",
+  );
+  await app.dispose();
+});
+
+test("render.set_path changes which features a Render Path runs from the next frame, leaving the World as it was", async () => {
+  const { app, client } = await start();
+  const camera = app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  const hash = worldHash(app.world).hash;
+  expect(await client.call("render.get_path", { id: "acme.path" })).toEqual({
+    id: "acme.path",
+    features: ["acme.fill", "acme.ids"],
+  });
+  const path = { id: "acme.path", features: ["acme.ids"], options: { exposure: 2 } };
+  expect(await client.call("render.set_path", path)).toEqual(path);
+  expect(await client.call("render.get_path", { id: "acme.path" })).toEqual(path);
+  await expect(
+    client.call("render.set_path", { id: "acme.path", features: ["acme.fil"] }),
+  ).rejects.toMatchObject({ kind: "icicle.unknown_name", candidates: ["acme.fill"] });
+  await expect(client.call("render.get_path", { id: "acme.paht" })).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    candidates: ["acme.path"],
+  });
+  expect(worldHash(app.world).hash).toBe(hash);
+
+  app.step(1 / 60);
+  const { views } = await client.call("render.graph_snapshot");
+  expect(views).toEqual([{ id: `camera-${camera}`, path: "acme.path", features: ["acme.ids"] }]);
   await app.dispose();
 });

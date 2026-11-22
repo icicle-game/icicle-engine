@@ -170,6 +170,7 @@ export {
   type Anchors,
   AppBuildError,
   type BuildIssue,
+  closest,
   createRegistryBuilder,
   defineKind,
   type Entry,
