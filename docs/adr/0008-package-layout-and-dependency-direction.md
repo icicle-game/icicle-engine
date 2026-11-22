@@ -19,7 +19,7 @@
 规则：
 
 - **Host 无关的包**（除 `host-*` 和 `cli` 以外的所有包，以及 Game 模块）永远不依赖 `host-*`。`webgpu`（dawn.node）只能是 `host-node` 的运行时依赖，所以它不可能进入浏览器 bundle。
-- `gpu` 不依赖 `core`，于是"Render Graph 不认识 ECS"由包边界直接保证。`render` 里只有 Extract 和 Plugin 入口可以 import `core`；Render Feature 只消费 Extract 的产物，不引用 World。
+- `gpu` 不依赖 `core`，于是"Render Graph 不认识 ECS"由包边界直接保证。`render` 里只有 Extract 和 Plugin 入口可以 import `core` 的 World 相关部分；其余文件只能 import `core` 的数据契约原语（字段类型、`layoutOf`、Registry 种类定义），因为 Material Schema 复用 Component Schema 的字段与布局。Render Feature 只消费 Extract 的产物，不引用 World。
 - Worker 入口文件放在 Host 包里，因为生成线程是 Host 的职责；入口文件只 import Host 无关包导出的 Worker 主函数。这样 Vite 和 Node 都只需要处理包内的相对 `new URL("./x.ts", import.meta.url)`。
 - 每个包只通过 `package.json` 的 `exports` 暴露显式列出的入口：`.`，以及确实需要的子路径。深层 import 在解析阶段就会失败。
 - 命名：`<子系统>` 是引擎自己定义的契约；`<子系统>-<后端>` 是绑定某个第三方库的实现，例如 `physics-jolt`；`host-<环境>` 是 Host。第三方的 Plugin 包在它们自己的 scope 下沿用同样的命名。
