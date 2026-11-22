@@ -281,10 +281,16 @@ importers:
 
   packages/host-node:
     dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
       webgpu:
         specifier: 'catalog:'
         version: 0.6.2
     devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
       vitest:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(vite@8.3.8(@types/node@24.19.2))
