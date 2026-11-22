@@ -1,13 +1,13 @@
-import {
-  IcicleError,
-  type InspectionClient,
-  type InspectionMethods,
-  type JsonObject,
-  type JsonValue,
+import type {
+  InspectionClient,
+  InspectionMethods,
+  JsonObject,
+  JsonValue,
 } from "@icicle-engine/core/protocol-client";
 import { type ReadonlySignal, signal } from "@preact/signals";
 
-export type AssetInfo = InspectionMethods["asset.info"]["result"];
+export type AssetFile = InspectionMethods["asset.file"]["result"];
+export type AssetChange = InspectionMethods["asset.changes"]["result"]["events"][number];
 export type ImporterInfo = InspectionMethods["asset.importers"]["result"]["importers"][number];
 
 /** The drag data type of an Asset Path dragged out of the asset browser. */
@@ -43,64 +43,61 @@ export interface AssetBrowser {
   readonly selected: ReadonlySignal<string | undefined>;
   /** The Importer that claims the selected file, if one does. */
   readonly importer: ReadonlySignal<ImporterInfo | undefined>;
-  /** How the selected file's Asset was imported, once it has loaded or failed. */
-  readonly info: ReadonlySignal<AssetInfo | undefined>;
+  /** The selected file's import: its Import Settings, and its Assets with their states. */
+  readonly file: ReadonlySignal<AssetFile | undefined>;
   /** Lists the files and the Importers again. */
   load(): Promise<void>;
   select(path: string | undefined): Promise<void>;
-  /** Sets one Import Setting of the selected file and waits for the import that uses it. */
+  /**
+   * Sets one Import Setting of the selected file, imports again the Assets of it the App has
+   * requested, and waits until those imports take effect.
+   */
   configure(key: string, value: JsonValue): Promise<void>;
+  /** Hears the loads that took effect, as asset.changes reads them. */
+  changed(events: readonly AssetChange[]): void;
 }
 
-/** The Project's source files and their Imports, as the App `client` inspects them sees them. */
+/** The Project's source files and their imports, as the App `client` inspects sees them. */
 export function assetBrowser(client: InspectionClient): AssetBrowser {
   const paths = signal<readonly string[]>([]);
   const selected = signal<string | undefined>(undefined);
   const importer = signal<ImporterInfo | undefined>(undefined);
-  const info = signal<AssetInfo | undefined>(undefined);
+  const file = signal<AssetFile | undefined>(undefined);
   let importers: readonly ImporterInfo[] = [];
 
-  /** The Importer of the longest file ending that `path` has. */
-  const claimant = (path: string) =>
-    importers
-      .flatMap((i) =>
-        i.extensions.filter((e) => path.endsWith(e)).map((e) => [e.length, i] as const),
-      )
-      .sort(([a], [b]) => b - a)[0]?.[1];
+  /** The latest generation of each Asset reference that took effect. */
+  const applied = new Map<string, number>();
+  const waiting = new Set<() => void>();
+  /** Resolves once the request of `generation` for `ref`, or a later one, took effect. */
+  const applies = (ref: string, generation: number) =>
+    new Promise<void>((resolve) => {
+      const check = () => {
+        if ((applied.get(ref) ?? 0) < generation) return;
+        waiting.delete(check);
+        resolve();
+      };
+      waiting.add(check);
+      check();
+    });
 
-  /** The selected file's Asset reference: its own Asset is of the one kind its Importer produces. */
-  const refOf = (path: string | undefined) => {
-    const kinds = importer.value?.produces;
-    return path !== undefined && kinds?.length === 1 ? `${kinds[0]}:${path}` : undefined;
-  };
+  /** Reads the selected file's import, unless another file was selected meanwhile. */
+  async function read(path: string): Promise<void> {
+    const read = await client.call("asset.file", { path });
+    if (selected.value !== path) return;
+    file.value = read;
+    importer.value = importers.find((i) => `${i.id}@${i.version}` === read.importer);
+  }
 
   /** The Import Settings last written for the selected file. */
   let written: JsonObject | undefined;
-  /** The last write of Import Settings, and the reload after it. */
+  /** The last change of Import Settings, with the imports after it. */
   let writes: Promise<unknown> = Promise.resolve();
-
-  /**
-   * Asks for the Asset's info until `done` holds, about every 16 ms for some 10 s at most: a load
-   * or reload takes effect at the start of a later Step, and nothing announces it. Asking first
-   * requests the Asset.
-   */
-  async function until(ref: string, done: (info: AssetInfo) => boolean): Promise<AssetInfo> {
-    for (let tries = 0; ; tries++) {
-      const read = await client.call("asset.info", { ref }).catch(async (e) => {
-        if (!(e instanceof IcicleError && e.kind === "icicle.unknown_name")) throw e;
-        await client.call("asset.reload", { ref });
-        return undefined;
-      });
-      if (read && (done(read) || tries >= 600)) return read;
-      await new Promise((resolve) => setTimeout(resolve, 16));
-    }
-  }
 
   return {
     paths,
     selected,
     importer,
-    info,
+    file,
     async load() {
       const [listed, claimants] = await Promise.all([
         client.call("asset.list", {}),
@@ -111,41 +108,54 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     },
     async select(path) {
       selected.value = path;
-      importer.value = path === undefined ? undefined : claimant(path);
-      info.value = undefined;
+      importer.value = undefined;
+      file.value = undefined;
       written = undefined;
-      const ref = refOf(path);
-      if (ref === undefined) return;
-      const read = await until(ref, (i) => i.state !== "loading");
-      if (selected.value === path) info.value = read;
+      if (path !== undefined) await read(path);
     },
     async configure(key, value) {
       const path = selected.value;
-      const ref = refOf(path);
-      if (path === undefined || ref === undefined) return;
+      if (path === undefined || importer.value === undefined) return;
       // Every setting is written out, so the file keeps what it held, and what a change still
       // importing wrote.
-      const base = written ?? info.value?.settings ?? importer.value?.defaults;
+      const base = written ?? file.value?.settings ?? importer.value.defaults;
       written = { ...(base as JsonObject), [key]: value };
-      const failure = info.value?.error;
       const json = written;
-      // One write at a time: two writes of one file at once may interleave on the Host.
+      // One change at a time, so each reads the import of the one before.
       const mine = writes
         .catch(() => undefined)
-        .then(() => client.call("asset.write", { path: settingsFile(path), json }))
-        .then(() => client.call("asset.reload", { ref }));
+        .then(async () => {
+          await client.call("asset.write", { path: settingsFile(path), json });
+          const requested = (file.value?.assets ?? []).filter(
+            (a) => a.state !== undefined && a.state !== "released",
+          );
+          await Promise.all(
+            requested.map(async (a) => {
+              const ref = `${a.kind}:${a.path}`;
+              await applies(ref, (await client.call("asset.reload", { ref })).generation);
+            }),
+          );
+          await read(path);
+        });
       writes = mine;
       await mine;
-      // Done once the import of the latest settings took effect: it is ready with them, or it
-      // failed anew.
-      const read = await until(ref, (i) =>
-        i.state === "failed"
-          ? i.error !== failure
-          : Object.entries(written ?? {}).every(
-              ([k, v]) => JSON.stringify((i.settings as JsonObject)?.[k]) === JSON.stringify(v),
-            ),
+    },
+    changed(events) {
+      for (const e of events) applied.set(e.ref, Math.max(applied.get(e.ref) ?? 0, e.generation));
+      for (const check of [...waiting]) check();
+      const shown = file.value;
+      if (!shown) return;
+      const states = new Map(
+        events.map((e) => [e.ref, e.event === "failed" ? ("failed" as const) : ("ready" as const)]),
       );
-      if (selected.value === path) info.value = read;
+      if (!shown.assets.some((a) => states.has(`${a.kind}:${a.path}`))) return;
+      file.value = {
+        ...shown,
+        assets: shown.assets.map((a) => {
+          const state = states.get(`${a.kind}:${a.path}`);
+          return state === undefined ? a : { ...a, state };
+        }),
+      };
     },
   };
 }

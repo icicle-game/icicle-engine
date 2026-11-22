@@ -196,6 +196,20 @@ test("a page writes files under the Project root through the Relay", async () =>
   expect(await readFile(join(root, "assets/scenes/main.scene.json"), "utf8")).toBe("{}");
 });
 
+test("writes of one file at once through the Relay leave one of them whole, never a mix", async () => {
+  const p = await page();
+  const long = Buffer.alloc(4 << 20, "a");
+  const short = Buffer.alloc(1 << 20, "b");
+  for (let i = 0; i < 4; i++) {
+    p.send("icicle:write", { id: 1, path: "out/a.bin", base64: long.toString("base64") });
+    p.send("icicle:write", { id: 2, path: "out/a.bin", base64: short.toString("base64") });
+    await Promise.all([p.next("icicle:write"), p.next("icicle:write")]);
+    const file = await readFile(join(root, "out/a.bin"));
+    expect(file.equals(long) || file.equals(short)).toBe(true);
+  }
+  expect(await list("out")).toEqual({ id: 2, paths: ["a.bin"] });
+});
+
 async function list(dir: string) {
   const p = await page();
   p.send("icicle:list", { id: 2, dir });

@@ -1,6 +1,7 @@
 import type {
   EntityRef,
   InspectionClient,
+  InspectionMethods,
   JsonObject,
   JsonValue,
 } from "@icicle-engine/core/protocol-client";
@@ -16,6 +17,11 @@ import type { UndoStack } from "./undo-stack.ts";
 /** What the panels work with once the Edit App is open. */
 export interface Session {
   readonly client: InspectionClient;
+  /** Subscribes `client` to a method that reads from a cursor; `listener` hears each later result. */
+  readonly subscribe: <M extends keyof InspectionMethods>(
+    method: M,
+    listener: (result: InspectionMethods[M]["result"]) => void,
+  ) => Promise<void>;
   readonly tree: EntityTree;
   readonly inspect: Inspector;
   /** `registry.schema` of each Component. */

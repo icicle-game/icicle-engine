@@ -1,5 +1,5 @@
 import type { App } from "./app.ts";
-import { type AssetStore, AssetsResource, assetPath } from "./asset.ts";
+import { type AssetStore, AssetsResource, assetPath, parseAssetRef } from "./asset.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import { IcicleError, type InspectionMethods, type JsonValue } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
@@ -24,6 +24,13 @@ function param<T>(key: string, f: () => T): T {
 
 const json = schema.raw<JsonValue>({});
 
+/** The canonical Asset Path of a source file, failing at `path` for a bad one or one with a `#` name. */
+function filePath(given: string): string {
+  const path = param("path", () => assetPath(given));
+  if (path.includes("#")) throw invalid("path", "names an Asset inside a file, not a file");
+  return path;
+}
+
 export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.list",
@@ -43,6 +50,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       ref: schema.string(),
       handle: schema.integer(),
       state: schema.enum("loading", "ready", "failed", "released"),
+      generation: schema.integer(),
+      pending: schema.boolean(),
       error: schema.optional(schema.string()),
       importer: schema.optional(schema.string()),
       settings: schema.optional(json),
@@ -63,6 +72,79 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       return { handle, ...store.info(handle) };
     },
   } satisfies InspectionMethod<Params<"asset.info">, Result<"asset.info">>,
+  {
+    id: "asset.changes",
+    summary:
+      "Reads, from a cursor, each load that took effect: the Asset, the generation of the request, and whether it loaded, failed or reloaded.",
+    effect: "read",
+    params: schema.object({ since: schema.optional(schema.integer()) }),
+    result: schema.object({
+      events: schema.array(
+        schema.object({
+          ref: schema.string(),
+          handle: schema.integer(),
+          generation: schema.integer(),
+          event: schema.enum("loaded", "failed", "reloaded"),
+          error: schema.optional(schema.string()),
+        }),
+      ),
+      cursor: schema.integer(),
+    }),
+    handle: ({ since = 0 }, app) => storeOf(app).changes(since),
+  } satisfies InspectionMethod<Params<"asset.changes">, Result<"asset.changes">>,
+  {
+    id: "asset.file",
+    summary:
+      "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state.",
+    effect: "read",
+    params: schema.object({ path: schema.string() }),
+    result: schema.object({
+      path: schema.string(),
+      importer: schema.optional(schema.string()),
+      settings: schema.optional(json),
+      error: schema.optional(schema.string()),
+      dependencies: schema.optional(schema.array(schema.string())),
+      warnings: schema.optional(schema.array(schema.string())),
+      assets: schema.array(
+        schema.object({
+          path: schema.string(),
+          kind: schema.string(),
+          state: schema.optional(schema.enum("loading", "ready", "failed", "released")),
+        }),
+      ),
+    }),
+    async handle(params, app) {
+      const path = filePath(params.path);
+      const store = storeOf(app);
+      // shortcut: imports the file on every call; keep the last import per file if large glTFs make it slow.
+      const found = await store.importFile(path);
+      const { importer, settings, result, error } = found ?? {};
+      const kindOf = importer?.kindOf ?? (() => importer?.produces[0] as string);
+      const assets = Object.keys(result?.assets ?? {}).map((name) => ({
+        path: name === "" ? path : `${path}#${name}`,
+        kind: kindOf(name),
+      }));
+      const refs = store.refs();
+      // Then the Assets requested of the file that the import did not make, as when it fails.
+      for (const ref of refs) {
+        const { kind, path: asset } = parseAssetRef(ref);
+        const listed = assets.some((a) => a.kind === kind && a.path === asset);
+        if (asset.split("#", 1)[0] === path && !listed) assets.push({ path: asset, kind });
+      }
+      return {
+        path,
+        ...(importer && { importer: `${importer.id}@${importer.version}` }),
+        ...(settings !== undefined && { settings: settings as JsonValue }),
+        ...(error !== undefined && { error }),
+        ...(result && { dependencies: [...result.reads] }),
+        ...(result && result.warnings.length > 0 && { warnings: [...result.warnings] }),
+        assets: assets.map((a) => {
+          const handle = refs.indexOf(`${a.kind}:${a.path}`) + 1;
+          return { ...a, ...(handle > 0 && { state: store.info(handle).state }) };
+        }),
+      };
+    },
+  } satisfies InspectionMethod<Params<"asset.file">, Result<"asset.file">>,
   {
     id: "asset.importers",
     summary:
@@ -95,13 +177,28 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     }),
   } satisfies InspectionMethod<Params<"asset.importers">, Result<"asset.importers">>,
   {
+    id: "asset.load",
+    summary:
+      "Requests an Asset unless it has been already; its data takes effect at the start of a Step.",
+    effect: "write",
+    params: schema.object({ ref: schema.string() }),
+    result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
+    handle({ ref }, app) {
+      const handle = param("ref", () => app.assets.load(ref));
+      return { handle, generation: app.assets.info(handle).generation };
+    },
+  } satisfies InspectionMethod<Params<"asset.load">, Result<"asset.load">>,
+  {
     id: "asset.reload",
     summary:
       "Reads an Asset again; the new data replaces the old under the same Handle at the start of a Step.",
     effect: "write",
     params: schema.object({ ref: schema.string() }),
-    result: schema.object({ handle: schema.integer() }),
-    handle: ({ ref }, app) => ({ handle: param("ref", () => app.assets.reload(ref)) }),
+    result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
+    handle({ ref }, app) {
+      const handle = param("ref", () => app.assets.reload(ref));
+      return { handle, generation: app.assets.info(handle).generation };
+    },
   } satisfies InspectionMethod<Params<"asset.reload">, Result<"asset.reload">>,
   {
     id: "asset.write",
@@ -115,8 +212,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     }),
     result: schema.literal(null),
     async handle(params, app) {
-      const path = param("path", () => assetPath(params.path));
-      if (path.includes("#")) throw invalid("path", "names an Asset inside a file, not a file");
+      const path = filePath(params.path);
       if ("json" in params === "base64" in params) {
         throw new IcicleError(
           "icicle.invalid_params",

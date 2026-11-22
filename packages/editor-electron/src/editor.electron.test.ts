@@ -538,6 +538,52 @@ test("an Import Setting changed in the asset browser is what asset.info reports"
   await expect.poll(() => settings.getByLabel("colorSpace").inputValue()).toBe("linear");
 });
 
+const fileAsset = (path: string) =>
+  page.locator(`[data-panel=assets] [data-assets] li[data-asset="${path}"]`);
+
+test("a glTF shows its Import Settings and Assets; one dragged onto a field loads, and a setting changed imports it again", async () => {
+  onTestFinished(() => rm(`${project}/assets/models/tri.glb.import.json`, { force: true }));
+  const edit = "/__icicle/rpc/edit";
+  const mesh = "icicle.mesh:models/tri.glb#mesh/Tri";
+  await relayCall(edit, "world.spawn_entity", {
+    components: { "fixture.Model": {} },
+    sceneId: "tri-model",
+  });
+  await assetRow("models/tri.glb").click();
+  await expect
+    .poll(() =>
+      page
+        .locator("[data-panel=assets] [data-assets] li")
+        .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-asset"))),
+    )
+    .toEqual([
+      "models/tri.glb#material/default",
+      "models/tri.glb#mesh/Tri",
+      "models/tri.glb#scene",
+    ]);
+  // Selecting the file requested none of its Assets.
+  await expect(relayCall(edit, "asset.info", { ref: mesh })).rejects.toThrow("icicle.unknown_name");
+
+  await treeRow("tri-model").click();
+  await fileAsset("models/tri.glb#mesh/Tri")
+    .locator("button")
+    .dragTo(inspected("fixture.Model").getByLabel("mesh"));
+  await expect
+    .poll(async () => (await componentsOf("tri-model"))["fixture.Model"]?.mesh)
+    .toBe(mesh);
+  await expect
+    .poll(() => fileAsset("models/tri.glb#mesh/Tri").locator("[data-state]").textContent())
+    .toBe("ready");
+
+  await page.locator("[data-panel=assets] [data-settings]").getByLabel("outlineNormals").click();
+  await expect
+    .poll(() => relayCall(edit, "asset.info", { ref: mesh }))
+    .toMatchObject({ state: "ready", generation: 2, settings: { outlineNormals: true } });
+  expect(
+    JSON.parse(await readFile(`${project}/assets/models/tri.glb.import.json`, "utf8")),
+  ).toEqual({ outlineNormals: true });
+});
+
 // Last: it reloads the page.
 test("after its renderer crashes, the window reloads and the Editor recovers the World it had", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {

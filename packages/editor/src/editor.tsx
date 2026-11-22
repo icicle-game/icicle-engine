@@ -117,18 +117,19 @@ export function startEditor(
     const tree = entityTree(client);
     const inspect = inspector(client);
     const scene = await sceneFile(client, path, { report, recovered: recovering.value });
+    /** What hears each subscription's results, by subscription. */
+    const listeners = new Map<number, (result: unknown) => void>();
     function notify(message: string): void {
       const { method, params } = JSON.parse(message);
       // Every change to the Apps, a pause or a rebuild among them, may change what app.info says.
       if (method === "host.apps_changed") refresh().catch(report);
-      // The one subscription: the Change Feed.
-      if (method === "rpc.notify" && params.result) {
-        const changes = params.result as Changes;
-        tree.apply(changes).catch(report);
-        inspect.apply(changes).catch(report);
-        scene.changed().catch(report);
-      }
+      if (method === "rpc.notify" && params.result)
+        listeners.get(params.subscription)?.(params.result);
     }
+    const subscribe: Session["subscribe"] = async (method, listener) => {
+      const { subscription } = await client.call("rpc.subscribe", { method });
+      listeners.set(subscription, listener as (result: unknown) => void);
+    };
     const refresh = async () => {
       const { mode, paused } = await client.call("app.info");
       status.value = `${mode} · ${paused ? "paused" : "running"}`;
@@ -136,10 +137,15 @@ export function startEditor(
     await refresh();
     const { components: schemas } = await client.call("registry.schema");
     // Subscribed before the first read, so no change falls between the two.
-    await client.call("rpc.subscribe", { method: "world.changes" });
+    await subscribe("world.changes", (changes: Changes) => {
+      tree.apply(changes).catch(report);
+      inspect.apply(changes).catch(report);
+      scene.changed().catch(report);
+    });
     await tree.load();
     effect(() => sceneChanged?.(scene.path.value));
-    session.value = { client, tree, inspect, schemas, report, undo: undoStack(client), scene };
+    const undo = undoStack(client);
+    session.value = { client, subscribe, tree, inspect, schemas, report, undo, scene };
     controlViewport(session.value, viewport);
   }
 }

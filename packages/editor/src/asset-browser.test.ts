@@ -74,8 +74,14 @@ async function browse(files: Record<string, string>, ...importers: (typeof upper
   await app.start();
   drive(app, (step) => setTimeout(() => step(performance.now()), 1));
   stops.push(() => stopDriver(app));
-  const client = createInspectionClient(serveInspection(app));
+  // The Editor's one connection: asset.changes notifications reach the browser, as in the panel.
+  const client = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => browser.changed(JSON.parse(message).params.result.events),
+    }),
+  );
   const browser = assetBrowser(client);
+  await client.call("rpc.subscribe", { method: "asset.changes" });
   await browser.load();
   return { app, client, browser };
 }
@@ -89,57 +95,84 @@ test("the asset browser lists the source files, not their Import Settings files"
   expect(browser.paths.value).toEqual(["notes/a.txt", "scenes/main.scene.json"]);
 });
 
-test("selecting a file an Importer claims shows how its Asset was imported", async () => {
-  const { browser } = await browse({ "a.txt": "ab" });
+test("selecting a file an Importer claims shows its import without requesting its Asset", async () => {
+  const { client, browser } = await browse({ "a.txt": "ab" });
   await browser.select("a.txt");
   expect(browser.selected.value).toBe("a.txt");
   expect(browser.importer.value?.id).toBe("game.upper");
-  expect(browser.info.value).toMatchObject({
-    ref: "game.text:a.txt",
-    state: "ready",
+  expect(browser.file.value).toEqual({
+    path: "a.txt",
     importer: "game.upper@1",
     settings: { suffix: "", loud: true },
     dependencies: ["a.txt"],
+    assets: [{ path: "a.txt", kind: "game.text" }],
   });
+  expect(await client.call("asset.changes", {})).toEqual({ events: [], cursor: 0 });
 });
 
-test("changing an Import Setting writes the file's Import Settings and imports it again", async () => {
+test("the selected file's Assets show each load of theirs that takes effect", async () => {
+  const { client, browser } = await browse({ "a.txt": "ab" });
+  await browser.select("a.txt");
+  await client.call("asset.load", { ref: "game.text:a.txt" });
+  await expect
+    .poll(() => browser.file.value?.assets)
+    .toEqual([{ path: "a.txt", kind: "game.text", state: "ready" }]);
+});
+
+test("changing an Import Setting writes the file's Import Settings and imports the App's Assets of it again", async () => {
   const { app, browser } = await browse({ "a.txt": "ab" });
+  const a = app.assets.load("game.text:a.txt");
   await browser.select("a.txt");
   await browser.configure("suffix", "!");
-  expect(browser.info.value).toMatchObject({
-    state: "ready",
+  expect(browser.file.value).toMatchObject({
     settings: { suffix: "!", loud: true },
+    assets: [{ path: "a.txt", kind: "game.text", state: "ready" }],
   });
-  expect(app.assets.get(browser.info.value?.handle ?? 0)).toBe("AB!");
+  expect(app.assets.get(a)).toBe("AB!");
 });
 
 test("an Import Setting changed before the last change's import finished keeps that change", async () => {
   const { browser } = await browse({ "a.txt": "ab" });
   await browser.select("a.txt");
   await Promise.all([browser.configure("suffix", "!"), browser.configure("loud", false)]);
-  expect(browser.info.value).toMatchObject({ settings: { suffix: "!", loud: false } });
+  expect(browser.file.value).toMatchObject({ settings: { suffix: "!", loud: false } });
 });
 
 test("an Import Setting the Importer rejects shows as the import error until a valid one replaces it", async () => {
-  const { browser } = await browse({ "a.txt": "ab" });
+  const { app, browser } = await browse({ "a.txt": "ab" });
+  app.assets.load("game.text:a.txt");
   await browser.select("a.txt");
   await browser.configure("suffix", 3);
-  expect(browser.info.value).toMatchObject({
-    state: "failed",
+  expect(browser.file.value).toMatchObject({
+    settings: { suffix: 3 },
     error: expect.stringContaining("suffix"),
+    assets: [{ path: "a.txt", kind: "game.text", state: "failed" }],
   });
   await browser.configure("suffix", "?");
-  expect(browser.info.value).toMatchObject({ state: "ready", settings: { suffix: "?" } });
+  expect(browser.file.value).toMatchObject({
+    settings: { suffix: "?" },
+    assets: [{ path: "a.txt", kind: "game.text", state: "ready" }],
+  });
+  expect(browser.file.value?.error).toBeUndefined();
 });
 
-test("a file no Importer claims, or one that imports to several kinds, has no import to show", async () => {
-  const both = { ...upper, id: "game.both", extensions: [".both"], produces: ["game.text", "x"] };
+test("a file that imports to several kinds lists each of its Assets with its kind; a file no Importer claims has no import", async () => {
+  const both = {
+    ...upper,
+    id: "game.both",
+    extensions: [".both"],
+    produces: ["game.text", "game.count"],
+    kindOf: (name: string) => (name === "count" ? "game.count" : "game.text"),
+    import: async () => ({ "": new Uint8Array(), count: new Uint8Array() }),
+  };
   const { browser } = await browse({ "main.scene.json": "{}", "a.both": "ab" }, both);
-  await browser.select("main.scene.json");
-  expect(browser.importer.value).toBeUndefined();
-  expect(browser.info.value).toBeUndefined();
   await browser.select("a.both");
   expect(browser.importer.value?.id).toBe("game.both");
-  expect(browser.info.value).toBeUndefined();
+  expect(browser.file.value?.assets).toEqual([
+    { path: "a.both", kind: "game.text" },
+    { path: "a.both#count", kind: "game.count" },
+  ]);
+  await browser.select("main.scene.json");
+  expect(browser.importer.value).toBeUndefined();
+  expect(browser.file.value).toEqual({ path: "main.scene.json", assets: [] });
 });

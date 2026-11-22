@@ -59,6 +59,8 @@ export interface Importer<S = unknown> {
   readonly extensions: readonly string[];
   /** The Asset Kinds loaded through it; other kinds get the file's bytes as they are. */
   readonly produces: readonly string[];
+  /** The Asset Kind of the Asset it imports by the name after `#`; the first it produces by default. */
+  kindOf?(name: string): string;
   readonly settings: Schema<S>;
   readonly defaults: S;
   /** Baked Data by the name after `#`; `""` is the source file's own Asset. */
@@ -115,13 +117,12 @@ export interface ImportResult {
   readonly warnings: readonly string[];
 }
 
-/** Runs an Importer on one source file; loading and baking both import through this. */
-export async function importAsset<S>(
+/** A source file's Import Settings: the Importer's defaults overlaid with its `.import.json`, unchecked. */
+export async function importSettings<S>(
   importer: Importer<S>,
   path: string,
   read: (path: string) => Promise<Uint8Array>,
-  materialMappers: readonly MaterialMapper[] = [],
-): Promise<ImportResult> {
+): Promise<S> {
   const sidecar = `${path}.import.json`;
   let given: Record<string, unknown> = {};
   // shortcut: a sidecar that cannot be read counts as absent, since Asset Sources share no "not found" error.
@@ -138,7 +139,17 @@ export async function importAsset<S>(
   }
   // Names the Importer for whoever reads the file; the extension already chose it.
   const { importer: _, ...overrides } = given;
-  const settings = { ...importer.defaults, ...overrides } as S;
+  return { ...importer.defaults, ...overrides } as S;
+}
+
+/** Runs an Importer on one source file; loading and baking both import through this. */
+export async function importAsset<S>(
+  importer: Importer<S>,
+  path: string,
+  read: (path: string) => Promise<Uint8Array>,
+  materialMappers: readonly MaterialMapper[] = [],
+): Promise<ImportResult> {
+  const settings = await importSettings(importer, path, read);
   const problem = importer.settings.check(settings, "");
   if (problem) {
     throw new Error(

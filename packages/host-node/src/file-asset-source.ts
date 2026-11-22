@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type AddressedPlugin,
@@ -24,6 +25,21 @@ export const assetDirectory = (root: string): AddressedPlugin => ({
   plugin: AssetDirectoryPlugin,
 });
 
+/**
+ * Writes `file` whole or not at all, so writes of it at once never mix: a temporary file beside
+ * it, then renamed over it.
+ */
+async function writeWhole(file: string, bytes: Uint8Array): Promise<void> {
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, bytes);
+    await rename(temp, file);
+  } catch (e) {
+    await rm(temp, { force: true });
+    throw e;
+  }
+}
+
 /** An Asset Source over a directory, mounted at the root; it reads and writes only inside `root`. */
 export function fileAssetSource(id: string, root: string): AssetSource {
   // shortcut: the check is on the path text, so a symlink inside the root can still lead out of it; resolve real paths if roots ever hold untrusted links.
@@ -42,7 +58,7 @@ export function fileAssetSource(id: string, root: string): AssetSource {
     write: async (path, bytes) => {
       const file = inside(path);
       await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, bytes);
+      await writeWhole(file, bytes);
     },
     list: async () =>
       (await readdir(root, { recursive: true, withFileTypes: true }))

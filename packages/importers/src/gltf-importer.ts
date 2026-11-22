@@ -212,6 +212,7 @@ export const gltfImporter: Importer<GltfSettings> = {
   version: 1,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: ["icicle.mesh", "icicle.material", "icicle.texture", "icicle.scene", "icicle.vrm"],
+  kindOf: (name) => `icicle.${name.split("/", 1)[0]}`,
   settings,
   defaults: {},
   async import(ctx) {

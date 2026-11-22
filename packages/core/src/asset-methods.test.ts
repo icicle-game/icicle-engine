@@ -38,6 +38,150 @@ test("rpc.discover describes the asset methods", async () => {
   expect(methods.filter((m) => m.name.startsWith("asset."))).toMatchInlineSnapshot(`
     [
       {
+        "name": "asset.changes",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "integer",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "type": "integer",
+              },
+              "events": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                    },
+                    "event": {
+                      "enum": [
+                        "loaded",
+                        "failed",
+                        "reloaded",
+                      ],
+                    },
+                    "generation": {
+                      "type": "integer",
+                    },
+                    "handle": {
+                      "type": "integer",
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "ref",
+                    "handle",
+                    "generation",
+                    "event",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "events",
+              "cursor",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Reads, from a cursor, each load that took effect: the Asset, the generation of the request, and whether it loaded, failed or reloaded.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.file",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "assets": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                    },
+                    "path": {
+                      "type": "string",
+                    },
+                    "state": {
+                      "enum": [
+                        "loading",
+                        "ready",
+                        "failed",
+                        "released",
+                      ],
+                    },
+                  },
+                  "required": [
+                    "path",
+                    "kind",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "dependencies": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+              "error": {
+                "type": "string",
+              },
+              "importer": {
+                "type": "string",
+              },
+              "path": {
+                "type": "string",
+              },
+              "settings": {},
+              "warnings": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "path",
+              "assets",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.importers",
         "paramStructure": "by-name",
         "params": [],
@@ -120,11 +264,17 @@ test("rpc.discover describes the asset methods", async () => {
               "error": {
                 "type": "string",
               },
+              "generation": {
+                "type": "integer",
+              },
               "handle": {
                 "type": "integer",
               },
               "importer": {
                 "type": "string",
+              },
+              "pending": {
+                "type": "boolean",
               },
               "ref": {
                 "type": "string",
@@ -155,6 +305,8 @@ test("rpc.discover describes the asset methods", async () => {
               "ref",
               "handle",
               "state",
+              "generation",
+              "pending",
             ],
             "type": "object",
           },
@@ -198,6 +350,41 @@ test("rpc.discover describes the asset methods", async () => {
         "x-icicle-plugin": "icicle.inspection",
       },
       {
+        "name": "asset.load",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "type": "integer",
+              },
+              "handle": {
+                "type": "integer",
+              },
+            },
+            "required": [
+              "handle",
+              "generation",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Requests an Asset unless it has been already; its data takes effect at the start of a Step.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.reload",
         "paramStructure": "by-name",
         "params": [
@@ -214,12 +401,16 @@ test("rpc.discover describes the asset methods", async () => {
           "schema": {
             "additionalProperties": false,
             "properties": {
+              "generation": {
+                "type": "integer",
+              },
               "handle": {
                 "type": "integer",
               },
             },
             "required": [
               "handle",
+              "generation",
             ],
             "type": "object",
           },
@@ -295,6 +486,8 @@ test("asset.info describes a requested Asset: its Handle, state and why it faile
     ref: "game.text:a.txt",
     handle: 1,
     state: "loading",
+    generation: 1,
+    pending: true,
   });
   await app.assets.settled();
   app.step(0);
@@ -305,6 +498,8 @@ test("asset.info describes a requested Asset: its Handle, state and why it faile
     ref: "game.text:b.txt",
     handle: 2,
     state: "failed",
+    generation: 1,
+    pending: false,
     error: "the text is bad",
   });
 
@@ -319,6 +514,118 @@ test("asset.info describes a requested Asset: its Handle, state and why it faile
   });
 });
 
+test("asset.load requests an Asset once; loading it again changes nothing", async () => {
+  const { app, client, fail } = await connect({ "a.txt": "hi" });
+  expect(await client.call("asset.load", { ref: "game.text:./a.txt" })).toEqual({
+    handle: 1,
+    generation: 1,
+  });
+  expect(await client.call("asset.load", { ref: "game.text:a.txt" })).toEqual({
+    handle: 1,
+    generation: 1,
+  });
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(1)).toBe("hi");
+  expect(await client.call("asset.info", { ref: "game.text:a.txt" })).toMatchObject({
+    state: "ready",
+    generation: 1,
+  });
+  expect(await fail("asset.load", { ref: "game.nope:a.txt" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ref",
+  });
+});
+
+test("asset.info tells a reload still in flight from the result it will replace, by generation", async () => {
+  const { app, client } = await connect({ "b.txt": "bad" });
+  app.assets.load("game.text:b.txt");
+  expect(await client.call("asset.info", { ref: "game.text:b.txt" })).toEqual({
+    ref: "game.text:b.txt",
+    handle: 1,
+    state: "loading",
+    generation: 1,
+    pending: true,
+  });
+  await app.assets.settled();
+  app.step(0);
+  expect(await client.call("asset.info", { ref: "game.text:b.txt" })).toMatchObject({
+    state: "failed",
+    generation: 1,
+    pending: false,
+  });
+
+  expect(await client.call("asset.reload", { ref: "game.text:b.txt" })).toEqual({
+    handle: 1,
+    generation: 2,
+  });
+  await app.assets.settled();
+  // The old failure stands until the reload takes effect at the start of a Step.
+  expect(await client.call("asset.info", { ref: "game.text:b.txt" })).toMatchObject({
+    state: "failed",
+    generation: 2,
+    pending: true,
+  });
+  app.step(0);
+  expect(await client.call("asset.info", { ref: "game.text:b.txt" })).toMatchObject({
+    state: "failed",
+    generation: 2,
+    pending: false,
+  });
+});
+
+test("asset.changes reads, from a cursor, each load that took effect with its generation", async () => {
+  const { app, client } = await connect({ "a.txt": "hi", "b.txt": "bad" });
+  expect(await client.call("asset.changes", {})).toEqual({ events: [], cursor: 0 });
+  await client.call("asset.load", { ref: "game.text:a.txt" });
+  await client.call("asset.load", { ref: "game.text:b.txt" });
+  await app.assets.settled();
+  app.step(0);
+  expect(await client.call("asset.changes", { since: 0 })).toEqual({
+    events: [
+      { ref: "game.text:a.txt", handle: 1, generation: 1, event: "loaded" },
+      {
+        ref: "game.text:b.txt",
+        handle: 2,
+        generation: 1,
+        event: "failed",
+        error: "the text is bad",
+      },
+    ],
+    cursor: 2,
+  });
+
+  await client.call("asset.reload", { ref: "game.text:a.txt" });
+  await app.assets.settled();
+  app.step(0);
+  expect(await client.call("asset.changes", { since: 2 })).toEqual({
+    events: [{ ref: "game.text:a.txt", handle: 1, generation: 2, event: "reloaded" }],
+    cursor: 3,
+  });
+});
+
+test("a subscriber to asset.changes hears that a reload took effect, without asking again", async () => {
+  const { app, client } = await connect({ "a.txt": "hi" });
+  const inbox: { params: Record<string, unknown> }[] = [];
+  const pushing = createInspectionClient(
+    serveInspection(app, { notify: (message) => inbox.push(JSON.parse(message)) }),
+  );
+  const { subscription } = await pushing.call("rpc.subscribe", { method: "asset.changes" });
+  const { generation } = await client.call("asset.reload", { ref: "game.text:a.txt" });
+  await app.assets.settled();
+  expect(inbox).toEqual([]);
+  app.step(0);
+  expect(inbox.map((n) => n.params)).toEqual([
+    {
+      subscription,
+      result: {
+        events: [{ ref: "game.text:a.txt", handle: 1, generation, event: "loaded" }],
+        cursor: 1,
+      },
+    },
+  ]);
+});
+
 test("asset.write changes a source file, and asset.reload brings the change in under the same Handle", async () => {
   const { app, client } = await connect({ "a.txt": "old" });
   const a = app.assets.load("game.text:a.txt");
@@ -326,7 +633,10 @@ test("asset.write changes a source file, and asset.reload brings the change in u
   app.step(0);
 
   expect(await client.call("asset.write", { path: "./a.txt", base64: btoa("new") })).toBeNull();
-  expect(await client.call("asset.reload", { ref: "game.text:a.txt" })).toEqual({ handle: a });
+  expect(await client.call("asset.reload", { ref: "game.text:a.txt" })).toEqual({
+    handle: a,
+    generation: 2,
+  });
   await app.assets.settled();
   app.step(0);
   expect(app.assets.get(a)).toBe("new");
