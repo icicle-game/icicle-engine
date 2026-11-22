@@ -14,6 +14,11 @@ export {
   texture,
 } from "./materials/material-schema.ts";
 export {
+  MaterialTable,
+  type MaterialTableOptions,
+  materialTableLibrary,
+} from "./materials/material-table.ts";
+export {
   defineShadingModel,
   type ShadingModel,
   ShadingModelKind,
@@ -26,3 +31,8 @@ export type {
   ShaderVariant,
 } from "./shaders/link-shader.ts";
 export { ShaderLibraries } from "./shaders/shader-libraries.ts";
+export {
+  type SamplerKind,
+  TextureTable,
+  type TextureTableEntry,
+} from "./textures/texture-table.ts";

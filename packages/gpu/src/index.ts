@@ -5,6 +5,17 @@ export {
   type GpuSessionOptions,
   type ResourceStats,
 } from "./gpu-session.ts";
+export type {
+  CachedPipeline,
+  ComputePipelineRequest,
+  ComputePipelineState,
+  PipelineCache,
+  PipelineStatus,
+  RenderPipelineRequest,
+  RenderPipelineState,
+  ShaderDiagnostic,
+  ShaderSource,
+} from "./pipeline-cache.ts";
 export {
   type Access,
   type BufferUsage,

@@ -1,3 +1,5 @@
+import { createPipelineCache, type PipelineCache } from "./pipeline-cache.ts";
+
 export type CapabilityTier = "T0" | "T1" | "T2";
 
 const tiers: readonly CapabilityTier[] = ["T0", "T1", "T2"];
@@ -31,6 +33,8 @@ export interface ResourceStats {
 export interface GpuSession {
   readonly device: GPUDevice;
   readonly tier: CapabilityTier;
+  /** Async pipeline creation shared by every Pass; dropped with the session. */
+  readonly pipelines: PipelineCache;
   /** Creates a labeled buffer that `stats` counts until it is destroyed. */
   createBuffer(descriptor: GPUBufferDescriptor & { label: string }): GPUBuffer;
   /** Creates a labeled texture that `stats` counts until it is destroyed. */
@@ -82,6 +86,7 @@ export async function createGpuSession(
   return {
     device,
     tier,
+    pipelines: createPipelineCache(device),
     createBuffer: (descriptor) => track(device.createBuffer(descriptor), buffers),
     createTexture: (descriptor) => track(device.createTexture(descriptor), textures),
     stats: () => ({
