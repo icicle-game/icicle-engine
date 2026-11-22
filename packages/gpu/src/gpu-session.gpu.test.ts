@@ -9,6 +9,28 @@ test("lavapipe and the default Dawn adapter are T1 and keep their other features
   session.device.destroy();
 });
 
+test("the session labels the buffers and textures it creates and counts the live ones", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const vertices = session.createBuffer({
+    label: "vertices",
+    size: 256,
+    usage: GPUBufferUsage.VERTEX,
+  });
+  session.createBuffer({ label: "uniforms", size: 64, usage: GPUBufferUsage.UNIFORM });
+  const color = session.createTexture({
+    label: "scene color",
+    size: [4, 4],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  expect([vertices.label, color.label]).toEqual(["vertices", "scene color"]);
+  expect(session.stats()).toEqual({ buffers: 2, bufferBytes: 320, textures: 1 });
+  vertices.destroy();
+  color.destroy();
+  expect(session.stats()).toEqual({ buffers: 1, bufferBytes: 64, textures: 0 });
+  session.device.destroy();
+});
+
 // Instance i fills pixel column i of a 4x1 target with i + 1.
 const columnShader = /* wgsl */ `
 struct Out {

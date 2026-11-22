@@ -22,9 +22,21 @@ export interface GpuSessionOptions {
   readonly tier?: CapabilityTier;
 }
 
+export interface ResourceStats {
+  readonly buffers: number;
+  readonly bufferBytes: number;
+  readonly textures: number;
+}
+
 export interface GpuSession {
   readonly device: GPUDevice;
   readonly tier: CapabilityTier;
+  /** Creates a labeled buffer that `stats` counts until it is destroyed. */
+  createBuffer(descriptor: GPUBufferDescriptor & { label: string }): GPUBuffer;
+  /** Creates a labeled texture that `stats` counts until it is destroyed. */
+  createTexture(descriptor: GPUTextureDescriptor & { label: string }): GPUTexture;
+  /** The live buffers and textures this session created. */
+  stats(): ResourceStats;
   /** Issues `drawCount` consecutive non-indexed indirect draws, each 16 bytes, starting at `offset`. */
   multiDrawIndirect(
     pass: GPURenderPassEncoder,
@@ -56,9 +68,27 @@ export async function createGpuSession(
   const device = await adapter.requestDevice({
     requiredFeatures: [...adapter.features].filter((f) => !above.has(f)) as GPUFeatureName[],
   });
+  const buffers = new Set<GPUBuffer>();
+  const textures = new Set<GPUTexture>();
+  function track<T extends GPUBuffer | GPUTexture>(resource: T, live: Set<T>): T {
+    live.add(resource);
+    const destroy = resource.destroy.bind(resource);
+    resource.destroy = () => {
+      live.delete(resource);
+      destroy();
+    };
+    return resource;
+  }
   return {
     device,
     tier,
+    createBuffer: (descriptor) => track(device.createBuffer(descriptor), buffers),
+    createTexture: (descriptor) => track(device.createTexture(descriptor), textures),
+    stats: () => ({
+      buffers: buffers.size,
+      bufferBytes: [...buffers].reduce((sum, b) => sum + b.size, 0),
+      textures: textures.size,
+    }),
     multiDrawIndirect(pass, indirectBuffer, offset, drawCount) {
       if (tier === "T2") {
         (pass as MultiDrawPass).multiDrawIndirect(indirectBuffer, offset, drawCount);

@@ -19,18 +19,18 @@ test("an adapter without indirect-first-instance is T0", async () => {
   expect(session.tier).toBe("T0");
 });
 
-test.each([
-  "multi-draw-indirect",
-  "chromium-experimental-multi-draw-indirect",
-])("indirect-first-instance, %s and a resource table make T2", async (multiDraw) => {
-  const session = await createGpuSession(
-    fakeGpu(["indirect-first-instance", multiDraw, table, "subgroups"]),
-  );
-  expect(session.tier).toBe("T2");
-  expect([...session.device.features].sort()).toEqual(
-    [table, "indirect-first-instance", multiDraw, "subgroups"].sort(),
-  );
-});
+test.each(["multi-draw-indirect", "chromium-experimental-multi-draw-indirect"])(
+  "indirect-first-instance, %s and a resource table make T2",
+  async (multiDraw) => {
+    const session = await createGpuSession(
+      fakeGpu(["indirect-first-instance", multiDraw, table, "subgroups"]),
+    );
+    expect(session.tier).toBe("T2");
+    expect([...session.device.features].sort()).toEqual(
+      [table, "indirect-first-instance", multiDraw, "subgroups"].sort(),
+    );
+  },
+);
 
 test("multi-draw without a resource table stays T1", async () => {
   const session = await createGpuSession(
