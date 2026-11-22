@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs";
-import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parseProjectManifest, projectManifestFile } from "@icicle-engine/core";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import {
+  type ProjectManifest,
+  parseProjectManifest,
+  projectManifestFile,
+} from "@icicle-engine/core";
 import { type EnvironmentModuleNode, normalizePath, type Plugin, type Rolldown } from "vite";
 
 /** The Page Bridge's end of the HMR channel: its client object stays the same while it is connected. */
@@ -21,14 +25,19 @@ export interface IcicleOptions {
   readonly timeout?: number;
 }
 
-/** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
-function gameOf(root: string): string | undefined {
+/** The Project Manifest of the Project at `root`, or nothing without a valid one. */
+function manifestOf(root: string): ProjectManifest | undefined {
   try {
-    const json = JSON.parse(readFileSync(join(root, projectManifestFile), "utf8"));
-    return normalizePath(resolve(root, parseProjectManifest(json).game));
+    return parseProjectManifest(JSON.parse(readFileSync(join(root, projectManifestFile), "utf8")));
   } catch {
     return undefined;
   }
+}
+
+/** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
+function gameOf(root: string): string | undefined {
+  const manifest = manifestOf(root);
+  return manifest && normalizePath(resolve(root, manifest.game));
 }
 
 /** Whether `game` is among the modules or what imports them, directly or not. */
@@ -50,27 +59,73 @@ function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolea
  * Host when there is none), list them at `GET /__icicle/apps`, and lets the page write files
  * under the Project root (the Vite root). A change to the code of the Project's Game module
  * reaches pages as the `icicle:game-changed` event instead of an update or reload. A production
- * build keeps the page, its Workers and its Games in one module graph (see `oneModuleGraph`).
+ * build keeps the page, its Workers and its Games in one module graph (see `oneModuleGraph`),
+ * and ships a Project's Game, Project Manifest and asset root with it.
  */
 export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {}): Plugin {
   let building = false;
+  let root = "";
+  /** The Project being built, and the reference to its Game's chunk. */
+  let project: { manifest: ProjectManifest; game: string } | undefined;
   return {
     name: "icicle",
     // Ahead of Vite's own Worker and asset handling of `new URL(..., import.meta.url)`.
     enforce: "pre",
-    config: (_, { command }) => {
+    config: ({ root = "", cacheDir, optimizeDeps }, { command }) => {
       building = command === "build";
+      const game = gameOf(resolve(root));
       return {
+        // Not the nearest package.json's: dev servers for other roots under it would replace the
+        // dependencies this one serves.
+        ...(cacheDir === undefined && { cacheDir: join(resolve(root), "node_modules", ".vite") }),
         server: { headers: isolation },
         preview: { headers: isolation },
-        // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
-        optimizeDeps: { exclude: ["jolt-physics"] },
+        optimizeDeps: {
+          // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
+          exclude: ["jolt-physics"],
+          // Every thread's dependencies, pre-bundled at start: otherwise a Worker's first import of
+          // one nobody pre-bundled re-bundles them all mid-run, failing the imports on their way.
+          rolldownOptions: { plugins: [scanThreads] },
+          // The Project's Game too, which a page loads by the Project Manifest's path; the page may
+          // even come from elsewhere, like the Editor's.
+          ...(game !== undefined &&
+            optimizeDeps?.entries === undefined && {
+              entries: ["**/*.html", normalizePath(relative(resolve(root), game))],
+            }),
+        },
         // Vite's preload helper reads `document`, which Workers lack.
         build: { modulePreload: false },
       };
     },
+    configResolved(config) {
+      root = config.root;
+    },
+    buildStart() {
+      const manifest = building ? manifestOf(root) : undefined;
+      if (!manifest) return;
+      const id = resolve(root, manifest.game);
+      const game = this.emitFile({ type: "chunk", id, preserveSignature: "allow-extension" });
+      project = { manifest, game };
+    },
     transform(code, id) {
       if (building) return oneModuleGraph(this, code, id);
+    },
+    async generateBundle() {
+      if (!project) return;
+      // The page finds the Game and the assets at run time by the Project Manifest's paths.
+      const { manifest, game } = project;
+      this.emitFile({
+        type: "asset",
+        fileName: projectManifestFile,
+        source: JSON.stringify({ ...manifest, game: this.getFileName(game) }, null, 2),
+      });
+      for (const path of await listInside(root, manifest.assets)) {
+        this.emitFile({
+          type: "asset",
+          fileName: posix.join(manifest.assets, path),
+          source: await readFile(join(root, manifest.assets, path)),
+        });
+      }
     },
     hotUpdate({ file, modules, timestamp, server }) {
       if (this.environment.name !== "client") return;
@@ -199,6 +254,29 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
   };
 }
 
+/** `new URL("<path>", import.meta.url)`, or else a module's own `import.meta.url`. */
+const urlPattern =
+  /new\s+URL\(\s*(["'`])([^"'`]+)\1\s*,\s*import\.meta\.url\s*\)|import\.meta\.url/g;
+
+/** Whether `path`, from `new URL(path, import.meta.url)`, names a module beside the code. */
+const isModule = (path: string) =>
+  /\.[mc]?[jt]s$/.test(path) && !/^\/|^[a-z][\w+.-]*:|\$\{/i.test(path);
+
+/**
+ * Leads the dev server's dependency scan on to the modules that code finds by
+ * `new URL(..., import.meta.url)`, Workers' entries and Games, as if it imported them.
+ */
+const scanThreads: Rolldown.Plugin = {
+  name: "icicle:scan-threads",
+  transform(code) {
+    const imports = [...code.matchAll(urlPattern)]
+      .map(([, , path]) => path)
+      .filter((path) => path !== undefined && isModule(path))
+      .map((path) => `import ${JSON.stringify(path)};`);
+    if (imports.length > 0) return `${code}\n${imports.join("\n")}`;
+  },
+};
+
 /**
  * Threads find modules by URL: a Worker's entry, a Game given to `mount`, a Plugin's address (its
  * module's own `import.meta.url`). In a build, each such module becomes a chunk of its own that
@@ -216,19 +294,16 @@ function oneModuleGraph(
     return `new URL(import.meta.ROLLUP_FILE_URL_${ref}, import.meta.url)`;
   };
   let own: string | undefined;
-  return code.replace(
-    /new\s+URL\(\s*(["'`])([^"'`]+)\1\s*,\s*import\.meta\.url\s*\)|import\.meta\.url/g,
-    (match, _quote, path?: string) => {
-      // The module's own URL: its chunk exports its names, even when its code lands in a shared chunk.
-      if (path === undefined) {
-        own ??= `${chunkUrl(id)}.href`;
-        return own;
-      }
-      // Other files, such as Wasm, are Vite's assets; root-relative and absolute URLs stay as they are.
-      if (!/\.[mc]?[jt]s$/.test(path) || /^\/|^[a-z][\w+.-]*:|\$\{/i.test(path)) return match;
-      return chunkUrl(resolve(dirname(id), path));
-    },
-  );
+  return code.replace(urlPattern, (match, _quote, path?: string) => {
+    // The module's own URL: its chunk exports its names, even when its code lands in a shared chunk.
+    if (path === undefined) {
+      own ??= `${chunkUrl(id)}.href`;
+      return own;
+    }
+    // Other files, such as Wasm, are Vite's assets; root-relative and absolute URLs stay as they are.
+    if (!isModule(path)) return match;
+    return chunkUrl(resolve(dirname(id), path));
+  });
 }
 
 interface RpcReply {

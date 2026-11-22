@@ -1,5 +1,6 @@
 /** Browser commands that play an external agent: a dev server with the Relay, its page, and HTTP calls. */
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type IcicleOptions, icicle } from "@icicle-engine/vite";
@@ -25,8 +26,8 @@ export const openRelayPage: BrowserCommand<
     logLevel: "silent",
     plugins: [icicle(options)],
     server: { host: "127.0.0.1", port: 0 },
-    // Every dependency is ESM; discovering one mid-run re-bundles and fails the Worker importing it.
-    optimizeDeps: { noDiscovery: true },
+    // A cold start every time: nothing pre-bundled yet.
+    cacheDir: await mkdtemp(join(tmpdir(), "icicle-vite-")),
   });
   await server.listen();
   const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
@@ -105,4 +106,5 @@ export const closeRelayPage: BrowserCommand<[root?: RelayRoot]> = async (
   open.delete(root);
   await opened?.page.close();
   await opened?.server.close();
+  if (opened) await rm(opened.server.config.cacheDir, { recursive: true, force: true });
 };

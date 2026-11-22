@@ -1,6 +1,7 @@
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import { runPhysicsPage } from "./test/physics-commands.ts";
+import { runProjectPage } from "./test/project-commands.ts";
 import {
   closeRelayPage,
   openRelayPage,
@@ -65,6 +66,7 @@ const config: ViteUserConfig = defineConfig({
               takeRelayFile,
               closeRelayPage,
               runPhysicsPage,
+              runProjectPage,
             },
           },
         },

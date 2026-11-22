@@ -216,7 +216,10 @@ async function startWorker(
   const root = String(project?.root ?? new URL("/", location.href));
   const reply = await new Promise<{ error?: string }>((resolve) => {
     worker.onmessage = ({ data }) => data.fileRequest || resolve(data);
-    worker.onerror = (e) => resolve({ error: e.message || "the App Worker failed to load" });
+    worker.onerror = (e) => {
+      const at = e.filename ? ` (at ${e.filename}:${e.lineno}:${e.colno})` : "";
+      resolve({ error: `${e.message || "the App Worker failed to load"}${at}` });
+    };
     const { canvas, ...start } = options;
     const offscreen = canvas?.transferControlToOffscreen();
     worker.postMessage(
