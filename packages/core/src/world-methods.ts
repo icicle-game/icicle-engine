@@ -161,13 +161,27 @@ function sameValue(field: Field<unknown>, a: unknown, b: unknown): boolean {
   return x.every((word, i) => word === y[i]);
 }
 
-/** Applies a JSON Merge Patch: objects merge key by key, null deletes, anything else replaces. */
-function mergePatch(target: JsonValue, patch: JsonValue): JsonValue {
+/**
+ * Applies a JSON Merge Patch: objects merge key by key, null deletes, anything else replaces. An
+ * object patching an array patches the items its keys index, so writes to different items commute.
+ */
+function mergePatch(target: JsonValue, patch: JsonValue, path: string): JsonValue {
   if (!isObject(patch)) return patch;
+  if (Array.isArray(target)) {
+    const items = [...target];
+    for (const [key, value] of Object.entries(patch)) {
+      const at = `${path}[${key}]`;
+      if (!/^\d+$/.test(key) || Number(key) >= items.length) {
+        throw invalid(at, `is not an item of the array of ${items.length}`);
+      }
+      items[Number(key)] = mergePatch(items[Number(key)] ?? null, value, at);
+    }
+    return items;
+  }
   const out: Record<string, JsonValue> = isObject(target) ? { ...target } : {};
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) delete out[key];
-    else out[key] = mergePatch(out[key] ?? null, value);
+    else out[key] = mergePatch(out[key] ?? null, value, join(path, key));
   }
   return out;
 }
@@ -334,7 +348,7 @@ function applyOps(
           const c = componentNamed(w, name, at);
           if (!archetype.has(c)) throw invalid(at, `is not on Entity ${e}; insert it instead`);
           const current = encode(w, c, w.get(e, c as never), (x) => x);
-          return [c, decode(c, mergePatch(current, patch), at)] as const;
+          return [c, decode(c, mergePatch(current, patch, at), at)] as const;
         });
         return change(e, () => {
           for (const [c, value] of inits) insert(e, c, value);
@@ -694,7 +708,7 @@ export const worldMethods: readonly InspectionMethod<never, unknown>[] = [
   single(
     "mutate",
     "world.mutate_components",
-    "Changes Components the Entity has by a JSON Merge Patch of each value.",
+    "Changes Components the Entity has by a JSON Merge Patch of each value; an object patches an array item by item, keyed by index.",
   ),
   worldGetComponents,
   worldQuery,
