@@ -195,8 +195,46 @@ _Avoid_: Checksum, State hash, Snapshot hash
 _Avoid_: Project, App, Main, Entry
 
 **Scene**:
-一组实体及其组件初始值的数据描述，可序列化、可 diff；加载 Scene 与用代码生成实体走同一条生成路径。
+一组 Entity 及其 Component 值（可附带属于状态的 Resource）的数据描述，可序列化、可 diff；它覆盖的范围与 World Hash 相同。加载 Scene 与用代码生成实体走同一条生成路径。
 _Avoid_: Level, Map, Scene graph, Prefab
+
+**Scene Id**:
+Entity 在 Scene 里的稳定字符串标识，跨运行有效；Entity 本身只在一次运行内有效。
+_Avoid_: UUID, Name, Persistent id, Entity id
+
+### Agent 与工具接口
+
+**Inspection Protocol**:
+外部调用方检查和操作一个运行中 App 的 JSON-RPC 2.0 接口；它本身是 App 上的一个 Plugin，与传输方式无关。CLI、Relay、MCP 适配和 Editor 都只是它的客户端。
+_Avoid_: Remote protocol, BRP, Debug API, Agent API
+
+**Inspection Method**:
+Inspection Protocol 里的一个操作，是一种 Registry Entry：由拥有相应数据的 Plugin 登记，声明参数与结果的 schema 和效果类别（读、写、控制）。
+_Avoid_: Tool, Endpoint, Handler, Command（Commands 是 ECS 概念）
+
+**Change Feed**:
+按游标读取的 World 变化记录序列（Entity 的生成与销毁、Component 的增删与改写），供客户端增量同步；订阅只是把它推送给客户端。
+_Avoid_: Event stream, Watch, Diff, Notifications
+
+**Relay**:
+替一个自己不能监听端口的 App（在浏览器页面或 Editor 里）对外提供 Inspection Protocol 端点、并把请求转给它的中转者。
+_Avoid_: Proxy, Bridge, Tunnel, Gateway
+
+**Run Script**:
+按帧号排列的一串 Inspection Method 调用，可附带期望结果；Headless run 在两次 Step 之间按序执行它。输入、截图和断言都用它表达。
+_Avoid_: Input script, Replay, Macro, Test config
+
+**Golden Image**:
+提交在仓库里的基准图；截图要在显式声明的容差内与它一致。
+_Avoid_: Snapshot, Reference image, Baseline
+
+**Edit Mode**:
+App 的一种构建方式：不运行 simulation System，只运行派生与渲染，用来编辑 World 而不推进游戏逻辑；正常运行的 App 处于 Play Mode。
+_Avoid_: Editor world, Design time, Pause（暂停是 Driver 不再 Step）
+
+**Editor**:
+只通过 Inspection Protocol 操作 App 的图形化编辑客户端；它能做的每件事，agent 用同样的方法也能做。
+_Avoid_: Studio, IDE, Inspector
 
 ### GPU 访问
 
