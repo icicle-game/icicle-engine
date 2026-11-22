@@ -11,7 +11,16 @@ import type Jolt from "jolt-physics/wasm";
 type JoltModule = typeof Jolt;
 type XYZ = [number, number, number];
 
-/** The convex Jolt shape of a 3D Collider or query shape; the caller destroys it unless a body owns it. */
+/** A shape that its caller holds a reference to. */
+const held = <S extends Jolt.Shape>(shape: S): S => {
+  shape.AddRef();
+  return shape;
+};
+
+/**
+ * The convex Jolt shape of a 3D Collider or query shape. The caller holds a reference to it and
+ * releases it once a body has taken its own.
+ */
 export function shapeOf(
   J: JoltModule,
   c: {
@@ -23,14 +32,59 @@ export function shapeOf(
   v: Jolt.Vec3,
 ): Jolt.ConvexShape {
   const { radius = 0, halfHeight = 0 } = c;
-  if (c.shape === "sphere") return new J.SphereShape(radius);
-  if (c.shape === "capsule") return new J.CapsuleShape(halfHeight, radius);
+  if (c.shape === "sphere") return held(new J.SphereShape(radius));
+  if (c.shape === "capsule") return held(new J.CapsuleShape(halfHeight, radius));
   if (c.shape === "cylinder")
-    return new J.CylinderShape(halfHeight, radius, Math.min(0.05, halfHeight, radius));
+    return held(new J.CylinderShape(halfHeight, radius, Math.min(0.05, halfHeight, radius)));
   const [x = 0, y = 0, z = 0] = c.halfExtents ?? [];
   v.Set(x, y, z);
-  return new J.BoxShape(v, Math.min(0.05, x, y, z));
+  return held(new J.BoxShape(v, Math.min(0.05, x, y, z)));
 }
+
+/** Half the depth along Z of the 3D shape that a 2D one becomes. */
+const HALF_DEPTH = 0.5;
+
+/**
+ * The convex Jolt shape of a 2D Collider or query shape: a ball for a circle, otherwise the 2D shape
+ * extruded 1 m along Z. Held like `shapeOf`; undefined for a polygon that is not one.
+ */
+export function shape2dOf(
+  J: JoltModule,
+  c: {
+    readonly shape: string;
+    readonly halfExtents?: readonly number[];
+    readonly radius?: number;
+    readonly halfHeight?: number;
+    readonly vertices?: readonly (readonly number[])[];
+    /** How many of `vertices` count; all of them when absent. */
+    readonly vertexCount?: number;
+  },
+  v: Jolt.Vec3,
+): Jolt.ConvexShape | undefined {
+  const { radius = 0, halfHeight = 0 } = c;
+  if (c.shape === "circle") return shapeOf(J, { shape: "sphere", radius }, v);
+  if (c.shape === "capsule") return shapeOf(J, { shape: "capsule", radius, halfHeight }, v);
+  const [x = 0, y = 0] = c.halfExtents ?? [];
+  if (c.shape === "box") return shapeOf(J, { shape: "box", halfExtents: [x, y, HALF_DEPTH] }, v);
+  const settings = new J.ConvexHullShapeSettings();
+  for (const [x = 0, y = 0] of c.vertices?.slice(0, c.vertexCount) ?? [])
+    for (const z of [-HALF_DEPTH, HALF_DEPTH]) {
+      v.Set(x, y, z);
+      settings.mPoints.push_back(v);
+    }
+  const result = settings.Create();
+  const shape = result.IsValid() ? held(J.castObject(result.Get(), J.ConvexShape)) : undefined;
+  J.destroy(settings);
+  return shape;
+}
+
+/** A unit quaternion `[x, y, z, w]` for a rotation of `angle` radians about Z. */
+export const aboutZ = (angle: number): [number, number, number, number] => [
+  0,
+  0,
+  Math.sin(angle / 2),
+  Math.cos(angle / 2),
+];
 
 /** What the queries need from the Backend. */
 export interface QueryWorld {
@@ -88,7 +142,7 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
       return use(s, m.sRotationTranslation(q, r));
     } finally {
       J.destroy(m);
-      J.destroy(s);
+      s.Release();
     }
   };
 
