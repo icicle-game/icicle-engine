@@ -78,7 +78,8 @@ export async function runScript(
   const send = serveInspection(app);
   const order = script.steps.map((step, index) => ({ ...step, index }));
   order.sort((a, b) => a.frame - b.frame);
-  const done = app.world.resource(Time).frame;
+  // Counts Steps itself: in Edit Mode Time stands still.
+  let done = app.world.resource(Time).frame;
   const late = order[0];
   if (late && late.frame < done) {
     const message = `steps[${late.index}] runs at frame ${late.frame}, but the App has already run ${done} Steps.`;
@@ -86,7 +87,7 @@ export async function runScript(
   }
   const steps: StepOutcome[] = [];
   for (const { index, frame, call, params, expect } of order) {
-    while (app.world.resource(Time).frame < frame) {
+    for (; done < frame; done++) {
       await app.assets.settled();
       app.step(dt);
     }

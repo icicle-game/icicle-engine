@@ -63,7 +63,7 @@
       }
     },
     {
-      "includes": ["**/*.config.ts", "examples/*/src/game.ts", "test/**/game-*.ts"],
+      "includes": ["**/*.config.ts", "examples/*/src/game.ts", "**/test/**/game-*.ts"],
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
     },
     {

@@ -6,13 +6,17 @@ import {
   type AnyPlugin,
   type App,
   AppBuildError,
+  type AppMode,
+  AssetSourceKind,
   createApp,
   createInspectionClient,
   type Difference,
+  definePlugin,
   type Host,
   IcicleError,
   type InspectionMethods,
   InspectionPlugin,
+  type JsonObject,
   type LogLevel,
   loadScene,
   type RunScript,
@@ -25,6 +29,7 @@ import {
   Time,
   worldHash,
 } from "@icicle-engine/core";
+import { fileAssetSource } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { decodePng } from "./png.ts";
@@ -57,6 +62,13 @@ export interface RunOptions {
   readonly dt?: number;
   readonly seed?: number;
   readonly executor?: "auto" | "single";
+  readonly mode?: AppMode;
+  /** Plugins to leave out, unless a remaining Plugin requires them. */
+  readonly without?: readonly string[];
+  /** Config by Plugin name; `seed` wins over `icicle.app`'s. */
+  readonly configure?: Readonly<Record<string, JsonObject>>;
+  /** A directory served as the Asset Source `icicle.files`, mounted at the root. */
+  readonly assets?: string;
   /** The GPU adapter; `software` (lavapipe) by default. */
   readonly gpu?: NodeGpuOptions["adapter"];
   /** A Run Script, or the path of one. */
@@ -111,10 +123,12 @@ const inputKinds = [
   "icicle.method_not_found",
   "icicle.invalid_params",
 ];
-const exitCodeOf = (kind: string): 2 | 3 | 4 =>
+/** The exit code of an error kind: 2 bad input, 4 environment, 3 anything else. */
+export const exitCodeOf = (kind: string): 2 | 3 | 4 =>
   kind === "icicle.gpu" ? 4 : inputKinds.includes(kind) ? 2 : 3;
 
-function toRunError(e: unknown): RunError {
+/** Any thrown value as the JSON of an IcicleError. */
+export function toRunError(e: unknown): RunError {
   const error =
     e instanceof IcicleError
       ? e
@@ -139,7 +153,8 @@ async function readJson<T>(source: T | string, what: string): Promise<T> {
   }
 }
 
-async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
+/** The Game Plugin itself, or the default export of the module at its path. */
+export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
   if (typeof game !== "string") return game;
   try {
     const plugin = (await import(pathToFileURL(resolve(game)).href)).default as AnyPlugin;
@@ -154,23 +169,35 @@ async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
 }
 
 /** What an App is built and started from. */
-export type AppInputs = Pick<RunOptions, "game" | "scene" | "seed" | "executor" | "gpu">;
+export type AppInputs = Pick<
+  RunOptions,
+  "game" | "scene" | "seed" | "executor" | "gpu" | "mode" | "without" | "configure" | "assets"
+>;
+
+/** Serves `root` as the Asset Source `icicle.files`. */
+const assetDirectory = (root: string): AnyPlugin =>
+  definePlugin({
+    name: "icicle.files",
+    build: (app) => void app.add(AssetSourceKind, fileAssetSource("icicle.files", root)),
+  });
 
 /**
  * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
  * it and loads the Scene.
  */
 export async function startApp(
-  { game, scene, seed = 0, executor, gpu }: AppInputs,
+  { game, scene, seed = 0, executor, gpu, mode, without, configure, assets }: AppInputs,
   extra: readonly AnyPlugin[] = [],
 ): Promise<App> {
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
   const app = createApp({
-    plugins: [InspectionPlugin, ...extra, plugin],
+    plugins: [InspectionPlugin, ...extra, ...(assets ? [assetDirectory(assets)] : []), plugin],
     host: nodeHost(gpu && { adapter: gpu }),
-    configure: { "icicle.app": { seed } },
+    configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
     ...(executor && { executor }),
+    ...(mode && { mode }),
+    ...(without && { without }),
   });
   try {
     await app.start();
@@ -193,6 +220,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   const shots: (Record<string, unknown> & { golden?: GoldenResult })[] = [];
   const expects: { index: number; ok: boolean; diff?: readonly Difference[] }[] = [];
   let app: App | undefined;
+  let frame = 0;
   let cursor = 0;
   const flushLog = () => {
     const { records, cursor: next } = (app as App).log.read({ since: cursor });
@@ -219,15 +247,18 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     const frames =
       options.frames ?? (steps.length > 0 ? Math.max(...steps.map((s) => s.frame)) : 1);
     if (shotSteps.length > 0) await mkdir(out, { recursive: true });
+    // Counted here, not read from Time: in Edit Mode Time stands still.
+    frame = app.world.resource(Time).frame;
     // Copies the log out after every Step, so it streams and never overflows.
     const stepping: App = Object.assign(Object.create(app), {
       step(dt: number) {
         (app as App).step(dt);
+        frame++;
         flushLog();
       },
     });
     const report = await runScript(stepping, { ...script, steps }, { dt });
-    while (app.world.resource(Time).frame < frames) {
+    while (frame < frames) {
       await app.assets.settled();
       stepping.step(dt);
     }
@@ -279,7 +310,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     game: typeof options.game === "string" ? options.game : options.game.name,
     seed,
     dt,
-    frames: app ? app.world.resource(Time).frame : 0,
+    frames: frame,
     worldHash: end?.hash ?? null,
     uncovered: end?.uncovered ?? [],
     shots,

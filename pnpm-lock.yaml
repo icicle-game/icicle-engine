@@ -223,6 +223,9 @@ importers:
       '@biomejs/biome':
         specifier: 'catalog:'
         version: 2.6.8
+      '@icicle-engine/cli':
+        specifier: workspace:^
+        version: link:packages/cli
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:packages/core
@@ -265,6 +268,22 @@ importers:
       vite:
         specifier: 'catalog:'
         version: 8.3.8(@types/node@24.19.2)
+
+  packages/cli:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
+      '@icicle-engine/host-node':
+        specifier: workspace:^
+        version: link:../host-node
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(vite@8.3.8(@types/node@24.19.2))
 
   packages/core:
     devDependencies:
