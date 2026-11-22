@@ -7,6 +7,7 @@ import {
   type ObjectComponent,
   type Words,
 } from "./component.ts";
+import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
 
 export interface WorldOptions {
@@ -66,6 +67,9 @@ export interface World {
   get<T>(e: Entity, c: ObjectComponent<T>): T | undefined;
   /** Iteration order: Archetype creation, then Chunk allocation, then row. */
   readonly archetypes: readonly Archetype[];
+  query<const T extends readonly Term[]>(spec: QuerySpec<T>): Query<T>;
+  /** The change tick that writes are stamped with; the Schedule raises it before each System run. */
+  tick: number;
 }
 
 interface Info {
@@ -84,7 +88,7 @@ interface Page {
   readonly free: Map<number, number[]>;
 }
 
-interface ChunkData extends Chunk {
+export interface ChunkData extends Chunk {
   length: number;
   /** Its slot in the location table's Chunk column. */
   readonly id: number;
@@ -93,9 +97,11 @@ interface ChunkData extends Chunk {
   /** By Archetype slot. */
   readonly columns: readonly (Column | undefined)[];
   readonly held: readonly (unknown[] | undefined)[];
+  /** By Archetype slot: the change tick of the last write access to that column. */
+  readonly ticks: Uint32Array;
 }
 
-interface ArchetypeData extends Archetype {
+export interface ArchetypeData extends Archetype {
   readonly id: number;
   readonly infos: readonly Info[];
   readonly slots: ReadonlyMap<AnyComponent, number>;
@@ -106,7 +112,14 @@ interface ArchetypeData extends Archetype {
 }
 
 /** Where an Entity's Components live. */
-type Row = readonly [ArchetypeData, ChunkData, number];
+export type Row = readonly [ArchetypeData, ChunkData, number];
+
+/** The World as the code built on its storage sees it. */
+export interface WorldData extends World {
+  readonly archetypes: readonly ArchetypeData[];
+  /** Where a live Entity's row is; throws for an Entity that is not alive. */
+  locate(e: Entity): Row;
+}
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
 const INDEX = 2 ** 32;
@@ -201,6 +214,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return words[at] === Math.floor(e / INDEX);
   };
 
+  // shortcut: ticks are compared without wrapping; the Schedule must clamp them before 2 ** 32.
+  let tick = 0;
   const chunkTable: ChunkData[] = [];
   const freeChunkIds: number[] = [];
   const archetypes: ArchetypeData[] = [];
@@ -211,7 +226,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const found = byKey.get(key);
     if (found) return found;
     const offsets: number[] = [];
-    let end = rows * 8;
+    let end = rows * 8 + sorted.length * 4;
     for (const info of sorted) {
       end = roundUp(16, end);
       offsets.push(end);
@@ -257,6 +272,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       page,
       offset,
       entities: new Float64Array(buffer, offset, rows),
+      ticks: new Uint32Array(buffer, offset + rows * 8, archetype.infos.length),
       columns,
       held,
       column: (c) => {
@@ -277,6 +293,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const write = (at: Row, c: AnyComponent, value: unknown): void => {
     const [archetype, chunk, row] = at;
     const slot = archetype.slots.get(c) as number;
+    chunk.ticks[slot] = tick;
     const objects = chunk.held[slot];
     if (objects) objects[row] = value;
     const column = chunk.columns[slot];
@@ -327,6 +344,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     from.infos.forEach(({ c }, s) => {
       const d = to.slots.get(c);
       if (d === undefined) return;
+      dst.ticks[d] = tick;
       const objects = src.held[s];
       if (objects) (dst.held[d] as unknown[])[dstRow] = objects[srcRow];
       const column = src.columns[s];
@@ -366,8 +384,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return row;
   };
 
-  return {
+  const world = {
     archetypes,
+    get tick() {
+      return tick;
+    },
+    set tick(value: number) {
+      tick = value;
+    },
+    query: (spec: QuerySpec) => bindQuery(world, spec),
     spawn(...inits) {
       const archetype = archetypeOf(withRequired(inits.map(([c]) => c)));
       const index = head < free.length ? (free[head++] as number) : indices++;
@@ -408,6 +433,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       if (generation < 2 ** 21) free.push(index);
     },
     alive,
+    locate,
     get: (e: Entity, c: AnyComponent) => read(locate(e), c),
-  } as World;
+  } as WorldData;
+  return world;
 }
