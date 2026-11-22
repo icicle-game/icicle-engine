@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,6 +123,32 @@ test("--log writes the JSONL log to a file and --report copies the Run Result to
     `${JSON.stringify({ frame: 0, level: "info", source: "game.count", msg: "counted" })}\n`,
   );
   expect(JSON.parse(await readFile(report, "utf8"))).toEqual(JSON.parse(stdout));
+});
+
+test("--assets serves a directory as an Asset Source", async () => {
+  const assets = join(dir, "assets");
+  await mkdir(join(assets, "ui"), { recursive: true });
+  await writeFile(join(assets, "ui", "a.txt"), "hello");
+  const script = join(dir, "checks.run.json");
+  await writeFile(
+    script,
+    JSON.stringify({
+      format: "icicle.run@1",
+      steps: [{ frame: 0, call: "asset.list", expect: { paths: ["ui/a.txt"] } }],
+    }),
+  );
+  const { code, stdout } = await icicle("run", game, "--assets", assets, "--script", script);
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toMatchObject({ expects: [{ index: 0, ok: true }] });
+});
+
+test("serve --assets serves a directory as an Asset Source", async () => {
+  const assets = join(dir, "assets");
+  await mkdir(assets);
+  await writeFile(join(assets, "b.txt"), "hi");
+  const url = await served("--assets", assets);
+  const { stdout } = await icicle("rpc", "--url", url, "asset.list");
+  expect(JSON.parse(stdout)).toEqual({ paths: ["b.txt"] });
 });
 
 test("--config sets Plugin config: a System that throws exits 3", async () => {

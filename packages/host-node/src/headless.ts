@@ -7,9 +7,11 @@ import {
   type App,
   AppBuildError,
   type AppMode,
+  AssetSourceKind,
   createApp,
   createInspectionClient,
   type Difference,
+  definePlugin,
   type Host,
   IcicleError,
   type InspectionMethods,
@@ -27,6 +29,7 @@ import {
   Time,
   worldHash,
 } from "@icicle-engine/core";
+import { fileAssetSource } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { decodePng } from "./png.ts";
@@ -64,6 +67,8 @@ export interface RunOptions {
   readonly without?: readonly string[];
   /** Config by Plugin name; `seed` wins over `icicle.app`'s. */
   readonly configure?: Readonly<Record<string, JsonObject>>;
+  /** A directory served as the Asset Source `icicle.files`, mounted at the root. */
+  readonly assets?: string;
   /** The GPU adapter; `software` (lavapipe) by default. */
   readonly gpu?: NodeGpuOptions["adapter"];
   /** A Run Script, or the path of one. */
@@ -166,21 +171,28 @@ export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
 /** What an App is built and started from. */
 export type AppInputs = Pick<
   RunOptions,
-  "game" | "scene" | "seed" | "executor" | "gpu" | "mode" | "without" | "configure"
+  "game" | "scene" | "seed" | "executor" | "gpu" | "mode" | "without" | "configure" | "assets"
 >;
+
+/** Serves `root` as the Asset Source `icicle.files`. */
+const assetDirectory = (root: string): AnyPlugin =>
+  definePlugin({
+    name: "icicle.files",
+    build: (app) => void app.add(AssetSourceKind, fileAssetSource("icicle.files", root)),
+  });
 
 /**
  * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
  * it and loads the Scene.
  */
 export async function startApp(
-  { game, scene, seed = 0, executor, gpu, mode, without, configure }: AppInputs,
+  { game, scene, seed = 0, executor, gpu, mode, without, configure, assets }: AppInputs,
   extra: readonly AnyPlugin[] = [],
 ): Promise<App> {
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
   const app = createApp({
-    plugins: [InspectionPlugin, ...extra, plugin],
+    plugins: [InspectionPlugin, ...extra, ...(assets ? [assetDirectory(assets)] : []), plugin],
     host: nodeHost(gpu && { adapter: gpu }),
     configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
     ...(executor && { executor }),

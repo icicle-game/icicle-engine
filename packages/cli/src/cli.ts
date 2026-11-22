@@ -148,6 +148,7 @@ async function run(args: string[], io: Io): Promise<number> {
     options: {
       ...appFlags,
       scene: { type: "string" },
+      assets: { type: "string" },
       frames: { type: "string" },
       dt: { type: "string" },
       seed: { type: "string" },
@@ -168,6 +169,7 @@ async function run(args: string[], io: Io): Promise<number> {
   const options = defined<RunOptions>({
     ...appInputs(values, positionals),
     scene: values.scene,
+    assets: values.assets,
     frames: integer("frames", values.frames),
     dt: seconds("dt", values.dt),
     seed: integer("seed", values.seed),
@@ -209,6 +211,7 @@ async function serveCommand(args: string[], io: Io): Promise<number> {
     options: {
       ...appFlags,
       scene: { type: "string" },
+      assets: { type: "string" },
       seed: { type: "string" },
       stdio: { type: "boolean" },
       http: { type: "string" },
@@ -223,6 +226,7 @@ async function serveCommand(args: string[], io: Io): Promise<number> {
     defined<ServeOptions>({
       ...appInputs(values, positionals),
       scene: values.scene,
+      assets: values.assets,
       seed: integer("seed", values.seed),
       http: port === undefined ? undefined : { port: Number(port) },
       readOnly: values["read-only"],
