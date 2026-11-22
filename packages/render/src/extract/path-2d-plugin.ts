@@ -53,24 +53,23 @@ export const Path2dPlugin: Plugin = definePlugin({
       .order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.transparent2d"] })
       .order(SystemKind, "icicle.sprite.extract", { after: ["icicle.assetResidency"] });
   },
-  start({ world, registry }) {
-    const renderer = world.resource(Renderer);
-    if (!renderer) return;
-    const { session, pages, textures } = renderer;
-    const pool = world.resource(SpritePool) as SpritePool;
-    const residency = world.resource(AssetResidency) as AssetResidency;
-    const path = createPath2d({
-      session,
-      pool,
-      views: world.resource(RenderViews) as RenderViews,
-      pages,
-      textures,
-      models: registry.entries(ShadingModelKind).map((e) => e.value),
+  async start({ world, registry }) {
+    await world.resource(Renderer)?.onSession(({ session, pages, textures }) => {
+      const pool = world.resource(SpritePool) as SpritePool;
+      const residency = world.resource(AssetResidency) as AssetResidency;
+      const path = createPath2d({
+        session,
+        pool,
+        views: world.resource(RenderViews) as RenderViews,
+        pages,
+        textures,
+        models: registry.entries(ShadingModelKind).map((e) => e.value),
+      });
+      const slotOf = residency.addMaterialTable(path.materials);
+      pool.textureHandle = (texture) => residency.textureHandle(texture);
+      // Material 0 is the table's own default; one not resident has no slot, so its segment does not draw.
+      pool.materialSlot = (material) => (material === 0 ? 0 : (slotOf(material) ?? noSlot));
+      world.insertResource(Path2d, path);
     });
-    const slotOf = residency.addMaterialTable(path.materials);
-    pool.textureHandle = (texture) => residency.textureHandle(texture);
-    // Material 0 is the table's own default; one not resident has no slot, so its segment does not draw.
-    pool.materialSlot = (material) => (material === 0 ? 0 : (slotOf(material) ?? noSlot));
-    world.insertResource(Path2d, path);
   },
 });

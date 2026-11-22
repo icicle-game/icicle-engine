@@ -62,6 +62,9 @@ export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<Mes
 
 const terms = [read(GlobalTransform), read(MeshRenderer)] as const;
 
+/** Targets Extract has placed every MeshRenderer in. */
+const placed = new WeakSet<MeshExtractTarget>();
+
 /** Writes one Entity's records, first taking a slot per Section if its slot count does not match. */
 function place(
   target: MeshExtractTarget,
@@ -110,8 +113,9 @@ const extractMeshRenderers: System = system(
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
-    // Assets that took effect may resolve differently, so every Entity is placed again.
-    const reload = [...loaded].length > 0;
+    // Assets that took effect may resolve differently, and a new target is empty, so every Entity is placed again.
+    const reload = [...loaded].length > 0 || !placed.has(target);
+    placed.add(target);
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.
     for (const { entity } of removed) target.instances.free(entity);
     for (const { entity } of added) {

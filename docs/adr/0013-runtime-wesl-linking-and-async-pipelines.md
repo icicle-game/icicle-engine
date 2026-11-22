@@ -21,4 +21,4 @@ GPU pipeline 由 GPU Session 持有的 Pipeline Cache 管理。键由 Shader Var
 - `render` 多了一个第三方运行时依赖 `wesl`。它的发布产物大约 324 KB（未压缩、未 minify），gzip 后约 87 KB，会进浏览器 bundle。以后可以在发布构建里预先链接已知的 Shader Variant，不影响 API。
 - WESL 规范还处在 `2026_pre` edition。这个风险由上面的子集规则兜底：引擎只依赖子集里的语法。
 - 着色器错误要到创建 pipeline 时才会暴露。所以 gpu-node 层提供一个测试辅助函数，把每个已注册 Shading Model 在每个 Material Pass、每个 Capability Tier 下都编译一遍，并检查 `getCompilationInfo()`；第三方可以对自己的 Shading Model 调用同一个函数。
-- 设备丢失时，Pipeline Cache 随 GPU Session 一起丢弃。新的 GPU Session 用同一份键清单重新提交创建请求，期间各帧照常 Step，只是不出图。
+- 设备丢失时，Pipeline Cache 随 GPU Session 一起丢弃。新的 GPU Session 上由重建出的 Render Feature 和 Material Table 重新提交同一组键的创建请求（旧请求的描述符引用旧 device 的对象，不能原样重放，见 ADR-0029），期间各帧照常 Step，只是不出图。

@@ -234,6 +234,49 @@ const applyAssets: System = system(
   },
 );
 
+const residentKinds = ["icicle.mesh:", "icicle.texture:", "icicle.material:"];
+
+/**
+ * Makes `residency` hold every Asset that took effect, as on a new GPU device, reading each from its
+ * source again since uploads dropped the data.
+ */
+async function restore(assets: AssetStore, residency: AssetResidency): Promise<void> {
+  const took = () =>
+    assets
+      .refs()
+      .flatMap((ref, i) =>
+        residentKinds.some((k) => ref.startsWith(k)) &&
+        ["ready", "failed"].includes(assets.info(i + 1).state)
+          ? [i + 1]
+          : [],
+      );
+  const read = new Map<AssetHandle, { readonly was: unknown; readonly data: unknown }>();
+  // Loads that take effect while this reads go to the lost device's residency, so they are read too.
+  for (
+    let stale = took();
+    stale.length > 0;
+    stale = took().filter((h) => read.get(h)?.was !== assets.get(h) || !read.has(h))
+  ) {
+    await Promise.all(
+      stale.map(async (h) => {
+        const was = assets.get(h);
+        const ready = assets.info(h).state === "ready";
+        read.set(h, {
+          was,
+          data: ready ? await assets.reread(h).catch(() => undefined) : undefined,
+        });
+      }),
+    );
+  }
+  const events = took().map((asset) => {
+    const { data } = read.get(asset) as { data: unknown };
+    if (data === undefined) return { asset, event: "failed" };
+    assets.replace(asset, data);
+    return { asset, event: "loaded" };
+  });
+  residency.apply(events);
+}
+
 /**
  * The AssetResidency Resource every Render Path draws from, made at start by the entry
  * `icicle.assetResidency`, and the Extract System `icicle.assetResidency` that applies each Step's
@@ -255,13 +298,18 @@ export const AssetResidencyPlugin: Plugin = definePlugin({
       })
       .addSystems(Extract, [applyAssets]);
   },
-  start({ world, registry }) {
+  async start({ world, registry }) {
     const renderer = world.resource(Renderer);
     if (!renderer) return;
     // The Plugin added it, so it is there, perhaps replaced.
     const [{ value }] = registry
       .entries(AssetResidencyKind)
       .filter((e) => e.id === "icicle.assetResidency") as [Entry<AssetResidencyFactory>];
-    world.insertResource(AssetResidency, value.create({ session: renderer.session, world }));
+    const assets = world.resource(AssetsResource) as AssetStore;
+    await renderer.onSession(async ({ session }) => {
+      const residency = value.create({ session, world });
+      await restore(assets, residency);
+      world.insertResource(AssetResidency, residency);
+    });
   },
 });

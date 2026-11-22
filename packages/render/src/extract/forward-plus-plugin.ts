@@ -72,25 +72,24 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
       .order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] })
       .addSystems(Extract, [extractTime]);
   },
-  start({ world, registry }) {
-    const renderer = world.resource(Renderer);
-    if (!renderer) return;
-    const { session, pages, textures } = renderer;
-    const residency = world.resource(AssetResidency) as AssetResidency;
-    const instances = new InstancePool();
-    const forwardPlus = createForwardPlus({
-      session,
-      models: registry.entries(ShadingModelKind).map((e) => e.value),
-      geometry: residency.geometry,
-      instances,
-      textures,
-      pages,
-      views: world.resource(RenderViews) as RenderViews,
+  async start({ world, registry }) {
+    await world.resource(Renderer)?.onSession(({ session, pages, textures }) => {
+      const residency = world.resource(AssetResidency) as AssetResidency;
+      const instances = new InstancePool();
+      const forwardPlus = createForwardPlus({
+        session,
+        models: registry.entries(ShadingModelKind).map((e) => e.value),
+        geometry: residency.geometry,
+        instances,
+        textures,
+        pages,
+        views: world.resource(RenderViews) as RenderViews,
+      });
+      world.insertResource(ForwardPlus, forwardPlus);
+      world.insertResource(
+        MeshExtract,
+        meshExtractTarget(session, residency, forwardPlus.materials, instances),
+      );
     });
-    world.insertResource(ForwardPlus, forwardPlus);
-    world.insertResource(
-      MeshExtract,
-      meshExtractTarget(session, residency, forwardPlus.materials, instances),
-    );
   },
 });
