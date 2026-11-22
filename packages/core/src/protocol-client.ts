@@ -291,7 +291,7 @@ export type WorldOp =
   | {
       readonly op: "mutate";
       readonly entity: EntityRef;
-      /** A JSON Merge Patch of each Component's value. */
+      /** A JSON Merge Patch of each Component's value; an object patches an array item by item, keyed by index. */
       readonly components: ComponentValues;
       readonly expect?: ComponentValues;
     }

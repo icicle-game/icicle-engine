@@ -1,5 +1,13 @@
+import {
+  createApp,
+  createInspectionClient,
+  InspectionPlugin,
+  type JsonValue,
+  serveInspection,
+  TransformPlugin,
+} from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { fieldEditor } from "./field-editor.ts";
+import { fieldEditor, fieldPatch } from "./field-editor.ts";
 
 // Field schemas as registry.schema returns them.
 test("numbers, integers, booleans, enums and strings each get their own editor", () => {
@@ -61,4 +69,43 @@ test("a fixed-length array edits each item with the item's editor", () => {
 test("a schema without a known shape falls back to read-only JSON", () => {
   expect(fieldEditor({ type: "object" })).toEqual({ kind: "json" });
   expect(fieldEditor({})).toEqual({ kind: "json" });
+});
+
+test("edits of different items of one shown array both take effect, though each starts from it", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+  });
+  const shown = [0, 0, 0];
+  const write = (translation: JsonValue) =>
+    client.call("world.mutate_components", {
+      entity,
+      components: { "icicle.Transform": { translation: fieldPatch(shown, translation) } },
+    });
+
+  await write([3, 0, 0]);
+  await write([0, 4, 0]);
+
+  expect(await client.call("world.get_components", { entity })).toMatchObject({
+    components: { "icicle.Transform": { translation: [3, 4, 0] } },
+  });
+});
+
+test("a field patch names only the items that changed, down nested arrays; anything else is written whole", () => {
+  expect(
+    fieldPatch(
+      [
+        [1, 2],
+        [3, 4],
+      ],
+      [
+        [1, 2],
+        [3, 5],
+      ],
+    ),
+  ).toEqual({ 1: { 1: 5 } });
+  expect(fieldPatch(1, 2)).toBe(2);
+  expect(fieldPatch(null, [1, 2])).toEqual([1, 2]);
 });

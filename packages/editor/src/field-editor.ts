@@ -1,3 +1,5 @@
+import type { JsonValue } from "@icicle-engine/core/protocol-client";
+
 /** How the inspector edits one field, read off the field's JSON Schema alone. */
 export type FieldEditor =
   | { readonly kind: "number"; readonly integer: boolean }
@@ -33,4 +35,19 @@ export function fieldEditor(schema: unknown): FieldEditor {
     return { kind: "array", length: s.minItems, items: fieldEditor(s.items) };
   }
   return { kind: "json" };
+}
+
+/**
+ * The JSON Merge Patch from the `shown` value of a field to `next`: arrays name only the items that
+ * changed, keyed by index, so edits of different items made from the same shown value commute.
+ */
+export function fieldPatch(shown: JsonValue, next: JsonValue): JsonValue {
+  if (!Array.isArray(shown) || !Array.isArray(next) || shown.length !== next.length) return next;
+  return Object.fromEntries(
+    next.flatMap((item, i) =>
+      JSON.stringify(item) === JSON.stringify(shown[i])
+        ? []
+        : [[i, fieldPatch(shown[i] ?? null, item)]],
+    ),
+  );
 }

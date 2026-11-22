@@ -8,8 +8,8 @@ import type {
 import type { JSX } from "preact";
 import { assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
-import { type EntityTree, entityName, freshSceneId, type TreeEntity } from "./entity-tree.ts";
-import { type FieldEditor, fieldEditor } from "./field-editor.ts";
+import { type EntityTree, entityName, type TreeEntity } from "./entity-tree.ts";
+import { type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Inspector } from "./inspector.ts";
 import type { SceneFile } from "./scene-file.ts";
 import type { UndoStack } from "./undo-stack.ts";
@@ -50,8 +50,7 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
   const selected = inspect.selected.value;
 
   const spawn = async () => {
-    const taken = new Set([...entities.values()].flatMap((e) => e.sceneId ?? []));
-    const sceneId = freshSceneId("icicle.Transform", taken);
+    const sceneId = tree.freshSceneId("icicle.Transform");
     const { results } = await undo.apply([
       { op: "spawn", components: { "icicle.Transform": {} }, sceneId },
     ]);
@@ -163,7 +162,10 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
                     entities={entities}
                     editor={fieldEditor(s)}
                     value={(value as JsonObject)[field] ?? null}
-                    commit={(v, gesture) => mutate(field, v, gesture)}
+                    // Only what changed, so an edit not yet read back is not written over.
+                    commit={(v, gesture) =>
+                      mutate(field, fieldPatch((value as JsonObject)[field] ?? null, v), gesture)
+                    }
                   />
                 </div>
               ))

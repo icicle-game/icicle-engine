@@ -43,7 +43,10 @@ export function inspector(client: InspectionClient): Inspector {
     if (mine !== asked) return;
     shown = mine;
     const { components: values = {}, ...info } = read ?? {};
-    selected.value = read && (info as EntityInfo);
+    const next = read && (info as EntityInfo);
+    const was = selected.value;
+    // A reread of the same Entity keeps the Selection, so what follows it is not sent again.
+    if (next?.entity !== was?.entity || next?.sceneId !== was?.sceneId) selected.value = next;
     components.value = values;
   }
 

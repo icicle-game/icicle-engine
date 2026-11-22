@@ -8,7 +8,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { entityName, entityTree, freshSceneId } from "./entity-tree.ts";
+import { entityName, entityTree } from "./entity-tree.ts";
 
 async function start() {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
@@ -22,11 +22,27 @@ test("an Entity is named by the last segment of its Scene Id, or else by its num
   expect(entityName({ entity: 7 })).toBe("#7");
 });
 
-test("an Entity the Editor spawns gets an unused Scene Id named after its first Component", () => {
-  expect(freshSceneId("icicle.Transform", new Set())).toBe("Transform-1");
-  expect(freshSceneId("icicle.Transform", new Set(["Transform-1", "Transform-3"]))).toBe(
+test("an Entity the Editor spawns gets an unused Scene Id named after its first Component", async () => {
+  const { app, agent } = await start();
+  await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "Transform-1" },
+      { op: "spawn", components: {}, sceneId: "Transform-3" },
+    ],
+  });
+  const tree = entityTree(createInspectionClient(serveInspection(app)));
+  await tree.load();
+  expect(tree.freshSceneId("icicle.Transform")).toBe("Transform-2");
+});
+
+test("a Scene Id handed out is not handed out again before the tree hears of its Entity", async () => {
+  const { app } = await start();
+  const tree = entityTree(createInspectionClient(serveInspection(app)));
+  await tree.load();
+  expect([tree.freshSceneId("icicle.Transform"), tree.freshSceneId("icicle.Transform")]).toEqual([
+    "Transform-1",
     "Transform-2",
-  );
+  ]);
 });
 
 test("loading reads every Entity, page by page, with its Scene Id and parent", async () => {

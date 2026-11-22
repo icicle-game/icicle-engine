@@ -83,23 +83,29 @@ async function select(name: string): Promise<void> {
   await treeRow(name).click();
   await expect.poll(inspectorTitle).toBe(`Inspector · ${name}`);
 }
-/**
- * Types a new `value` into an inspector field and commits it, then waits until the inspector has
- * read the write back: the next edit of the same Component starts from what it shows.
- */
+/** Types a new `value` into an inspector field and commits it. */
 async function enter(field: Locator, value: string): Promise<void> {
-  const shown = await field.elementHandle();
   await field.fill(value);
   await field.press("Enter");
-  // A field's input is keyed by its value, so a new value replaces it.
-  await expect.poll(() => shown?.evaluate((e) => e.isConnected)).toBe(false);
 }
-/** Spawns an Entity in the entity tree; the Editor names it and selects it. */
-async function spawn(name: string): Promise<void> {
-  await page.getByRole("button", { name: "Spawn Entity", exact: true }).click();
-  await expect.poll(inspectorTitle).toBe(`Inspector · ${name}`);
-  // The Editor names the next one after the Scene Ids its tree lists.
-  await expect.poll(() => treeRow(name).count()).toBe(1);
+/** Commits a value to each field of an inspected Component in one go, before any is read back. */
+async function enterAtOnce(component: string, values: Record<string, string>): Promise<void> {
+  await inspected(component).evaluate((form, values) => {
+    for (const [label, value] of Object.entries(values)) {
+      const input = form.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+      if (!input) throw new Error(`There is no field ${label}.`);
+      input.value = value;
+      input.dispatchEvent(new Event("change"));
+    }
+  }, values);
+}
+/** Clicks Spawn Entity `times` times in one go, before the tree lists any of the new Entities. */
+async function spawnAtOnce(times: number): Promise<void> {
+  await page
+    .getByRole("button", { name: "Spawn Entity", exact: true })
+    .evaluate((button: HTMLElement, times) => {
+      for (let i = 0; i < times; i++) button.click();
+    }, times);
 }
 const playApp = async () =>
   ((await relayCall("/__icicle/rpc", "host.apps")) as { appId: string; status: string }[]).find(
@@ -143,13 +149,20 @@ async function editorSession(): Promise<void> {
     .poll(async () => (await componentsOf("camera"))["icicle.Camera"]?.path)
     .toBe("icicle.2d");
 
+  // Three Entities, each named apart from the others the tree does not list yet.
+  const spawned = ["Transform-1", "Transform-2", "Transform-3"];
+  await spawnAtOnce(3);
+  await expect
+    .poll(() => Promise.all(spawned.map((name) => treeRow(name).count())))
+    .toEqual([1, 1, 1]);
+
   // A 2 m Sprite 2 m right of the origin, with an image dragged from the asset browser.
-  await spawn("Transform-1");
+  await select("Transform-1");
   await enter(inspected("icicle.Transform").getByLabel("translation[0]"), "2");
   await page.getByLabel("Add Component").selectOption("icicle.Sprite");
   await expect.poll(() => inspected("icicle.Sprite").count()).toBe(1);
-  await enter(inspected("icicle.Sprite").getByLabel("size[0]"), "2");
-  await enter(inspected("icicle.Sprite").getByLabel("size[1]"), "2");
+  // Both items of one array field, the second written before the first is read back.
+  await enterAtOnce("icicle.Sprite", { "size[0]": "2", "size[1]": "2" });
   await assetRow("sprites/crate.png").dragTo(inspected("icicle.Sprite").getByLabel("texture"));
   await expect
     .poll(async () => (await componentsOf("Transform-1"))["icicle.Sprite"])
@@ -168,8 +181,6 @@ async function editorSession(): Promise<void> {
     .toMatchObject({ settings: { pixelsPerUnit: 32 } });
 
   // Reparented by drag and drop in the tree, then through an Entity field.
-  await spawn("Transform-2");
-  await spawn("Transform-3");
   await treeRow("Transform-3").dragTo(treeRow("Transform-2"));
   const second = await entityOf("Transform-2");
   await expect
@@ -287,6 +298,12 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
   const { methods } = (await relayCall(editRpc, "rpc.discover")) as {
     methods: { name: string }[];
   };
+  // Not one of them failed, and the Highlight was sent only for a new Selection.
+  expect(calls.filter((c) => c.failed)).toEqual([]);
+  const highlights = calls.flatMap((c) =>
+    c.method === "render.set_highlight" ? [JSON.stringify(c.params)] : [],
+  );
+  expect(highlights.filter((h, i) => h === highlights[i - 1])).toEqual([]);
   const listed = new Set(methods.map((m) => m.name));
   const used = new Set(calls.map((c) => c.method));
   expect([...used].filter((m) => !listed.has(m))).toEqual([]);

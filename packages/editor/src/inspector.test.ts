@@ -78,3 +78,31 @@ test("a change to the Entity selected before does not take the Selection back fr
 
   expect(inspect.selected.value).toEqual({ entity: second, sceneId: "second" });
 });
+
+test("the Selection changes only when another Entity is selected, not when the selected one is read again", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "crate",
+  });
+  const inspect = inspector(client);
+  const selections: unknown[] = [];
+  inspect.selected.subscribe((s) => selections.push(s));
+
+  await inspect.select(entity);
+  await client.call("world.mutate_components", {
+    entity,
+    components: { "icicle.Transform": { translation: [1, 0, 0] } },
+  });
+  await inspect.apply({
+    cursor: "",
+    structural: [],
+    changed: [{ entity, components: ["icicle.Transform"] }],
+  });
+  await inspect.select("crate");
+
+  expect(inspect.components.value["icicle.Transform"]).toMatchObject({ translation: [1, 0, 0] });
+  expect(selections).toEqual([undefined, { entity, sceneId: "crate" }]);
+});

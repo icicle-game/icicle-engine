@@ -14,7 +14,7 @@ import {
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { MessageKind, message } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
-import { createInspectionClient, type IcicleError } from "./protocol-client.ts";
+import { createInspectionClient, type IcicleError, type JsonValue } from "./protocol-client.ts";
 import { Update } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
 
@@ -258,6 +258,29 @@ test("values are checked before the World changes, with the path to the bad fiel
     path: "ops[0].op",
   });
   expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("a mutate patches an array field item by item with an object keyed by index", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "game.Body": { at: [1, 2, 3] } },
+  });
+  const patch = (at: JsonValue) =>
+    client.call("world.mutate_components", { entity, components: { "game.Body": { at } } });
+
+  // Two writes to different items, each made without having read the other.
+  await patch({ 0: 5 });
+  await patch({ 2: 6 });
+  expect(await client.call("world.get_components", { entity })).toMatchObject({
+    components: { "game.Body": { at: [5, 2, 6] } },
+  });
+
+  for (const key of ["3", "-1", "1.5", "x"]) {
+    expect(await patch({ [key]: 0 }).catch((e: IcicleError) => e)).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: `components.game.Body.at[${key}]`,
+    });
+  }
 });
 
 test("a bad field fails with its path, and the field names, values or range that would fit", async () => {
