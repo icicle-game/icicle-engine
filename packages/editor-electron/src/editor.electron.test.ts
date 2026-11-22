@@ -164,6 +164,36 @@ test("a third-party Component is edited with no UI code of its own", async () =>
     .toEqual({ speed: 2.5, axis: [0, 1, 0], mode: "once", label: "wheel" });
 });
 
+test("an Entity field shows and takes a Scene Id, with the tree's Scene Ids to pick from", async () => {
+  for (const sceneId of ["dock", "pier"]) {
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: { "icicle.Transform": {} },
+      sceneId,
+    });
+  }
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": {}, "icicle.ChildOf": { parent: "dock" } },
+    sceneId: "boat",
+  });
+  await treeRow("boat").click();
+  const parent = inspected("icicle.ChildOf").getByLabel("parent");
+  await expect.poll(() => parent.inputValue()).toBe("dock");
+  const list = await parent.getAttribute("list");
+  const options = page.locator(`datalist[id="${list}"] option`);
+  expect(await options.evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value))).toEqual(
+    expect.arrayContaining(["dock", "pier", "boat"]),
+  );
+
+  await parent.fill("pier");
+  await parent.press("Enter");
+  const { entity: pier } = (await relayCall("/__icicle/rpc/edit", "world.get_components", {
+    entity: "pier",
+  })) as { entity: number };
+  await expect
+    .poll(async () => (await componentsOf("boat"))["icicle.ChildOf"])
+    .toEqual({ parent: pier });
+});
+
 test("Components are added and removed in the inspector", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
     components: { "icicle.Transform": {} },

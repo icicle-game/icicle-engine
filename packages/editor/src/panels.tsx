@@ -112,7 +112,8 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
 }
 
 export function InspectorPanel({ session }: { session: Session }): JSX.Element {
-  const { undo, inspect, schemas, report } = session;
+  const { undo, tree, inspect, schemas, report } = session;
+  const entities = tree.entities.value;
   const selected = inspect.selected.value;
   if (!selected) return <h2>Inspector</h2>;
   const entity = ref(selected);
@@ -152,6 +153,7 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
                   <span>{field}</span>
                   <Field
                     label={field}
+                    entities={entities}
                     editor={fieldEditor(s)}
                     value={(value as JsonObject)[field] ?? null}
                     commit={(v, gesture) => mutate(field, v, gesture)}
@@ -176,9 +178,17 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
           <option key={name}>{name}</option>
         ))}
       </select>
+      <datalist id={SCENE_IDS}>
+        {[...entities.values()].flatMap(({ sceneId }) =>
+          sceneId === undefined ? [] : <option key={sceneId} value={sceneId} />,
+        )}
+      </datalist>
     </>
   );
 }
+
+/** The datalist of every Scene Id in the tree, which Entity fields pick from. */
+const SCENE_IDS = "scene-ids";
 
 const meta = (schema: JsonObject) =>
   (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
@@ -190,11 +200,13 @@ const meta = (schema: JsonObject) =>
  */
 function Field({
   label,
+  entities,
   editor,
   value,
   commit,
 }: {
   label: string;
+  entities: ReadonlyMap<number, TreeEntity>;
   editor: FieldEditor;
   value: JsonValue;
   /** Writes of one drag pass the same gesture. */
@@ -256,6 +268,7 @@ function Field({
             <Field
               key={i}
               label={`${label}[${i}]`}
+              entities={entities}
               editor={editor.items}
               value={item}
               commit={(v, gesture) =>
@@ -267,6 +280,21 @@ function Field({
             />
           ))}
         </span>
+      );
+    }
+    case "entity": {
+      // An Entity without a Scene Id shows as its name, a placeholder; empty means no Entity.
+      const target = entities.get(value as number);
+      return (
+        <input
+          type="text"
+          aria-label={label}
+          list={SCENE_IDS}
+          key={`${value}:${target?.sceneId}`}
+          defaultValue={target?.sceneId ?? ""}
+          placeholder={target ? entityName(target) : ""}
+          onChange={({ currentTarget: { value: text } }) => commit(text === "" ? null : text)}
+        />
       );
     }
     case "json":

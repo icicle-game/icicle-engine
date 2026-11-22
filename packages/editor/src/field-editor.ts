@@ -6,18 +6,22 @@ export type FieldEditor =
   /** An Asset reference may be null: no Asset. A fixed-length string holds up to `maxBytes` of UTF-8. */
   | { readonly kind: "string"; readonly nullable: boolean; readonly maxBytes?: number }
   | { readonly kind: "array"; readonly length: number; readonly items: FieldEditor }
+  /** An Entity, picked by Scene Id. */
+  | { readonly kind: "entity" }
   /** Shown, not edited. */
   | { readonly kind: "json" };
 
 export function fieldEditor(schema: unknown): FieldEditor {
   const s = (schema ?? {}) as Record<string, unknown>;
+  const meta = (s["x-icicle"] ?? {}) as { maxBytes?: number; entity?: boolean };
+  if (meta.entity) return { kind: "entity" };
   if (Array.isArray(s.enum)) return { kind: "enum", options: s.enum as string[] };
   const types = Array.isArray(s.type) ? s.type : [s.type];
   if (types.includes("number")) return { kind: "number", integer: false };
   if (types.includes("integer")) return { kind: "number", integer: true };
   if (types.includes("boolean")) return { kind: "boolean" };
   if (types.includes("string")) {
-    const { maxBytes } = (s["x-icicle"] ?? {}) as { maxBytes?: number };
+    const { maxBytes } = meta;
     return { kind: "string", nullable: types.includes("null"), ...(maxBytes && { maxBytes }) };
   }
   if (s.type === "array" && typeof s.minItems === "number" && s.minItems === s.maxItems) {
