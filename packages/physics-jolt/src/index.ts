@@ -5,6 +5,8 @@ import {
   type Entity,
   First,
   FixedTime,
+  IcicleError,
+  InspectionMethodKind,
   logger,
   type MessageWriter,
   type ObjectResource,
@@ -36,6 +38,8 @@ import {
   PhysicsPlugin,
   PhysicsQueries,
   PhysicsSettings,
+  physicsBody,
+  physicsStats,
   RigidBody,
   RigidBodyFlags,
   Velocity,
@@ -206,6 +210,8 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     if (!config.interpolate)
       for (const id of ["icicle.physics.record", "icicle.physics.interpolate"])
         app.disable(SystemKind, id);
+    app.replace(InspectionMethodKind, physicsBody.id, { ...physicsBody, handle: describeBody });
+    app.replace(InspectionMethodKind, physicsStats.id, { ...physicsStats, handle: stats });
   },
   async start({ world, host }, config) {
     const multithread =
@@ -334,6 +340,49 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     J.destroy(s.activation);
   },
 });
+
+const describeBody: (typeof physicsBody)["handle"] = ({ entity }, { world }) => {
+  const s = world.resource(Backend);
+  const h = s?.handles.get(entity);
+  if (!s || h === undefined)
+    throw new IcicleError(
+      "icicle.bad_state",
+      `Entity ${entity} has no body in the Physics World.`,
+      {
+        hint: "A Rigid Body needs a Collider and must be a root Entity; log.read tells why one was skipped.",
+      },
+    );
+  const { bodyInterface: bi, r, q, v, w } = s;
+  const id = s.ids[h & INDEX] as Jolt.BodyID;
+  const body = s.physicsSystem.GetBodyLockInterfaceNoLock().TryGetBody(id);
+  bi.GetPositionAndRotation(id, r, q);
+  bi.GetLinearAndAngularVelocity(id, v, w);
+  return {
+    entity,
+    handle: h,
+    sleeping: !body.IsActive(),
+    mass: body.IsDynamic() ? 1 / body.GetMotionProperties().GetInverseMass() : 0,
+    translation: [r.GetX(), r.GetY(), r.GetZ()],
+    rotation: [q.GetX(), q.GetY(), q.GetZ(), q.GetW()],
+    linear: [v.GetX(), v.GetY(), v.GetZ()],
+    angular: [w.GetX(), w.GetY(), w.GetZ()],
+  };
+};
+
+const stats: (typeof physicsStats)["handle"] = (_, { world }) => {
+  const s = world.resource(Backend);
+  if (!s) throw new IcicleError("icicle.bad_state", "The Jolt Backend has not started.");
+  const ji = s.joltInterface;
+  return {
+    bodies: s.physicsSystem.GetNumBodies(),
+    activeBodies: s.physicsSystem.GetNumActiveBodies(s.jolt.EBodyType_RigidBody),
+    contacts: s.touching.size,
+    droppedEvents: s.dropped,
+    heapBytes: ji.sGetTotalMemory() - ji.sGetFreeMemory(),
+    build: s.build,
+    workerThreads: s.workerThreads,
+  };
+};
 
 const bodies = query([
   read(RigidBody),
