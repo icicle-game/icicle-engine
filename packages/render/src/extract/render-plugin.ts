@@ -22,7 +22,6 @@ import {
   system,
   Time,
   type World,
-  world,
 } from "@icicle-engine/core";
 import {
   createGpuSession,
@@ -35,9 +34,10 @@ import {
   type RenderPath,
   type ViewFeature,
 } from "@icicle-engine/gpu";
-import { CameraPlugin, type CameraView, extractViews } from "./camera.ts";
+import type { CameraView } from "./camera.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { SpritePool } from "./sprites.ts";
+import { RenderViews, RenderViewsPlugin } from "./views.ts";
 
 /** Render Features: Plugins add, replace, disable and order them by id. */
 export const RenderFeatureKind: Kind<RenderFeature> = defineKind<RenderFeature>(
@@ -59,7 +59,7 @@ export interface Renderer {
   readonly paths: Map<string, RenderPath>;
   /** The texture the window Views render to in the coming frame. */
   window(): GPUTexture;
-  /** The last Extract's Views, onto the window texture `target`. */
+  /** The last rendered Step's Views, onto the window texture `target`. */
   views: readonly CameraView[];
   target: GPUTexture | undefined;
   /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
@@ -123,22 +123,27 @@ export const Renderer: ObjectResource<Renderer> = objectResource<Renderer>("icic
   state: false,
 });
 
-const extractFrame = system(
-  "icicle.render.extract",
-  { renderer: res(Renderer), world: world() },
-  ({ renderer, world }) => {
-    if (!renderer) return;
-    const target = renderer.window();
-    renderer.views = extractViews(world, { window: target, paths: [...renderer.paths.values()] });
-    renderer.target = target;
+/** Hands the View list this frame's window texture and the Render Paths as they are now. */
+const extractTargets = system(
+  "icicle.render.targets",
+  { renderer: res(Renderer), views: res(RenderViews) },
+  ({ renderer, views }) => {
+    if (!(renderer && views)) return;
+    views.targets = { window: renderer.window(), paths: [...renderer.paths.values()] };
   },
 );
 
-const renderFrame = system("icicle.render.frame", { renderer: res(Renderer) }, ({ renderer }) => {
-  if (!renderer) return;
-  renderer.graph.render(renderer.views);
-  renderer.snapshot = undefined;
-});
+const renderFrame = system(
+  "icicle.render.frame",
+  { renderer: res(Renderer), views: res(RenderViews) },
+  ({ renderer, views }) => {
+    if (!(renderer && views)) return;
+    renderer.views = views.views;
+    renderer.target = views.targets.window;
+    renderer.graph.render(renderer.views);
+    renderer.snapshot = undefined;
+  },
+);
 
 function rendererOf(app: App): Renderer {
   const renderer = app.world.resource(Renderer);
@@ -455,7 +460,7 @@ export type RenderConfig = { readonly width: number; readonly height: number };
  */
 export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   name: "icicle.render",
-  requires: [CameraPlugin],
+  requires: [RenderViewsPlugin],
   defaults: { width: 1280, height: 720 },
   build(app) {
     app
@@ -466,7 +471,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, graphSnapshot)
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
-      .addSystems(Extract, [extractFrame])
+      .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
       .addSystems(Render, [renderFrame]);
   },
   async start({ registry, world, host }, { width, height }) {
@@ -517,6 +522,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       pick: undefined,
     };
     world.insertResource(Renderer, renderer);
+    world.insertResource(RenderViews, {
+      targets: { window: renderer.window(), paths: [] },
+      views: [],
+    });
   },
   dispose({ world }) {
     world.resource(Renderer)?.session.device.destroy();
