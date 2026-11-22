@@ -5,6 +5,7 @@
     { "path": "packages/gpu" },
     { "path": "packages/host-browser" },
     { "path": "packages/host-node" },
+    { "path": "examples/hello" },
     { "path": "test" }
   ]
 }
