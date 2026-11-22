@@ -1,4 +1,4 @@
-import { enumOf, f32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
+import { enumOf, f32, mat4x4f, vec2f, vec3f, vec4f } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { defineShadingModel, param, ShaderLibraries, texture } from "../index.ts";
 
@@ -61,4 +61,29 @@ import acme_hair_params::{Params, load};
   highlight: u32,
   base_color_texture: u32,
 }`);
+});
+
+test("a Material Schema holds only scalars, vectors, enums and textures", () => {
+  expect(() =>
+    defineShadingModel({ ...hair, id: "acme.skinned", schema: { bone: mat4x4f } }),
+  ).toThrow(/"bone" of acme.skinned .*scalar, vector, enum or texture/);
+});
+
+test("two params that share a WGSL name are rejected", () => {
+  expect(() =>
+    defineShadingModel({
+      ...hair,
+      id: "acme.twin",
+      schema: { baseColor: vec3f, base_color: vec3f },
+    }),
+  ).toThrow(/baseColor.*base_color.*base_color/);
+});
+
+test("switches that make more than 8 combinations are rejected", () => {
+  const three = { ...hair, switches: ["anisotropic", "rim", "sparkle"] };
+  expect(defineShadingModel(three).switches).toEqual(three.switches);
+
+  expect(() => defineShadingModel({ ...three, switches: [...three.switches, "wet"] })).toThrow(
+    /acme.hair declares 4 switches, which make 16 combinations; at most 8 are allowed/,
+  );
 });

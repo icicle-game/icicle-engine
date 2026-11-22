@@ -69,7 +69,8 @@
       "includes": [
         "packages/render/src/**",
         "!packages/render/src/extract/**",
-        "!packages/render/src/index.ts"
+        "!packages/render/src/index.ts",
+        "!**/*.test.ts"
       ],
       "linter": {
         "rules": {
