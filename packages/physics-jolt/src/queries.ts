@@ -66,8 +66,17 @@ export function shape2dOf(
   if (c.shape === "capsule") return shapeOf(J, { shape: "capsule", radius, halfHeight }, v);
   const [x = 0, y = 0] = c.halfExtents ?? [];
   if (c.shape === "box") return shapeOf(J, { shape: "box", halfExtents: [x, y, HALF_DEPTH] }, v);
+  const corners = c.vertices?.slice(0, c.vertexCount) ?? [];
+  const [x0 = 0, y0 = 0] = corners[0] ?? [];
+  // Jolt builds a flat hull from corners on one line, which has no area to collide with.
+  const area = (a: readonly number[], b: readonly number[]) =>
+    Math.abs(
+      ((a[0] as number) - x0) * ((b[1] as number) - y0) -
+        ((a[1] as number) - y0) * ((b[0] as number) - x0),
+    );
+  if (!corners.some((a) => corners.some((b) => area(a, b) > 1e-6))) return undefined;
   const settings = new J.ConvexHullShapeSettings();
-  for (const [x = 0, y = 0] of c.vertices?.slice(0, c.vertexCount) ?? [])
+  for (const [x = 0, y = 0] of corners)
     for (const z of [-HALF_DEPTH, HALF_DEPTH]) {
       v.Set(x, y, z);
       settings.mPoints.push_back(v);

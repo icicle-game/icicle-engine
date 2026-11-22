@@ -1,4 +1,5 @@
 import {
+  angle2d,
   createApp,
   type Entity,
   type Host,
@@ -8,9 +9,19 @@ import {
   type World,
   worldHash,
 } from "@icicle-engine/core";
-import { Collider, Collider2D, RigidBody, RigidBody2D } from "@icicle-engine/physics";
+import {
+  Collider,
+  Collider2D,
+  ExternalForce2D,
+  ExternalImpulse2D,
+  Gravity,
+  PhysicsHandle,
+  RigidBody,
+  RigidBody2D,
+  Velocity2D,
+} from "@icicle-engine/physics";
 import { expect, test } from "vitest";
-import { JoltPhysicsPlugin } from "./index.ts";
+import { type JoltPhysics, JoltPhysicsPlugin, JoltWorld } from "./index.ts";
 
 const plain: Host = { sharedMemory: false, threads: true, canBlock: true, coreBudget: 8 };
 
@@ -74,6 +85,117 @@ test("a 3D box falls through 2D ground, and a 2D box through 3D ground", async (
   for (let i = 0; i < 120; i++) app.step(1 / 60);
   expect(app.world.get(box3d, Transform)?.translation[1]).toBeLessThan(-5);
   expect(app.world.get(box, Transform)?.translation[1]).toBeLessThan(-5);
+});
+
+test("2D impulses, forces and velocities act in the plane and write back as Velocity2D", async () => {
+  const app = await started();
+  app.world.insertResource(Gravity, { value: [0, 0, 0] });
+  const body = { kind: "dynamic", mass: 2, linearDamping: 0, angularDamping: 0 } as const;
+  const pushed = app.world.spawn(
+    [Transform, transform2d(0, 0)],
+    [RigidBody2D, body],
+    [Collider2D],
+    [ExternalImpulse2D, { linear: [4, 0], angular: 0 }],
+  );
+  const pulled = app.world.spawn(
+    [Transform, transform2d(0, 5)],
+    [RigidBody2D, body],
+    [Collider2D],
+    [ExternalForce2D, { force: [0, 4] }],
+  );
+  const spun = app.world.spawn([Transform, transform2d(0, -5)], [RigidBody2D, body], [Collider2D]);
+  app.step(1 / 60);
+  app.world.insert(spun, Velocity2D, { linear: [0, 0], angular: 3 });
+  app.step(1 / 60);
+  expect(app.world.get(pushed, Velocity2D)?.linear[0]).toBeCloseTo(2, 4);
+  expect(app.world.get(pushed, ExternalImpulse2D)).toEqual({ linear: [0, 0], angular: 0 });
+  for (let i = 0; i < 58; i++) app.step(1 / 60);
+  expect(app.world.get(pushed, Velocity2D)?.linear[0]).toBeCloseTo(2, 4);
+  expect(app.world.get(pulled, Velocity2D)?.linear[1]).toBeCloseTo(2, 4);
+  expect(app.world.get(spun, Velocity2D)?.angular).toBeCloseTo(3, 4);
+  expect(angle2d(app.world.get(spun, Transform) as Transform)).toBeCloseTo(2.95, 1);
+});
+
+test("a kinematic 2D body follows its Transform, and a Teleport moves a 2D body in x and y", async () => {
+  const app = await started();
+  const platform = app.world.spawn(
+    [Transform, { translation: [0, 0, 4], rotation: [0, 0, 0, 1] }],
+    [RigidBody2D, { kind: "kinematic" }],
+    [Collider2D, { shape: "box" }],
+  );
+  const box = box2d(app.world, 5, 0, -2);
+  app.step(1 / 60);
+  app.world.insert(platform, Transform, { translation: [1, 0, 4] });
+  app.world.insert(box, Transform, { ...transform2d(8, 3), translation: [8, 3, -2] });
+  app.step(1 / 60);
+  expect(app.world.get(platform, Transform)?.translation).toEqual([1, 0, 4]);
+  expect(app.world.get(platform, Velocity2D)?.linear[0]).toBeCloseTo(60, 3);
+  const [x, y, z] = app.world.get(box, Transform)?.translation as number[];
+  expect([x, z]).toEqual([8, -2]);
+  expect(y).toBeCloseTo(3, 1);
+});
+
+test("a polygon Collider2D rests on its flat side; one with too few corners gets no body", async () => {
+  const app = await started();
+  ground2d(app.world);
+  const triangle = app.world.spawn(
+    [Transform, transform2d(0, 2)],
+    [RigidBody2D, { kind: "dynamic" }],
+    [
+      Collider2D,
+      {
+        shape: "polygon",
+        vertices: [
+          [-1, 0],
+          [1, 0],
+          [0, 1],
+          [9, 9],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+        ],
+        vertexCount: 3,
+      },
+    ],
+  );
+  const line = app.world.spawn(
+    [Transform, transform2d(5, 2)],
+    [RigidBody2D, { kind: "dynamic" }],
+    [
+      Collider2D,
+      {
+        shape: "polygon",
+        vertices: [
+          [0, 0],
+          [1, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+          [0, 0],
+        ],
+        vertexCount: 2,
+      },
+    ],
+  );
+  for (let i = 0; i < 180; i++) app.step(1 / 60);
+  expect(app.world.get(triangle, Transform)?.translation[1]).toBeCloseTo(0, 1);
+  expect(app.world.get(line, PhysicsHandle)?.handle).toBe(2 ** 32 - 1);
+  expect(app.log.read({ level: "warn" }).records.map((r) => r.data)).toEqual([{ entity: line }]);
+});
+
+test("despawning a 2D Rigid Body, or taking its Collider2D away, removes its body", async () => {
+  const app = await started();
+  const { physicsSystem } = app.world.resource(JoltWorld) as JoltPhysics;
+  const [first, second] = [0, 1].map((i) => box2d(app.world, i * 2, 0, 0));
+  app.step(1 / 60);
+  expect(physicsSystem.GetNumBodies()).toBe(2);
+  app.world.despawn(first as Entity);
+  app.world.remove(second as Entity, Collider2D);
+  app.step(1 / 60);
+  expect(physicsSystem.GetNumBodies()).toBe(0);
 });
 
 test("two runs of a 2D scene give the same World Hash", async () => {
