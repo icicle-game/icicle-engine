@@ -16,7 +16,7 @@ declare module "vitest/browser" {
       shot: Call;
       written: number;
     }>;
-    runShowcaseBuild(): Promise<{ status: string; canvas: number | null }>;
+    runShowcaseBuild(): Promise<{ status: string; canvas: number }>;
   }
 }
 
@@ -48,6 +48,5 @@ test("a production build of the showcase runs and draws on a static server with 
 }, async () => {
   const { status, canvas } = await commands.runShowcaseBuild();
   expect(status).toMatch(/^Running: frame \d+, 7 instances, 1 sprites\.$/);
-  // Null on CI, where the page capture cannot see the canvas.
-  if (canvas !== null) expect(canvas).toBeGreaterThan(100);
+  expect(canvas).toBeGreaterThan(100);
 });
