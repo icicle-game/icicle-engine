@@ -8,6 +8,7 @@ import {
   type Folder,
   folderTree,
 } from "./asset-browser.ts";
+import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor } from "./field-editor.ts";
 import { Field, type Session } from "./panels.tsx";
 
@@ -19,6 +20,8 @@ const css = `
 .icicle-editor [data-panel=assets] dd { margin: 0; word-break: break-all; }
 .icicle-editor [data-panel=assets] dt { color: var(--muted); }
 `;
+
+const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
 
 /** The Project's source files, and the import of the selected one with its Import Settings. */
 export function AssetsPanel({ session }: { session: Session }): JSX.Element {
@@ -108,6 +111,8 @@ function Details({ browser, report }: { browser: AssetBrowser; report: Session["
                 <span>{key}</span>
                 <Field
                   label={key}
+                  // Import Settings never refer to Entities.
+                  entities={noEntities}
                   // An unset array setting, such as an optional nine-slice, is shown, not edited.
                   editor={value === null && editor.kind === "array" ? fieldEditor({}) : editor}
                   value={value}
