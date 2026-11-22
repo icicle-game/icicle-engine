@@ -53,7 +53,8 @@ export interface Filters {
   readonly without?: readonly AnyComponent[];
   /**
    * Components a matched Entity must have, in a Chunk whose column for each of them was
-   * reached with write access since the Query's previous run; the whole Chunk matches.
+   * reached with write access since the Query's previous run; the whole Chunk matches. A System's
+   * Queries run whenever the System does, used or not.
    */
   readonly changed?: readonly AnyComponent[];
 }
