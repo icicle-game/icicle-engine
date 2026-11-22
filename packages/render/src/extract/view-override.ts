@@ -16,12 +16,12 @@ import {
   objectResource,
   type Plugin,
   ResourceKind,
-  res,
   resolveEntity,
   type Schema,
   schema,
   system,
   type Tuple,
+  world,
 } from "@icicle-engine/core";
 import { fromAffine, invert } from "../forward-plus/view-math.ts";
 import { Camera, type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
@@ -120,15 +120,12 @@ function overridden(
   return views;
 }
 
-const applyOverride = system(
-  "icicle.viewOverride.apply",
-  { views: res(RenderViews), state: res(ViewOverrideState) },
-  ({ views, state }) => {
-    if (!(views && state)) return;
-    state.extracted = views.views;
-    views.views = overridden(state, views.targets);
-  },
-);
+const applyOverride = system("icicle.viewOverride.apply", { world: world() }, ({ world }) => {
+  const [views, state] = [world.resource(RenderViews), world.resource(ViewOverrideState)];
+  if (!(views && state)) return;
+  state.extracted = views.views;
+  views.views = overridden(state, views.targets);
+});
 
 function viewsOf(app: App): RenderViews {
   const views = app.world.resource(RenderViews);
