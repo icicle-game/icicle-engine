@@ -238,6 +238,9 @@ importers:
       '@biomejs/biome':
         specifier: 'catalog:'
         version: 2.6.8
+      '@gltf-transform/core':
+        specifier: 'catalog:'
+        version: 4.5.1
       '@icicle-engine/cli':
         specifier: workspace:^
         version: link:packages/cli
@@ -253,6 +256,9 @@ importers:
       '@icicle-engine/host-node':
         specifier: workspace:^
         version: link:packages/host-node
+      '@icicle-engine/importers':
+        specifier: workspace:^
+        version: link:packages/importers
       '@icicle-engine/physics':
         specifier: workspace:^
         version: link:packages/physics

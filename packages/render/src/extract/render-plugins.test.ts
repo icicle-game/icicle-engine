@@ -1,0 +1,29 @@
+import {
+  createApp,
+  createInspectionClient,
+  InspectionPlugin,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
+import { expect, test } from "vitest";
+import { camera2d, camera3d } from "./camera.ts";
+import { MeshRenderer } from "./mesh-renderer.ts";
+import { RenderPlugins } from "./render-plugins.ts";
+import { Sorting, Sprite } from "./sprites.ts";
+
+test("without a GPU on the Host, an App of the default render Plugins steps and renders nothing", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, RenderPlugins] });
+  await app.start();
+  const { world } = app;
+  world.spawn(...camera3d());
+  world.spawn(...camera2d());
+  world.spawn([MeshRenderer, {}], [Transform, {}]);
+  world.spawn([Sprite, {}], [Transform, {}], [Sorting, {}]);
+  app.step(1 / 60);
+
+  const client = createInspectionClient(serveInspection(app));
+  await expect(client.call("render.screenshot", {})).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  await app.dispose();
+});

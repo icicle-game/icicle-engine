@@ -18,7 +18,7 @@ export {
   type ViewTargets,
 } from "./extract/camera.ts";
 export type { DebugShape } from "./extract/debug-draw.ts";
-export { ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
+export { ForwardPlus, ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
 export {
   MeshExtract,
   type MeshExtractTarget,
@@ -26,13 +26,17 @@ export {
   MeshRendererPlugin,
   type ResolvedMesh,
 } from "./extract/mesh-renderer.ts";
+export { Path2d, Path2dPlugin } from "./extract/path-2d-plugin.ts";
 export {
   type RenderConfig,
   Renderer,
+  type RenderFeatureContext,
+  type RenderFeatureFactory,
   RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
 } from "./extract/render-plugin.ts";
+export { RenderPlugins } from "./extract/render-plugins.ts";
 export {
   Sorting,
   type SortingLayer,
@@ -54,7 +58,6 @@ export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
 export { compositeFeature } from "./features/composite.ts";
 export {
   createPath2d,
-  type Path2d,
   type Path2dOptions,
   path2d,
   transparent2dMaterialPass,
@@ -66,8 +69,8 @@ export {
 export {
   createForwardPlus,
   type DrawBucketState,
-  type ForwardPlus,
   type ForwardPlusOptions,
+  forwardPlusPath,
   type Lighting,
   materialPasses,
   opaqueMaterialPass,

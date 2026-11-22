@@ -355,6 +355,20 @@ function checkBindings({ id, shader: { library, module } }: ShadingModel): void 
   }
 }
 
+/** The default 3D Render Path: cull, shadow, prepass, opaque, then the shared `icicle.tonemap`. */
+export const forwardPlusPath: RenderPath = {
+  id: "icicle.forwardPlus",
+  options: { tonemap: "pbrNeutral" },
+  features: [
+    "icicle.cull",
+    "icicle.shadow",
+    "icicle.prepass",
+    "icicle.opaque",
+    "icicle.tonemap",
+    "icicle.debug_draw",
+  ],
+};
+
 /** The default 3D Render Path, `icicle.forwardPlus`, with the Material Table it draws from. */
 export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   const { session, geometry, instances, textures, pages, views } = options;
@@ -777,18 +791,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
 
   const forwardPlus: ForwardPlus = {
     materials,
-    path: {
-      id: "icicle.forwardPlus",
-      options: { tonemap: "pbrNeutral" },
-      features: [
-        "icicle.cull",
-        "icicle.shadow",
-        "icicle.prepass",
-        "icicle.opaque",
-        "icicle.tonemap",
-        "icicle.debug_draw",
-      ],
-    },
+    path: forwardPlusPath,
     features: [cullFeature, shadowFeature, prepassFeature, opaqueFeature],
     lighting: {
       sunDirection: [0.4, 1, 0.3],

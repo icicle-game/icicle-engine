@@ -18,11 +18,11 @@ import {
   read,
   readMessages,
   removed,
-  res,
   type System,
   system,
   Transform,
   TransformPlugin,
+  world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
@@ -103,7 +103,7 @@ function place(
 const extractMeshRenderers: System = system(
   "icicle.meshRenderer.extract",
   {
-    target: res(MeshExtract),
+    world: world(),
     loaded: readMessages(AssetEvent),
     added: readMessages(added(MeshRenderer)),
     removed: readMessages(removed(MeshRenderer)),
@@ -111,7 +111,10 @@ const extractMeshRenderers: System = system(
     moved: query(terms, { changed: [GlobalTransform] }),
     edited: query(terms, { changed: [MeshRenderer] }),
   },
-  ({ target, loaded, added, removed, all, moved, edited }) => {
+  ({ world, loaded, added, removed, all, moved, edited }) => {
+    // No GPU, nothing resident: MeshRenderers stay unplaced.
+    const target = world.resource(MeshExtract);
+    if (!target) return;
     const events = [...loaded];
     if (events.length > 0) target.apply?.(events);
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.

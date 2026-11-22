@@ -31,7 +31,7 @@ test("culling 100000 Sprites packs exactly the visible ones in draw order, with 
   const pool = world.resource(SpritePool) as SpritePool;
   const pages = new TexturePages(session, {
     renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
-    bindGroup: 0,
+    bindGroup: 1,
   });
   const { materials, features } = createPath2d({
     session,

@@ -1,35 +1,29 @@
 import {
   type App,
+  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
   type Entity,
+  f32,
   InspectionPlugin,
-  ResourceKind,
+  memoryAssetSource,
   SceneId,
   serveInspection,
   Transform,
   worldHash,
 } from "@icicle-engine/core";
-import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
-import { compositeFeature } from "../features/composite.ts";
-import { createForwardPlus } from "../forward-plus/forward-plus.ts";
-import { pbrShadingModel } from "../forward-plus/shading-models.ts";
-import { readMaterial } from "../materials/material.ts";
-import { GeometryPool, type MeshData } from "../pools/geometry-pool.ts";
-import { InstancePool } from "../pools/instance-pool.ts";
-import { TexturePages } from "../textures/texture-pages.ts";
-import { TextureTable } from "../textures/texture-table.ts";
+import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
+import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { camera3d } from "./camera.ts";
-import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
-import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
-import { RenderViews } from "./views.ts";
+import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
+import { MeshRenderer } from "./mesh-renderer.ts";
 
-/** A 2 m square in the XY plane facing +Z, one Cluster of two triangles. */
-const square: MeshData = {
+/** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a glowing PBR Material. */
+const square: BakedMesh = {
   bounds: new Float32Array([-1, -1, 0, 1, 1, 0]),
-  sections: [{ firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:grey.material.json", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -39,96 +33,81 @@ const square: MeshData = {
   attributes: new Uint32Array(12),
 };
 
+/** A third-party Shading Model whose `surface` returns the wrong type, so it never compiles. */
+const broken = defineShadingModel({
+  id: "acme.broken",
+  version: 1,
+  shader: {
+    library: {
+      name: "acme",
+      edition: "2026_pre",
+      modules: {
+        "./broken.wesl": `
+import acme_broken_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+struct Surface { color: vec3f }
+fn surface(p: Params, i: SurfaceInput) -> Surface { return vec3f(p.level); }
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return s.color; }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(lit, 1.0); }
+`,
+      },
+    },
+    module: "acme::broken",
+  },
+  schema: { level: f32 },
+});
+
 /**
- * An 8x8 forward+ App with a PBR square named `crate` at the origin and one named `barrel` 10 m
- * along +X, both placed straight into the Instance Pool.
+ * An 8x8 App of forward+ with MeshRenderers of the square: `crate` at the origin and `barrel` 10 m
+ * along +X. It also reads a Material of the broken Shading Model.
  */
 async function start() {
-  const session = await createGpuSession(navigator.gpu);
-  const adapter = (await navigator.gpu.requestAdapter()) as GPUAdapter;
-  // The forward+ features are built on `session`, so the App's GPU Session must share its device.
-  const gpu = {
-    requestAdapter: async () => ({
-      features: adapter.features,
-      requestDevice: async () => session.device,
-    }),
-  } as unknown as GPU;
-  const geometry = new GeometryPool(session);
-  const instances = new InstancePool();
-  let app: App | undefined;
-  const views = {
-    get views() {
-      return app?.world.resource(RenderViews)?.views ?? [];
-    },
-  };
-  const forwardPlus = createForwardPlus({
-    session,
-    models: [pbrShadingModel],
-    geometry,
-    instances,
-    textures: new TextureTable(),
-    pages: new TexturePages(session, {
-      renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
-      bindGroup: 1,
-    }),
-    views,
-  });
   const Scene = definePlugin({
-    name: "icicle.test_forward_plus",
-    requires: [RenderPlugin],
+    name: "acme",
+    requires: [ForwardPlusPlugin],
     build(app) {
-      for (const feature of [...forwardPlus.features, compositeFeature(session, views)]) {
-        app.add(RenderFeatureKind, feature);
-      }
-      app.add(RenderPathKind, forwardPlus.path).add(ResourceKind, MeshExtract);
+      const files = {
+        "square.mesh": encodeBakedMesh(square),
+        "grey.material.json": JSON.stringify({
+          shadingModel: "icicle.pbr@1",
+          params: { emissiveFactor: [1, 1, 1] },
+        }),
+        "broken.material.json": JSON.stringify({ shadingModel: "acme.broken@1" }),
+      };
+      app
+        .add(AssetSourceKind, memoryAssetSource("acme.files", files))
+        .add(ShadingModelKind, broken);
     },
   });
-  app = createApp({
+  const app: App = createApp({
     plugins: [InspectionPlugin, Scene],
     host: {
       sharedMemory: false,
       threads: false,
       canBlock: false,
       coreBudget: 1,
-      gpu,
+      gpu: navigator.gpu,
       writeImage: async () => {},
     },
     configure: { "icicle.render": { width: 8, height: 8 } },
   });
   await app.start();
   const { world } = app;
-  instances.allocate(world.spawn(), 1);
-  const mesh = geometry.add(square);
-  const material = forwardPlus.materials.add(
-    readMaterial({ shadingModel: "icicle.pbr@1", params: { emissiveFactor: [1, 1, 1] } }, [
-      pbrShadingModel,
-    ]),
-  );
-  const place = (name: string, x: number): Entity => {
-    const entity = world.spawn([SceneId, name]);
-    instances.write(instances.allocate(entity, 1), {
-      world: [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0],
-      bounds: mesh.bounds,
-      firstCluster: mesh.sections[0]?.firstCluster ?? 0,
-      clusterCount: 1,
-      material,
-      flags: 0,
-      deformVertexBase: mesh.vertexBase,
-      staticVertexBase: mesh.vertexBase,
-      instanceData: 0,
-    });
-    return entity;
-  };
+  const mesh = app.assets.load("icicle.mesh:square.mesh");
+  const place = (name: string, x: number): Entity =>
+    world.spawn([MeshRenderer, { mesh }], [Transform, { translation: [x, 0, 0] }], [SceneId, name]);
   const crate = place("crate", 0);
   const barrel = place("barrel", 10);
-  world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
-  /** Steps twice, so the second frame draws with the pipelines the first one requested. */
+  const client = createInspectionClient(serveInspection(app));
+  /** Steps twice once the Assets load, so the second frame draws with the pipelines the first requested. */
   const render = async () => {
+    await app.assets.settled();
     app.step(1 / 60);
-    await forwardPlus.ready();
+    await client.call("render.ready");
     app.step(1 / 60);
   };
-  return { app, crate, barrel, render, client: createInspectionClient(serveInspection(app)) };
+  return { app, mesh, crate, barrel, render, client };
 }
 
 test("render.pick on a forward+ frame returns the Entity whose Instance Pool slot the prepass wrote", async () => {
@@ -187,5 +166,39 @@ test("with no Camera, render.set_view_override renders a View of the default 3D 
     entity: crate,
     sceneId: "crate",
   });
+  await app.dispose();
+});
+
+test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shading Model's pipeline failed", async () => {
+  const { app, mesh, render, client } = await start();
+  const material = app.assets.load("icicle.material:broken.material.json");
+  app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+
+  const { passes, pipelines } = await client.call("render.graph_snapshot");
+  const buckets = (feature: string) => passes.find((p) => p.feature === feature)?.drawBuckets;
+  expect(buckets("icicle.prepass")).toEqual({ "icicle.prepass/icicle.positionOnly/opaque": 1 });
+  // A failed opaque Draw Bucket still draws, in the error color.
+  expect(buckets("icicle.opaque")).toEqual({
+    "icicle.opaque/icicle.pbr/opaque": 1,
+    "icicle.opaque/acme.broken/opaque": 1,
+  });
+  const [key, state] =
+    Object.entries(pipelines).find(([k]) => k.startsWith("icicle.opaque/acme.broken/")) ?? [];
+  expect(key).toMatch(/^icicle\.opaque\/acme\.broken\/opaque\/T\d$/);
+  expect(state).toEqual({
+    status: "failed",
+    diagnostics: [expect.objectContaining({ module: "acme::broken", line: 5 })],
+  });
+  expect(pipelines[key?.replace("acme.broken", "icicle.pbr") ?? ""]).toEqual({ status: "ready" });
+  await app.dispose();
+});
+
+test("forward+ time, what icicle::frame::time returns, is icicle.Time's elapsed at each Step's frame", async () => {
+  const { app } = await start();
+  app.step(0.25);
+  app.step(0.5);
+  expect(app.world.resource(ForwardPlus)?.time).toBe(0.75);
   await app.dispose();
 });
