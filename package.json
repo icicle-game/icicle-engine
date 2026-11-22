@@ -27,6 +27,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",
+    "@icicle-engine/host-node": "workspace:^",
     "@types/node": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@webgpu/types": "catalog:",

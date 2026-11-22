@@ -18,6 +18,7 @@ const config: ViteUserConfig = defineConfig({
           // A native Dawn crash takes down one child process, not the runner.
           pool: "forks",
           include: ["packages/*/src/**/*.gpu.test.ts", "test/**/*.gpu.test.ts"],
+          setupFiles: ["test/setup/gpu-node.ts"],
         },
       },
     ],

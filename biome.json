@@ -12,7 +12,7 @@
         "useImportExtensions": "error",
         "noUndeclaredDependencies": {
           "level": "error",
-          "options": { "devDependencies": ["**/*.test.ts", "**/*.config.ts", "test/**"] }
+          "options": { "devDependencies": ["**/*.test.ts", "**/*.config.ts", "**/test/**"] }
         }
       },
       "suspicious": { "noImportCycles": "error", "noExplicitAny": "error" },
@@ -62,7 +62,7 @@
       }
     },
     {
-      "includes": ["**/*.config.ts", "examples/*/src/game.ts"],
+      "includes": ["**/*.config.ts", "**/test/**"],
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
     },
     {

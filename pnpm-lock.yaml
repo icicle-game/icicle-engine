@@ -205,6 +205,9 @@ importers:
       '@biomejs/biome':
         specifier: 'catalog:'
         version: 2.6.8
+      '@icicle-engine/host-node':
+        specifier: workspace:^
+        version: link:packages/host-node
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
