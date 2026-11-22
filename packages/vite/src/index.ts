@@ -74,7 +74,7 @@ export function icicle(): Plugin {
           );
         }
         if (req.method !== "POST") return reply(res, 405, { error: "POST a JSON-RPC message." });
-        const appId = rpc[1] === undefined ? [...apps.keys()].at(-1) : decodeURIComponent(rpc[1]);
+        const appId = rpc[1] ?? [...apps.keys()].at(-1);
         const page = appId === undefined ? undefined : apps.get(appId);
         if (appId === undefined || !page) {
           const message =

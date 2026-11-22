@@ -250,6 +250,9 @@ importers:
 
   examples/hello:
     devDependencies:
+      '@icicle-engine/vite':
+        specifier: workspace:^
+        version: link:../../packages/vite
       vite:
         specifier: 'catalog:'
         version: 8.3.8(@types/node@24.19.2)
