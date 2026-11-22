@@ -1,0 +1,29 @@
+{
+  "name": "@icicle-engine/editor-electron",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "icicle-editor": "./src/launch.ts"
+  },
+  "scripts": {
+    "dev": "node src/launch.ts"
+  },
+  "dependencies": {
+    "@icicle-engine/core": "workspace:^",
+    "@icicle-engine/editor": "workspace:^",
+    "@icicle-engine/host-browser": "workspace:^",
+    "@icicle-engine/vite": "workspace:^",
+    "electron": "catalog:",
+    "vite": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-png": "catalog:",
+    "playwright": "catalog:",
+    "vitest": "catalog:"
+  }
+}

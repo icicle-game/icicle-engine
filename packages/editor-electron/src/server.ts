@@ -1,0 +1,50 @@
+import { fileURLToPath } from "node:url";
+import { icicle } from "@icicle-engine/vite";
+import { createServer, type Plugin, searchForWorkspaceRoot, type ViteDevServer } from "vite";
+
+/** Where the dev server serves the Editor page. */
+export const editorPath = "/__icicle/editor/";
+
+const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
+
+/** Serves the Editor page at `/__icicle/editor/` from this package, next to the Project's own files. */
+export function editorPage(): Plugin {
+  return {
+    name: "icicle-editor",
+    config: (config) => ({
+      // The page's modules live in this package, which may sit outside the Project's workspace.
+      server: {
+        fs: {
+          allow: [
+            searchForWorkspaceRoot(config.root ?? process.cwd()),
+            searchForWorkspaceRoot(fileURLToPath(new URL(".", import.meta.url))),
+          ],
+        },
+      },
+    }),
+    configureServer(server) {
+      // Vite then serves the page's files itself, with the Project's headers and HMR client.
+      server.middlewares.use((req, _res, next) => {
+        if (req.url?.startsWith(editorPath)) {
+          const file = req.url.slice(editorPath.length);
+          req.url = `/@fs${pageDir}${file === "" || file.startsWith("?") ? `index.html${file}` : file}`;
+        }
+        next();
+      });
+    },
+  };
+}
+
+/** Starts a dev server on the Project directory that serves the Editor page; local clients only. */
+export async function serveProject(projectDir: string): Promise<ViteDevServer> {
+  const server = await createServer({
+    root: projectDir,
+    configFile: false,
+    plugins: [icicle(), editorPage()],
+    server: { host: "127.0.0.1", port: 0 },
+    // Engine and Game modules are ESM; a dependency discovered mid-session re-bundles the
+    // dependencies and fails the App Worker that is importing the Game.
+    optimizeDeps: { noDiscovery: true },
+  });
+  return server.listen();
+}

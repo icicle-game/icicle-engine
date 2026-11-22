@@ -29,6 +29,7 @@
         "!packages/host-*/**",
         "!packages/cli/**",
         "!packages/vite/**",
+        "!packages/editor-electron/**",
         "!**/*.test.ts",
         "!examples/*/src/main.ts"
       ],
@@ -55,6 +56,23 @@
                   "__filename": "Use import.meta.url; __filename exists only in CommonJS.",
                   "Date": "Read time from the App's Time, never from the wall clock.",
                   "performance": "Read time from the App's Time, never from the wall clock."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/editor/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@icicle-engine/core": "The Editor reaches the engine only through the Inspection Protocol: import @icicle-engine/core/protocol-client."
                 }
               }
             }

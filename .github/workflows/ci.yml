@@ -48,3 +48,21 @@ jobs:
             **/__golden__/*.diff.png
             .vitest/attachments/
           if-no-files-found: ignore
+
+  # The Editor in Electron, headless; SwiftShader skips its frame checks. Kept out of `pnpm verify`.
+  electron:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/setup@v3
+        with:
+          cache: true
+          require-lockfile: true
+
+      # Electron needs the same system libraries as Chromium.
+      - run: pnpm exec playwright install-deps chromium
+
+      - run: pnpm test:electron
+        env:
+          WEBGPU_ADAPTER: swiftshader
