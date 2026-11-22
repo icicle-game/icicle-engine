@@ -51,6 +51,14 @@ export {
 } from "./component.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {
+  type Effect,
+  type InspectionMethod,
+  InspectionMethodKind,
+  InspectionPlugin,
+  inspectionMethod,
+  serveInspection,
+} from "./inspection.ts";
+export {
   added,
   type LifecycleMessage,
   type Message,
@@ -59,14 +67,6 @@ export {
   message,
   removed,
 } from "./message.ts";
-export {
-  type Effect,
-  type InspectionMethod,
-  InspectionMethodKind,
-  InspectionPlugin,
-  inspectionMethod,
-  serveInspection,
-} from "./inspection.ts";
 export {
   type AnyPlugin,
   type AppBuilder,
