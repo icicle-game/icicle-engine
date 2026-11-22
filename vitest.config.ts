@@ -48,6 +48,8 @@ const config: ViteUserConfig = defineConfig({
         },
       },
       {
+        // An App Worker the test page starts imports it; found mid-run, it would reload the page.
+        optimizeDeps: { include: ["@icicle-engine/render > wesl"] },
         server: {
           headers: {
             "Cross-Origin-Opener-Policy": "same-origin",

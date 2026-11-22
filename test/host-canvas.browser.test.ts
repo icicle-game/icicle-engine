@@ -1,6 +1,5 @@
 import { createInspectionClient } from "@icicle-engine/core/protocol-client";
 import { connect, openProject } from "@icicle-engine/host-browser";
-import { decode } from "fast-png";
 import { expect, test } from "vitest";
 import { page } from "vitest/browser";
 
@@ -8,9 +7,13 @@ import { page } from "vitest/browser";
 async function shown(): Promise<Set<string>> {
   const element = document.querySelector("#view") as Element;
   const base64 = await page.screenshot({ element, save: false });
-  const { data, channels } = decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+  const png = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const image = await createImageBitmap(new Blob([png], { type: "image/png" }));
+  const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
+  context?.drawImage(image, 0, 0);
+  const data = context?.getImageData(0, 0, image.width, image.height).data ?? [];
   const seen = new Set<string>();
-  for (let i = 0; i < data.length; i += channels) seen.add(data.slice(i, i + 3).join());
+  for (let i = 0; i < data.length; i += 4) seen.add(data.slice(i, i + 3).join());
   return seen;
 }
 
