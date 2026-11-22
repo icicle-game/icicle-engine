@@ -185,7 +185,7 @@ App 构建后导出的调度记录，可以序列化：每个 Schedule 的线性
 _Avoid_: Schedule graph, Schedule dump, Plan
 
 **World Hash**:
-对 World 中属于状态的部分所做的规范化 hash；不受 Entity 重新分配的影响，也不包含派生数据。
+对 World 中属于状态的部分所做的规范化 hash；只取决于内容，与 Entity 的编号和分配历史无关，也不包含派生数据。
 _Avoid_: Checksum, State hash, Snapshot hash
 
 ### 游戏内容
