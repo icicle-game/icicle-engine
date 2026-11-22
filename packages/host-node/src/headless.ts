@@ -26,10 +26,12 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
+import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { decodePng } from "./png.ts";
 
-/** What the Node Host can do. */
-export function nodeHost(): Host {
+/** What the Node Host can do. Dawn loads only when a Plugin first reads `gpu`. */
+export function nodeHost({ adapter = "software" }: Partial<NodeGpuOptions> = {}): Host {
+  let gpu: GPU | undefined;
   return {
     sharedMemory: true,
     threads: true,
@@ -37,6 +39,10 @@ export function nodeHost(): Host {
     coreBudget: availableParallelism(),
     // A method of the global, so it must stay bound to it.
     now: () => performance.now(),
+    get gpu() {
+      gpu ??= createNodeGpu({ adapter });
+      return gpu;
+    },
   };
 }
 
@@ -51,6 +57,8 @@ export interface RunOptions {
   readonly dt?: number;
   readonly seed?: number;
   readonly executor?: "auto" | "single";
+  /** The GPU adapter; `software` (lavapipe) by default. */
+  readonly gpu?: NodeGpuOptions["adapter"];
   /** A Run Script, or the path of one. */
   readonly script?: RunScript | string;
   /** Screenshots, each a `render.screenshot` call; named `frame-<frame>` by default. */
@@ -146,15 +154,21 @@ async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
 }
 
 /** What an App is built and started from. */
-export type AppInputs = Pick<RunOptions, "game" | "scene" | "seed" | "executor">;
+export type AppInputs = Pick<RunOptions, "game" | "scene" | "seed" | "executor" | "gpu">;
 
-/** Builds the Game's App with the Inspection Protocol on the Node Host, starts it and loads the Scene. */
-export async function startApp({ game, scene, seed = 0, executor }: AppInputs): Promise<App> {
+/**
+ * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
+ * it and loads the Scene.
+ */
+export async function startApp(
+  { game, scene, seed = 0, executor, gpu }: AppInputs,
+  extra: readonly AnyPlugin[] = [],
+): Promise<App> {
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
   const app = createApp({
-    plugins: [InspectionPlugin, plugin],
-    host: nodeHost(),
+    plugins: [InspectionPlugin, ...extra, plugin],
+    host: nodeHost(gpu && { adapter: gpu }),
     configure: { "icicle.app": { seed } },
     ...(executor && { executor }),
   });

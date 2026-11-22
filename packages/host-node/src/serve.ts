@@ -2,13 +2,8 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createInterface } from "node:readline";
-import {
-  type App,
-  IcicleError,
-  InspectionMethodKind,
-  type Send,
-  serveInspection,
-} from "@icicle-engine/core";
+import { type Send, serveInspection } from "@icicle-engine/core";
+import { serveDriver } from "./driver.ts";
 import { type AppInputs, startApp } from "./headless.ts";
 
 export interface ServeOptions extends AppInputs {
@@ -32,13 +27,18 @@ export interface Serving {
 }
 
 /**
- * Starts the Game's App and serves its Inspection Protocol over stdio or local HTTP. The App
- * only steps when a client asks it to.
+ * Starts the Game's App and serves its Inspection Protocol over stdio or local HTTP. Its Driver
+ * starts paused: the App steps by `app.step`, or in real time after `app.resume`.
  */
 export async function serve(options: ServeOptions): Promise<Serving> {
-  const app = await startApp(options);
-  const send = options.readOnly ? readOnly(app, serveInspection(app)) : serveInspection(app);
-  if (options.http) return serveHttp(app, send, options.http.port ?? 15710);
+  const driver = serveDriver();
+  const app = await startApp(options, [driver.plugin]);
+  const send = serveInspection(app, { readOnly: options.readOnly ?? false });
+  const dispose = () => {
+    driver.stop();
+    return app.dispose();
+  };
+  if (options.http) return serveHttp(send, options.http.port ?? 15710, dispose);
 
   const { input = process.stdin, output = process.stdout } = options;
   const lines = createInterface({ input, crlfDelay: Infinity });
@@ -49,7 +49,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
       const response = await send(line);
       if (response !== undefined) output.write(`${response}\n`);
     }
-    await app.dispose();
+    await dispose();
   })();
   return {
     closed,
@@ -60,7 +60,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
   };
 }
 
-async function serveHttp(app: App, send: Send, port: number): Promise<Serving> {
+async function serveHttp(send: Send, port: number, dispose: () => Promise<void>): Promise<Serving> {
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     if (path !== "/__icicle/rpc") return reply(res, 404, "Not found; POST to /__icicle/rpc.");
@@ -75,7 +75,7 @@ async function serveHttp(app: App, send: Send, port: number): Promise<Serving> {
   });
   server.listen(port, "127.0.0.1");
   await once(server, "listening");
-  const closed = once(server, "close").then(() => app.dispose());
+  const closed = once(server, "close").then(dispose);
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/__icicle/rpc`,
     closed,
@@ -106,46 +106,4 @@ function isLocal(req: IncomingMessage): boolean {
   };
   const { host, origin } = req.headers;
   return host !== undefined && local(`http://${host}`) && (origin === undefined || local(origin));
-}
-
-/** Answers requests for write and control methods with `icicle.forbidden` instead of sending them. */
-function readOnly(app: App, send: Send): Send {
-  const forbidden = new Set(
-    app.registry
-      .entries(InspectionMethodKind)
-      .filter((e) => e.value.effect !== "read")
-      .map((e) => e.id),
-  );
-  type Request = { id?: unknown; method?: unknown };
-  const blocked = (r: Request) =>
-    typeof r === "object" && r !== null && forbidden.has(r.method as string);
-  const refuse = ({ id, method }: Request) => {
-    const { code, kind, message, hint } = new IcicleError(
-      "icicle.forbidden",
-      `Method "${method}" changes the App, and this endpoint is read-only.`,
-      { hint: "Only read methods may be called; serve without read-only mode to call it." },
-    );
-    return { jsonrpc: "2.0", id, error: { code, message, data: { kind, hint } } };
-  };
-  return async (message) => {
-    let request: Request | Request[];
-    try {
-      request = JSON.parse(message);
-    } catch {
-      return send(message);
-    }
-    if (!Array.isArray(request)) {
-      if (!blocked(request)) return send(message);
-      return request.id === undefined ? undefined : JSON.stringify(refuse(request));
-    }
-    const refused = request.filter(blocked);
-    if (refused.length === 0) return send(message);
-    const allowed = request.filter((r) => !blocked(r));
-    const answered = allowed.length > 0 ? await send(JSON.stringify(allowed)) : undefined;
-    const responses = [
-      ...(answered ? JSON.parse(answered) : []),
-      ...refused.filter((r) => r.id !== undefined).map(refuse),
-    ];
-    return responses.length > 0 ? JSON.stringify(responses) : undefined;
-  };
 }

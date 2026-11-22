@@ -120,3 +120,19 @@ test("read-only mode forbids write and control methods, in batches too", async (
   ]);
   expect(pokes).toBe(0);
 });
+
+test("the Driver starts paused, app.step advances by hand, and app.resume runs it in real time", async () => {
+  const client = createInspectionClient(await overStdio());
+  expect(await client.call("app.step", { frames: 3, dt: 0.5 })).toEqual({ frame: 3, time: 1.5 });
+  expect(await client.call("app.step", { hash: true })).toMatchObject({
+    frame: 4,
+    worldHash: expect.stringMatching(/^[0-9a-f]{16}$/),
+  });
+  expect(await client.call("app.resume")).toEqual({ frame: 4 });
+  await expect(client.call("app.step")).rejects.toMatchObject({ kind: "icicle.bad_state" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const { frame } = await client.call("app.pause");
+  expect(frame).toBeGreaterThan(4);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(await client.call("app.step")).toMatchObject({ frame: frame + 1 });
+});
