@@ -109,7 +109,34 @@ test("every System run gets a strictly greater World tick, so its Queries see ch
   const app = await started({ plugins: [game], configure: { "icicle.app": { fixedStep: 0.5 } } });
   app.step(1);
   app.step(0.5);
-  expect(ticks).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  // Each Schedule's Sync Point takes a tick too, even with no Systems: startup and first take 1 and 2.
+  expect(ticks).toEqual([3, 5, 7, 8, 15, 17, 18]);
+});
+
+test("a write between Steps is seen as changed by the next run of the last System", async () => {
+  const seen: number[] = [];
+  const game = definePlugin({
+    name: "game",
+    build: (app) => {
+      app.add(ComponentKind, Position).addSystems(Last, [
+        system("game.watch", { q: query([read(Position)], { changed: [Position] }) }, ({ q }) => {
+          let n = 0;
+          q.forEach(() => {
+            n++;
+          });
+          seen.push(n);
+        }),
+      ]);
+    },
+  });
+  const app = await started({ plugins: [game] });
+  const e = app.world.spawn([Position]);
+  app.step(0);
+  app.step(0);
+  const row = app.world.query(query([write(Position)])).get(e);
+  if (row) row[0].x = 5;
+  app.step(0);
+  expect(seen).toEqual([1, 0, 1]);
 });
 
 test("change detection keeps working when the u32 World tick wraps around", async () => {
