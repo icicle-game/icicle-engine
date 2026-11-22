@@ -2,14 +2,26 @@ import {
   AppBuildError,
   createApp,
   definePlugin,
+  type Entity,
   FixedUpdate,
+  loadScene,
+  readMessages,
   SystemKind,
+  saveScene,
   system,
+  Transform,
+  TransformPlugin,
+  Update,
+  worldHash,
+  writeMessages,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import {
   Collider,
   Collider2D,
+  ColliderFlags,
+  CollisionEnded,
+  CollisionStarted,
   ExternalForce,
   ExternalForce2D,
   ExternalImpulse,
@@ -34,7 +46,7 @@ const stub = definePlugin({
 });
 
 async function started() {
-  const app = createApp({ plugins: [stub] });
+  const app = createApp({ plugins: [TransformPlugin, stub] });
   await app.start();
   return app;
 }
@@ -136,4 +148,75 @@ test("components and Resources read their documented defaults when given no valu
 
   expect(world.resource(Gravity)).toEqual({ value: [0, f(-9.81), 0] });
   expect(world.resource(PhysicsSettings)).toEqual({ collisionSteps: 1 });
+});
+
+test("a Scene round trip keeps Rigid Bodies but never writes PhysicsHandle, which the World Hash ignores", async () => {
+  const saved = (await started()).world;
+  const box = saved.spawn(
+    [Transform, { translation: [0, 5, 0] }],
+    [RigidBody, { kind: "dynamic" }],
+    [Collider, { halfExtents: [1, 0.25, 1] }],
+  );
+  const hash = worldHash(saved).hash;
+  // What a Backend does once it has built the body.
+  saved.insert(box, PhysicsHandle, { handle: 7 });
+  expect(worldHash(saved).hash).toBe(hash);
+
+  const { scene } = saveScene(saved);
+  expect(scene.entities).toEqual([
+    {
+      id: "~0",
+      components: {
+        "icicle.Collider": { halfExtents: [1, 0.25, 1] },
+        "icicle.RigidBody": { kind: "dynamic" },
+        "icicle.Transform": { translation: [0, 5, 0] },
+      },
+    },
+  ]);
+  expect(JSON.stringify(scene)).not.toContain("PhysicsHandle");
+  expect(scene.resources).toMatchObject({ "icicle.Gravity": {}, "icicle.PhysicsSettings": {} });
+
+  const { world } = await started();
+  const [loaded] = loadScene(world, JSON.parse(JSON.stringify(scene)));
+  expect(worldHash(world).hash).toBe(hash);
+  expect(world.get(loaded as Entity, PhysicsHandle)).toEqual({ handle: 2 ** 32 - 1 });
+});
+
+test("collisions the Backend reports at writeback reach gameplay as CollisionStarted and CollisionEnded", async () => {
+  const backend = definePlugin({
+    name: "acme.physics",
+    provides: "icicle.physics",
+    requires: [PhysicsPlugin],
+    build(app) {
+      const writeback = system(
+        "acme.physics.writeback",
+        { started: writeMessages(CollisionStarted), ended: writeMessages(CollisionEnded) },
+        ({ started, ended }) => {
+          started.write({ a: 1, b: 2, point: [0, 0.5, 0], normal: [0, 1, 0] });
+          ended.write({ a: 3, b: 4, flags: ColliderFlags.sensor });
+        },
+      );
+      app.replace(SystemKind, "icicle.physics.writeback", writeback);
+    },
+  });
+  const seen: unknown[] = [];
+  const game = definePlugin({
+    name: "game",
+    requires: [backend],
+    build(app) {
+      const hits = system(
+        "game.hits",
+        { started: readMessages(CollisionStarted), ended: readMessages(CollisionEnded) },
+        ({ started, ended }) => seen.push(...started, ...ended),
+      );
+      app.addSystems(Update, [hits]);
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  app.step(1 / 60);
+  expect(seen).toEqual([
+    { a: 1, b: 2, point: [0, 0.5, 0], normal: [0, 1, 0], flags: 0 },
+    { a: 3, b: 4, flags: 1 },
+  ]);
 });

@@ -4,10 +4,15 @@ import {
   ComponentKind,
   component,
   definePlugin,
+  type Entity,
+  entity,
   enumOf,
   type Field,
   FixedUpdate,
   f32,
+  type Message,
+  MessageKind,
+  message,
   type Plugin,
   type Resource,
   ResourceKind,
@@ -196,6 +201,32 @@ export const PhysicsSettings: Resource<{ readonly collisionSteps: Num }> = resou
   { collisionSteps: withDefault(u32, 1) },
 );
 
+/**
+ * Two Colliders began touching or overlapping, where either is a Sensor or asks for events. One per
+ * pair of Rigid Bodies, with `a` < `b`, sorted by (a, b); `normal` points from a to b. `flags` has
+ * `ColliderFlags.sensor` when either is a Sensor.
+ */
+export const CollisionStarted: Message<{
+  readonly a: Field<Entity>;
+  readonly b: Field<Entity>;
+  readonly point: Vec3;
+  readonly normal: Vec3;
+  readonly flags: Num;
+}> = message("icicle.CollisionStarted", {
+  a: entity,
+  b: entity,
+  point: vec3f,
+  normal: vec3f,
+  flags: u32,
+});
+
+/** Two Colliders that started a collision stopped touching, or one of them is gone; ordered like CollisionStarted. */
+export const CollisionEnded: Message<{
+  readonly a: Field<Entity>;
+  readonly b: Field<Entity>;
+  readonly flags: Num;
+}> = message("icicle.CollisionEnded", { a: entity, b: entity, flags: u32 });
+
 /** The System Set in fixedUpdate that writes to the Physics World, runs the Physics Step, then writes back. */
 export const PhysicsSet = "icicle.physics";
 
@@ -224,6 +255,8 @@ export const PhysicsPlugin: Plugin = definePlugin({
     app
       .add(ResourceKind, Gravity)
       .add(ResourceKind, PhysicsSettings)
+      .add(MessageKind, CollisionStarted)
+      .add(MessageKind, CollisionEnded)
       .add(SystemSetKind, { id: PhysicsSet })
       .addSystems(FixedUpdate, [slot("prepare")], { in: [PhysicsSet] })
       .addSystems(FixedUpdate, [slot("step")], {
