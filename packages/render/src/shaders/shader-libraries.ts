@@ -9,7 +9,9 @@ import {
 export class ShaderLibraries {
   readonly #byName = new Map<string, ShaderLibrary>();
 
+  /** Adds a library; adding the same object again does nothing, so Shading Models can share one. */
   register(library: ShaderLibrary): void {
+    if (this.#byName.get(library.name) === library) return;
     if (!/^[a-z][a-z0-9_]*$/.test(library.name)) {
       throw new Error(
         `Shader Library name ${library.name} must be lowercase letters, digits and underscores.`,

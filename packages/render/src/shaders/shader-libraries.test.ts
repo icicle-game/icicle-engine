@@ -44,6 +44,16 @@ test("registering a second library under a taken name is rejected", () => {
   );
 });
 
+test("registering the same library again is a no-op, so Shading Models can share one", () => {
+  const libraries = new ShaderLibraries();
+  libraries.register(acme);
+  libraries.register(icicle);
+
+  libraries.register(icicle);
+
+  expect(libraries.link({ root: "acme_toon::main", tier: "T1" }).code).toContain("fn toon()");
+});
+
 test("a library name must be an identifier usable as an import prefix", () => {
   const libraries = new ShaderLibraries();
 
