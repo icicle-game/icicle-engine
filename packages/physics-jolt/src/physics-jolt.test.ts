@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import {
   ChildOf,
   createApp,
@@ -19,6 +21,7 @@ import {
   Velocity,
 } from "@icicle-engine/physics";
 import { expect, test } from "vitest";
+import { fall } from "./fall.fixture.ts";
 import { type JoltPhysics, JoltPhysicsPlugin, JoltWorld } from "./index.ts";
 
 /** A Host with shared memory and threads, as under cross-origin isolation. */
@@ -240,6 +243,18 @@ test("a Rigid Body the Physics World cannot hold gets no body and a warning, and
     ["icicle.jolt.prepare", { entity: child }],
     ["icicle.jolt.prepare", { entity: extra }],
   ]);
+});
+
+test("the multithread build starts inside a worker thread and steps as it does on the main thread", async () => {
+  const worker = new Worker(new URL("./fall.fixture.ts", import.meta.url));
+  try {
+    worker.postMessage(isolated);
+    const [inWorker] = await once(worker, "message");
+    expect(inWorker).toEqual({ build: "multithread", pose: expect.anything() });
+    expect(inWorker).toEqual(await fall(isolated));
+  } finally {
+    await worker.terminate();
+  }
 });
 
 test("Colliders whose Collision Layers miss each other pass through each other", async () => {

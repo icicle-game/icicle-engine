@@ -344,10 +344,8 @@ const prepare = system(
         });
         continue;
       }
-      const [x, y, z] = t.translation;
-      const [qx, qy, qz, qw] = t.rotation;
-      s.r.Set(x, y, z);
-      s.q.Set(qx, qy, qz, qw);
+      s.r.Set(...t.translation);
+      s.q.Set(...t.rotation);
       const motion =
         body.kind === "dynamic"
           ? J.EMotionType_Dynamic
