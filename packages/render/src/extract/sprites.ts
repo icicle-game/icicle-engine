@@ -189,6 +189,8 @@ class Pool implements SpritePool {
   readonly #before = new Uint32Array(recordWords);
   #reordered = true;
   #buffers: { -readonly [K in keyof SpritePoolBuffers]?: GPUBuffer } = {};
+  /** The GPU Session `#buffers` live in. */
+  #session: GpuSession | undefined;
 
   get records(): Uint32Array {
     return this.#words.u32.subarray(0, this.#entities.length * recordWords);
@@ -251,6 +253,12 @@ class Pool implements SpritePool {
   }
 
   upload(session: GpuSession): SpritePoolBuffers {
+    // A new GPU Session after a device loss gets every record again.
+    if (session !== this.#session) {
+      this.#buffers = {};
+      this.#session = session;
+      this.#reordered = true;
+    }
     const buffers = this.#buffers;
     const records = this.records;
     if (!buffers.records || buffers.records.size < records.byteLength) {

@@ -5,8 +5,10 @@ import {
   type Schema,
   schema,
 } from "@icicle-engine/core";
-import type { GpuSession, GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
-import { type CameraView, clipFromWorld } from "./camera.ts";
+import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
+import { clipFromWorld } from "./camera.ts";
+import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
+import { RenderViews } from "./views.ts";
 
 const vec = (n: number): Schema<number[]> =>
   schema.raw<number[]>(
@@ -68,12 +70,6 @@ const shapeSchema: Schema<DebugShape> = schema.union(
 );
 
 type DebugDrawParams = { layer: string; shapes: DebugShape[] | null };
-
-/** What Debug Draw draws with: the render side's GPU Session and the Views of its frame. */
-interface DrawTarget {
-  readonly session: GpuSession;
-  readonly views: readonly CameraView[];
-}
 
 const segmentsPerTurn = 64;
 // Position, color and depth test per vertex.
@@ -149,110 +145,125 @@ const shader: ShaderSource = {
  * after `icicle.tonemap`, and `render.debug_draw`, which sets one layer's shapes. The shapes are
  * render-side state: they stay until their layer is set again and never touch the World.
  */
-export function debugDraw(target: (app: App) => DrawTarget): {
-  readonly feature: ViewFeature;
+export function debugDraw(check: (app: App) => unknown): {
+  readonly feature: RenderFeatureFactory;
   readonly method: InspectionMethod<DebugDrawParams, Record<never, never>>;
 } {
   const layers = new Map<string, readonly DebugShape[]>();
-  let lines:
-    | { readonly on: DrawTarget; readonly buffer: GPUBuffer; readonly count: number }
-    | undefined;
-  // Stands in for `icicle.sceneDepth` in Views whose Render Path has none, such as `icicle.2d`:
-  // zero is the far plane, so it hides nothing.
-  let noDepth: GPUTexture | undefined;
+  /** Counts the changes to `layers`. */
+  let version = 0;
 
-  const feature: ViewFeature = {
-    id: "icicle.debug_draw",
-    after: ["icicle.tonemap"],
-    setup(graph, context) {
-      const view = lines?.on.views.find((v) => v.id === context.id);
-      if (!(lines && view)) return;
-      const {
-        on: { session },
-        buffer,
-        count,
-      } = lines;
-      const { format } = view.target;
-      let depth: GraphTexture;
-      try {
-        depth = graph.published("icicle.sceneDepth") as GraphTexture;
-      } catch {
-        noDepth ??= session.createTexture({
-          label: "debugDraw noDepth",
-          size: [1, 1],
-          format: "depth32float",
-          usage: GPUTextureUsage.TEXTURE_BINDING,
-        });
-        depth = graph.importTexture("debugDraw noDepth", noDepth);
-      }
-      const cached = session.pipelines.render(`icicle.debug_draw/${format}`, {
-        shader: () => shader,
-        descriptor: {
-          layout: "auto",
-          primitive: { topology: "line-list" },
-          vertex: {
-            buffers: [
-              {
-                arrayStride: 4 * floatsPerVertex,
-                attributes: [
-                  { shaderLocation: 0, offset: 0, format: "float32x3" },
-                  { shaderLocation: 1, offset: 12, format: "float32x4" },
-                  { shaderLocation: 2, offset: 28, format: "float32" },
-                ],
-              },
-            ],
-          },
-          fragment: {
-            targets: [
-              {
-                format,
-                blend: {
-                  color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-                  alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+  const create = ({ session, world }: RenderFeatureContext): ViewFeature => {
+    let lines: { readonly version: number; readonly buffer?: GPUBuffer; readonly count: number } = {
+      version: -1,
+      count: 0,
+    };
+    // Stands in for `icicle.sceneDepth` in Views whose Render Path has none, such as `icicle.2d`:
+    // zero is the far plane, so it hides nothing.
+    let noDepth: GPUTexture | undefined;
+    return {
+      id: "icicle.debug_draw",
+      after: ["icicle.tonemap"],
+      setup(graph, context) {
+        if (lines.version !== version) {
+          lines.buffer?.destroy();
+          const data = lineList(layers);
+          const buffer =
+            data.length > 0
+              ? session.createBuffer({
+                  label: "debugDraw",
+                  size: data.byteLength,
+                  usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+                })
+              : undefined;
+          if (buffer) session.device.queue.writeBuffer(buffer, 0, data);
+          lines = { version, ...(buffer && { buffer }), count: data.length / floatsPerVertex };
+        }
+        const { buffer, count } = lines;
+        const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
+        if (!(buffer && view)) return;
+        const { format } = view.target;
+        let depth: GraphTexture;
+        try {
+          depth = graph.published("icicle.sceneDepth") as GraphTexture;
+        } catch {
+          noDepth ??= session.createTexture({
+            label: "debugDraw noDepth",
+            size: [1, 1],
+            format: "depth32float",
+            usage: GPUTextureUsage.TEXTURE_BINDING,
+          });
+          depth = graph.importTexture("debugDraw noDepth", noDepth);
+        }
+        const cached = session.pipelines.render(`icicle.debug_draw/${format}`, {
+          shader: () => shader,
+          descriptor: {
+            layout: "auto",
+            primitive: { topology: "line-list" },
+            vertex: {
+              buffers: [
+                {
+                  arrayStride: 4 * floatsPerVertex,
+                  attributes: [
+                    { shaderLocation: 0, offset: 0, format: "float32x3" },
+                    { shaderLocation: 1, offset: 12, format: "float32x4" },
+                    { shaderLocation: 2, offset: 28, format: "float32" },
+                  ],
                 },
-              },
+              ],
+            },
+            fragment: {
+              targets: [
+                {
+                  format,
+                  blend: {
+                    color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+                    alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+                  },
+                },
+              ],
+            },
+          },
+        });
+        const uniform = graph.createBuffer("debugDrawView", { size: 80 });
+        const data = new Float32Array(20);
+        data.set(clipFromWorld(view));
+        data.set(view.viewport.slice(0, 2), 16);
+        graph.copyPass("debugDrawView", { writes: [[uniform, "copy-dst"]] }, (_, r) => {
+          r.device.queue.writeBuffer(r.buffer(uniform), 0, data);
+        });
+        const vertices = graph.importBuffer("debugDraw", buffer);
+        graph.rasterPass(
+          "debugDraw",
+          {
+            color: [context.target],
+            reads: [
+              [vertices, "vertex"],
+              [uniform, "uniform"],
+              [depth, "sampled"],
             ],
           },
-        },
-      });
-      const uniform = graph.createBuffer("debugDrawView", { size: 80 });
-      const data = new Float32Array(20);
-      data.set(clipFromWorld(view));
-      data.set(view.viewport.slice(0, 2), 16);
-      graph.copyPass("debugDrawView", { writes: [[uniform, "copy-dst"]] }, (_, r) => {
-        r.device.queue.writeBuffer(r.buffer(uniform), 0, data);
-      });
-      const vertices = graph.importBuffer("debugDraw", buffer);
-      graph.rasterPass(
-        "debugDraw",
-        {
-          color: [context.target],
-          reads: [
-            [vertices, "vertex"],
-            [uniform, "uniform"],
-            [depth, "sampled"],
-          ],
-        },
-        (pass, r) => {
-          const { pipeline } = cached;
-          if (!pipeline) return;
-          pass.setViewport(...view.viewport, 0, 1);
-          pass.setPipeline(pipeline);
-          pass.setBindGroup(
-            0,
-            r.device.createBindGroup({
-              layout: pipeline.getBindGroupLayout(0),
-              entries: [
-                { binding: 0, resource: { buffer: r.buffer(uniform) } },
-                { binding: 1, resource: r.texture(depth).createView() },
-              ],
-            }),
-          );
-          pass.setVertexBuffer(0, r.buffer(vertices));
-          pass.draw(count);
-        },
-      );
-    },
+          (pass, r) => {
+            const { pipeline } = cached;
+            if (!pipeline) return;
+            pass.setViewport(...view.viewport, 0, 1);
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(
+              0,
+              r.device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries: [
+                  { binding: 0, resource: { buffer: r.buffer(uniform) } },
+                  { binding: 1, resource: r.texture(depth).createView() },
+                ],
+              }),
+            );
+            pass.setVertexBuffer(0, r.buffer(vertices));
+            pass.draw(count);
+          },
+        );
+      },
+    };
   };
 
   const method: InspectionMethod<DebugDrawParams, Record<never, never>> = inspectionMethod({
@@ -266,23 +277,13 @@ export function debugDraw(target: (app: App) => DrawTarget): {
     }),
     result: schema.object({}),
     handle({ layer, shapes }, app) {
-      const on = target(app);
+      check(app);
       if (shapes) layers.set(layer, shapes);
       else layers.delete(layer);
-      lines?.buffer.destroy();
-      lines = undefined;
-      const data = lineList(layers);
-      if (data.length === 0) return {};
-      const buffer = on.session.createBuffer({
-        label: "debugDraw",
-        size: data.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-      });
-      on.session.device.queue.writeBuffer(buffer, 0, data);
-      lines = { on, buffer, count: data.length / floatsPerVertex };
+      version++;
       return {};
     },
   });
 
-  return { feature, method };
+  return { feature: { id: "icicle.debug_draw", create }, method };
 }

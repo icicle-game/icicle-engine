@@ -10,7 +10,10 @@ import {
   type InspectionMethod,
   InspectionMethodKind,
   inspectionMethod,
+  type JsonValue,
   type Kind,
+  type LogLevel,
+  logger,
   type ObjectResource,
   objectResource,
   type Plugin,
@@ -71,10 +74,23 @@ export const RenderPathKind: Kind<RenderPath> = defineKind<RenderPath>("icicle.r
   verbs: ["add", "replace"],
 });
 
-/** The render side's state: what the last Step's Extract handed it and the frame it rendered. */
+/**
+ * The render side's state: what the last Step's Extract handed it and the frame it rendered. A
+ * device loss replaces it with one on a new GPU Session.
+ */
 export interface Renderer {
   readonly host: Host;
   readonly session: GpuSession;
+  /** From a device loss until every Session Setup has run on the new GPU Session; no frame renders meanwhile. */
+  rebuilding: boolean;
+  /**
+   * Adds a Session Setup: runs `setup` with this Renderer, and after each device loss with the new
+   * one before it renders a frame, in the order setups were added. Render-side state made from the
+   * GPU Session belongs in one, so it is made again on the new device. Steps run while one awaits.
+   */
+  onSession(setup: (renderer: Renderer) => void | Promise<void>): Promise<void>;
+  /** What happened to the GPU Session, for the next Step to log. */
+  readonly notices: [LogLevel, string, JsonValue?][];
   /** Built by the first frame, which makes every factory's Render Feature. */
   readonly graph: RenderGraph;
   /** The Texture Pages every Render Path samples through, bound at `@group(1)`. */
@@ -154,17 +170,23 @@ export const Renderer: ObjectResource<Renderer> = objectResource<Renderer>("icic
 /** Hands the View list this frame's window texture and the Render Paths as they are now. */
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
-  if (!(renderer && views)) return;
+  if (!renderer || !views || renderer.rebuilding) return;
   views.targets = { window: renderer.window(), paths: [...renderer.paths.values()] };
 });
 
-const renderFrame = system("icicle.render.frame", { world: world() }, ({ world }) => {
-  const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
-  if (!(renderer && views)) return;
-  renderer.target = views.targets.window;
-  renderer.graph.render(views.views);
-  renderer.snapshot = undefined;
-});
+const renderFrame = system(
+  "icicle.render.frame",
+  { world: world(), log: logger() },
+  ({ world, log }) => {
+    const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
+    if (!(renderer && views)) return;
+    for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
+    if (renderer.rebuilding) return;
+    renderer.target = views.targets.window;
+    renderer.graph.render(views.views);
+    renderer.snapshot = undefined;
+  },
+);
 
 function rendererOf(app: App): Renderer {
   const renderer = app.world.resource(Renderer);
@@ -174,8 +196,16 @@ function rendererOf(app: App): Renderer {
   return renderer;
 }
 
+const lost = () =>
+  new IcicleError(
+    "icicle.bad_state",
+    "The GPU device was lost; the render side is rebuilding on a new one.",
+    { hint: "Step the App until render.graph_snapshot answers, then try again." },
+  );
+
 /** The window texture of the last Step's frame. */
-function lastTarget({ target }: Renderer): GPUTexture {
+function lastTarget({ target, rebuilding }: Renderer): GPUTexture {
+  if (rebuilding) throw lost();
   if (!target) {
     throw new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
       hint: "Call app.step first.",
@@ -241,7 +271,7 @@ async function readPixels({ device }: GpuSession, texture: GPUTexture): Promise<
   const encoder = device.createCommandEncoder();
   encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [width, height]);
   device.queue.submit([encoder.finish()]);
-  await buffer.mapAsync(GPUMapMode.READ);
+  await mapped(buffer);
   const padded = new Uint8Array(buffer.getMappedRange());
   const pixels = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
@@ -249,6 +279,15 @@ async function readPixels({ device }: GpuSession, texture: GPUTexture): Promise<
   }
   buffer.destroy();
   return pixels;
+}
+
+/** Maps a readback buffer; only a device lost meanwhile fails that. */
+async function mapped(buffer: GPUBuffer): Promise<void> {
+  try {
+    await buffer.mapAsync(GPUMapMode.READ);
+  } catch {
+    throw lost();
+  }
 }
 
 /** 32-bit FNV-1a of `bytes`, as 8 hex digits. */
@@ -408,7 +447,7 @@ const pick: InspectionMethod<{ x: number; y: number }, Picked | null> = inspecti
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     (await capture(renderer, { buffer, texels })).destroy();
-    await buffer.mapAsync(GPUMapMode.READ);
+    await mapped(buffer);
     const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
     buffer.destroy();
     return id === undefined ? null : pickedEntity(app.world, id);
@@ -566,86 +605,141 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .addSystems(Render, [renderFrame]);
   },
   async start({ registry, world, host }, { width, height }) {
-    if (!host.gpu) return;
-    const session = await createGpuSession(host.gpu);
+    const { gpu } = host;
+    if (!gpu) return;
     const features = registry.entries(RenderFeatureKind);
-    const sceneIdFeatures = new Set<string>();
-    let renderer: Renderer | undefined;
-    let graph: RenderGraph | undefined;
-    const buildGraph = (): RenderGraph => {
-      const made = features.map(({ id, value, before, after }) => {
-        const feature = "create" in value ? value.create({ session, world }) : value;
-        if (feature.publishes?.includes("icicle.sceneId")) sceneIdFeatures.add(id);
-        return {
-          ...feature,
-          id,
-          before: [...(feature.before ?? []), ...before],
-          after: [...(feature.after ?? []), ...after],
-        } as RenderFeature;
-      });
-      return createRenderGraph(session, {
-        features: [...made, pickFeature(() => renderer)],
-        disable: features.filter((f) => !f.enabled).map((f) => f.id),
-      });
-    };
-    // shortcut: a 1-pixel render-target group, as no Camera renders to an image yet; size it once one does.
-    const pages = new TexturePages(session, {
-      renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
-      bindGroup: 1,
-    });
     const paths = new Map(registry.entries(RenderPathKind).map((e) => [e.id, e.value]));
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
     const presented = host.presentationTarget;
-    presented?.configure({ device: session.device, format: "rgba8unorm", usage });
-    const texture = (size: WindowSize) =>
-      session.createTexture({
-        label: "window",
-        size: [size.width, size.height],
-        format: "rgba8unorm",
-        usage,
+    const setups: Parameters<Renderer["onSession"]>[0][] = [];
+    const notices: Renderer["notices"] = [];
+    let size: WindowSize = { width, height };
+    let renderer: Renderer;
+
+    /** The Renderer of a new GPU Session, its Render Graph built by its first frame. */
+    const open = (session: GpuSession): Renderer => {
+      const sceneIdFeatures = new Set<string>();
+      let graph: RenderGraph | undefined;
+      const buildGraph = (): RenderGraph => {
+        const made = features.map(({ id, value, before, after }) => {
+          const feature = "create" in value ? value.create({ session, world }) : value;
+          if (feature.publishes?.includes("icicle.sceneId")) sceneIdFeatures.add(id);
+          return {
+            ...feature,
+            id,
+            before: [...(feature.before ?? []), ...before],
+            after: [...(feature.after ?? []), ...after],
+          } as RenderFeature;
+        });
+        return createRenderGraph(session, {
+          features: [...made, pickFeature(() => renderer)],
+          disable: features.filter((f) => !f.enabled).map((f) => f.id),
+        });
+      };
+      // shortcut: a 1-pixel render-target group, as no Camera renders to an image yet; size it once one does.
+      const pages = new TexturePages(session, {
+        renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+        bindGroup: 1,
       });
-    let own = presented ? undefined : texture({ width, height });
-    const window = (): GPUTexture => {
-      const size = renderer?.resize;
-      if (renderer) renderer.resize = undefined;
-      if (size && presented) {
-        presented.canvas.width = size.width;
-        presented.canvas.height = size.height;
-      } else if (size) {
-        own?.destroy();
-        own = texture(size);
-      }
-      return own ?? (presented as GPUCanvasContext).getCurrentTexture();
+      presented?.configure({ device: session.device, format: "rgba8unorm", usage });
+      const texture = () =>
+        session.createTexture({
+          label: "window",
+          size: [size.width, size.height],
+          format: "rgba8unorm",
+          usage,
+        });
+      let own = presented ? undefined : texture();
+      const opened: Renderer = {
+        host,
+        session,
+        rebuilding: false,
+        onSession: async (setup) => {
+          setups.push(setup);
+          await setup(renderer);
+        },
+        notices,
+        get graph() {
+          graph ??= buildGraph();
+          return graph;
+        },
+        pages,
+        textures: new TextureTable(pages.white),
+        paths,
+        window() {
+          const resize = opened.resize;
+          opened.resize = undefined;
+          if (resize) size = resize;
+          if (resize && presented) {
+            presented.canvas.width = resize.width;
+            presented.canvas.height = resize.height;
+          } else if (resize) {
+            own?.destroy();
+            own = texture();
+          }
+          return own ?? (presented as GPUCanvasContext).getCurrentTexture();
+        },
+        resize: undefined,
+        // A View Override changes RenderViews between Steps, and a capture must render that.
+        get views() {
+          return world.resource(RenderViews)?.views ?? [];
+        },
+        target: undefined,
+        snapshot: undefined,
+        features: features.map((f) => f.id),
+        sceneIdFeatures,
+        pick: undefined,
+      };
+      // The whole render side is made again on a new device; the World never notices.
+      void session.device.lost.then(({ reason, message }) => {
+        lostDevices.add(session.device);
+        if (disposed.has(world)) return;
+        opened.rebuilding = true;
+        notices.push([
+          "warn",
+          "The GPU device was lost; rebuilding the render side on a new one.",
+          { reason, message },
+        ]);
+        rebuilt = rebuilt.then(async () => {
+          try {
+            const next = await createGpuSession(gpu, { generation: session.generation + 1 });
+            if (disposed.has(world)) return next.device.destroy();
+            const resize = renderer.resize;
+            renderer = open(next);
+            renderer.resize = resize;
+            renderer.rebuilding = true;
+            world.insertResource(Renderer, renderer);
+            for (const setup of setups) await setup(renderer);
+            if (!lostDevices.has(next.device)) renderer.rebuilding = false;
+            notices.push([
+              "info",
+              `The render side was rebuilt on GPU Session generation ${next.generation}.`,
+            ]);
+          } catch (e) {
+            notices.push(["error", `Rebuilding the render side failed: ${(e as Error).message}`]);
+          }
+        });
+      });
+      return opened;
     };
-    world.insertResource(RenderViews, { targets: { window: window(), paths: [] }, views: [] });
-    renderer = {
-      host,
-      session,
-      get graph() {
-        graph ??= buildGraph();
-        return graph;
-      },
-      pages,
-      textures: new TextureTable(pages.white),
-      paths,
-      window,
-      resize: undefined,
-      // A View Override changes RenderViews between Steps, and a capture must render that.
-      get views() {
-        return world.resource(RenderViews)?.views ?? [];
-      },
-      target: undefined,
-      snapshot: undefined,
-      features: features.map((f) => f.id),
-      sceneIdFeatures,
-      pick: undefined,
-    };
+    let rebuilt = Promise.resolve();
+    renderer = open(await createGpuSession(gpu));
+    world.insertResource(RenderViews, {
+      targets: { window: renderer.window(), paths: [] },
+      views: [],
+    });
     world.insertResource(Renderer, renderer);
   },
   dispose({ world }) {
+    disposed.add(world);
     world.resource(Renderer)?.session.device.destroy();
   },
 });
+
+/** Worlds whose App was disposed, so their device's loss is no reason to rebuild. */
+const disposed = new WeakSet<World>();
+/** Devices that were lost. */
+const lostDevices = new WeakSet<GPUDevice>();
 
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {

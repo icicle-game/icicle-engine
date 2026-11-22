@@ -6,6 +6,8 @@ import {
   AssetKindKind,
   type AssetSource,
   AssetSourceKind,
+  type AssetStore,
+  AssetsResource,
   asset,
   memoryAssetSource,
 } from "./asset.ts";
@@ -379,4 +381,19 @@ test("a release cancels a load still in flight", async () => {
   app.step(0);
   expect(assets.info(a).state).toBe("released");
   expect(events).toEqual([]);
+});
+
+test("reread decodes a ready Asset's source again without changing the Asset or writing an event", async () => {
+  const { app, events } = await appWith(memoryAssetSource("game.files", { "a.txt": "hello" }));
+  const assets = app.world.resource(AssetsResource) as AssetStore;
+  const a = assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+  assets.replace(a, "uploaded");
+
+  expect(await assets.reread(a)).toBe("hello");
+  app.step(0);
+  expect(assets.get(a)).toBe("uploaded");
+  expect(assets.info(a)).toEqual({ ref: "game.text:a.txt", state: "ready" });
+  expect(events).toEqual(["loaded 1"]);
 });

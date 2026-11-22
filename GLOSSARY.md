@@ -285,8 +285,12 @@ _Avoid_: Handle, Manipulator, Widget
 ### GPU 访问
 
 **GPU Session**:
-一个 `GPUDevice` 从创建到丢失的整段生命周期，连同创建时确定的 Capability Tier 与 Optional Feature；由 Host 提供的 GPU 入口创建，设备丢失后换一个新的 GPU Session。
+一个 `GPUDevice` 从创建到丢失的整段生命周期，连同创建时确定的 Capability Tier 与 Optional Feature；由 Host 提供的 GPU 入口创建，设备丢失后换一个新的 GPU Session。一个 App 的 GPU Session 按先后编号，这个序号叫 generation。
 _Avoid_: RHI, GPU Context, Renderer backend, Device wrapper
+
+**Session Setup**:
+Plugin 登记的、从 GPU Session 造出渲染侧状态的一步；每个新 GPU Session 都按登记顺序把全部 Session Setup 重跑一遍，设备丢失后的整套重建就是这样完成的。
+_Avoid_: Device-lost handler, Reinit hook
 
 **Capability Tier**:
 概括当前设备能用哪些 GPU-driven 手段的粗粒度等级（T0、T1、T2），在一个 GPU Session 内不变。

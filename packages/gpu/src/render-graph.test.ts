@@ -67,6 +67,7 @@ function fakeSession() {
   const session = {
     device,
     tier: "T1",
+    generation: 1,
     pipelines: { entries: () => [] },
     createTexture(d: GPUTextureDescriptor & { label: string }) {
       const [width, height] = d.size as number[];

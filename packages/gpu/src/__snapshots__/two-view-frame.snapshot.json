@@ -1,6 +1,7 @@
 {
   "hash": "2b4e2e94",
   "tier": "T1",
+  "generation": 1,
   "frameFeatures": [
     "icicle.deform"
   ],
