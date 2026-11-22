@@ -746,19 +746,21 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
     )
     .toContain("survivor");
 
-  await editor.evaluate(({ webContents }) =>
-    webContents.getAllWebContents()[0]?.forcefullyCrashRenderer(),
-  );
+  // Killed: a crash dumps core first, and where a pipe such as systemd-coredump takes the dump it
+  // reads all of the renderer's memory, 15–20 s on CI, before the window hears it is gone.
+  await editor.evaluate(({ webContents }) => {
+    const pid = webContents.getAllWebContents()[0]?.getOSProcessId();
+    if (pid) process.kill(pid, "SIGKILL");
+  });
   // Playwright gives up on a crashed page, so the main process reads the reloaded one.
   const inPage = (script: string) =>
     editor.evaluate(
       ({ webContents }, script) => webContents.getAllWebContents()[0]?.executeJavaScript(script),
       script,
     );
-  // On a CPU-only CI runner, the reloaded page runs its first script up to ~20 s after the crash.
   await expect
     .poll(() => inPage(`document.querySelector("[data-panel=status]")?.textContent`), {
-      timeout: 45_000,
+      timeout: 10_000,
     })
     .toContain("edit · running");
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
@@ -773,4 +775,4 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
   await expect
     .poll(() => inPage(`document.querySelector("[role=alertdialog]")?.textContent`))
     .toContain("The Editor closed unexpectedly");
-}, 60_000);
+});
