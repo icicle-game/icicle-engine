@@ -4,6 +4,7 @@
     { "path": "packages/core" },
     { "path": "packages/gpu" },
     { "path": "packages/render" },
+    { "path": "packages/physics" },
     { "path": "packages/host-browser" },
     { "path": "packages/host-node" },
     { "path": "packages/importers" },
