@@ -1,0 +1,316 @@
+export type Verb = "add" | "replace" | "disable" | "order";
+
+interface Identified {
+  readonly id: string;
+}
+
+export interface KindOptions<T extends Identified> {
+  /** What Plugins may do with entries of this kind. */
+  readonly verbs: readonly Verb[];
+  /** Returns why an added value is invalid, or nothing when it is valid. */
+  check?(value: T): string | undefined;
+  /** Returns why `next` cannot stand in for `old`, or nothing when it can. */
+  checkReplace?(old: T, next: T): string | undefined;
+}
+
+/** A kind of Registry Entry, such as Component or System; every Plugin defines kinds through this same API. */
+export interface Kind<T extends Identified> extends KindOptions<T> {
+  readonly id: string;
+}
+
+export function defineKind<T extends Identified>(id: string, options: KindOptions<T>): Kind<T> {
+  return { ...options, id };
+}
+
+/** A resolved Registry Entry. */
+export interface Entry<T> {
+  readonly id: string;
+  /** The Plugin that added it. */
+  readonly plugin: string;
+  /** The winning replacement, or the added value. */
+  readonly value: T;
+  readonly enabled: boolean;
+  /** The Plugin whose Override won, if any. */
+  readonly overriddenBy: string | null;
+  readonly before: readonly string[];
+  readonly after: readonly string[];
+}
+
+/** The frozen Registry of one App. */
+export interface Registry {
+  /** Entries of one kind in registration order; an entry's position is its dense index. */
+  entries<T extends Identified>(kind: Kind<T>): readonly Entry<T>[];
+}
+
+/** Ids an entry must come before or after; how they apply is up to the kind's consumer. */
+export interface Anchors {
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
+}
+
+/** Records what Plugins register, then resolves it all at once into a frozen Registry. */
+export interface RegistryBuilder {
+  /** Adds an entry under its own id, which must be in the Plugin's Namespace. */
+  add<T extends Identified>(plugin: string, kind: Kind<T>, value: T): void;
+  /** Override: the entry keeps its id but holds `value`. */
+  replace<T extends Identified>(plugin: string, kind: Kind<T>, id: string, value: T): void;
+  /** Override: the entry stays registered but disabled. */
+  disable<T extends Identified>(plugin: string, kind: Kind<T>, id: string): void;
+  /** Adds anchors to an entry; anchors from all Plugins accumulate. */
+  order<T extends Identified>(plugin: string, kind: Kind<T>, id: string, anchors: Anchors): void;
+  /** Resolves every recorded operation; throws one AppBuildError listing all problems. */
+  build(): Registry;
+}
+
+/** One problem found while building an App; `code` is stable for programs to branch on. */
+export interface BuildIssue {
+  readonly code: string;
+  readonly kind: string;
+  readonly id: string;
+  readonly plugins: readonly string[];
+  readonly message: string;
+  readonly hint?: string;
+}
+
+/** Every problem found while building an App, thrown together so all can be fixed in one pass. */
+export class AppBuildError extends Error {
+  readonly issues: readonly BuildIssue[];
+  constructor(issues: readonly BuildIssue[]) {
+    super(issues.map((i) => [i.code, i.message, i.hint].filter(Boolean).join(" ")).join("\n"));
+    this.name = "AppBuildError";
+    this.issues = issues;
+  }
+}
+
+export interface RegistryOptions {
+  /** Each Plugin's direct `requires`; a Plugin that requires another, even indirectly, is outer to it. */
+  readonly requires?: Readonly<Record<string, readonly string[]>>;
+}
+
+const idPattern = /^[a-z][a-z0-9]*(\.[A-Za-z0-9_]+)+$/;
+const namespaceOf = (name: string): string => name.split(".", 1)[0] ?? name;
+
+const list = (names: readonly string[]): string => {
+  const quoted = names.map((n) => `"${n}"`);
+  if (quoted.length < 2) return quoted.join("");
+  return `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}`;
+};
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const substitute = (row[j - 1] as number) + (a[i - 1] === b[j - 1] ? 0 : 1);
+      next[j] = Math.min(substitute, (row[j] as number) + 1, (next[j - 1] as number) + 1);
+    }
+    row = next;
+  }
+  return row[b.length] as number;
+}
+
+type AnyKind = Kind<Identified>;
+
+interface Op extends Anchors {
+  readonly verb: Verb;
+  readonly plugin: string;
+  readonly kind: AnyKind;
+  readonly id: string;
+  /** The added or replacing value. */
+  readonly value?: Identified;
+}
+
+interface MutableEntry {
+  id: string;
+  plugin: string;
+  value: Identified;
+  enabled: boolean;
+  overriddenBy: string | null;
+  before: string[];
+  after: string[];
+}
+
+const verbing: Record<Verb, string> = {
+  add: "adds",
+  replace: "replaces",
+  disable: "disables",
+  order: "orders",
+};
+
+export function createRegistryBuilder(options: RegistryOptions = {}): RegistryBuilder {
+  const requires = options.requires ?? {};
+  const ops: Op[] = [];
+  const record = (op: Op): void => {
+    ops.push(op);
+  };
+  return {
+    add: (plugin, kind, value) =>
+      record({ verb: "add", plugin, kind: kind as AnyKind, id: value.id, value }),
+    replace: (plugin, kind, id, value) =>
+      record({ verb: "replace", plugin, kind: kind as AnyKind, id, value }),
+    disable: (plugin, kind, id) => record({ verb: "disable", plugin, kind: kind as AnyKind, id }),
+    order: (plugin, kind, id, anchors) =>
+      record({ verb: "order", plugin, kind: kind as AnyKind, id, ...anchors }),
+    build: () => resolve(ops, requires),
+  };
+}
+
+function resolve(
+  ops: readonly Op[],
+  requires: Readonly<Record<string, readonly string[]>>,
+): Registry {
+  const issues: BuildIssue[] = [];
+  const report = (op: Op, code: string, plugins: string[], message: string, hint?: string) =>
+    issues.push({ code, kind: op.kind.id, id: op.id, plugins, message, ...(hint && { hint }) });
+  const byKind = new Map<AnyKind, Map<string, MutableEntry>>();
+  const known = (kind: AnyKind) => byKind.get(kind) ?? new Map<string, MutableEntry>();
+  const unknownId = (op: Op, what: string): void => {
+    let closest: string | undefined;
+    for (const id of known(op.kind).keys()) {
+      if (closest === undefined || editDistance(op.id, id) < editDistance(op.id, closest)) {
+        closest = id;
+      }
+    }
+    const message = `Plugin "${op.plugin}" ${what}, which is not registered.`;
+    report(
+      op,
+      "registry/unknown-id",
+      [op.plugin],
+      message,
+      closest && `Did you mean "${closest}"?`,
+    );
+  };
+
+  const allowed = ops.filter((op) => {
+    if (op.kind.verbs.includes(op.verb)) return true;
+    const message = `Plugin "${op.plugin}" cannot ${op.verb} ${op.kind.id} "${op.id}": ${op.kind.id} entries allow only ${op.kind.verbs.join(", ")}.`;
+    report(op, "registry/verb-not-allowed", [op.plugin], message);
+    return false;
+  });
+
+  for (const op of allowed) {
+    if (op.verb !== "add" || !op.value) continue;
+    const { plugin, kind, id, value } = op;
+    const entries = known(kind);
+    byKind.set(kind, entries);
+    const first = entries.get(id);
+    const problem = kind.check?.(value);
+    if (!idPattern.test(id)) {
+      const hint = `Ids look like "<namespace>.<Segment>…": a lowercase namespace, then letters, digits or "_".`;
+      report(
+        op,
+        "registry/invalid-id",
+        [plugin],
+        `${kind.id} "${id}" (Plugin "${plugin}") is not a valid id.`,
+        hint,
+      );
+    } else if (namespaceOf(id) !== namespaceOf(plugin)) {
+      const message = `Plugin "${plugin}" cannot add ${kind.id} "${id}": ids it adds must start with "${namespaceOf(plugin)}.".`;
+      report(
+        op,
+        "registry/namespace",
+        [plugin],
+        message,
+        "Add it under your own Namespace, or replace the existing entry instead.",
+      );
+    } else if (first) {
+      const message = `${kind.id} "${id}" is added by both "${first.plugin}" and "${plugin}".`;
+      const hint = "Add it once; change an entry another Plugin added with replace or disable.";
+      report(op, "registry/duplicate-id", [first.plugin, plugin], message, hint);
+    } else if (problem) {
+      report(
+        op,
+        "registry/invalid-entry",
+        [plugin],
+        `${kind.id} "${id}" (Plugin "${plugin}") is invalid: ${problem}.`,
+      );
+    } else {
+      const entry = { id, plugin, value, enabled: true, overriddenBy: null };
+      entries.set(id, { ...entry, before: [], after: [] });
+    }
+  }
+
+  // Resolved only after every add, so the outcome depends on `requires`, not on recording order.
+  const overrides = allowed.filter((op) => op.verb === "replace" || op.verb === "disable");
+  for (const [entry, group] of Map.groupBy(overrides, (op) => known(op.kind).get(op.id))) {
+    if (!entry) {
+      for (const op of group) unknownId(op, `${verbing[op.verb]} ${op.kind.id} "${op.id}"`);
+      continue;
+    }
+    const [first] = group as [Op];
+    const plugins = group.map((op) => op.plugin);
+    const twice = plugins.find((p, i) => plugins.indexOf(p) !== i);
+    if (twice) {
+      report(
+        first,
+        "registry/override-conflict",
+        [twice, twice],
+        `${first.kind.id} "${entry.id}" is overridden twice by "${twice}".`,
+        "Override it once.",
+      );
+      continue;
+    }
+    const outermost = group.filter(
+      (op) => !group.some((other) => isOuter(requires, other.plugin, op.plugin)),
+    );
+    const [winner] = outermost as [Op];
+    if (outermost.some((op) => op.verb !== winner.verb || op.value !== winner.value)) {
+      const peers = outermost.map((op) => op.plugin).sort();
+      const message = `${first.kind.id} "${entry.id}" is overridden differently by ${list(peers)}, and neither requires the other.`;
+      const hint =
+        "Override it again in a Plugin that requires both (for example the Game), or make one require the other.";
+      report(first, "registry/override-conflict", peers, message, hint);
+      continue;
+    }
+    const broken = winner.value && winner.kind.checkReplace?.(entry.value, winner.value);
+    if (broken) {
+      report(
+        winner,
+        "registry/contract",
+        [winner.plugin],
+        `Plugin "${winner.plugin}" cannot replace ${winner.kind.id} "${entry.id}": ${broken}.`,
+      );
+      continue;
+    }
+    entry.overriddenBy = winner.plugin;
+    if (winner.value) entry.value = winner.value;
+    else entry.enabled = false;
+  }
+
+  for (const op of allowed) {
+    if (op.verb !== "order") continue;
+    const entry = known(op.kind).get(op.id);
+    const what = `orders ${op.kind.id} "${op.id}"`;
+    if (!entry) unknownId(op, what);
+    for (const relation of ["before", "after"] as const) {
+      for (const anchor of op[relation] ?? []) {
+        if (known(op.kind).has(anchor)) entry?.[relation].push(anchor);
+        else unknownId({ ...op, id: anchor }, `${what} ${relation} "${anchor}"`);
+      }
+    }
+  }
+
+  if (issues.length > 0) throw new AppBuildError(issues);
+  return {
+    entries: <T extends Identified>(kind: Kind<T>) =>
+      [...known(kind as AnyKind).values()] as unknown as Entry<T>[],
+  };
+}
+
+/** Whether `outer` requires `inner`, directly or through other Plugins. */
+function isOuter(
+  requires: Readonly<Record<string, readonly string[]>>,
+  outer: string,
+  inner: string,
+): boolean {
+  const seen = new Set<string>();
+  const stack = [outer];
+  for (let p = stack.pop(); p !== undefined; p = stack.pop()) {
+    for (const required of requires[p] ?? []) {
+      if (required === inner) return true;
+      if (!seen.has(required)) stack.push(required);
+      seen.add(required);
+    }
+  }
+  return false;
+}

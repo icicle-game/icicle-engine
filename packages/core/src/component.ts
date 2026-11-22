@@ -1,0 +1,200 @@
+import { defineKind, type Kind } from "./registry.ts";
+
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
+export interface JsonObject {
+  readonly [key: string]: JsonValue;
+}
+
+/** A Component Schema field type: its WGSL storage layout and the JS value it holds. */
+export interface Field<V> {
+  readonly align: number;
+  readonly size: number;
+  /** JSON Schema of the field's value. */
+  readonly json: JsonObject;
+  /** Type-only: the JS value of this field. */
+  readonly value?: V;
+}
+
+export type Fields = Readonly<Record<string, Field<unknown>>>;
+
+/** Byte layout of one column element, following WGSL host-shareable struct rules. */
+export interface Layout {
+  readonly size: number;
+  readonly align: number;
+  readonly offsets: Readonly<Record<string, number>>;
+}
+
+export interface Component<F extends Fields = Fields> {
+  readonly id: string;
+  readonly version: number;
+  readonly object: false;
+  readonly fields: F;
+  readonly layout: Layout;
+  /** Derived data is recomputed from state, so the World Hash and Scenes leave it out. */
+  readonly derived: boolean;
+}
+
+/** Saves an Object Component value as JSON and loads it back. */
+export interface Serializer<T> {
+  save(value: T): JsonValue;
+  load(json: JsonValue): T;
+}
+
+/** A Component whose value is any JS object, kept only on the App Thread. */
+export interface ObjectComponent<T> {
+  readonly id: string;
+  readonly version: number;
+  readonly object: true;
+  readonly derived: boolean;
+  /** Without it, the World Hash and Scenes list this Component as uncovered. */
+  readonly serialize: Serializer<T> | undefined;
+}
+
+export type AnyComponent = Component | ObjectComponent<unknown>;
+
+export interface ComponentOptions {
+  readonly derived?: boolean;
+}
+
+export interface ObjectComponentOptions<T> extends ComponentOptions {
+  readonly serialize?: Serializer<T>;
+}
+
+/** A fixed-length array type; plain `T[]` when the length is not a literal. */
+export type Tuple<T, N extends number, R extends T[] = []> = number extends N
+  ? T[]
+  : R["length"] extends N
+    ? R
+    : Tuple<T, N, [...R, T]>;
+
+/** The JS value of a Component: one property per field. */
+export type ComponentValue<C extends Component> = {
+  -readonly [K in keyof C["fields"]]: C["fields"][K] extends Field<infer V> ? V : never;
+};
+
+const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
+
+const scalar = (json: JsonObject): Field<number> => ({ align: 4, size: 4, json });
+const fixed = <V>(item: Field<unknown>, n: number, align: number, size: number): Field<V> => ({
+  align,
+  size,
+  json: { type: "array", items: item.json, minItems: n, maxItems: n },
+});
+const vec = <V>(item: Field<number>, n: number): Field<V> =>
+  fixed(item, n, n === 2 ? 8 : 16, n * 4);
+
+/** An index plus a generation packed in one safe integer. */
+export type Entity = number;
+
+export const f32: Field<number> = scalar({ type: "number" });
+export const i32: Field<number> = scalar({
+  type: "integer",
+  minimum: -(2 ** 31),
+  maximum: 2 ** 31 - 1,
+});
+export const u32: Field<number> = scalar({ type: "integer", minimum: 0, maximum: 2 ** 32 - 1 });
+
+// Each column is a vecR, so a column's stride is the vecR alignment.
+const mat = <V>(c: number, r: number): Field<V> => {
+  const column = vec(f32, r);
+  return fixed(f32, c * r, column.align, c * roundUp(column.align, column.size));
+};
+
+export const vec2f: Field<Tuple<number, 2>> = vec(f32, 2);
+export const vec3f: Field<Tuple<number, 3>> = vec(f32, 3);
+export const vec4f: Field<Tuple<number, 4>> = vec(f32, 4);
+export const vec2i: Field<Tuple<number, 2>> = vec(i32, 2);
+export const vec3i: Field<Tuple<number, 3>> = vec(i32, 3);
+export const vec4i: Field<Tuple<number, 4>> = vec(i32, 4);
+export const vec2u: Field<Tuple<number, 2>> = vec(u32, 2);
+export const vec3u: Field<Tuple<number, 3>> = vec(u32, 3);
+export const vec4u: Field<Tuple<number, 4>> = vec(u32, 4);
+/** Column-major: the value lists the C columns one after another. */
+export const mat2x2f: Field<Tuple<number, 4>> = mat(2, 2);
+export const mat2x3f: Field<Tuple<number, 6>> = mat(2, 3);
+export const mat2x4f: Field<Tuple<number, 8>> = mat(2, 4);
+export const mat3x2f: Field<Tuple<number, 6>> = mat(3, 2);
+export const mat3x3f: Field<Tuple<number, 9>> = mat(3, 3);
+export const mat3x4f: Field<Tuple<number, 12>> = mat(3, 4);
+export const mat4x2f: Field<Tuple<number, 8>> = mat(4, 2);
+export const mat4x3f: Field<Tuple<number, 12>> = mat(4, 3);
+export const mat4x4f: Field<Tuple<number, 16>> = mat(4, 4);
+/** Stored as two u32, laid out like a `vec2<u32>`. */
+export const entity: Field<Entity> = {
+  align: 8,
+  size: 8,
+  json: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+};
+
+/** A fixed-length array; each element is padded to its alignment. */
+export function array<V, const N extends number>(of: Field<V>, length: N): Field<Tuple<V, N>> {
+  return fixed(of, length, of.align, length * roundUp(of.align, of.size));
+}
+
+/** One of the given names, stored as its u32 index. */
+export function enumOf<const N extends string>(...names: N[]): Field<N> {
+  return { align: 4, size: 4, json: { enum: names } };
+}
+
+function layoutOf(fields: Fields): Layout {
+  const offsets: Record<string, number> = {};
+  let align = 4;
+  let end = 0;
+  for (const [name, field] of Object.entries(fields)) {
+    offsets[name] = roundUp(field.align, end);
+    end = offsets[name] + field.size;
+    align = Math.max(align, field.align);
+  }
+  return { size: roundUp(align, end), align, offsets };
+}
+
+export function component<const F extends Fields>(
+  id: string,
+  version: number,
+  fields: F,
+  options: ComponentOptions = {},
+): Component<F> {
+  const derived = options.derived ?? false;
+  return { id, version, object: false, fields, layout: layoutOf(fields), derived };
+}
+
+/** A Component without fields: it takes no column. */
+export function tag(id: string): Component<Record<never, never>> {
+  return component(id, 1, {});
+}
+
+export function objectComponent<T>(
+  id: string,
+  version: number,
+  options: ObjectComponentOptions<T> = {},
+): ObjectComponent<T> {
+  const derived = options.derived ?? false;
+  return { id, version, object: true, derived, serialize: options.serialize };
+}
+
+/** Components are data contracts: only their owner changes them, by raising the version. */
+export const ComponentKind: Kind<AnyComponent> = defineKind<AnyComponent>("icicle.component", {
+  verbs: ["add"],
+  check: ({ version }) =>
+    Number.isInteger(version) && version >= 1
+      ? undefined
+      : `its version must be a positive integer, not ${version}`,
+});
+
+/** JSON Schema 2020-12 of a Component's value, with engine metadata under `x-icicle`. */
+export function jsonSchema(c: AnyComponent): JsonObject {
+  const head = { $schema: "https://json-schema.org/draft/2020-12/schema", title: c.id };
+  const meta = { version: c.version, object: c.object, derived: c.derived };
+  // An Object Component's saved JSON has whatever shape its serializer gives it.
+  if (c.object) return { ...head, "x-icicle": { ...meta, tag: false } };
+  const properties: Record<string, JsonValue> = {};
+  for (const [name, field] of Object.entries(c.fields)) properties[name] = field.json;
+  const tag = Object.keys(properties).length === 0;
+  return {
+    ...head,
+    type: "object",
+    properties,
+    additionalProperties: false,
+    "x-icicle": { ...meta, tag },
+  };
+}
