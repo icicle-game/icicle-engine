@@ -1,10 +1,12 @@
 import {
   type App,
+  ComponentKind,
   definePlugin,
   type Entity,
   type EntityRef,
   Extract,
   entityRef,
+  GlobalTransform,
   globalMatrix,
   IcicleError,
   type InspectionMethod,
@@ -23,6 +25,7 @@ import {
 } from "@icicle-engine/core";
 import { fromAffine, invert } from "../forward-plus/view-math.ts";
 import { Camera, type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
+import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
 
 /** A View Override: where the overridden View looks from and how it projects. */
@@ -252,6 +255,49 @@ const setViewOverride: InspectionMethod<
   },
 });
 
+/** A world-space axis-aligned box. */
+export interface Bounds {
+  readonly min: number[];
+  readonly max: number[];
+}
+
+const bounds: InspectionMethod<{ entities: EntityRef[] }, Bounds | null> = inspectionMethod({
+  id: "render.bounds",
+  summary:
+    "The world-space axis-aligned box around the resident Meshes the given Entities draw, as of their GlobalTransforms now; null when none draws one.",
+  effect: "read",
+  params: schema.object({ entities: schema.array(entityRef) }),
+  result: schema.union(schema.object({ min: numbers, max: numbers }), schema.literal(null)),
+  handle({ entities }, app) {
+    const { world, registry } = app;
+    const meshes = registry.entries(ComponentKind).some((e) => e.value === MeshRenderer)
+      ? world.resource(MeshExtract)
+      : undefined;
+    let box: Bounds | null = null;
+    entities.forEach((ref, i) => {
+      const entity = resolveEntity(world, ref, `entities[${i}]`);
+      const renderer = meshes && world.get(entity, MeshRenderer);
+      const global = world.get(entity, GlobalTransform);
+      const aabb = renderer && meshes?.resolve(renderer.mesh, renderer.material)?.mesh.aabb;
+      if (!(aabb && global)) return;
+      const m = global.matrix;
+      const at = (k: number) => m[k] as number;
+      const half = [0, 1, 2].map((k) => ((aabb[k + 3] as number) - (aabb[k] as number)) / 2);
+      const center = [0, 1, 2].map((k) => (aabb[k] as number) + (half[k] as number));
+      for (let r = 0; r < 3; r++) {
+        const row = [at(4 * r), at(4 * r + 1), at(4 * r + 2)];
+        const c = row.reduce((sum, v, k) => sum + v * (center[k] as number), at(4 * r + 3));
+        // The transformed box's half extent along world axis r: |row| dotted with the local one.
+        const e = row.reduce((sum, v, k) => sum + Math.abs(v) * (half[k] as number), 0);
+        box ??= { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+        box.min[r] = Math.min(box.min[r] as number, c - e);
+        box.max[r] = Math.max(box.max[r] as number, c + e);
+      }
+    });
+    return box;
+  },
+});
+
 /** View Override and the `render.*` methods a viewport camera needs. */
 export const ViewOverridePlugin: Plugin = definePlugin({
   name: "icicle.viewOverride",
@@ -261,6 +307,7 @@ export const ViewOverridePlugin: Plugin = definePlugin({
       .add(ResourceKind, ViewOverrideState)
       .add(InspectionMethodKind, viewInfo)
       .add(InspectionMethodKind, setViewOverride)
+      .add(InspectionMethodKind, bounds)
       .addSystems(Extract, [applyOverride], { after: ["icicle.views.extract"] });
   },
   start({ world }) {
@@ -272,5 +319,6 @@ declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "render.view_info": { params: Record<never, never>; result: { views: ViewInfo[] } };
     "render.set_view_override": { params: SetViewOverrideParams; result: Record<never, never> };
+    "render.bounds": { params: { entities: EntityRef[] }; result: Bounds | null };
   }
 }

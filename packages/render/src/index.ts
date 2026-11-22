@@ -44,6 +44,12 @@ export {
   spriteRecord,
 } from "./extract/sprites.ts";
 export { ToonFace, ToonLight, ToonPlugin } from "./extract/toon-plugin.ts";
+export {
+  type Bounds,
+  type ViewInfo,
+  type ViewOverride,
+  ViewOverridePlugin,
+} from "./extract/view-override.ts";
 export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
 export { compositeFeature } from "./features/composite.ts";
 export {

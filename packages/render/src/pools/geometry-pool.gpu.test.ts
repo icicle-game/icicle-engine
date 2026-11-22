@@ -113,9 +113,10 @@ test("Meshes in the Geometry Pool read back through their Clusters, also after t
   const pool = new GeometryPool(session);
   const a = pool.add(quad);
   const b = pool.add(twoSections);
-  // Bounding sphere of the box: its center and half its diagonal.
+  // The box as given, and its bounding sphere: its center and half its diagonal.
   expect(a).toEqual({
     vertexBase: 0,
+    aabb: [0, 0, 0, 2, 4, 4],
     bounds: [1, 2, 2, 3],
     sections: [{ firstCluster: 0, clusterCount: 1 }],
   });
