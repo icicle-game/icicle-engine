@@ -6,6 +6,7 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
+import { FaultKind, TaskFault } from "./fixtures/faults.ts";
 import { Crossings } from "./fixtures/swarm.ts";
 import { nodeHost } from "./node-host.ts";
 
@@ -71,4 +72,23 @@ test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 
   expect(single.crossings).toBeGreaterThan(0);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+});
+
+test("a sliced System that throws something other than an Error on a Task Pool Worker fails the Step, naming the System and the Worker, instead of blocking it", {
+  timeout: 10_000,
+}, async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "FaultsPlugin",
+  });
+  const app = createApp({ plugins: [faults], host: nodeHost(), workers: 1 });
+  await app.start();
+  try {
+    app.world.spawn([TaskFault, { kind: FaultKind.throwNonError }]);
+    expect(() => app.step(1 / 60)).toThrow(
+      'System "faults.task" failed on Task Pool Worker 1: undefined',
+    );
+  } finally {
+    await app.dispose();
+  }
 });
