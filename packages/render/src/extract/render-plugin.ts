@@ -1,0 +1,544 @@
+import {
+  type App,
+  closest,
+  defineKind,
+  definePlugin,
+  type Entity,
+  Extract,
+  type Host,
+  IcicleError,
+  type InspectionMethod,
+  InspectionMethodKind,
+  inspectionMethod,
+  type Kind,
+  type ObjectResource,
+  objectResource,
+  type Plugin,
+  Render,
+  ResourceKind,
+  res,
+  SceneId,
+  schema,
+  system,
+  Time,
+  type World,
+} from "@icicle-engine/core";
+import {
+  createGpuSession,
+  createRenderGraph,
+  type GpuSession,
+  type GraphSnapshot,
+  type GraphTexture,
+  type RenderFeature,
+  type RenderGraph,
+  type RenderPath,
+  type ViewFeature,
+} from "@icicle-engine/gpu";
+import type { CameraView } from "./camera.ts";
+import { MeshExtract } from "./mesh-renderer.ts";
+import { SpritePool } from "./sprites.ts";
+import { RenderViews, RenderViewsPlugin } from "./views.ts";
+
+/** Render Features: Plugins add, replace, disable and order them by id. */
+export const RenderFeatureKind: Kind<RenderFeature> = defineKind<RenderFeature>(
+  "icicle.renderFeature",
+  { verbs: ["add", "replace", "disable", "order"] },
+);
+
+/** Render Paths by the name Cameras run them under; `render.set_path` changes them at run time. */
+export const RenderPathKind: Kind<RenderPath> = defineKind<RenderPath>("icicle.renderPath", {
+  verbs: ["add", "replace"],
+});
+
+/** The render side's state: what the last Step's Extract handed it and the frame it rendered. */
+export interface Renderer {
+  readonly host: Host;
+  readonly session: GpuSession;
+  readonly graph: RenderGraph;
+  /** The Render Paths by id, as `render.set_path` last left them. */
+  readonly paths: Map<string, RenderPath>;
+  /** The texture the window Views render to in the coming frame. */
+  window(): GPUTexture;
+  /** The last rendered Step's Views, onto the window texture `target`. */
+  views: readonly CameraView[];
+  target: GPUTexture | undefined;
+  /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
+  snapshot: GraphSnapshot | undefined;
+  /** Every registered Render Feature id. */
+  readonly features: readonly string[];
+  /** Registered Render Features that publish `icicle.sceneId`. */
+  readonly sceneIdFeatures: ReadonlySet<string>;
+  /** While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each. */
+  pick: { readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] } | undefined;
+}
+
+interface PickTexel {
+  readonly view: CameraView;
+  readonly x: number;
+  readonly y: number;
+}
+
+declare module "@icicle-engine/gpu" {
+  interface PublishedResources {
+    /**
+     * r32uint, one Pick ID per pixel: 0 for nothing, else a slot + 1, with the high bit set for a
+     * Sprite Pool slot and clear for an Instance Pool slot.
+     */
+    "icicle.sceneId": GraphTexture;
+  }
+}
+
+const spriteBit = 0x80000000;
+
+/** Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`. */
+const pickFeature = (renderer: () => Renderer | undefined): ViewFeature => ({
+  id: "icicle.pick",
+  setup(graph) {
+    const pick = renderer()?.pick;
+    if (!pick) return;
+    const ids = pick.texels.map((t) => graph.published("icicle.sceneId", t.view.id));
+    const out = graph.importBuffer("pick", pick.buffer);
+    const reads = ids.map((t) => [t, "copy-src"] as const);
+    graph.copyPass("pick", { reads, writes: [[out, "copy-dst"]] }, (encoder, r) => {
+      pick.texels.forEach(({ view, x, y }, i) => {
+        const texture = r.texture(ids[i] as GraphTexture);
+        const [vx, vy, vw, vh] = view.viewport;
+        // Each View renders over its whole target size, then lands in its viewport.
+        const origin = [
+          Math.floor(((x - vx + 0.5) / vw) * texture.width),
+          Math.floor(((y - vy + 0.5) / vh) * texture.height),
+        ];
+        encoder.copyTextureToBuffer(
+          { texture, origin },
+          { buffer: r.buffer(out), offset: 4 * i },
+          [1, 1],
+        );
+      });
+    });
+    graph.output(out);
+  },
+});
+
+export const Renderer: ObjectResource<Renderer> = objectResource<Renderer>("icicle.Renderer", 1, {
+  state: false,
+});
+
+/** Hands the View list this frame's window texture and the Render Paths as they are now. */
+const extractTargets = system(
+  "icicle.render.targets",
+  { renderer: res(Renderer), views: res(RenderViews) },
+  ({ renderer, views }) => {
+    if (!(renderer && views)) return;
+    views.targets = { window: renderer.window(), paths: [...renderer.paths.values()] };
+  },
+);
+
+const renderFrame = system(
+  "icicle.render.frame",
+  { renderer: res(Renderer), views: res(RenderViews) },
+  ({ renderer, views }) => {
+    if (!(renderer && views)) return;
+    renderer.views = views.views;
+    renderer.target = views.targets.window;
+    renderer.graph.render(renderer.views);
+    renderer.snapshot = undefined;
+  },
+);
+
+function rendererOf(app: App): Renderer {
+  const renderer = app.world.resource(Renderer);
+  if (!renderer) {
+    throw new IcicleError("icicle.bad_state", "The App renders nothing: its Host has no GPU.");
+  }
+  return renderer;
+}
+
+/** The window texture of the last Step's frame. */
+function lastTarget({ target }: Renderer): GPUTexture {
+  if (!target) {
+    throw new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
+      hint: "Call app.step first.",
+    });
+  }
+  return target;
+}
+
+/**
+ * Renders the last Step's frame again from what its Extract left on the render side, without
+ * reading the World, into a new texture like the window that the caller destroys. `pick` Views
+ * run after the frame's own.
+ */
+function renderAgain(renderer: Renderer, pick?: Renderer["pick"]): GPUTexture {
+  const target = lastTarget(renderer);
+  const { session, graph, views } = renderer;
+  renderer.snapshot ??= graph.snapshot();
+  const texture = session.createTexture({
+    label: "capture",
+    size: [target.width, target.height],
+    format: target.format,
+    usage: target.usage,
+  });
+  const again = views.map((v) => (v.target === target ? { ...v, target: texture } : v));
+  const extra = pick
+    ? [{ id: "pick", path: { id: "icicle.pick", features: ["icicle.pick"] }, target: texture }]
+    : [];
+  renderer.pick = pick;
+  try {
+    graph.render([...again, ...extra]);
+  } finally {
+    renderer.pick = undefined;
+  }
+  return texture;
+}
+
+/** Copies an 8-bit RGBA texture to the CPU, rows top to bottom without padding. */
+async function readPixels({ device }: GpuSession, texture: GPUTexture): Promise<Uint8Array> {
+  const { width, height } = texture;
+  const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
+  const buffer = device.createBuffer({
+    label: "screenshot readback",
+    size: bytesPerRow * height,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [width, height]);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const padded = new Uint8Array(buffer.getMappedRange());
+  const pixels = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    pixels.set(padded.subarray(y * bytesPerRow, y * bytesPerRow + width * 4), y * width * 4);
+  }
+  buffer.destroy();
+  return pixels;
+}
+
+/** 32-bit FNV-1a of `bytes`, as 8 hex digits. */
+function fnv1a(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** What `render.screenshot` wrote, and statistics of its pixels. */
+export interface Screenshot {
+  readonly name: string;
+  /** The Step that rendered the frame, as `app.step` counts. */
+  readonly frame: number;
+  readonly view: string;
+  readonly path: string;
+  readonly width: number;
+  readonly height: number;
+  readonly pixelHash: string;
+  /** Every pixel is the same color. */
+  readonly likelyBlank: boolean;
+  /** Mean RGBA, each 0 to 255. */
+  readonly meanColor: readonly number[];
+}
+
+type ScreenshotParams = { name?: string | undefined; path?: string | undefined };
+
+const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
+  id: "render.screenshot",
+  summary:
+    "Writes the last completed Step's frame as a PNG file and returns its path and pixel statistics. A paused App renders that frame again without changing the World.",
+  effect: "read",
+  params: schema.object({
+    /** `frame-<frame>` by default. */
+    name: schema.optional(schema.string()),
+    /** The file to write; `.icicle/out/<name>.png` by default. */
+    path: schema.optional(schema.string()),
+  }),
+  result: schema.object({
+    name: schema.string(),
+    frame: schema.integer(),
+    view: schema.string(),
+    path: schema.string(),
+    width: schema.integer(),
+    height: schema.integer(),
+    pixelHash: schema.string(),
+    likelyBlank: schema.boolean(),
+    meanColor: schema.array(schema.number()),
+  }),
+  async handle(params, app) {
+    const renderer = rendererOf(app);
+    const { host } = renderer;
+    if (!host.writeImage) {
+      throw new IcicleError("icicle.bad_state", "The Host cannot write files.");
+    }
+    await renderer.session.pipelines.ready();
+    // Time counts the Step once it ends, so this is the Step that rendered the frame.
+    const { frame } = app.world.resource(Time);
+    const texture = renderAgain(renderer);
+    const { width, height } = texture;
+    const data = await readPixels(renderer.session, texture);
+    texture.destroy();
+    const name = params.name ?? `frame-${frame}`;
+    const path = params.path ?? `.icicle/out/${name}.png`;
+    await host.writeImage(path, { width, height, data });
+    const pixels = width * height;
+    const meanColor = [0, 1, 2, 3].map((c) => {
+      let sum = 0;
+      for (let i = c; i < data.length; i += 4) sum += data[i] as number;
+      return Math.round(sum / pixels);
+    });
+    return {
+      name,
+      frame,
+      view: "window",
+      path,
+      width,
+      height,
+      pixelHash: fnv1a(data),
+      likelyBlank: data.every((byte, i) => byte === data[i % 4]),
+      meanColor,
+    };
+  },
+});
+
+/** The Entity a Pick ID points to, and its Scene Id if it has one. */
+export interface Picked {
+  readonly entity: Entity;
+  readonly sceneId?: string | undefined;
+}
+
+/** The Entity whose slot `id` names, alive and still in that pool slot since the last Extract. */
+function pickedEntity(world: World, id: number): Picked | null {
+  const slot = (id & ~spriteBit) - 1;
+  const entity =
+    id & spriteBit
+      ? world.resource(SpritePool)?.entityOf(slot)
+      : world.resource(MeshExtract)?.instances.entityOf(slot);
+  if (entity === undefined || !world.alive(entity)) return null;
+  const sceneId = world.get(entity, SceneId);
+  return sceneId === undefined ? { entity } : { entity, sceneId };
+}
+
+const pick: InspectionMethod<{ x: number; y: number }, Picked | null> = inspectionMethod({
+  id: "render.pick",
+  summary:
+    "The Entity drawn at window pixel (x, y) in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; null for none.",
+  effect: "read",
+  params: schema.object({ x: schema.integer(), y: schema.integer() }),
+  result: schema.union(
+    schema.object({ entity: schema.integer(), sceneId: schema.optional(schema.string()) }),
+    schema.literal(null),
+  ),
+  async handle({ x, y }, app) {
+    const renderer = rendererOf(app);
+    const target = lastTarget(renderer);
+    for (const [key, value, size] of [
+      ["x", x, target.width],
+      ["y", y, target.height],
+    ] as const) {
+      if (value < 0 || value >= size) {
+        throw new IcicleError(
+          "icicle.invalid_params",
+          `Invalid params: "${key}" must be in [0, ${size}).`,
+          { path: key },
+        );
+      }
+    }
+    const texels = renderer.views
+      .filter(
+        ({ target: t, viewport: [vx, vy, vw, vh], path }) =>
+          t === target &&
+          x >= vx &&
+          x < vx + vw &&
+          y >= vy &&
+          y < vy + vh &&
+          path.features.some((f) => renderer.sceneIdFeatures.has(f)),
+      )
+      .reverse()
+      .map((view) => ({ view, x, y }));
+    if (texels.length === 0) return null;
+    const buffer = renderer.session.device.createBuffer({
+      label: "pick readback",
+      size: 4 * texels.length,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    renderAgain(renderer, { buffer, texels }).destroy();
+    await buffer.mapAsync(GPUMapMode.READ);
+    const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
+    buffer.destroy();
+    return id === undefined ? null : pickedEntity(app.world, id);
+  },
+});
+
+const ready: InspectionMethod<Record<never, never>, Record<never, never>> = inspectionMethod({
+  id: "render.ready",
+  summary: "Resolves once every pipeline requested so far has compiled or failed.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({}),
+  async handle(_, app) {
+    await rendererOf(app).session.pipelines.ready();
+    return {};
+  },
+});
+
+const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
+  id: "render.graph_snapshot",
+  summary:
+    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, and resources.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.raw<GraphSnapshot>({ type: "object" }),
+  handle(_, app) {
+    const renderer = rendererOf(app);
+    lastTarget(renderer);
+    return renderer.snapshot ?? renderer.graph.snapshot();
+  },
+});
+
+const pathSchema = {
+  id: schema.string(),
+  features: schema.array(schema.string()),
+  options: schema.optional(schema.raw<Record<string, unknown>>({ type: "object" })),
+};
+
+type PathParams = {
+  id: string;
+  features: string[];
+  options?: Record<string, unknown> | undefined;
+};
+
+/** The Render Path `id` as `render.set_path` last left it, as JSON. */
+function pathOf(renderer: Renderer, id: string): PathParams {
+  const path = renderer.paths.get(id);
+  if (!path) {
+    throw new IcicleError("icicle.unknown_name", `No Render Path "${id}" is registered.`, {
+      path: "id",
+      candidates: closest(id, [...renderer.paths.keys()]),
+    });
+  }
+  const { features, options } = path;
+  return { id, features: [...features], ...(options && { options }) };
+}
+
+const getPath: InspectionMethod<{ id: string }, PathParams> = inspectionMethod({
+  id: "render.get_path",
+  summary: "A Render Path as data: the Render Features it enables and their options.",
+  effect: "read",
+  params: schema.object({ id: schema.string() }),
+  result: schema.object(pathSchema),
+  handle: ({ id }, app) => pathOf(rendererOf(app), id),
+});
+
+const setPath: InspectionMethod<PathParams, PathParams> = inspectionMethod({
+  id: "render.set_path",
+  summary:
+    "Replaces a registered Render Path's features and options; every View running it renders with them from the next frame.",
+  effect: "control",
+  params: schema.object(pathSchema),
+  result: schema.object(pathSchema),
+  handle({ id, features, options }, app) {
+    const renderer = rendererOf(app);
+    pathOf(renderer, id);
+    features.forEach((feature, i) => {
+      if (renderer.features.includes(feature)) return;
+      throw new IcicleError(
+        "icicle.unknown_name",
+        `No Render Feature "${feature}" is registered.`,
+        {
+          path: `features.${i}`,
+          candidates: closest(feature, renderer.features),
+        },
+      );
+    });
+    renderer.paths.set(id, options ? { id, features, options } : { id, features });
+    return pathOf(renderer, id);
+  },
+});
+
+/** The size of the window when the Host presents nowhere, as in a Headless run. */
+export type RenderConfig = { readonly width: number; readonly height: number };
+
+/**
+ * The render side of the App: a GPU Session, the Render Graph of every registered Render Feature,
+ * a frame of the Cameras' Views each Step, and the `render.*` Inspection Methods.
+ */
+export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
+  name: "icicle.render",
+  requires: [RenderViewsPlugin],
+  defaults: { width: 1280, height: 720 },
+  build(app) {
+    app
+      .add(ResourceKind, Renderer)
+      .add(InspectionMethodKind, screenshot)
+      .add(InspectionMethodKind, pick)
+      .add(InspectionMethodKind, ready)
+      .add(InspectionMethodKind, graphSnapshot)
+      .add(InspectionMethodKind, getPath)
+      .add(InspectionMethodKind, setPath)
+      .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
+      .addSystems(Render, [renderFrame]);
+  },
+  async start({ registry, world, host }, { width, height }) {
+    if (!host.gpu) return;
+    const session = await createGpuSession(host.gpu);
+    const features = registry.entries(RenderFeatureKind);
+    let renderer: Renderer | undefined;
+    const graph = createRenderGraph(session, {
+      features: [
+        ...features.map(
+          ({ id, value, before, after }) =>
+            ({
+              ...value,
+              id,
+              before: [...(value.before ?? []), ...before],
+              after: [...(value.after ?? []), ...after],
+            }) as RenderFeature,
+        ),
+        pickFeature(() => renderer),
+      ],
+      disable: features.filter((f) => !f.enabled).map((f) => f.id),
+    });
+    const paths = new Map(registry.entries(RenderPathKind).map((e) => [e.id, e.value]));
+    const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+    const presented = host.presentationTarget;
+    presented?.configure({ device: session.device, format: "rgba8unorm", usage });
+    const own = presented
+      ? undefined
+      : session.createTexture({
+          label: "window",
+          size: [width, height],
+          format: "rgba8unorm",
+          usage,
+        });
+    renderer = {
+      host,
+      session,
+      graph,
+      paths,
+      window: () => own ?? (presented as GPUCanvasContext).getCurrentTexture(),
+      views: [],
+      target: undefined,
+      snapshot: undefined,
+      features: features.map((f) => f.id),
+      sceneIdFeatures: new Set(
+        features.filter((f) => f.value.publishes?.includes("icicle.sceneId")).map((f) => f.id),
+      ),
+      pick: undefined,
+    };
+    world.insertResource(Renderer, renderer);
+    world.insertResource(RenderViews, {
+      targets: { window: renderer.window(), paths: [] },
+      views: [],
+    });
+  },
+  dispose({ world }) {
+    world.resource(Renderer)?.session.device.destroy();
+  },
+});
+
+declare module "@icicle-engine/core/protocol-client" {
+  interface InspectionMethods {
+    "render.screenshot": { params: ScreenshotParams; result: Screenshot };
+    "render.pick": { params: { x: number; y: number }; result: Picked | null };
+    "render.ready": { params: Record<never, never>; result: Record<never, never> };
+    "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
+    "render.get_path": { params: { id: string }; result: PathParams };
+    "render.set_path": { params: PathParams; result: PathParams };
+  }
+}

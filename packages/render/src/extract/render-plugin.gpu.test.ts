@@ -1,0 +1,238 @@
+import {
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  Extract,
+  type Host,
+  InspectionPlugin,
+  ResourceKind,
+  res,
+  SceneId,
+  serveInspection,
+  system,
+  Time,
+  worldHash,
+} from "@icicle-engine/core";
+import type { RenderFeature } from "@icicle-engine/gpu";
+import { expect, test } from "vitest";
+import { InstancePool } from "../pools/instance-pool.ts";
+import { camera3d } from "./camera.ts";
+import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
+import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import { SpritePool } from "./sprites.ts";
+
+const shader = /* wgsl */ `
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
+  return vec4f(p, 0.0, 1.0);
+}
+
+@fragment fn fs() -> @location(0) vec4f {
+  return vec4f(1.0);
+}
+`;
+
+/** The color Extract last handed the render side, from the number of the Step it ends. */
+let tint = [0, 0, 0, 0];
+const pipelines = new WeakMap<GPUDevice, GPURenderPipeline>();
+const constant: GPUBlendComponent = { srcFactor: "constant", dstFactor: "zero" };
+
+/** Fills the left half of the View target with the tint of the frame it is set up in. */
+const fill: RenderFeature = {
+  id: "acme.fill",
+  setup(graph, view) {
+    const color = [...tint];
+    graph.rasterPass("fill", { color: [view.target] }, (pass, { device }) => {
+      let pipeline = pipelines.get(device);
+      if (!pipeline) {
+        const module = device.createShaderModule({ code: shader });
+        const blend = { color: constant, alpha: constant };
+        pipeline = device.createRenderPipeline({
+          layout: "auto",
+          vertex: { module },
+          fragment: { module, targets: [{ format: "rgba8unorm", blend }] },
+        });
+        pipelines.set(device, pipeline);
+      }
+      pass.setPipeline(pipeline);
+      pass.setBlendConstant(color);
+      pass.setScissorRect(0, 0, view.width / 2, view.height);
+      pass.draw(3);
+    });
+  },
+};
+
+/** The Pick ID each View writes everywhere into its `icicle.sceneId`, by View id; 0 when unset. */
+const ids = new Map<string, number>();
+
+const sceneIds: RenderFeature = {
+  id: "acme.ids",
+  publishes: ["icicle.sceneId"],
+  setup(graph, view) {
+    const clear = [ids.get(view.id) ?? 0, 0, 0, 0];
+    const texture = graph.createTexture("sceneId", { format: "r32uint", clear });
+    graph.rasterPass("ids", { color: [texture] }, () => {});
+    graph.publish("icicle.sceneId", texture);
+  },
+};
+
+const extractTint = system("acme.tint", { time: res(Time) }, ({ time }) => {
+  tint = [(time.frame + 1) / 10, 0.5, 0, 1];
+});
+
+/** Where Pick IDs point, without the Plugins that fill these pools. */
+const Pools = definePlugin({
+  name: "icicle.test_pools",
+  build: (app) => void app.add(ResourceKind, MeshExtract).add(ResourceKind, SpritePool),
+});
+
+const Game = definePlugin({
+  name: "acme",
+  requires: [RenderPlugin, Pools],
+  build(app) {
+    app
+      .add(RenderFeatureKind, fill)
+      .add(RenderFeatureKind, sceneIds)
+      .add(RenderPathKind, { id: "acme.path", features: ["acme.fill", "acme.ids"] })
+      .addSystems(Extract, [extractTint]);
+  },
+});
+
+interface Image {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
+async function start() {
+  ids.clear();
+  const written = new Map<string, Image>();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    gpu: navigator.gpu,
+    async writeImage(path, image) {
+      written.set(path, image);
+    },
+  };
+  const app = createApp({
+    plugins: [InspectionPlugin, Game],
+    host,
+    configure: { "icicle.render": { width: 4, height: 2 } },
+  });
+  await app.start();
+  return { app, written, client: createInspectionClient(serveInspection(app)) };
+}
+
+test("a paused App's screenshot re-renders the last completed Step: twice the same pixels, World unchanged", async () => {
+  const { app, written, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const frame = app.world.resource(Time).frame;
+  const hash = worldHash(app.world).hash;
+
+  const first = await client.call("render.screenshot", { name: "first", path: "out/first.png" });
+  const second = await client.call("render.screenshot", { name: "second", path: "out/second.png" });
+
+  const lit = [Math.round((frame / 10) * 255), 128, 0, 255];
+  expect(first).toEqual({
+    name: "first",
+    frame,
+    view: "window",
+    path: "out/first.png",
+    width: 4,
+    height: 2,
+    pixelHash: expect.stringMatching(/^[0-9a-f]{8}$/),
+    likelyBlank: false,
+    meanColor: lit.map((c) => Math.round(c / 2)),
+  });
+  expect(second).toMatchObject({ frame, pixelHash: first.pixelHash });
+  const pixels = [...(written.get("out/first.png")?.data ?? [])];
+  expect(pixels.slice(0, 8)).toEqual([...lit, ...lit]);
+  expect(pixels.slice(8, 16)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(written.get("out/second.png")?.data).toEqual(written.get("out/first.png")?.data);
+  expect(app.world.resource(Time).frame).toBe(frame);
+  expect(worldHash(app.world).hash).toBe(hash);
+  await app.dispose();
+});
+
+test("render.pick reads the Pick ID under a pixel of the topmost View there: Instance Pool slot, or Sprite Pool slot with the high bit", async () => {
+  const { app, client } = await start();
+  const { world } = app;
+  const left = world.spawn(...camera3d({ path: "acme.path", viewport: [0, 0, 0.5, 1] }));
+  const right = world.spawn(
+    ...camera3d({ path: "acme.path", viewport: [0.5, 0, 0.5, 1], order: 1 }),
+  );
+  const crate = world.spawn([SceneId, "crate"]);
+  const hero = world.spawn([SceneId, "hero"]);
+  const instances = new InstancePool();
+  instances.allocate(world.spawn(), 1);
+  instances.allocate(crate, 1);
+  world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
+  world.insertResource(SpritePool, {
+    entityOf: (slot) => (slot === 0 ? hero : undefined),
+  } as SpritePool);
+  ids.set(`camera-${left}`, 2);
+  ids.set(`camera-${right}`, 0x80000001);
+  app.step(1 / 60);
+
+  expect(await client.call("render.pick", { x: 1, y: 0 })).toEqual({
+    entity: crate,
+    sceneId: "crate",
+  });
+  expect(await client.call("render.pick", { x: 3, y: 1 })).toEqual({
+    entity: hero,
+    sceneId: "hero",
+  });
+  ids.set(`camera-${right}`, 0);
+  expect(await client.call("render.pick", { x: 3, y: 1 })).toBeNull();
+  await expect(client.call("render.pick", { x: 4, y: 0 })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+  });
+  await app.dispose();
+});
+
+test("render.graph_snapshot is the last Step's Graph Snapshot, which screenshots and picks leave as it was", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  expect(await client.call("render.ready")).toEqual({});
+  const snapshot = await client.call("render.graph_snapshot");
+  await client.call("render.screenshot", {});
+  await client.call("render.pick", { x: 0, y: 0 });
+  expect(await client.call("render.graph_snapshot")).toEqual(snapshot);
+  await expect(`${JSON.stringify(snapshot, null, 2)}\n`).toMatchFileSnapshot(
+    "./__snapshots__/render-graph-snapshot.json",
+  );
+  await app.dispose();
+});
+
+test("render.set_path changes which features a Render Path runs from the next frame, leaving the World as it was", async () => {
+  const { app, client } = await start();
+  const camera = app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  const hash = worldHash(app.world).hash;
+  expect(await client.call("render.get_path", { id: "acme.path" })).toEqual({
+    id: "acme.path",
+    features: ["acme.fill", "acme.ids"],
+  });
+  const path = { id: "acme.path", features: ["acme.ids"], options: { exposure: 2 } };
+  expect(await client.call("render.set_path", path)).toEqual(path);
+  expect(await client.call("render.get_path", { id: "acme.path" })).toEqual(path);
+  await expect(
+    client.call("render.set_path", { id: "acme.path", features: ["acme.fil"] }),
+  ).rejects.toMatchObject({ kind: "icicle.unknown_name", candidates: ["acme.fill"] });
+  await expect(client.call("render.get_path", { id: "acme.paht" })).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    candidates: ["acme.path"],
+  });
+  expect(worldHash(app.world).hash).toBe(hash);
+
+  app.step(1 / 60);
+  const { views } = await client.call("render.graph_snapshot");
+  expect(views).toEqual([{ id: `camera-${camera}`, path: "acme.path", features: ["acme.ids"] }]);
+  await app.dispose();
+});

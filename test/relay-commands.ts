@@ -25,6 +25,8 @@ export const openRelayPage: BrowserCommand<
     logLevel: "silent",
     plugins: [icicle(options)],
     server: { host: "127.0.0.1", port: 0 },
+    // Every dependency is ESM; discovering one mid-run re-bundles and fails the Worker importing it.
+    optimizeDeps: { noDiscovery: true },
   });
   await server.listen();
   const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
@@ -80,6 +82,20 @@ export const relayWriteFile: BrowserCommand<
   text === null
     ? rm(join(dirOf(root), path), { recursive: true, force: true })
     : writeFile(join(dirOf(root), path), text);
+
+/** The first bytes of the file at `path` under the relay page's root, which it then removes. */
+export const takeRelayFile: BrowserCommand<[path: string, bytes: number]> = async (
+  _,
+  path,
+  bytes,
+) => {
+  const root = dirOf("relay-page");
+  try {
+    return [...(await readFile(join(root, path))).subarray(0, bytes)];
+  } finally {
+    await rm(join(root, path.split("/")[0] as string), { recursive: true, force: true });
+  }
+};
 
 export const closeRelayPage: BrowserCommand<[root?: RelayRoot]> = async (
   _,

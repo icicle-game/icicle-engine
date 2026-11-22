@@ -30,6 +30,14 @@ export interface Host {
    * `getCurrentTexture()` each frame. Absent when nothing shows the App's frames.
    */
   readonly presentationTarget?: Pick<GPUCanvasContext, "configure" | "getCurrentTexture">;
+  /**
+   * Host IO: encodes 8-bit RGBA pixels, row by row from the top, as a PNG file at `path`.
+   * Absent when the Host cannot write files.
+   */
+  writeImage?(
+    path: string,
+    image: { readonly width: number; readonly height: number; readonly data: Uint8Array },
+  ): Promise<void>;
   /** Starts a Task Pool Worker whose thread serves `serveTaskWorker`; absent when the Host cannot. */
   spawnTaskWorker?(): TaskWorker;
   /** Host IO: files by path relative to the Project root, which they cannot leave. */

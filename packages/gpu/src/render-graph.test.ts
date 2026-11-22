@@ -643,3 +643,27 @@ test("the Graph Snapshot of a two-View frame", async () => {
     "./__snapshots__/two-view-frame.snapshot.json",
   );
 });
+
+test("the Graph Snapshot counts each pass's draws per Draw Bucket the pass named before them", () => {
+  const { session } = fakeSession();
+  const opaque = drawing("test.opaque", {
+    setup(graph, view) {
+      graph.rasterPass("opaque", { color: [view.target] }, (pass, resources) => {
+        pass.draw(3);
+        resources.drawBucket("opaque|test.pbr|a");
+        pass.draw(3);
+        pass.draw(3);
+        resources.drawBucket("opaque|test.unlit|b");
+        pass.draw(3);
+      });
+    },
+  });
+  const graph = createRenderGraph(session, { features: [opaque, drawing("test.fill")] });
+  graph.render([view(["test.opaque", "test.fill"])]);
+  const [buckets, plain] = graph.snapshot().passes;
+  expect(buckets).toMatchObject({
+    draws: 4,
+    drawBuckets: { "opaque|test.pbr|a": 2, "opaque|test.unlit|b": 1 },
+  });
+  expect(plain).not.toHaveProperty("drawBuckets");
+});
