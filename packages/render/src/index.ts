@@ -74,6 +74,7 @@ export {
   type Lighting,
   materialPasses,
   opaqueMaterialPass,
+  outlineMaterialPass,
   prepassMaterialPass,
   shadowMaterialPass,
 } from "./forward-plus/forward-plus.ts";

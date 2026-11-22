@@ -42,6 +42,30 @@ struct LightSample {
   shadow: f32,
   kind: u32,
 }
+
+/** What a Material Pass knows about a vertex it places. */
+struct VertexInput {
+  /** World space, like normal. */
+  position: vec3f,
+  normal: vec3f,
+  uv0: vec2f,
+  color: vec4f,
+  /** Instance Pool slot. */
+  instance: u32,
+}
+
+/** OutlineExtent spaces, in the order of icicle.toon's outlineWidthMode. */
+const outline_none = 0u;
+/** Width in meters. */
+const outline_world = 1u;
+/** Width as a fraction of the screen height. */
+const outline_screen = 2u;
+
+/** How far the outline hull reaches out from a vertex along its normal. */
+struct OutlineExtent {
+  width: f32,
+  space: u32,
+}
 `,
     "./gi.wesl": /* wgsl */ `
 var<private> sky: vec3f;
@@ -180,7 +204,7 @@ fn coverage(p: Params, i: SurfaceInput) -> f32 {
 `,
     "./toon.wesl": /* wgsl */ `
 import icicle_toon_params::Params;
-import icicle::shading::{SurfaceInput, LightSample};
+import icicle::shading::{SurfaceInput, LightSample, VertexInput, OutlineExtent};
 import icicle::gi::irradiance;
 import icicle_texture::sample;
 
@@ -194,6 +218,8 @@ struct Surface {
   receive_shadow: f32,
   gi_equalization: f32,
   emissive: vec3f,
+  outline_color: vec3f,
+  outline_lighting_mix: f32,
 }
 
 fn texel(handle: u32, i: SurfaceInput) -> vec4f {
@@ -213,6 +239,8 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     p.receive_shadow_factor,
     p.gi_equalization_factor,
     p.emissive_factor * texel(p.emissive_texture, i).rgb,
+    p.outline_color_factor,
+    p.outline_lighting_mix_factor,
   );
 }
 
@@ -237,6 +265,16 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
 
 fn coverage(p: Params, i: SurfaceInput) -> f32 {
   return p.base_color_factor.a * texel(p.base_color_texture, i).a;
+}
+
+// outlineWidthMode's values come in the order of the outline_* spaces.
+fn outline_extent(p: Params, i: VertexInput) -> OutlineExtent {
+  return OutlineExtent(p.outline_width_factor, p.outline_width_mode);
+}
+
+/** The outline color, lit by outlineLightingMixFactor. */
+fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
+  return vec4f(s.outline_color * mix(vec3f(1.0), lit, s.outline_lighting_mix), 1.0);
 }
 `,
     "./position_only.wesl": /* wgsl */ `
@@ -347,12 +385,11 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
     outlineWidthMode: param(enumOf("none", "worldCoordinates", "screenCoordinates"), {
       default: "none",
       doc: "worldCoordinates measures outlineWidthFactor in meters, screenCoordinates in screen heights.",
-      ...later,
     }),
-    outlineWidthFactor: param(f32, { default: 0, min: 0, ...later }),
+    outlineWidthFactor: param(f32, { default: 0, min: 0 }),
     outlineWidthMultiplyTexture: param(texture, later),
-    outlineColorFactor: param(vec3f, { default: [0, 0, 0], ...color, ...later }),
-    outlineLightingMixFactor: param(f32, { default: 1, ...unit, ...later }),
+    outlineColorFactor: param(vec3f, { default: [0, 0, 0], ...color }),
+    outlineLightingMixFactor: param(f32, { default: 1, ...unit }),
     uvAnimationMaskTexture: param(texture, later),
     uvAnimationScrollXSpeedFactor: param(f32, { default: 0, ...later }),
     uvAnimationScrollYSpeedFactor: param(f32, { default: 0, ...later }),
@@ -365,7 +402,7 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
     faceShadowTexture: param(texture, { doc: "A Face Shadow Map.", ...later }),
     faceShadowSoftnessFactor: param(f32, { default: 0, min: 0, ...later }),
   },
-  functions: ["coverage"],
+  functions: ["coverage", "outline_extent", "outline_color"],
   participates: (pass, p) =>
     pass !== "icicle.outline" || (p.outlineWidthMode !== "none" && p.outlineWidthFactor > 0),
 });

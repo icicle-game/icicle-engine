@@ -30,12 +30,21 @@ export const prepassMaterialPass: MaterialPass = { id: "icicle.prepass", positio
 export const shadowMaterialPass: MaterialPass = { id: "icicle.shadow", positionOnly: true };
 /** Shades with one directional light and hemisphere ambient where the prepass depth is equal. */
 export const opaqueMaterialPass: MaterialPass = { id: "icicle.opaque" };
+/**
+ * Draws a Hull Outline after opaque: back faces pushed out by the Shading Model's `outline_extent`,
+ * colored by its `outline_color`, into scene color, depth and id.
+ */
+export const outlineMaterialPass: MaterialPass = {
+  id: "icicle.outline",
+  requires: ["outline_extent", "outline_color"],
+};
 
 /** The forward+ Material Passes, in the order a Material Table header lists them. */
 export const materialPasses: readonly MaterialPass[] = [
   prepassMaterialPass,
   shadowMaterialPass,
   opaqueMaterialPass,
+  outlineMaterialPass,
 ];
 
 type Rgb = readonly [number, number, number];
@@ -77,9 +86,9 @@ export interface DrawBucketState {
 }
 
 export interface ForwardPlus {
-  /** The Material Table the path draws; its headers list each Material's prepass, shadow and opaque Draw Bucket. */
+  /** The Material Table the path draws; its headers list each Material's prepass, shadow, opaque and outline Draw Bucket. */
   readonly materials: MaterialTable;
-  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, then the shared `icicle.tonemap` and `icicle.debug_draw`. */
+  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, outline, then the shared `icicle.tonemap` and `icicle.debug_draw`. */
   readonly path: RenderPath;
   /** Every feature of the path except `icicle.tonemap` and `icicle.debug_draw`, which Render Paths share. */
   readonly features: readonly ViewFeature[];
@@ -123,7 +132,7 @@ struct View {
   shadow_planes: array<vec4f, 6>,
   /** Instance Pool slots, Draw Buckets, visible Cluster capacity of each Draw Bucket. */
   counts: vec4u,
-  /** x: icicle::frame::time. */
+  /** x: icicle::frame::time, y: viewport width over height. */
   frame: vec4f,
 }
 
@@ -262,6 +271,20 @@ const alphaTest = /* wgsl */ `
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
 `;
 
+/** The model's lit color at a surface point: hemisphere GI plus the sun with its shadow. */
+const shade = /* wgsl */ `
+fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  let sun = LightSample(
+    normalize(view.sun_direction.xyz),
+    view.sun_color.rgb,
+    sun_shadow(input.position, input.normal),
+    light_directional,
+  );
+  return model::indirect(s, v) + model::direct(s, sun, v);
+}
+`;
+
 const entries: Record<string, string> = {
   prepass: /* wgsl */ `
 import icicle_forward_plus::draw::{view, materials, vertex, surface_input, Varyings};
@@ -300,9 +323,9 @@ ${alphaTest}
   opaque: /* wgsl */ `
 import icicle_forward_plus::draw::{view, materials, vertex, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
-import icicle::shading::{LightSample, light_directional};
+import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::set_hemisphere;
-
+${shade}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.clip_from_world);
 }
@@ -311,15 +334,50 @@ import icicle::gi::set_hemisphere;
   let input = surface_input(in, front);
   let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
-  set_hemisphere(view.sky.rgb, view.ground.rgb);
-  let sun = LightSample(
-    normalize(view.sun_direction.xyz),
-    view.sun_color.rgb,
-    sun_shadow(in.world, input.normal),
-    light_directional,
-  );
-  let lit = model::indirect(s, v) + model::direct(s, sun, v);
-  return vec4f(model::resolve(s, lit, v).rgb, 1.0);
+  return vec4f(model::resolve(s, shade(s, input, v), v).rgb, 1.0);
+}
+`,
+  outline: /* wgsl */ `
+import icicle_forward_plus::draw::{view, materials, vertex, surface_input, sun_shadow, Varyings};
+import icicle_material_table::header;
+import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
+import icicle::gi::set_hemisphere;
+${alphaTest}
+${shade}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  var out = vertex(v, i, view.clip_from_world);
+  // Corners past a Cluster's triangles come back collapsed to zero.
+  if (out.clip.w == 0.0) { return out; }
+  let n = normalize(out.normal);
+  let p = params::load(&materials, header(&materials, out.material).params);
+  let extent = model::outline_extent(p, VertexInput(out.world, n, out.uv, out.color, out.slot));
+  if (extent.space == outline_world) {
+    out.world += n * extent.width;
+    out.clip = view.clip_from_world * vec4f(out.world, 1.0);
+  } else if (extent.space == outline_screen) {
+    // Measured in pixels, so the outline is as wide across as up and down.
+    let aspect = vec2f(view.frame.y, 1.0);
+    let toward = (view.clip_from_world * vec4f(n, 0.0)).xy * aspect;
+    if (any(toward != vec2f(0.0))) {
+      let offset = normalize(toward) / aspect * 2.0 * extent.width * out.clip.w;
+      out.clip += vec4f(offset, 0.0, 0.0);
+    }
+  }
+  return out;
+}
+
+struct Outline {
+  @location(0) color: vec4f,
+  @location(1) id: u32,
+}
+
+@fragment fn fs(in: Varyings) -> Outline {
+  // The hull shows its back faces; it is lit as the surface it wraps.
+  let input = surface_input(in, true);
+  alpha_test(input, in.material);
+  let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
+  let v = normalize(view.camera.xyz - in.world);
+  return Outline(vec4f(model::outline_color(s, shade(s, input, v), v).rgb, 1.0), in.slot + 1u);
 }
 `,
 };
@@ -338,6 +396,7 @@ function forwardPlusLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
   const modules: Record<string, string> = { "./draw.wesl": draw, "./cull.wesl": cull };
   for (const model of models) {
     for (const pass of materialPasses) {
+      if (pass.requires?.some((name) => !model.functions.includes(name))) continue;
       modules[`./${passName(pass)}/${snakeCase(model.id)}.wesl`] =
         `import ${model.shader.module} as model;\nimport ${model.params.name} as params;\n${entries[passName(pass)]}`;
     }
@@ -364,6 +423,7 @@ export const forwardPlusPath: RenderPath = {
     "icicle.shadow",
     "icicle.prepass",
     "icicle.opaque",
+    "icicle.outline",
     "icicle.tonemap",
     "icicle.debug_draw",
   ],
@@ -466,6 +526,9 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     [opaqueMaterialPass.id]: device.createPipelineLayout({
       bindGroupLayouts: [drawLayout, pagesLayout, shadowLayout],
     }),
+    [outlineMaterialPass.id]: device.createPipelineLayout({
+      bindGroupLayouts: [drawLayout, pagesLayout, shadowLayout],
+    }),
   };
   const shadowSampler = device.createSampler({
     label: "icicle.shadow",
@@ -500,9 +563,10 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     }
     const root = (m: ShadingModel) => `icicle_forward_plus::${passName(pass)}::${snakeCase(m.id)}`;
     const opaque = pass === opaqueMaterialPass;
+    const outline = pass === outlineMaterialPass;
     const targets: GPUColorTargetState[] = opaque
       ? [{ format: "rgba16float" }]
-      : pass === prepassMaterialPass
+      : pass === prepassMaterialPass || outline
         ? [{ format: "rgba16float" }, { format: "r32uint" }]
         : [];
     cached = session.pipelines.render(`${key}/${tier}`, {
@@ -514,11 +578,14 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         layout: passLayouts[passId] as GPUPipelineLayout,
         vertex: { entryPoint: "vs" },
         fragment: { entryPoint: "fs", targets },
-        primitive: { cullMode: state.endsWith("doubleSided") ? "none" : "back" },
+        // The hull shows only its back faces, double-sided or not.
+        primitive: {
+          cullMode: outline ? "front" : state.endsWith("doubleSided") ? "none" : "back",
+        },
         depthStencil: {
           format: "depth32float",
           depthWriteEnabled: !opaque,
-          depthCompare: opaque ? "equal" : "greater",
+          depthCompare: opaque ? "equal" : outline ? "greater-equal" : "greater",
         },
       },
     });
@@ -557,6 +624,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
     new Uint32Array(words.buffer).set([instances.length, buckets, capacity, 0], 120);
     words[124] = forwardPlus.time;
+    words[125] = view.viewport[2] / view.viewport[3];
     device.queue.writeBuffer(buffer, 0, words);
     return buffer;
   }
@@ -756,6 +824,15 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     },
   };
 
+  const sunShadowGroup = (r: PassResources, map: GraphTexture): GPUBindGroup =>
+    device.createBindGroup({
+      layout: shadowLayout,
+      entries: [
+        { binding: 0, resource: r.texture(map).createView({ dimension: "2d-array" }) },
+        { binding: 1, resource: shadowSampler },
+      ],
+    });
+
   const opaqueFeature: ViewFeature = {
     id: "icicle.opaque",
     after: ["icicle.prepass"],
@@ -774,16 +851,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         "opaque",
         { color: [color], depth, reads: [...reads, [map, "sampled"]] },
         (encoder, r) => {
-          encoder.setBindGroup(
-            2,
-            device.createBindGroup({
-              layout: shadowLayout,
-              entries: [
-                { binding: 0, resource: r.texture(map).createView({ dimension: "2d-array" }) },
-                { binding: 1, resource: shadowSampler },
-              ],
-            }),
-          );
+          encoder.setBindGroup(2, sunShadowGroup(r, map));
           encode(encoder, r);
         },
       );
@@ -791,10 +859,31 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     },
   };
 
+  const outlineFeature: ViewFeature = {
+    id: "icicle.outline",
+    after: ["icicle.opaque"],
+    before: ["icicle.tonemap"],
+    setup(graph) {
+      const color = graph.published("icicle.sceneColor") as GraphTexture;
+      const id = graph.published("icicle.sceneId") as GraphTexture;
+      const depth = graph.published("icicle.sceneDepth") as GraphTexture;
+      const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const { reads, encode } = drawing(graph, outlineMaterialPass);
+      graph.rasterPass(
+        "outline",
+        { color: [color, id], depth, reads: [...reads, [map, "sampled"]] },
+        (encoder, r) => {
+          encoder.setBindGroup(2, sunShadowGroup(r, map));
+          encode(encoder, r);
+        },
+      );
+    },
+  };
+
   const forwardPlus: ForwardPlus = {
     materials,
     path: forwardPlusPath,
-    features: [cullFeature, shadowFeature, prepassFeature, opaqueFeature],
+    features: [cullFeature, shadowFeature, prepassFeature, opaqueFeature, outlineFeature],
     lighting: {
       sunDirection: [0.4, 1, 0.3],
       sunColor: [3, 3, 3],
