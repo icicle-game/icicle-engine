@@ -1,34 +1,78 @@
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
-import { samplerKinds } from "./texture-table.ts";
+import type { BakedTexture, TextureUsage } from "./baked-texture.ts";
+import { samplerKinds, type TextureTableEntry } from "./texture-table.ts";
 
 /** A Texture Page Group: a `texture_2d_array` of square pages sharing one format. */
 export interface TexturePageGroup {
   readonly format: "rgba8unorm-srgb" | "rgba8unorm";
-  /** Edge length of every page, in pixels. */
+  /** Edge length of every page, in pixels: a Size Tier for `wrap`. */
   readonly size: number;
+  /** The layers it starts with once it holds a Texture; it doubles them whenever it is full. */
   readonly layers: number;
+  /** `wrap`, the default, gives each Texture a whole page with every mip; `atlas` packs Textures into pages without mips. */
+  readonly usage?: TextureUsage;
 }
 
+/** The four Size Tiers in sRGB and linear for `wrap` Textures, then a 2048 sRGB atlas. */
+export const defaultTexturePageGroups: readonly TexturePageGroup[] = [
+  ...[256, 512, 1024, 2048].flatMap((size) =>
+    (["rgba8unorm-srgb", "rgba8unorm"] as const).map((format) => ({ format, size, layers: 1 })),
+  ),
+  { format: "rgba8unorm-srgb", size: 2048, layers: 1, usage: "atlas" },
+];
+
 export interface TexturePagesOptions {
-  /** The asset Texture Page Groups, by Texture Table group index. */
-  readonly groups: readonly TexturePageGroup[];
+  /** The asset Texture Page Groups, by Texture Table group index; `defaultTexturePageGroups` when left out. */
+  readonly groups?: readonly TexturePageGroup[];
   /** The group image Views render into; its Texture Table group index follows the asset groups. */
   readonly renderTargets: TexturePageGroup;
   /** The `@group` the sampling library binds the Texture Table, samplers and pages at. */
   readonly bindGroup: number;
 }
 
+interface Shelf {
+  readonly layer: number;
+  readonly y: number;
+  readonly height: number;
+  x: number;
+}
+
+/** An asset group's pages and what is free in them. */
+interface Pages {
+  readonly config: TexturePageGroup;
+  texture?: GPUTexture;
+  capacity: number;
+  /** `wrap`: freed layers, and the first layer never used. */
+  readonly free: number[];
+  used: number;
+  /** `atlas`: each layer's shelves, and where the next shelf starts in each layer. */
+  readonly shelves: Shelf[];
+  readonly tops: number[];
+}
+
 const firstPageBinding = 1 + samplerKinds.length;
+
+/** One white or magenta pixel, packed into an atlas. */
+const solid = (color: readonly number[]): BakedTexture => ({
+  colorSpace: "srgb",
+  usage: "atlas",
+  sampler: "nearest-clamp",
+  sourceSize: [1, 1],
+  pixelsPerUnit: 1,
+  anchor: [0.5, 0.5],
+  width: 1,
+  height: 1,
+  levels: [new Uint8Array(color)],
+});
 
 /**
  * The Texture Page Groups on the GPU and the shader library that samples them through the Texture
- * Table. Image Views render into a group of their own, so a pass can render into one of its pages
- * while sampling every asset page.
+ * Table. `add` places a Texture's pixels; a full group grows into twice the layers, moving its
+ * pages, so Texture Table entries stay valid. Image Views render into a group of their own, so a
+ * pass can render into one of its pages while sampling every asset page.
  */
 export class TexturePages {
-  /** The page groups' textures by Texture Table group index; the render-target group is last. */
-  readonly groups: readonly GPUTexture[];
   /** Texture Table group index of the render-target group. */
   readonly renderTargetGroup: number;
   /**
@@ -38,10 +82,17 @@ export class TexturePages {
   readonly library: ShaderLibrary;
   readonly #session: GpuSession;
   readonly #samplers: GPUSampler[];
-  // Stands in for the render-target group in a pass that renders into it.
+  readonly #pages: Pages[];
+  readonly #renderTargets: GPUTexture;
+  // Stands in for a group with no Texture yet, and for the render-target group in a pass that renders into it.
   readonly #emptyPage: GPUTexture;
+  #white: TextureTableEntry | undefined;
+  #magenta: TextureTableEntry | undefined;
 
-  constructor(session: GpuSession, { groups, renderTargets, bindGroup }: TexturePagesOptions) {
+  constructor(
+    session: GpuSession,
+    { groups = defaultTexturePageGroups, renderTargets, bindGroup }: TexturePagesOptions,
+  ) {
     this.#session = session;
     const page = (label: string, group: TexturePageGroup, usage: number): GPUTexture =>
       session.createTexture({
@@ -50,10 +101,15 @@ export class TexturePages {
         size: [group.size, group.size, group.layers],
         usage: GPUTextureUsage.TEXTURE_BINDING | usage,
       });
-    this.groups = [
-      ...groups.map((group, index) => page(`${index}`, group, GPUTextureUsage.COPY_DST)),
-      page("renderTargets", renderTargets, GPUTextureUsage.RENDER_ATTACHMENT),
-    ];
+    this.#pages = groups.map((config) => ({
+      config,
+      capacity: 0,
+      free: [],
+      used: 0,
+      shelves: [],
+      tops: [],
+    }));
+    this.#renderTargets = page("renderTargets", renderTargets, GPUTextureUsage.RENDER_ATTACHMENT);
     this.#emptyPage = page("empty", { ...renderTargets, size: 1, layers: 1 }, 0);
     this.renderTargetGroup = groups.length;
     this.#samplers = samplerKinds.map((kind) => {
@@ -68,7 +124,54 @@ export class TexturePages {
         addressModeV: addressMode,
       });
     });
-    this.library = sampleLibrary(this.groups.length, bindGroup);
+    this.library = sampleLibrary(groups.length + 1, bindGroup);
+  }
+
+  /** The page groups' textures by Texture Table group index; growing replaces one, so rebuild bind groups after `add`. */
+  get groups(): readonly GPUTexture[] {
+    return [...this.#pages.map((p) => p.texture ?? this.#emptyPage), this.#renderTargets];
+  }
+
+  /** Where a white pixel lives: what a Texture samples as before it loads. */
+  get white(): TextureTableEntry {
+    this.#white ??= this.add(solid([255, 255, 255, 255]));
+    return this.#white;
+  }
+
+  /** Where a magenta pixel lives: what a Texture samples as when it fails to load. */
+  get magenta(): TextureTableEntry {
+    this.#magenta ??= this.add(solid([255, 0, 255, 255]));
+    return this.#magenta;
+  }
+
+  /**
+   * Writes a Texture's pixels into the first group of its usage and color space that takes it: a
+   * free page of its Size Tier for `wrap`, a shelf of an atlas page with its edge pixels repeated
+   * around it for `atlas`. Throws a RangeError when no group takes it or its group is full.
+   */
+  add(texture: BakedTexture): TextureTableEntry {
+    const format = texture.colorSpace === "srgb" ? "rgba8unorm-srgb" : "rgba8unorm";
+    const wrap = texture.usage === "wrap";
+    const index = this.#pages.findIndex(
+      ({ config }) =>
+        (config.usage ?? "wrap") === texture.usage &&
+        config.format === format &&
+        (!wrap || (config.size === texture.width && config.size === texture.height)),
+    );
+    if (index < 0) {
+      const size = wrap ? ` of ${texture.width}×${texture.height}` : "";
+      throw new RangeError(
+        `No Texture Page Group holds ${texture.usage} ${format} Textures${size}.`,
+      );
+    }
+    return wrap ? this.#addWhole(index, texture) : this.#addPacked(index, texture);
+  }
+
+  /** Frees a `wrap` Texture's page for reuse. */
+  remove({ group, layer }: TextureTableEntry): void {
+    const pages = this.#pages[group];
+    // shortcut: atlas regions are never reused; repack atlas pages once games load and unload many images.
+    if (pages && (pages.config.usage ?? "wrap") === "wrap") pages.free.push(layer);
   }
 
   /**
@@ -81,9 +184,8 @@ export class TexturePages {
     table: GPUBuffer,
     { sampleRenderTargets = true }: { readonly sampleRenderTargets?: boolean } = {},
   ): GPUBindGroup {
-    const groups = sampleRenderTargets
-      ? this.groups
-      : [...this.groups.slice(0, this.renderTargetGroup), this.#emptyPage];
+    const groups = this.groups.slice(0, this.renderTargetGroup);
+    groups.push(sampleRenderTargets ? this.#renderTargets : this.#emptyPage);
     return this.#session.device.createBindGroup({
       label: "icicle.texturePages",
       layout,
@@ -96,6 +198,120 @@ export class TexturePages {
         })),
       ],
     });
+  }
+
+  #addWhole(group: number, texture: BakedTexture): TextureTableEntry {
+    const pages = this.#pages[group] as Pages;
+    const layer = pages.free.at(-1) ?? pages.used;
+    const page = this.#reserve(group, layer + 1);
+    if (pages.free.pop() === undefined) pages.used++;
+    texture.levels.forEach((level, mipLevel) => {
+      const size = Math.max(1, texture.width >> mipLevel);
+      this.#session.device.queue.writeTexture(
+        { texture: page, mipLevel, origin: [0, 0, layer] },
+        level,
+        { bytesPerRow: 4 * size },
+        [size, size],
+      );
+    });
+    return { group, layer, sampler: texture.sampler };
+  }
+
+  #addPacked(group: number, texture: BakedTexture): TextureTableEntry {
+    const pages = this.#pages[group] as Pages;
+    const { size } = pages.config;
+    // Linear filtering reads one pixel further than nearest.
+    const border = texture.sampler.startsWith("nearest") ? 1 : 2;
+    const [width, height] = [texture.width + 2 * border, texture.height + 2 * border];
+    if (width > size || height > size) {
+      throw new RangeError(
+        `A ${texture.width}×${texture.height} image with its ${border}-pixel border does not fit a ${size}×${size} atlas page.`,
+      );
+    }
+    let shelf = pages.shelves.find((s) => s.height >= height && size - s.x >= width);
+    if (!shelf) {
+      let layer = pages.tops.findIndex((top) => top + height <= size);
+      if (layer < 0) {
+        layer = pages.tops.length;
+        this.#reserve(group, layer + 1);
+        pages.tops.push(0);
+      }
+      shelf = { layer, y: pages.tops[layer] as number, height, x: 0 };
+      pages.tops[layer] = shelf.y + height;
+      pages.shelves.push(shelf);
+    }
+    const x = shelf.x;
+    shelf.x += width;
+
+    const source = texture.levels[0] as Uint8Array;
+    const clamp = (v: number, n: number) => Math.min(Math.max(v, 0), n - 1);
+    const pixels = new Uint8Array(4 * width * height);
+    for (let py = 0; py < height; py++) {
+      const sy = clamp(py - border, texture.height);
+      for (let px = 0; px < width; px++) {
+        const at = 4 * (sy * texture.width + clamp(px - border, texture.width));
+        pixels.set(source.subarray(at, at + 4), 4 * (py * width + px));
+      }
+    }
+    this.#session.device.queue.writeTexture(
+      { texture: pages.texture as GPUTexture, origin: [x, shelf.y, shelf.layer] },
+      pixels,
+      { bytesPerRow: 4 * width },
+      [width, height],
+    );
+    return {
+      group,
+      layer: shelf.layer,
+      sampler: texture.sampler,
+      rect: {
+        x: (x + border) / size,
+        y: (shelf.y + border) / size,
+        width: texture.width / size,
+        height: texture.height / size,
+      },
+    };
+  }
+
+  /** The group's texture with room for `layers`, made or grown into twice the layers as needed. */
+  #reserve(group: number, layers: number): GPUTexture {
+    const pages = this.#pages[group] as Pages;
+    if (pages.texture && pages.capacity >= layers) return pages.texture;
+    const { device } = this.#session;
+    const max = device.limits.maxTextureArrayLayers;
+    if (layers > max) {
+      throw new RangeError(
+        `Texture Page Group ${group} is full: it has ${max} layers, the most the device allows.`,
+      );
+    }
+    const { config } = pages;
+    let capacity = Math.max(1, pages.texture ? 2 * pages.capacity : config.layers);
+    while (capacity < layers) capacity *= 2;
+    capacity = Math.min(capacity, max);
+    const mipLevelCount = (config.usage ?? "wrap") === "wrap" ? Math.log2(config.size) + 1 : 1;
+    const texture = this.#session.createTexture({
+      label: `icicle.texturePages.${group}`,
+      format: config.format,
+      size: [config.size, config.size, capacity],
+      mipLevelCount,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+    });
+    const old = pages.texture;
+    if (old) {
+      const encoder = device.createCommandEncoder({ label: "icicle.texturePages.grow" });
+      for (let mipLevel = 0; mipLevel < mipLevelCount; mipLevel++) {
+        const size = Math.max(1, config.size >> mipLevel);
+        encoder.copyTextureToTexture({ texture: old, mipLevel }, { texture, mipLevel }, [
+          size,
+          size,
+          pages.capacity,
+        ]);
+      }
+      device.queue.submit([encoder.finish()]);
+      old.destroy();
+    }
+    pages.texture = texture;
+    pages.capacity = capacity;
+    return texture;
   }
 }
 

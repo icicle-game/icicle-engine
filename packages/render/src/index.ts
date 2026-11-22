@@ -81,6 +81,7 @@ export {
   type TextureUsage,
 } from "./textures/baked-texture.ts";
 export {
+  defaultTexturePageGroups,
   type TexturePageGroup,
   TexturePages,
   type TexturePagesOptions,
