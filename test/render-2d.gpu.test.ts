@@ -35,33 +35,28 @@ async function render2d(
 ): Promise<Rendered> {
   const session = await createGpuSession(navigator.gpu, { tier });
   const { device } = session;
-  const group = { format: "rgba8unorm-srgb", size: 4, layers: 1 } as const;
+  const group = { format: "rgba8unorm-srgb", size: 8, layers: 1, usage: "atlas" } as const;
   const pages = new TexturePages(session, { groups: [group], renderTargets: group, bindGroup: 0 });
-  // A 2x2 checker of white and black texels in the page's top-left corner.
-  const texels = new Uint8Array(4 * 16);
-  for (const [x, y] of [
-    [0, 0],
-    [1, 1],
-  ] as const)
-    texels.fill(255, 4 * (4 * y + x), 4 * (4 * y + x) + 4);
-  for (const [x, y] of [
-    [1, 0],
-    [0, 1],
-  ] as const)
-    texels[4 * (4 * y + x) + 3] = 255;
-  device.queue.writeTexture(
-    { texture: pages.groups[0] as GPUTexture },
-    texels,
-    { bytesPerRow: 16 },
-    [4, 4],
-  );
+  const [w, b] = [
+    [255, 255, 255, 255],
+    [0, 0, 0, 255],
+  ];
   const textures = new TextureTable();
-  textures.place("checker", {
-    group: 0,
-    layer: 0,
-    sampler: "nearest-clamp",
-    rect: { x: 0, y: 0, width: 0.5, height: 0.5 },
-  });
+  // A 2x2 checker: white texels top-left and bottom-right.
+  textures.place(
+    "checker",
+    pages.add({
+      colorSpace: "srgb",
+      usage: "atlas",
+      sampler: "nearest-clamp",
+      sourceSize: [2, 2],
+      pixelsPerUnit: 100,
+      anchor: [0.5, 0.5],
+      width: 2,
+      height: 2,
+      levels: [new Uint8Array([w, b, b, w].flat())],
+    }),
+  );
 
   const app = createApp({ plugins: [SpritePlugin, RenderViewsPlugin] });
   await app.start();
