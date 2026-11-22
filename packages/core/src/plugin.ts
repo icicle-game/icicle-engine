@@ -23,6 +23,13 @@ export interface Host {
   readonly coreBudget: number;
   /** Milliseconds from an arbitrary start; with it the App times each Schedule and System. */
   now?(): number;
+  /** The WebGPU entry point GPU Sessions are created from, in a Plugin's `start`; absent without a GPU. */
+  readonly gpu?: GPU;
+  /**
+   * Where the App presents frames: configure it with a GPU Session's device, then render into
+   * `getCurrentTexture()` each frame. Absent when nothing shows the App's frames.
+   */
+  readonly presentationTarget?: Pick<GPUCanvasContext, "configure" | "getCurrentTexture">;
 }
 
 /** What a Plugin's `start` and `dispose` get: the frozen Registry, the World and the Host. */
