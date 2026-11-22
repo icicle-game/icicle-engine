@@ -113,7 +113,8 @@ export function createTaskPool(
       worker.onMessage((message) => {
         const m = message as { type: string; message?: string };
         if (m.type === "ready") resolve();
-        else if (m.type === "error") reject(new Error(`A Task Pool Worker could not start: ${m.message}`));
+        else if (m.type === "error")
+          reject(new Error(`A Task Pool Worker could not start: ${m.message}`));
       });
     });
     const message: InitMessage = { type: "init", ...init, control: control.buffer, result };

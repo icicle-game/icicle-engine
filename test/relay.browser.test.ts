@@ -144,7 +144,10 @@ describe("errors nothing catches in an App's Workers", () => {
     await fault("AppFault", FaultKind.throwLater);
     const thrown = new RegExp(`thrown later on the App Thread.* ${at}$`);
     await logged(thrown);
-    expect(await app()).toMatchObject({ status: "running", lastError: expect.stringMatching(thrown) });
+    expect(await app()).toMatchObject({
+      status: "running",
+      lastError: expect.stringMatching(thrown),
+    });
 
     await fault("AppFault", FaultKind.reject);
     const rejected = new RegExp(`rejected on the App Thread ${at}$`);
@@ -159,7 +162,10 @@ describe("errors nothing catches in an App's Workers", () => {
     await fault("TaskFault", FaultKind.throwLater);
     const thrown = new RegExp(`^Task Pool Worker 1: .*thrown later on a Task Pool Worker ${at}$`);
     await logged(thrown);
-    expect(await app()).toMatchObject({ status: "running", lastError: expect.stringMatching(thrown) });
+    expect(await app()).toMatchObject({
+      status: "running",
+      lastError: expect.stringMatching(thrown),
+    });
 
     await fault("TaskFault", FaultKind.reject);
     const rejected = new RegExp(`^Task Pool Worker 1: .*rejected on a Task Pool Worker ${at}$`);
@@ -168,6 +174,15 @@ describe("errors nothing catches in an App's Workers", () => {
       status: "running",
       lastError: expect.stringMatching(rejected),
     });
+  });
+
+  // Last: it leaves the App paused.
+  test("when a Task Pool Worker cannot finish its task, the App pauses with an error naming the System and the Worker instead of hanging", async () => {
+    await fault("TaskFault", FaultKind.throwNonError);
+    const reason =
+      'The Driver paused: a Step failed: System "faults.task" failed on Task Pool Worker 1: undefined';
+    await logged(new RegExp(`^${reason.replace(/[.()]/g, "\\$&")}$`));
+    expect(await app()).toMatchObject({ status: "paused", lastError: reason });
   });
 });
 

@@ -9,8 +9,8 @@ import {
   query,
   read,
   system,
-  u32,
   Update,
+  u32,
 } from "@icicle-engine/core";
 
 /** What an Entity with `AppFault` or `TaskFault` makes go wrong, once. */
@@ -47,14 +47,11 @@ function goWrong(kind: Kind, where: string): void {
   }
 }
 
-const onApp = system(
-  "faults.app",
-  { q: query([read(AppFault)]), cmd: commands() },
-  ({ q, cmd }) =>
-    q.forEach((f, e) => {
-      cmd.despawn(e);
-      goWrong(f.kind as Kind, "the App Thread");
-    }),
+const onApp = system("faults.app", { q: query([read(AppFault)]), cmd: commands() }, ({ q, cmd }) =>
+  q.forEach((f, e) => {
+    cmd.despawn(e);
+    goWrong(f.kind as Kind, "the App Thread");
+  }),
 );
 
 const onTask = system(
