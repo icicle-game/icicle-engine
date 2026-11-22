@@ -9,6 +9,7 @@ export {
   type Access,
   type BufferUsage,
   createRenderGraph,
+  type FrameFeature,
   type GraphBuffer,
   type GraphBuilder,
   type GraphResource,
@@ -31,4 +32,5 @@ export {
   type TextureUsage,
   type View,
   type ViewContext,
+  type ViewFeature,
 } from "./render-graph.ts";
