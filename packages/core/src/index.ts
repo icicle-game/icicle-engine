@@ -15,6 +15,7 @@ export {
   type Field,
   type Fields,
   f32,
+  fieldsSchema,
   i32,
   type JsonObject,
   type JsonValue,
@@ -84,7 +85,13 @@ export {
   type SystemPlacement,
 } from "./plugin.ts";
 export {
+  type Applied,
+  type AppliedOne,
+  type Changes,
+  type ComponentValues,
   createInspectionClient,
+  type EntityInfo,
+  type EntityRef,
   IcicleError,
   type IcicleErrorDetails,
   type InspectionClient,
@@ -93,6 +100,7 @@ export {
   type LogRecord,
   type OpenRpcDocument,
   type Send,
+  type WorldOp,
 } from "./protocol-client.ts";
 export {
   type Filters,
@@ -146,6 +154,7 @@ export {
   SceneError,
   SceneId,
   saveScene,
+  sceneSchema,
   type WorldHash,
   worldHash,
 } from "./scene.ts";

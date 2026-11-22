@@ -1,9 +1,7 @@
+import type { JsonObject, JsonValue } from "./protocol-client.ts";
 import { defineKind, type Kind } from "./registry.ts";
 
-export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
-export interface JsonObject {
-  readonly [key: string]: JsonValue;
-}
+export type { JsonObject, JsonValue } from "./protocol-client.ts";
 
 /** Typed views over the same 4-byte words, so any field reads and writes its own type in place. */
 export interface Words {
@@ -289,20 +287,43 @@ export const ComponentKind: Kind<AnyComponent> = defineKind<AnyComponent>("icicl
       : `its version must be a positive integer, not ${version}`,
 });
 
-/** JSON Schema 2020-12 of a Component's value, with engine metadata under `x-icicle`. */
-export function jsonSchema(c: AnyComponent): JsonObject {
-  const head = { $schema: "https://json-schema.org/draft/2020-12/schema", title: c.id };
-  const meta = { version: c.version, object: c.object, derived: c.derived };
-  // An Object Component's saved JSON has whatever shape its serializer gives it.
-  if (c.object) return { ...head, "x-icicle": { ...meta, tag: false } };
+/**
+ * JSON Schema 2020-12 of a value with these fields, titled `id`. Each field's `default` is what
+ * all-zero words read as, the value an omitted field gets.
+ */
+export function fieldsSchema(id: string, fields: Fields): JsonObject {
   const properties: Record<string, JsonValue> = {};
-  for (const [name, field] of Object.entries(c.fields)) properties[name] = field.json;
-  const tag = Object.keys(properties).length === 0;
+  for (const [name, field] of Object.entries(fields)) {
+    const buffer = new ArrayBuffer(field.size);
+    const zero = {
+      f32: new Float32Array(buffer),
+      u32: new Uint32Array(buffer),
+      i32: new Int32Array(buffer),
+    };
+    properties[name] = { ...field.json, default: field.read(zero, 0) as JsonValue };
+  }
   return {
-    ...head,
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: id,
     type: "object",
     properties,
     additionalProperties: false,
-    "x-icicle": { ...meta, tag },
   };
+}
+
+/** JSON Schema 2020-12 of a Component's value, with engine metadata under `x-icicle`. */
+export function jsonSchema(c: AnyComponent): JsonObject {
+  const meta = {
+    version: c.version,
+    object: c.object,
+    derived: c.derived,
+    tag: !c.object && Object.keys(c.fields).length === 0,
+    requires: c.requires.map((r) => r.id),
+  };
+  // An Object Component's saved JSON has whatever shape its serializer gives it.
+  if (c.object) {
+    const head = { $schema: "https://json-schema.org/draft/2020-12/schema", title: c.id };
+    return { ...head, "x-icicle": meta };
+  }
+  return { ...fieldsSchema(c.id, c.fields), "x-icicle": meta };
 }

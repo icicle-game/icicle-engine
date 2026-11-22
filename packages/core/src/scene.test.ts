@@ -14,7 +14,9 @@ import {
   vec3f,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
+import { createInspectionClient } from "./protocol-client.ts";
 import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
 import { Rng } from "./time.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
@@ -227,5 +229,105 @@ test("a Scene that does not fit the App fails with where it is wrong, before the
       ],
     }),
   ).toThrow(at("entities[1].id"));
-  expect(worldHash(world).hash).toBe(before);
+  world.spawn([SceneId, "b"]);
+  const taken = worldHash(world).hash;
+  expect(load({ components: {}, entities: [{ id: "b", components: {} }] })).toThrow(
+    at("entities[0].id"),
+  );
+  expect(worldHash(world).hash).toBe(taken);
+  expect(before).not.toBe(taken);
+});
+
+function serve(...components: AnyComponent[]) {
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      for (const c of components) app.add(ComponentKind, c);
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  return createInspectionClient(serveInspection(app));
+}
+
+test("scene.save then scene.load in replace mode gives back the World Hash, here or in a new App", async () => {
+  const client = serve(Health, Target);
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 80 } } },
+      { op: "spawn", components: { "game.Target": { of: "player" } } },
+    ],
+  });
+  const saved = await client.call("world.hash");
+  const { scene, uncovered } = await client.call("scene.save");
+  expect(uncovered).toEqual([]);
+  expect(scene.entities.map((e) => e.id)).toEqual(["player", "~1"]);
+
+  await client.call("world.spawn_entity", { components: { "game.Health": {} } });
+  const { entities } = await client.call("scene.load", { scene, mode: "replace" });
+  expect(entities).toHaveLength(2);
+  expect(await client.call("world.hash")).toEqual(saved);
+
+  const other = serve(Health, Target);
+  await other.call("scene.load", { scene, mode: "replace" });
+  expect(await other.call("world.hash")).toEqual(saved);
+});
+
+test("scene.load fails with the path into the Scene and leaves the World as it was", async () => {
+  const client = serve(Health);
+  await client.call("world.spawn_entity", { sceneId: "player", components: {} });
+  const before = await client.call("world.hash");
+  const fail = (params: object) =>
+    client.call("scene.load", params as never).catch((e: unknown) => e);
+  const scene = { format: "icicle.scene@1", components: { "game.Health": 1 } };
+
+  expect(
+    await fail({
+      scene: { ...scene, entities: [{ id: "x", components: { "game.Health": { hp: "full" } } }] },
+      mode: "replace",
+    }),
+  ).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "scene.entities[0].components.game.Health.hp",
+  });
+  expect(
+    await fail({
+      scene: { ...scene, entities: [{ id: "player", components: {} }] },
+      mode: "additive",
+    }),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "scene.entities[0].id" });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("scene.schema describes this App's Scene files, with Entities as Scene Ids", async () => {
+  const client = serve(Health, Target);
+  const s = await client.call("scene.schema");
+  expect(s).toMatchObject({
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    required: ["format", "components", "entities"],
+    properties: {
+      format: { const: "icicle.scene@1" },
+      components: {
+        properties: { "game.Health": { type: "integer", minimum: 1, maximum: 1 } },
+      },
+      entities: {
+        items: {
+          properties: {
+            components: {
+              properties: {
+                "game.Target": {
+                  properties: { of: { type: ["string", "null"] } },
+                  additionalProperties: false,
+                },
+                "game.Health": {
+                  properties: { hp: { type: "number" }, max: { type: "integer" } },
+                },
+              },
+            },
+          },
+        },
+      },
+      resources: { properties: { "icicle.Rng": { properties: { state: { type: "integer" } } } } },
+    },
+  });
 });

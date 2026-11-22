@@ -1,0 +1,86 @@
+import { expect, test } from "vitest";
+import { createApp } from "./app.ts";
+import { ComponentKind, component, enumOf, f32 } from "./component.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
+import { definePlugin } from "./plugin.ts";
+import { createInspectionClient } from "./protocol-client.ts";
+import { query, write } from "./query.ts";
+import { Update } from "./schedule.ts";
+import { system } from "./system.ts";
+
+const Health = component("game.Health", 1, { hp: f32 });
+const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
+const heal = system("game.heal", { q: query([write(Health)]) }, ({ q }) =>
+  q.forEach((h) => {
+    h.hp += 1;
+  }),
+);
+
+async function connect() {
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, Health).add(ComponentKind, Mood).addSystems(Update, [heal]);
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  return { app, client: createInspectionClient(serveInspection(app)) };
+}
+
+test("the Change Feed gives the structural and value changes since a cursor, and nothing twice", async () => {
+  const { app, client } = await connect();
+  const start = await client.call("world.changes", {});
+  expect(start).toMatchObject({ structural: [], changed: [] });
+
+  const a = await client.call("world.spawn_entity", { components: { "game.Health": {} } });
+  const b = await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "b", components: { "game.Mood": {} } },
+      { op: "insert", entity: "~0", components: { "game.Health": {} } },
+    ],
+  });
+  const e = b.results[0]?.entity;
+  const first = await client.call("world.changes", { since: start.cursor });
+  expect(first.structural).toEqual([
+    { kind: "spawn", entity: a.entity, components: ["game.Health"] },
+    { kind: "spawn", entity: e, components: ["icicle.SceneId", "game.Mood"] },
+    { kind: "insert", entity: e, components: ["game.Health"] },
+  ]);
+  expect(first.cursor).toBe(b.cursor);
+  expect(await client.call("world.changes", { since: first.cursor })).toEqual({
+    cursor: first.cursor,
+    structural: [],
+    changed: [],
+  });
+
+  app.step(1 / 60);
+  const stepped = await client.call("world.changes", { since: first.cursor });
+  expect(stepped.structural).toEqual([]);
+  expect(stepped.changed).toEqual([
+    { entity: a.entity, components: ["game.Health"] },
+    { entity: e, components: ["game.Health"] },
+  ]);
+
+  await client.call("world.mutate_components", {
+    entity: "b",
+    components: { "game.Mood": { mood: "angry" } },
+  });
+  await client.call("world.despawn_entity", { entity: a.entity });
+  const moods = await client.call("world.changes", {
+    since: stepped.cursor,
+    components: ["game.Mood"],
+  });
+  expect(moods.structural).toEqual([]);
+  expect(moods.changed).toEqual([{ entity: e, components: ["game.Mood"] }]);
+  const all = await client.call("world.changes", { since: stepped.cursor });
+  expect(all.structural).toEqual([
+    { kind: "despawn", entity: a.entity, components: ["game.Health"] },
+  ]);
+});
+
+test("a cursor from elsewhere fails with icicle.invalid_params", async () => {
+  const { client } = await connect();
+  const error = await client.call("world.changes", { since: "nope" }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ kind: "icicle.invalid_params", path: "since" });
+});

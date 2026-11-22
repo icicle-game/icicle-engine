@@ -131,6 +131,9 @@ export interface ArchetypeData extends Archetype {
   readonly chunks: ChunkData[];
 }
 
+/** A structural change: an Entity spawned or despawned, or Components inserted or removed. */
+export type StructuralChange = "spawn" | "despawn" | "insert" | "remove";
+
 /** Where an Entity's Components live. */
 export type Row = readonly [ArchetypeData, ChunkData, number];
 
@@ -144,6 +147,10 @@ export interface WorldData extends World {
   resourceWords(r: Resource): Words;
   /** Registered Messages and the Lifecycle Messages of tracked Components. */
   readonly messages: MessageStore;
+  /** Called on every structural change while set; the Change Feed records through it. */
+  observe:
+    | ((kind: StructuralChange, e: Entity, components: readonly AnyComponent[]) => void)
+    | undefined;
 }
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
@@ -467,6 +474,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     childrenOf.delete(e);
     const row = locate(e);
     lifecycle(removed, e, row[0].infos);
+    world.observe?.("despawn", e, row[0].components);
     unplace(row);
     const index = e % INDEX;
     const [words, at] = loc(index);
@@ -480,6 +488,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     registry,
     archetypes,
     messages,
+    observe: undefined,
     resourceWords: (r: Resource) => resourceAt(r) as Words,
     insertResource(r: AnyResource, value?: unknown) {
       const held = resourceAt(r);
@@ -523,6 +532,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       for (const [c, value] of inits) write(row, c, value);
       const e = row[1].entities[row[2]] as Entity;
       lifecycle(added, e, archetype.infos);
+      world.observe?.("spawn", e, archetype.components);
       if (archetype.slots.has(ChildOf)) attach(e);
       return e;
     },
@@ -546,6 +556,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       for (const { c: g } of gained) write(row, g, undefined);
       write(row, c, value);
       lifecycle(added, e, gained);
+      if (gained.length > 0)
+        world.observe?.(
+          "insert",
+          e,
+          gained.map((g) => g.c),
+        );
       if (c === ChildOf) attach(e);
     },
     remove(e: Entity, c: AnyComponent) {
@@ -555,6 +571,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       if (c === ChildOf) detach(e);
       move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
       lifecycle(removed, e, [infoOf(c)]);
+      world.observe?.("remove", e, [c]);
     },
     despawn(e) {
       detach(e);
