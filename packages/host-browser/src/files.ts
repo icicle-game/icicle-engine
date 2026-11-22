@@ -6,6 +6,7 @@ import {
   type HostFiles,
   type Plugin,
 } from "@icicle-engine/core";
+import { fetchFile } from "./fetch-asset-source.ts";
 
 export function toBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -66,13 +67,7 @@ const inside = (path: string): string => {
  */
 export function workerFiles(root: string): HostFiles {
   return {
-    async read(path) {
-      const response = await fetch(new URL(inside(path), root));
-      if (!response.ok) {
-        throw new Error(`"${path}" could not be fetched: ${response.status}`);
-      }
-      return new Uint8Array(await response.arrayBuffer());
-    },
+    read: (path) => fetchFile(new URL(inside(path), root), path),
     write: async (path, bytes) =>
       void (await askPage({ op: "write", path, base64: toBase64(bytes) })),
     list: async (path) => [...((await askPage({ op: "list", path })) ?? [])],
