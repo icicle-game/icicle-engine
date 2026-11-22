@@ -19,6 +19,19 @@ test("reads and writes files under its root", async () => {
   expect([...(await source.read("dir/b.bin"))]).toEqual([1, 2, 3]);
 });
 
+test("writes of one file at once leave one of them whole, never a mix, and no other file", async () => {
+  const root = await tempRoot();
+  const source = fileAssetSource("game.files", root);
+  const long = new Uint8Array(4 << 20).fill(97);
+  const short = new Uint8Array(1 << 20).fill(98);
+  for (let i = 0; i < 4; i++) {
+    await Promise.all([source.write?.("a.bin", long), source.write?.("a.bin", short)]);
+    const file = await readFile(join(root, "a.bin"));
+    expect(file.equals(long) || file.equals(short)).toBe(true);
+  }
+  expect(await source.list?.()).toEqual(["a.bin"]);
+});
+
 test("lists every file under its root by forward-slash path", async () => {
   const root = await tempRoot();
   const source = fileAssetSource("game.files", root);

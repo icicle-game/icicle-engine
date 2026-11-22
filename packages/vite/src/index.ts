@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
@@ -374,7 +375,15 @@ async function writeInside(root: string, path: string, bytes: Uint8Array): Promi
   const real = await realpath(existing).catch(() => undefined);
   if (real === undefined || !within(await realpath(root), real)) throw outside;
   await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, bytes);
+  // Whole or not at all, so writes of one file at once never mix: a temporary file, then renamed.
+  const temp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, bytes);
+    await rename(temp, target);
+  } catch (e) {
+    await rm(temp, { force: true });
+    throw e;
+  }
 }
 
 /** Every file under `dir` (relative to `root`, which it must not leave), relative to `dir`, sorted. */
