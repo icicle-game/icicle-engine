@@ -111,7 +111,7 @@ const offsetAlignment = 256;
 const viewWords = 128;
 
 const draw = /* wgsl */ `
-import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, uv, color};
+import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, outline_direction, uv, color};
 import icicle_instance_pool::Instance;
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
@@ -183,6 +183,14 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   out.slot = entry.x;
   out.material = inst.material;
   return out;
+}
+
+/** The world-space unit direction a Hull Outline pushes corner \`vertex_index\` of visible Cluster \`instance_index\` out along. */
+fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
+  let entry = visible[first_visible() + instance_index];
+  let inst = instances[entry.x];
+  let v = inst.deform_vertex_base + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
+  return normalize((vec4f(outline_direction(&geometry, v), 0.0) * inst.world).xyz);
 }
 
 fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
@@ -338,7 +346,7 @@ ${shade}
 }
 `,
   outline: /* wgsl */ `
-import icicle_forward_plus::draw::{view, materials, vertex, surface_input, sun_shadow, Varyings};
+import icicle_forward_plus::draw::{view, materials, vertex, outward, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
 import icicle::gi::set_hemisphere;
@@ -348,9 +356,10 @@ ${shade}
   var out = vertex(v, i, view.clip_from_world);
   // Corners past a Cluster's triangles come back collapsed to zero.
   if (out.clip.w == 0.0) { return out; }
-  let n = normalize(out.normal);
   let p = params::load(&materials, header(&materials, out.material).params);
-  let extent = model::outline_extent(p, VertexInput(out.world, n, out.uv, out.color, out.slot));
+  let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot);
+  let extent = model::outline_extent(p, input);
+  let n = outward(v, i);
   if (extent.space == outline_world) {
     out.world += n * extent.width;
     out.clip = view.clip_from_world * vec4f(out.world, 1.0);

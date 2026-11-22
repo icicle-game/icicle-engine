@@ -1,18 +1,23 @@
 import { fileURLToPath } from "node:url";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
+import { encodeOctahedral } from "@icicle-engine/importers";
 import {
   type CameraView,
   compositeFeature,
   createForwardPlus,
+  type ForwardPlus,
+  type GeometryMesh,
   GeometryPool,
   InstancePool,
   type MeshData,
   pbrShadingModel,
   projectionMatrix,
   readMaterial,
+  type ShadingModel,
   TexturePages,
   TextureTable,
+  toonShadingModel,
   unlitShadingModel,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
@@ -118,6 +123,42 @@ function floor(): MeshData {
   );
 }
 
+/** A cube of edge 2 centered on the origin, a flat normal per face. */
+function cube(): MeshData {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  for (const axis of [0, 1, 2]) {
+    for (const sign of [1, -1]) {
+      const n = [0, 0, 0];
+      n[axis] = sign;
+      // u and v span the face so that u x v = n, counter-clockwise from outside.
+      const u = [0, 0, 0];
+      const v = [0, 0, 0];
+      u[(axis + 1) % 3] = 1;
+      v[(axis + 2) % 3] = sign;
+      const first = positions.length / 3;
+      for (const [a, b] of [
+        [-1, -1],
+        [1, -1],
+        [1, 1],
+        [-1, 1],
+      ] as const) {
+        positions.push(...n.map((c, i) => c + a * (u[i] as number) + b * (v[i] as number)));
+        normals.push(...n);
+        uvs.push((a + 1) / 2, (1 - b) / 2);
+      }
+      indices.push(first, first + 1, first + 2, first, first + 2, first + 3);
+    }
+  }
+  // The faces around a corner average to the corner's own direction, as baking welds them.
+  const outlineNormals = Uint32Array.from({ length: positions.length / 3 }, (_, v) =>
+    encodeOctahedral(...(positions.slice(3 * v, 3 * v + 3) as Vec3)),
+  );
+  return { ...clustered(positions, normals, uvs, indices), outlineNormals };
+}
+
 /** World from view for a camera at `eye` looking at `at`, row-major 3x4. */
 function lookAt(eye: Vec3, at: Vec3): number[] {
   const norm = (v: number[]) => v.map((c) => c / Math.hypot(...v));
@@ -132,17 +173,41 @@ function lookAt(eye: Vec3, at: Vec3): number[] {
   return [0, 1, 2].flatMap((r) => [x[r], y[r], z[r], eye[r]] as number[]);
 }
 
-const width = 128;
-const height = 96;
+/** Row-major 3x4: uniform `scale`, then `yaw` radians about +Y, then a move to `at`. */
+function placed(at: Vec3, scale = 1, yaw = 0): number[] {
+  const c = Math.cos(yaw) * scale;
+  const s = Math.sin(yaw) * scale;
+  return [c, 0, s, at[0], 0, scale, 0, at[1], -s, 0, c, at[2]];
+}
 
-/** Two PBR spheres and an unlit one on a PBR floor, lit by the sun with its shadow. */
-async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
+interface Scene {
+  readonly forwardPlus: ForwardPlus;
+  readonly meshes: {
+    readonly ball: GeometryMesh;
+    readonly ground: GeometryMesh;
+    readonly box: GeometryMesh;
+  };
+  /** Adds a Material in the JSON form and returns its Material Table slot. */
+  material(json: object): number;
+  place(mesh: GeometryMesh, world: number[], material: number): void;
+}
+
+/**
+ * Renders at `tier` a `width`x`height` frame of what `build` puts in the scene, seen from
+ * (0, 3.2, 7.5) toward (0, 0.8, 0).
+ */
+async function renderScene(
+  tier: CapabilityTier,
+  models: ShadingModel[],
+  [width, height]: [number, number],
+  clearColor: [number, number, number, number],
+  build: (scene: Scene) => void,
+): Promise<RgbaImage> {
   const session = await createGpuSession(navigator.gpu, { tier });
   const { device } = session;
   const geometry = new GeometryPool(session);
   const instances = new InstancePool();
   const views: { views: CameraView[] } = { views: [] };
-  const models = [pbrShadingModel, unlitShadingModel];
   const forwardPlus = createForwardPlus({
     session,
     models,
@@ -157,58 +222,29 @@ async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
     shadowMapSize: 1024,
     shadowDistance: 20,
   });
-  const material = (json: object) => forwardPlus.materials.add(readMaterial(json, models));
-  const ball = geometry.add(sphere());
-  const ground = geometry.add(floor());
   let entity = 0;
-  const place = (mesh: typeof ball, at: Vec3, scale: number, slot: number) => {
-    const first = instances.allocate(++entity, 1);
-    instances.write(first, {
-      world: [scale, 0, 0, at[0], 0, scale, 0, at[1], 0, 0, scale, at[2]],
-      bounds: mesh.bounds,
-      firstCluster: mesh.sections[0]?.firstCluster ?? 0,
-      clusterCount: mesh.sections[0]?.clusterCount ?? 0,
-      material: slot,
-      flags: 0,
-      deformVertexBase: mesh.vertexBase,
-      staticVertexBase: mesh.vertexBase,
-      instanceData: 0,
-    });
-  };
-  place(
-    ground,
-    [0, 0, 0],
-    1,
-    material({
-      shadingModel: "icicle.pbr@1",
-      params: { baseColorFactor: [0.6, 0.6, 0.6, 1], metallicFactor: 0, roughnessFactor: 0.9 },
-    }),
-  );
-  place(
-    ball,
-    [0, 1, 0],
-    1,
-    material({
-      shadingModel: "icicle.pbr@1",
-      params: { baseColorFactor: [0.8, 0.1, 0.08, 1], metallicFactor: 0, roughnessFactor: 0.35 },
-    }),
-  );
-  place(
-    ball,
-    [2.2, 0.7, -0.6],
-    0.7,
-    material({
-      shadingModel: "icicle.pbr@1",
-      params: { baseColorFactor: [1, 0.78, 0.34, 1], metallicFactor: 1, roughnessFactor: 0.3 },
-    }),
-  );
-  place(
-    ball,
-    [-2, 0.5, 0.6],
-    0.5,
-    material({ shadingModel: "icicle.unlit@1", params: { baseColorFactor: [0.1, 0.6, 0.9, 1] } }),
-  );
-  forwardPlus.lighting = { ...forwardPlus.lighting, sunDirection: [0.5, 1, 0.4] };
+  build({
+    forwardPlus,
+    meshes: {
+      ball: geometry.add(sphere()),
+      ground: geometry.add(floor()),
+      box: geometry.add(cube()),
+    },
+    material: (json) => forwardPlus.materials.add(readMaterial(json, models)),
+    place(mesh, world, material) {
+      instances.write(instances.allocate(++entity, 1), {
+        world,
+        bounds: mesh.bounds,
+        firstCluster: mesh.sections[0]?.firstCluster ?? 0,
+        clusterCount: mesh.sections[0]?.clusterCount ?? 0,
+        material,
+        flags: 0,
+        deformVertexBase: mesh.vertexBase,
+        staticVertexBase: mesh.vertexBase,
+        instanceData: 0,
+      });
+    },
+  });
 
   const target = device.createTexture({
     size: [width, height],
@@ -223,7 +259,7 @@ async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
       target,
       order: 0,
       viewport: [0, 0, width, height],
-      clearColor: [0.02, 0.02, 0.03, 1],
+      clearColor,
       layers: 1,
       projection: projectionMatrix(
         {
@@ -254,7 +290,7 @@ async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
   await forwardPlus.ready();
   graph.render(views.views);
 
-  const bytesPerRow = 4 * width;
+  const bytesPerRow = Math.ceil((4 * width) / 256) * 256;
   const readback = device.createBuffer({
     size: bytesPerRow * height,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -266,16 +302,150 @@ async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
   ]);
   device.queue.submit([encoder.finish()]);
   await readback.mapAsync(GPUMapMode.READ);
-  const data = new Uint8Array(readback.getMappedRange().slice(0));
+  const padded = new Uint8Array(readback.getMappedRange());
+  const data = new Uint8Array(4 * width * height);
+  for (let y = 0; y < height; y++) {
+    data.set(padded.subarray(y * bytesPerRow, y * bytesPerRow + 4 * width), 4 * width * y);
+  }
   device.destroy();
   return { width, height, data };
 }
 
-const golden = fileURLToPath(new URL("golden/forward-plus-pbr.png", import.meta.url));
+/** Two PBR spheres and an unlit one on a PBR floor, lit by the sun with its shadow. */
+const pbrScene = (tier: CapabilityTier) =>
+  renderScene(
+    tier,
+    [pbrShadingModel, unlitShadingModel],
+    [128, 96],
+    [0.02, 0.02, 0.03, 1],
+    ({ forwardPlus, meshes: { ball, ground }, material, place }) => {
+      place(
+        ground,
+        placed([0, 0, 0]),
+        material({
+          shadingModel: "icicle.pbr@1",
+          params: { baseColorFactor: [0.6, 0.6, 0.6, 1], metallicFactor: 0, roughnessFactor: 0.9 },
+        }),
+      );
+      place(
+        ball,
+        placed([0, 1, 0]),
+        material({
+          shadingModel: "icicle.pbr@1",
+          params: {
+            baseColorFactor: [0.8, 0.1, 0.08, 1],
+            metallicFactor: 0,
+            roughnessFactor: 0.35,
+          },
+        }),
+      );
+      place(
+        ball,
+        placed([2.2, 0.7, -0.6], 0.7),
+        material({
+          shadingModel: "icicle.pbr@1",
+          params: { baseColorFactor: [1, 0.78, 0.34, 1], metallicFactor: 1, roughnessFactor: 0.3 },
+        }),
+      );
+      place(
+        ball,
+        placed([-2, 0.5, 0.6], 0.5),
+        material({
+          shadingModel: "icicle.unlit@1",
+          params: { baseColorFactor: [0.1, 0.6, 0.9, 1] },
+        }),
+      );
+      forwardPlus.lighting = { ...forwardPlus.lighting, sunDirection: [0.5, 1, 0.4] };
+    },
+  );
 
 test("a PBR scene renders as its Golden Image, the same at T1 and forced T0", async () => {
-  const t1 = await renderScene("T1");
-  const t0 = await renderScene("T0");
+  const golden = fileURLToPath(new URL("golden/forward-plus-pbr.png", import.meta.url));
+  const t1 = await pbrScene("T1");
+  const t0 = await pbrScene("T0");
+
+  expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
+  expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
+    /match|updated/,
+  );
+});
+
+/**
+ * The Destination's 3D scene: on a PBR floor, a PBR sphere, a toon sphere outlined in screen
+ * space and a toon box outlined in meters, whose shadow falls on the toon sphere.
+ */
+const destinationScene = (tier: CapabilityTier) =>
+  renderScene(
+    tier,
+    [pbrShadingModel, toonShadingModel],
+    [256, 160],
+    [0.42, 0.6, 0.85, 1],
+    ({ forwardPlus, meshes: { ball, ground, box }, material, place }) => {
+      place(
+        ground,
+        placed([0, 0, 0]),
+        material({
+          shadingModel: "icicle.pbr@1",
+          params: { baseColorFactor: [0.6, 0.62, 0.6, 1], metallicFactor: 0, roughnessFactor: 0.9 },
+        }),
+      );
+      place(
+        ball,
+        placed([-2.2, 0.8, 0.2], 0.8),
+        material({
+          shadingModel: "icicle.pbr@1",
+          params: {
+            baseColorFactor: [0.8, 0.1, 0.08, 1],
+            metallicFactor: 0,
+            roughnessFactor: 0.35,
+          },
+        }),
+      );
+      place(
+        ball,
+        placed([0, 1, 0.2]),
+        material({
+          shadingModel: "icicle.toon@1",
+          params: {
+            baseColorFactor: [0.95, 0.55, 0.4, 1],
+            shadeColorFactor: [0.35, 0.2, 0.6],
+            shadingToonyFactor: 0.95,
+            outlineWidthMode: "screenCoordinates",
+            outlineWidthFactor: 0.0125,
+            outlineColorFactor: [0.12, 0.06, 0.1],
+            outlineLightingMixFactor: 0.3,
+          },
+        }),
+      );
+      place(
+        box,
+        placed([2, 0.65, 0.8], 0.65, Math.PI / 5),
+        material({
+          shadingModel: "icicle.toon@1",
+          params: {
+            baseColorFactor: [0.35, 0.65, 0.95, 1],
+            shadeColorFactor: [0.15, 0.2, 0.5],
+            shadingToonyFactor: 0.95,
+            outlineWidthMode: "worldCoordinates",
+            outlineWidthFactor: 0.06,
+            outlineColorFactor: [0.04, 0.06, 0.14],
+            outlineLightingMixFactor: 0.3,
+          },
+        }),
+      );
+      forwardPlus.lighting = {
+        sunDirection: [1, 0.6, 0.25],
+        sunColor: [1.1, 1.06, 1],
+        sky: [0.32, 0.36, 0.45],
+        ground: [0.12, 0.1, 0.08],
+      };
+    },
+  );
+
+test("the Destination 3D scene renders as its Golden Image, the same at T1 and forced T0", async () => {
+  const golden = fileURLToPath(new URL("golden/destination-3d.png", import.meta.url));
+  const t1 = await destinationScene("T1");
+  const t0 = await destinationScene("T0");
 
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
   expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
