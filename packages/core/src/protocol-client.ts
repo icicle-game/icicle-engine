@@ -128,6 +128,30 @@ export interface InspectionMethods {
       handle: number;
       state: "loading" | "ready" | "failed" | "released";
       error?: string | undefined;
+      /** For an imported Asset, the `id@version` of the Importer. */
+      importer?: string | undefined;
+      /** The Import Settings it was imported with. */
+      settings?: JsonValue | undefined;
+      /** The Asset Paths the import read. */
+      dependencies?: string[] | undefined;
+      /** The names after `#` of the other Assets its source file imports to. */
+      subAssets?: string[] | undefined;
+    };
+  };
+  "asset.importers": {
+    params: Record<never, never>;
+    result: {
+      importers: {
+        id: string;
+        version: number;
+        /** File name endings it claims. */
+        extensions: string[];
+        /** Asset Kinds loaded through it. */
+        produces: string[];
+        /** JSON Schema of its Import Settings, the contents of `<file>.import.json`. */
+        settings: JsonValue;
+        defaults: JsonValue;
+      }[];
     };
   };
   "asset.reload": { params: { ref: string }; result: { handle: number } };

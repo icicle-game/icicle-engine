@@ -38,6 +38,63 @@ test("rpc.discover describes the asset methods", async () => {
   expect(methods.filter((m) => m.name.startsWith("asset."))).toMatchInlineSnapshot(`
     [
       {
+        "name": "asset.importers",
+        "paramStructure": "by-name",
+        "params": [],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "importers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "defaults": {},
+                    "extensions": {
+                      "items": {
+                        "type": "string",
+                      },
+                      "type": "array",
+                    },
+                    "id": {
+                      "type": "string",
+                    },
+                    "produces": {
+                      "items": {
+                        "type": "string",
+                      },
+                      "type": "array",
+                    },
+                    "settings": {},
+                    "version": {
+                      "type": "integer",
+                    },
+                  },
+                  "required": [
+                    "id",
+                    "version",
+                    "extensions",
+                    "produces",
+                    "settings",
+                    "defaults",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "importers",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Lists the Importers: the file endings each claims, the Asset Kinds it produces, and its Import Settings schema and defaults.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.info",
         "paramStructure": "by-name",
         "params": [
@@ -54,15 +111,25 @@ test("rpc.discover describes the asset methods", async () => {
           "schema": {
             "additionalProperties": false,
             "properties": {
+              "dependencies": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
               "error": {
                 "type": "string",
               },
               "handle": {
                 "type": "integer",
               },
+              "importer": {
+                "type": "string",
+              },
               "ref": {
                 "type": "string",
               },
+              "settings": {},
               "state": {
                 "enum": [
                   "loading",
@@ -70,6 +137,12 @@ test("rpc.discover describes the asset methods", async () => {
                   "failed",
                   "released",
                 ],
+              },
+              "subAssets": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
               },
             },
             "required": [
@@ -80,7 +153,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Describes a requested Asset: its Handle, its state, and why it failed.",
+        "summary": "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },

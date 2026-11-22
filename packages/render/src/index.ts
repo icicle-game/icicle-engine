@@ -58,12 +58,19 @@ export { ShaderLibraries } from "./shaders/shader-libraries.ts";
 export { sortKey } from "./sprites/sort-key.ts";
 export { type Segment, SortedSprites } from "./sprites/sorted-sprites.ts";
 export {
+  type BakedTexture,
+  decodeBakedTexture,
+  encodeBakedTexture,
+  type TextureUsage,
+} from "./textures/baked-texture.ts";
+export {
   type TexturePageGroup,
   TexturePages,
   type TexturePagesOptions,
 } from "./textures/texture-pages.ts";
 export {
   type SamplerKind,
+  samplerKinds,
   TextureTable,
   type TextureTableEntry,
   type UvRect,

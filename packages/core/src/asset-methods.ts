@@ -35,7 +35,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   } satisfies InspectionMethod<Params<"asset.list">, Result<"asset.list">>,
   {
     id: "asset.info",
-    summary: "Describes a requested Asset: its Handle, its state, and why it failed.",
+    summary:
+      "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",
     effect: "read",
     params: schema.object({ ref: schema.string() }),
     result: schema.object({
@@ -43,6 +44,10 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       handle: schema.integer(),
       state: schema.enum("loading", "ready", "failed", "released"),
       error: schema.optional(schema.string()),
+      importer: schema.optional(schema.string()),
+      settings: schema.optional(json),
+      dependencies: schema.optional(schema.array(schema.string())),
+      subAssets: schema.optional(schema.array(schema.string())),
     }),
     handle({ ref }, app) {
       const store = storeOf(app);
@@ -57,6 +62,37 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       return { handle, ...store.info(handle) };
     },
   } satisfies InspectionMethod<Params<"asset.info">, Result<"asset.info">>,
+  {
+    id: "asset.importers",
+    summary:
+      "Lists the Importers: the file endings each claims, the Asset Kinds it produces, and its Import Settings schema and defaults.",
+    effect: "read",
+    params: schema.object({}),
+    result: schema.object({
+      importers: schema.array(
+        schema.object({
+          id: schema.string(),
+          version: schema.integer(),
+          extensions: schema.array(schema.string()),
+          produces: schema.array(schema.string()),
+          settings: json,
+          defaults: json,
+        }),
+      ),
+    }),
+    handle: (_, app) => ({
+      importers: storeOf(app)
+        .importers()
+        .map((i) => ({
+          id: i.id,
+          version: i.version,
+          extensions: [...i.extensions],
+          produces: [...i.produces],
+          settings: i.settings.json,
+          defaults: i.defaults as JsonValue,
+        })),
+    }),
+  } satisfies InspectionMethod<Params<"asset.importers">, Result<"asset.importers">>,
   {
     id: "asset.reload",
     summary:

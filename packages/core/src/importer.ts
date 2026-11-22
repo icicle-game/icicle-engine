@@ -1,0 +1,140 @@
+import { createHasher } from "./hash.ts";
+import {
+  AppBuildError,
+  type BuildIssue,
+  defineKind,
+  type Kind,
+  type Registry,
+} from "./registry.ts";
+import type { Schema } from "./schema.ts";
+
+/** Everything an Importer may read. */
+export interface ImportContext<S> {
+  /** The source file's Asset Path. */
+  readonly path: string;
+  /** The Importer's defaults overlaid with the source file's `<file>.import.json`. */
+  readonly settings: S;
+  /** Reads a file by Asset Path, the source file included, and records it as a dependency. */
+  read(path: string): Promise<Uint8Array>;
+}
+
+/**
+ * Turns a source file, its Import Settings and the files it reads into Baked Data. Must be
+ * deterministic: no clock, no randomness, no Host decoders.
+ */
+export interface Importer<S = unknown> {
+  readonly id: string;
+  readonly version: number;
+  /** File name endings it claims, like `".png"`; the longest matching ending wins. */
+  readonly extensions: readonly string[];
+  /** The Asset Kinds loaded through it; other kinds get the file's bytes as they are. */
+  readonly produces: readonly string[];
+  readonly settings: Schema<S>;
+  readonly defaults: S;
+  /** Baked Data by the name after `#`; `""` is the source file's own Asset. */
+  import(ctx: ImportContext<S>): Promise<Readonly<Record<string, Uint8Array>>>;
+}
+
+export const ImporterKind: Kind<Importer<unknown>> = defineKind<Importer<unknown>>(
+  "icicle.importer",
+  {
+    verbs: ["add", "replace", "disable"],
+    checkReplace: (old, next) =>
+      old.produces.join() === next.produces.join()
+        ? undefined
+        : `it must produce the same Asset Kinds (${old.produces.join(", ")})`,
+  },
+);
+
+/** The enabled Importers; throws AppBuildError when two claim one extension. */
+export function claimedImporters(registry: Registry): Importer<unknown>[] {
+  const enabled = registry.entries(ImporterKind).filter((e) => e.enabled);
+  const claims = new Map<string, (typeof enabled)[number]>();
+  const issues: BuildIssue[] = [];
+  for (const e of enabled) {
+    for (const ext of e.value.extensions) {
+      const first = claims.get(ext);
+      if (!first) {
+        claims.set(ext, e);
+        continue;
+      }
+      issues.push({
+        code: "asset/extension-claimed",
+        kind: ImporterKind.id,
+        id: e.id,
+        plugins: [first.plugin, e.plugin],
+        message: `Importers "${first.id}" (Plugin "${first.plugin}") and "${e.id}" (Plugin "${e.plugin}") both claim "${ext}".`,
+        hint: "Replace or disable one of them in a Plugin that requires the other.",
+      });
+    }
+  }
+  if (issues.length > 0) throw new AppBuildError(issues);
+  return enabled.map((e) => e.value);
+}
+
+export interface ImportResult {
+  /** Changes whenever the Importer's id or version, the Import Settings or any file read changes. */
+  readonly key: string;
+  /** The Asset Paths read, in order. */
+  readonly reads: readonly string[];
+  /** The Import Settings it ran with. */
+  readonly settings: unknown;
+  /** Baked Data by the name after `#`. */
+  readonly assets: Readonly<Record<string, Uint8Array>>;
+}
+
+/** Runs an Importer on one source file; loading and baking both import through this. */
+export async function importAsset<S>(
+  importer: Importer<S>,
+  path: string,
+  read: (path: string) => Promise<Uint8Array>,
+): Promise<ImportResult> {
+  const sidecar = `${path}.import.json`;
+  let given: Record<string, unknown> = {};
+  // shortcut: a sidecar that cannot be read counts as absent, since Asset Sources share no "not found" error.
+  const json = await read(sidecar).then(
+    (bytes) => new TextDecoder().decode(bytes),
+    () => undefined,
+  );
+  if (json !== undefined) {
+    try {
+      given = JSON.parse(json);
+    } catch (e) {
+      throw new Error(`"${sidecar}" is not JSON: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  // Names the Importer for whoever reads the file; the extension already chose it.
+  const { importer: _, ...overrides } = given;
+  const settings = { ...importer.defaults, ...overrides } as S;
+  const problem = importer.settings.check(settings, "");
+  if (problem) {
+    throw new Error(
+      `Import Settings of "${path}" are invalid: ${problem.path} ${problem.message}.`,
+    );
+  }
+
+  const reads: string[] = [];
+  const files: Promise<Uint8Array>[] = [];
+  const ctx: ImportContext<S> = {
+    path,
+    settings,
+    read(file) {
+      const bytes = read(file);
+      // Recorded in call order, so concurrent reads finishing in any order give the same key.
+      reads.push(file);
+      files.push(bytes);
+      return bytes;
+    },
+  };
+  const assets = await importer.import(ctx);
+
+  const hasher = createHasher();
+  const text = (s: string) => hasher.bytes(new TextEncoder().encode(`${s}\n`));
+  text(`${importer.id}@${importer.version}`);
+  text(JSON.stringify(settings));
+  for (const [i, bytes] of (await Promise.all(files)).entries()) {
+    text(reads[i] as string);
+    hasher.bytes(bytes);
+  }
+  return { key: hasher.digest(), reads, settings, assets };
+}
