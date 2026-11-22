@@ -106,6 +106,8 @@ interface State extends JoltPhysics {
   readonly ids: (Jolt.BodyID | undefined)[];
   /** By body index. */
   readonly entities: (Entity | undefined)[];
+  /** By body index: the RigidBody and Collider it was built from. */
+  readonly built: (string | undefined)[];
   readonly handles: Map<Entity, number>;
   /** By body index: the values last applied to or written back from the Physics World. */
   readonly last: Float32Array;
@@ -173,6 +175,13 @@ function objectLayer(s: State, moving: boolean, layers: number, mask: number): n
   }
   return 2 * c + +moving;
 }
+
+/** The values a body is built from, to compare with later ones. */
+const builtFrom = (body: object, collider: object): string =>
+  JSON.stringify([
+    Object.keys(RigidBody.fields).map((k) => body[k as keyof typeof body]),
+    Object.keys(Collider.fields).map((k) => collider[k as keyof typeof collider]),
+  ]);
 
 function shapeOf(
   J: JoltModule,
@@ -297,6 +306,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       joltInterface,
       ids: [],
       entities,
+      built: [],
       handles: new Map(),
       last: new Float32Array(config.maxBodies * LAST),
       kinematic: new Set(),
@@ -365,6 +375,8 @@ const prepare = system(
     gravity: res(Gravity),
     bodies,
     handles: query([write(PhysicsHandle)]),
+    changedBodies: query([read(RigidBody), read(Collider)], { changed: [RigidBody] }),
+    changedColliders: query([read(RigidBody), read(Collider)], { changed: [Collider] }),
     moved: query([read(RigidBody), read(Transform)], { changed: [Transform] }),
     pushed: query([read(RigidBody), read(Velocity)], { changed: [Velocity] }),
     poses: query([read(Transform)]),
@@ -372,14 +384,35 @@ const prepare = system(
     impulses: query([read(RigidBody), write(ExternalImpulse)], { changed: [ExternalImpulse] }),
     fixed: res(FixedTime),
   },
-  ({ s, log, gravity, bodies, handles, moved, pushed, poses, forces, impulses, fixed }) => {
+  ({
+    s,
+    log,
+    gravity,
+    bodies,
+    handles,
+    changedBodies,
+    changedColliders,
+    moved,
+    pushed,
+    poses,
+    forces,
+    impulses,
+    fixed,
+  }) => {
     const J = s.jolt;
     const bi = s.bodyInterface;
     const [gx, gy, gz] = gravity.value;
     s.v.Set(gx, gy, gz);
     s.physicsSystem.SetGravity(s.v);
 
-    for (const entity of s.removed) {
+    // A body built from other values than its components now have is built again.
+    const rebuilt = new Set<Entity>();
+    for (const changed of [changedBodies, changedColliders])
+      changed.forEach((body, collider, e) => {
+        const h = s.handles.get(e);
+        if (h !== undefined && s.built[h & INDEX] !== builtFrom(body, collider)) rebuilt.add(e);
+      });
+    for (const entity of [...s.removed, ...rebuilt]) {
       const handle = s.handles.get(entity);
       if (handle === undefined) continue;
       const index = handle & INDEX;
@@ -387,7 +420,7 @@ const prepare = system(
       bi.RemoveBody(id);
       bi.DestroyBody(id);
       J.destroy(id);
-      s.ids[index] = s.entities[index] = undefined;
+      s.ids[index] = s.entities[index] = s.built[index] = undefined;
       s.handles.delete(entity);
       s.kinematic.delete(entity);
       J.HEAPU8[s.collector.reports + index] = 0;
@@ -405,7 +438,7 @@ const prepare = system(
     created.clear();
     s.removed.clear();
     // Spawning gives both Lifecycle Messages; each Entity is tried once.
-    const added = [...s.added];
+    const added = new Set([...s.added, ...rebuilt]);
     s.added.clear();
     for (const entity of added) {
       if (s.handles.has(entity)) continue;
@@ -473,6 +506,7 @@ const prepare = system(
       const h = id.GetIndexAndSequenceNumber();
       s.ids[index] = new J.BodyID(h);
       s.entities[index] = entity;
+      s.built[index] = builtFrom(body, collider);
       s.handles.set(entity, h);
       J.HEAPU8[s.collector.reports + index] =
         collider.flags & (ColliderFlags.sensor | ColliderFlags.events);

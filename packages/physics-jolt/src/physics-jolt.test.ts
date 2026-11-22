@@ -256,6 +256,24 @@ test("despawning a Rigid Body, or taking its Collider away, removes its body", a
   expect(physicsSystem.GetNumBodies()).toBe(9);
 });
 
+test("changing a Collider or Rigid Body rebuilds its body; touching neither keeps it", async () => {
+  const app = await started(plain);
+  const [box, other] = boxesOverGround(app.world) as [Entity, Entity];
+  for (let i = 0; i < 240; i++) app.step(1 / 60);
+  const handle = app.world.get(other, PhysicsHandle)?.handle;
+
+  app.world.insert(box, Collider, { halfExtents: [1, 1, 1] });
+  for (let i = 0; i < 120; i++) app.step(1 / 60);
+  expect(app.world.get(box, Transform)?.translation[1]).toBeCloseTo(1, 1);
+
+  app.world.insert(box, RigidBody, { kind: "kinematic" });
+  app.world.insert(box, Velocity, { linear: [0, 0, 0] });
+  app.world.insert(box, Transform, { translation: [0, 5, 0] });
+  for (let i = 0; i < 60; i++) app.step(1 / 60);
+  expect(app.world.get(box, Transform)?.translation).toEqual([0, 5, 0]);
+  expect(app.world.get(other, PhysicsHandle)?.handle).toBe(handle);
+});
+
 test("a Rigid Body the Physics World cannot hold gets no body and a warning, and stepping goes on", async () => {
   const app = await started(plain, { maxBodies: 1 });
   const parent = app.world.spawn([Transform]);
