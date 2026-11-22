@@ -86,3 +86,36 @@ test("values stay the same while an Entity moves between Archetypes", () => {
   world.insert(a, Path, { speed: 9 });
   expect(world.get(a, Path)).toEqual(pathOf(9, "idle"));
 });
+
+test("a despawned Entity is rejected even after its index is reused, and indices are reused first in, first out", () => {
+  const world = createWorld(registryOf(Velocity, Player));
+  const [a, b, c] = [world.spawn([Player]), world.spawn([Player]), world.spawn([Player])];
+  world.despawn(b);
+  world.despawn(a);
+  const [d, e, f] = [world.spawn([Player]), world.spawn([Player]), world.spawn([Player])];
+  expect([d, e, f]).toEqual([1 + 2 ** 32, 0 + 2 ** 32, 3]);
+  expect([a, b, c].map((x) => world.alive(x))).toEqual([false, false, true]);
+  expect(world.alive(d)).toBe(true);
+
+  const stale = `Entity ${a} is not alive.`;
+  expect(() => world.get(a, Player)).toThrow(stale);
+  expect(() => world.insert(a, Player)).toThrow(stale);
+  expect(() => world.remove(a, Player)).toThrow(stale);
+  expect(() => world.despawn(a)).toThrow(stale);
+  for (const bogus of [-1, 0.5, 4, Number.NaN, 2 ** 53]) {
+    expect(world.alive(bogus)).toBe(false);
+    expect(() => world.get(bogus, Player)).toThrow(`Entity ${bogus} is not alive.`);
+  }
+});
+
+test("an index whose generation runs out is retired instead of reused", () => {
+  const world = createWorld(registryOf(Player));
+  let e = world.spawn();
+  for (let i = 1; i < 2 ** 21; i++) {
+    world.despawn(e);
+    e = world.spawn();
+  }
+  expect(e).toBe((2 ** 21 - 1) * 2 ** 32);
+  world.despawn(e);
+  expect(world.spawn()).toBe(1);
+});

@@ -55,6 +55,9 @@ export interface World {
   insert<C extends AnyComponent>(e: Entity, ...init: Init<C>): void;
   /** Does nothing if the Entity lacks the Component. */
   remove(e: Entity, c: AnyComponent): void;
+  despawn(e: Entity): void;
+  /** False once despawned, even after its index is reused; the other methods throw for such an Entity. */
+  alive(e: Entity): boolean;
   get<C extends Component>(e: Entity, c: C): ComponentValue<C> | undefined;
   get<T>(e: Entity, c: ObjectComponent<T>): T | undefined;
   /** Iteration order: Archetype creation, then Chunk allocation, then row. */
@@ -141,6 +144,14 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return [locPages[page] as Uint32Array, (index % perLocPage) * LOC];
   };
   let indices = 0;
+  /** Freed indices, reused first in, first out from `head`. */
+  let free: number[] = [];
+  let head = 0;
+  const alive = (e: Entity): boolean => {
+    if (!Number.isSafeInteger(e) || e < 0 || e % INDEX >= indices) return false;
+    const [words, at] = loc(e % INDEX);
+    return words[at] === Math.floor(e / INDEX);
+  };
 
   const chunkTable: ChunkData[] = [];
   const archetypes: ArchetypeData[] = [];
@@ -239,6 +250,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const locate = (e: Entity): Row => {
+    if (!alive(e)) throw new Error(`Entity ${e} is not alive.`);
     const [words, at] = loc(e % INDEX);
     const chunk = chunkTable[words[at + 2] as number] as ChunkData;
     return [archetypes[words[at + 1] as number] as ArchetypeData, chunk, words[at + 3] as number];
@@ -298,7 +310,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     archetypes,
     spawn(...inits) {
       const archetype = archetypeOf(inits.map(([c]) => infoOf(c)));
-      const index = indices++;
+      const index = head < free.length ? (free[head++] as number) : indices++;
+      if (head > 1024 && head * 2 > free.length) {
+        free = free.slice(head);
+        head = 0;
+      }
       const [words, at] = loc(index);
       const row = place(archetype, index + (words[at] as number) * INDEX);
       for (const [c, value] of inits) write(row, c, value);
@@ -316,6 +332,16 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       if (archetype.slots.has(c))
         move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
     },
+    despawn(e) {
+      unplace(locate(e));
+      const index = e % INDEX;
+      const [words, at] = loc(index);
+      const generation = (words[at] as number) + 1;
+      words[at] = generation;
+      // A generation past 21 bits would leave the safe integers, so the index retires.
+      if (generation < 2 ** 21) free.push(index);
+    },
+    alive,
     get: (e: Entity, c: AnyComponent) => read(locate(e), c),
   } as World;
 }
