@@ -1,4 +1,5 @@
 import type {
+  CachedPipeline,
   GpuSession,
   GraphBuffer,
   RenderFeature,
@@ -7,10 +8,16 @@ import type {
 } from "@icicle-engine/gpu";
 import { type CameraView, clipFromWorld } from "../extract/camera.ts";
 import type { SpritePool } from "../extract/sprites.ts";
+import { icicleLibrary, unlitShadingModel } from "../forward-plus/shading-models.ts";
+import { readMaterial } from "../materials/material.ts";
+import type { MaterialPass } from "../materials/material-pass.ts";
+import { snakeCase } from "../materials/material-schema.ts";
+import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
+import type { ShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
-import type { TextureTable } from "../textures/texture-table.ts";
+import { samplerKinds, type TextureTable } from "../textures/texture-table.ts";
 
 declare module "@icicle-engine/gpu" {
   interface PublishedResources {
@@ -29,20 +36,14 @@ declare module "@icicle-engine/gpu" {
   }
 }
 
+/** Draws Sprites in Sort Key order, blending premultiplied over what is behind. */
+export const transparent2dMaterialPass: MaterialPass = { id: "icicle.transparent2d" };
+
 const workgroup = 256;
 
-/**
- * `icicle_sprite` reads the Sprite Pool: `Sprite` is one record, `SpriteView` a View's uniform, and
- * `clip_position` places a corner of a Sprite's quad.
- */
-const spriteLibrary: ShaderLibrary = {
-  name: "icicle_sprite",
-  edition: "2026_pre",
-  modules: {
-    "./lib.wesl": /* wgsl */ `
+const lib = /* wgsl */ `
 const flip_x = 1u;
 const flip_y = 2u;
-const additive = 4u;
 
 struct Sprite {
   transform: mat3x4f,
@@ -66,16 +67,17 @@ fn corner(k: u32) -> vec2f {
   return vec2f(f32(k & 1u), f32(k >> 1u));
 }
 
-fn clip_position(s: Sprite, c: vec2f, clip_from_world: mat4x4f) -> vec4f {
-  let local = vec4f((c - s.anchor) * s.size, 0.0, 1.0);
-  return clip_from_world * vec4f(local * s.transform, 1.0);
+fn world_position(s: Sprite, c: vec2f) -> vec3f {
+  return vec4f((c - s.anchor) * s.size, 0.0, 1.0) * s.transform;
 }
-`,
-    "./cull.wesl": /* wgsl */ `
-import icicle_sprite::Sprite;
-import icicle_sprite::SpriteView;
-import icicle_sprite::clip_position;
-import icicle_sprite::corner;
+
+fn clip_position(s: Sprite, c: vec2f, clip_from_world: mat4x4f) -> vec4f {
+  return clip_from_world * vec4f(world_position(s, c), 1.0);
+}
+`;
+
+const cull = /* wgsl */ `
+import icicle_sprite::{Sprite, SpriteView, clip_position, corner};
 
 struct Segment { first: u32, count: u32 }
 
@@ -86,6 +88,7 @@ struct Segment { first: u32, count: u32 }
 @group(0) @binding(4) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(5) var<storage, read_write> offsets: array<u32>;
 @group(0) @binding(6) var<storage, read_write> draws: array<u32>;
+@group(0) @binding(7) var<storage, read_write> blocks: array<u32>;
 
 const size = ${workgroup}u;
 var<workgroup> scan: array<u32, size>;
@@ -102,73 +105,107 @@ fn in_view(s: Sprite) -> bool {
   return !any(below) && !any(above);
 }
 
-@if(icicle_tier_t0) fn first_instance(first: u32) -> u32 { return 0u; }
-@else fn first_instance(first: u32) -> u32 { return first; }
-
-// One workgroup walks the sorted slots a block at a time; a prefix sum over each block packs the
-// visible ones in the same order.
-@compute @workgroup_size(size) fn main(@builtin(local_invocation_index) t: u32) {
-  var total = 0u;
-  for (var start = 0u; start < view.count; start += size) {
-    let i = start + t;
-    var keep = 0u;
-    if (i < view.count && in_view(sprites[sorted[i]])) { keep = 1u; }
-    scan[t] = keep;
+// The workgroup's inclusive prefix sum of value; scan holds every invocation's afterwards.
+fn workgroup_scan(t: u32, value: u32) -> u32 {
+  scan[t] = value;
+  workgroupBarrier();
+  for (var d = 1u; d < size; d <<= 1u) {
+    var add = 0u;
+    if (t >= d) { add = scan[t - d]; }
     workgroupBarrier();
-    for (var d = 1u; d < size; d <<= 1u) {
-      var add = 0u;
-      if (t >= d) { add = scan[t - d]; }
-      workgroupBarrier();
-      scan[t] += add;
-      workgroupBarrier();
-    }
-    let at = total + scan[t] - keep;
-    if (i < view.count) {
-      offsets[i] = at;
-      if (keep == 1u) { visible[at] = sorted[i]; }
-    }
+    scan[t] += add;
+    workgroupBarrier();
+  }
+  return scan[t];
+}
+
+// Each block of sorted slots: how many are visible up to each slot, and in the whole block.
+@compute @workgroup_size(size) fn mark(
+  @builtin(workgroup_id) block: vec3u,
+  @builtin(local_invocation_index) t: u32,
+) {
+  let i = block.x * size + t;
+  var keep = 0u;
+  if (i < view.count && in_view(sprites[sorted[i]])) { keep = 1u; }
+  let counted = workgroup_scan(t, keep);
+  if (i < view.count) { offsets[i] = counted; }
+  if (t == size - 1u) { blocks[block.x] = counted; }
+}
+
+// Turns block totals into each block's first visible index, and writes the total after the last slot.
+@compute @workgroup_size(size) fn scan_blocks(@builtin(local_invocation_index) t: u32) {
+  let n = (view.count + size - 1u) / size;
+  var total = 0u;
+  for (var start = 0u; start < n; start += size) {
+    let b = start + t;
+    var value = 0u;
+    if (b < n) { value = blocks[b]; }
+    let counted = workgroup_scan(t, value);
+    if (b < n) { blocks[b] = total + counted - value; }
     total += scan[size - 1u];
     workgroupBarrier();
   }
   if (t == 0u) { offsets[view.count] = total; }
-  storageBarrier();
-  let bases = (view.segments * 4u + 63u) / 64u * 64u;
-  for (var s = t; s < view.segments; s += size) {
-    let first = offsets[segments[s].first];
-    draws[4u * s] = 6u;
-    draws[4u * s + 1u] = offsets[segments[s].first + segments[s].count] - first;
-    draws[4u * s + 2u] = 0u;
-    draws[4u * s + 3u] = first_instance(first);
-    draws[bases + 64u * s] = first;
-  }
 }
-`,
-    "./draw.wesl": /* wgsl */ `
-import icicle_sprite::Sprite;
-import icicle_sprite::SpriteView;
-import icicle_sprite::additive;
-import icicle_sprite::clip_position;
-import icicle_sprite::corner;
-import icicle_sprite::flip_x;
-import icicle_sprite::flip_y;
+
+// Packs each block's visible slots after those of the blocks before it, keeping their order.
+@compute @workgroup_size(size) fn pack(
+  @builtin(workgroup_id) block: vec3u,
+  @builtin(local_invocation_index) t: u32,
+) {
+  let i = block.x * size + t;
+  var counted = 0u;
+  if (i < view.count) { counted = offsets[i]; }
+  scan[t] = counted;
+  workgroupBarrier();
+  if (i >= view.count) { return; }
+  var before = 0u;
+  if (t > 0u) { before = scan[t - 1u]; }
+  let at = blocks[block.x] + before;
+  offsets[i] = at;
+  if (counted > before) { visible[at] = sorted[i]; }
+}
+
+@if(icicle_tier_t0) fn first_instance(first: u32) -> u32 { return 0u; }
+@else fn first_instance(first: u32) -> u32 { return first; }
+
+// One indirect draw per segment, then each segment's first visible index at its T0 offset.
+@compute @workgroup_size(size) fn write_draws(@builtin(global_invocation_id) id: vec3u) {
+  let s = id.x;
+  if (s >= view.segments) { return; }
+  let first = offsets[segments[s].first];
+  draws[4u * s] = 6u;
+  draws[4u * s + 1u] = offsets[segments[s].first + segments[s].count] - first;
+  draws[4u * s + 2u] = 0u;
+  draws[4u * s + 3u] = first_instance(first);
+  let bases = (view.segments * 4u + 63u) / 64u * 64u;
+  draws[bases + 64u * s] = first;
+}
+`;
+
+const draw = /* wgsl */ `
+import icicle_sprite::{Sprite, SpriteView, corner, flip_x, flip_y, world_position};
 import icicle_texture::sample;
+import icicle::shading::SurfaceInput;
 
 @group(1) @binding(0) var<storage, read> sprites: array<Sprite>;
 @group(1) @binding(1) var<storage, read> visible: array<u32>;
 @group(1) @binding(2) var<uniform> view: SpriteView;
+@group(1) @binding(3) var<storage, read> materials: array<vec4u>;
 @if(icicle_tier_t0) @group(2) @binding(0) var<uniform> segment_base: u32;
 
 // T1 and up start the instance index at the segment's base; T0 passes the base in a uniform.
 @if(icicle_tier_t0) fn base() -> u32 { return segment_base; }
 @else fn base() -> u32 { return 0u; }
 
-struct Out {
+struct Varyings {
   @builtin(position) position: vec4f,
-  @location(0) uv: vec2f,
-  @location(1) @interpolate(flat) slot: u32,
+  @location(0) world: vec3f,
+  @location(1) uv: vec2f,
+  @location(2) @interpolate(flat) slot: u32,
 }
 
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Out {
+fn vertex(v: u32, i: u32) -> Varyings {
   var quad = array(0u, 1u, 2u, 2u, 1u, 3u);
   let slot = visible[base() + i];
   let s = sprites[slot];
@@ -176,18 +213,71 @@ struct Out {
   var uv = vec2f(c.x, 1.0 - c.y);
   if ((s.flags & flip_x) != 0u) { uv.x = 1.0 - uv.x; }
   if ((s.flags & flip_y) != 0u) { uv.y = 1.0 - uv.y; }
-  return Out(clip_position(s, c, view.clip_from_world), s.rect.xy + uv * s.rect.zw, slot);
+  let world = world_position(s, c);
+  return Varyings(view.clip_from_world * vec4f(world, 1.0), world, s.rect.xy + uv * s.rect.zw, slot);
 }
 
-// Premultiplied; an additive Sprite writes alpha 0, so the over blend adds it.
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+/** The Sprite's texel times its tint is the color; the quad's normal faces the viewer. */
+fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
   let s = sprites[in.slot];
-  let c = sample(s.texture, in.uv, dpdx(in.uv), dpdy(in.uv)) * s.color;
-  return vec4f(c.rgb * c.a, select(c.a, 0.0, (s.flags & additive) != 0u));
+  let ddx = dpdx(in.uv);
+  let ddy = dpdy(in.uv);
+  let n = normalize(vec4f(0.0, 0.0, 1.0, 0.0) * s.transform);
+  let t = normalize(vec4f(1.0, 0.0, 0.0, 0.0) * s.transform);
+  let color = sample(s.texture, in.uv, ddx, ddy) * s.color;
+  return SurfaceInput(in.world, select(-n, n, front), vec4f(t, 1.0), in.uv, ddx, ddy, color, in.slot, front);
 }
-`,
-  },
-};
+`;
+
+// Each entry module starts with `import <Shading Model module> as model;` and `import <params library> as params;`.
+const entry = /* wgsl */ `
+import icicle_sprite::draw::{sprites, materials, vertex, surface_input, Varyings};
+import icicle_material_table::header;
+import icicle::shading::SurfaceInput;
+import icicle::gi::set_hemisphere;
+
+@if(icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {
+  let h = header(&materials, material);
+  if (model::coverage(params::load(&materials, h.params), input) < h.alpha_cutoff) { discard; }
+}
+@if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  return vertex(v, i);
+}
+
+// Premultiplied; an additive Material writes alpha 0, so the over blend adds it.
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let input = surface_input(in, front);
+  let material = sprites[in.slot].material;
+  alpha_test(input, material);
+  let h = header(&materials, material);
+  let s = model::surface(params::load(&materials, h.params), input);
+  // No light reaches 2D yet: an even white sky and ground light every Shading Model alike.
+  set_hemisphere(vec3f(1.0), vec3f(1.0));
+  let c = model::resolve(s, model::indirect(s, input.normal), input.normal);
+  return vec4f(c.rgb * c.a, select(c.a, 0.0, h.additive));
+}
+`;
+
+const passName = "transparent2d";
+
+/**
+ * `icicle_sprite` reads the Sprite Pool: `Sprite` is one record, `SpriteView` a View's uniform,
+ * `cull` the culling kernels, `draw` what the `transparent2d` entry module of each Shading Model shares.
+ */
+function spriteLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
+  const modules: Record<string, string> = {
+    "./lib.wesl": lib,
+    "./cull.wesl": cull,
+    "./draw.wesl": draw,
+  };
+  for (const model of models) {
+    modules[`./${passName}/${snakeCase(model.id)}.wesl`] =
+      `import ${model.shader.module} as model;\nimport ${model.params.name} as params;\n${entry}`;
+  }
+  return { name: "icicle_sprite", edition: "2026_pre", modules };
+}
 
 /** The default 2D Render Path: cull, draw the Sprites, then tonemap and composite. */
 export const path2d: RenderPath = {
@@ -197,58 +287,172 @@ export const path2d: RenderPath = {
 
 export interface Path2dOptions {
   readonly session: GpuSession;
+  /** Its Draw Bucket hook is set to the path's Material Table. */
   readonly pool: SpritePool;
   readonly views: { readonly views: readonly CameraView[] };
   /** Built with `bindGroup: 0`. */
   readonly pages: TexturePages;
   readonly textures: TextureTable;
+  /** The Shading Models Sprite Materials may use besides `icicle.unlit`. */
+  readonly models?: Iterable<ShadingModel>;
+}
+
+export interface Path2d {
+  /** The Material Table `Sprite.material` indexes; slot 0 holds the default `icicle.unlit` Material. */
+  readonly materials: MaterialTable;
+  /** Every feature of `icicle.2d` except `icicle.tonemap`, which Render Paths share. */
+  readonly features: readonly RenderFeature[];
 }
 
 /** Byte offset of the segment bases in `icicle.spriteDraws`, after the indirect draws. */
 const basesAt = (segments: number): number => Math.ceil((16 * segments) / 256) * 256;
 
+const vertexStage = 1;
+const fragmentStage = 2;
+const computeStage = 4;
+
 /**
- * The Render Features of `icicle.2d` apart from `icicle.tonemap`: `icicle.spritePool` uploads the
+ * The default 2D Render Path's Material Table and Render Features: `icicle.spritePool` uploads the
  * Sprite Pool once a frame, `icicle.sprite.cull` packs each View's visible Sprites in draw order and
- * writes one indirect draw per segment, and `icicle.transparent2d` draws them into the View's
- * `icicle.sceneColor`, one draw per segment.
+ * writes one indirect draw per segment, and `icicle.transparent2d` draws each segment with its Draw
+ * Bucket's pipeline into the View's `icicle.sceneColor`.
  */
-export function path2dFeatures({
+export function createPath2d({
   session,
   pool,
   views,
   pages,
   textures,
-}: Path2dOptions): RenderFeature[] {
+  models = [],
+}: Path2dOptions): Path2d {
   const { device, tier } = session;
+  const byId = new Map<string, ShadingModel>();
+  for (const model of [unlitShadingModel, ...models]) byId.set(model.id, model);
+  const materials = new MaterialTable({
+    models: byId.values(),
+    passes: [transparent2dMaterialPass],
+    textures,
+  });
+  materials.add(readMaterial({ shadingModel: "icicle.unlit@1" }, [unlitShadingModel]));
+  pool.drawBucket = (material) => materials.drawBucketOf(material, 0) ?? -1;
+
   const libraries = new ShaderLibraries();
-  libraries.register(pages.library);
-  libraries.register(spriteLibrary);
-  const cull = session.pipelines.compute(`icicle.sprite.cull/${tier}`, {
-    shader: () => libraries.link({ root: "icicle_sprite::cull", tier }),
-    descriptor: { layout: "auto" },
+  for (const library of [
+    icicleLibrary,
+    materialTableLibrary,
+    pages.library,
+    spriteLibrary(byId.values()),
+    ...[...byId.values()].flatMap((m) => [m.params, m.shader.library]),
+  ]) {
+    libraries.register(library);
+  }
+  const link = (root: string, conditions: Record<string, boolean> = {}) =>
+    libraries.link({ root, tier, features: device.features, conditions });
+
+  const storage = (binding: number, visibility: number): GPUBindGroupLayoutEntry => ({
+    binding,
+    visibility,
+    buffer: { type: "read-only-storage" },
   });
+  const cullLayout = device.createBindGroupLayout({
+    label: "icicle.sprite.cull",
+    entries: [
+      ...[0, 1, 2].map((b) => storage(b, computeStage)),
+      { binding: 3, visibility: computeStage, buffer: { type: "uniform" } },
+      ...[4, 5, 6, 7].map((binding) => ({
+        binding,
+        visibility: computeStage,
+        buffer: { type: "storage" as const },
+      })),
+    ],
+  });
+  const pagesLayout = device.createBindGroupLayout({
+    label: "icicle.transparent2d.texturePages",
+    entries: [
+      storage(0, fragmentStage),
+      ...samplerKinds.map((_, i) => ({
+        binding: 1 + i,
+        visibility: fragmentStage,
+        sampler: { type: "filtering" as const },
+      })),
+      ...pages.groups.map((_, i) => ({
+        binding: 1 + samplerKinds.length + i,
+        visibility: fragmentStage,
+        texture: { sampleType: "float" as const, viewDimension: "2d-array" as const },
+      })),
+    ],
+  });
+  const spritesLayout = device.createBindGroupLayout({
+    label: "icicle.transparent2d.sprites",
+    entries: [
+      storage(0, vertexStage | fragmentStage),
+      storage(1, vertexStage),
+      { binding: 2, visibility: vertexStage, buffer: { type: "uniform" } },
+      storage(3, fragmentStage),
+    ],
+  });
+  const baseLayout = device.createBindGroupLayout({
+    label: "icicle.transparent2d.segmentBase",
+    entries: [{ binding: 0, visibility: vertexStage, buffer: { type: "uniform" } }],
+  });
+  const drawLayout = device.createPipelineLayout({
+    bindGroupLayouts: [pagesLayout, spritesLayout, ...(tier === "T0" ? [baseLayout] : [])],
+  });
+
+  const culling = ["mark", "scan_blocks", "pack", "write_draws"].map((entryPoint) =>
+    session.pipelines.compute(`icicle.sprite.cull/${entryPoint}/${tier}`, {
+      shader: () => link("icicle_sprite::cull"),
+      descriptor: {
+        layout: device.createPipelineLayout({ bindGroupLayouts: [cullLayout] }),
+        compute: { entryPoint },
+      },
+    }),
+  );
+
   const over: GPUBlendComponent = { srcFactor: "one", dstFactor: "one-minus-src-alpha" };
-  const draw = session.pipelines.render(`icicle.transparent2d/${tier}`, {
-    shader: () => libraries.link({ root: "icicle_sprite::draw", tier }),
-    descriptor: {
-      layout: "auto",
-      vertex: {},
-      fragment: { targets: [{ format: "rgba16float", blend: { color: over, alpha: over } }] },
-    },
-  });
+  const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
+  /** The pipeline of a Draw Bucket number, requested on first use; nothing for no Draw Bucket. */
+  function pipelineOf(bucket: number): CachedPipeline<GPURenderPipeline> | undefined {
+    const key = materials.drawBuckets[bucket];
+    if (key === undefined) return undefined;
+    let cached = pipelines.get(key);
+    if (cached) return cached;
+    const [, program = "", state = ""] = key.split("/");
+    const [modelId = "", ...on] = program.split("+");
+    const model = byId.get(modelId) as ShadingModel;
+    const conditions: Record<string, boolean> = { icicle_alpha_mask: state.startsWith("mask") };
+    for (const name of model.switches) {
+      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = on.includes(name);
+    }
+    // Sprites draw both faces whatever the Material says, so a mirrored Sprite stays visible.
+    cached = session.pipelines.render(`${key}/${tier}`, {
+      shader: () => link(`icicle_sprite::${passName}::${snakeCase(model.id)}`, conditions),
+      descriptor: {
+        label: key,
+        layout: drawLayout,
+        vertex: { entryPoint: "vs" },
+        fragment: {
+          entryPoint: "fs",
+          targets: [{ format: "rgba16float", blend: { color: over, alpha: over } }],
+        },
+      },
+    });
+    pipelines.set(key, cached);
+    return cached;
+  }
+
   const viewOf = (context: ViewContext): CameraView => {
     const view = views.views.find((v) => v.id === context.id);
     if (!view) throw new Error(`View "${context.id}" is not in the extracted View list`);
     return view;
   };
-  const bind = (pipeline: GPUPipelineBase, group: number, buffers: readonly GPUBufferBinding[]) =>
+  const bind = (layout: GPUBindGroupLayout, buffers: readonly GPUBufferBinding[]) =>
     device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(group),
+      layout,
       entries: buffers.map((resource, binding) => ({ binding, resource })),
     });
 
-  return [
+  const features: RenderFeature[] = [
     {
       id: "icicle.spritePool",
       scope: "frame",
@@ -267,9 +471,11 @@ export function path2dFeatures({
         const view = viewOf(context);
         const count = pool.sorted.slots.length;
         const segments = pool.sorted.segments.length;
+        const blockCount = Math.ceil(count / workgroup);
         const uniform = graph.createBuffer("spriteView", { size: 80 });
         const visible = graph.createBuffer("visibleSprites", { size: 4 * Math.max(1, count) });
         const offsets = graph.createBuffer("spriteOffsets", { size: 4 * (count + 1) });
+        const blocks = graph.createBuffer("spriteBlocks", { size: 4 * Math.max(1, blockCount) });
         const draws = graph.createBuffer("spriteDraws", {
           size: basesAt(segments) + 256 * Math.max(1, segments),
         });
@@ -295,23 +501,31 @@ export function path2dFeatures({
               [visible, "storage"],
               [offsets, "storage"],
               [draws, "storage"],
+              [blocks, "storage"],
             ],
           },
           (pass, resources) => {
-            const { pipeline } = cull;
-            if (!pipeline || segments === 0) return;
-            pass.setPipeline(pipeline);
+            const [mark, scan, packing, writeDraws] = culling.map((c) => c.pipeline);
+            if (!mark || !scan || !packing || !writeDraws || segments === 0) return;
             pass.setBindGroup(
               0,
               bind(
-                pipeline,
-                0,
-                [records, sorted, segmentTable, uniform, visible, offsets, draws].map((h) => ({
-                  buffer: resources.buffer(h),
-                })),
+                cullLayout,
+                [records, sorted, segmentTable, uniform, visible, offsets, draws, blocks].map(
+                  (h) => ({ buffer: resources.buffer(h) }),
+                ),
               ),
             );
-            pass.dispatchWorkgroups(1);
+            const steps = [
+              [mark, blockCount],
+              [scan, 1],
+              [packing, blockCount],
+              [writeDraws, Math.ceil(segments / workgroup)],
+            ] as const;
+            for (const [pipeline, workgroups] of steps) {
+              pass.setPipeline(pipeline);
+              pass.dispatchWorkgroups(workgroups);
+            }
           },
         );
         graph.publish("icicle.visibleSprites", visible);
@@ -324,7 +538,9 @@ export function path2dFeatures({
       publishes: ["icicle.sceneColor"],
       setup(graph, context) {
         const view = viewOf(context);
-        const segments = pool.sorted.segments.length;
+        const segments = pool.sorted.segments;
+        // Pipelines are requested as soon as a segment needs them, not when first drawn.
+        const drawn = segments.map((s) => pipelineOf(s.bucket));
         const color = graph.createTexture("sceneColor", {
           format: "rgba16float",
           size: [view.viewport[2], view.viewport[3]],
@@ -334,6 +550,7 @@ export function path2dFeatures({
         const visible = graph.published("icicle.visibleSprites");
         const draws = graph.published("icicle.spriteDraws");
         const uniform = graph.published("icicle.spriteView");
+        const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
         const table = textures.upload(session);
         graph.rasterPass(
           "sprites",
@@ -343,37 +560,39 @@ export function path2dFeatures({
               [records, "storage"],
               [visible, "storage"],
               [uniform, "uniform"],
+              [materialBuffer, "storage"],
               [draws, "indirect"],
               ...(tier === "T0" ? [[draws, "uniform"] as const] : []),
             ],
           },
           (pass, resources) => {
-            const { pipeline } = draw;
-            if (!pipeline || !cull.pipeline || segments === 0) return;
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(0, pages.bindGroup(pipeline.getBindGroupLayout(0), table));
+            if (culling.some((c) => !c.pipeline)) return;
+            pass.setBindGroup(0, pages.bindGroup(pagesLayout, table));
             pass.setBindGroup(
               1,
               bind(
-                pipeline,
-                1,
-                [records, visible, uniform].map((h) => ({ buffer: resources.buffer(h) })),
+                spritesLayout,
+                [records, visible, uniform, materialBuffer].map((h) => ({
+                  buffer: resources.buffer(h),
+                })),
               ),
             );
             const args = resources.buffer(draws);
-            if (tier !== "T0") {
-              session.multiDrawIndirect(pass, args, 0, segments);
-              return;
-            }
-            for (let s = 0; s < segments; s++) {
-              const offset = basesAt(segments) + 256 * s;
-              pass.setBindGroup(2, bind(pipeline, 2, [{ buffer: args, offset, size: 4 }]));
+            drawn.forEach((cached, s) => {
+              const pipeline = cached?.pipeline;
+              if (!pipeline) return;
+              pass.setPipeline(pipeline);
+              if (tier === "T0") {
+                const offset = basesAt(segments.length) + 256 * s;
+                pass.setBindGroup(2, bind(baseLayout, [{ buffer: args, offset, size: 4 }]));
+              }
               pass.drawIndirect(args, 16 * s);
-            }
+            });
           },
         );
         graph.publish("icicle.sceneColor", color);
       },
     },
   ];
+  return { materials, features };
 }

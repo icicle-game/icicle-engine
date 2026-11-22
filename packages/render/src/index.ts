@@ -44,7 +44,13 @@ export {
 } from "./extract/sprites.ts";
 export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
 export { compositeFeature } from "./features/composite.ts";
-export { type Path2dOptions, path2d, path2dFeatures } from "./features/path-2d.ts";
+export {
+  createPath2d,
+  type Path2d,
+  type Path2dOptions,
+  path2d,
+  transparent2dMaterialPass,
+} from "./features/path-2d.ts";
 export {
   type CompiledDrawBucket,
   compileMaterialPasses,

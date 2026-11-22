@@ -88,6 +88,12 @@ export class MaterialTable {
     return [...this.#bucketNumbers.keys()];
   }
 
+  /** The Draw Bucket number of the Material in `slot` in the pass at index `pass` of `passes`; nothing when it takes no part there or the slot is empty. */
+  drawBucketOf(slot: number, pass: number): number | undefined {
+    const bucket = this.#slots[slot]?.buckets[pass];
+    return bucket === noDrawBucket ? undefined : bucket;
+  }
+
   /** Stores a Material and returns its slot, which stays the same until `remove`. */
   add(material: Material): number {
     const slot = this.#free.pop() ?? this.#slots.length;

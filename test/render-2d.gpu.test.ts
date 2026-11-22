@@ -1,15 +1,19 @@
 import { fileURLToPath } from "node:url";
-import { createApp, type Init, Transform, type World } from "@icicle-engine/core";
+import { createApp, type Init, Transform, vec3f, type World } from "@icicle-engine/core";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import {
   camera2d,
   compositeFeature,
+  createPath2d,
+  defineShadingModel,
+  type MaterialTable,
   Projection,
   path2d,
-  path2dFeatures,
   RenderViews,
   RenderViewsPlugin,
+  readMaterial,
+  type ShadingModel,
   Sorting,
   SortingLayers,
   Sprite,
@@ -17,6 +21,7 @@ import {
   SpritePool,
   TexturePages,
   TextureTable,
+  unlitShadingModel,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 
@@ -28,10 +33,19 @@ interface Rendered {
   readonly draws: number;
 }
 
+interface Scene {
+  readonly world: World;
+  /** The 2D Material Table; slot 0 holds the default `icicle.unlit` Material. */
+  readonly materials: MaterialTable;
+  /** The Texture Handle of a 2x2 checker. */
+  readonly checker: number;
+}
+
 /** Renders one Step of `scene` through `icicle.2d` onto a 64x64 target, 10 pixels per meter. */
 async function render2d(
   tier: CapabilityTier,
-  scene: (world: World, pool: SpritePool, checker: number) => void,
+  scene: (scene: Scene) => void,
+  models: readonly ShadingModel[] = [],
 ): Promise<Rendered> {
   const session = await createGpuSession(navigator.gpu, { tier });
   const { device } = session;
@@ -71,14 +85,12 @@ async function render2d(
   const [camera, projection] = camera2d({ clearColor: [0.02, 0.02, 0.05, 1] });
   world.spawn(camera, [Projection, { ...projection[1], pixelsPerUnit: 10 }]);
   const pool = world.resource(SpritePool) as SpritePool;
-  scene(world, pool, textures.handleOf("checker"));
+  const { materials, features } = createPath2d({ session, pool, views, pages, textures, models });
+  scene({ world, materials, checker: textures.handleOf("checker") });
   app.step(0);
 
   const graph = createRenderGraph(session, {
-    features: [
-      ...path2dFeatures({ session, pool, views, pages, textures }),
-      compositeFeature(session, views),
-    ],
+    features: [...features, compositeFeature(session, views)],
   });
   graph.render(views.views);
   await session.pipelines.ready();
@@ -117,7 +129,12 @@ const at = (x: number, y: number, z = 0): Init<typeof Transform> => [
  * order, a sprite off screen in the middle of the draw order, half-transparent and additive
  * sprites, and a textured sprite on a UI layer that draws on top though it is farthest back in z.
  */
-function layeredScene(world: World, _: SpritePool, checker: number): void {
+function layeredScene({ world, materials, checker }: Scene): void {
+  const additive = materials.add(
+    readMaterial({ shadingModel: "icicle.unlit@1", renderState: { additive: true } }, [
+      unlitShadingModel,
+    ]),
+  );
   world.insertResource(SortingLayers, [
     { name: "ground", axis: [0, -1, 0] },
     { name: "ui", axis: [0, 0, 1] },
@@ -126,22 +143,22 @@ function layeredScene(world: World, _: SpritePool, checker: number): void {
   const quad = (
     color: [number, number, number, number],
     size = 2,
-    flags = 0,
-  ): Init<typeof Sprite> => [Sprite, { color, size: [size, size], flags }];
+    material = 0,
+  ): Init<typeof Sprite> => [Sprite, { color, size: [size, size], material }];
   world.spawn(quad([0, 0, 1, 1]), at(0.5, -0.5), ground());
   world.spawn(quad([1, 0, 0, 1]), at(-0.5, 0.5), ground());
   world.spawn(quad([1, 1, 1, 1]), at(100, 0.2), ground());
   world.spawn(quad([0, 1, 0, 1]), at(0, 0), ground());
   world.spawn(quad([1, 1, 0, 1]), at(-0.8, -0.8), ground(-1));
   world.spawn(quad([0.5, 0, 0.5, 0.5], 1.5), at(-2, -2), ground());
-  world.spawn(quad([0.5, 0.5, 0.5, 1], 1.5, 4), at(1, -1.8), ground());
+  world.spawn(quad([0.5, 0.5, 0.5, 1], 1.5, additive), at(1, -1.8), ground());
   world.spawn([Sprite, { texture: checker, size: [1.5, 1.5] }], at(1.5, 1.5, -5), [
     Sorting,
     { layer: 1, order: 0 },
   ]);
 }
 
-test("icicle.2d interleaves Sorting Layers and y order, blending premultiplied and additive Sprites in one draw", async () => {
+test("icicle.2d interleaves Sorting Layers and y order, blending premultiplied Sprites and those of an additive Material in one draw", async () => {
   const { image, draws } = await render2d("T1", layeredScene);
   const result = await expectGolden(
     image,
@@ -152,19 +169,72 @@ test("icicle.2d interleaves Sorting Layers and y order, blending premultiplied a
   expect(draws).toBe(1);
 });
 
+const acme = {
+  name: "acme",
+  edition: "2026_pre",
+  modules: {
+    "./mono.wesl": /* wgsl */ `
+import acme_mono_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+struct Surface { color: vec4f }
+fn surface(p: Params, i: SurfaceInput) -> Surface {
+  return Surface(vec4f(p.ink * dot(i.color.rgb, vec3f(0.2126, 0.7152, 0.0722)), i.color.a));
+}
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return s.color; }
+`,
+  },
+};
+
+/** Inks the luminance of the Sprite's texel times its tint. */
+const mono = defineShadingModel({
+  id: "acme.mono",
+  version: 1,
+  shader: { library: acme, module: "acme::mono" },
+  schema: { ink: vec3f },
+});
+
+const monoMaterial = (materials: MaterialTable, ink: [number, number, number]): number =>
+  materials.add(readMaterial({ shadingModel: "acme.mono@1", params: { ink } }, [mono]));
+
+test("Sprites of two Shading Models interleaved in draw order each shade by their own model, one draw per run", async () => {
+  const { image, draws } = await render2d(
+    "T1",
+    ({ world, materials, checker }) => {
+      const cyan = monoMaterial(materials, [0, 1, 1]);
+      world.spawn([Sprite, { color: [1, 0, 0, 1], size: [3, 3] }], at(-1, 0, 0));
+      world.spawn([Sprite, { texture: checker, size: [3, 3], material: cyan }], at(0, 0, 1));
+      world.spawn([Sprite, { color: [0, 0, 1, 0.5], size: [2, 2] }], at(1, 0.5, 2));
+      world.spawn(
+        [Sprite, { color: [1, 1, 0, 1], size: [1.5, 1.5], material: cyan }],
+        at(1.5, -1.5, 3),
+      );
+    },
+    [mono],
+  );
+  const result = await expectGolden(
+    image,
+    fileURLToPath(new URL("golden/render-2d-shading-models.png", import.meta.url)),
+    { threshold: 2 / 255 },
+  );
+  expect(result.status).toMatch(/match|updated/);
+  expect(draws).toBe(4);
+});
+
 test("forced T0 draws what T1 draws, segment by segment, across more Sprites than one workgroup culls at once", async () => {
-  // 300 Sprites in a 20x15 grid, half of it off screen, in runs of two Draw Buckets.
-  const grid = (world: World, pool: SpritePool) => {
-    pool.drawBucket = (material) => material;
+  // 300 Sprites in a 20x15 grid, half of it off screen, in runs of two Shading Models.
+  const grid = ({ world, materials }: Scene) => {
+    const inked = [0, monoMaterial(materials, [1, 0.5, 0])];
     for (let i = 0; i < 300; i++) {
       const [x, y] = [(i % 20) * 0.5 - 3, Math.floor(i / 20) * 0.5 - 3];
       const color: [number, number, number, number] = [x / 6 + 0.5, y / 6 + 0.5, (i % 7) / 7, 0.75];
-      const material = Math.floor(i / 40) % 2;
+      const material = inked[Math.floor(i / 40) % 2] as number;
       world.spawn([Sprite, { color, size: [0.6, 0.6], material }], at(x, y, i));
     }
   };
-  const t1 = await render2d("T1", grid);
-  const t0 = await render2d("T0", grid);
+  const t1 = await render2d("T1", grid, [mono]);
+  const t0 = await render2d("T0", grid, [mono]);
   expect([t0.draws, t1.draws]).toEqual([8, 8]);
   const colors = new Set(new Uint32Array(t1.image.data.buffer));
   expect(colors.size).toBeGreaterThan(100);
