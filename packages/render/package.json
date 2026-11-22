@@ -1,0 +1,16 @@
+{
+  "name": "@icicle-engine/render",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@icicle-engine/gpu": "workspace:^",
+    "wesl": "catalog:"
+  },
+  "devDependencies": {
+    "vitest": "catalog:"
+  }
+}
