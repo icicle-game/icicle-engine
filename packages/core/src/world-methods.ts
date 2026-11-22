@@ -125,7 +125,12 @@ function decodeJson(
     );
   } catch (e) {
     if (!(e instanceof SceneError)) throw e;
-    throw invalid(e.path, e.message.slice(e.path.length + 1));
+    const { path: at, hint, candidates } = e;
+    throw new IcicleError(
+      "icicle.invalid_params",
+      `Invalid params: "${at}" ${e.message.slice(at.length + 1)}.`,
+      { path: at, ...(hint !== undefined && { hint }), ...(candidates && { candidates }) },
+    );
   }
 }
 

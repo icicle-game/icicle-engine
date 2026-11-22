@@ -517,7 +517,13 @@ export function decodeFields(
       return assetOf(v, at);
     }
     if (Array.isArray(json.enum)) {
-      return json.enum.includes(v as JsonValue) ? v : fail(at, `must be one of ${json.enum}`);
+      const values = json.enum.map(String);
+      return json.enum.includes(v as JsonValue)
+        ? v
+        : fail(at, `must be one of ${json.enum}`, {
+            candidates: closest(String(v), values),
+            hint: `Its values are ${values.join(", ")}.`,
+          });
     }
     // A fixed-length string holds as many UTF-8 bytes as the field's size.
     if (json.type === "string") {
@@ -531,9 +537,12 @@ export function decodeFields(
           (v as number) >= (json.minimum as number) &&
           (v as number) <= (json.maximum as number)
         : typeof v === "number" && Number.isFinite(v);
-    return ok
-      ? v
-      : fail(at, `must be ${json.type === "integer" ? "an integer in range" : "a number"}`);
+    if (ok) return v;
+    return json.type === "integer"
+      ? fail(at, "must be an integer in range", {
+          hint: `It is an integer from ${json.minimum} to ${json.maximum}.`,
+        })
+      : fail(at, "must be a number");
   };
   const leaves = (f: Field<unknown>, v: unknown, at: string): unknown => {
     const { of } = f;

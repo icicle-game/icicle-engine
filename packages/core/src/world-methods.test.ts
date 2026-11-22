@@ -260,6 +260,33 @@ test("values are checked before the World changes, with the path to the bad fiel
   expect(await client.call("world.hash")).toEqual(before);
 });
 
+test("a bad field fails with its path, and the field names, values or range that would fit", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "game.Health": { hp: 1 }, "game.Mood": {} },
+  });
+  const fail = (params: object) =>
+    client.call("world.mutate_components", { entity, ...params }).catch((e: IcicleError) => e);
+
+  expect(await fail({ components: { "game.Health": { hpp: 2 } } })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Health.hpp",
+    candidates: ["hp"],
+    hint: "Its fields are hp, max.",
+  });
+  expect(await fail({ components: { "game.Mood": { mood: "clam" } } })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Mood.mood",
+    candidates: ["calm"],
+    hint: "Its values are calm, angry.",
+  });
+  expect(await fail({ components: { "game.Health": { max: -1 } } })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Health.max",
+    hint: "It is an integer from 0 to 4294967295.",
+  });
+});
+
 test("a fixed-length string field reads and writes as its text; one longer than its bytes fails at its path", async () => {
   const { client } = connect();
   const { entity } = await client.call("world.spawn_entity", {
