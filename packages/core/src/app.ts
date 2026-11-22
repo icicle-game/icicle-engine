@@ -191,6 +191,10 @@ export function createApp(options: AppOptions): App {
   const now = host.now?.bind(host);
   let scheduleMs: Record<string, number> = {};
   let systemMs: Record<string, number> = {};
+  const advanceTick = (): void => {
+    world.tick = (world.tick + 1) >>> 0;
+    if (world.tick % CLAMP_EVERY === 0) clampTicks(world);
+  };
   // The Single-Thread Executor: Systems one by one in linear order.
   const run = (id: string): void => {
     const { systems, buffers } = runs.get(id) ?? { systems: [], buffers: [] };
@@ -198,8 +202,7 @@ export function createApp(options: AppOptions): App {
       for (const buffer of buffers) buffer.replay(world);
     };
     for (const { system, exclusive, params } of systems) {
-      world.tick = (world.tick + 1) >>> 0;
-      if (world.tick % CLAMP_EVERY === 0) clampTicks(world);
+      advanceTick();
       if (exclusive) sync();
       if (!now) system.run(params());
       else {
@@ -209,6 +212,8 @@ export function createApp(options: AppOptions): App {
       }
       if (exclusive) sync();
     }
+    // Commands, and writes until the next System run, get a tick newer than every System's last run.
+    advanceTick();
     sync();
   };
 

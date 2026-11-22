@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 import { type App, createApp } from "./app.ts";
-import type { Entity } from "./component.ts";
+import { ComponentKind, type Entity, tag } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
-import { query, read } from "./query.ts";
+import { query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
 import { SystemKind, system } from "./system.ts";
 import { angle2d, GlobalTransform, Transform, TransformPlugin, transform2d } from "./transform.ts";
@@ -142,4 +142,155 @@ test("transform2d rotates about Z and angle2d reads the angle back", async () =>
     rotation: [0, 0, 0, 1],
     scale: [1, 1, 1],
   });
+});
+
+test("moving a parent rewrites only the GlobalTransforms of its subtree's Chunks", async () => {
+  const Red = tag("game.Red");
+  const Blue = tag("game.Blue");
+  const seen: Entity[][] = [];
+  const watch = definePlugin({
+    name: "game",
+    requires: [TransformPlugin],
+    build(app) {
+      app
+        .add(ComponentKind, Red)
+        .add(ComponentKind, Blue)
+        .addSystems(
+          PostUpdate,
+          [
+            system(
+              "game.watch",
+              { q: query([read(GlobalTransform)], { changed: [GlobalTransform] }) },
+              ({ q }) => {
+                const changed: Entity[] = [];
+                q.forEach((_, e) => void changed.push(e));
+                seen.push(changed.sort());
+              },
+            ),
+          ],
+          { after: ["icicle.transform"] },
+        );
+    },
+  });
+  const app = createApp({ plugins: [watch] });
+  await app.start();
+  const { world } = app;
+  // One Chunk each: the parent, its child, and an unrelated root.
+  const parent = world.spawn([Transform]);
+  const child = world.spawn([Transform], [ChildOf, { parent }], [Red]);
+  const other = world.spawn([Transform], [Blue]);
+  app.step(0);
+  app.step(0);
+  world.insert(parent, Transform, { translation: [1, 0, 0] });
+  app.step(0);
+  expect(seen).toEqual([[parent, child, other].sort(), [], [parent, child].sort()]);
+  expect(rows(app, child)).toEqual([1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0]);
+});
+
+test("propagating only changed subtrees gives the same bits as propagating everything", async () => {
+  const Red = tag("game.Red");
+  const Blue = tag("game.Blue");
+  const tags = [Red, Blue];
+  const tagged = definePlugin({
+    name: "game",
+    requires: [TransformPlugin],
+    build(app) {
+      app.add(ComponentKind, Red).add(ComponentKind, Blue);
+    },
+  });
+  // Touching every Transform first makes each Step propagate the whole World.
+  const everything = definePlugin({
+    name: "game.everything",
+    requires: [tagged],
+    build(app) {
+      app.addSystems(
+        PostUpdate,
+        [
+          system("game.touch", { q: query([write(Transform)]) }, ({ q }) => {
+            for (const _ of q.chunks());
+          }),
+        ],
+        { before: ["icicle.transform"] },
+      );
+    },
+  });
+  const apps = [createApp({ plugins: [tagged] }), createApp({ plugins: [everything] })];
+  for (const app of apps) await app.start();
+  const bits = (app: App) =>
+    entities
+      .filter((e) => app.world.alive(e) && app.world.get(e, GlobalTransform))
+      .map((e) => [
+        e,
+        ...new Uint32Array(
+          new Float32Array(app.world.get(e, GlobalTransform)?.matrix ?? []).buffer,
+        ),
+      ]);
+
+  let seed = 7;
+  const next = (n: number) => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (seed >>> 8) % n;
+  };
+  const small = () => (next(9) - 4) / 2;
+  const value = (): Transform => ({
+    translation: [small(), small(), small()],
+    rotation: [small() / 2, small() / 2, small() / 2, small() / 2],
+    scale: [small(), small(), small()],
+  });
+  const entities: Entity[] = [];
+  const pick = () => {
+    const alive = entities.filter((e) => apps[0]?.world.alive(e));
+    return alive[next(alive.length)];
+  };
+  // Each edit is drawn once and applied to both Worlds.
+  const edit = (): ((world: App["world"]) => void) | undefined => {
+    const e = pick();
+    const other = pick();
+    switch (next(8)) {
+      case 0:
+      case 1: {
+        const v = value();
+        const color = next(3);
+        const parent = next(2) ? other : undefined;
+        return (w) => {
+          const spawned = w.spawn([Transform, v]);
+          if (parent !== undefined) w.insert(spawned, ChildOf, { parent });
+          const t = tags[color];
+          if (t) w.insert(spawned, t);
+          if (w === apps[0]?.world) entities.push(spawned);
+        };
+      }
+      case 2: {
+        const v = value();
+        return e === undefined ? undefined : (w) => w.insert(e, Transform, v);
+      }
+      case 3:
+        return e === undefined || other === undefined
+          ? undefined
+          : (w) => {
+              try {
+                w.insert(e, ChildOf, { parent: other });
+              } catch {}
+            };
+      case 4:
+        return e === undefined ? undefined : (w) => w.remove(e, ChildOf);
+      case 5:
+        return e === undefined ? undefined : (w) => w.remove(e, Transform);
+      case 6: {
+        const v = value();
+        return e === undefined ? undefined : (w) => w.insert(e, Transform, v);
+      }
+      default:
+        return next(4) || e === undefined ? undefined : (w) => w.despawn(e);
+    }
+  };
+  for (let step = 0; step < 200; step++) {
+    for (let n = next(4); n > 0; n--) {
+      const change = edit();
+      for (const app of apps) change?.(app.world);
+    }
+    for (const app of apps) app.step(0);
+    expect(bits(apps[0] as App)).toEqual(bits(apps[1] as App));
+  }
+  expect(entities.filter((e) => apps[0]?.world.alive(e)).length).toBeGreaterThan(20);
 });
