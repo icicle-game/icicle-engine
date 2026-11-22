@@ -126,10 +126,7 @@ test("multithread and singlethread builds may differ, which is reported rather t
   );
 });
 
-// Seven Jolt starts outlast the default timeout on a loaded CI runner.
-test("the Host picks the build, and the core budget less two, at most 15, picks the worker threads", {
-  timeout: 30_000,
-}, async () => {
+test("the Host picks the build, and the core budget less two, at most 15, picks the worker threads", async () => {
   const picked = async (host: Host, config: JsonObject = {}) => {
     const app = await started(host, config);
     const { build, workerThreads } = app.world.resource(JoltWorld) as JoltPhysics;
