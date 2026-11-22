@@ -37,7 +37,7 @@ const bases = new WeakMap<Field<unknown>, Field<unknown>>();
 export const baseOf = (field: Field<unknown>): Field<unknown> => bases.get(field) ?? field;
 
 /** A Material Schema field with a default, a range or a description for authors and agents. */
-export function param<V>(field: Field<V>, options: ParamOptions<V>): Field<V> {
+export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Field<V> {
   const { default: value, min, max, doc } = options;
   const range = {
     ...(min !== undefined && { minimum: min }),

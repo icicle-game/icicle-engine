@@ -1,6 +1,12 @@
 import { enumOf, type Fields, f32, mat4x4f, vec2f, vec3f, vec4f } from "@icicle-engine/core";
-import { expect, test } from "vitest";
-import { defineShadingModel, param, ShaderLibraries, texture } from "../index.ts";
+import { expect, expectTypeOf, test } from "vitest";
+import {
+  defineShadingModel,
+  type MaterialParams,
+  param,
+  ShaderLibraries,
+  texture,
+} from "../index.ts";
 
 const library = { name: "acme_hair", edition: "2026_pre", modules: { "./hair.wesl": "" } };
 
@@ -86,4 +92,29 @@ test("switches that make more than 8 combinations are rejected", () => {
   expect(() => defineShadingModel({ ...three, switches: [...three.switches, "wet"] })).toThrow(
     /acme.hair declares 4 switches, which make 16 combinations; at most 8 are allowed/,
   );
+});
+
+test("a Material's params are typed by its Material Schema", () => {
+  expectTypeOf<MaterialParams<typeof hair.schema>>().toEqualTypeOf<{
+    shift: number;
+    baseColor: [number, number, number];
+    tiling: [number, number];
+    highlight: "single" | "double";
+    baseColorTexture: string | null;
+  }>();
+});
+
+test("the params library is named after the id in snake case", () => {
+  const model = defineShadingModel<Fields>({ ...hair, id: "icicle.positionOnly", schema: {} });
+
+  expect(model.params.name).toBe("icicle_position_only_params");
+});
+
+test("ids that derive the same params library name cannot both be linked", () => {
+  const libraries = new ShaderLibraries();
+  libraries.register(defineShadingModel<Fields>({ ...hair, id: "acme.a_b", schema: {} }).params);
+
+  expect(() =>
+    libraries.register(defineShadingModel<Fields>({ ...hair, id: "acme.a.b", schema: {} }).params),
+  ).toThrow("Shader Library acme_a_b_params is already registered.");
 });
