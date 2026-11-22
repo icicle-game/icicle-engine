@@ -30,6 +30,19 @@ export interface Host {
    * `getCurrentTexture()` each frame. Absent when nothing shows the App's frames.
    */
   readonly presentationTarget?: Pick<GPUCanvasContext, "configure" | "getCurrentTexture">;
+  /** Starts a Task Pool Worker whose thread serves `serveTaskWorker`; absent when the Host cannot. */
+  spawnTaskWorker?(): TaskWorker;
+}
+
+/** One end of a message channel between the App Thread and a Task Pool Worker. */
+export interface TaskPort {
+  postMessage(message: unknown): void;
+  onMessage(listener: (message: unknown) => void): void;
+}
+
+/** A Task Pool Worker as the App Thread holds it; a Worker that fails to load reports it as a message. */
+export interface TaskWorker extends TaskPort {
+  terminate(): void;
 }
 
 /** What a Plugin's `start` and `dispose` get: the frozen Registry, the World and the Host. */
@@ -74,8 +87,40 @@ export interface Plugin<C extends JsonObject = JsonObject> {
 // biome-ignore lint/suspicious/noExplicitAny: a Plugin of any config type.
 export type AnyPlugin = Plugin<any>;
 
-/** A Plugin, a Plugin with config, a Plugin Group, or the id of a Backend contract someone must provide. */
-export type PluginRef = AnyPlugin | readonly [AnyPlugin, JsonObject] | PluginGroup | string;
+/**
+ * A Plugin, a Plugin with config, an addressed Plugin, a Plugin Group, or the id of a Backend
+ * contract someone must provide.
+ */
+export type PluginRef =
+  | AnyPlugin
+  | readonly [AnyPlugin, JsonObject]
+  | AddressedPlugin
+  | PluginGroup
+  | string;
+
+/** Where a Plugin is exported: a module every thread of the App can import, and the export's name. */
+export interface PluginAddress {
+  /** An absolute URL, or a specifier the importing threads resolve alike. */
+  readonly module: string;
+  /** `default` when omitted. */
+  readonly export?: string;
+  readonly config?: JsonObject;
+}
+
+/** A Plugin with its address, so Task Pool Workers can import it again and rebuild the App. */
+export interface AddressedPlugin extends PluginAddress {
+  readonly plugin: AnyPlugin;
+}
+
+/** Imports the Plugin at the address; give the result to `createApp` as a root Plugin. */
+export async function importPlugin(address: PluginAddress): Promise<AddressedPlugin> {
+  const name = address.export ?? "default";
+  const plugin = ((await import(address.module)) as Record<string, unknown>)[name];
+  if (typeof (plugin as AnyPlugin | undefined)?.build !== "function") {
+    throw new Error(`Module "${address.module}" has no Plugin export "${name}".`);
+  }
+  return { ...address, plugin: plugin as AnyPlugin };
+}
 
 export function definePlugin<C extends JsonObject = Record<never, never>>(
   plugin: Plugin<C>,
@@ -213,6 +258,8 @@ export function resolvePlugins(
       for (const m of ref.members) visitPlugin(m.plugin, m.config, referrer, true);
     } else if (Array.isArray(ref)) {
       visitPlugin(ref[0], ref[1], referrer, false);
+    } else if ("module" in ref) {
+      visitPlugin(ref.plugin, ref.config, referrer, false);
     } else {
       visitPlugin(ref as AnyPlugin, undefined, referrer, false);
     }

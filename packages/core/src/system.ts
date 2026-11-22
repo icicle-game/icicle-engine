@@ -1,9 +1,16 @@
 import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
 import type { JsonValue } from "./component.ts";
 import type { Log } from "./log.ts";
-import type { Message, MessageValue } from "./message.ts";
+import type { Message, MessageStore, MessageValue } from "./message.ts";
 import type { LogLevel } from "./protocol-client.ts";
-import { cursorClass, type Query, type QuerySpec, type Term } from "./query.ts";
+import {
+  cursorClass,
+  type Query,
+  type QueryData,
+  type QuerySpec,
+  type Slice,
+  type Term,
+} from "./query.ts";
 import { defineKind, type Kind } from "./registry.ts";
 import type { AnyResource, ObjectResource, Resource, ResourceValue } from "./resource.ts";
 import type { Column, World, WorldData } from "./world.ts";
@@ -111,6 +118,8 @@ export interface System<P extends Params = Params> {
   readonly pinned: boolean;
   /** Whether it runs in Edit Mode; unset, its Schedule decides. */
   readonly edit?: EditPolicy;
+  /** The Query parameter it is sliced by: `run` runs once per Chunk of that Query. */
+  readonly parallel?: string;
 }
 
 /** `skip` makes a System a Simulation System: it does not run in Edit Mode. */
@@ -119,6 +128,12 @@ export type EditPolicy = "run" | "skip";
 export interface SystemOptions {
   readonly pinned?: boolean;
   readonly edit?: EditPolicy;
+  /**
+   * A Query parameter to slice the System by: `run` runs once per Chunk of that Query and sees
+   * only that Chunk through it. Slices may run at once on the Task Pool, so a sliced System
+   * writes only through that Query, Commands and Messages.
+   */
+  readonly parallel?: string;
 }
 
 export function system<const P extends Params>(
@@ -133,6 +148,7 @@ export function system<const P extends Params>(
     run,
     pinned: options.pinned ?? false,
     ...(options.edit && { edit: options.edit }),
+    ...(options.parallel && { parallel: options.parallel }),
   };
 }
 
@@ -161,6 +177,10 @@ export function accessOf(s: System): Access {
       exclusive = pinned = true;
     } else if (p.type === "messages") {
       (p.write ? write : read).add(p.message.id);
+      // shortcut: Message values live on the App Thread, so readers are Pinned; move them into Pages to lift this.
+      pinned ||= !p.write;
+    } else if (p.type === "log") {
+      pinned = true;
     } else if (p.type === "res") {
       (p.write ? write : read).add(p.resource.id);
       pinned ||= p.resource.object;
@@ -192,28 +212,51 @@ export function resourceCursor<R extends Resource>(
   return cursor as unknown as ResourceValue<R>;
 }
 
-/**
- * Binds a System's parameters to a World once; the returned function gives them for one run.
- * Each Commands parameter's buffer is appended to `buffers`.
- */
+/** A System's parameters bound to a World. */
+export interface BoundParams {
+  /**
+   * Starts a run: every Query compares `changed` against the System's previous run.
+   * Returns a sliced System's slices; none for any other System.
+   */
+  begin(): Slice[];
+  /** Starts a run as another thread's copy decided: each Query's previous run by parameter name. */
+  resume(lastRuns: Readonly<Record<string, number | undefined>>): Slice[];
+  /** Each Query's previous run by parameter name, once the run has begun. */
+  lastRuns(): Record<string, number | undefined>;
+  /** The values for the run, or for one slice of it; each slice records into Commands of its own. */
+  values(slice?: Slice): ParamValues<Params>;
+  /** The run's Commands in replay order; the Sync Point empties them. */
+  readonly commands: CommandBuffer[];
+}
+
+/** Binds a System's parameters to a World once; Message writes go to `messages`. */
 export function bindParams(
   s: System,
   w: WorldData,
-  buffers: CommandBuffer[],
   log: Log,
-): () => ParamValues<Params> {
+  messages: Pick<MessageStore, "write"> = w.messages,
+): BoundParams {
   const values: Record<string, unknown> = {};
   const objects: [string, ObjectResource<unknown>][] = [];
+  const queries: [string, QueryData][] = [];
+  const commandParams: string[] = [];
+  const commands: CommandBuffer[] = [];
   for (const [name, p] of Object.entries(s.params)) {
-    if ("terms" in p) values[name] = w.query(p);
-    else if (p.type === "world") values[name] = w;
+    if ("terms" in p) {
+      const q = w.query(p) as QueryData;
+      queries.push([name, q]);
+      values[name] = q;
+    } else if (p.type === "world") values[name] = w;
     else if (p.type === "commands") {
-      const buffer = createCommandBuffer();
-      buffers.push(buffer);
-      values[name] = buffer;
+      commandParams.push(name);
+      if (s.parallel === undefined) {
+        const buffer = createCommandBuffer();
+        commands.push(buffer);
+        values[name] = buffer;
+      }
     } else if (p.type === "messages") {
       const { message: m } = p;
-      if (p.write) values[name] = { write: (value: unknown) => w.messages.write(m, value) };
+      if (p.write) values[name] = { write: (value: unknown) => messages.write(m, value) };
       else {
         const unread = w.messages.reader(m);
         values[name] = { [Symbol.iterator]: () => unread()[Symbol.iterator]() };
@@ -230,15 +273,43 @@ export function bindParams(
     } else if (p.resource.object) objects.push([name, p.resource]);
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
-  return () => {
-    for (const [name, r] of objects) {
-      const value = w.resource(r);
-      if (value === undefined) {
-        throw new Error(`System "${s.id}" reads Resource "${r.id}", which has not been inserted.`);
+  const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
+  const slices = (): Slice[] => {
+    if (!sliced) return [];
+    commands.length = 0;
+    return sliced.slices();
+  };
+  return {
+    begin() {
+      for (const [, q] of queries) q.begin();
+      return slices();
+    },
+    resume(lastRuns) {
+      for (const [name, q] of queries) q.resume(lastRuns[name]);
+      return slices();
+    },
+    lastRuns: () => Object.fromEntries(queries.map(([name, q]) => [name, q.lastRun])),
+    values(slice) {
+      for (const [name, r] of objects) {
+        const value = w.resource(r);
+        if (value === undefined) {
+          throw new Error(
+            `System "${s.id}" reads Resource "${r.id}", which has not been inserted.`,
+          );
+        }
+        values[name] = value;
       }
-      values[name] = value;
-    }
-    return values as ParamValues<Params>;
+      if (sliced) {
+        sliced.only = slice;
+        for (const name of commandParams) {
+          const buffer = createCommandBuffer();
+          commands.push(buffer);
+          values[name] = buffer;
+        }
+      }
+      return values as ParamValues<Params>;
+    },
+    commands,
   };
 }
 

@@ -1,12 +1,23 @@
 import { expect, test } from "vitest";
 import { type App, type AppOptions, createApp } from "./app.ts";
 import { ComponentKind, component, f32, objectComponent } from "./component.ts";
+import { MessageKind, message } from "./message.ts";
 import { type AppBuilder, definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { AppBuildError } from "./registry.ts";
 import { objectResource, ResourceKind, resource } from "./resource.ts";
 import { Extract, FixedUpdate, Update } from "./schedule.ts";
-import { res, resMut, SystemKind, SystemSetKind, system, world } from "./system.ts";
+import {
+  logger,
+  readMessages,
+  res,
+  resMut,
+  SystemKind,
+  SystemSetKind,
+  system,
+  world,
+  writeMessages,
+} from "./system.ts";
 
 const Position = component("game.Position", 1, { x: f32 });
 const Velocity = component("game.Velocity", 1, { x: f32 });
@@ -117,8 +128,9 @@ test("a System gets an Object Resource itself, and fails clearly when it was nev
   expect(volumes).toEqual([0.5]);
 });
 
-test("Pinned is inferred from Object Components, Object Resources, the World parameter and the Extract Schedule", () => {
+test("Pinned is inferred from Object Components, Object Resources, the World, Message readers, loggers and the Extract Schedule", () => {
   const nop = () => {};
+  const Hit = message("game.Hit", { damage: f32 });
   const built = createApp({
     plugins: [
       definePlugin({
@@ -129,12 +141,16 @@ test("Pinned is inferred from Object Components, Object Resources, the World par
             .add(ComponentKind, Brain)
             .add(ResourceKind, Audio)
             .add(ResourceKind, Score)
+            .add(MessageKind, Hit)
             .addSystems(Update, [
               system("game.pod", { q: query([write(Position)]), s: resMut(Score) }, nop),
               system("game.think", { q: query([read(Brain)]) }, nop),
               system("game.sound", { a: res(Audio) }, nop),
               system("game.declared", {}, nop, { pinned: true }),
               system("game.spawner", { w: world() }, nop),
+              system("game.hit", { m: writeMessages(Hit) }, nop),
+              system("game.hurt", { m: readMessages(Hit) }, nop),
+              system("game.say", { log: logger() }, nop),
             ])
             .addSystems(Extract, [system("game.extract", { q: query([read(Position)]) }, nop)]);
         },
@@ -152,8 +168,30 @@ test("Pinned is inferred from Object Components, Object Resources, the World par
     ["game.sound", true, false],
     ["game.declared", true, false],
     ["game.spawner", true, true],
+    ["game.hit", false, false],
+    ["game.hurt", true, false],
+    ["game.say", true, false],
     ["game.extract", true, false],
   ]);
+});
+
+test("the Schedule Report names the Query a sliced System is sliced by", () => {
+  const app = createApp({
+    plugins: [
+      definePlugin({
+        name: "game",
+        build(app) {
+          app
+            .add(ComponentKind, Position)
+            .addSystems(Update, [
+              system("game.move", { q: query([write(Position)]) }, () => {}, { parallel: "q" }),
+              system("game.stay", { q: query([write(Position)]) }, () => {}),
+            ]);
+        },
+      }),
+    ],
+  });
+  expect(systemsOf(app, Update).map((s) => s.parallel)).toEqual(["q", undefined]);
 });
 
 const contested = (app: AppBuilder, ordered: boolean) => {

@@ -53,7 +53,8 @@ export interface Filters {
   readonly without?: readonly AnyComponent[];
   /**
    * Components a matched Entity must have, in a Chunk whose column for each of them was
-   * reached with write access since the Query's previous run; the whole Chunk matches.
+   * reached with write access since the Query's previous run; the whole Chunk matches. A System's
+   * Queries run whenever the System does, used or not.
    */
   readonly changed?: readonly AnyComponent[];
 }
@@ -134,10 +135,27 @@ interface Match {
   readonly writes: readonly number[];
 }
 
+/** One Chunk of a matched Archetype: the unit a sliced System runs on. */
+export type Slice = readonly [ArchetypeData, ChunkData];
+
+/** A bound Query as the Executor drives it. */
+export interface QueryData<T extends readonly Term[] = readonly Term[]> extends Query<T> {
+  /** Starts a run at the World tick unless one has; `changed` compares against the previous run. */
+  begin(): void;
+  /** The previous run's tick, as `changed` uses it; undefined in the first run. */
+  readonly lastRun: number | undefined;
+  /** Starts a run at the World tick whose previous run was `lastRun`, as another thread's copy decided. */
+  resume(lastRun: number | undefined): void;
+  /** Every Chunk of the matched Archetypes in iteration order, `changed` aside. */
+  slices(): Slice[];
+  /** Limits `forEach`, `chunks` and `get` to one slice; undefined lifts the limit. */
+  only: Slice | undefined;
+}
+
 export function bindQuery<T extends readonly Term[]>(
   world: WorldData,
   { terms, filters }: QuerySpec<T>,
-): Query<T> {
+): QueryData<T> {
   const changed = filters.changed ?? [];
   const required = [
     ...terms.filter((t) => t.access !== "opt").map((t) => t.component),
@@ -205,13 +223,29 @@ export function bindQuery<T extends readonly Term[]>(
 
   function* chunks(): Generator<[ChunkData, Match]> {
     begin();
+    if (q.only) {
+      const [archetype, chunk] = q.only;
+      const match = archetypes().get(archetype);
+      if (match && reach(chunk, match)) yield [chunk, match];
+      return;
+    }
     for (const [archetype, match] of archetypes()) {
       for (const chunk of archetype.chunks) if (reach(chunk, match)) yield [chunk, match];
     }
   }
 
   const args: unknown[] = [];
-  return {
+  const q: QueryData<T> = {
+    begin,
+    get lastRun() {
+      return lastRun;
+    },
+    resume(previous) {
+      tick = world.tick;
+      lastRun = previous;
+    },
+    slices: () => [...archetypes().keys()].flatMap((a) => a.chunks.map((c): Slice => [a, c])),
+    only: undefined,
     *chunks() {
       for (const [chunk] of chunks()) yield chunk;
     },
@@ -227,9 +261,11 @@ export function bindQuery<T extends readonly Term[]>(
       if (!world.alive(e)) return undefined;
       begin();
       const [archetype, chunk, row] = world.locate(e);
+      if (q.only && q.only[1] !== chunk) return undefined;
       const match = archetypes().get(archetype);
       if (!match || !reach(chunk, match)) return undefined;
       return values([], chunk, match, row, true) as TermValues<T>;
     },
   };
+  return q;
 }

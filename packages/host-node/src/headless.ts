@@ -1,5 +1,4 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -12,13 +11,13 @@ import {
   createInspectionClient,
   type Difference,
   definePlugin,
-  type Host,
   IcicleError,
   type InspectionMethods,
   InspectionPlugin,
   type JsonObject,
   type LogLevel,
   loadScene,
+  type PluginRef,
   type RunScript,
   runScript,
   type Scene,
@@ -31,25 +30,9 @@ import {
 } from "@icicle-engine/core";
 import { fileAssetSource } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
-import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
+import type { NodeGpuOptions } from "./node-gpu.ts";
+import { nodeHost } from "./node-host.ts";
 import { decodePng } from "./png.ts";
-
-/** What the Node Host can do. Dawn loads only when a Plugin first reads `gpu`. */
-export function nodeHost({ adapter = "software" }: Partial<NodeGpuOptions> = {}): Host {
-  let gpu: GPU | undefined;
-  return {
-    sharedMemory: true,
-    threads: true,
-    canBlock: true,
-    coreBudget: availableParallelism(),
-    // A method of the global, so it must stay bound to it.
-    now: () => performance.now(),
-    get gpu() {
-      gpu ??= createNodeGpu({ adapter });
-      return gpu;
-    },
-  };
-}
 
 export interface RunOptions {
   /** The Game's Plugin, or the path of a module whose default export is it. */
@@ -61,7 +44,10 @@ export interface RunOptions {
   /** Seconds per Step; 1/60 by default. */
   readonly dt?: number;
   readonly seed?: number;
-  readonly executor?: "auto" | "single";
+  /** `parallel` needs the Game by path and no `assets`, so Task Pool Workers can rebuild the App. */
+  readonly executor?: "auto" | "single" | "parallel";
+  /** Task Pool Workers of the Parallel Executor. */
+  readonly workers?: number;
   readonly mode?: AppMode;
   /** Plugins to leave out, unless a remaining Plugin requires them. */
   readonly without?: readonly string[];
@@ -171,7 +157,16 @@ export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
 /** What an App is built and started from. */
 export type AppInputs = Pick<
   RunOptions,
-  "game" | "scene" | "seed" | "executor" | "gpu" | "mode" | "without" | "configure" | "assets"
+  | "game"
+  | "scene"
+  | "seed"
+  | "executor"
+  | "workers"
+  | "gpu"
+  | "mode"
+  | "without"
+  | "configure"
+  | "assets"
 >;
 
 /** Serves `root` as the Asset Source `icicle.files`. */
@@ -186,16 +181,30 @@ const assetDirectory = (root: string): AnyPlugin =>
  * it and loads the Scene.
  */
 export async function startApp(
-  { game, scene, seed = 0, executor, gpu, mode, without, configure, assets }: AppInputs,
+  { game, scene, seed = 0, executor, workers, gpu, mode, without, configure, assets }: AppInputs,
   extra: readonly AnyPlugin[] = [],
 ): Promise<App> {
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
+  // Task Pool Workers import the roots again, so the Parallel Executor gets them by address.
+  const addressed = executor === "parallel";
+  const inspection: PluginRef = addressed
+    ? {
+        module: import.meta.resolve("@icicle-engine/core"),
+        export: "InspectionPlugin",
+        plugin: InspectionPlugin,
+      }
+    : InspectionPlugin;
+  const root: PluginRef =
+    addressed && typeof game === "string"
+      ? { module: pathToFileURL(resolve(game)).href, plugin }
+      : plugin;
   const app = createApp({
-    plugins: [InspectionPlugin, ...extra, ...(assets ? [assetDirectory(assets)] : []), plugin],
+    plugins: [inspection, ...extra, ...(assets ? [assetDirectory(assets)] : []), root],
     host: nodeHost(gpu && { adapter: gpu }),
     configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
     ...(executor && { executor }),
+    ...(workers && { workers }),
     ...(mode && { mode }),
     ...(without && { without }),
   });

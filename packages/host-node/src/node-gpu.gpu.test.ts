@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { nodeHost } from "./headless.ts";
 import { createNodeGpu } from "./node-gpu.ts";
+import { nodeHost } from "./node-host.ts";
 
 test("the software adapter is lavapipe", async () => {
   const adapter = await createNodeGpu({ adapter: "software" }).requestAdapter();

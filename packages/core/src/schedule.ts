@@ -126,6 +126,16 @@ export function buildSchedules(
       if (!scheduleIds.includes(placement.schedule)) unknown(ScheduleKind.id, placement.schedule);
       for (const set of placement.sets) if (!sets.has(set)) unknown(SystemSetKind.id, set);
     }
+    const problem = slicingProblem(entry.value);
+    if (problem) {
+      issues.push({
+        code: "system/parallel",
+        kind: SystemKind.id,
+        id: entry.id,
+        plugins: [entry.plugin],
+        message: problem,
+      });
+    }
   }
 
   const schedules: FrozenSchedule[] = [];
@@ -199,6 +209,7 @@ export function buildSchedules(
         after: entry.after,
         ...access,
         edit,
+        ...(entry.value.parallel !== undefined && { parallel: entry.value.parallel }),
       })),
       conflicts: pairs,
       ambiguities: ambiguous,
@@ -206,6 +217,24 @@ export function buildSchedules(
   }
   if (issues.length > 0) throw new AppBuildError(issues);
   return { schedules, report: { schedules: report, hash: hash64(JSON.stringify(report)) } };
+}
+
+/** Why a sliced System cannot be sliced; undefined when it can, or is not sliced. */
+function slicingProblem({ id, params, parallel }: System): string | undefined {
+  if (parallel === undefined) return undefined;
+  if (!(params[parallel] && "terms" in params[parallel])) {
+    return `System "${id}" is sliced by "${parallel}", which is not one of its Query parameters.`;
+  }
+  const rule =
+    "slices may run at once, so it may write only through its Queries, Commands and Messages";
+  for (const p of Object.values(params)) {
+    if ("terms" in p) continue;
+    if (p.type === "world") return `Sliced System "${id}" takes the World; ${rule}.`;
+    if (p.type === "res" && p.write) {
+      return `Sliced System "${id}" writes Resource "${p.resource.id}"; ${rule}.`;
+    }
+  }
+  return undefined;
 }
 
 /** Edges `[earlier, later]` from one node's anchors. */

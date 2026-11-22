@@ -1,24 +1,26 @@
 import { AssetEvent, type Assets, AssetsResource, applyAssetLoads, createAssets } from "./asset.ts";
-import type { CommandBuffer } from "./commands.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
+import { createExecutor } from "./executor.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
 import { MessageKind } from "./message.ts";
 import {
+  type AddressedPlugin,
+  type AnyPlugin,
   type AppBuilder,
   definePlugin,
   type Host,
   type Plugin,
   type PluginContext,
   type PluginRef,
+  type Resolution,
   type ResolvedPlugin,
   resolvePlugins,
+  type TaskWorker,
 } from "./plugin.ts";
-import type { RegistryReport } from "./protocol-client.ts";
-
-import { MAX_TICK_AGE } from "./query.ts";
-import { createRegistryBuilder, type Registry } from "./registry.ts";
+import type { ExecutorChoice, RegistryReport } from "./protocol-client.ts";
+import { AppBuildError, createRegistryBuilder, type Registry } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene.ts";
 import {
@@ -26,6 +28,7 @@ import {
   buildSchedules,
   First,
   FixedUpdate,
+  type FrozenSchedule,
   mainSchedules,
   type Placement,
   ScheduleKind,
@@ -33,18 +36,24 @@ import {
   Startup,
   Update,
 } from "./schedule.ts";
-import { bindParams, resourceCursor, SystemKind } from "./system.ts";
+import { resourceCursor, SystemKind } from "./system.ts";
+import { createTaskPool } from "./task-pool.ts";
 import { FixedTime, Rng, Time } from "./time.ts";
 import { createWorld, type World, type WorldData } from "./world.ts";
 
-export type { RegistryReport } from "./protocol-client.ts";
+export type { ExecutorChoice, RegistryReport } from "./protocol-client.ts";
 
 export interface AppOptions {
   /** Root Plugins, Plugin Groups and Backend contract ids, in order. */
   readonly plugins: readonly PluginRef[];
   readonly host?: Host;
-  /** Only the Single-Thread Executor exists so far; `auto` picks it. */
-  readonly executor?: "auto" | "single";
+  /**
+   * `auto` picks the Parallel Executor when the Host can share memory, block and start Task Pool
+   * Workers, and every root Plugin is addressed; the Registry Report says what it picked and why.
+   */
+  readonly executor?: "auto" | "single" | "parallel";
+  /** Task Pool Workers of the Parallel Executor; max(1, coreBudget − 2) by default. */
+  readonly workers?: number;
   /** Plugins to leave out, unless a remaining Plugin requires them. */
   readonly without?: readonly string[];
   /** Config by Plugin name; it is outer to every Plugin, so it wins. */
@@ -106,15 +115,20 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
 
 const noHost: Host = { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1 };
 
-/** How many System runs pass between clamping old change ticks. */
-const CLAMP_EVERY = 2 ** 28;
+/** The App options a Task Pool Worker rebuilds the Registry and schedules with. */
+export type AssembleOptions = Pick<AppOptions, "without" | "configure" | "ambiguity">;
 
-/** Resolves the Plugins, runs every `build`, and freezes the Registry and schedules; throws AppBuildError. */
-export function createApp(options: AppOptions): App {
-  const host = options.host ?? noHost;
-  const mode = options.mode ?? "play";
-  const edit = mode === "edit";
-  const resolution = resolvePlugins([AppPlugin, ...options.plugins], options);
+/** Resolves the Plugins, runs every `build`, and freezes the Registry and schedules. */
+export function assemble(
+  plugins: readonly PluginRef[],
+  options: AssembleOptions,
+): {
+  resolution: Resolution;
+  registry: Registry;
+  schedules: FrozenSchedule[];
+  report: ScheduleReport;
+} {
+  const resolution = resolvePlugins([AppPlugin, ...plugins], options);
   const builder = createRegistryBuilder({ requires: resolution.graph });
   const placements = new Map<string, Placement>();
   for (const { plugin, config } of resolution.plugins) {
@@ -148,8 +162,19 @@ export function createApp(options: AppOptions): App {
     plugin.build(app, config);
   }
   const registry = builder.build();
-  const { schedules, report } = buildSchedules(registry, placements, options.ambiguity ?? "warn");
-  const world = createWorld(registry) as WorldData;
+  const built = buildSchedules(registry, placements, options.ambiguity ?? "warn");
+  return { resolution, registry, ...built };
+}
+
+/** Resolves the Plugins, runs every `build`, and freezes the Registry and schedules; throws AppBuildError. */
+export function createApp(options: AppOptions): App {
+  const host = options.host ?? noHost;
+  const mode = options.mode ?? "play";
+  const edit = mode === "edit";
+  const choice = chooseExecutor(options, host);
+  const { resolution, registry, schedules, report } = assemble(options.plugins, options);
+  const parallel = choice.kind === "parallel";
+  const world = createWorld(registry, { shared: parallel }) as WorldData;
 
   const appConfig = (resolution.plugins[0] as ResolvedPlugin).config as AppConfig;
   world.insertResource(FixedTime, { step: appConfig.fixedStep, maxSteps: appConfig.maxFixedSteps });
@@ -160,48 +185,38 @@ export function createApp(options: AppOptions): App {
   const fixed = resourceCursor(world, FixedTime, true);
   const log = createLog(() => time.frame);
 
-  const runs = new Map(
-    schedules.map((s) => {
-      // Bound in linear order, so replaying the buffers in order sorts Commands by System position.
-      const buffers: CommandBuffer[] = [];
-      const systems = s.systems
-        .filter((f) => f.enabled && (!edit || f.edit === "run"))
-        .map(({ entry, access }) => ({
-          system: entry.value,
-          exclusive: access.exclusive,
-          params: bindParams(entry.value, world, buffers, log),
-        }));
-      return [s.id, { systems, buffers }];
-    }),
+  const registryReport = makeRegistryReport(
+    registry,
+    resolution.plugins,
+    resolution.backends,
+    choice,
   );
+  const workers = options.workers ?? Math.max(1, host.coreBudget - 2);
+  if (!(Number.isInteger(workers) && workers >= 1)) {
+    throw new RangeError(`workers must be a whole number >= 1, not ${workers}.`);
+  }
+  const pool = parallel
+    ? createTaskPool(host.spawnTaskWorker?.bind(host) as () => TaskWorker, workers, {
+        roots: options.plugins.map((r) => {
+          if (typeof r === "string") return r;
+          const { plugin, ...address } = r as AddressedPlugin;
+          return address;
+        }),
+        options: {
+          ...(options.without && { without: options.without }),
+          ...(options.configure && { configure: options.configure }),
+          ...(options.ambiguity && { ambiguity: options.ambiguity }),
+        },
+        executor: choice,
+        registryHash: registryReport.hash,
+        scheduleHash: report.hash,
+      })
+    : undefined;
   const now = host.now?.bind(host);
+  const executor = createExecutor(world, schedules, { edit, log, now, ...(pool && { pool }) });
   let scheduleMs: Record<string, number> = {};
   let systemMs: Record<string, number> = {};
-  const advanceTick = (): void => {
-    world.tick = (world.tick + 1) >>> 0;
-    if (world.tick % CLAMP_EVERY === 0) clampTicks(world);
-  };
-  // The Single-Thread Executor: Systems one by one in linear order.
-  const run = (id: string): void => {
-    const { systems, buffers } = runs.get(id) ?? { systems: [], buffers: [] };
-    const sync = (): void => {
-      for (const buffer of buffers) buffer.replay(world);
-    };
-    for (const { system, exclusive, params } of systems) {
-      advanceTick();
-      if (exclusive) sync();
-      if (!now) system.run(params());
-      else {
-        const start = now();
-        system.run(params());
-        systemMs[system.id] = (systemMs[system.id] ?? 0) + now() - start;
-      }
-      if (exclusive) sync();
-    }
-    // Commands, and writes until the next System run, get a tick newer than every System's last run.
-    advanceTick();
-    sync();
-  };
+  const run = (id: string): void => executor.run(id, systemMs);
 
   const ctx: PluginContext = { registry, world, host };
   let state: "created" | "starting" | "started" | "disposed" = "created";
@@ -209,7 +224,6 @@ export function createApp(options: AppOptions): App {
   let stepping = false;
   let ranStartup = false;
   const stepListeners: (() => void)[] = [];
-  const registryReport = makeRegistryReport(registry, resolution.plugins, resolution.backends);
 
   return {
     mode,
@@ -226,6 +240,7 @@ export function createApp(options: AppOptions): App {
     async start() {
       if (state !== "created") throw new Error("The App has already been started.");
       state = "starting";
+      await executor.start();
       for (const resolved of resolution.plugins) {
         await resolved.plugin.start?.(ctx, resolved.config);
         started.push(resolved);
@@ -285,28 +300,75 @@ export function createApp(options: AppOptions): App {
         await resolved.plugin.dispose?.(ctx, resolved.config);
       }
       started.length = 0;
+      executor.dispose();
     },
     registryReport: () => registryReport,
     scheduleReport: () => report,
   };
 }
 
-/** Moves change ticks older than MAX_TICK_AGE up to that age, so a wrapped comparison never sees them as new. */
-function clampTicks(world: WorldData): void {
-  const oldest = (world.tick - MAX_TICK_AGE) >>> 0;
-  for (const archetype of world.archetypes) {
-    for (const chunk of archetype.chunks) {
-      chunk.ticks.forEach((t, slot) => {
-        if ((world.tick - t) >>> 0 > MAX_TICK_AGE) chunk.ticks[slot] = oldest;
-      });
-    }
+/** Picks the Executor before the Plugins resolve; throws AppBuildError when the Parallel Executor is asked for and cannot run. */
+function chooseExecutor(options: AppOptions, host: Host): ExecutorChoice {
+  const asked = options.executor ?? "auto";
+  if (asked === "single") return { kind: "single", reason: "The App options ask for it." };
+  const hostProblem = !host.sharedMemory
+    ? "The Host cannot share memory between threads."
+    : !host.canBlock
+      ? "The App Thread cannot block to wait for the Task Pool."
+      : !(host.threads && host.spawnTaskWorker)
+        ? "The Host cannot start Task Pool Workers."
+        : undefined;
+  const loose = options.plugins.find((r) => typeof r !== "string" && !("module" in r));
+  const looseName = loose && (Array.isArray(loose) ? loose[0].name : (loose as AnyPlugin).name);
+  const rootProblem =
+    looseName &&
+    `Root Plugin "${looseName}" is not given by address, so Task Pool Workers cannot rebuild the App.`;
+  if (asked === "parallel" && (hostProblem || rootProblem)) {
+    const issue = (code: string, message: string, plugins: string[], hint: string) => ({
+      code,
+      kind: "executor",
+      id: "parallel",
+      plugins,
+      message,
+      hint,
+    });
+    throw new AppBuildError([
+      ...(hostProblem
+        ? [
+            issue(
+              "executor/unsupported-host",
+              hostProblem,
+              [],
+              "Use the Single-Thread Executor on this Host.",
+            ),
+          ]
+        : []),
+      ...(rootProblem
+        ? [
+            issue(
+              "executor/not-rebuildable",
+              rootProblem,
+              [looseName],
+              "Give each root Plugin as await importPlugin({ module, export, config }), or use the Single-Thread Executor.",
+            ),
+          ]
+        : []),
+    ]);
   }
+  const problem = hostProblem ?? rootProblem;
+  if (problem) return { kind: "single", reason: problem };
+  return {
+    kind: "parallel",
+    reason: "The Host can share memory and start threads, and every root Plugin is addressed.",
+  };
 }
 
-function makeRegistryReport(
+/** The Registry Report of a built App; a Task Pool Worker rebuilds it to check it got the same Registry. */
+export function makeRegistryReport(
   registry: Registry,
   plugins: readonly ResolvedPlugin[],
   backends: Readonly<Record<string, string>>,
+  executor: ExecutorChoice,
 ): RegistryReport {
   const kinds = registry.kinds();
   const body = {
@@ -331,7 +393,7 @@ function makeRegistryReport(
         after: e.after,
       })),
     ),
-    executor: "single" as const,
+    executor,
     backends,
   };
   return { ...body, hash: hash64(JSON.stringify(body)) };
