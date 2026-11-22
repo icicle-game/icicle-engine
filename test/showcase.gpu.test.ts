@@ -90,10 +90,10 @@ test("4. the Single-Thread Executor and Task Pools of 1 and 4 reach the same Wor
     run("--executor", "parallel", "--threads", "1"),
     run("--executor", "parallel", "--threads", "4"),
   ]);
-  expect(runs.map((r) => [r.code, r.out.worldHash])).toEqual([
-    [0, worldHash],
-    [0, worldHash],
-    [0, worldHash],
+  expect(runs.map((r) => [r.code, r.out.worldHash, r.out.errors])).toEqual([
+    [0, worldHash, []],
+    [0, worldHash, []],
+    [0, worldHash, []],
   ]);
 }, 60_000);
 

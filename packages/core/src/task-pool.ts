@@ -124,9 +124,12 @@ export function createTaskPool(
     });
     const message: InitMessage = { type: "init", ...init, control: control.buffer, result, death };
     worker.postMessage(message);
-    return { worker, n: i + 1, result, death: new Int32Array(death), ready, pages: 0 };
+    const status = new Int32Array(result, 0, 1);
+    return { worker, n: i + 1, result, status, death: new Int32Array(death), ready, pages: 0 };
   });
-  const dead = () => workers.find((w) => Atomics.load(w.death, 0) > 0);
+  // Neither delivered this task's result nor died.
+  const busy = (w: (typeof workers)[number]) =>
+    Atomics.load(w.status, 0) === 0 && Atomics.load(w.death, 0) === 0;
   const ready = Promise.all(workers.map((w) => w.ready)).then(() => {});
   // An App that is never started never awaits this.
   ready.catch(() => {});
@@ -153,20 +156,22 @@ export function createTaskPool(
           to: Math.floor(((i + 1) * count) / size),
         };
         w.pages = layout.pages;
+        Atomics.store(w.status, 0, 0);
         w.worker.postMessage(message);
       });
-      // A dying Worker writes why, then changes the count and wakes this wait, so the healthy
-      // path needs no timeout.
+      // A Worker changes the count and wakes this wait once it delivered its result or wrote why it
+      // died, so the healthy path needs no timeout.
       // shortcut: a thread killed without running its exit hooks (out of memory) still blocks this
       // forever; add a timed wait and a liveness probe if a Host ever reports such deaths.
       for (
         let left = Atomics.load(control, 0);
-        left > 0 && !dead();
+        workers.some(busy);
         left = Atomics.load(control, 0)
       ) {
         Atomics.wait(control, 0, left);
       }
-      const died = dead();
+      // Only a Worker that died before delivering fails this Step; one that died after fails the next.
+      const died = workers.find((w) => Atomics.load(w.status, 0) === 0);
       if (died) {
         const { buffer } = died.death;
         const why = decoder.decode(new Uint8Array(buffer, 4, died.death[0]).slice());
