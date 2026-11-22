@@ -25,6 +25,8 @@ import {
 import {
   Collider,
   ColliderFlags,
+  ExternalForce,
+  ExternalImpulse,
   Gravity,
   PhysicsHandle,
   PhysicsPlugin,
@@ -73,7 +75,8 @@ interface State extends JoltPhysics {
   readonly entities: (Entity | undefined)[];
   readonly handles: Map<Entity, number>;
   /** By body index: the values last applied to or written back from the Physics World. */
-  last: Float32Array;
+  readonly last: Float32Array;
+  readonly kinematic: Set<Entity>;
   /** Index of each `layers mask` combination. */
   readonly combos: Map<string, number>;
   /** By combination index. */
@@ -96,6 +99,12 @@ const Backend: ObjectResource<State> = objectResource<State>("icicle.jolt.Jolt",
 export const JoltWorld: ObjectResource<JoltPhysics> = Backend;
 
 const NO_BODY = 2 ** 32 - 1;
+/** The bits of a Jolt BodyID that are its index. */
+const INDEX = 0x7fffff;
+
+/** Whether the numbers equal `last` from `at` on, bit for bit. */
+const same = (values: readonly number[], last: Float32Array, at: number): boolean =>
+  values.every((x, i) => Object.is(x, last[at + i]));
 
 /**
  * The object layer for a body's Collision Layers. Each (layers, mask) combination gets two object
@@ -214,14 +223,15 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       build: multithread ? "multithread" : "singlethread",
       workerThreads,
       entityOf: (handle) => {
-        const e = entities[handle & 0x7fffff];
+        const e = entities[handle & INDEX];
         return e !== undefined && state.handles.get(e) === handle ? e : undefined;
       },
       joltInterface,
       ids: [],
       entities,
       handles: new Map(),
-      last: new Float32Array(0),
+      last: new Float32Array(config.maxBodies * LAST),
+      kinematic: new Set(),
       combos: new Map(),
       collisionLayers: [],
       maxCombos: config.maxLayerCombos,
@@ -264,8 +274,29 @@ const prepare = system(
     removedBodies: readMessages(removed(RigidBody)),
     removedColliders: readMessages(removed(Collider)),
     bodies,
+    moved: query([read(RigidBody), read(Transform)], { changed: [Transform] }),
+    pushed: query([read(RigidBody), read(Velocity)], { changed: [Velocity] }),
+    poses: query([read(Transform)]),
+    forces: query([read(RigidBody), read(ExternalForce)]),
+    impulses: query([read(RigidBody), write(ExternalImpulse)], { changed: [ExternalImpulse] }),
+    fixed: res(FixedTime),
   },
-  ({ s, log, gravity, addedBodies, addedColliders, removedBodies, removedColliders, bodies }) => {
+  ({
+    s,
+    log,
+    gravity,
+    addedBodies,
+    addedColliders,
+    removedBodies,
+    removedColliders,
+    bodies,
+    moved,
+    pushed,
+    poses,
+    forces,
+    impulses,
+    fixed,
+  }) => {
     const J = s.jolt;
     const bi = s.bodyInterface;
     const [gx, gy, gz] = gravity.value;
@@ -275,13 +306,14 @@ const prepare = system(
     for (const { entity } of [...removedBodies, ...removedColliders]) {
       const handle = s.handles.get(entity);
       if (handle === undefined) continue;
-      const index = handle & 0x7fffff;
+      const index = handle & INDEX;
       const id = s.ids[index] as Jolt.BodyID;
       bi.RemoveBody(id);
       bi.DestroyBody(id);
       J.destroy(id);
       s.ids[index] = s.entities[index] = undefined;
       s.handles.delete(entity);
+      s.kinematic.delete(entity);
       const row = bodies.get(entity);
       if (row) row[4].handle = NO_BODY;
     }
@@ -342,24 +374,20 @@ const prepare = system(
         settings.mOverrideMassProperties = J.EOverrideMassProperties_CalculateInertia;
         settings.mMassPropertiesOverride.mMass = body.mass;
       }
-      const created_ = bi.CreateBody(settings);
+      const made = bi.CreateBody(settings);
       J.destroy(settings);
-      if (J.getPointer(created_) === 0) {
+      if (J.getPointer(made) === 0) {
         log.warn("The Physics World is full; this Rigid Body gets no body.", { entity });
         continue;
       }
-      const id = created_.GetID();
+      const id = made.GetID();
       const index = id.GetIndex();
       const h = id.GetIndexAndSequenceNumber();
       s.ids[index] = new J.BodyID(h);
       s.entities[index] = entity;
       s.handles.set(entity, h);
+      if (body.kind === "kinematic") s.kinematic.add(entity);
       handle.handle = h;
-      if (s.last.length < (index + 1) * LAST) {
-        const grown = new Float32Array(Math.max(64, 2 * (index + 1)) * LAST);
-        grown.set(s.last);
-        s.last = grown;
-      }
       s.last.set([...t.translation, ...t.rotation, ...vel.linear, ...vel.angular], index * LAST);
       created.push_back(s.ids[index] as Jolt.BodyID);
     }
@@ -368,6 +396,67 @@ const prepare = system(
       const n = created.size();
       const add = bi.AddBodiesPrepare(created.data(), n);
       bi.AddBodiesFinalize(created.data(), n, add, J.EActivation_Activate);
+    }
+
+    // Change detection marks whole Chunks, so only a bitwise difference from what the Physics
+    // World last had counts as a change; anything else would wake bodies that did not move.
+    const { last, r, q, v, w, ids } = s;
+    moved.forEach((body, t, e) => {
+      const h = s.handles.get(e);
+      if (h === undefined || body.kind === "kinematic") return;
+      const o = (h & INDEX) * LAST;
+      if (same(t.translation, last, o) && same(t.rotation, last, o + 3)) return;
+      last.set(t.translation, o);
+      last.set(t.rotation, o + 3);
+      r.Set(...t.translation);
+      q.Set(...t.rotation);
+      const activation =
+        body.kind === "dynamic" ? J.EActivation_Activate : J.EActivation_DontActivate;
+      bi.SetPositionAndRotation(ids[h & INDEX] as Jolt.BodyID, r, q, activation);
+    });
+    pushed.forEach((body, vel, e) => {
+      const h = s.handles.get(e);
+      if (h === undefined || body.kind !== "dynamic") return;
+      const o = (h & INDEX) * LAST;
+      if (same(vel.linear, last, o + 7) && same(vel.angular, last, o + 10)) return;
+      last.set(vel.linear, o + 7);
+      last.set(vel.angular, o + 10);
+      v.Set(...vel.linear);
+      w.Set(...vel.angular);
+      bi.SetLinearAndAngularVelocity(ids[h & INDEX] as Jolt.BodyID, v, w);
+    });
+    forces.forEach((body, { force, torque }, e) => {
+      const h = s.handles.get(e);
+      if (h === undefined || body.kind !== "dynamic" || [...force, ...torque].every((x) => x === 0))
+        return;
+      v.Set(...force);
+      w.Set(...torque);
+      bi.AddForceAndTorque(ids[h & INDEX] as Jolt.BodyID, v, w, J.EActivation_Activate);
+    });
+    impulses.forEach((body, impulse, e) => {
+      const h = s.handles.get(e);
+      const { linear, angular } = impulse;
+      if (
+        h === undefined ||
+        body.kind !== "dynamic" ||
+        [...linear, ...angular].every((x) => x === 0)
+      )
+        return;
+      const id = ids[h & INDEX] as Jolt.BodyID;
+      v.Set(...linear);
+      w.Set(...angular);
+      bi.AddImpulse(id, v);
+      bi.AddAngularImpulse(id, w);
+      impulse.linear = impulse.angular = [0, 0, 0];
+    });
+    // Moving to where it already is stops a kinematic body without waking it.
+    for (const e of s.kinematic) {
+      const row = poses.get(e);
+      if (!row) continue;
+      const [t] = row;
+      r.Set(...t.translation);
+      q.Set(...t.rotation);
+      bi.MoveKinematic(ids[(s.handles.get(e) as number) & INDEX] as Jolt.BodyID, r, q, fixed.step);
     }
   },
 );

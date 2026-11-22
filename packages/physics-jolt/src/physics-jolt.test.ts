@@ -8,7 +8,15 @@ import {
   type World,
   worldHash,
 } from "@icicle-engine/core";
-import { Collider, RigidBody, Velocity } from "@icicle-engine/physics";
+import {
+  Collider,
+  ExternalForce,
+  ExternalImpulse,
+  Gravity,
+  PhysicsHandle,
+  RigidBody,
+  Velocity,
+} from "@icicle-engine/physics";
 import { expect, test } from "vitest";
 import { type JoltPhysics, JoltPhysicsPlugin, JoltWorld } from "./index.ts";
 
@@ -106,4 +114,88 @@ test("the Host picks the build, and the core budget less two, at most 15, picks 
   expect(await picked({ ...isolated, threads: false })).toEqual(["singlethread", 0]);
   expect(await picked(isolated, { build: "singlethread" })).toEqual(["singlethread", 0]);
   expect(await picked(isolated, { workerThreads: 2 })).toEqual(["multithread", 2]);
+});
+
+/** Whether the Physics World is simulating the Entity's body rather than letting it sleep. */
+function awake(world: World, e: Entity): boolean {
+  const { jolt, bodyInterface } = world.resource(JoltWorld) as JoltPhysics;
+  const id = new jolt.BodyID(world.get(e, PhysicsHandle)?.handle as number);
+  const active = bodyInterface.IsActive(id);
+  jolt.destroy(id);
+  return active;
+}
+
+test("a Teleport moves a sleeping box at the next step and wakes no other box in its Chunk", async () => {
+  const app = await started(isolated);
+  const { world } = app;
+  const boxes = boxesOverGround(world);
+  for (let i = 0; i < 240; i++) app.step(1 / 60);
+  expect(boxes.filter((b) => awake(world, b))).toEqual([]);
+  const before = boxes.map((b) => world.get(b, Transform));
+
+  const moved = boxes[3] as Entity;
+  world.insert(moved, Transform, { translation: [0, 5, 10] });
+  app.step(1 / 60);
+
+  const [x, y, z] = (world.get(moved, Transform) as Transform).translation;
+  expect([x, z]).toEqual([0, 10]);
+  expect(y).toBeCloseTo(5, 1);
+  expect(boxes.filter((b) => awake(world, b))).toEqual([moved]);
+  boxes.forEach((b, i) => {
+    if (b !== moved) expect(world.get(b, Transform)).toEqual(before[i]);
+  });
+});
+
+test("a Velocity that gameplay sets on a sleeping box applies at the next step", async () => {
+  const app = await started(plain);
+  const boxes = boxesOverGround(app.world);
+  for (let i = 0; i < 240; i++) app.step(1 / 60);
+  const box = boxes[0] as Entity;
+  const y = app.world.get(box, Transform)?.translation[1] as number;
+
+  app.world.insert(box, Velocity, { linear: [0, 5, 0] });
+  app.step(1 / 60);
+  expect(awake(app.world, box)).toBe(true);
+  expect((app.world.get(box, Transform)?.translation[1] as number) - y).toBeCloseTo(5 / 60, 2);
+});
+
+test("a kinematic body follows its Transform, which the Physics World never writes", async () => {
+  const app = await started(plain);
+  const platform = app.world.spawn(
+    [Transform, { translation: [0, 0, 0] }],
+    [RigidBody, { kind: "kinematic" }],
+    [Collider],
+  );
+  app.step(1 / 60);
+  app.world.insert(platform, Transform, { translation: [1, 0, 0] });
+  app.step(1 / 60);
+  expect(app.world.get(platform, Transform)?.translation).toEqual([1, 0, 0]);
+  expect(app.world.get(platform, Velocity)?.linear[0]).toBeCloseTo(60, 3);
+
+  app.step(1 / 60);
+  expect(app.world.get(platform, Transform)?.translation).toEqual([1, 0, 0]);
+  expect(app.world.get(platform, Velocity)?.linear).toEqual([0, 0, 0]);
+});
+
+test("an ExternalImpulse applies once and clears; an ExternalForce applies every step", async () => {
+  const app = await started(plain);
+  app.world.insertResource(Gravity, { value: [0, 0, 0] });
+  const pushed = app.world.spawn(
+    [Transform],
+    [RigidBody, { kind: "dynamic", mass: 2, linearDamping: 0 }],
+    [Collider],
+    [ExternalImpulse, { linear: [4, 0, 0] }],
+  );
+  const pulled = app.world.spawn(
+    [Transform, { translation: [0, 0, 5] }],
+    [RigidBody, { kind: "dynamic", mass: 2, linearDamping: 0 }],
+    [Collider],
+    [ExternalForce, { force: [0, 0, 4] }],
+  );
+  app.step(1 / 60);
+  expect(app.world.get(pushed, Velocity)?.linear[0]).toBeCloseTo(2, 4);
+  expect(app.world.get(pushed, ExternalImpulse)?.linear).toEqual([0, 0, 0]);
+  for (let i = 0; i < 59; i++) app.step(1 / 60);
+  expect(app.world.get(pushed, Velocity)?.linear[0]).toBeCloseTo(2, 4);
+  expect(app.world.get(pulled, Velocity)?.linear[2]).toBeCloseTo(2, 4);
 });
