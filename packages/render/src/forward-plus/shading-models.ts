@@ -61,7 +61,7 @@ const outline_world = 1u;
 /** Width as a fraction of the screen height. */
 const outline_screen = 2u;
 
-/** How far the outline hull reaches out from a vertex along its normal. */
+/** How far the Hull Outline reaches out from a vertex along its Outline Normal. */
 struct OutlineExtent {
   width: f32,
   space: u32,
