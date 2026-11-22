@@ -170,6 +170,8 @@ export interface AssetStore extends Assets {
   importers(): readonly Importer[];
   /** Replaces a ready Asset's data in place, as an upload does to drop the CPU copy. */
   replace(handle: AssetHandle, data: unknown): void;
+  /** Reads and decodes the Asset's source again, leaving the Asset as it is, as a new GPU device needs data an upload dropped. */
+  reread(handle: AssetHandle): Promise<unknown>;
   /** Applies finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: "loaded" | "failed" | "reloaded" }[];
 }
@@ -338,6 +340,16 @@ export function createAssets(registry: Registry): AssetStore {
     get: (handle) => entryOf(handle).data,
     replace(handle, data) {
       entryOf(handle).data = data;
+    },
+    async reread(handle) {
+      const entry = entryOf(handle);
+      const [bytes] = await baked(entry);
+      return entry.kind.decode(bytes, {
+        path: entry.path,
+        load: (ref) => store.load(ref),
+        warn: () => {},
+        registry,
+      });
     },
     canonical: (ref) => parse(ref).ref,
     importers: () => importers,
