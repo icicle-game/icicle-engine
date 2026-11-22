@@ -83,5 +83,6 @@
       "lifetime": null,
       "poolSlot": null
     }
-  ]
+  ],
+  "pipelines": {}
 }

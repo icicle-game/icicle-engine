@@ -22,7 +22,7 @@ interface RpcResponse {
 
 let base: string;
 beforeAll(async () => {
-  base = await commands.openRelayPage(["a", "b", "render"]);
+  base = await commands.openRelayPage(["a", "b", "render", "scene"]);
 });
 afterAll(() => commands.closeRelayPage());
 
@@ -61,6 +61,25 @@ test("render.screenshot in an App Worker writes its PNG under the Project root t
   });
   const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   expect(await commands.takeRelayFile(".icicle/out/shot.png", 8)).toEqual(signature);
+});
+
+test("an App Worker of the default render Plugins draws forward+ and icicle.2d into its canvas", async () => {
+  const scene = (method: string) =>
+    commands.relayCall(`${base}/__icicle/rpc/scene`, { jsonrpc: "2.0", id: 1, method, params: {} });
+  const drawn = (snapshot: unknown) =>
+    (snapshot as { passes: { feature: string; drawBuckets?: object }[] }).passes.filter(
+      (p) => ["icicle.opaque", "icicle.transparent2d"].includes(p.feature) && p.drawBuckets,
+    ).length;
+  // The App keeps stepping; wait for a frame after the Mesh loads and its pipelines compile.
+  let snapshot: unknown;
+  for (let tries = 0; tries < 100 && drawn(snapshot ?? { passes: [] }) < 2; tries++) {
+    await scene("render.ready");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    snapshot = (await scene("render.graph_snapshot")).body.result;
+  }
+  expect(drawn(snapshot)).toBe(2);
+  const { body } = await scene("render.screenshot");
+  expect(body).toMatchObject({ result: { width: 16, height: 8, likelyBlank: false } });
 });
 
 test("a read-only Relay refuses write and control methods with icicle.forbidden and answers reads", async () => {

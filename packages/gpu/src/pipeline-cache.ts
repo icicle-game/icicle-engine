@@ -58,6 +58,8 @@ export interface PipelineCache {
   compute(key: string, request: ComputePipelineRequest): CachedPipeline<GPUComputePipeline>;
   /** Resolves once no pipeline is pending, including ones requested while waiting. */
   ready(): Promise<void>;
+  /** Every pipeline requested so far by key, render pipelines first, each in request order. */
+  entries(): [string, CachedPipeline<GPURenderPipeline | GPUComputePipeline>][];
 }
 
 class ShaderError extends Error {
@@ -157,5 +159,6 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
     async ready() {
       while (pending.size > 0) await Promise.all(pending);
     },
+    entries: () => [...renders, ...computes],
   };
 }

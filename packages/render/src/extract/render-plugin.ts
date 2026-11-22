@@ -16,12 +16,12 @@ import {
   type Plugin,
   Render,
   ResourceKind,
-  res,
   SceneId,
   schema,
   system,
   Time,
   type World,
+  world,
 } from "@icicle-engine/core";
 import {
   createGpuSession,
@@ -34,6 +34,9 @@ import {
   type RenderPath,
   type ViewFeature,
 } from "@icicle-engine/gpu";
+import { compositeFeature } from "../features/composite.ts";
+import { TexturePages } from "../textures/texture-pages.ts";
+import { TextureTable } from "../textures/texture-table.ts";
 import type { CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
@@ -41,11 +44,25 @@ import { SpritePool } from "./sprites.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
 
+/** What a Render Feature factory makes its feature from. */
+export interface RenderFeatureContext {
+  readonly session: GpuSession;
+  readonly world: World;
+}
+
+/**
+ * A Render Feature that needs the App's GPU Session: RenderPlugin calls `create` once, when the
+ * first frame builds the Render Graph, after every Plugin's `start`.
+ */
+export interface RenderFeatureFactory {
+  readonly id: string;
+  create(context: RenderFeatureContext): RenderFeature;
+}
+
 /** Render Features: Plugins add, replace, disable and order them by id. */
-export const RenderFeatureKind: Kind<RenderFeature> = defineKind<RenderFeature>(
-  "icicle.renderFeature",
-  { verbs: ["add", "replace", "disable", "order"] },
-);
+export const RenderFeatureKind: Kind<RenderFeature | RenderFeatureFactory> = defineKind<
+  RenderFeature | RenderFeatureFactory
+>("icicle.renderFeature", { verbs: ["add", "replace", "disable", "order"] });
 
 /** Render Paths by the name Cameras run them under; `render.set_path` changes them at run time. */
 export const RenderPathKind: Kind<RenderPath> = defineKind<RenderPath>("icicle.renderPath", {
@@ -56,7 +73,12 @@ export const RenderPathKind: Kind<RenderPath> = defineKind<RenderPath>("icicle.r
 export interface Renderer {
   readonly host: Host;
   readonly session: GpuSession;
+  /** Built by the first frame, which makes every factory's Render Feature. */
   readonly graph: RenderGraph;
+  /** The Texture Pages every Render Path samples through, bound at `@group(1)`. */
+  readonly pages: TexturePages;
+  /** Texture Handles of the Textures resident in `pages`; one not loaded yet samples as white. */
+  readonly textures: TextureTable;
   /** The Render Paths by id, as `render.set_path` last left them. */
   readonly paths: Map<string, RenderPath>;
   /** The texture the window Views render to in the coming frame. */
@@ -68,7 +90,7 @@ export interface Renderer {
   snapshot: GraphSnapshot | undefined;
   /** Every registered Render Feature id. */
   readonly features: readonly string[];
-  /** Registered Render Features that publish `icicle.sceneId`. */
+  /** Registered Render Features that publish `icicle.sceneId`, known once `graph` is built. */
   readonly sceneIdFeatures: ReadonlySet<string>;
   /** While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each. */
   pick: { readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] } | undefined;
@@ -126,25 +148,19 @@ export const Renderer: ObjectResource<Renderer> = objectResource<Renderer>("icic
 });
 
 /** Hands the View list this frame's window texture and the Render Paths as they are now. */
-const extractTargets = system(
-  "icicle.render.targets",
-  { renderer: res(Renderer), views: res(RenderViews) },
-  ({ renderer, views }) => {
-    if (!(renderer && views)) return;
-    views.targets = { window: renderer.window(), paths: [...renderer.paths.values()] };
-  },
-);
+const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
+  const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
+  if (!(renderer && views)) return;
+  views.targets = { window: renderer.window(), paths: [...renderer.paths.values()] };
+});
 
-const renderFrame = system(
-  "icicle.render.frame",
-  { renderer: res(Renderer), views: res(RenderViews) },
-  ({ renderer, views }) => {
-    if (!(renderer && views)) return;
-    renderer.target = views.targets.window;
-    renderer.graph.render(views.views);
-    renderer.snapshot = undefined;
-  },
-);
+const renderFrame = system("icicle.render.frame", { world: world() }, ({ world }) => {
+  const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
+  if (!(renderer && views)) return;
+  renderer.target = views.targets.window;
+  renderer.graph.render(views.views);
+  renderer.snapshot = undefined;
+});
 
 function rendererOf(app: App): Renderer {
   const renderer = app.world.resource(Renderer);
@@ -381,7 +397,7 @@ const ready: InspectionMethod<Record<never, never>, Record<never, never>> = insp
 const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
   id: "render.graph_snapshot",
   summary:
-    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, and resources.",
+    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, resources, and each pipeline's status with why it failed.",
   effect: "read",
   params: schema.object({}),
   result: schema.raw<GraphSnapshot>({ type: "object" }),
@@ -475,6 +491,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, graphSnapshot)
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
+      .add(RenderFeatureKind, {
+        id: "icicle.tonemap",
+        create: ({ session, world }) =>
+          compositeFeature(session, world.resource(RenderViews) as RenderViews),
+      })
       .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
       .addSystems(Render, [renderFrame]);
   },
@@ -482,21 +503,29 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     if (!host.gpu) return;
     const session = await createGpuSession(host.gpu);
     const features = registry.entries(RenderFeatureKind);
+    const sceneIdFeatures = new Set<string>();
     let renderer: Renderer | undefined;
-    const graph = createRenderGraph(session, {
-      features: [
-        ...features.map(
-          ({ id, value, before, after }) =>
-            ({
-              ...value,
-              id,
-              before: [...(value.before ?? []), ...before],
-              after: [...(value.after ?? []), ...after],
-            }) as RenderFeature,
-        ),
-        pickFeature(() => renderer),
-      ],
-      disable: features.filter((f) => !f.enabled).map((f) => f.id),
+    let graph: RenderGraph | undefined;
+    const buildGraph = (): RenderGraph => {
+      const made = features.map(({ id, value, before, after }) => {
+        const feature = "create" in value ? value.create({ session, world }) : value;
+        if (feature.publishes?.includes("icicle.sceneId")) sceneIdFeatures.add(id);
+        return {
+          ...feature,
+          id,
+          before: [...(feature.before ?? []), ...before],
+          after: [...(feature.after ?? []), ...after],
+        } as RenderFeature;
+      });
+      return createRenderGraph(session, {
+        features: [...made, pickFeature(() => renderer)],
+        disable: features.filter((f) => !f.enabled).map((f) => f.id),
+      });
+    };
+    // shortcut: a 1-pixel render-target group, as no Camera renders to an image yet; size it once one does.
+    const pages = new TexturePages(session, {
+      renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+      bindGroup: 1,
     });
     const paths = new Map(registry.entries(RenderPathKind).map((e) => [e.id, e.value]));
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
@@ -510,12 +539,19 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           format: "rgba8unorm",
           usage,
         });
+    const window = () => own ?? (presented as GPUCanvasContext).getCurrentTexture();
+    world.insertResource(RenderViews, { targets: { window: window(), paths: [] }, views: [] });
     renderer = {
       host,
       session,
-      graph,
+      get graph() {
+        graph ??= buildGraph();
+        return graph;
+      },
+      pages,
+      textures: new TextureTable(pages.white),
       paths,
-      window: () => own ?? (presented as GPUCanvasContext).getCurrentTexture(),
+      window,
       // A View Override changes RenderViews between Steps, and a capture must render that.
       get views() {
         return world.resource(RenderViews)?.views ?? [];
@@ -523,16 +559,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       target: undefined,
       snapshot: undefined,
       features: features.map((f) => f.id),
-      sceneIdFeatures: new Set(
-        features.filter((f) => f.value.publishes?.includes("icicle.sceneId")).map((f) => f.id),
-      ),
+      sceneIdFeatures,
       pick: undefined,
     };
     world.insertResource(Renderer, renderer);
-    world.insertResource(RenderViews, {
-      targets: { window: renderer.window(), paths: [] },
-      views: [],
-    });
   },
   dispose({ world }) {
     world.resource(Renderer)?.session.device.destroy();

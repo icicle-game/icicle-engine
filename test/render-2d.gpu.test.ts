@@ -53,7 +53,7 @@ async function render2d(
   const session = await createGpuSession(navigator.gpu, { tier });
   const { device } = session;
   const group = { format: "rgba8unorm-srgb", size: 8, layers: 1, usage: "atlas" } as const;
-  const pages = new TexturePages(session, { groups: [group], renderTargets: group, bindGroup: 0 });
+  const pages = new TexturePages(session, { groups: [group], renderTargets: group, bindGroup: 1 });
   const [w, b] = [
     [255, 255, 255, 255],
     [0, 0, 0, 255],

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { decodePng, runHeadless } from "@icicle-engine/host-node";
 import { expect, test } from "vitest";
 import Game from "./relay-page/game-render.ts";
+import Scene from "./relay-page/game-scene.ts";
 
 test("a Headless run's shots are render.screenshot PNGs on disk, compared with Golden Images", async () => {
   const dir = await mkdtemp(join(tmpdir(), "icicle-shots-"));
@@ -40,5 +41,19 @@ test("a Headless run's shots are render.screenshot PNGs on disk, compared with G
 
   await copyFile(join(dir, "out", "end.png"), join(golden, "end.png"));
   expect(await run()).toMatchObject({ exitCode: 0, shots: [{ golden: { status: "match" } }] });
+  await rm(dir, { recursive: true });
+});
+
+test("a Headless run renders the default render Plugins' forward+ and 2D Views, as the Browser Host does", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "icicle-shots-"));
+  const result = await runHeadless({
+    game: Scene,
+    frames: 3,
+    shots: [{ frame: 3, name: "scene" }],
+    out: dir,
+    configure: { "icicle.render": { width: 16, height: 8 } },
+    log: { write() {} },
+  });
+  expect(result).toMatchObject({ shots: [{ name: "scene", likelyBlank: false }] });
   await rm(dir, { recursive: true });
 });

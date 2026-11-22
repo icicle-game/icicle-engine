@@ -1,5 +1,6 @@
 import { type FeatureSlot, orderFeatures } from "./feature-order.ts";
 import type { GpuSession } from "./gpu-session.ts";
+import type { PipelineStatus, ShaderDiagnostic } from "./pipeline-cache.ts";
 
 /** An opaque, unversioned handle to a texture in one frame's Render Graph. */
 export interface GraphTexture {
@@ -54,7 +55,10 @@ export interface PassResources {
   readonly device: GPUDevice;
   texture(handle: GraphTexture): GPUTexture;
   buffer(handle: GraphBuffer): GPUBuffer;
-  /** Counts the pass's later draw calls, in the Graph Snapshot, under this Draw Bucket key. */
+  /**
+   * Counts the pass's later draw calls, in the Graph Snapshot, under this Draw Bucket key. Keys named
+   * with no draw between share the next draws, as when one multi-draw covers several Draw Buckets.
+   */
   drawBucket(key: string): void;
 }
 
@@ -229,6 +233,13 @@ export interface SnapshotView {
   readonly ties?: readonly string[];
 }
 
+/** A pipeline of the GPU Session; a Draw Bucket's is keyed by the Draw Bucket and Capability Tier. */
+export interface SnapshotPipeline {
+  readonly status: PipelineStatus;
+  /** Why it failed; absent when there is nothing to say. */
+  readonly diagnostics?: readonly ShaderDiagnostic[];
+}
+
 /** A compiled frame as deterministic JSON data: what ran, in which order, on which resources. */
 export interface GraphSnapshot {
   /** Changes exactly when the frame's structure does; frames with equal hashes share one compile. */
@@ -239,6 +250,8 @@ export interface GraphSnapshot {
   readonly views: readonly SnapshotView[];
   readonly passes: readonly SnapshotPass[];
   readonly resources: readonly SnapshotResource[];
+  /** Every pipeline requested so far, by key, with its status and, unless it is ready, why. */
+  readonly pipelines: Readonly<Record<string, SnapshotPipeline>>;
 }
 
 interface ResourceNode {
@@ -290,7 +303,7 @@ interface Compiled {
   readonly ops: readonly (readonly (readonly [GPULoadOp, GPUStoreOp])[])[];
   readonly poolKey: readonly (string | undefined)[];
   readonly poolSlot: readonly number[];
-  readonly snapshot: GraphSnapshot;
+  readonly snapshot: Omit<GraphSnapshot, "pipelines">;
 }
 
 const textureFlags: Partial<Record<Usage, number>> = {
@@ -613,7 +626,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       return slot;
     });
     let slots = 0;
-    const snapshot: GraphSnapshot = {
+    const snapshot: Omit<GraphSnapshot, "pipelines"> = {
       hash: fnv1a(key),
       tier: session.tier,
       frameFeatures: frame.frameFeatures,
@@ -714,7 +727,8 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         texture: (h) => get(h) as GPUTexture,
         buffer: (h) => get(h) as GPUBuffer,
         drawBucket(key) {
-          count.bucket = key;
+          count.bucket = count.drew ? [key] : [...(count.bucket ?? []), key];
+          count.drew = false;
           count.buckets ??= {};
           count.buckets[key] ??= 0;
         },
@@ -772,6 +786,14 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           const { draws = 0, dispatches = 0, buckets } = counts[i] ?? {};
           return { ...p, draws, dispatches, ...(buckets && { drawBuckets: { ...buckets } }) };
         }),
+        pipelines: Object.fromEntries(
+          session.pipelines
+            .entries()
+            .map(([key, { status, diagnostics }]) => [
+              key,
+              diagnostics.length > 0 ? { status, diagnostics } : { status },
+            ]),
+        ),
       };
     },
   };
@@ -789,11 +811,13 @@ function checkUsageScope(p: PassNode, resources: readonly ResourceNode[]): void 
   }
 }
 
-/** One pass's calls in the last frame; draws after `drawBucket(key)` also count under `bucket`. */
+/** One pass's calls in the last frame; draws after `drawBucket(key)` also count under each key of `bucket`. */
 interface PassCount {
   draws: number;
   dispatches: number;
-  bucket?: string;
+  bucket?: string[];
+  /** A draw came after the last `drawBucket`. */
+  drew?: boolean;
   buckets?: Record<string, number>;
 }
 
@@ -810,8 +834,9 @@ function counting<T extends object>(encoder: T, count: PassCount): T {
         if (kind === "ispatch") count.dispatches++;
         else {
           count.draws++;
-          const { buckets, bucket } = count;
-          if (buckets && bucket !== undefined) buckets[bucket] = (buckets[bucket] ?? 0) + 1;
+          count.drew = true;
+          const { bucket = [], buckets = {} } = count;
+          for (const name of bucket) buckets[name] = (buckets[name] ?? 0) + 1;
         }
         return value.apply(target, args);
       };

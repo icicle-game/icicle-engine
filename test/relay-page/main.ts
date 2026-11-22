@@ -12,3 +12,10 @@ await mount(new URL("./game-render.ts", import.meta.url), {
   inspect: true,
   canvas,
 });
+const sceneCanvas = Object.assign(document.createElement("canvas"), { width: 16, height: 8 });
+document.body.append(sceneCanvas);
+await mount(new URL("./game-scene.ts", import.meta.url), {
+  appId: "scene",
+  inspect: true,
+  canvas: sceneCanvas,
+});

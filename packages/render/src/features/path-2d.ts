@@ -188,10 +188,10 @@ import icicle_sprite::{Sprite, SpriteView, corner, flip_x, flip_y, world_positio
 import icicle_texture::sample;
 import icicle::shading::SurfaceInput;
 
-@group(1) @binding(0) var<storage, read> sprites: array<Sprite>;
-@group(1) @binding(1) var<storage, read> visible: array<u32>;
-@group(1) @binding(2) var<uniform> view: SpriteView;
-@group(1) @binding(3) var<storage, read> materials: array<vec4u>;
+@group(0) @binding(0) var<storage, read> sprites: array<Sprite>;
+@group(0) @binding(1) var<storage, read> visible: array<u32>;
+@group(0) @binding(2) var<uniform> view: SpriteView;
+@group(0) @binding(3) var<storage, read> materials: array<vec4u>;
 @if(icicle_tier_t0) @group(2) @binding(0) var<uniform> segment_base: u32;
 
 // T1 and up start the instance index at the segment's base; T0 passes the base in a uniform.
@@ -290,7 +290,7 @@ export interface Path2dOptions {
   /** Its hooks are pointed at the path: Draw Buckets at its Material Table, Texture sizes at `textures`. */
   readonly pool: SpritePool;
   readonly views: { readonly views: readonly CameraView[] };
-  /** Built with `bindGroup: 0`. */
+  /** Built with `bindGroup: 1`. */
   readonly pages: TexturePages;
   readonly textures: TextureTable;
   /** The Shading Models Sprite Materials may use besides `icicle.unlit`. */
@@ -397,7 +397,7 @@ export function createPath2d({
     entries: [{ binding: 0, visibility: vertexStage, buffer: { type: "uniform" } }],
   });
   const drawLayout = device.createPipelineLayout({
-    bindGroupLayouts: [pagesLayout, spritesLayout, ...(tier === "T0" ? [baseLayout] : [])],
+    bindGroupLayouts: [spritesLayout, pagesLayout, ...(tier === "T0" ? [baseLayout] : [])],
   });
 
   const culling = ["mark", "scan_blocks", "pack", "write_draws"].map((entryPoint) =>
@@ -568,9 +568,9 @@ export function createPath2d({
           },
           (pass, resources) => {
             if (culling.some((c) => !c.pipeline)) return;
-            pass.setBindGroup(0, pages.bindGroup(pagesLayout, table));
+            pass.setBindGroup(1, pages.bindGroup(pagesLayout, table));
             pass.setBindGroup(
-              1,
+              0,
               bind(
                 spritesLayout,
                 [records, visible, uniform, materialBuffer].map((h) => ({
@@ -587,6 +587,7 @@ export function createPath2d({
                 const offset = basesAt(segments.length) + 256 * s;
                 pass.setBindGroup(2, bind(baseLayout, [{ buffer: args, offset, size: 4 }]));
               }
+              resources.drawBucket(materials.drawBuckets[segments[s]?.bucket ?? -1] as string);
               pass.drawIndirect(args, 16 * s);
             });
           },
