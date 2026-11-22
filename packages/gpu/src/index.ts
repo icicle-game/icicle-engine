@@ -37,6 +37,7 @@ export {
   type RenderPath,
   type SnapshotAccess,
   type SnapshotPass,
+  type SnapshotPipeline,
   type SnapshotResource,
   type SnapshotView,
   type TextureDescriptor,

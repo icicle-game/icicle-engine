@@ -587,6 +587,7 @@ export function createPath2d({
                 const offset = basesAt(segments.length) + 256 * s;
                 pass.setBindGroup(2, bind(baseLayout, [{ buffer: args, offset, size: 4 }]));
               }
+              resources.drawBucket(materials.drawBuckets[segments[s]?.bucket ?? -1] as string);
               pass.drawIndirect(args, 16 * s);
             });
           },

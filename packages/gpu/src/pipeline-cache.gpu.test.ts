@@ -102,6 +102,10 @@ test("without a fallback a failed pipeline has none; a shader that cannot even b
     pipeline: undefined,
     diagnostics: [{ message: "Error: Module acme::missing is not registered" }],
   });
+  expect(session.pipelines.entries()).toEqual([
+    ["broken", broken],
+    ["unlinkable", unlinkable],
+  ]);
   session.device.destroy();
 });
 

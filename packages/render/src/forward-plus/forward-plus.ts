@@ -698,9 +698,11 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
           b++;
           continue;
         }
-        // Adjacent Draw Buckets on one pipeline go out as one multi-draw where the tier has it.
+        // Adjacent Draw Buckets on one pipeline go out as one multi-draw where the tier has it;
+        // below T2 that is a draw each, so each is counted on its own.
         let count = 1;
-        while (!offsets && ready[b + count] === pipeline) count++;
+        while (tier === "T2" && ready[b + count] === pipeline) count++;
+        for (const key of keys.slice(b, b + count)) r.drawBucket(key);
         encoder.setPipeline(pipeline);
         encoder.setBindGroup(0, group, offsets ? [offsetAlignment * b] : []);
         session.multiDrawIndirect(encoder, args, 16 * b, count);

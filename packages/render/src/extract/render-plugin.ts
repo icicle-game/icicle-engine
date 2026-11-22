@@ -397,7 +397,7 @@ const ready: InspectionMethod<Record<never, never>, Record<never, never>> = insp
 const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
   id: "render.graph_snapshot",
   summary:
-    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, and resources.",
+    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, resources, and each pipeline's status with why it failed.",
   effect: "read",
   params: schema.object({}),
   result: schema.raw<GraphSnapshot>({ type: "object" }),

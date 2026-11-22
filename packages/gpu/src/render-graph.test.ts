@@ -67,6 +67,7 @@ function fakeSession() {
   const session = {
     device,
     tier: "T1",
+    pipelines: { entries: () => [] },
     createTexture(d: GPUTextureDescriptor & { label: string }) {
       const [width, height] = d.size as number[];
       const texture = fakeTexture(d.label, d.format, width ?? 1, height ?? 1, d.usage);
@@ -666,4 +667,25 @@ test("the Graph Snapshot counts each pass's draws per Draw Bucket the pass named
     drawBuckets: { "opaque|test.pbr|a": 2, "opaque|test.unlit|b": 1 },
   });
   expect(plain).not.toHaveProperty("drawBuckets");
+});
+
+test("Draw Buckets named one after another with no draw between share the next draw, as one multi-draw covers them", () => {
+  const { session } = fakeSession();
+  const opaque = drawing("test.opaque", {
+    setup(graph, view) {
+      graph.rasterPass("opaque", { color: [view.target] }, (pass, resources) => {
+        resources.drawBucket("opaque|test.pbr|a");
+        resources.drawBucket("opaque|test.pbr|b");
+        pass.draw(3);
+        resources.drawBucket("opaque|test.unlit|a");
+        pass.draw(3);
+      });
+    },
+  });
+  const graph = createRenderGraph(session, { features: [opaque] });
+  graph.render([view(["test.opaque"])]);
+  expect(graph.snapshot().passes[0]).toMatchObject({
+    draws: 2,
+    drawBuckets: { "opaque|test.pbr|a": 1, "opaque|test.pbr|b": 1, "opaque|test.unlit|a": 1 },
+  });
 });

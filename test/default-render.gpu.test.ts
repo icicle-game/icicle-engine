@@ -186,7 +186,10 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it", async ()
     height: 2,
     data: new Uint8Array([w, k, w, k, k, w, k, w].flat()),
   });
-  const { app, shot } = await start({ "cube.glb": await cubeGlb(), "checker.png": checker });
+  const { app, client, shot } = await start({
+    "cube.glb": await cubeGlb(),
+    "checker.png": checker,
+  });
   cubeScene(app);
   const { world, assets } = app;
   const texture = assets.load("icicle.texture:checker.png");
@@ -198,8 +201,13 @@ test("a 2D Camera's textured Sprites draw over the 3D View beneath it", async ()
   const { textures } = world.resource(Renderer) as Renderer;
   sprite([0.25, -0.1], { texture: textures.handleOf(assets.info(texture).ref), size: [0.4, 0.2] });
   app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
 
   await expectMatch(await shot(), "default-render-2d-over-3d");
+  const { passes } = await client.call("render.graph_snapshot");
+  const sprites = passes.find((p) => p.feature === "icicle.transparent2d");
+  expect(sprites?.drawBuckets).toEqual({ "icicle.transparent2d/icicle.unlit/opaque": 1 });
   await app.dispose();
 });
 

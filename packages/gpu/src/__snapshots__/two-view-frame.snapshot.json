@@ -351,5 +351,6 @@
       },
       "poolSlot": null
     }
-  ]
+  ],
+  "pipelines": {}
 }
