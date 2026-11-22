@@ -224,7 +224,7 @@ const wordsOf = (n: number): Words => {
  * `base` whose all-zero words read as `fallback`: each word holds the value's bits XOR the
  * fallback's, so every value, including zero, round-trips exactly.
  */
-export function zeroReadsAs<V>(base: Field<V>, fallback: V): Field<V> {
+export function zeroReadsAs<V>(base: Field<V>, fallback: NoInfer<V>): Field<V> {
   const n = base.size / 4;
   const masks = wordsOf(n);
   base.write(masks, 0, fallback);

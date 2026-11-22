@@ -148,6 +148,8 @@ export interface View {
   readonly id: string;
   readonly path: RenderPath;
   readonly target: GPUTexture;
+  /** Views on the same target whose place relative to this one a tie-break decided. */
+  readonly ties?: readonly string[];
 }
 
 export interface RenderGraphOptions {
@@ -219,6 +221,8 @@ export interface SnapshotView {
   readonly path: string;
   /** The features the View ran, in order. */
   readonly features: readonly string[];
+  /** Present when the View's order on its target was a tie, which the caller broke. */
+  readonly ties?: readonly string[];
 }
 
 /** A compiled frame as deterministic JSON data: what ran, in which order, on which resources. */
@@ -525,6 +529,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         id: view.id,
         path: view.path.id,
         features: scope(view.id, enabled, context),
+        ...(view.ties && { ties: view.ties }),
       });
     }
     return frame;
