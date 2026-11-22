@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { GpuSession } from "./gpu-session.ts";
 import {
   createRenderGraph,
@@ -101,8 +101,8 @@ function fakeTexture(
   return texture;
 }
 
-const canvas = (): GPUTexture =>
-  fakeTexture("canvas", "rgba8unorm", 8, 4, 0x10 | 0x01) as unknown as GPUTexture;
+const canvas = (width = 8, height = 4): GPUTexture =>
+  fakeTexture("canvas", "rgba8unorm", width, height, 0x10 | 0x01) as unknown as GPUTexture;
 
 const view = (features: string[], target = canvas()): View => ({
   id: "main",
@@ -167,4 +167,43 @@ test("passes no Graph Output depends on are culled: not encoded, their resources
     "no Graph Output depends on its writes",
   );
   expect(snapshot.resources.find((r) => r.name === "main/debug")?.lifetime).toBeNull();
+});
+
+/** Draws into a transient color and depth target, then copies the color into the View target. */
+const sceneAndPresent: RenderFeature = {
+  id: "test.scene",
+  setup(graph, view) {
+    const color = graph.createTexture("color", { format: "rgba8unorm", clear: [0, 0, 1, 1] });
+    const depth = graph.createTexture("depth", { format: "depth24plus" });
+    graph.rasterPass("scene", { color: [color], depth }, () => {});
+    graph.rasterPass("present", { color: [view.target], reads: [[color, "sampled"]] }, () => {});
+  },
+};
+
+test("a transient that only one pass renders to is cleared, discarded and TRANSIENT_ATTACHMENT", () => {
+  vi.stubGlobal("GPUTextureUsage", { TRANSIENT_ATTACHMENT: 0x20 });
+  const { session, log, created } = fakeSession();
+  const graph = createRenderGraph(session, { features: [sceneAndPresent] });
+  graph.render([view(["test.scene"])]);
+  expect(log[0]).toBe("render main/scene [main/color clear/store, main/depth clear/discard]");
+  expect(created.map((t) => [t.label, t.usage])).toEqual([
+    ["main/color", 0x10 | 0x04],
+    ["main/depth", 0x10 | 0x20],
+  ]);
+  vi.unstubAllGlobals();
+});
+
+test("transients are pooled by descriptor across frames, and ones a frame no longer uses are destroyed", () => {
+  const { session, created } = fakeSession();
+  const graph = createRenderGraph(session, { features: [sceneAndPresent] });
+  graph.render([view(["test.scene"])]);
+  graph.render([view(["test.scene"])]);
+  expect(created.map((t) => t.label)).toEqual(["main/color", "main/depth"]);
+  graph.render([view(["test.scene"], canvas(16, 8))]);
+  expect(created.map((t) => [t.label, t.width, t.destroyed])).toEqual([
+    ["main/color", 8, true],
+    ["main/depth", 8, true],
+    ["main/color", 16, false],
+    ["main/depth", 16, false],
+  ]);
 });

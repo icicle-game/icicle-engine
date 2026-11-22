@@ -265,6 +265,7 @@ const culledReason = "no Graph Output depends on its writes";
 export function createRenderGraph(session: GpuSession, options: RenderGraphOptions): RenderGraph {
   const { device } = session;
   const features = options.features;
+  const transientAttachment = globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT ?? 0;
   // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
   const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
   let cached: { key: string; compiled: Compiled } | undefined;
@@ -385,6 +386,12 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         },
       ),
     );
+    // A texture only one pass renders to never leaves tile memory on GPUs that support it.
+    resources.forEach((r, i) => {
+      if (r.kind === "transient" && !r.output && usage[i] === 0x10 && first[i] === lastUse[i]) {
+        usage[i] = 0x10 | transientAttachment;
+      }
+    });
     const poolKey = resources.map((r, i) =>
       r.kind === "transient" && first[i] !== undefined
         ? JSON.stringify([r.type, r.format, r.size, usage[i]])
@@ -489,6 +496,15 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
             ...(loadOp === "clear" && clear !== undefined ? { clearValue: clear as GPUColor } : {}),
           };
         }),
+        ...(p.depth === undefined
+          ? {}
+          : {
+              depthStencilAttachment: depthAttachment(
+                frame.resources[p.depth] as ResourceNode,
+                objects[p.depth] as GPUTexture,
+                ops[p.color.length] as readonly [GPULoadOp, GPUStoreOp],
+              ),
+            }),
       });
       p.execute(pass, resources);
       pass.end();
@@ -523,5 +539,25 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         })),
       };
     },
+  };
+}
+
+function depthAttachment(
+  node: ResourceNode,
+  texture: GPUTexture,
+  [loadOp, storeOp]: readonly [GPULoadOp, GPUStoreOp],
+): GPURenderPassDepthStencilAttachment {
+  const format = node.format as GPUTextureFormat;
+  const depthClearValue = typeof node.clear === "number" ? node.clear : 1;
+  return {
+    view: texture.createView(),
+    ...(format.startsWith("depth")
+      ? {
+          depthLoadOp: loadOp,
+          depthStoreOp: storeOp,
+          ...(loadOp === "clear" ? { depthClearValue } : {}),
+        }
+      : {}),
+    ...(format.includes("stencil") ? { stencilLoadOp: loadOp, stencilStoreOp: storeOp } : {}),
   };
 }
