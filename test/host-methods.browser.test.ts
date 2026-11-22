@@ -118,3 +118,21 @@ test("when the changed Game throws, the old App keeps running and lastError says
   expect(await edit()).not.toHaveProperty("lastError");
   expect(await call("edit", "fixture.version")).toBe(3);
 });
+
+test("host.rebuild_app on an Edit App holding a Camera carries the Camera over with every field", async () => {
+  const camera = { path: "icicle.2d", clearColor: [0.1, 0.2, 0.3, 1], viewport: [0, 0, 0.5, 1] };
+  await call("edit", "world.spawn_entity", {
+    sceneId: "camera",
+    components: { "icicle.Camera": camera, "icicle.Projection": { kind: "orthographic" } },
+  });
+  const before = await hash();
+  const { generation } = await edit();
+  expect(await call(undefined, "host.rebuild_app", { appId: "edit" })).toMatchObject({
+    generation: generation + 1,
+  });
+  expect(await edit()).not.toHaveProperty("lastError");
+  expect(await hash()).toBe(before);
+  expect(await call("edit", "world.get_components", { entity: "camera" })).toMatchObject({
+    components: { "icicle.Camera": camera, "icicle.Projection": { kind: "orthographic" } },
+  });
+});

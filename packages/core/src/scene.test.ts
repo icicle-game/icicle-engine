@@ -8,6 +8,7 @@ import {
   entity,
   enumOf,
   f32,
+  fixedString,
   objectComponent,
   tag,
   u32,
@@ -300,6 +301,48 @@ test("scene.load fails with the path into the Scene and leaves the World as it w
     }),
   ).toMatchObject({ kind: "icicle.invalid_params", path: "scene.entities[0].id" });
   expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("a fixed-length string field saves as its text and loads back to the same World Hash; an overlong one fails at its path", async () => {
+  const Label = component("game.Label", 1, { text: fixedString(8), size: f32 });
+  const client = serve(Label);
+  await client.call("world.spawn_entity", {
+    sceneId: "sign",
+    components: { "game.Label": { text: "héllo" } },
+  });
+  await client.call("world.spawn_entity", { components: { "game.Label": { size: 2 } } });
+  const saved = await client.call("world.hash");
+  const { scene } = await client.call("scene.save");
+  expect(scene?.entities.map((e) => e.components)).toEqual([
+    { "game.Label": { text: "héllo" } },
+    { "game.Label": { size: 2 } },
+  ]);
+
+  const other = serve(Label);
+  await other.call("scene.load", { scene, mode: "replace" });
+  expect(await other.call("world.hash")).toEqual(saved);
+
+  const load = (text: string | number) =>
+    other
+      .call("scene.load", {
+        scene: {
+          format: "icicle.scene@1",
+          components: { "game.Label": 1 },
+          entities: [{ id: "x", components: { "game.Label": { text } } }],
+        },
+        mode: "replace",
+      })
+      .catch((e: unknown) => e);
+  const at = {
+    kind: "icicle.invalid_params",
+    path: "scene.entities[0].components.game.Label.text",
+  };
+  expect(await load("1234567é")).toMatchObject({
+    ...at,
+    message: expect.stringMatching(/8 UTF-8 bytes/),
+  });
+  expect(await load(42)).toMatchObject(at);
+  expect(await other.call("world.hash")).toEqual(saved);
 });
 
 test("scene.schema describes this App's Scene files, with Entities as Scene Ids", async () => {

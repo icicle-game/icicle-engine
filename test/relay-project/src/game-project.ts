@@ -5,11 +5,13 @@ import {
   type Plugin,
   schema,
 } from "@icicle-engine/core";
+import { CameraPlugin } from "@icicle-engine/render";
 import { version } from "./version.ts";
 
-/** A Project's Game whose method reports the version its code had when the App was built. */
+/** A Project's Game with Cameras, whose method reports the version its code had when the App was built. */
 const game: Plugin = definePlugin({
   name: "fixture",
+  requires: [CameraPlugin],
   build: (app) =>
     void app.add(
       InspectionMethodKind,

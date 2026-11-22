@@ -8,6 +8,7 @@ import {
   enumOf,
   type Field,
   f32,
+  fixedString,
   GlobalTransform,
   type Init,
   i32,
@@ -54,29 +55,6 @@ export const Projection: Component<{
 });
 export type Projection = ComponentValue<typeof Projection>;
 
-const NAME_BYTES = 64;
-const utf8 = new TextEncoder();
-const fromUtf8 = new TextDecoder();
-
-/** A registered name of up to 64 UTF-8 bytes, stored zero-padded in 16 u32 words. */
-const name: Field<string> = {
-  align: 4,
-  size: NAME_BYTES,
-  json: { type: "string" },
-  write: (words, at, value) => {
-    const bytes = new Uint8Array(NAME_BYTES);
-    if (utf8.encodeInto(value, bytes).read < value.length) {
-      throw new RangeError(`"${value}" is longer than ${NAME_BYTES} bytes.`);
-    }
-    words.u32.set(new Uint32Array(bytes.buffer), at);
-  },
-  read: (words, at) => {
-    const bytes = new Uint8Array(words.u32.buffer, words.u32.byteOffset + at * 4, NAME_BYTES);
-    const end = bytes.indexOf(0);
-    return fromUtf8.decode(bytes.slice(0, end < 0 ? NAME_BYTES : end));
-  },
-};
-
 /** An Entity that renders a View: what it projects, onto which target, in which order and with which Render Path. */
 export const Camera: Component<{
   readonly order: Field<number>;
@@ -105,7 +83,7 @@ export const Camera: Component<{
     /** The render layers it sees, one bit each. */
     layers: zeroReadsAs(u32, 1),
     /** The registered id of the Render Path its View runs. */
-    path: name,
+    path: fixedString(64),
   },
   { requires: [Projection, Transform] },
 );

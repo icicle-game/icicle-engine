@@ -8,7 +8,6 @@ import {
   entity,
   type Field,
   type Fields,
-  f32,
   type JsonObject,
   type JsonValue,
   type Layout,
@@ -205,6 +204,26 @@ export const shortestF32 = (x: number): number => {
   return x;
 };
 
+/**
+ * A POD field's value as JSON: `ref` writes each Entity, an Asset is its reference string or
+ * null, and an f32 is the shortest decimal that reads back as it.
+ */
+export const fieldJson = (
+  w: WorldData,
+  field: Field<unknown>,
+  value: unknown,
+  ref: (e: Entity) => JsonValue,
+): JsonValue =>
+  mapLeaves(field, value, (f, leaf) =>
+    f === entity
+      ? ref(leaf as Entity)
+      : f.asset !== undefined
+        ? refOf(w, leaf as AssetHandle)
+        : f.json.type === "number"
+          ? shortestF32(leaf as number)
+          : leaf,
+  ) as JsonValue;
+
 const refersToEntities = (field: Field<unknown>): boolean =>
   field === entity || (field.of !== undefined && refersToEntities(field.of));
 
@@ -239,15 +258,7 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
       const words = zeroWords(field.size);
       field.write(words, 0, value);
       if (!refersToEntities(field) && words.u32.every((word) => word === 0)) continue;
-      out[name] = mapLeaves(field, value, (f, leaf) =>
-        f === entity
-          ? idOf(leaf as Entity)
-          : f.asset !== undefined
-            ? refOf(w, leaf as AssetHandle)
-            : f === f32
-              ? shortestF32(leaf as number)
-              : leaf,
-      ) as JsonValue;
+      out[name] = fieldJson(w, field, value, idOf);
     }
     return out;
   };
@@ -300,6 +311,7 @@ const fail = (path: string, message: string): never => {
 export const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 export const sceneIdPattern: RegExp = /^[A-Za-z0-9_.:/-]+$/;
+const utf8 = new TextEncoder();
 
 /**
  * Checks the JSON of a value with these fields and returns the value to write; fields it leaves
@@ -325,6 +337,12 @@ export function decodeFields(
     }
     if (Array.isArray(json.enum)) {
       return json.enum.includes(v as JsonValue) ? v : fail(at, `must be one of ${json.enum}`);
+    }
+    // A fixed-length string holds as many UTF-8 bytes as the field's size.
+    if (json.type === "string") {
+      return typeof v === "string" && utf8.encode(v).length <= f.size
+        ? v
+        : fail(at, `must be a string of at most ${f.size} UTF-8 bytes`);
     }
     const ok =
       json.type === "integer"

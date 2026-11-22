@@ -1,4 +1,10 @@
-import { createApp, Transform } from "@icicle-engine/core";
+import {
+  createApp,
+  createInspectionClient,
+  InspectionPlugin,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
 import type { RenderPath } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import {
@@ -162,4 +168,49 @@ test("clip from world undoes a moved, turned and scaled Camera before projecting
   const m = clipFromWorld({ projection, transform });
   expectNdc(ndc([...m], [5, 4, 0]), [2, 0, 0]);
   expectNdc(ndc([...m], [3, 0, 6]), [0, 1, 3]);
+});
+
+test("a Scene holding a Camera with every field set saves and loads back to the same World Hash", async () => {
+  const connect = () =>
+    createInspectionClient(
+      serveInspection(createApp({ plugins: [InspectionPlugin, CameraPlugin] })),
+    );
+  const client = connect();
+  const camera = {
+    order: 2,
+    target: "image",
+    image: 5,
+    viewport: [0.25, 0, 0.5, 1],
+    clear: "none",
+    clearColor: [0.1, 0.2, 0.3, 0.5],
+    layers: 6,
+    path: "icicle.forwardPlus",
+  };
+  const projection = {
+    kind: "orthographic",
+    fovY: 0.7,
+    near: -5,
+    far: 50,
+    scaling: "fixedHeight",
+    pixelsPerUnit: 32,
+    height: 4.2,
+    matrix: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+  };
+  await client.call("world.spawn_entity", {
+    sceneId: "camera",
+    components: { "icicle.Camera": camera, "icicle.Projection": projection },
+  });
+  const saved = await client.call("world.hash");
+  const { scene } = await client.call("scene.save");
+  expect(scene?.entities[0]?.components).toMatchObject({
+    "icicle.Camera": camera,
+    "icicle.Projection": projection,
+  });
+
+  const other = connect();
+  await other.call("scene.load", { scene, mode: "replace" });
+  expect(await other.call("world.hash")).toEqual(saved);
+  expect((await other.call("world.get_components", { entity: "camera" })).components).toMatchObject(
+    { "icicle.Camera": camera, "icicle.Projection": projection },
+  );
 });

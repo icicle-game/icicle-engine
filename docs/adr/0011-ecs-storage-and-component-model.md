@@ -2,7 +2,7 @@
 
 World 按 Archetype 存放组件数据：Component 集合相同的 Entity 放在同一个 Archetype 里。Archetype 由 Chunk 组成，每个 Chunk 的行数固定（默认 256，App 构建时可以配置成别的 2 的幂），里面每个 Component 占一列，另有一列存 Entity。Chunk 从 Page 里分配，Page 用完就再分配一个新 Page。删除一行时用末行填洞；Chunk 变空后还给所在 Page 的空闲表；Archetype 创建后不再回收。迭代顺序是 Archetype 的创建顺序，其次是 Chunk 的分配顺序，最后是行顺序。这几个顺序都由 Commands 的回放顺序决定，与 Worker 数无关。
 
-Component 由 Component Schema 定义。字段类型只有三种 4 字节标量 `f32`、`i32`、`u32`，以及由它们组成的 `vecN`、`matCxR`、定长数组；另外有 `entity`（存成两个 u32）和 `enum`（存成 u32，带名字表）。一个 Component 对应一列，列里每个元素按 WGSL storage（host-shareable）布局排布，例如 `vec3` 按 16 字节对齐。这条规则对所有 Component 都适用，不区分 GPU 是否可见。这样，同一份声明就能派生出字节布局、TS 类型和 JSON Schema 2020-12，GPU 可见的列也能原样交给 `writeBuffer`。没有字段的 Component 叫 Tag：它是 Archetype 的一部分，但不占列。Object Component 的值是任意 JS 对象，它也是 Archetype 里的一列，只不过这一列是只存在于 App Thread 上的 JS 数组。访问 Object Component 的 System 会自动成为 Pinned System。
+Component 由 Component Schema 定义。字段类型只有三种 4 字节标量 `f32`、`i32`、`u32`，以及由它们组成的 `vecN`、`matCxR`、定长数组；另外有 `entity`（存成两个 u32）、`enum`（存成 u32，带名字表）和定长字符串 `fixedString(N)`（最多 N 个 UTF-8 字节，N 是 4 的倍数，补零存放）。一个 Component 对应一列，列里每个元素按 WGSL storage（host-shareable）布局排布，例如 `vec3` 按 16 字节对齐。这条规则对所有 Component 都适用，不区分 GPU 是否可见。这样，同一份声明就能派生出字节布局、TS 类型和 JSON Schema 2020-12，GPU 可见的列也能原样交给 `writeBuffer`。没有字段的 Component 叫 Tag：它是 Archetype 的一部分，但不占列。Object Component 的值是任意 JS 对象，它也是 Archetype 里的一列，只不过这一列是只存在于 App Thread 上的 JS 数组。访问 Object Component 的 System 会自动成为 Pinned System。
 
 Component 的身份是带命名空间的注册名加一个整数版本，例如 `icicle.Transform` v1，而不是 TS 类名或模块路径。Scene、检查协议、World Hash 和 Task Pool 都只认注册名。字段布局一旦改变就必须升版本，同时注册一个从旧版本迁移过来的函数。注册时分配的稠密序号只在单个 App 内部使用，不对外暴露。
 
