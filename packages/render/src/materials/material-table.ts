@@ -1,0 +1,170 @@
+import type { GpuSession } from "@icicle-engine/gpu";
+import type { ShaderLibrary } from "../shaders/link-shader.ts";
+import { uploadWords } from "../storage-words.ts";
+import type { Material } from "./material.ts";
+import { drawBucket, type MaterialPass } from "./material-pass.ts";
+import { baseOf, texture } from "./material-schema.ts";
+import type { ShadingModel } from "./shading-model.ts";
+
+export interface MaterialTableOptions {
+  readonly models: Iterable<ShadingModel>;
+  /** A header lists the Material's Draw Bucket in each of these, by position. */
+  readonly passes: readonly MaterialPass[];
+  /** Resolves texture params to the Texture Handles stored in the table. */
+  readonly textures: { handleOf(ref: string): number };
+}
+
+interface Slot {
+  readonly material: Material;
+  readonly model: ShadingModel;
+  /** Dense Draw Bucket number per Material Pass, or `noDrawBucket`. */
+  readonly buckets: readonly number[];
+}
+
+const headerRows = 2;
+// The first two header words hold the params row and the alpha cutoff; the rest one Draw Bucket each.
+const maxPasses = 4 * headerRows - 2;
+const noDrawBucket = 0xffffffff;
+
+/**
+ * Decodes Material Table headers: `header(&table, slot)` gives the params row for `<id>_params::load`
+ * and the alpha cutoff; `draw_bucket(&table, slot, pass_index)` the Draw Bucket number, or `no_draw_bucket`.
+ */
+export const materialTableLibrary: ShaderLibrary = {
+  name: "icicle_material_table",
+  edition: "2026_pre",
+  modules: {
+    "./lib.wesl": /* wgsl */ `
+const no_draw_bucket = ${noDrawBucket}u;
+
+struct MaterialHeader {
+  params: u32,
+  alpha_cutoff: f32,
+}
+
+fn header(table: ptr<storage, array<vec4u>, read>, slot: u32) -> MaterialHeader {
+  let row = (*table)[${headerRows}u * slot];
+  return MaterialHeader(row.x, bitcast<f32>(row.y));
+}
+
+fn draw_bucket(table: ptr<storage, array<vec4u>, read>, slot: u32, pass_index: u32) -> u32 {
+  let word = ${4 * headerRows}u * slot + 2u + pass_index;
+  return (*table)[word / 4u][word % 4u];
+}
+`,
+  },
+};
+
+/**
+ * Every Material's record in one `array<vec4u>` storage buffer: a header per slot, indexed by slot,
+ * then the params records grouped by Shading Model.
+ */
+export class MaterialTable {
+  readonly #models = new Map<string, ShadingModel>();
+  readonly #passes: readonly MaterialPass[];
+  readonly #textures: MaterialTableOptions["textures"];
+  readonly #slots: (Slot | undefined)[] = [];
+  readonly #free: number[] = [];
+  readonly #bucketNumbers = new Map<string, number>();
+  #dirty = true;
+  #buffer: GPUBuffer | undefined;
+
+  constructor({ models, passes, textures }: MaterialTableOptions) {
+    if (passes.length > maxPasses) {
+      throw new Error(
+        `${passes.length} Material Passes are given, but a Material Table header has room for at most ${maxPasses}.`,
+      );
+    }
+    for (const model of models) this.#models.set(model.id, model);
+    this.#passes = passes;
+    this.#textures = textures;
+  }
+
+  /** Text keys of the Draw Buckets; a header refers to one by its index here. */
+  get drawBuckets(): readonly string[] {
+    return [...this.#bucketNumbers.keys()];
+  }
+
+  /** Stores a Material and returns its slot, which stays the same until `remove`. */
+  add(material: Material): number {
+    const slot = this.#free.pop() ?? this.#slots.length;
+    this.#slots[slot] = this.#slot(material);
+    this.#dirty = true;
+    return slot;
+  }
+
+  /** Replaces the Material in a slot; only that record changes. */
+  set(slot: number, material: Material): void {
+    this.#slots[slot] = this.#slot(material);
+    this.#dirty = true;
+  }
+
+  remove(slot: number): void {
+    this.#slots[slot] = undefined;
+    this.#free.push(slot);
+    this.#dirty = true;
+  }
+
+  /** Writes the table to the GPU if it changed; the returned buffer replaces the previous one when it grows. */
+  upload(session: GpuSession): GPUBuffer {
+    if (this.#dirty || !this.#buffer) {
+      // shortcut: repacks and uploads the whole table on any change; write single records once tables get big.
+      this.#buffer = uploadWords(session, "icicle.materials", this.#buffer, this.#pack());
+      this.#dirty = false;
+    }
+    return this.#buffer;
+  }
+
+  #slot(material: Material): Slot {
+    const model = this.#models.get(material.shadingModel);
+    if (!model) throw new Error(`Shading Model ${material.shadingModel} is not registered.`);
+    const buckets = this.#passes.map((pass) => {
+      const key = drawBucket(pass, model, material);
+      if (key === undefined) return noDrawBucket;
+      let number = this.#bucketNumbers.get(key);
+      if (number === undefined) {
+        number = this.#bucketNumbers.size;
+        this.#bucketNumbers.set(key, number);
+      }
+      return number;
+    });
+    return { material, model, buckets };
+  }
+
+  #pack(): Uint32Array {
+    const bases = new Map<Slot, number>();
+    let rows = headerRows * this.#slots.length;
+    for (const model of this.#models.values()) {
+      for (const slot of this.#slots) {
+        if (slot?.model !== model) continue;
+        bases.set(slot, rows);
+        rows += Math.max(1, model.layout.size / 16);
+      }
+    }
+    const bytes = new ArrayBuffer(16 * rows);
+    const words = {
+      u32: new Uint32Array(bytes),
+      f32: new Float32Array(bytes),
+      i32: new Int32Array(bytes),
+    };
+    this.#slots.forEach((slot, index) => {
+      if (!slot) return;
+      const base = bases.get(slot) ?? 0;
+      const header = 4 * headerRows * index;
+      words.u32[header] = base;
+      words.f32[header + 1] = slot.material.renderState.alphaCutoff;
+      words.u32.fill(noDrawBucket, header + 2, header + 4 * headerRows);
+      words.u32.set(slot.buckets, header + 2);
+      for (const [name, field] of Object.entries(slot.model.schema)) {
+        const at = 4 * base + (slot.model.layout.offsets[name] ?? 0) / 4;
+        const value = slot.material.params[name];
+        if (baseOf(field) === texture) {
+          words.u32[at] = typeof value === "string" ? this.#textures.handleOf(value) : 0;
+        } else {
+          field.write(words, at, value);
+        }
+      }
+    });
+    return words.u32;
+  }
+}

@@ -1,4 +1,5 @@
 import { enumOf, type Fields, f32, i32, vec2f, vec3f, vec4u } from "@icicle-engine/core";
+import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { defineShadingModel, param, ShaderLibraries, texture } from "../index.ts";
 
@@ -130,3 +131,50 @@ import acme_bare_params::load;
 
   expect(messages.map((m) => m.message)).toEqual([]);
 });
+
+// Shading functions also run in compute solves, so compiling them into a compute entry point
+// rejects derivatives and discard.
+test.each([
+  ["a derivative", "return dpdx(p.shift);"],
+  ["discard", "if (p.shift > 0.0) { discard; } return p.shift;"],
+])(
+  "a Shading Model using %s fails its compute pipeline with an error at its WESL line",
+  async (_, body) => {
+    const session = await createGpuSession(navigator.gpu);
+    const shading = {
+      name: "acme",
+      edition: "2026_pre",
+      modules: {
+        "./hair.wesl": `import acme_hair_params::Params;
+fn surface(p: Params) -> f32 {
+  ${body}
+}
+`,
+        "./solve.wesl": `import acme_hair_params::load;
+import acme::hair;
+@group(0) @binding(0) var<storage, read> table: array<vec4u>;
+@compute @workgroup_size(1) fn main() { _ = hair::surface(load(&table, 0u)); }
+`,
+      },
+    };
+    const hair = defineShadingModel({
+      ...model,
+      shader: { library: shading, module: "acme::hair" },
+    });
+    const libraries = new ShaderLibraries();
+    libraries.register(hair.params);
+    libraries.register(hair.shader.library);
+
+    const solve = session.pipelines.compute("acme.solve", {
+      shader: () => libraries.link({ root: "acme::solve", tier: session.tier }),
+      descriptor: { layout: "auto" },
+    });
+    await session.pipelines.ready();
+    session.device.destroy();
+
+    expect(solve.status).toBe("failed");
+    expect(solve.diagnostics).toContainEqual(
+      expect.objectContaining({ module: "acme::hair", line: 3 }),
+    );
+  },
+);
