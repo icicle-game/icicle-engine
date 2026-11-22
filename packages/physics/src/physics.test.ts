@@ -3,7 +3,10 @@ import {
   createApp,
   definePlugin,
   type Entity,
+  type Fields,
   FixedUpdate,
+  jsonSchema,
+  type Layout,
   loadScene,
   readMessages,
   res,
@@ -257,4 +260,34 @@ test("the Backend inserts PhysicsQueries at start; Systems that use it run on th
   expect(hits).toEqual([{ entity: 5, distance: 25, point: [0, 1, 0], normal: [0, 0, -1] }, null]);
   const update = app.scheduleReport().schedules.find((s) => s.id === Update);
   expect(update?.systems.find((s) => s.id === "game.aim")?.pinned).toBe(true);
+});
+
+test("the contract's schemas and layouts stay as published", () => {
+  const components = [
+    RigidBody,
+    Collider,
+    Velocity,
+    ExternalForce,
+    ExternalImpulse,
+    PhysicsHandle,
+    RigidBody2D,
+    Collider2D,
+    Velocity2D,
+    ExternalForce2D,
+    ExternalImpulse2D,
+  ];
+  const others: { id: string; fields: Fields; layout: Layout }[] = [
+    Gravity,
+    PhysicsSettings,
+    CollisionStarted,
+    CollisionEnded,
+  ];
+  const fieldsOf = (fields: Fields) =>
+    Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.json]));
+  expect(
+    Object.fromEntries([
+      ...components.map((c) => [c.id, { layout: c.layout, schema: jsonSchema(c) }]),
+      ...others.map((r) => [r.id, { layout: r.layout, fields: fieldsOf(r.fields) }]),
+    ]),
+  ).toMatchSnapshot();
 });
