@@ -158,6 +158,8 @@ export function controlViewport(session: Session, canvas: HTMLCanvasElement): vo
       if (down.button === 2) moveCamera((c) => orbit(c, -dx * turn, -dy * turn));
       if (down.button === 1) moveCamera((c) => pan(c, dx, dy, canvas.clientHeight));
       if (axis >= 0 && grabbed && dragView && start) {
+        // shortcut: adds world-axis meters to the local translation, which is exact only without a
+        // rotated or scaled parent; map through the parent's GlobalTransform once Gizmos have local axes.
         const along = (p: number[]) => alongAxis(dragView, grabbed, axis, p);
         to = start.map((v, i) => (i === axis ? v + along(pixel(e)) - along(from) : v));
         write();
