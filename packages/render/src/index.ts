@@ -33,6 +33,8 @@ export {
   SpritePool,
   spriteRecord,
 } from "./extract/sprites.ts";
+export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
+export { compositeFeature } from "./features/composite.ts";
 export {
   type Material,
   MaterialError,
