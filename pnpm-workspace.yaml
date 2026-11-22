@@ -13,6 +13,7 @@ catalog:
   vite: ^8.3.8
   vitest: ^5.1.1
   webgpu: ^0.6.2
+  wesl: 0.7.31
 
 catalogMode: strict
 saveWorkspaceProtocol: rolling
