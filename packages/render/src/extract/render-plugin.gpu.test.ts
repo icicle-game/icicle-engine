@@ -195,6 +195,35 @@ test("render.pick reads the Pick ID under a pixel of the topmost View there: Ins
   await app.dispose();
 });
 
+test("after the World changes between Steps, screenshots and picks say the frame is behind it until the next Step", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const frame = app.world.resource(Time).frame;
+  const behind = {
+    stale: true,
+    hint: `World changed since frame ${frame}; call app.step to render it.`,
+  };
+  const fresh = await client.call("render.screenshot", {});
+  expect(fresh).not.toHaveProperty("stale");
+  expect(await client.call("render.pick", { x: 0, y: 0 })).toBeNull();
+
+  await client.call("world.spawn_entity", { sceneId: "probe", components: {} });
+  expect(await client.call("render.screenshot", {})).toMatchObject({
+    frame,
+    pixelHash: fresh.pixelHash,
+    ...behind,
+  });
+  expect(await client.call("render.pick", { x: 0, y: 0 })).toEqual({ entity: null, ...behind });
+
+  app.step(1 / 60);
+  expect(await client.call("render.screenshot", {})).not.toHaveProperty("stale");
+  app.world.spawn();
+  expect(await client.call("render.screenshot", {})).toMatchObject({ stale: true });
+  await app.dispose();
+});
+
 test("render.graph_snapshot is the last Step's Graph Snapshot, which screenshots and picks leave as it was", async () => {
   const { app, client } = await start();
   app.world.spawn(...camera3d({ path: "acme.path" }));

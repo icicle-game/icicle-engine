@@ -18,6 +18,7 @@ export {
   memoryAssetSource,
   parseAssetRef,
 } from "./asset.ts";
+export { changeFeed } from "./change-feed.ts";
 export type { Commands } from "./commands.ts";
 export {
   type AnyComponent,

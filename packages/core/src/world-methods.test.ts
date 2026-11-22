@@ -266,7 +266,9 @@ test("a bad field fails with its path, and the field names, values or range that
     components: { "game.Health": { hp: 1 }, "game.Mood": {} },
   });
   const fail = (params: object) =>
-    client.call("world.mutate_components", { entity, ...params }).catch((e: IcicleError) => e);
+    client
+      .call("world.mutate_components", { entity, ...params } as never)
+      .catch((e: IcicleError) => e);
 
   expect(await fail({ components: { "game.Health": { hpp: 2 } } })).toMatchObject({
     kind: "icicle.invalid_params",

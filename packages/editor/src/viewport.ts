@@ -197,8 +197,8 @@ export function controlViewport(
     const picked = (await client.call("render.pick", {
       x: Math.floor(x as number),
       y: Math.floor(y as number),
-    })) as { entity: number } | null;
-    await inspect.select(picked?.entity);
+    })) as { entity: number | null } | null;
+    await inspect.select(picked?.entity ?? undefined);
   }
 
   async function focusSelection(): Promise<void> {

@@ -243,12 +243,13 @@ export function createApp(options: AppOptions): App {
   let systemMs: Record<string, number> = {};
   const run = (id: string): void => executor.run(id, systemMs);
 
-  const ctx: PluginContext = { registry, world, host };
+  const stepListeners: (() => void)[] = [];
+  const onStep = (listener: () => void): void => void stepListeners.push(listener);
+  const ctx: PluginContext = { registry, world, host, onStep };
   let state: "created" | "starting" | "started" | "disposed" = "created";
   const started: ResolvedPlugin[] = [];
   let stepping = false;
   let ranStartup = false;
-  const stepListeners: (() => void)[] = [];
 
   return {
     mode,
@@ -317,9 +318,7 @@ export function createApp(options: AppOptions): App {
       }
       for (const listener of stepListeners) listener();
     },
-    onStep(listener) {
-      stepListeners.push(listener);
-    },
+    onStep,
     async dispose() {
       state = "disposed";
       for (const resolved of started.reverse()) {
