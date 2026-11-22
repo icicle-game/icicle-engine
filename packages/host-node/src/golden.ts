@@ -4,9 +4,9 @@ import { decodePng, encodePng, type RgbaImage } from "./png.ts";
 
 /** How far a screenshot may stray from its Golden Image. */
 export interface Tolerance {
-  /** A pixel differs when some channel is off by more than this fraction of 255; 0.1 by default. */
+  /** A pixel differs when some channel is off by more than this fraction of 255; 2/255 by default. */
   readonly threshold?: number;
-  /** The image matches while at most this fraction of its pixels differ; 0.001 by default. */
+  /** The image matches while at most this fraction of its pixels differ; 0.005 by default. */
   readonly ratio?: number;
 }
 
@@ -24,7 +24,8 @@ export interface Comparison {
 export function compareImages(
   actual: RgbaImage,
   expected: RgbaImage,
-  { threshold = 0.1, ratio = 0.001 }: Tolerance = {},
+  // Tight enough that a 5% change to the sun fails, loose enough for lavapipe against SwiftShader.
+  { threshold = 2 / 255, ratio = 0.005 }: Tolerance = {},
 ): Comparison {
   const pixels = actual.width * actual.height;
   const diff = new Uint8Array(pixels * 4);

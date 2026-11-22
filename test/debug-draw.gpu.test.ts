@@ -162,7 +162,7 @@ test("render.debug_draw draws each layer's lines, polylines and arcs over the fr
   const { image } = await shot();
 
   const golden = fileURLToPath(new URL("golden/debug-draw.png", import.meta.url));
-  const result = await expectGolden(image, golden, { threshold: 2 / 255, ratio: 0.005 });
+  const result = await expectGolden(image, golden);
   expect(result.status).toMatch(/^(match|updated)$/);
   await app.dispose();
 });

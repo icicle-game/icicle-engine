@@ -8,7 +8,7 @@
 
 gpu-node 层即使在有显卡的开发机上，也默认通过 Dawn 的 `adapter=llvmpipe` 选中 lavapipe（软件 Vulkan）；设置 `ICICLE_GPU=hardware` 才改用真 GPU。这样本地的快速循环和 CI 跑的是同一个光栅器，黄金图像在本地和 CI 之间可以复现，agent 在任何机器上看到的失败都和 CI 一致。
 
-黄金图像只在 gpu-node 层产生：把画面渲染到纹理，回读，编码成 PNG，和提交在测试旁边的基准图比较。容差在每个测试里显式写出，包括逐像素阈值和差异像素的最大占比，沿用 three.js e2e 的 0.1 和 0.1% 作为起点。设置 `ICICLE_UPDATE_GOLDEN=1` 时重写基准图。本地和 CI 的 Mesa 版本不同、结果对不上时，以 CI 为准：CI 在失败时上传实际输出，用它作为新的基准图。browser 层只做冒烟测试：能拿到 adapter、canvas 能呈现、Worker 和共享内存的降级路径能跑通。它不比对黄金图像，在 CI 上用 SwiftShader。
+黄金图像只在 gpu-node 层产生：把画面渲染到纹理，回读，编码成 PNG，和提交在测试旁边的基准图比较。容差包括逐像素阈值和差异像素的最大占比，默认是 2/255 和 0.5%：太阳光颜色或强度改动约 5% 时判为 mismatch，而 lavapipe 与 SwiftShader 之间、不同 Mesa 版本之间、多次运行之间的差异都在其内。最初沿用 three.js e2e 的 0.1 和 0.1%，但它连太阳光的这类改动都判为 match。测试需要不同的容差时才显式写出。设置 `ICICLE_UPDATE_GOLDEN=1` 时重写基准图。本地和 CI 的 Mesa 版本不同、结果对不上时，以 CI 为准：CI 在失败时上传实际输出，用它作为新的基准图。browser 层只做冒烟测试：能拿到 adapter、canvas 能呈现、Worker 和共享内存的降级路径能跑通。它不比对黄金图像，在 CI 上用 SwiftShader。
 
 ## Considered Options
 

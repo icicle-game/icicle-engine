@@ -99,7 +99,7 @@ function cubeScene({ world, assets }: App): Entity {
 }
 
 async function expectMatch(image: RgbaImage, name: string): Promise<void> {
-  const result = await expectGolden(image, golden(name), { threshold: 0.05, ratio: 0.005 });
+  const result = await expectGolden(image, golden(name));
   expect(result.status).toMatch(/^(match|updated)$/);
 }
 
