@@ -177,6 +177,20 @@ test("--executor parallel --threads 2 reaches the World Hash of --executor singl
   );
 });
 
+test("--assets with --executor parallel reaches the World Hash of --executor single", async () => {
+  const assets = join(dir, "assets");
+  await mkdir(assets);
+  await writeFile(join(assets, "a.txt"), "hello");
+  const hash = async (...args: string[]) => {
+    const { code, stdout } = await icicle("run", game, "--assets", assets, "--frames", "3", ...args);
+    expect(code).toBe(0);
+    return JSON.parse(stdout).worldHash;
+  };
+  expect(await hash("--executor", "parallel", "--threads", "2")).toBe(
+    await hash("--executor", "single"),
+  );
+});
+
 test("--mode edit runs Steps without Simulation Systems", async () => {
   const { code, stdout, stderr } = await icicle("run", game, "--mode", "edit", "--frames", "2");
   expect(code).toBe(0);

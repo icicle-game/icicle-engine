@@ -2,15 +2,14 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  type AddressedPlugin,
   type AnyPlugin,
   type App,
   AppBuildError,
   type AppMode,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   type Difference,
-  definePlugin,
   IcicleError,
   type InspectionMethods,
   InspectionPlugin,
@@ -28,7 +27,7 @@ import {
   Time,
   worldHash,
 } from "@icicle-engine/core";
-import { fileAssetSource } from "./file-asset-source.ts";
+import { assetDirectory } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import type { NodeGpuOptions } from "./node-gpu.ts";
 import { nodeHost } from "./node-host.ts";
@@ -44,7 +43,7 @@ export interface RunOptions {
   /** Seconds per Step; 1/60 by default. */
   readonly dt?: number;
   readonly seed?: number;
-  /** `parallel` needs the Game by path and no `assets`, so Task Pool Workers can rebuild the App. */
+  /** `parallel` needs the Game by path, so Task Pool Workers can rebuild the App. */
   readonly executor?: "auto" | "single" | "parallel";
   /** Task Pool Workers of the Parallel Executor. */
   readonly workers?: number;
@@ -169,20 +168,13 @@ export type AppInputs = Pick<
   | "assets"
 >;
 
-/** Serves `root` as the Asset Source `icicle.files`. */
-const assetDirectory = (root: string): AnyPlugin =>
-  definePlugin({
-    name: "icicle.files",
-    build: (app) => void app.add(AssetSourceKind, fileAssetSource("icicle.files", root)),
-  });
-
 /**
  * Builds the Game's App with the Inspection Protocol and `extra` Plugins on the Node Host, starts
  * it and loads the Scene.
  */
 export async function startApp(
   { game, scene, seed = 0, executor, workers, gpu, mode, without, configure, assets }: AppInputs,
-  extra: readonly AnyPlugin[] = [],
+  extra: readonly AddressedPlugin[] = [],
 ): Promise<App> {
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
@@ -200,7 +192,7 @@ export async function startApp(
       ? { module: pathToFileURL(resolve(game)).href, plugin }
       : plugin;
   const app = createApp({
-    plugins: [inspection, ...extra, ...(assets ? [assetDirectory(assets)] : []), root],
+    plugins: [inspection, ...extra, ...(assets ? [assetDirectory(resolve(assets))] : []), root],
     host: nodeHost(gpu && { adapter: gpu }),
     configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
     ...(executor && { executor }),
