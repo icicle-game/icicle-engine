@@ -83,6 +83,8 @@ export interface DrawBucketState {
   readonly drawBucket: string;
   readonly status: PipelineStatus;
   readonly diagnostics: readonly ShaderDiagnostic[];
+  /** Visible Clusters it has room for in a View: every Cluster of the instances whose Material falls into it. */
+  readonly capacity: number;
 }
 
 export interface ForwardPlus {
@@ -130,7 +132,7 @@ struct View {
   shadow: vec4f,
   camera_planes: array<vec4f, 6>,
   shadow_planes: array<vec4f, 6>,
-  /** Instance Pool slots, Draw Buckets, visible Cluster capacity of each Draw Bucket. */
+  /** x: Instance Pool slots, y: Draw Buckets. */
   counts: vec4u,
   /** x: icicle::frame::time, y: viewport width over height. */
   frame: vec4f,
@@ -232,12 +234,15 @@ import icicle_forward_plus::draw::View;
 @group(0) @binding(2) var<storage, read> materials: array<vec4u>;
 @group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> visible: array<vec2u>;
+/** Draw Bucket b's first visible Cluster at word ${offsetAlignment / 4} * b, where T0 binds it by dynamic offset. */
+@group(0) @binding(5) var<storage, read> bases: array<u32>;
 
 const pass_count = ${materialPasses.length}u;
 const shadow_pass = ${materialPasses.indexOf(shadowMaterialPass)}u;
 
+fn base(b: u32) -> u32 { return bases[${offsetAlignment / 4}u * b]; }
 @if(icicle_tier_t0) fn first_instance(b: u32) -> u32 { return 0u; }
-@if(!icicle_tier_t0) fn first_instance(b: u32) -> u32 { return b * view.counts.z; }
+@if(!icicle_tier_t0) fn first_instance(b: u32) -> u32 { return base(b); }
 
 /** Empties every Draw Bucket's indirect draw. */
 @compute @workgroup_size(64) fn reset(@builtin(global_invocation_id) id: vec3u) {
@@ -274,7 +279,7 @@ fn inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
   for (var p = 0u; p < pass_count; p++) {
     let b = draw_bucket(&materials, inst.material, p);
     if (b == no_draw_bucket || !select(in_view, in_cascade, p == shadow_pass)) { continue; }
-    let first = b * view.counts.z + atomicAdd(&draws[4u * b + 1u], inst.cluster_count);
+    let first = base(b) + atomicAdd(&draws[4u * b + 1u], inst.cluster_count);
     for (var k = 0u; k < inst.cluster_count; k++) {
       visible[first + k] = vec2u(slot, inst.first_cluster + k);
     }
@@ -537,6 +542,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       storage(2, computeStage),
       { binding: 3, visibility: computeStage, buffer: { type: "storage" } },
       { binding: 4, visibility: computeStage, buffer: { type: "storage" } },
+      storage(5, computeStage),
     ],
   });
   const passLayouts: Record<string, GPUPipelineLayout> = {
@@ -620,7 +626,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   let bases: GPUBuffer | undefined;
 
   /** Writes the View's uniforms: matrices, light, cascade, culling planes and counts. */
-  function writeView(view: CameraView, buckets: number, capacity: number): GPUBuffer {
+  function writeView(view: CameraView, buckets: number): GPUBuffer {
     let buffer = viewBuffers.get(view.id);
     if (!buffer) {
       buffer = session.createBuffer({
@@ -645,28 +651,47 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
     words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
     words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
-    new Uint32Array(words.buffer).set([instances.length, buckets, capacity, 0], 120);
+    new Uint32Array(words.buffer).set([instances.length, buckets, 0, 0], 120);
     words[124] = forwardPlus.time;
     words[125] = view.viewport[2] / view.viewport[3];
     device.queue.writeBuffer(buffer, 0, words);
     return buffer;
   }
 
-  /** Writes each Draw Bucket's first visible Cluster at its T0 dynamic offset. */
-  function writeBases(buckets: number, capacity: number): GPUBuffer {
-    const size = offsetAlignment * Math.max(1, buckets);
+  /** Each Draw Bucket's capacity: the Clusters of the instances whose Material falls into it. */
+  function capacities(): number[] {
+    const room = materials.drawBuckets.map(() => 0);
+    for (const [slot, clusters] of instances.clustersByMaterial()) {
+      materialPasses.forEach((_, pass) => {
+        const b = materials.drawBucketOf(slot, pass);
+        if (b !== undefined) room[b] = (room[b] ?? 0) + clusters;
+      });
+    }
+    return room;
+  }
+
+  /**
+   * Writes each Draw Bucket's first visible Cluster, packed one after another by capacity, at its
+   * T0 dynamic offset; returns the buffer and the visible Clusters of all Draw Buckets together.
+   */
+  function writeBases(room: readonly number[]): [GPUBuffer, number] {
+    const size = offsetAlignment * Math.max(1, room.length);
     if (!bases || bases.size < size) {
       bases?.destroy();
       bases = session.createBuffer({
         label: "icicle.forwardPlus.bases",
         size,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
     }
     const words = new Uint32Array(size / 4);
-    for (let b = 0; b < buckets; b++) words[(offsetAlignment / 4) * b] = b * capacity;
+    let total = 0;
+    room.forEach((capacity, b) => {
+      words[(offsetAlignment / 4) * b] = total;
+      total += capacity;
+    });
     device.queue.writeBuffer(bases, 0, words);
-    return bases;
+    return [bases, total];
   }
 
   const cullFeature: ViewFeature = {
@@ -685,14 +710,14 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
       forwardPlus.drawBuckets();
       const buckets = materials.drawBuckets.length;
-      const capacity = instances.clusterCount;
-      const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets, capacity));
+      const [baseBuffer, total] = writeBases(capacities());
+      const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
       const materialBuffer = graph.importBuffer("icicle.materials", materials.upload(session));
+      const offsets = graph.importBuffer("icicle.forwardPlus.bases", baseBuffer);
       const draws = graph.createBuffer("icicle.drawBuckets", { size: Math.max(16, 16 * buckets) });
-      // shortcut: every Draw Bucket has room for every Cluster; size each from its Materials' instances once scenes outgrow a storage binding.
       const visible = graph.createBuffer("icicle.visibleClusters", {
-        size: Math.max(16, 8 * buckets * capacity),
+        size: Math.max(16, 8 * total),
       });
       graph.publish("icicle.view", uniforms);
       graph.publish(
@@ -714,6 +739,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
             [uniforms, "uniform"],
             [instanceBuffer, "storage"],
             [materialBuffer, "storage"],
+            [offsets, "storage"],
           ],
           writes: [
             [draws, "storage"],
@@ -727,7 +753,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
             0,
             device.createBindGroup({
               layout: cullLayout,
-              entries: [uniforms, instanceBuffer, materialBuffer, draws, visible].map(
+              entries: [uniforms, instanceBuffer, materialBuffer, draws, visible, offsets].map(
                 (handle, binding) => ({ binding, resource: { buffer: r.buffer(handle) } }),
               ),
             }),
@@ -753,11 +779,9 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     ].map((name) => graph.published(name) as GraphBuffer);
     const draws = graph.published("icicle.drawBuckets") as GraphBuffer;
     const table = graph.published("icicle.texturePages") as GraphBuffer;
-    const capacity = instances.clusterCount;
+    // The Draw Bucket bases icicle.cull wrote this frame.
     const offsets =
-      tier === "T0"
-        ? graph.importBuffer(`${pass.id}.bases`, writeBases(materials.drawBuckets.length, capacity))
-        : undefined;
+      tier === "T0" && bases ? graph.importBuffer(`${pass.id}.bases`, bases) : undefined;
     const reads = [
       [buffers[0], "uniform"],
       ...buffers.slice(1).map((b) => [b, "storage"]),
@@ -914,11 +938,13 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       ground: [0.1, 0.08, 0.06],
     },
     time: 0,
-    drawBuckets: () =>
-      materials.drawBuckets.map((key) => {
+    drawBuckets() {
+      const room = capacities();
+      return materials.drawBuckets.map((key, b) => {
         const { status, diagnostics } = pipelineOf(key);
-        return { drawBucket: key, status, diagnostics };
-      }),
+        return { drawBucket: key, status, diagnostics, capacity: room[b] ?? 0 };
+      });
+    },
     async ready() {
       forwardPlus.drawBuckets();
       await session.pipelines.ready();

@@ -2,7 +2,7 @@ import { f32 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { readMaterial } from "../materials/material.ts";
 import { defineShadingModel } from "../materials/shading-model.ts";
-import { forwardPlusScene as scene, square } from "../test/forward-plus-scene.ts";
+import { forwardPlusScene as scene, sphere, square } from "../test/forward-plus-scene.ts";
 import { pbrShadingModel } from "./shading-models.ts";
 
 const acme = {
@@ -81,6 +81,47 @@ test("the Graph Snapshot's draws follow Draw Buckets, not Meshes", async () => {
   s.session.device.destroy();
 
   expect([oneMesh, fourMeshes, twoBuckets]).toEqual([1, 1, 2]);
+});
+
+test("each Draw Bucket has room for just the Clusters of its Materials' instances, following a Material to another Shading Model", async () => {
+  const s = await scene(navigator.gpu, undefined, [flat, pbrShadingModel]);
+  const pbr = () => readMaterial({ shadingModel: "icicle.pbr@1" }, [pbrShadingModel]);
+  const flatMaterial = s.forwardPlus.materials.add(
+    readMaterial({ shadingModel: "acme.flat@1" }, [flat]),
+  );
+  for (const x of [-2, 0, 2]) s.add(square, flatMaterial, x);
+  s.add(sphere, s.forwardPlus.materials.add(pbr()));
+  const capacities = async () => {
+    await s.render();
+    const visible = s.graph
+      .snapshot()
+      .resources.find((r) => r.name === "camera-1/icicle.visibleClusters");
+    const buckets = s.forwardPlus.drawBuckets().map((b) => [b.drawBucket, b.capacity]);
+    return { buckets: Object.fromEntries(buckets), bytes: visible?.size };
+  };
+  const before = await capacities();
+  s.forwardPlus.materials.set(flatMaterial, pbr());
+  const after = await capacities();
+  s.session.device.destroy();
+
+  expect(before).toEqual({
+    buckets: {
+      "icicle.prepass/icicle.positionOnly/opaque": 4,
+      "icicle.shadow/icicle.positionOnly/opaque": 4,
+      "icicle.opaque/acme.flat/opaque": 3,
+      "icicle.opaque/icicle.pbr/opaque": 1,
+    },
+    bytes: [8 * 12],
+  });
+  expect(after).toEqual({
+    buckets: {
+      "icicle.prepass/icicle.positionOnly/opaque": 4,
+      "icicle.shadow/icicle.positionOnly/opaque": 4,
+      "icicle.opaque/acme.flat/opaque": 0,
+      "icicle.opaque/icicle.pbr/opaque": 4,
+    },
+    bytes: [8 * 12],
+  });
 });
 
 test("a Shading Model reads the time summed over every Step from icicle::frame", async () => {
