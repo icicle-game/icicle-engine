@@ -417,8 +417,11 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "plugin": "acme.base",
         },
       ],
-      "executor": "single",
-      "hash": "c1f5602ed83e7fbb",
+      "executor": {
+        "kind": "single",
+        "reason": "The Host cannot share memory between threads.",
+      },
+      "hash": "8c94c3823b17ecc2",
       "kinds": [
         {
           "id": "icicle.schedule",

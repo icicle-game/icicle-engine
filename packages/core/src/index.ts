@@ -97,16 +97,21 @@ export {
 } from "./message.ts";
 export { type PerfCounter, PerfCounterKind } from "./perf.ts";
 export {
+  type AddressedPlugin,
   type AnyPlugin,
   type AppBuilder,
   definePlugin,
   type Host,
+  importPlugin,
   type Plugin,
+  type PluginAddress,
   type PluginContext,
   type PluginGroup,
   type PluginRef,
   pluginGroup,
   type SystemPlacement,
+  type TaskPort,
+  type TaskWorker,
 } from "./plugin.ts";
 export {
   type Applied,
@@ -116,6 +121,7 @@ export {
   createInspectionClient,
   type EntityInfo,
   type EntityRef,
+  type ExecutorChoice,
   IcicleError,
   type IcicleErrorDetails,
   type InspectionClient,
@@ -226,6 +232,7 @@ export {
   world,
   writeMessages,
 } from "./system.ts";
+export { serveTaskWorker } from "./task-worker.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
 export {
   angle2d,

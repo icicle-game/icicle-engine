@@ -1,5 +1,4 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -12,7 +11,6 @@ import {
   createInspectionClient,
   type Difference,
   definePlugin,
-  type Host,
   IcicleError,
   type InspectionMethods,
   InspectionPlugin,
@@ -31,25 +29,9 @@ import {
 } from "@icicle-engine/core";
 import { fileAssetSource } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
-import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
+import type { NodeGpuOptions } from "./node-gpu.ts";
+import { nodeHost } from "./node-host.ts";
 import { decodePng } from "./png.ts";
-
-/** What the Node Host can do. Dawn loads only when a Plugin first reads `gpu`. */
-export function nodeHost({ adapter = "software" }: Partial<NodeGpuOptions> = {}): Host {
-  let gpu: GPU | undefined;
-  return {
-    sharedMemory: true,
-    threads: true,
-    canBlock: true,
-    coreBudget: availableParallelism(),
-    // A method of the global, so it must stay bound to it.
-    now: () => performance.now(),
-    get gpu() {
-      gpu ??= createNodeGpu({ adapter });
-      return gpu;
-    },
-  };
-}
 
 export interface RunOptions {
   /** The Game's Plugin, or the path of a module whose default export is it. */

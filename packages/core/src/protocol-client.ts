@@ -260,11 +260,17 @@ export interface RegistryReport {
     readonly before: readonly string[];
     readonly after: readonly string[];
   }[];
-  readonly executor: "single";
+  readonly executor: ExecutorChoice;
   /** Provider of each Backend contract. */
   readonly backends: Readonly<Record<string, string>>;
   /** Changes whenever the resolved Plugins, their configs or the Registry would. */
   readonly hash: string;
+}
+
+/** The Executor an App runs with, and why. */
+export interface ExecutorChoice {
+  readonly kind: "single" | "parallel";
+  readonly reason: string;
 }
 
 export interface ScheduleReport {
@@ -286,6 +292,8 @@ export interface ScheduleReport {
       readonly pinned: boolean;
       /** Whether it runs in Edit Mode. */
       readonly edit: "run" | "skip";
+      /** The Query parameter a sliced System is sliced by. */
+      readonly parallel?: string;
     }[];
     /** Pairs of enabled Systems whose Access conflicts; they run one after the other in linear order. */
     readonly conflicts: readonly (readonly [string, string])[];

@@ -24,6 +24,8 @@ export interface WorldOptions {
   readonly chunkRows?: number;
   /** Bytes per Page; a Chunk larger than this gets a Page of its own size. */
   readonly pageBytes?: number;
+  /** Pages are SharedArrayBuffers, so Task Pool Workers can see them. */
+  readonly shared?: boolean;
 }
 
 /** One Component's column in a Chunk: views over its words, row 0 first. */
@@ -101,7 +103,9 @@ interface Info {
 }
 
 interface Page {
-  readonly buffer: ArrayBuffer;
+  /** Its place in allocation order. */
+  readonly index: number;
+  readonly buffer: ArrayBufferLike;
   /** Bytes below it have been handed out. */
   top: number;
   /** Offsets of returned Chunks, by byte size. */
@@ -151,6 +155,29 @@ export interface WorldData extends World {
   observe:
     | ((kind: StructuralChange, e: Entity, components: readonly AnyComponent[]) => void)
     | undefined;
+  /** Where everything a Task Pool Worker reads lives in the Pages. */
+  layout(): WorldLayout;
+  /** The memory of the Pages from index `from` on, in allocation order. */
+  pageBuffers(from: number): ArrayBufferLike[];
+  /** Takes the layout of another thread's World over the same Pages, which `pages` lists in order. */
+  adopt(layout: WorldLayout, pages: readonly ArrayBufferLike[]): void;
+}
+
+/** The structure of a World over its Pages, as structured-cloneable data. */
+export interface WorldLayout {
+  /** How many Pages the World has allocated. */
+  readonly pages: number;
+  /** Page of each block of the Entity location table. */
+  readonly locations: readonly number[];
+  /** Entity indices handed out so far. */
+  readonly indices: number;
+  /** Page and byte offset of each POD Resource's value, by id. */
+  readonly resources: Readonly<Record<string, readonly [number, number]>>;
+  /** In creation order: dense Component numbers, and each Chunk as [id, Page, offset, length]. */
+  readonly archetypes: readonly {
+    readonly components: readonly number[];
+    readonly chunks: readonly (readonly [number, number, number, number])[];
+  }[];
 }
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
@@ -209,7 +236,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const pages: Page[] = [];
   /** A zeroed Page whose first `used` bytes are handed out. */
   const newPage = (bytes: number, used: number): Page => {
-    const page = { buffer: new ArrayBuffer(bytes), top: used, free: new Map() };
+    const buffer = options.shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
+    const page = { index: pages.length, buffer, top: used, free: new Map() };
     pages.push(page);
     return page;
   };
@@ -227,12 +255,15 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   // Location Pages start zeroed: every index's first generation is 0.
-  const locPages: Uint32Array[] = [];
+  let locPages: Uint32Array[] = [];
+  let locations: number[] = [];
   const perLocPage = pageBytes / 4 / LOC;
   const loc = (index: number): [Uint32Array, number] => {
     const page = Math.floor(index / perLocPage);
     while (locPages.length <= page) {
-      locPages.push(new Uint32Array(newPage(pageBytes, pageBytes).buffer));
+      const { index, buffer } = newPage(pageBytes, pageBytes);
+      locations.push(index);
+      locPages.push(new Uint32Array(buffer));
     }
     return [locPages[page] as Uint32Array, (index % perLocPage) * LOC];
   };
@@ -282,6 +313,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
 
   const newChunk = (archetype: ArchetypeData): ChunkData => {
     const [page, offset] = allocate(archetype.bytes);
+    const chunk = chunkAt(archetype, page, offset, freeChunkIds.pop() ?? chunkTable.length);
+    chunkTable[chunk.id] = chunk;
+    archetype.chunks.push(chunk);
+    return chunk;
+  };
+  /** Views of an empty Chunk at `offset` in the Page. */
+  const chunkAt = (archetype: ArchetypeData, page: Page, offset: number, id: number): ChunkData => {
     const { buffer } = page;
     const columns = archetype.infos.map((info, slot) => {
       if (info.stride === 0) return undefined;
@@ -298,9 +336,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const held = archetype.infos.map((info) =>
       info.c.object ? new Array<unknown>(rows) : undefined,
     );
-    const chunk: ChunkData = {
+    return {
       length: 0,
-      id: freeChunkIds.pop() ?? chunkTable.length,
+      id,
       page,
       offset,
       entities: new Float64Array(buffer, offset, rows),
@@ -316,9 +354,6 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         return slot === undefined ? undefined : (held[slot] as T[]);
       },
     };
-    chunkTable[chunk.id] = chunk;
-    archetype.chunks.push(chunk);
-    return chunk;
   };
 
   /** Sets one Component of a row; omitted fields become zero. */
@@ -416,17 +451,22 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return row;
   };
 
-  // shortcut: each Resource has its own buffer outside the Pages; move them into Pages for the Task Pool.
   const resources = new Map<AnyResource, Words | { object: unknown }>();
+  const resourceAts: Record<string, readonly [number, number]> = {};
+  const resourceWordsAt = (r: Resource, buffer: ArrayBufferLike, offset: number): void => {
+    const words = Math.max(1, r.layout.size / 4);
+    resources.set(r, {
+      f32: new Float32Array(buffer, offset, words),
+      u32: new Uint32Array(buffer, offset, words),
+      i32: new Int32Array(buffer, offset, words),
+    });
+  };
   for (const { value: r } of registry.entries(ResourceKind)) {
     if (r.object) resources.set(r, { object: undefined });
     else {
-      const buffer = new ArrayBuffer(Math.max(4, r.layout.size));
-      resources.set(r, {
-        f32: new Float32Array(buffer),
-        u32: new Uint32Array(buffer),
-        i32: new Int32Array(buffer),
-      });
+      const [page, offset] = allocate(roundUp(16, Math.max(4, r.layout.size)));
+      resourceAts[r.id] = [page.index, offset];
+      resourceWordsAt(r, page.buffer, offset);
     }
   }
   const resourceAt = (r: AnyResource) => {
@@ -484,6 +524,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     if (generation < 2 ** 21) free.push(index);
   };
 
+  let adopted = false;
   const world = {
     registry,
     archetypes,
@@ -585,6 +626,56 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     alive,
     locate,
     get: (e: Entity, c: AnyComponent) => read(locate(e), c),
+    // shortcut: the whole structure is listed each time; send changes only if dispatch cost shows.
+    layout: (): WorldLayout => ({
+      pages: pages.length,
+      locations,
+      indices,
+      resources: resourceAts,
+      archetypes: archetypes.map((a) => ({
+        components: a.infos.map((i) => i.dense),
+        chunks: a.chunks.map((c) => [c.id, c.page.index, c.offset, c.length] as const),
+      })),
+    }),
+    pageBuffers: (from: number) => pages.slice(from).map((p) => p.buffer),
+    adopt(layout: WorldLayout, buffers: readonly ArrayBufferLike[]) {
+      const first = !adopted;
+      adopted = true;
+      // This World's own Pages are never used once it adopts another's.
+      if (first) pages.length = 0;
+      for (let i = pages.length; i < layout.pages; i++) {
+        const buffer = buffers[i] as ArrayBufferLike;
+        pages.push({ index: i, buffer, top: buffer.byteLength, free: new Map() });
+      }
+      if (locations.length !== layout.locations.length) {
+        locations = [...layout.locations];
+        locPages = locations.map((i) => new Uint32Array((pages[i] as Page).buffer));
+      }
+      indices = layout.indices;
+      // Resources never move, so their views are made once.
+      for (const { value: r } of registry.entries(ResourceKind)) {
+        const at = layout.resources[r.id];
+        if (!first || r.object || !at) continue;
+        resourceAts[r.id] = at;
+        resourceWordsAt(r, (pages[at[0]] as Page).buffer, at[1]);
+      }
+      const dense = [...infos.values()];
+      layout.archetypes.forEach(({ components, chunks }, a) => {
+        const archetype = archetypes[a] ?? archetypeOf(components.map((d) => dense[d] as Info));
+        const before = new Set(archetype.chunks);
+        archetype.chunks.length = 0;
+        for (const [id, p, offset, length] of chunks) {
+          const known = chunkTable[id];
+          const chunk =
+            known && before.has(known) && known.page.index === p && known.offset === offset
+              ? known
+              : chunkAt(archetype, pages[p] as Page, offset, id);
+          chunk.length = length;
+          chunkTable[id] = chunk;
+          archetype.chunks.push(chunk);
+        }
+      });
+    },
   } as WorldData;
   return world;
 }

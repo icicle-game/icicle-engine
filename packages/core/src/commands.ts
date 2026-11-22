@@ -16,13 +16,24 @@ export interface Commands {
   despawn(e: Entity): void;
 }
 
+/** A Component and its value, as Commands record it. */
+export type Pair = readonly [AnyComponent, unknown?];
+
+/** One recorded command; its Entities may be temporary. */
+export type CommandRecord =
+  | readonly ["spawn", readonly Pair[]]
+  | readonly ["insert", Entity, Pair]
+  | readonly ["remove", Entity, AnyComponent]
+  | readonly ["despawn", Entity];
+
 /** Commands in record order, which a Sync Point replays onto the World. */
 export interface CommandBuffer extends Commands {
+  /** Recorded and not yet replayed, in record order. */
+  readonly records: readonly CommandRecord[];
   /** Applies and forgets every record; a record whose target is no longer alive is skipped. */
   replay(world: World): void;
 }
 
-type Pair = [AnyComponent, unknown?];
 /** The World as replay calls it, without the typed Component values. */
 interface Target {
   spawn(...inits: Pair[]): Entity;
@@ -31,7 +42,6 @@ interface Target {
   despawn(e: Entity): void;
   alive(e: Entity): boolean;
 }
-type Op = (world: Target, real: (e: Entity) => Entity) => void;
 
 /** The buffer's own copy of a value, so later changes by the caller do not leak in. */
 const own = ([c, value]: Pair): Pair =>
@@ -48,46 +58,33 @@ function resolve([c, value]: Pair, real: (e: Entity) => Entity): Pair {
   return [c, value];
 }
 
-// shortcut: records are closures on the App Thread; Task Pool Systems need a binary stream of schema bytes.
 export function createCommandBuffer(): CommandBuffer {
-  let records: Op[] = [];
+  let records: CommandRecord[] = [];
   let spawned = 0;
-  /** Real Entities by temporary Entity, filled during replay. */
-  const reals: Entity[] = [];
-  /** Runs `op` on `e` made real, unless that Entity is gone by then. */
-  const onTarget = (e: Entity, op: (world: Target, target: Entity) => void): void => {
-    records.push((world, real) => {
-      const target = real(e);
-      if (world.alive(target)) op(world, target);
-    });
-  };
-
   const buffer = {
+    get records() {
+      return records;
+    },
     spawn(...inits: Pair[]) {
-      const temp = -++spawned;
-      const copies = inits.map(own);
-      records.push((world, real) => {
-        reals[-temp - 1] = world.spawn(...copies.map((init) => resolve(init, real)));
-      });
-      return temp;
+      records.push(["spawn", inits.map(own)]);
+      return -++spawned;
     },
     insert(e: Entity, ...init: Pair) {
-      const copy = own(init);
-      records.push((world, real) => {
-        const target = real(e);
-        if (world.alive(target)) world.insert(target, ...resolve(copy, real));
-      });
+      records.push(["insert", e, own(init)]);
     },
     remove(e: Entity, c: AnyComponent) {
-      onTarget(e, (world, target) => world.remove(target, c));
+      records.push(["remove", e, c]);
     },
     despawn(e: Entity) {
-      onTarget(e, (world, target) => world.despawn(target));
+      records.push(["despawn", e]);
     },
     replay(world: World) {
       const pending = records;
       records = [];
       spawned = 0;
+      const target = world as unknown as Target;
+      /** Real Entities by temporary Entity. */
+      const reals: Entity[] = [];
       const real = (e: Entity): Entity => {
         if (e >= 0) return e;
         const found = reals[-e - 1];
@@ -96,8 +93,17 @@ export function createCommandBuffer(): CommandBuffer {
         }
         return found;
       };
-      for (const record of pending) record(world as unknown as Target, real);
-      reals.length = 0;
+      for (const record of pending) {
+        if (record[0] === "spawn") {
+          reals.push(target.spawn(...record[1].map((init) => resolve(init, real))));
+          continue;
+        }
+        const e = real(record[1]);
+        if (!target.alive(e)) continue;
+        if (record[0] === "insert") target.insert(e, ...resolve(record[2], real));
+        else if (record[0] === "remove") target.remove(e, record[2]);
+        else target.despawn(e);
+      }
     },
   };
   return buffer as unknown as CommandBuffer;

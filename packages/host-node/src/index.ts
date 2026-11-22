@@ -10,7 +10,6 @@ export {
 export {
   exitCodeOf,
   loadGame,
-  nodeHost,
   type RunError,
   type RunOptions,
   type RunResult,
@@ -18,6 +17,7 @@ export {
   toRunError,
 } from "./headless.ts";
 export { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
+export { type NodeHostOptions, nodeHost } from "./node-host.ts";
 export { decodePng, encodePng, type RgbaImage } from "./png.ts";
 export { type ServeOptions, type Serving, serve } from "./serve.ts";
 
