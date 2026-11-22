@@ -5,7 +5,9 @@ import {
   Extract,
   type Host,
   InspectionPlugin,
+  ResourceKind,
   res,
+  SceneId,
   serveInspection,
   system,
   Time,
@@ -13,8 +15,11 @@ import {
 } from "@icicle-engine/core";
 import type { RenderFeature } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
+import { InstancePool } from "../pools/instance-pool.ts";
 import { camera3d } from "./camera.ts";
+import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
 import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import { SpritePool } from "./sprites.ts";
 
 const shader = /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
@@ -57,17 +62,38 @@ const fill: RenderFeature = {
   },
 };
 
+/** The Pick ID each View writes everywhere into its `icicle.sceneId`, by View id; 0 when unset. */
+const ids = new Map<string, number>();
+
+const sceneIds: RenderFeature = {
+  id: "acme.ids",
+  publishes: ["icicle.sceneId"],
+  setup(graph, view) {
+    const clear = [ids.get(view.id) ?? 0, 0, 0, 0];
+    const texture = graph.createTexture("sceneId", { format: "r32uint", clear });
+    graph.rasterPass("ids", { color: [texture] }, () => {});
+    graph.publish("icicle.sceneId", texture);
+  },
+};
+
 const extractTint = system("acme.tint", { time: res(Time) }, ({ time }) => {
   tint = [(time.frame + 1) / 10, 0.5, 0, 1];
 });
 
+/** Where Pick IDs point, without the Plugins that fill these pools. */
+const Pools = definePlugin({
+  name: "icicle.test_pools",
+  build: (app) => void app.add(ResourceKind, MeshExtract).add(ResourceKind, SpritePool),
+});
+
 const Game = definePlugin({
   name: "acme",
-  requires: [RenderPlugin],
+  requires: [RenderPlugin, Pools],
   build(app) {
     app
       .add(RenderFeatureKind, fill)
-      .add(RenderPathKind, { id: "acme.path", features: ["acme.fill"] })
+      .add(RenderFeatureKind, sceneIds)
+      .add(RenderPathKind, { id: "acme.path", features: ["acme.fill", "acme.ids"] })
       .addSystems(Extract, [extractTint]);
   },
 });
@@ -96,12 +122,12 @@ async function start() {
     configure: { "icicle.render": { width: 4, height: 2 } },
   });
   await app.start();
-  app.world.spawn(...camera3d({ path: "acme.path" }));
   return { app, written, client: createInspectionClient(serveInspection(app)) };
 }
 
 test("a paused App's screenshot re-renders the last completed Step: twice the same pixels, World unchanged", async () => {
   const { app, written, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
   app.step(1 / 60);
   app.step(1 / 60);
   const frame = app.world.resource(Time).frame;
@@ -129,5 +155,41 @@ test("a paused App's screenshot re-renders the last completed Step: twice the sa
   expect(written.get("out/second.png")?.data).toEqual(written.get("out/first.png")?.data);
   expect(app.world.resource(Time).frame).toBe(frame);
   expect(worldHash(app.world).hash).toBe(hash);
+  await app.dispose();
+});
+
+test("render.pick reads the Pick ID under a pixel of the topmost View there: Instance Pool slot, or Sprite Pool slot with the high bit", async () => {
+  const { app, client } = await start();
+  const { world } = app;
+  const left = world.spawn(...camera3d({ path: "acme.path", viewport: [0, 0, 0.5, 1] }));
+  const right = world.spawn(
+    ...camera3d({ path: "acme.path", viewport: [0.5, 0, 0.5, 1], order: 1 }),
+  );
+  const crate = world.spawn([SceneId, "crate"]);
+  const hero = world.spawn([SceneId, "hero"]);
+  const instances = new InstancePool();
+  instances.allocate(world.spawn(), 1);
+  instances.allocate(crate, 1);
+  world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
+  world.insertResource(SpritePool, {
+    entityOf: (slot) => (slot === 0 ? hero : undefined),
+  } as SpritePool);
+  ids.set(`camera-${left}`, 2);
+  ids.set(`camera-${right}`, 0x80000001);
+  app.step(1 / 60);
+
+  expect(await client.call("render.pick", { x: 1, y: 0 })).toEqual({
+    entity: crate,
+    sceneId: "crate",
+  });
+  expect(await client.call("render.pick", { x: 3, y: 1 })).toEqual({
+    entity: hero,
+    sceneId: "hero",
+  });
+  ids.set(`camera-${right}`, 0);
+  expect(await client.call("render.pick", { x: 3, y: 1 })).toBeNull();
+  await expect(client.call("render.pick", { x: 4, y: 0 })).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+  });
   await app.dispose();
 });
