@@ -19,7 +19,7 @@ export interface InspectionMethods {
   "app.info": {
     params: Record<never, never>;
     /** `paused` only when a Driver drives the App. */
-    result: { mode: "edit" | "play"; host?: string; paused?: boolean };
+    result: { mode: "edit" | "play"; host?: string; executor: string; paused?: boolean };
   };
   // The Host answers host.* itself, on the same endpoint as its Apps.
   "host.apps": { params: Record<never, never>; result: readonly HostApp[] };

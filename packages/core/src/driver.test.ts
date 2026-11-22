@@ -81,9 +81,13 @@ test("app.resume steps on the next animation frame with dt 0, not the time spent
 test("app.info reports whether the Driver has paused the App, and each change reaches onPausedChange", async () => {
   const changes: boolean[] = [];
   const { client } = await driven({ onPausedChange: (paused) => changes.push(paused) });
-  expect(await client.call("app.info")).toEqual({ mode: "play", paused: false });
+  expect(await client.call("app.info")).toEqual({
+    mode: "play",
+    executor: "single",
+    paused: false,
+  });
   await client.call("app.pause");
-  expect(await client.call("app.info")).toEqual({ mode: "play", paused: true });
+  expect(await client.call("app.info")).toEqual({ mode: "play", executor: "single", paused: true });
   await client.call("app.resume");
   expect(changes).toEqual([true, false]);
 });
@@ -93,6 +97,7 @@ test("an App no Driver drives has no paused in app.info", async () => {
   await app.start();
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
     mode: "play",
+    executor: "single",
   });
 });
 
