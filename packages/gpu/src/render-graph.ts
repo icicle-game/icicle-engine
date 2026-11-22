@@ -327,6 +327,13 @@ const flagNames = (flags: number, names: readonly string[]): string[] =>
 
 const culledReason = "no Graph Output depends on its writes";
 
+/** 32-bit FNV-1a of `text`, as 8 hex digits. */
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 /** Creates the Render Graph that builds, compiles and executes each frame on `session`'s device. */
 export function createRenderGraph(session: GpuSession, options: RenderGraphOptions): RenderGraph {
   const { device } = session;
@@ -523,7 +530,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     return frame;
   }
 
-  function compile(frame: Frame): Compiled {
+  function compile(frame: Frame, key: string): Compiled {
     const { resources, passes } = frame;
     // Walk back from the Graph Outputs: a pass runs only if an output or a later running pass
     // needs a resource it writes. Handles are unversioned, so anything a running pass touches
@@ -598,7 +605,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     });
     let slots = 0;
     const snapshot: GraphSnapshot = {
-      hash: "",
+      hash: fnv1a(key),
       tier: session.tier,
       frameFeatures: frame.frameFeatures,
       views: frame.views,
@@ -739,7 +746,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       const key = JSON.stringify(frame, (k, v) =>
         k === "object" || k === "execute" ? undefined : v,
       );
-      if (cached?.key !== key) cached = { key, compiled: compile(frame) };
+      if (cached?.key !== key) cached = { key, compiled: compile(frame, key) };
       last = { compiled: cached.compiled, counts: execute(frame, cached.compiled) };
     },
     snapshot() {

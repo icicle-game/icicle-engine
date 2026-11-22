@@ -526,3 +526,104 @@ test("a frame-scoped pass no View reads from is culled", () => {
     culled: expect.any(String),
   });
 });
+
+test("the structure hash ignores which GPU objects are imported and changes with the passes", () => {
+  const { session } = fakeSession();
+  const graph = createRenderGraph(session, {
+    features: [sceneAndPresent, drawing("acme.overlay")],
+  });
+  graph.render([view(["test.scene"])]);
+  const first = graph.snapshot().hash;
+  graph.render([view(["test.scene"], canvas())]);
+  expect(graph.snapshot().hash).toBe(first);
+  graph.render([view(["test.scene", "acme.overlay"])]);
+  expect(graph.snapshot().hash).not.toBe(first);
+  expect(first).toMatch(/^[0-9a-f]{8}$/);
+});
+
+test("the Graph Snapshot of a two-View frame", async () => {
+  const { session } = fakeSession();
+  const readback = { label: "readback", size: 128, usage: 0x01 | 0x08 } as GPUBuffer;
+  const deform: RenderFeature = {
+    id: "icicle.deform",
+    scope: "frame",
+    publishes: ["icicle.deformed"],
+    setup(graph) {
+      const deformed = graph.createBuffer("deformed", { size: 256 });
+      graph.computePass("deform", { writes: [[deformed, "storage"]] }, (pass) =>
+        pass.dispatchWorkgroups(4),
+      );
+      graph.publish("icicle.deformed", deformed);
+    },
+  };
+  const scene: RenderFeature = {
+    id: "icicle.opaque",
+    publishes: ["test.color"],
+    setup(graph) {
+      const deformed = graph.published("icicle.deformed") as GraphBuffer;
+      const color = graph.createTexture("color", { format: "rgba16float", clear: [0, 0, 0, 1] });
+      const depth = graph.createTexture("depth", { format: "depth24plus" });
+      graph.rasterPass("opaque", { color: [color], depth, reads: [[deformed, "vertex"]] }, (pass) =>
+        pass.draw(36),
+      );
+      graph.publish("test.color", color);
+    },
+  };
+  const taa: RenderFeature = {
+    id: "icicle.taa",
+    after: ["icicle.opaque"],
+    setup(graph, view) {
+      const color = graph.published("test.color");
+      const { previous, current } = graph.history("taa", { format: "rgba16float" });
+      graph.rasterPass(
+        "taa",
+        {
+          color: [current],
+          reads: [
+            [color, "sampled"],
+            [previous, "sampled"],
+          ],
+        },
+        (pass) => pass.draw(3),
+      );
+      graph.rasterPass("tonemap", { color: [view.target], reads: [[current, "sampled"]] }, (pass) =>
+        pass.draw(3),
+      );
+    },
+  };
+  const debug: RenderFeature = {
+    id: "acme.debug",
+    setup(graph) {
+      const heat = graph.createTexture("heat", { format: "r32float" });
+      graph.computePass("heatmap", { writes: [[heat, "storage"]] }, () => {});
+    },
+  };
+  const minimap: RenderFeature = {
+    id: "acme.minimap",
+    setup(graph, view) {
+      const mainColor = graph.published("test.color", "main");
+      const pixels = graph.importBuffer("readback", readback);
+      graph.rasterPass("blit", { color: [view.target], reads: [[mainColor, "sampled"]] }, (pass) =>
+        pass.draw(3),
+      );
+      graph.copyPass(
+        "readback",
+        { reads: [[view.target, "copy-src"]], writes: [[pixels, "copy-dst"]] },
+        () => {},
+      );
+      graph.output(pixels);
+    },
+  };
+  const graph = createRenderGraph(session, { features: [scene, taa, debug, minimap, deform] });
+  graph.render([
+    view(["icicle.opaque", "icicle.taa", "acme.debug"]),
+    {
+      id: "minimap",
+      path: { id: "acme.minimap", features: ["acme.minimap"] },
+      target: canvas(4, 4),
+    },
+  ]);
+  await expect(`${JSON.stringify(graph.snapshot(), null, 2)}\n`).toMatchFileSnapshot(
+    "./__snapshots__/two-view-frame.snapshot.json",
+  );
+});
