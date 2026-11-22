@@ -27,9 +27,13 @@ export interface Host {
   readonly gpu?: GPU;
   /**
    * Where the App presents frames: configure it with a GPU Session's device, then render into
-   * `getCurrentTexture()` each frame. Absent when nothing shows the App's frames.
+   * `getCurrentTexture()` each frame, sized as its `canvas`. Absent when nothing shows the App's
+   * frames.
    */
-  readonly presentationTarget?: Pick<GPUCanvasContext, "configure" | "getCurrentTexture">;
+  readonly presentationTarget?: Pick<
+    GPUCanvasContext,
+    "configure" | "getCurrentTexture" | "canvas"
+  >;
   /**
    * Host IO: encodes 8-bit RGBA pixels, row by row from the top, as a PNG file at `path`.
    * Absent when the Host cannot write files.

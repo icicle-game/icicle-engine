@@ -82,6 +82,36 @@ test("an App Worker of the default render Plugins draws forward+ and icicle.2d i
   expect(body).toMatchObject({ result: { width: 16, height: 8, likelyBlank: false } });
 });
 
+test("render.set_window_size through the Relay resizes an App Worker's canvas from the next frame, the World as it was", async () => {
+  const rpc = async (method: string, params: object = {}) =>
+    (
+      await commands.relayCall(`${base}/__icicle/rpc/render`, {
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params,
+      })
+    ).body;
+  await rpc("app.pause");
+  const { result: before } = await rpc("world.hash");
+
+  expect(await rpc("render.set_window_size", { width: 6, height: 6 })).toMatchObject({
+    result: {},
+  });
+  expect((await rpc("world.hash")).result).toEqual(before);
+  expect(await rpc("render.set_window_size", { width: 0, height: 6 })).toMatchObject({
+    error: { data: { kind: "icicle.invalid_params" } },
+  });
+
+  await rpc("app.step");
+  expect(await rpc("render.view_info")).toMatchObject({
+    result: { views: [{ viewport: [0, 0, 6, 6] }] },
+  });
+  expect(await rpc("render.screenshot")).toMatchObject({
+    result: { width: 6, height: 6, likelyBlank: false },
+  });
+});
+
 test("a read-only Relay refuses write and control methods with icicle.forbidden and answers reads", async () => {
   base = await commands.openRelayPage(["a", "b"], { readOnly: true });
   const paused = await call("/__icicle/rpc/a", "app.pause");
