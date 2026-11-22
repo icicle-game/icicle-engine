@@ -2,11 +2,24 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: fixtures patch raw glTF JSON.
 
 import { Document, Format, type TypedArray, WebIO } from "@gltf-transform/core";
-import { importAsset, memoryAssetSource } from "@icicle-engine/core";
-import { type BakedMesh, decodeBakedMesh, decodeBakedTexture } from "@icicle-engine/render";
+import {
+  AssetSourceKind,
+  createApp,
+  definePlugin,
+  importAsset,
+  memoryAssetSource,
+} from "@icicle-engine/core";
+import {
+  type BakedMesh,
+  decodeBakedMesh,
+  decodeBakedTexture,
+  RenderAssetsPlugin,
+  ToonPlugin,
+} from "@icicle-engine/render";
 import { encode as encodePng } from "fast-png";
 import { expect, test } from "vitest";
 import { gltfImporter } from "./gltf-importer.ts";
+import { ImportersPlugin } from "./importers-plugin.ts";
 import { gltfPbrMapper, gltfUnlitMapper, vrmMToonMapper } from "./material-mappers.ts";
 
 const mappers = [gltfPbrMapper, gltfUnlitMapper, vrmMToonMapper];
@@ -221,7 +234,7 @@ test("a GLB imports to a Mesh with a Section per primitive, its Materials, Textu
 });
 
 /** A skinned triangle with a Morph Target and an MToon material, as a VRM 1.0 file has them. */
-async function vrmFile(): Promise<Uint8Array> {
+async function vrmFile(mtoon: Record<string, unknown> = {}): Promise<Uint8Array> {
   const doc = new Document();
   doc.createBuffer();
   const base = doc.createTexture("Base").setImage(png(220)).setMimeType("image/png");
@@ -292,6 +305,7 @@ async function vrmFile(): Promise<Uint8Array> {
         outlineWidthFactor: 0.01,
         outlineColorFactor: [0, 0, 0],
         outlineLightingMixFactor: 1,
+        ...mtoon,
       },
     };
     json.extensions = {
@@ -346,6 +360,36 @@ test("a VRM's MToon material maps to icicle.toon field for field, with each text
     "linear",
     "srgb",
   ]);
+});
+
+test("with the toon Plugin, a VRM's Material loads checked against icicle.toon@1", async () => {
+  const files = {
+    "hero.vrm": await vrmFile(),
+    "bad.vrm": await vrmFile({ shadingToonyFactor: 1.5 }),
+  };
+  const game = definePlugin({
+    name: "game",
+    requires: [ImportersPlugin, RenderAssetsPlugin, ToonPlugin],
+    build: (app) => app.add(AssetSourceKind, memoryAssetSource("game.files", files)),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const hero = app.assets.load("icicle.material:hero.vrm#material/Face");
+  const bad = app.assets.load("icicle.material:bad.vrm#material/Face");
+  await app.assets.settled();
+  app.step(0);
+
+  expect(app.assets.get(hero)).toMatchObject({
+    shadingModel: "icicle.toon",
+    params: { shadeColorFactor: [0.5, 0.4, 0.4], shadingToonyFactor: 0.95, receiveShadowFactor: 1 },
+  });
+  expect(app.assets.info(hero).warnings).toEqual([
+    "icicle.toon@1 does not evaluate params.normalTexture, params.normalTextureScale, params.shadingShiftTexture, params.shadingShiftTextureScale, params.outlineWidthMode, params.outlineWidthFactor yet; they are kept but change nothing.",
+  ]);
+  expect(app.assets.info(bad)).toMatchObject({
+    state: "failed",
+    error: expect.stringContaining("params.shadingToonyFactor: must be at most 1"),
+  });
 });
 
 test("a VRM carries its skin and Morph Target streams, Outline Normals and its raw VRM JSON", async () => {
