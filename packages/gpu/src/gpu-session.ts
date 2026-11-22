@@ -12,6 +12,11 @@ const tierFeatures: Record<CapabilityTier, readonly string[]> = {
   T2: [...multiDrawNames, resourceTable],
 };
 
+// Multi-draw is not in the WebGPU spec yet, so its encoder method is missing from the types.
+interface MultiDrawPass extends GPURenderPassEncoder {
+  multiDrawIndirect(indirectBuffer: GPUBuffer, offset: number, maxDrawCount: number): void;
+}
+
 export interface GpuSessionOptions {
   /** Forces a lower tier than the adapter supports, so lower tiers' paths run on capable hardware. */
   readonly tier?: CapabilityTier;
@@ -55,6 +60,10 @@ export async function createGpuSession(
     device,
     tier,
     multiDrawIndirect(pass, indirectBuffer, offset, drawCount) {
+      if (tier === "T2") {
+        (pass as MultiDrawPass).multiDrawIndirect(indirectBuffer, offset, drawCount);
+        return;
+      }
       for (let i = 0; i < drawCount; i++) pass.drawIndirect(indirectBuffer, offset + i * 16);
     },
   };

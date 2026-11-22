@@ -50,6 +50,18 @@ test.each([
   expect([...session.device.features].sort()).toEqual(features);
 });
 
+test("on T2 the multi-draw helper issues one multiDrawIndirect", async () => {
+  const session = await createGpuSession(fakeGpu(t2));
+  const calls: unknown[][] = [];
+  const pass = {
+    multiDrawIndirect: (...args: unknown[]) => calls.push(["multiDrawIndirect", ...args]),
+    drawIndirect: (...args: unknown[]) => calls.push(["drawIndirect", ...args]),
+  } as unknown as GPURenderPassEncoder;
+  const indirect = {} as GPUBuffer;
+  session.multiDrawIndirect(pass, indirect, 32, 3);
+  expect(calls).toEqual([["multiDrawIndirect", indirect, 32, 3]]);
+});
+
 test("forcing a tier above what the adapter supports fails", async () => {
   await expect(
     createGpuSession(fakeGpu(["indirect-first-instance"]), { tier: "T2" }),
