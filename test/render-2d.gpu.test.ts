@@ -96,7 +96,8 @@ async function render2d(
     features: [
       ...features,
       compositeFeature(session, views),
-      // The Render Path ends in Debug Draw, which RenderPlugin registers; here it draws nothing.
+      // The Render Path ends in Highlight and Debug Draw, which RenderPlugin registers; here they draw nothing.
+      { id: "icicle.highlight", setup() {} },
       { id: "icicle.debug_draw", setup() {} },
     ],
   });

@@ -39,6 +39,7 @@ import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable } from "../textures/texture-table.ts";
 import type { CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
+import { highlight } from "./highlight.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { SpritePool } from "./sprites.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
@@ -512,10 +513,13 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   defaults: { width: 1280, height: 720 },
   build(app) {
     const debug = debugDraw(rendererOf);
+    const outline = highlight(rendererOf);
     app
       .add(ResourceKind, Renderer)
       .add(RenderFeatureKind, debug.feature)
       .add(InspectionMethodKind, debug.method)
+      .add(RenderFeatureKind, outline.feature)
+      .add(InspectionMethodKind, outline.method)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)

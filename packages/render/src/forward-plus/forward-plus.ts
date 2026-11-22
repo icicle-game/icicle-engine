@@ -434,6 +434,7 @@ export const forwardPlusPath: RenderPath = {
     "icicle.opaque",
     "icicle.outline",
     "icicle.tonemap",
+    "icicle.highlight",
     "icicle.debug_draw",
   ],
 };

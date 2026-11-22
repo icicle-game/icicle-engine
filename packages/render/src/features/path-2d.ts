@@ -291,7 +291,13 @@ function spriteLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
 /** The default 2D Render Path: cull, draw the Sprites, tonemap and composite, then Debug Draw. */
 export const path2d: RenderPath = {
   id: "icicle.2d",
-  features: ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap", "icicle.debug_draw"],
+  features: [
+    "icicle.sprite.cull",
+    "icicle.transparent2d",
+    "icicle.tonemap",
+    "icicle.highlight",
+    "icicle.debug_draw",
+  ],
 };
 
 export interface Path2dOptions {
