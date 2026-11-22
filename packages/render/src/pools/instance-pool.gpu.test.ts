@@ -1,31 +1,7 @@
 import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test, vi } from "vitest";
-import { decode } from "../test/decode.ts";
-import { InstancePool, type InstanceRecord, instancePoolLibrary } from "./instance-pool.ts";
-
-const fields = 23;
-const main = /* wgsl */ `
-import icicle_instance_pool::Instance;
-
-@group(0) @binding(0) var<storage, read> instances: array<Instance>;
-@group(0) @binding(1) var<storage, read_write> out: array<f32>;
-
-@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
-  let i = instances[id.x];
-  let o = id.x * ${fields}u;
-  for (var r = 0u; r < 3u; r++) {
-    for (var c = 0u; c < 4u; c++) { out[o + 4u * r + c] = i.world[r][c]; }
-  }
-  for (var k = 0u; k < 4u; k++) { out[o + 12u + k] = i.bounds[k]; }
-  out[o + 16u] = f32(i.first_cluster);
-  out[o + 17u] = f32(i.cluster_count);
-  out[o + 18u] = f32(i.material);
-  out[o + 19u] = f32(i.flags);
-  out[o + 20u] = f32(i.deform_vertex_base);
-  out[o + 21u] = f32(i.static_vertex_base);
-  out[o + 22u] = f32(i.instance_data);
-}
-`;
+import { readInstances } from "../test/decode.ts";
+import { InstancePool, type InstanceRecord } from "./instance-pool.ts";
 
 /** A record whose every number is distinct and derived from `n`. */
 const record = (n: number): InstanceRecord => ({
@@ -39,17 +15,17 @@ const record = (n: number): InstanceRecord => ({
   staticVertexBase: n + 15,
   instanceData: n + 16,
 });
-const flat = (r: InstanceRecord): number[] => [
-  ...Array.from(r.world),
-  ...Array.from(r.bounds),
-  r.firstCluster,
-  r.clusterCount,
-  r.material,
-  r.flags,
-  r.deformVertexBase,
-  r.staticVertexBase,
-  r.instanceData,
-];
+const zero: InstanceRecord = {
+  world: Array(12).fill(0),
+  bounds: [0, 0, 0, 0],
+  firstCluster: 0,
+  clusterCount: 0,
+  material: 0,
+  flags: 0,
+  deformVertexBase: 0,
+  staticVertexBase: 0,
+  instanceData: 0,
+};
 
 test("the GPU reads back each record as written, and an upload writes only changed records", async () => {
   const session = await createGpuSession(navigator.gpu);
@@ -71,7 +47,7 @@ test("the GPU reads back each record as written, and an upload writes only chang
   pool.upload(session);
   expect(writes).not.toHaveBeenCalled();
 
-  const out = await decode(session, [instancePoolLibrary], main, [buffer], 3, 3 * fields);
+  const records = await readInstances(session, buffer, 3);
   session.device.destroy();
-  expect(out).toEqual([...Array(2 * fields).fill(0), ...flat(record(7))]);
+  expect(records).toEqual([zero, zero, record(7)]);
 });
