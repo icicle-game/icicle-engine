@@ -29,7 +29,8 @@ const drop = system("fall.drop", { cmd: commands() }, ({ cmd }) => {
 
 const game: Plugin = definePlugin({
   name: "fall",
-  requires: [TransformPlugin, JoltPhysicsPlugin],
+  // Two Jolt worker threads even on a two-core machine, whose budget leaves none.
+  requires: [TransformPlugin, [JoltPhysicsPlugin, { workerThreads: 2 }]],
   build(app) {
     app.addSystems(Startup, [drop]);
   },
