@@ -100,7 +100,7 @@ function cubeScene({ world, assets }: App): Entity {
 
 async function expectMatch(image: RgbaImage, name: string): Promise<void> {
   const result = await expectGolden(image, golden(name), { threshold: 0.05, ratio: 0.005 });
-  expect(result.status).toMatch(/match|updated/);
+  expect(result.status).toMatch(/^(match|updated)$/);
 }
 
 test("an App of only the default Plugins renders a glTF #scene seen by a 3D Camera", async () => {
