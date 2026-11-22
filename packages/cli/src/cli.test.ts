@@ -115,6 +115,23 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
   expect((await icicle(...again, "--expect-hash", "0000000000000000")).code).toBe(1);
 });
 
+test("an end Scene saved after Entities were spawned and despawned loads back in a new process with the run's World Hash", async () => {
+  const churn = fileURLToPath(new URL("./test/game-churn.ts", import.meta.url));
+  const save = join(dir, "end.scene.json");
+  const first = await icicle("run", churn, "--frames", "10", "--save", save);
+  expect(first.code).toBe(0);
+  const { worldHash } = JSON.parse(first.stdout);
+  expect(JSON.parse(await readFile(save, "utf8")).entities).toHaveLength(7);
+
+  const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+  const child = spawn(process.execPath, [bin, "run", churn, "--scene", save, "--frames", "0"]);
+  let stdout = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  const code = await new Promise((done) => child.on("exit", done));
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout).worldHash).toBe(worldHash);
+});
+
 test("--log writes the JSONL log to a file and --report copies the Run Result to one", async () => {
   const log = join(dir, "run.jsonl");
   const report = join(dir, "result.json");
