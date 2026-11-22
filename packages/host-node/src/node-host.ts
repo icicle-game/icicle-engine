@@ -22,7 +22,6 @@ export type NodeHostOptions = Partial<NodeGpuOptions> &
 export function nodeHost(options: NodeHostOptions = {}): Host {
   const { adapter = "software" } = options;
   const threads = options.threads ?? true;
-  let gpu: GPU | undefined;
   return {
     sharedMemory: options.sharedMemory ?? true,
     threads,
@@ -32,8 +31,7 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     now: () => performance.now(),
     files: nodeFiles(resolve(options.root ?? ".")),
     get gpu() {
-      gpu ??= createNodeGpu({ adapter });
-      return gpu;
+      return createNodeGpu({ adapter });
     },
     ...(threads && {
       spawnTaskWorker() {

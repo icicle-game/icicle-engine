@@ -29,6 +29,13 @@ test("a device from the Node GPU round-trips buffer data using the WebGPU usage 
   device.destroy();
 });
 
+// Collecting a dropped Dawn instance while another one works crashes or hangs the process.
+test("each adapter has one Node GPU per process, which every Node Host shares", () => {
+  const gpu = createNodeGpu({ adapter: "software" });
+  expect(createNodeGpu({ adapter: "software" }) === gpu).toBe(true);
+  expect(nodeHost().gpu === gpu).toBe(true);
+});
+
 test("the Node Host's GPU entry gives the software adapter by default", async () => {
   const adapter = await nodeHost().gpu?.requestAdapter();
   expect(adapter?.info.description).toMatch(/^llvmpipe/);
