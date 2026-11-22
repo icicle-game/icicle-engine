@@ -1,7 +1,7 @@
 import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test, vi } from "vitest";
 import { decode } from "../test/decode.ts";
-import { type InstanceRecord, InstancePool, instancePoolLibrary } from "./instance-pool.ts";
+import { InstancePool, type InstanceRecord, instancePoolLibrary } from "./instance-pool.ts";
 
 const fields = 23;
 const main = /* wgsl */ `

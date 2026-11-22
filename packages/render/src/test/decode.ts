@@ -18,7 +18,8 @@ export async function decode(
   const registry = new ShaderLibraries();
   for (const library of libraries) registry.register(library);
   registry.register({ name: "decode_test", edition: "2026_pre", modules: { "./main.wesl": main } });
-  const cached = session.pipelines.compute("decode_test", {
+  // The pipeline cache is keyed by name, and each call may bring a different shader.
+  const cached = session.pipelines.compute(`decode_test/${main}`, {
     shader: () => registry.link({ root: "decode_test::main", tier: session.tier }),
     descriptor: { layout: "auto" },
   });
@@ -27,7 +28,10 @@ export async function decode(
   if (!pipeline) throw new Error(cached.diagnostics.map((d) => d.message).join("\n"));
 
   const size = 4 * outputs;
-  const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const out = device.createBuffer({
+    size,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  });
   const readback = device.createBuffer({
     size,
     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
