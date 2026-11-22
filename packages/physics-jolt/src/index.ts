@@ -375,6 +375,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     J.destroy(s.activation);
     J._webidl_free(s.collector.records);
     J._webidl_free(s.collector.reports);
+    J._webidl_free(s.collector.started);
     idle[s.build].push(J);
   },
 });
