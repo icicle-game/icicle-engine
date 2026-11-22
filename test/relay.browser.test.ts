@@ -1,6 +1,7 @@
 import type { IcicleOptions } from "@icicle-engine/vite";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { commands } from "vitest/browser";
+import { FaultKind } from "../packages/host-node/src/fixtures/faults.ts";
 import type { RelayRoot } from "./relay-commands.ts";
 
 declare module "vitest/browser" {
@@ -22,7 +23,7 @@ interface RpcResponse {
 
 let base: string;
 beforeAll(async () => {
-  base = await commands.openRelayPage(["a", "b", "render", "scene"]);
+  base = await commands.openRelayPage(["a", "b", "faults", "render", "scene"]);
 });
 afterAll(() => commands.closeRelayPage());
 
@@ -109,6 +110,49 @@ test("render.set_window_size through the Relay resizes an App Worker's canvas fr
   });
   expect(await rpc("render.screenshot")).toMatchObject({
     result: { width: 6, height: 6, likelyBlank: false },
+  });
+});
+
+describe("errors nothing catches in an App's Workers", () => {
+  // biome-ignore lint/suspicious/noExplicitAny: each test knows the result it asked for.
+  const rpc = async (method: string, params: object = {}): Promise<any> =>
+    (
+      await commands.relayCall(`${base}/__icicle/rpc/faults`, {
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params,
+      })
+    ).body.result;
+  const fault = (thread: "AppFault" | "TaskFault", kind: number) =>
+    rpc("world.spawn_entity", { components: { [`faults.${thread}`]: { kind } } });
+  const app = async () =>
+    ((await rpc("host.apps")) as { appId: string; status: string; lastError?: string }[]).find(
+      (a) => a.appId === "faults",
+    );
+  /** The newest error the Host logged, once it matches `pattern`. */
+  const logged = (pattern: RegExp) =>
+    expect
+      .poll(async () => {
+        const { records } = await rpc("log.read", { level: "error", source: "host" });
+        return (records as { msg: string }[]).at(-1)?.msg;
+      })
+      .toMatch(pattern);
+  const at = String.raw`\(at \S*faults\.ts[^:\s]*:\d+:\d+\)`;
+
+  test("an App Worker's error thrown outside any Step, and its unhandled rejection, reach the App's log and lastError with the file, line and column", async () => {
+    await fault("AppFault", FaultKind.throwLater);
+    const thrown = new RegExp(`thrown later on the App Thread.* ${at}$`);
+    await logged(thrown);
+    expect(await app()).toMatchObject({ status: "running", lastError: expect.stringMatching(thrown) });
+
+    await fault("AppFault", FaultKind.reject);
+    const rejected = new RegExp(`rejected on the App Thread ${at}$`);
+    await logged(rejected);
+    expect(await app()).toMatchObject({
+      status: "running",
+      lastError: expect.stringMatching(rejected),
+    });
   });
 });
 

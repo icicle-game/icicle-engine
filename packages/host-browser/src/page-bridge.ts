@@ -12,6 +12,7 @@ import {
   type Send,
   serveHost,
 } from "@icicle-engine/core";
+import { located } from "./errors.ts";
 import { type FileRequest, toBase64 } from "./files.ts";
 
 export interface MountOptions {
@@ -216,10 +217,7 @@ async function startWorker(
   const root = String(project?.root ?? new URL("/", location.href));
   const reply = await new Promise<{ error?: string }>((resolve) => {
     worker.onmessage = ({ data }) => data.fileRequest || resolve(data);
-    worker.onerror = (e) => {
-      const at = e.filename ? ` (at ${e.filename}:${e.lineno}:${e.colno})` : "";
-      resolve({ error: `${e.message || "the App Worker failed to load"}${at}` });
-    };
+    worker.onerror = (e) => resolve({ error: located(e, "the App Worker failed to load") });
     const { canvas, ...start } = options;
     const offscreen = canvas?.transferControlToOffscreen();
     worker.postMessage(
@@ -293,12 +291,13 @@ function changed(): void {
   for (const notify of listeners) notify(message);
 }
 
-/** Follows the App Worker's pause and resume. */
+/** Follows the App Worker's pause and resume, and the errors it reports. */
 function watch(app: Mounted): void {
   const { worker } = app;
-  worker.onmessage = ({ data }: MessageEvent<{ paused?: boolean }>) => {
-    if (app.worker !== worker || data.paused === undefined) return;
-    app.paused = data.paused;
+  worker.onmessage = ({ data }: MessageEvent<{ paused?: boolean; lastError?: string }>) => {
+    if (app.worker !== worker || !("paused" in data || "lastError" in data)) return;
+    if (data.paused !== undefined) app.paused = data.paused;
+    if (data.lastError !== undefined) app.lastError = data.lastError;
     changed();
   };
 }
