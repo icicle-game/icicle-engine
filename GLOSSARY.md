@@ -11,7 +11,7 @@
 _Avoid_: Engine instance, Game instance, Runtime, Context
 
 **Plugin**:
-向 App 注册内容（组件、资源、System 及其他扩展）的最小单元。引擎自带的子系统和 Game 本身都是 Plugin。
+向 App 登记 Registry Entry 的最小单元，以带 Namespace 的名字标识，可以依赖别的 Plugin，并接受一份纯数据的配置。引擎自带的子系统和 Game 本身都是 Plugin。
 _Avoid_: Module, Addon, Extension, Mod
 
 **Step**:
@@ -37,6 +37,36 @@ _Avoid_: Server, Native, Desktop
 **Headless run**:
 在 Node Host 上由固定步长 Driver 推进 App 的一次运行，不需要浏览器或显示器。
 _Avoid_: Offline run, CI mode, Batch mode
+
+### 扩展
+
+**Registry**:
+一个 App 里全部 Registry Entry 的总表，在 App 构建时冻结。
+_Avoid_: Type registry, Catalog, Manifest, Container
+
+**Registry Entry**:
+Plugin 登记进 Registry 的一项可扩展内容，例如一个 Component、System、Render Feature 或 Shading Model；由种类和带 Namespace 的 id 标识，并记着登记它的 Plugin。
+_Avoid_: Registration, Item, Extension point
+
+**Namespace**:
+Registry Entry 的 id 和 Plugin 名字的第一段；Plugin 只能在自己的 Namespace 下新增 Registry Entry。
+_Avoid_: Prefix, Scope（npm scope 是另一回事）, Package
+
+**Override**:
+一个 Plugin 对别的 Plugin 登记的 Registry Entry 所做的替换或停用；被覆盖的 Registry Entry 保留原来的 id。
+_Avoid_: Patch, Hook, Monkey-patch, Shadowing
+
+**Plugin Group**:
+一组有序、可以整体加入 App 的 Plugin；使用方可以去掉、替换或重新配置其中的成员。Plugin Group 本身不是 Plugin。
+_Avoid_: Bundle, Preset, DefaultPlugins（那是一个具体的组）
+
+**Backend**:
+某个由引擎定义、在一个 App 里只能有一份的契约的实现，例如物理后端或 Executor；同一契约的 Backend 互斥，选哪一个在组装 App 时决定。
+_Avoid_: Provider, Service, Driver（Driver 是推进 Step 的一方）；Host 不是 Backend
+
+**Registry Report**:
+App 构建后导出的 Registry 记录，可以序列化：解析后的 Plugin 列表与各自的配置、每个 Registry Entry 的 id、种类、登记者和 Override 链，以及选中的 Backend。
+_Avoid_: Plugin list, Registry dump, Manifest
 
 ### 线程与数据驻留
 
