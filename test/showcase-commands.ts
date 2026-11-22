@@ -117,12 +117,18 @@ export const runShowcaseBuild: BrowserCommand<[]> = async (ctx) => {
   try {
     await page.goto(String(server.resolvedUrls?.local[0]));
     await page.bringToFront();
-    await page.waitForFunction(() => document.querySelector("#status")?.textContent, undefined, {
-      timeout: 60_000,
-    });
-    // The canvas shows the scene once its Assets have loaded and a frame has presented.
+    // The page's status line reports the App's own counts once its Assets are resident.
+    await page
+      .waitForFunction(
+        () => /7 instances/.test(document.querySelector("#status")?.textContent ?? ""),
+        undefined,
+        {
+          timeout: 90_000,
+        },
+      )
+      .catch(() => {});
     let canvas = 0;
-    for (let tries = 0; tries < 30 && canvas < 100; tries++) {
+    for (let tries = 0; tries < 10 && canvas < 100; tries++) {
       await page.waitForTimeout(1000);
       canvas = colors(await page.locator("#view").screenshot());
     }

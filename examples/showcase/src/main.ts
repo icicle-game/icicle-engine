@@ -3,6 +3,9 @@ import { connect, openProject } from "@icicle-engine/host-browser";
 
 const status = document.querySelector<HTMLParagraphElement>("#status");
 const canvas = document.querySelector<HTMLCanvasElement>("#view") ?? undefined;
+const show = (text: string) => {
+  if (status) status.textContent = text;
+};
 
 // Hosts the Project and runs its Game on the start Scene; agents reach it through the Relay.
 try {
@@ -12,8 +15,18 @@ try {
     mode: "play",
     scene: startScene,
   });
-  if (status) status.textContent = "Running.";
+  // A status line from the App itself, which a production build, with no Relay, still has.
+  const app = createInspectionClient(connect("main"));
+  const report = async () => {
+    const { frame, counters } = await app.call("perf.read", {
+      names: ["icicle.render.instances", "icicle.render.sprites"],
+    });
+    const { "icicle.render.instances": instances, "icicle.render.sprites": sprites } = counters;
+    show(`Running: frame ${frame}, ${instances} instances, ${sprites} sprites.`);
+  };
+  await report();
+  setInterval(() => void report().catch((e) => show(String(e))), 500);
 } catch (e) {
-  if (status) status.textContent = String(e);
+  show(String(e));
   throw e;
 }

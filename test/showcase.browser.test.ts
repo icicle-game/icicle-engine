@@ -27,7 +27,7 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
   timeout,
 }, async () => {
   const { status, info, pause, mutate, shot, written } = await commands.driveShowcaseDev();
-  expect(status).toBe("Running.");
+  expect(status).toMatch(/^Running: frame \d+, 7 instances, 1 sprites\.$/);
   expect(info).toEqual({ code: 0, out: { mode: "play", host: "browser", paused: false } });
   expect(pause.code).toBe(0);
   expect(mutate).toMatchObject({ code: 0, out: { sceneId: "mascot" } });
@@ -43,6 +43,6 @@ test("a production build of the showcase runs and draws on a static server with 
   timeout,
 }, async () => {
   const { status, canvas, logs } = await commands.runShowcaseBuild();
-  expect(status).toBe("Running.");
+  expect(status).toMatch(/^Running: frame \d+, 7 instances, 1 sprites\.$/);
   expect(canvas, logs.join("\n")).toBeGreaterThan(100);
 });
