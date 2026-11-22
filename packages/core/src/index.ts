@@ -138,6 +138,16 @@ export {
   type StepOutcome,
 } from "./run-script.ts";
 export {
+  loadScene,
+  type Scene,
+  type SceneEntity,
+  SceneError,
+  SceneId,
+  saveScene,
+  type WorldHash,
+  worldHash,
+} from "./scene.ts";
+export {
   type AmbiguityPolicy,
   Extract,
   First,

@@ -29,8 +29,7 @@ function zeroReadsAs<V extends number[]>(base: Field<V>, fallback: V): Field<V> 
     return asU32[0] as number;
   });
   return {
-    align: base.align,
-    size: base.size,
+    ...base,
     json: { ...base.json, default: fallback },
     write: (words, at, value) => {
       masks.forEach((mask, i) => {
