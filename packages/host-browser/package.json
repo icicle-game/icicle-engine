@@ -5,5 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@icicle-engine/core": "workspace:^"
+  },
+  "devDependencies": {
+    "vitest": "catalog:"
   }
 }
