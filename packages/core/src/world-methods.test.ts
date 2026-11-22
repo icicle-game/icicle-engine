@@ -311,7 +311,7 @@ test("asset fields travel as reference strings, which load the Asset", async () 
   const { entity } = await client.call("world.spawn_entity", {
     components: { "game.Label": { text: "game.text:./a.txt" } },
   });
-  const handle = app.world.get(entity, Label).text;
+  const handle = app.world.get(entity, Label)?.text ?? 0;
   expect(app.assets.info(handle).ref).toBe("game.text:a.txt");
   const { components } = await client.call("world.get_components", { entity });
   expect(components["game.Label"]).toEqual({ text: "game.text:a.txt" });
