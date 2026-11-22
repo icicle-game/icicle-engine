@@ -88,3 +88,87 @@ test("adding an id twice fails the build with one issue per duplicate, all colle
     }),
   ]);
 });
+
+const cull = { id: "icicle.cull" };
+const hiz = { id: "acme.hiz" };
+const gpuCull = { id: "foo.gpuCull" };
+const mine = { id: "game.cull" };
+
+test("the outer Plugin's Override wins, whatever order the Overrides were recorded in", () => {
+  // game requires acme.mid, which requires acme.hiz: game is outer to acme.hiz.
+  const builder = createRegistryBuilder({
+    requires: { game: ["acme.mid"], "acme.mid": ["acme.hiz"], "acme.hiz": ["icicle.render"] },
+  });
+  builder.replace("game", WidgetKind, "icicle.cull", mine);
+  builder.replace("acme.hiz", WidgetKind, "icicle.cull", hiz);
+  builder.add("icicle.render", WidgetKind, cull);
+  const [entry] = builder.build().entries(WidgetKind);
+  expect(entry).toMatchObject({ plugin: "icicle.render", value: mine, overriddenBy: "game" });
+});
+
+test("a disabled entry stays in the Registry, marked disabled by its Plugin", () => {
+  const builder = createRegistryBuilder();
+  builder.add("icicle.render", WidgetKind, cull);
+  builder.disable("game", WidgetKind, "icicle.cull");
+  const [entry] = builder.build().entries(WidgetKind);
+  expect(entry).toMatchObject({ value: cull, enabled: false, overriddenBy: "game" });
+});
+
+test("different Overrides from Plugins that do not require each other conflict until an outer Plugin decides", () => {
+  const peers = (requires: Readonly<Record<string, readonly string[]>>): RegistryBuilder => {
+    const builder = createRegistryBuilder({ requires });
+    builder.add("icicle.render", WidgetKind, cull);
+    builder.replace("acme.hiz", WidgetKind, "icicle.cull", hiz);
+    builder.replace("foo.gpuCull", WidgetKind, "icicle.cull", gpuCull);
+    return builder;
+  };
+  expect(issuesOf(peers({}))).toEqual([
+    {
+      code: "registry/override-conflict",
+      kind: "test.widget",
+      id: "icicle.cull",
+      plugins: ["acme.hiz", "foo.gpuCull"],
+      message:
+        'test.widget "icicle.cull" is overridden differently by "acme.hiz" and "foo.gpuCull", and neither requires the other.',
+      hint: "Override it again in a Plugin that requires both (for example the Game), or make one require the other.",
+    },
+  ]);
+  const decided = peers({ game: ["acme.hiz", "foo.gpuCull"] });
+  decided.replace("game", WidgetKind, "icicle.cull", mine);
+  expect(decided.build().entries(WidgetKind)[0]?.value).toBe(mine);
+});
+
+test("peers making the same Override do not conflict", () => {
+  const builder = createRegistryBuilder();
+  builder.add("icicle.render", WidgetKind, cull);
+  builder.disable("acme.hiz", WidgetKind, "icicle.cull");
+  builder.disable("foo.gpuCull", WidgetKind, "icicle.cull");
+  expect(builder.build().entries(WidgetKind)[0]?.enabled).toBe(false);
+});
+
+test("overriding an id that is not registered fails, suggesting the closest registered id", () => {
+  const builder = createRegistryBuilder();
+  builder.add("icicle.render", WidgetKind, { id: "icicle.transform" });
+  builder.add("icicle.render", WidgetKind, { id: "icicle.tonemap" });
+  builder.disable("game", WidgetKind, "icicle.transfrom");
+  expect(issuesOf(builder)).toEqual([
+    {
+      code: "registry/unknown-id",
+      kind: "test.widget",
+      id: "icicle.transfrom",
+      plugins: ["game"],
+      message: 'Plugin "game" disables test.widget "icicle.transfrom", which is not registered.',
+      hint: 'Did you mean "icicle.transform"?',
+    },
+  ]);
+});
+
+test("one Plugin overriding the same entry twice is a conflict", () => {
+  const builder = createRegistryBuilder();
+  builder.add("icicle.render", WidgetKind, cull);
+  builder.replace("game", WidgetKind, "icicle.cull", mine);
+  builder.disable("game", WidgetKind, "icicle.cull");
+  expect(issuesOf(builder)).toMatchObject([
+    { code: "registry/override-conflict", plugins: ["game", "game"] },
+  ]);
+});
