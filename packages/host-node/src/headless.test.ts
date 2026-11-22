@@ -10,6 +10,7 @@ import {
   ComponentKind,
   component,
   definePlugin,
+  type Host,
   InspectionMethodKind,
   inspectionMethod,
   logger,
@@ -302,4 +303,42 @@ test("shots are compared with their Golden Images", async () => {
   expect(
     await run({ ...brighter, shots: [{ frame: 1, name: "start", tolerance: { threshold: 0.5 } }] }),
   ).toMatchObject({ exitCode: 0 });
+});
+
+test("a shot the Host writes under the run's root is compared from there", async () => {
+  let writeImage: Host["writeImage"];
+  const shooter = definePlugin({
+    name: "icicle.fake_render",
+    build: (app) =>
+      void app.add(
+        InspectionMethodKind,
+        inspectionMethod({
+          id: "render.screenshot",
+          summary: "Writes a solid 2×2 PNG through the Host.",
+          effect: "read",
+          params: schema.object({ name: schema.string(), path: schema.string() }),
+          result: schema.raw<object>({}),
+          async handle({ name, path }) {
+            await writeImage?.(path, { width: 2, height: 2, data: new Uint8Array(16).fill(9) });
+            return { name, path };
+          },
+        }),
+      ),
+    start({ host }) {
+      writeImage = host.writeImage?.bind(host);
+    },
+  });
+  const golden = join(dir, "__golden__");
+  const result = await runHeadless({
+    game: shooter,
+    log,
+    root: dir,
+    shots: [{ frame: 1, name: "start" }],
+    golden,
+  });
+  expect(result).toMatchObject({
+    exitCode: 1,
+    errors: [],
+    shots: [{ path: ".icicle/out/start.png", golden: { status: "missing" } }],
+  });
 });

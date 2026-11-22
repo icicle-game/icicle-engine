@@ -292,6 +292,8 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     const script = options.script
       ? await readJson(options.script, "Run Script")
       : { format: "icicle.run@1" as const, steps: [] };
+    // The Host writes shots under the root of its IO, the Project directory of a Project run.
+    const { root = "." } = await projectInputs(options);
     app = await startApp(options);
 
     const shotSteps = (options.shots ?? []).map(({ frame, name = `frame-${frame}` }) => ({
@@ -329,7 +331,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
       const golden =
         options.golden &&
         (await expectGolden(
-          decodePng(await readFile(result.path)),
+          decodePng(await readFile(resolve(root, result.path))),
           join(options.golden, `${result.name}.png`),
           shot.tolerance ?? options.tolerance,
         ));
