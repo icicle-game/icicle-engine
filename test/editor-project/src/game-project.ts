@@ -6,16 +6,25 @@ import {
   enumOf,
   f32,
   fixedString,
+  InspectionMethodKind,
+  inspectionMethod,
   type Plugin,
+  query,
+  read,
+  schema,
+  system,
+  Update,
   vec3f,
 } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
+import { JoltPhysicsPlugin } from "@icicle-engine/physics-jolt";
 import {
   Path2dPlugin,
   RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
 } from "@icicle-engine/render";
+import { version } from "./version.ts";
 
 const shader = /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
@@ -39,18 +48,41 @@ const Spin = component("fixture.Spin", 1, {
 /** Refers to a Mesh, as a model would; nothing draws it. */
 const Model = component("fixture.Model", 1, { mesh: asset("icicle.mesh") });
 
+/** While an Entity has it, every Step of a Play App runs forever. */
+const Hang = component("fixture.Hang", 1, {});
+const hang = system("fixture.hang", { q: query([read(Hang)]) }, ({ q }) =>
+  q.forEach(() => {
+    for (;;) {
+      // A Game stuck in a Step.
+    }
+  }),
+);
+
 /**
- * A Project's Game that owns `fixture.Spin` and `fixture.Model`, has Sprites, drawn by the 2D
- * Render Path `icicle.2d`, imports their images and its glTFs, and paints the left half of each
- * View; its start Scene holds one Camera.
+ * A Project's Game with physics that owns `fixture.Spin`, `fixture.Model` and `fixture.Hang`, has
+ * Sprites, drawn by the 2D Render Path `icicle.2d`, imports their images and its glTFs, paints the
+ * left half of each View, and reports its code's version; its start Scene holds one Camera.
  */
 const game: Plugin = definePlugin({
   name: "fixture",
-  requires: [RenderPlugin, Path2dPlugin, ImportersPlugin],
+  requires: [RenderPlugin, Path2dPlugin, ImportersPlugin, JoltPhysicsPlugin],
   build(app) {
     app
       .add(ComponentKind, Spin)
       .add(ComponentKind, Model)
+      .add(ComponentKind, Hang)
+      .add(
+        InspectionMethodKind,
+        inspectionMethod({
+          id: "fixture.version",
+          summary: "Reports the Game code's version.",
+          effect: "read",
+          params: schema.object({}),
+          result: schema.number(),
+          handle: () => version,
+        }),
+      )
+      .addSystems(Update, [hang])
       .add(RenderFeatureKind, {
         id: "fixture.half",
         setup(graph, view) {

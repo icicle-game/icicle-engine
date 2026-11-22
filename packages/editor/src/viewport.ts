@@ -23,13 +23,18 @@ const turn = 0.01;
  * alone. A click picks the Selection, which is outlined and carries the translate Gizmo; dragging a
  * Gizmo handle moves the Selection along that axis as one Undo Group. The right button orbits the
  * editor camera, the middle button pans it, the wheel zooms it and F focuses it on the Selection.
- * The window is sized to the canvas.
+ * The window is sized to the canvas. On a new build of the App, set it up again with the editor
+ * camera it returns, to send that camera and the rest of the render-side state to the new App.
  */
-export function controlViewport(session: Session, canvas: HTMLCanvasElement): void {
+export function controlViewport(
+  session: Session,
+  canvas: HTMLCanvasElement,
+  carried?: EditorCamera,
+): () => EditorCamera | undefined {
   const { client, inspect, undo, report } = session;
   /** The View the editor camera looks through, as the last read of `render.view_info` had it. */
   let view: View | undefined;
-  let camera: EditorCamera | undefined;
+  let camera = carried;
   /** The window size in pixels. */
   let size = [canvas.width, canvas.height];
 
@@ -94,6 +99,7 @@ export function controlViewport(session: Session, canvas: HTMLCanvasElement): vo
     sendCamera();
   };
 
+  if (camera) sendCamera();
   effect(() => {
     const s = inspect.selected.value;
     client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
@@ -184,6 +190,8 @@ export function controlViewport(session: Session, canvas: HTMLCanvasElement): vo
   canvas.addEventListener("keydown", (e) => {
     if (e.key === "f") focusSelection().catch(report);
   });
+
+  return () => camera;
 
   async function pick([x, y]: number[]): Promise<void> {
     const picked = (await client.call("render.pick", {

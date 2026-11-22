@@ -2,6 +2,7 @@ import {
   type Changes,
   type ComponentValues,
   type EntityInfo,
+  type EntityRef,
   IcicleError,
   type InspectionClient,
 } from "@icicle-engine/core/protocol-client";
@@ -12,7 +13,7 @@ export interface Inspector {
   readonly selected: ReadonlySignal<EntityInfo | undefined>;
   /** Every Component of the selected Entity, with its values. */
   readonly components: ReadonlySignal<ComponentValues>;
-  select(entity: number | undefined): Promise<void>;
+  select(entity: EntityRef | undefined): Promise<void>;
   /** Rereads the selected Entity when a read of the Change Feed touches it. */
   apply(changes: Changes): Promise<void>;
 }
@@ -28,7 +29,7 @@ export function inspector(client: InspectionClient): Inspector {
   const selected = signal<EntityInfo | undefined>(undefined);
   const components = signal<ComponentValues>({});
 
-  async function select(entity: number | undefined): Promise<void> {
+  async function select(entity: EntityRef | undefined): Promise<void> {
     const read =
       entity === undefined
         ? undefined
