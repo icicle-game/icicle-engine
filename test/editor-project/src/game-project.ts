@@ -8,7 +8,13 @@ import {
   type Plugin,
   vec3f,
 } from "@icicle-engine/core";
-import { RenderFeatureKind, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
+import { ImportersPlugin } from "@icicle-engine/importers";
+import {
+  RenderFeatureKind,
+  RenderPathKind,
+  RenderPlugin,
+  SpritePlugin,
+} from "@icicle-engine/render";
 
 const shader = /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
@@ -30,12 +36,12 @@ const Spin = component("fixture.Spin", 1, {
 });
 
 /**
- * A Project's Game that owns `fixture.Spin` and paints the left half of each View; its start
- * Scene holds one Camera.
+ * A Project's Game that owns `fixture.Spin`, has Sprites and imports its images, and paints the
+ * left half of each View; its start Scene holds one Camera.
  */
 const game: Plugin = definePlugin({
   name: "fixture",
-  requires: [RenderPlugin],
+  requires: [RenderPlugin, SpritePlugin, ImportersPlugin],
   build(app) {
     app
       .add(ComponentKind, Spin)

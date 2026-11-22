@@ -100,11 +100,13 @@ export const SortingLayers: ObjectResource<readonly SortingLayer[]> = objectReso
 const keys: System = system(
   "icicle.sort2d.keys",
   {
-    sprites: query([read(Sorting), read(GlobalTransform), write(SortKey)]),
+    sprites: query([read(Sorting), read(GlobalTransform), read(SortKey)]),
+    // Only `get` reaches this write Query, so a still sprite does not count as changed.
+    keys: query([write(SortKey)]),
     layers: res(SortingLayers),
   },
-  ({ sprites, layers }) => {
-    sprites.forEach((sorting, global, key) => {
+  ({ sprites, keys, layers }) => {
+    sprites.forEach((sorting, global, key, e) => {
       const [x, y, z] = layers?.[sorting.layer]?.axis ?? [0, 0, 1];
       const m = global.matrix;
       const { hi, lo } = sortKey(
@@ -112,8 +114,9 @@ const keys: System = system(
         sorting.order,
         (m[3] as number) * x + (m[7] as number) * y + (m[11] as number) * z,
       );
-      key.hi = hi;
-      key.lo = lo;
+      if (key.hi === hi && key.lo === lo) return;
+      const [written] = keys.get(e) ?? [];
+      if (written) Object.assign(written, { hi, lo });
     });
   },
 );

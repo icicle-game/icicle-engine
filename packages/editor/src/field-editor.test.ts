@@ -17,8 +17,13 @@ test("numbers, integers, booleans, enums and strings each get their own editor",
   expect(fieldEditor(fixedString)).toEqual({ kind: "string", nullable: false, maxBytes: 64 });
 });
 
-test("an Asset reference is a string that may be null", () => {
-  expect(fieldEditor({ type: ["string", "null"], pattern: "^texture:", default: null })).toEqual({
+test("an Asset field edits a reference to an Asset of the kind its pattern names", () => {
+  const texture = { type: ["string", "null"], pattern: "^icicle\\.texture:", default: null };
+  expect(fieldEditor(texture)).toEqual({ kind: "asset", assetKind: "icicle.texture" });
+});
+
+test("a nullable string without an Asset pattern stays a string", () => {
+  expect(fieldEditor({ type: ["string", "null"], default: null })).toEqual({
     kind: "string",
     nullable: true,
   });

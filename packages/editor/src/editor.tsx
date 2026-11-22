@@ -8,6 +8,7 @@ import {
 import { effect, type Signal, signal } from "@preact/signals";
 import { type JSX, render } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { AssetsPanel } from "./asset-panel.tsx";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import { InspectorPanel, type Session, TreePanel } from "./panels.tsx";
@@ -177,7 +178,7 @@ function Editor({
         {session.value ? <InspectorPanel session={session.value} /> : <h2>Inspector</h2>}
       </section>
       <section data-panel="assets" style={{ gridArea: "assets" }}>
-        <h2>Assets</h2>
+        {session.value ? <AssetsPanel session={session.value} /> : <h2>Assets</h2>}
       </section>
       <footer data-panel="status" style={{ gridArea: "status" }}>
         {status.value}
