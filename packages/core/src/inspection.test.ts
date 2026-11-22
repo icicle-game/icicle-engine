@@ -79,7 +79,7 @@ test("rpc.discover describes every method as OpenRPC, sorted by name whatever th
   expect(a).toEqual(b);
   const names = a.methods.map((m) => m.name);
   expect(names).toEqual(names.toSorted());
-  expect(names.slice(0, 3)).toEqual(["app.info", "game.add", "game.reset"]);
+  expect(names.filter((n) => n.startsWith("game."))).toEqual(["game.add", "game.reset"]);
   const shown = ["game.add", "game.reset", "rpc.discover"];
   expect({ ...a, methods: a.methods.filter((m) => shown.includes(m.name)) }).toEqual({
     openrpc: "1.3.2",
