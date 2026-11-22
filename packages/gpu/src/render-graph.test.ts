@@ -282,3 +282,66 @@ test("a history texture reads in each frame what the previous frame wrote, and i
     ["main/accum", "history", ["TEXTURE_BINDING", "RENDER_ATTACHMENT"]],
   ]);
 });
+
+const feedback: RenderFeature = {
+  id: "test.feedback",
+  setup(graph) {
+    const color = graph.createTexture("color", { format: "rgba8unorm" });
+    graph.rasterPass("feedback", { color: [color], reads: [[color, "sampled"]] }, () => {});
+    graph.output(color);
+  },
+};
+
+test("before encoding, a pass using a resource both as writable and otherwise in one usage scope is an error", () => {
+  const { session, log } = fakeSession();
+  const graph = createRenderGraph(session, { features: [feedback] });
+  expect(() => graph.render([view(["test.feedback"])])).toThrow(
+    'Pass "main/feedback" uses "main/color" as attachment and sampled in one usage scope',
+  );
+  expect(log).toEqual([]);
+});
+
+test("with validation off, the graph leaves usage checks to WebGPU", () => {
+  const { session } = fakeSession();
+  const graph = createRenderGraph(session, { features: [feedback], validate: false });
+  expect(() => graph.render([view(["test.feedback"])])).not.toThrow();
+});
+
+test("an imported resource created without a usage a pass declares is an error naming both", () => {
+  const { session } = fakeSession();
+  const mappable = { label: "readback", size: 16, usage: 0x01 } as GPUBuffer;
+  const feature: RenderFeature = {
+    id: "test.readback",
+    setup(graph, view) {
+      const readback = graph.importBuffer("readback", mappable);
+      graph.copyPass(
+        "readback",
+        { reads: [[view.target, "copy-src"]], writes: [[readback, "copy-dst"]] },
+        () => {},
+      );
+      graph.output(readback);
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  expect(() => graph.render([view(["test.readback"])])).toThrow(
+    'Pass "main/readback" uses "main/readback" as copy-dst, but it was created without COPY_DST',
+  );
+});
+
+test("a pass reaching for a resource it did not declare is an error", () => {
+  const { session } = fakeSession();
+  const feature: RenderFeature = {
+    id: "test.sneaky",
+    setup(graph, view) {
+      const color = graph.createTexture("color", { format: "rgba8unorm" });
+      graph.rasterPass("scene", { color: [color] }, () => {});
+      graph.rasterPass("present", { color: [view.target] }, (_, resources) =>
+        resources.texture(color),
+      );
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  expect(() => graph.render([view(["test.sneaky"])])).toThrow(
+    'Pass "main/present" uses "main/color" without declaring it',
+  );
+});

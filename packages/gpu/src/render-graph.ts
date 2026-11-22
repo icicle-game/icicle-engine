@@ -134,6 +134,12 @@ export interface View {
 export interface RenderGraphOptions {
   /** Every registered Render Feature, in registration order. */
   readonly features: readonly RenderFeature[];
+  /**
+   * Checks each frame's declarations against WebGPU's usage rules before encoding, and each pass's
+   * resource lookups against its declarations, throwing errors that name the pass and resource.
+   * On by default; production builds turn it off.
+   */
+  readonly validate?: boolean;
 }
 
 export interface RenderGraph {
@@ -295,7 +301,7 @@ const culledReason = "no Graph Output depends on its writes";
 /** Creates the Render Graph that builds, compiles and executes each frame on `session`'s device. */
 export function createRenderGraph(session: GpuSession, options: RenderGraphOptions): RenderGraph {
   const { device } = session;
-  const features = options.features;
+  const { features, validate = true } = options;
   const transientAttachment = globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT ?? 0;
   // Pooled transients by descriptor; slot i of a key is the i-th transient with that descriptor.
   const pool = new Map<string, (GPUTexture | GPUBuffer)[]>();
@@ -447,10 +453,17 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         const r = resources[a.resource] as ResourceNode;
         first[a.resource] ??= i;
         lastUse[a.resource] = i;
-        if (r.kind === "imported") continue;
-        const flags = r.type === "texture" ? textureFlags : bufferFlags;
-        usage[a.resource] = (usage[a.resource] ?? 0) | (flags[a.usage] ?? 0);
+        const flag = (r.type === "texture" ? textureFlags : bufferFlags)[a.usage] ?? 0;
+        if (r.kind !== "imported") usage[a.resource] = (usage[a.resource] ?? 0) | flag;
+        else if (validate && !(r.usage & flag)) {
+          const names = r.type === "texture" ? textureFlagNames : bufferFlagNames;
+          throw new Error(
+            `Pass "${p.id}" uses "${r.name}" as ${a.usage}, but it was created without ${flagNames(flag, names)[0]}`,
+          );
+        }
       }
+      // A compute pass is one usage scope per dispatch, which declarations per pass cannot see.
+      if (validate && p.kind !== "compute") checkUsageScope(p, resources);
     });
     // Each frame swaps the two textures of a history pair, so both need the usage of either.
     const historyUsage = new Map<string, number>();
@@ -578,10 +591,20 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       list[slot] ??= create(r, r.name, usage);
       return list[slot];
     });
-    const resources: PassResources = {
-      device,
-      texture: (h) => objects[h.index] as GPUTexture,
-      buffer: (h) => objects[h.index] as GPUBuffer,
+    const resourcesFor = (p: PassNode): PassResources => {
+      const declared = new Set(p.accesses.map((a) => a.resource));
+      const get = (h: GraphResource) => {
+        if (validate && !declared.has(h.index)) {
+          const name = (frame.resources[h.index] as ResourceNode).name;
+          throw new Error(`Pass "${p.id}" uses "${name}" without declaring it`);
+        }
+        return objects[h.index];
+      };
+      return {
+        device,
+        texture: (h) => get(h) as GPUTexture,
+        buffer: (h) => get(h) as GPUBuffer,
+      };
     };
     const counts = frame.passes.map(() => [0, 0]);
     const encoder = device.createCommandEncoder({ label: "render graph" });
@@ -589,14 +612,14 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       if (!compiled.live[i]) return;
       const count = counts[i] as number[];
       if (p.kind === "copy") {
-        p.execute(encoder, resources);
+        p.execute(encoder, resourcesFor(p));
         return;
       }
       const pass =
         p.kind === "raster"
           ? encoder.beginRenderPass(renderPass(p, frame.resources, objects, compiled.ops[i] ?? []))
           : encoder.beginComputePass({ label: p.id });
-      p.execute(counting(pass, count), resources);
+      p.execute(counting(pass, count), resourcesFor(p));
       pass.end();
     });
     device.queue.submit([encoder.finish()]);
@@ -639,6 +662,18 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       };
     },
   };
+}
+
+/** Throws if the pass uses a resource as writable together with any other use, as WebGPU forbids. */
+function checkUsageScope(p: PassNode, resources: readonly ResourceNode[]): void {
+  for (const a of p.accesses) {
+    const uses = p.accesses.filter((b) => b.resource === a.resource);
+    if (uses.length > 1 && uses.some((b) => b.write)) {
+      const name = (resources[a.resource] as ResourceNode).name;
+      const list = uses.map((b) => b.usage).join(" and ");
+      throw new Error(`Pass "${p.id}" uses "${name}" as ${list} in one usage scope`);
+    }
+  }
 }
 
 /** Wraps a pass encoder so its draw and dispatch calls are counted into `count`. */
