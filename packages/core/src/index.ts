@@ -9,7 +9,9 @@ export {
   type AssetSource,
   AssetSourceKind,
   type AssetState,
+  type AssetStore,
   type Assets,
+  AssetsResource,
   asset,
   assetPath,
   memoryAssetSource,
@@ -195,6 +197,7 @@ export {
   type WorldHash,
   worldHash,
 } from "./scene.ts";
+export { SceneAssetKind, SceneInstance, SpawnedScene } from "./scene-instance.ts";
 export {
   type AmbiguityPolicy,
   Extract,
