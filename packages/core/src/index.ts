@@ -49,6 +49,14 @@ export {
   type Words,
 } from "./component.ts";
 export {
+  type Effect,
+  type InspectionMethod,
+  InspectionMethodKind,
+  InspectionPlugin,
+  inspectionMethod,
+  serveInspection,
+} from "./inspection.ts";
+export {
   type AnyPlugin,
   type AppBuilder,
   definePlugin,
@@ -60,6 +68,15 @@ export {
   pluginGroup,
   type SystemPlacement,
 } from "./plugin.ts";
+export {
+  createInspectionClient,
+  IcicleError,
+  type IcicleErrorDetails,
+  type InspectionClient,
+  type InspectionMethods,
+  type OpenRpcDocument,
+  type Send,
+} from "./protocol-client.ts";
 export {
   type Filters,
   opt,
@@ -111,6 +128,7 @@ export {
   Startup,
   Update,
 } from "./schedule.ts";
+export { type Mismatch, type Schema, type SchemaValue, schema } from "./schema.ts";
 export {
   type Access,
   type Param,

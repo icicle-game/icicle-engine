@@ -119,7 +119,7 @@ const list = (names: readonly string[]): string => {
   return `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}`;
 };
 
-function editDistance(a: string, b: string): number {
+export function editDistance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];
