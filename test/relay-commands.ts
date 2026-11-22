@@ -25,6 +25,8 @@ export const openRelayPage: BrowserCommand<
     logLevel: "silent",
     plugins: [icicle(options)],
     server: { host: "127.0.0.1", port: 0 },
+    // Every dependency is ESM; discovering one mid-run re-bundles and fails the Worker importing it.
+    optimizeDeps: { noDiscovery: true },
   });
   await server.listen();
   const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
