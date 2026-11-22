@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { nodeHost } from "./headless.ts";
 import { createNodeGpu } from "./node-gpu.ts";
 
 test("the software adapter is lavapipe", async () => {
@@ -26,4 +27,9 @@ test("a device from the Node GPU round-trips buffer data using the WebGPU usage 
   await dst.mapAsync(GPUMapMode.READ);
   expect([...new Uint32Array(dst.getMappedRange())]).toEqual([1, 2, 3, 4]);
   device.destroy();
+});
+
+test("the Node Host's GPU entry gives the software adapter by default", async () => {
+  const adapter = await nodeHost().gpu?.requestAdapter();
+  expect(adapter?.info.description).toMatch(/^llvmpipe/);
 });

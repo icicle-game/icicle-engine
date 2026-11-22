@@ -5,3 +5,4 @@ dist/
 .vitest/
 __golden__/*.actual.png
 __golden__/*.diff.png
+.icicle/
