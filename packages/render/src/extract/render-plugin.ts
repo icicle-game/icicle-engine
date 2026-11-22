@@ -32,6 +32,7 @@ import {
   type RenderFeature,
   type RenderGraph,
   type RenderPath,
+  type ShaderDiagnostic,
   type ViewFeature,
 } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
@@ -271,6 +272,11 @@ export interface Screenshot {
   readonly likelyBlank: boolean;
   /** Mean RGBA, each 0 to 255. */
   readonly meanColor: readonly number[];
+  /**
+   * The pipelines requested so far that failed, by Graph Snapshot key, with why; absent when none
+   * did. What they draw is missing from the frame or drawn in the error color.
+   */
+  readonly failedPipelines?: Readonly<Record<string, readonly ShaderDiagnostic[]>>;
 }
 
 type ScreenshotParams = { name?: string | undefined; path?: string | undefined };
@@ -278,7 +284,7 @@ type ScreenshotParams = { name?: string | undefined; path?: string | undefined }
 const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
   id: "render.screenshot",
   summary:
-    "Writes the last completed Step's frame as a PNG file and returns its path and pixel statistics. A paused App renders that frame again without changing the World.",
+    "Writes the last completed Step's frame as a PNG file and returns its path and pixel statistics. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.",
   effect: "read",
   params: schema.object({
     /** `frame-<frame>` by default. */
@@ -296,6 +302,9 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     pixelHash: schema.string(),
     likelyBlank: schema.boolean(),
     meanColor: schema.array(schema.number()),
+    failedPipelines: schema.optional(
+      schema.raw<Record<string, readonly ShaderDiagnostic[]>>({ type: "object" }),
+    ),
   }),
   async handle(params, app) {
     const renderer = rendererOf(app);
@@ -318,6 +327,10 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       for (let i = c; i < data.length; i += 4) sum += data[i] as number;
       return Math.round(sum / pixels);
     });
+    const failed = renderer.session.pipelines
+      .entries()
+      .filter(([, p]) => p.status === "failed")
+      .map(([key, p]) => [key, p.diagnostics]);
     return {
       name,
       frame,
@@ -328,6 +341,7 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       pixelHash: fnv1a(data),
       likelyBlank: data.every((byte, i) => byte === data[i % 4]),
       meanColor,
+      ...(failed.length > 0 && { failedPipelines: Object.fromEntries(failed) }),
     };
   },
 });

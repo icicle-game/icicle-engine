@@ -198,6 +198,34 @@ test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shadi
   await app.dispose();
 });
 
+test("render.screenshot of a paused frame whose pipeline fails still returns, naming the pipeline and why it failed", async () => {
+  const { app, mesh, render, client } = await start();
+  const material = app.assets.load("icicle.material:broken.material.json");
+  app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+
+  const { failedPipelines, likelyBlank } = await client.call("render.screenshot", {});
+  expect(likelyBlank).toBe(false);
+  const entries = Object.entries(failedPipelines ?? {});
+  expect(entries).toEqual([
+    [
+      expect.stringMatching(/^icicle\.opaque\/acme\.broken\/opaque\/T\d$/),
+      [expect.objectContaining({ module: "acme::broken", line: 5 })],
+    ],
+  ]);
+  await app.dispose();
+});
+
+test("render.screenshot names no failed pipeline when none failed", async () => {
+  const { app, render, client } = await start();
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  await render();
+
+  expect(await client.call("render.screenshot", {})).not.toHaveProperty("failedPipelines");
+  await app.dispose();
+});
+
 test("forward+ time, what icicle::frame::time returns, is icicle.Time's elapsed at each Step's frame", async () => {
   const { app } = await start();
   app.step(0.25);
