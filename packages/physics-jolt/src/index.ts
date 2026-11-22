@@ -4,6 +4,7 @@ import {
   type ComponentValue,
   definePlugin,
   type Entity,
+  First,
   FixedTime,
   logger,
   type ObjectResource,
@@ -62,6 +63,8 @@ export type JoltConfig = {
   maxContactConstraints: number;
   /** How many distinct (layers, mask) Collider combinations the Physics World holds. */
   maxLayerCombos: number;
+  /** Whether GlobalTransform shows moving bodies interpolated between their latest two Physics Steps. */
+  interpolate: boolean;
 };
 
 /** Numbers kept per body: translation, rotation, linear and angular velocity. */
@@ -77,6 +80,9 @@ interface State extends JoltPhysics {
   /** By body index: the values last applied to or written back from the Physics World. */
   readonly last: Float32Array;
   readonly kinematic: Set<Entity>;
+  /** Entities that gained or lost a Rigid Body or Collider since the latest prepare. */
+  readonly added: Set<Entity>;
+  readonly removed: Set<Entity>;
   /** Index of each `layers mask` combination. */
   readonly combos: Map<string, number>;
   /** By combination index. */
@@ -159,12 +165,17 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     maxBodyPairs: 65536,
     maxContactConstraints: 10240,
     maxLayerCombos: 256,
+    interpolate: true,
   },
-  build(app) {
+  build(app, config) {
     app.add(ResourceKind, Backend);
+    app.addSystems(First, [collect]);
     app.replace(SystemKind, "icicle.physics.prepare", prepare);
     app.replace(SystemKind, "icicle.physics.step", step);
     app.replace(SystemKind, "icicle.physics.writeback", writeback);
+    if (!config.interpolate)
+      for (const id of ["icicle.physics.record", "icicle.physics.interpolate"])
+        app.disable(SystemKind, id);
   },
   async start({ world, host }, config) {
     const multithread =
@@ -232,6 +243,8 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       handles: new Map(),
       last: new Float32Array(config.maxBodies * LAST),
       kinematic: new Set(),
+      added: new Set(),
+      removed: new Set(),
       combos: new Map(),
       collisionLayers: [],
       maxCombos: config.maxLayerCombos,
@@ -263,16 +276,28 @@ const bodies = query([
   opt(ChildOf),
 ]);
 
+// Messages expire after two Steps, which can pass without a fixed update; this runs every Step.
+const collect = system(
+  "icicle.jolt.collect",
+  {
+    s: res(Backend),
+    addedBodies: readMessages(added(RigidBody)),
+    addedColliders: readMessages(added(Collider)),
+    removedBodies: readMessages(removed(RigidBody)),
+    removedColliders: readMessages(removed(Collider)),
+  },
+  ({ s, addedBodies, addedColliders, removedBodies, removedColliders }) => {
+    for (const { entity } of [...removedBodies, ...removedColliders]) s.removed.add(entity);
+    for (const { entity } of [...addedBodies, ...addedColliders]) s.added.add(entity);
+  },
+);
+
 const prepare = system(
   "icicle.jolt.prepare",
   {
     s: res(Backend),
     log: logger(),
     gravity: res(Gravity),
-    addedBodies: readMessages(added(RigidBody)),
-    addedColliders: readMessages(added(Collider)),
-    removedBodies: readMessages(removed(RigidBody)),
-    removedColliders: readMessages(removed(Collider)),
     bodies,
     handles: query([write(PhysicsHandle)]),
     moved: query([read(RigidBody), read(Transform)], { changed: [Transform] }),
@@ -282,30 +307,14 @@ const prepare = system(
     impulses: query([read(RigidBody), write(ExternalImpulse)], { changed: [ExternalImpulse] }),
     fixed: res(FixedTime),
   },
-  ({
-    s,
-    log,
-    gravity,
-    addedBodies,
-    addedColliders,
-    removedBodies,
-    removedColliders,
-    bodies,
-    handles,
-    moved,
-    pushed,
-    poses,
-    forces,
-    impulses,
-    fixed,
-  }) => {
+  ({ s, log, gravity, bodies, handles, moved, pushed, poses, forces, impulses, fixed }) => {
     const J = s.jolt;
     const bi = s.bodyInterface;
     const [gx, gy, gz] = gravity.value;
     s.v.Set(gx, gy, gz);
     s.physicsSystem.SetGravity(s.v);
 
-    for (const { entity } of [...removedBodies, ...removedColliders]) {
+    for (const entity of s.removed) {
       const handle = s.handles.get(entity);
       if (handle === undefined) continue;
       const index = handle & INDEX;
@@ -322,8 +331,11 @@ const prepare = system(
 
     const { created } = s;
     created.clear();
+    s.removed.clear();
     // Spawning gives both Lifecycle Messages; each Entity is tried once.
-    for (const entity of new Set([...addedBodies, ...addedColliders].map((m) => m.entity))) {
+    const added = [...s.added];
+    s.added.clear();
+    for (const entity of added) {
       if (s.handles.has(entity)) continue;
       const row = bodies.get(entity);
       if (!row) continue;
