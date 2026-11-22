@@ -130,7 +130,7 @@ test("a kinematic 2D body follows its Transform, and a Teleport moves a 2D body 
   app.step(1 / 60);
   expect(app.world.get(platform, Transform)?.translation).toEqual([1, 0, 4]);
   expect(app.world.get(platform, Velocity2D)?.linear[0]).toBeCloseTo(60, 3);
-  const [x, y, z] = app.world.get(box, Transform)?.translation as number[];
+  const [x, y, z] = (app.world.get(box, Transform) as Transform).translation;
   expect([x, z]).toEqual([8, -2]);
   expect(y).toBeCloseTo(3, 1);
 });
