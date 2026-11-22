@@ -200,39 +200,6 @@ export function array<V, const N extends number>(of: Field<V>, length: N): Field
   return fixed(of, length, of.align, length * step * 4, (i) => i * step);
 }
 
-/**
- * A field whose all-zero words read as `fallback`: each word holds the value's bits XOR the
- * fallback's, so every value, including zero, round-trips exactly.
- */
-export function zeroReadsAs<V>(base: Field<V>, fallback: NoInfer<V>): Field<V> {
-  const n = base.size / 4;
-  const scratch = (): Words => {
-    const buffer = new ArrayBuffer(n * 4);
-    return {
-      f32: new Float32Array(buffer),
-      u32: new Uint32Array(buffer),
-      i32: new Int32Array(buffer),
-    };
-  };
-  const masks = scratch();
-  base.write(masks, 0, fallback);
-  const copy = scratch();
-  return {
-    ...base,
-    json: { ...base.json, default: fallback as JsonValue },
-    write: (words, at, value) => {
-      base.write(words, at, value);
-      for (let i = 0; i < n; i++)
-        words.u32[at + i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
-    },
-    read: (words, at) => {
-      for (let i = 0; i < n; i++)
-        copy.u32[i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
-      return base.read(copy, 0);
-    },
-  };
-}
-
 /** One of the given names, stored as its u32 index; zero reads as the first name. */
 export function enumOf<const N extends string>(...names: N[]): Field<N> {
   return {
@@ -257,7 +224,7 @@ const wordsOf = (n: number): Words => {
  * `base` whose all-zero words read as `fallback`: each word holds the value's bits XOR the
  * fallback's, so every value, including zero, round-trips exactly.
  */
-export function zeroReadsAs<V>(base: Field<V>, fallback: V): Field<V> {
+export function zeroReadsAs<V>(base: Field<V>, fallback: NoInfer<V>): Field<V> {
   const n = base.size / 4;
   const masks = wordsOf(n);
   base.write(masks, 0, fallback);
