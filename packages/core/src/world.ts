@@ -51,6 +51,10 @@ export type Init<C extends AnyComponent = AnyComponent> = C extends Component
 /** Entities and their Components; this API changes structure directly and runs between Steps. */
 export interface World {
   spawn(...components: Init[]): Entity;
+  /** Adds the Component, or replaces its value if the Entity has it. */
+  insert<C extends AnyComponent>(e: Entity, ...init: Init<C>): void;
+  /** Does nothing if the Entity lacks the Component. */
+  remove(e: Entity, c: AnyComponent): void;
   get<C extends Component>(e: Entity, c: C): ComponentValue<C> | undefined;
   get<T>(e: Entity, c: ObjectComponent<T>): T | undefined;
   /** Iteration order: Archetype creation, then Chunk allocation, then row. */
@@ -79,7 +83,7 @@ interface ChunkData extends Chunk {
 }
 
 interface ArchetypeData extends Archetype {
-  readonly key: string;
+  readonly id: number;
   readonly infos: readonly Info[];
   readonly slots: ReadonlyMap<AnyComponent, number>;
   /** Byte offset of each slot's column within a Chunk. */
@@ -87,6 +91,9 @@ interface ArchetypeData extends Archetype {
   readonly bytes: number;
   readonly chunks: ChunkData[];
 }
+
+/** Where an Entity's Components live. */
+type Row = readonly [ArchetypeData, ChunkData, number];
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
 const INDEX = 2 ** 32;
@@ -127,7 +134,10 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const perLocPage = pageBytes / 4 / LOC;
   const loc = (index: number): [Uint32Array, number] => {
     const page = Math.floor(index / perLocPage);
-    while (locPages.length <= page) locPages.push(new Uint32Array(allocate(pageBytes)[0].buffer));
+    while (locPages.length <= page) {
+      const [{ buffer }, offset] = allocate(pageBytes);
+      locPages.push(new Uint32Array(buffer, offset, pageBytes / 4));
+    }
     return [locPages[page] as Uint32Array, (index % perLocPage) * LOC];
   };
   let indices = 0;
@@ -149,7 +159,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     }
     const slots = new Map(sorted.map((info, slot) => [info.c, slot]));
     const archetype: ArchetypeData = {
-      key,
+      id: archetypes.length,
       infos: sorted,
       slots,
       offsets,
@@ -197,39 +207,91 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return chunk;
   };
 
-  const write = (chunk: ChunkData, row: number, slot: number, info: Info, value: unknown): void => {
+  /** Sets one Component of a row; omitted fields become zero. */
+  const write = (at: Row, c: AnyComponent, value: unknown): void => {
+    const [archetype, chunk, row] = at;
+    const slot = archetype.slots.get(c) as number;
     const objects = chunk.objects[slot];
-    if (objects) {
-      objects[row] = value;
-      return;
-    }
+    if (objects) objects[row] = value;
     const column = chunk.columns[slot];
-    if (!column || info.c.object) return;
+    if (!column || c.object) return;
     const base = row * column.stride;
     column.u32.fill(0, base, base + column.stride);
-    for (const [name, field] of Object.entries(info.c.fields)) {
+    for (const [name, field] of Object.entries(c.fields)) {
       const v = (value as Record<string, unknown> | undefined)?.[name];
-      if (v !== undefined) field.write(column, base + (info.at[name] as number), v);
+      if (v !== undefined) field.write(column, base + (column.at[name] as number), v);
     }
   };
 
-  const read = (chunk: ChunkData, row: number, slot: number, info: Info): unknown => {
+  const read = ([archetype, chunk, row]: Row, c: AnyComponent): unknown => {
+    const slot = archetype.slots.get(c);
+    if (slot === undefined) return undefined;
     const objects = chunk.objects[slot];
     if (objects) return objects[row];
     const value: Record<string, unknown> = {};
     const column = chunk.columns[slot];
-    if (!column || info.c.object) return value;
+    if (!column || c.object) return value;
     const base = row * column.stride;
-    for (const [name, field] of Object.entries(info.c.fields)) {
-      value[name] = field.read(column, base + (info.at[name] as number));
+    for (const [name, field] of Object.entries(c.fields)) {
+      value[name] = field.read(column, base + (column.at[name] as number));
     }
     return value;
   };
 
-  const locate = (e: Entity): [ArchetypeData, ChunkData, number] => {
+  const locate = (e: Entity): Row => {
     const [words, at] = loc(e % INDEX);
     const chunk = chunkTable[words[at + 2] as number] as ChunkData;
     return [archetypes[words[at + 1] as number] as ArchetypeData, chunk, words[at + 3] as number];
+  };
+
+  /** Appends a row for `e`; the caller fills every column. */
+  const place = (archetype: ArchetypeData, e: Entity): Row => {
+    const last = archetype.chunks.at(-1);
+    const chunk = last && last.length < rows ? last : newChunk(archetype);
+    const row = chunk.length++;
+    chunk.entities[row] = e;
+    const [words, at] = loc(e % INDEX);
+    words.set([archetype.id, chunk.id, row], at + 1);
+    return [archetype, chunk, row];
+  };
+
+  /** Copies the Components both rows' Archetypes have. */
+  const copy = ([from, src, srcRow]: Row, [to, dst, dstRow]: Row): void => {
+    from.infos.forEach(({ c }, s) => {
+      const d = to.slots.get(c);
+      if (d === undefined) return;
+      const objects = src.objects[s];
+      if (objects) (dst.objects[d] as unknown[])[dstRow] = objects[srcRow];
+      const column = src.columns[s];
+      if (!column) return;
+      const n = column.stride;
+      (dst.columns[d] as Column).u32.set(
+        column.u32.subarray(srcRow * n, srcRow * n + n),
+        dstRow * n,
+      );
+    });
+  };
+
+  /** Fills the hole with the Archetype's last row, so every Chunk but the last stays full. */
+  const unplace = (hole: Row): void => {
+    const [archetype, chunk, row] = hole;
+    const tail = archetype.chunks.at(-1) as ChunkData;
+    const tailRow = --tail.length;
+    if (tail !== chunk || tailRow !== row) {
+      copy([archetype, tail, tailRow], hole);
+      const moved = tail.entities[tailRow] as number;
+      chunk.entities[row] = moved;
+      const [words, at] = loc(moved % INDEX);
+      words.set([chunk.id, row], at + 2);
+    }
+    for (const objects of tail.objects) if (objects) objects[tailRow] = undefined;
+  };
+
+  const move = (e: Entity, from: Row, to: ArchetypeData): Row => {
+    const row = place(to, e);
+    copy(from, row);
+    unplace(from);
+    return row;
   };
 
   return {
@@ -238,23 +300,22 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const archetype = archetypeOf(inits.map(([c]) => infoOf(c)));
       const index = indices++;
       const [words, at] = loc(index);
-      const e = index + (words[at] as number) * INDEX;
-      const last = archetype.chunks.at(-1);
-      const chunk = last && last.length < rows ? last : newChunk(archetype);
-      const row = chunk.length++;
-      chunk.entities[row] = e;
-      words.set([archetypes.indexOf(archetype), chunk.id, row], at + 1);
-      for (const [c, value] of inits) {
-        const slot = archetype.slots.get(c) as number;
-        write(chunk, row, slot, archetype.infos[slot] as Info, value);
-      }
-      return e;
+      const row = place(archetype, index + (words[at] as number) * INDEX);
+      for (const [c, value] of inits) write(row, c, value);
+      return row[1].entities[row[2]] as Entity;
     },
-    get(e: Entity, c: AnyComponent) {
-      const [archetype, chunk, row] = locate(e);
-      const slot = archetype.slots.get(c);
-      if (slot === undefined) return undefined;
-      return read(chunk, row, slot, archetype.infos[slot] as Info);
+    insert(e: Entity, c: AnyComponent, value?: unknown) {
+      let row = locate(e);
+      const [archetype] = row;
+      if (!archetype.slots.has(c)) row = move(e, row, archetypeOf([...archetype.infos, infoOf(c)]));
+      write(row, c, value);
     },
+    remove(e: Entity, c: AnyComponent) {
+      const row = locate(e);
+      const [archetype] = row;
+      if (archetype.slots.has(c))
+        move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
+    },
+    get: (e: Entity, c: AnyComponent) => read(locate(e), c),
   } as World;
 }
