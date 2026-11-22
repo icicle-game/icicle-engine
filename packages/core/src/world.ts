@@ -68,6 +68,8 @@ export interface World {
   /** Iteration order: Archetype creation, then Chunk allocation, then row. */
   readonly archetypes: readonly Archetype[];
   query<const T extends readonly Term[]>(spec: QuerySpec<T>): Query<T>;
+  /** The change tick that writes are stamped with; the Schedule raises it before each System run. */
+  tick: number;
 }
 
 interface Info {
@@ -95,6 +97,8 @@ export interface ChunkData extends Chunk {
   /** By Archetype slot. */
   readonly columns: readonly (Column | undefined)[];
   readonly held: readonly (unknown[] | undefined)[];
+  /** By Archetype slot: the change tick of the last write access to that column. */
+  readonly ticks: Uint32Array;
 }
 
 export interface ArchetypeData extends Archetype {
@@ -210,6 +214,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return words[at] === Math.floor(e / INDEX);
   };
 
+  // shortcut: ticks are compared without wrapping; the Schedule must clamp them before 2 ** 32.
+  let tick = 0;
   const chunkTable: ChunkData[] = [];
   const freeChunkIds: number[] = [];
   const archetypes: ArchetypeData[] = [];
@@ -220,7 +226,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const found = byKey.get(key);
     if (found) return found;
     const offsets: number[] = [];
-    let end = rows * 8;
+    let end = rows * 8 + sorted.length * 4;
     for (const info of sorted) {
       end = roundUp(16, end);
       offsets.push(end);
@@ -266,6 +272,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       page,
       offset,
       entities: new Float64Array(buffer, offset, rows),
+      ticks: new Uint32Array(buffer, offset + rows * 8, archetype.infos.length),
       columns,
       held,
       column: (c) => {
@@ -286,6 +293,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   const write = (at: Row, c: AnyComponent, value: unknown): void => {
     const [archetype, chunk, row] = at;
     const slot = archetype.slots.get(c) as number;
+    chunk.ticks[slot] = tick;
     const objects = chunk.held[slot];
     if (objects) objects[row] = value;
     const column = chunk.columns[slot];
@@ -336,6 +344,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     from.infos.forEach(({ c }, s) => {
       const d = to.slots.get(c);
       if (d === undefined) return;
+      dst.ticks[d] = tick;
       const objects = src.held[s];
       if (objects) (dst.held[d] as unknown[])[dstRow] = objects[srcRow];
       const column = src.columns[s];
@@ -377,6 +386,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
 
   const world = {
     archetypes,
+    get tick() {
+      return tick;
+    },
+    set tick(value: number) {
+      tick = value;
+    },
     query: (spec: QuerySpec) => bindQuery(world, spec),
     spawn(...inits) {
       const archetype = archetypeOf(withRequired(inits.map(([c]) => c)));

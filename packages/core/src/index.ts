@@ -48,6 +48,19 @@ export {
   type Words,
 } from "./component.ts";
 export {
+  type Filters,
+  opt,
+  type Query,
+  type QuerySpec,
+  query,
+  read,
+  type Term,
+  type TermAccess,
+  type TermValue,
+  type TermValues,
+  write,
+} from "./query.ts";
+export {
   type Anchors,
   AppBuildError,
   type BuildIssue,

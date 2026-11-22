@@ -34,7 +34,7 @@ type Value<C> = C extends Component
     ? T
     : never;
 
-/** What a term gives for one row. */
+/** What a term gives for one row; array-valued fields read as copies, so assign the whole array to write. */
 export type TermValue<T> =
   T extends Term<infer C, infer A>
     ? A extends "write"
@@ -51,6 +51,11 @@ export interface Filters {
   readonly with?: readonly AnyComponent[];
   /** Components a matched Entity must not have. */
   readonly without?: readonly AnyComponent[];
+  /**
+   * Components a matched Entity must have, in a Chunk whose column for each of them was
+   * reached with write access since the Query's previous run; the whole Chunk matches.
+   */
+  readonly changed?: readonly AnyComponent[];
 }
 
 /** A Query as a System parameter: what it reads and writes, before it is bound to a World. */
@@ -70,7 +75,7 @@ export function query<const T extends readonly Term[]>(
 export interface Query<T extends readonly Term[] = readonly Term[]> {
   /** Calls `fn` once per matched row; the values it gets are only valid during that call. */
   forEach(fn: (...row: [...TermValues<T>, Entity]) => void): void;
-  /** The matched Chunks, for hot paths that walk raw columns. */
+  /** The matched Chunks, for hot paths that walk raw columns; only columns of `write` terms count as changed. */
   chunks(): Iterable<Chunk>;
   /** One Entity's values, valid until the World's structure changes; undefined if the Query does not match it. */
   get(e: Entity): TermValues<T> | undefined;
@@ -115,48 +120,79 @@ function readerOf({ component: c, access }: Term): Reader {
   };
 }
 
+/** Slots in one matched Archetype. */
+interface Match {
+  /** By term; undefined for an `opt` term the Archetype lacks. */
+  readonly terms: readonly (number | undefined)[];
+  readonly changed: readonly number[];
+  readonly writes: readonly number[];
+}
+
 export function bindQuery<T extends readonly Term[]>(
   world: WorldData,
   { terms, filters }: QuerySpec<T>,
 ): Query<T> {
+  const changed = filters.changed ?? [];
   const required = [
     ...terms.filter((t) => t.access !== "opt").map((t) => t.component),
     ...(filters.with ?? []),
+    ...changed,
   ];
   const excluded = filters.without ?? [];
-  const matched = new Set<ArchetypeData>();
+  const writes = terms.filter((t) => t.access === "write").map((t) => t.component);
+  const matched = new Map<ArchetypeData, Match>();
   let scanned = 0;
-  const archetypes = (): ReadonlySet<ArchetypeData> => {
+  const archetypes = (): ReadonlyMap<ArchetypeData, Match> => {
     // Archetypes are only ever appended, so only new ones need matching.
     for (; scanned < world.archetypes.length; scanned++) {
       const archetype = world.archetypes[scanned] as ArchetypeData;
-      if (required.every((c) => archetype.has(c)) && !excluded.some((c) => archetype.has(c))) {
-        matched.add(archetype);
+      const { slots } = archetype;
+      if (required.every((c) => slots.has(c)) && !excluded.some((c) => slots.has(c))) {
+        matched.set(archetype, {
+          terms: terms.map((t) => slots.get(t.component)),
+          changed: changed.map((c) => slots.get(c) as number),
+          writes: writes.map((c) => slots.get(c) as number),
+        });
       }
     }
     return matched;
   };
+
+  // A run is everything done at one World tick; `changed` compares against the previous run's.
+  let tick = -1;
+  let lastRun = -1;
+  const begin = (): void => {
+    if (world.tick === tick) return;
+    lastRun = tick;
+    tick = world.tick;
+  };
+  /** Whether the Chunk passes `changed`; if so, marks its written columns as changed now. */
+  const reach = (chunk: ChunkData, match: Match): boolean => {
+    for (const slot of match.changed) if ((chunk.ticks[slot] as number) <= lastRun) return false;
+    for (const slot of match.writes) chunk.ticks[slot] = tick;
+    return true;
+  };
+
   const readers = terms.map(readerOf);
-  const slotsOf = (archetype: ArchetypeData) => terms.map((t) => archetype.slots.get(t.component));
   /** Fills `out` with the terms' values for one row. */
   const values = (
     out: unknown[],
     chunk: ChunkData,
-    slots: readonly (number | undefined)[],
+    match: Match,
     row: number,
     fresh: boolean,
   ): unknown[] => {
     for (let i = 0; i < readers.length; i++) {
-      const slot = slots[i];
+      const slot = match.terms[i];
       out[i] = slot === undefined ? undefined : (readers[i] as Reader)(chunk, slot, row, fresh);
     }
     return out;
   };
 
-  function* chunks(): Generator<[ChunkData, (number | undefined)[]]> {
-    for (const archetype of archetypes()) {
-      const slots = slotsOf(archetype);
-      for (const chunk of archetype.chunks) yield [chunk, slots];
+  function* chunks(): Generator<[ChunkData, Match]> {
+    begin();
+    for (const [archetype, match] of archetypes()) {
+      for (const chunk of archetype.chunks) if (reach(chunk, match)) yield [chunk, match];
     }
   }
 
@@ -166,18 +202,20 @@ export function bindQuery<T extends readonly Term[]>(
       for (const [chunk] of chunks()) yield chunk;
     },
     forEach(fn) {
-      for (const [chunk, slots] of chunks()) {
+      for (const [chunk, match] of chunks()) {
         for (let row = 0; row < chunk.length; row++) {
-          values(args, chunk, slots, row, false)[terms.length] = chunk.entities[row];
+          values(args, chunk, match, row, false)[terms.length] = chunk.entities[row];
           (fn as (...row: unknown[]) => void)(...args);
         }
       }
     },
     get(e) {
       if (!world.alive(e)) return undefined;
+      begin();
       const [archetype, chunk, row] = world.locate(e);
-      if (!archetypes().has(archetype)) return undefined;
-      return values([], chunk, slotsOf(archetype), row, true) as TermValues<T>;
+      const match = archetypes().get(archetype);
+      if (!match || !reach(chunk, match)) return undefined;
+      return values([], chunk, match, row, true) as TermValues<T>;
     },
   };
 }
