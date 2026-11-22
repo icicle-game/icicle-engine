@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Reruns on demand, e.g. to check a branch for flaky tests.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
