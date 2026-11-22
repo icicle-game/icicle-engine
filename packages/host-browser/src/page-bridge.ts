@@ -22,7 +22,10 @@ export interface MountOptions {
   readonly inspect?: boolean;
   /** `play` by default. */
   readonly mode?: AppMode;
-  /** The canvas the App presents to; the App Worker takes over drawing to it. */
+  /**
+   * The canvas the App presents to; the App Worker takes over drawing to it. When the App is
+   * disposed, a blank copy takes its place on the page, and the next App given it draws to that.
+   */
   readonly canvas?: HTMLCanvasElement;
   /** Task Pool Workers, when the App picks the Parallel Executor; max(1, cores − 2) by default. */
   readonly workers?: number;
@@ -61,6 +64,8 @@ const starting = new Set<string>();
 const onStop = new WeakMap<Worker, Set<() => void>>();
 /** Every client that can take notifications, to tell of changes to the Apps. */
 const listeners = new Set<(message: string) => void>();
+/** Each canvas an App Worker has taken over, and the copy that later took its place on the page. */
+const replacedBy = new WeakMap<HTMLCanvasElement, HTMLCanvasElement | undefined>();
 let project:
   | { readonly root: URL; readonly manifest: ProjectManifest; readonly options: ProjectOptions }
   | undefined;
@@ -198,6 +203,20 @@ export async function openProject(options: ProjectOptions = {}): Promise<Project
   return manifest;
 }
 
+/**
+ * `canvas`, or when an App Worker has taken it over, a copy that replaces it on the page: a canvas
+ * transfers to a Worker only once.
+ */
+function untaken(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  let current = canvas;
+  for (let next = replacedBy.get(current); next; next = replacedBy.get(current)) current = next;
+  if (!replacedBy.has(current)) return current;
+  const copy = current.cloneNode() as HTMLCanvasElement;
+  current.replaceWith(copy);
+  replacedBy.set(current, copy);
+  return copy;
+}
+
 /** Starts an App Worker and resolves once its App has started; if it fails, stops the Worker and rejects. */
 async function startWorker(
   url: string,
@@ -220,6 +239,7 @@ async function startWorker(
     worker.onerror = (e) => resolve({ error: located(e, "the App Worker failed to load") });
     const { canvas, ...start } = options;
     const offscreen = canvas?.transferControlToOffscreen();
+    if (canvas) replacedBy.set(canvas, undefined);
     worker.postMessage(
       { game: url, root, ...start, canvas: offscreen },
       offscreen ? [offscreen] : [],
@@ -305,7 +325,14 @@ function watch(app: Mounted): void {
 async function mountAs(
   url: string,
   game: string,
-  { appId = "main", inspect = false, mode = "play", canvas, paused = false, workers }: MountOptions,
+  {
+    appId = "main",
+    inspect = false,
+    mode = "play",
+    canvas: given,
+    paused = false,
+    workers,
+  }: MountOptions,
   { scene, assets }: { scene?: unknown; assets?: string } = {},
 ): Promise<MountedApp> {
   if (apps.has(appId) || starting.has(appId)) {
@@ -314,6 +341,7 @@ async function mountAs(
     });
   }
   starting.add(appId);
+  const canvas = given && untaken(given);
   let worker: Worker;
   try {
     worker = await startWorker(url, {
@@ -368,6 +396,7 @@ function dispose(appId: string): void {
   if (!app) return;
   apps.delete(appId);
   stopWorker(app.worker);
+  if (app.canvas) untaken(app.canvas);
   changed();
 }
 
@@ -406,7 +435,10 @@ async function rebuild(appId: string): Promise<HostApp> {
     delete app.lastError;
     watch(app);
     stopWorker(old);
-    if (canvas) app.canvas?.replaceWith(canvas);
+    if (canvas && app.canvas) {
+      app.canvas.replaceWith(canvas);
+      replacedBy.set(app.canvas, canvas);
+    }
     app.canvas = canvas;
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
