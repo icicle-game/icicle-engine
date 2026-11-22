@@ -1,4 +1,11 @@
 export {
+  MaterialAssetKind,
+  MeshAssetKind,
+  RenderAssetsPlugin,
+  TextureAssetKind,
+} from "./extract/asset-kinds.ts";
+export { AssetResidency, type AssetResidencyOptions } from "./extract/asset-residency.ts";
+export {
   Camera,
   CameraPlugin,
   type CameraView,

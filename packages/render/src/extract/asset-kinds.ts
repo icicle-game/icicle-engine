@@ -1,0 +1,53 @@
+import { type AssetKind, AssetKindKind, definePlugin, type Plugin } from "@icicle-engine/core";
+import { type Material, readMaterial } from "../materials/material.ts";
+import { baseOf, texture } from "../materials/material-schema.ts";
+import { ShadingModelKind } from "../materials/shading-model.ts";
+import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
+import { type BakedTexture, decodeBakedTexture } from "../textures/baked-texture.ts";
+
+/** The Asset Kind `icicle.mesh`: a Baked Mesh; it loads each Section's default Material with it. */
+export const MeshAssetKind: AssetKind<BakedMesh> = {
+  id: "icicle.mesh",
+  decode(bytes, ctx) {
+    const mesh = decodeBakedMesh(bytes);
+    for (const section of mesh.sections) ctx.load(section.material);
+    return mesh;
+  },
+};
+
+/** The Asset Kind `icicle.texture`: a Baked Texture. */
+export const TextureAssetKind: AssetKind<BakedTexture> = {
+  id: "icicle.texture",
+  decode: (bytes) => decodeBakedTexture(bytes),
+};
+
+/**
+ * The Asset Kind `icicle.material`: Material JSON, checked against its Shading Model's Material
+ * Schema; it loads the textures it refers to with it.
+ */
+export const MaterialAssetKind: AssetKind<Material> = {
+  id: "icicle.material",
+  decode(bytes, ctx) {
+    const models = ctx.registry
+      .entries(ShadingModelKind)
+      .filter((e) => e.enabled)
+      .map((e) => e.value);
+    const material = readMaterial(JSON.parse(new TextDecoder().decode(bytes)), models);
+    const model = models.find((m) => m.id === material.shadingModel);
+    for (const [name, field] of Object.entries(model?.schema ?? {})) {
+      const ref = material.params[name];
+      if (baseOf(field) === texture && typeof ref === "string") ctx.load(ref);
+    }
+    return material;
+  },
+};
+
+/** The Asset Kinds of Meshes, Textures and Materials. */
+export const RenderAssetsPlugin: Plugin = definePlugin({
+  name: "icicle.renderAssets",
+  build(app) {
+    for (const kind of [MeshAssetKind, TextureAssetKind, MaterialAssetKind]) {
+      app.add(AssetKindKind, kind as AssetKind);
+    }
+  },
+});
