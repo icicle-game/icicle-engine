@@ -46,6 +46,8 @@ export interface ComponentTraits {
   readonly version: number;
   /** Derived data is recomputed from state, so the World Hash and Scenes leave it out. */
   readonly derived: boolean;
+  /** Makes its Entity a Scene Instance: the Entity's descendants are derived, and stay out of the World Hash and Scenes. */
+  readonly sceneInstance: boolean;
   /** Required Components: inserting this one adds any of them the Entity lacks, with default values. */
   readonly requires: readonly AnyComponent[];
   /** Whether adding and removing this Component produces Lifecycle Messages. */
@@ -77,6 +79,7 @@ export type AnyComponent = Component | ObjectComponent<unknown>;
 
 export interface ComponentOptions {
   readonly derived?: boolean;
+  readonly sceneInstance?: boolean;
   readonly requires?: readonly AnyComponent[];
   readonly track?: boolean;
   readonly migrate?: Readonly<Record<number, Migration>>;
@@ -86,6 +89,7 @@ const traits = (id: string, version: number, options: ComponentOptions): Compone
   id,
   version,
   derived: options.derived ?? false,
+  sceneInstance: options.sceneInstance ?? false,
   requires: options.requires ?? [],
   track: options.track ?? false,
   migrate: options.migrate ?? {},

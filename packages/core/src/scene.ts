@@ -14,6 +14,7 @@ import {
   type Words,
 } from "./component.ts";
 import { createHasher } from "./hash.ts";
+import { ChildOf } from "./hierarchy.ts";
 import type { Registry } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import type { World, WorldData } from "./world.ts";
@@ -53,10 +54,21 @@ function coverage(registry: Registry) {
 /** The Entities the World Hash and Scenes cover, ascending: an Entity's position is its rank. */
 function covered(world: WorldData): Entity[] {
   const all: Entity[] = [];
+  const instances = new Set<Entity>();
   for (const archetype of world.archetypes) {
-    for (const chunk of archetype.chunks) all.push(...chunk.entities.subarray(0, chunk.length));
+    const instance = archetype.components.some((c) => c.sceneInstance);
+    for (const chunk of archetype.chunks) {
+      const rows = chunk.entities.subarray(0, chunk.length);
+      all.push(...rows);
+      if (instance) for (const e of rows) instances.add(e);
+    }
   }
-  return all.sort((a, b) => a - b);
+  const parentOf = (e: Entity) => (world.get(e, ChildOf) as { parent: Entity } | undefined)?.parent;
+  const inInstance = (e: Entity): boolean => {
+    for (let p = parentOf(e); p !== undefined; p = parentOf(p)) if (instances.has(p)) return true;
+    return false;
+  };
+  return all.filter((e) => instances.size === 0 || !inInstance(e)).sort((a, b) => a - b);
 }
 
 const zeroWords = (bytes: number): Words => {

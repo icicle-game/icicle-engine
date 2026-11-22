@@ -139,6 +139,28 @@ test("loading a saved Scene into an empty World gives the same World Hash", () =
   expect(world.resource(Rng)).toEqual({ state: 7 });
 });
 
+test("a Scene Instance's subtree is left out, while the instance Entity itself is saved", () => {
+  const Instance = component("game.Instance", 1, { variant: u32 }, { sceneInstance: true });
+  const { world } = appWith(Health, Instance);
+  const hero = world.spawn([SceneId, "hero"], [Instance, { variant: 1 }], [Health, { hp: 2 }]);
+  const alone = worldHash(world).hash;
+  const scene = saveScene(world).scene;
+
+  const bone = world.spawn([ChildOf, { parent: hero }], [Health, { hp: 9 }]);
+  world.spawn([ChildOf, { parent: bone }]);
+  expect(worldHash(world).hash).toBe(alone);
+  expect(saveScene(world).scene).toEqual(scene);
+  expect(scene.entities).toEqual([
+    {
+      id: "hero",
+      components: { "game.Health": { hp: 2 }, "game.Instance": { variant: 1 } },
+    },
+  ]);
+
+  world.insert(hero, Health, { hp: 3 });
+  expect(worldHash(world).hash).not.toBe(alone);
+});
+
 test("loading upgrades older Component versions through their migrations", () => {
   const HealthV2 = component(
     "game.Health",
