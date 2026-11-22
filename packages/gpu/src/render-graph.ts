@@ -54,6 +54,8 @@ export interface PassResources {
   readonly device: GPUDevice;
   texture(handle: GraphTexture): GPUTexture;
   buffer(handle: GraphBuffer): GPUBuffer;
+  /** Counts the pass's later draw calls, in the Graph Snapshot, under this Draw Bucket key. */
+  drawBucket(key: string): void;
 }
 
 export interface ViewContext {
@@ -198,6 +200,8 @@ export interface SnapshotPass {
   /** Draw and dispatch calls the pass encoded in the last frame. */
   readonly draws: number;
   readonly dispatches: number;
+  /** Draw calls per Draw Bucket the pass named; absent when it named none. */
+  readonly drawBuckets?: Readonly<Record<string, number>>;
 }
 
 export interface SnapshotResource {
@@ -352,7 +356,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     { key: string; textures: GPUTexture[]; flip: number; used: boolean }
   >();
   let cached: { key: string; compiled: Compiled } | undefined;
-  let last: { compiled: Compiled; counts: readonly (readonly number[])[] } | undefined;
+  let last: { compiled: Compiled; counts: readonly PassCount[] } | undefined;
 
   function build(views: readonly View[]): Frame {
     const frame: Frame = { frameFeatures: [], views: [], resources: [], passes: [] };
@@ -662,7 +666,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     return { live, usage, ops, poolKey, poolSlot, snapshot };
   }
 
-  function execute(frame: Frame, compiled: Compiled): number[][] {
+  function execute(frame: Frame, compiled: Compiled): PassCount[] {
     const used = new Map<string, number>();
     const create = (r: ResourceNode, label: string, usage: number): GPUTexture | GPUBuffer =>
       r.type === "texture"
@@ -696,7 +700,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       list[slot] ??= create(r, r.name, usage);
       return list[slot];
     });
-    const resourcesFor = (p: PassNode): PassResources => {
+    const resourcesFor = (p: PassNode, count: PassCount): PassResources => {
       const declared = new Set(p.accesses.map((a) => a.resource));
       const get = (h: GraphResource) => {
         if (validate && !declared.has(h.index)) {
@@ -709,22 +713,27 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         device,
         texture: (h) => get(h) as GPUTexture,
         buffer: (h) => get(h) as GPUBuffer,
+        drawBucket(key) {
+          count.bucket = key;
+          count.buckets ??= {};
+          count.buckets[key] ??= 0;
+        },
       };
     };
-    const counts = frame.passes.map(() => [0, 0]);
+    const counts = frame.passes.map((): PassCount => ({ draws: 0, dispatches: 0 }));
     const encoder = device.createCommandEncoder({ label: "render graph" });
     frame.passes.forEach((p, i) => {
       if (!compiled.live[i]) return;
-      const count = counts[i] as number[];
+      const count = counts[i] as PassCount;
       if (p.kind === "copy") {
-        p.execute(encoder, resourcesFor(p));
+        p.execute(encoder, resourcesFor(p, count));
         return;
       }
       const pass =
         p.kind === "raster"
           ? encoder.beginRenderPass(renderPass(p, frame.resources, objects, compiled.ops[i] ?? []))
           : encoder.beginComputePass({ label: p.id });
-      p.execute(counting(pass, count), resourcesFor(p));
+      p.execute(counting(pass, count), resourcesFor(p, count));
       pass.end();
     });
     device.queue.submit([encoder.finish()]);
@@ -759,11 +768,10 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       const { compiled, counts } = last;
       return {
         ...compiled.snapshot,
-        passes: compiled.snapshot.passes.map((p, i) => ({
-          ...p,
-          draws: counts[i]?.[0] ?? 0,
-          dispatches: counts[i]?.[1] ?? 0,
-        })),
+        passes: compiled.snapshot.passes.map((p, i) => {
+          const { draws = 0, dispatches = 0, buckets } = counts[i] ?? {};
+          return { ...p, draws, dispatches, ...(buckets && { drawBuckets: { ...buckets } }) };
+        }),
       };
     },
   };
@@ -781,8 +789,16 @@ function checkUsageScope(p: PassNode, resources: readonly ResourceNode[]): void 
   }
 }
 
+/** One pass's calls in the last frame; draws after `drawBucket(key)` also count under `bucket`. */
+interface PassCount {
+  draws: number;
+  dispatches: number;
+  bucket?: string;
+  buckets?: Record<string, number>;
+}
+
 /** Wraps a pass encoder so its draw and dispatch calls are counted into `count`. */
-function counting<T extends object>(encoder: T, count: number[]): T {
+function counting<T extends object>(encoder: T, count: PassCount): T {
   return new Proxy(encoder, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key);
@@ -790,9 +806,13 @@ function counting<T extends object>(encoder: T, count: number[]): T {
       const kind =
         typeof key === "string" ? /^(?:multiD|d)(raw|ispatch)/.exec(key)?.[1] : undefined;
       if (kind === undefined) return value.bind(target);
-      const index = kind === "raw" ? 0 : 1;
       return (...args: unknown[]) => {
-        count[index] = (count[index] ?? 0) + 1;
+        if (kind === "ispatch") count.dispatches++;
+        else {
+          count.draws++;
+          const { buckets, bucket } = count;
+          if (buckets && bucket !== undefined) buckets[bucket] = (buckets[bucket] ?? 0) + 1;
+        }
         return value.apply(target, args);
       };
     },
