@@ -162,6 +162,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const pages: Page[] = [];
+  /** A zeroed Page whose first `used` bytes are handed out. */
+  const newPage = (bytes: number, used: number): Page => {
+    const page = { buffer: new ArrayBuffer(bytes), top: used, free: new Map() };
+    pages.push(page);
+    return page;
+  };
   // shortcut: only a returned Chunk of the same byte size is reused; coalesce free space if Pages fragment.
   const allocate = (bytes: number): [Page, number] => {
     for (const page of pages) {
@@ -172,22 +178,16 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         return [page, page.top - bytes];
       }
     }
-    const page = {
-      buffer: new ArrayBuffer(Math.max(pageBytes, bytes)),
-      top: bytes,
-      free: new Map(),
-    };
-    pages.push(page);
-    return [page, 0];
+    return [newPage(Math.max(pageBytes, bytes), bytes), 0];
   };
 
+  // Location Pages start zeroed: every index's first generation is 0.
   const locPages: Uint32Array[] = [];
   const perLocPage = pageBytes / 4 / LOC;
   const loc = (index: number): [Uint32Array, number] => {
     const page = Math.floor(index / perLocPage);
     while (locPages.length <= page) {
-      const [{ buffer }, offset] = allocate(pageBytes);
-      locPages.push(new Uint32Array(buffer, offset, pageBytes / 4));
+      locPages.push(new Uint32Array(newPage(pageBytes, pageBytes).buffer));
     }
     return [locPages[page] as Uint32Array, (index % perLocPage) * LOC];
   };
