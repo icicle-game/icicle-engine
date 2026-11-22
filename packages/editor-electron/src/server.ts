@@ -42,9 +42,6 @@ export async function serveProject(projectDir: string): Promise<ViteDevServer> {
     configFile: false,
     plugins: [icicle(), editorPage()],
     server: { host: "127.0.0.1", port: 0 },
-    // Engine and Game modules are ESM; a dependency discovered mid-session re-bundles the
-    // dependencies and fails the App Worker that is importing the Game.
-    optimizeDeps: { noDiscovery: true },
   });
   return server.listen();
 }
