@@ -27,7 +27,7 @@ test("every param the glTF PBR Mapper writes validates against icicle.pbr", () =
   const material = readMaterial({ shadingModel: "icicle.pbr@1", params, renderState }, models);
 
   expect(material.params).toEqual(params);
-  expect(material.renderState).toEqual(renderState);
+  expect(material.renderState).toEqual({ ...renderState, additive: false });
 });
 
 test("a glTF unlit material validates against icicle.unlit, and left-out params take glTF's defaults", () => {

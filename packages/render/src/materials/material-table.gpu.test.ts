@@ -31,7 +31,7 @@ const unlit = defineShadingModel({
   participates: (pass) => pass !== "icicle.prepass",
 });
 
-const outputs = 13;
+const outputs = 14;
 
 const main = /* wgsl */ `
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
@@ -52,6 +52,7 @@ fn bucket(slot: u32, pass_index: u32) -> f32 {
   let h = header(&table, slot);
   let o = slot * ${outputs}u;
   out[o] = h.alpha_cutoff;
+  out[o + 13u] = select(0.0, 1.0, h.additive);
   out[o + 1u] = bucket(slot, 0u);
   out[o + 2u] = bucket(slot, 1u);
   if (slot == 1u) {
@@ -90,7 +91,7 @@ test("a compute shader decodes from the GPU Material Table exactly what the Mate
         highlight: "double",
         baseColorTexture: "icicle.texture:rocks.png",
       },
-      renderState: { alphaMode: "mask", alphaCutoff: 0.3 },
+      renderState: { alphaMode: "mask", alphaCutoff: 0.3, additive: true },
     }),
   );
   materials.add(read({ shadingModel: "acme.unlit@1", params: { color: [4, 5, 6] } }));
@@ -146,12 +147,12 @@ test("a compute shader decodes from the GPU Material Table exactly what the Mate
   );
   device.destroy();
 
-  // Per slot: alpha cutoff, prepass and opaque Draw Bucket, then the params.
+  // Per slot: alpha cutoff, prepass and opaque Draw Bucket, then the params, then whether it is additive.
   // Hair params end with the Texture Handle and its texture table entry: group, layer, sampler.
   expect(decoded).toEqual([
-    ...[0.3, 0, 1, 0.25, 0.1, 0.2, 0.3, 1, 1, 1, 2, 5, 3],
-    ...[0.5, -1, 2, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0],
-    ...[0.5, 3, 4, -1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+    ...[0.3, 0, 1, 0.25, 0.1, 0.2, 0.3, 1, 1, 1, 2, 5, 3, 1],
+    ...[0.5, -1, 2, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0],
+    ...[0.5, 3, 4, -1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0],
   ]);
   expect(materials.drawBuckets).toEqual([
     "icicle.prepass/acme.hair/mask",

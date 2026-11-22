@@ -9,6 +9,11 @@ export interface RenderState {
   /** Stored in the Material's header, so it never splits a Draw Bucket. */
   readonly alphaCutoff: number;
   readonly doubleSided: boolean;
+  /**
+   * Adds the color instead of blending it over what is behind, where a pass blends; stored in the
+   * Material's header, so it never splits a Draw Bucket.
+   */
+  readonly additive: boolean;
 }
 
 const object = (properties: JsonObject): JsonObject => ({
@@ -38,6 +43,7 @@ export function materialJsonSchema(model: ShadingModel): JsonObject {
         alphaMode: { enum: alphaModes, default: "opaque" },
         alphaCutoff: { type: "number", minimum: 0, maximum: 1, default: 0.5 },
         doubleSided: { type: "boolean", default: false },
+        additive: { type: "boolean", default: false },
       }),
       switches: object(switches),
     },

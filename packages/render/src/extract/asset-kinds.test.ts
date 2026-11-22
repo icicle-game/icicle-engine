@@ -44,7 +44,7 @@ test("a Material asset is read by its Shading Model's Material Schema and loads 
   expect(app.assets.get(rusty)).toEqual({
     shadingModel: "acme.flat",
     params: { color: [1, 0.5, 0], albedo: "icicle.texture:./rust.png" },
-    renderState: { alphaMode: "opaque", alphaCutoff: 0.5, doubleSided: false },
+    renderState: { alphaMode: "opaque", alphaCutoff: 0.5, doubleSided: false, additive: false },
     switches: {},
   });
   // The texture was requested as a dependency; its file is missing, which does not fail the Material.

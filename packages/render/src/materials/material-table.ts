@@ -22,13 +22,15 @@ interface Slot {
 }
 
 const headerRows = 2;
-// The first two header words hold the params row and the alpha cutoff; the rest one Draw Bucket each.
-const maxPasses = 4 * headerRows - 2;
+// The first header words hold the params row, the alpha cutoff and whether it is additive; the rest one Draw Bucket each.
+const firstBucketWord = 3;
+const maxPasses = 4 * headerRows - firstBucketWord;
 const noDrawBucket = 0xffffffff;
 
 /**
- * Decodes Material Table headers: `header(&table, slot)` gives the params row for `<id>_params::load`
- * and the alpha cutoff; `draw_bucket(&table, slot, pass_index)` the Draw Bucket number, or `no_draw_bucket`.
+ * Decodes Material Table headers: `header(&table, slot)` gives the params row for `<id>_params::load`,
+ * the alpha cutoff and whether the Material is additive; `draw_bucket(&table, slot, pass_index)` the
+ * Draw Bucket number, or `no_draw_bucket`.
  */
 export const materialTableLibrary: ShaderLibrary = {
   name: "icicle_material_table",
@@ -40,15 +42,16 @@ const no_draw_bucket = ${noDrawBucket}u;
 struct MaterialHeader {
   params: u32,
   alpha_cutoff: f32,
+  additive: bool,
 }
 
 fn header(table: ptr<storage, array<vec4u>, read>, slot: u32) -> MaterialHeader {
   let row = (*table)[${headerRows}u * slot];
-  return MaterialHeader(row.x, bitcast<f32>(row.y));
+  return MaterialHeader(row.x, bitcast<f32>(row.y), row.z != 0u);
 }
 
 fn draw_bucket(table: ptr<storage, array<vec4u>, read>, slot: u32, pass_index: u32) -> u32 {
-  let word = ${4 * headerRows}u * slot + 2u + pass_index;
+  let word = ${4 * headerRows}u * slot + ${firstBucketWord}u + pass_index;
   return (*table)[word / 4u][word % 4u];
 }
 `,
@@ -153,8 +156,9 @@ export class MaterialTable {
       const header = 4 * headerRows * index;
       words.u32[header] = base;
       words.f32[header + 1] = slot.material.renderState.alphaCutoff;
-      words.u32.fill(noDrawBucket, header + 2, header + 4 * headerRows);
-      words.u32.set(slot.buckets, header + 2);
+      words.u32[header + 2] = Number(slot.material.renderState.additive);
+      words.u32.fill(noDrawBucket, header + firstBucketWord, header + 4 * headerRows);
+      words.u32.set(slot.buckets, header + firstBucketWord);
       for (const [name, field] of Object.entries(slot.model.schema)) {
         const at = 4 * base + (slot.model.layout.offsets[name] ?? 0) / 4;
         const value = slot.material.params[name];
