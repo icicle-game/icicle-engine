@@ -1,11 +1,8 @@
 import {
-  commands,
   definePlugin,
   type Plugin,
   query,
   res,
-  SceneId,
-  Startup,
   system,
   Time,
   Transform,
@@ -14,10 +11,6 @@ import {
   write,
 } from "@icicle-engine/core";
 import { RenderPlugin } from "@icicle-engine/render";
-
-const spawn = system("drift.spawn", { cmd: commands() }, ({ cmd }) => {
-  cmd.spawn([SceneId, "drifter"], [Transform]);
-});
 
 const move = system(
   "drift.move",
@@ -28,12 +21,12 @@ const move = system(
     }),
 );
 
-/** A Project's Game that renders, and moves one Entity along x by each Step's dt. */
+/** A Project's Game that renders, and moves every Transform along x by each Step's dt. */
 const game: Plugin = definePlugin({
   name: "drift",
   requires: [TransformPlugin, [RenderPlugin, { width: 64, height: 64 }]],
   build(app) {
-    app.addSystems(Startup, [spawn]).addSystems(Update, [move]);
+    app.addSystems(Update, [move]);
   },
 });
 export default game;
