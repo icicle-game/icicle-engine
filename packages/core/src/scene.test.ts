@@ -17,6 +17,7 @@ import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
 import { Rng } from "./time.ts";
+import { Transform, TransformPlugin } from "./transform.ts";
 
 const Health = component("game.Health", 1, { hp: f32, max: u32 });
 const Target = component("game.Target", 1, { of: entity });
@@ -159,6 +160,21 @@ test("a Scene Instance's subtree is left out, while the instance Entity itself i
 
   world.insert(hero, Health, { hp: 3 });
   expect(worldHash(world).hash).not.toBe(alone);
+});
+
+test("a Transform saves only what differs from identity and loads back to the same hash", () => {
+  const saved = createApp({ plugins: [TransformPlugin] }).world;
+  saved.spawn([Transform, { translation: [1, 0, 0] }]);
+  saved.spawn([Transform, { rotation: [0.1, 0, 0, 0.995], scale: [0, 1, 1] }]);
+  const { scene } = saveScene(saved);
+  expect(scene.entities.map((e) => e.components)).toEqual([
+    { "icicle.Transform": { translation: [1, 0, 0] } },
+    { "icicle.Transform": { rotation: [0.1, 0, 0, 0.995], scale: [0, 1, 1] } },
+  ]);
+
+  const { world } = createApp({ plugins: [TransformPlugin] });
+  loadScene(world, JSON.parse(JSON.stringify(scene)));
+  expect(worldHash(world).hash).toBe(worldHash(saved).hash);
 });
 
 test("loading upgrades older Component versions through their migrations", () => {
