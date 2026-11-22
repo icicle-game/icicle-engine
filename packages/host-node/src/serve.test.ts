@@ -1,0 +1,122 @@
+import { once } from "node:events";
+import { request } from "node:http";
+import { PassThrough } from "node:stream";
+import {
+  createInspectionClient,
+  definePlugin,
+  InspectionMethodKind,
+  inspectionMethod,
+  type Send,
+  schema,
+} from "@icicle-engine/core";
+import { afterEach, expect, test } from "vitest";
+import { type Serving, serve } from "./serve.ts";
+
+let pokes = 0;
+const game = definePlugin({
+  name: "game",
+  build: (app) =>
+    void app.add(
+      InspectionMethodKind,
+      inspectionMethod({
+        id: "game.poke",
+        summary: "Counts pokes.",
+        effect: "write",
+        params: schema.object({}),
+        result: schema.number(),
+        handle: () => ++pokes,
+      }),
+    ),
+});
+
+let serving: Serving | undefined;
+afterEach(async () => {
+  await serving?.close();
+  serving = undefined;
+});
+
+/** Serves `game` on in-memory stdio and sends one line at a time. */
+async function overStdio(readOnly = false): Promise<Send> {
+  const input = new PassThrough();
+  const output = new PassThrough({ encoding: "utf8" });
+  serving = await serve({ game, input, output, readOnly });
+  return async (message) => {
+    input.write(`${message}\n`);
+    const [line] = (await once(output, "data")) as [string];
+    return line.trimEnd();
+  };
+}
+
+function post(url: string, body: string, headers: Record<string, string> = {}) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request(url, { method: "POST", headers }, async (res) => {
+      let text = "";
+      for await (const chunk of res) text += chunk;
+      resolve({ status: res.statusCode as number, body: text });
+    });
+    req.on("error", reject).end(body);
+  });
+}
+
+const discover = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "rpc.discover" });
+
+test("rpc.discover answers over stdio, one JSON-RPC message per line", async () => {
+  const client = createInspectionClient(await overStdio());
+  const { methods } = await client.call("rpc.discover", {});
+  expect(methods.map((m) => m.name)).toContain("game.poke");
+});
+
+test("the stdio transport ends when its input does", async () => {
+  const input = new PassThrough();
+  serving = await serve({ game, input, output: new PassThrough() });
+  input.end();
+  await serving.closed;
+});
+
+test("rpc.discover answers over HTTP POST at 127.0.0.1/__icicle/rpc", async () => {
+  serving = await serve({ game, http: { port: 0 } });
+  expect(serving.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/__icicle\/rpc$/);
+  const { status, body } = await post(serving.url as string, discover);
+  expect(status).toBe(200);
+  expect(JSON.parse(body).result.methods.map((m: { name: string }) => m.name)).toContain(
+    "rpc.discover",
+  );
+});
+
+test("HTTP refuses other hosts and origins, other paths and other verbs", async () => {
+  serving = await serve({ game, http: { port: 0 } });
+  const url = serving.url as string;
+  expect((await post(url, discover, { Host: "evil.example:80" })).status).toBe(403);
+  expect((await post(url, discover, { Origin: "https://evil.example" })).status).toBe(403);
+  expect((await post(url, discover, { Origin: "http://localhost:5173" })).status).toBe(200);
+  expect((await post(url.replace("/__icicle/rpc", "/other"), discover)).status).toBe(404);
+  const get = await new Promise<number>((resolve) =>
+    request(url, (res) => resolve(res.statusCode as number)).end(),
+  );
+  expect(get).toBe(405);
+});
+
+test("read-only mode forbids write and control methods, in batches too", async () => {
+  const send = await overStdio(true);
+  const client = createInspectionClient(send);
+  await expect(client.call("game.poke", {})).rejects.toMatchObject({
+    kind: "icicle.forbidden",
+    code: -32003,
+  });
+  const batch = await send(
+    JSON.stringify([
+      { jsonrpc: "2.0", id: 1, method: "game.poke" },
+      { jsonrpc: "2.0", id: 2, method: "perf.read" },
+      { jsonrpc: "2.0", method: "game.poke" },
+    ]),
+  );
+  const answers = JSON.parse(batch as string) as {
+    id: number;
+    error?: { data: { kind: string } };
+  }[];
+  expect(answers.toSorted((a, b) => a.id - b.id)).toMatchObject([
+    { id: 1, error: { data: { kind: "icicle.forbidden" } } },
+    { id: 2, result: { counters: {} } },
+  ]);
+  expect(pokes).toBe(0);
+});

@@ -145,6 +145,29 @@ async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
   }
 }
 
+/** What an App is built and started from. */
+export type AppInputs = Pick<RunOptions, "game" | "scene" | "seed" | "executor">;
+
+/** Builds the Game's App with the Inspection Protocol on the Node Host, starts it and loads the Scene. */
+export async function startApp({ game, scene, seed = 0, executor }: AppInputs): Promise<App> {
+  const plugin = await loadGame(game);
+  const loaded = scene && (await readJson(scene, "Scene"));
+  const app = createApp({
+    plugins: [InspectionPlugin, plugin],
+    host: nodeHost(),
+    configure: { "icicle.app": { seed } },
+    ...(executor && { executor }),
+  });
+  try {
+    await app.start();
+    if (loaded) loadScene(app.world, loaded);
+    return app;
+  } catch (e) {
+    await app.dispose();
+    throw e;
+  }
+}
+
 /**
  * A Headless run: builds the Game's App on the Node Host, loads the Scene, runs the Run Script,
  * shots and Steps, and reports everything as a Run Result. It never throws.
@@ -168,19 +191,10 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   let end: { hash: string; uncovered: readonly string[] } | undefined;
   let perf: RunResult["perf"] = null;
   try {
-    const game = await loadGame(options.game);
-    const scene = options.scene && (await readJson(options.scene, "Scene"));
     const script = options.script
       ? await readJson(options.script, "Run Script")
       : { format: "icicle.run@1" as const, steps: [] };
-    app = createApp({
-      plugins: [InspectionPlugin, game],
-      host: nodeHost(),
-      configure: { "icicle.app": { seed } },
-      ...(options.executor && { executor: options.executor }),
-    });
-    await app.start();
-    if (scene) loadScene(app.world, scene);
+    app = await startApp(options);
 
     const shotSteps = (options.shots ?? []).map(({ frame, name = `frame-${frame}` }) => ({
       frame,

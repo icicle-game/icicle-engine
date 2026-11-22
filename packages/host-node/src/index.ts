@@ -15,3 +15,4 @@ export {
 } from "./headless.ts";
 export { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 export { decodePng, encodePng, type RgbaImage } from "./png.ts";
+export { type ServeOptions, type Serving, serve } from "./serve.ts";
