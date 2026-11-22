@@ -1,5 +1,6 @@
 import { type Fields, type Layout, layoutOf } from "@icicle-engine/core";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
+import { paramsLibrary } from "./material-schema.ts";
 
 export interface ShadingModelOptions<S extends Fields> {
   /** `<namespace>.<name>`, e.g. `icicle.pbr`. */
@@ -14,10 +15,13 @@ export interface ShadingModelOptions<S extends Fields> {
 export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOptions<S> {
   /** Where each param sits in the Material's record of the Material Table. */
   readonly layout: Layout;
+  /** Generated `<id>_params` library; register it like any other Shader Library. */
+  readonly params: ShaderLibrary;
 }
 
 export function defineShadingModel<const S extends Fields>(
   options: ShadingModelOptions<S>,
 ): ShadingModel<S> {
-  return { ...options, layout: layoutOf(options.schema) };
+  const layout = layoutOf(options.schema);
+  return { ...options, layout, params: paramsLibrary(options.id, options.schema, layout) };
 }

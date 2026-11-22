@@ -1,6 +1,6 @@
 import { enumOf, f32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { defineShadingModel, param, texture } from "../index.ts";
+import { defineShadingModel, param, ShaderLibraries, texture } from "../index.ts";
 
 const library = { name: "acme_hair", edition: "2026_pre", modules: { "./hair.wesl": "" } };
 
@@ -35,4 +35,30 @@ test("a vec4 param after a scalar starts on the next 16-byte row", () => {
 
   expect(model.layout.offsets).toEqual({ cutoff: 0, color: 16 });
   expect(model.layout.size).toBe(32);
+});
+
+test("the Material Schema generates a Params struct that shaders import from <id>_params", () => {
+  const libraries = new ShaderLibraries();
+  libraries.register(hair.params);
+  libraries.register({
+    name: "acme_main",
+    edition: "2026_pre",
+    modules: {
+      "./main.wesl": `
+import acme_hair_params::{Params, load};
+@group(0) @binding(0) var<storage, read> table: array<vec4u>;
+@compute @workgroup_size(1) fn main() { let p: Params = load(&table, 0u); }
+`,
+    },
+  });
+
+  const { code } = libraries.link({ root: "acme_main::main", tier: "T1" });
+
+  expect(code).toContain(`struct Params {
+  shift: f32,
+  base_color: vec3f,
+  tiling: vec2f,
+  highlight: u32,
+  base_color_texture: u32,
+}`);
 });
