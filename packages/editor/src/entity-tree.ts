@@ -17,6 +17,14 @@ export function entityName({ entity, sceneId }: EntityInfo): string {
   return sceneId?.slice(sceneId.lastIndexOf("/") + 1) ?? `#${entity}`;
 }
 
+/** `<short name of component>-<n>`, with the lowest n not `taken`. */
+export function freshSceneId(component: string, taken: ReadonlySet<string>): string {
+  const name = component.slice(component.lastIndexOf(".") + 1);
+  let n = 1;
+  while (taken.has(`${name}-${n}`)) n++;
+  return `${name}-${n}`;
+}
+
 export interface EntityTree {
   /** Every Entity of the World by number. */
   readonly entities: ReadonlySignal<ReadonlyMap<number, TreeEntity>>;

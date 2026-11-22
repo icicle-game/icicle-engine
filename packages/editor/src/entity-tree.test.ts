@@ -8,7 +8,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { entityName, entityTree } from "./entity-tree.ts";
+import { entityName, entityTree, freshSceneId } from "./entity-tree.ts";
 
 async function start() {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
@@ -20,6 +20,13 @@ async function start() {
 test("an Entity is named by the last segment of its Scene Id, or else by its number", () => {
   expect(entityName({ entity: 7, sceneId: "level/crate" })).toBe("crate");
   expect(entityName({ entity: 7 })).toBe("#7");
+});
+
+test("an Entity the Editor spawns gets an unused Scene Id named after its first Component", () => {
+  expect(freshSceneId("icicle.Transform", new Set())).toBe("Transform-1");
+  expect(freshSceneId("icicle.Transform", new Set(["Transform-1", "Transform-3"]))).toBe(
+    "Transform-2",
+  );
 });
 
 test("loading reads every Entity, page by page, with its Scene Id and parent", async () => {
