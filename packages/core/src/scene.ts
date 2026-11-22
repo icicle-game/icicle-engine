@@ -22,7 +22,10 @@ import type { World, WorldData } from "./world.ts";
 /** Never alive: an index this high is never allocated. */
 const NO_ENTITY = Number.MAX_SAFE_INTEGER;
 
-/** Applies `leaf` to every scalar of a field's value. */
+/**
+ * Applies `leaf` to every scalar of a field's value. The World Hash, saving and loading each
+ * translate values that only hold within one run, such as Entities, here, keyed by field type.
+ */
 const mapLeaves = (
   field: Field<unknown>,
   value: unknown,
@@ -177,6 +180,7 @@ export interface Scene {
   readonly entities: readonly SceneEntity[];
 }
 
+// shortcut: JSON text drops -0 and cannot hold NaN or infinities, so such f32 values do not survive a Scene file; encode them as strings if games need them.
 /** The shortest decimal that reads back as the same f32. */
 const shortestF32 = (x: number): number => {
   for (let digits = 1; digits < 9; digits++) {
