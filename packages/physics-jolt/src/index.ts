@@ -289,7 +289,9 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     const activation = new J.BodyActivationListenerJS();
     const records = J._webidl_malloc(4 + RECORDS * RECORD * 4);
     const reports = J._webidl_malloc(config.maxBodies);
+    const started = J._webidl_malloc(4);
     J.HEAPU32[records >> 2] = 0;
+    J.HEAPU32[started >> 2] = 0;
     J.HEAPU8.fill(0, reports, reports + config.maxBodies);
     const collector: CollectorParams = {
       contacts: J.getPointer(contacts),
@@ -297,11 +299,22 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       records,
       capacity: RECORDS,
       reports,
+      started,
     };
     installCollector(J, collector);
     if (multithread) J.configureWorkerScripts(collectorScript, collector);
     const joltInterface = new J.JoltInterface(settings);
     for (const o of [settings, anyMoving, ...broadPhaseLayers]) J.destroy(o);
+    // A Jolt thread that cannot import the collector never starts, and Jolt silently does without it.
+    for (let tries = 0; Atomics.load(J.HEAPU32, started >> 2) < workerThreads + 1; tries++) {
+      if (tries === 1500) {
+        const ready = Atomics.load(J.HEAPU32, started >> 2) - 1;
+        throw new Error(
+          `Only ${ready} of ${workerThreads} Jolt worker threads started: each imports the contact collector from a data: URL, which a Content Security Policy without data: in script-src forbids.`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
 
     const physicsSystem = joltInterface.GetPhysicsSystem();
     physicsSystem.SetContactListener(contacts);

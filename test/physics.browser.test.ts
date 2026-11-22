@@ -4,7 +4,11 @@ import type { PhysicsPageRuns } from "./physics-page/main.ts";
 
 declare module "vitest/browser" {
   interface BrowserCommands {
-    runPhysicsPage(serve: "dev" | "build", isolated: boolean): Promise<PhysicsPageRuns>;
+    runPhysicsPage(
+      serve: "dev" | "build",
+      isolated: boolean,
+      csp?: string,
+    ): Promise<PhysicsPageRuns>;
   }
 }
 
@@ -41,3 +45,10 @@ for (const { serve, isolated, build, executor } of pages) {
     expect(heights).toEqual([0.5, 1.5, 2.5].map((y) => expect.closeTo(y, 1)));
   });
 }
+
+test("on a production build whose Content Security Policy forbids data: imports, a Game with the Jolt multithread build fails to start, since Jolt's worker threads cannot load the contact collector", {
+  timeout: 180_000,
+}, async () => {
+  const csp = "script-src 'self' 'wasm-unsafe-eval'";
+  await expect(commands.runPhysicsPage("build", true, csp)).rejects.toThrow(/failed to start/);
+});

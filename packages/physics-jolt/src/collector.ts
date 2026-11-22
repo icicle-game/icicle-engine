@@ -11,6 +11,8 @@ export interface CollectorParams {
   readonly capacity: number;
   /** One byte per body index: the Collider's `ColliderFlags`, nonzero when its contacts are reported. */
   readonly reports: number;
+  /** A u32 count of the threads, the App Thread among them, that have installed the collector. */
+  readonly started: number;
 }
 
 /** Words per record: kind, the two handles, a contact point and a normal from the first body to the second. */
@@ -68,6 +70,7 @@ export function installCollector(J: JoltModule, p: CollectorParams): void {
   activation.OnBodyActivated = () => {};
   activation.OnBodyDeactivated = (id) =>
     record(3, J.wrapPointer(id, J.BodyID).GetIndexAndSequenceNumber(), 0);
+  Atomics.add(J.HEAPU32, p.started >> 2, 1);
 }
 
 /** A module that installs the collector on a Jolt thread, as `configureWorkerScripts` expects. */
