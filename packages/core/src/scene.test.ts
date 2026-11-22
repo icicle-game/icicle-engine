@@ -52,6 +52,69 @@ test("the World Hash does not change when Entities are allocated differently", (
   expect(worldHash(b).hash).not.toBe(worldHash(a).hash);
 });
 
+test("Entities alike in content hash the same however they were allocated", () => {
+  const hashOf = (build: (world: ReturnType<typeof appWith>["world"]) => void) => {
+    const { world } = appWith(Health, Target);
+    build(world);
+    return worldHash(world).hash;
+  };
+  /** Two alike parents, the first given a child of `hp[0]` and the second of `hp[1]`, or crossed. */
+  const families = (hp: [number, number], crossed: boolean) =>
+    hashOf((w) => {
+      const [p, q] = [w.spawn([Health, { hp: 1 }]), w.spawn([Health, { hp: 1 }])];
+      w.spawn([Health, { hp: hp[0] }], [ChildOf, { parent: crossed ? q : p }]);
+      w.spawn([Health, { hp: hp[1] }], [ChildOf, { parent: crossed ? p : q }]);
+    });
+  // Told apart by their children.
+  expect(families([2, 3], true)).toBe(families([2, 3], false));
+  // Nothing tells the two families apart.
+  expect(families([2, 2], true)).toBe(families([2, 2], false));
+
+  // A ring of alike Entities, linked in a different allocation order.
+  const ring = (links: number[]) =>
+    hashOf((w) => {
+      const all = links.map(() => w.spawn([Health, { hp: 1 }]));
+      links.forEach((to, i) => {
+        w.insert(all[i] as Entity, Target, { of: all[to] as Entity });
+      });
+    });
+  expect(ring([1, 2, 0])).toBe(ring([2, 0, 1]));
+});
+
+test("unnamed Entities that differ only in which one is a parent or a target hash differently", () => {
+  const { world } = appWith(Health, Target);
+  const [x, y] = [world.spawn([Health, { hp: 1 }]), world.spawn([Health, { hp: 2 }])];
+  const z = world.spawn([Health, { hp: 3 }], [ChildOf, { parent: x }]);
+  const t = world.spawn([Target, { of: x }]);
+  const start = worldHash(world).hash;
+
+  world.insert(z, ChildOf, { parent: y });
+  const moved = worldHash(world).hash;
+  expect(moved).not.toBe(start);
+  world.insert(z, ChildOf, { parent: x });
+  world.insert(t, Target, { of: y });
+  expect(worldHash(world).hash).not.toBe(start);
+  expect(worldHash(world).hash).not.toBe(moved);
+
+  world.insert(t, Target, { of: x });
+  world.insert(x, ChildOf, { parent: y });
+  const xUnderY = worldHash(world).hash;
+  world.remove(x, ChildOf);
+  world.insert(y, ChildOf, { parent: x });
+  expect(worldHash(world).hash).not.toBe(xUnderY);
+
+  // Six alike Entities in one ring of references or in two rings of three.
+  const rings = (links: number[]) => {
+    const { world } = appWith(Health, Target);
+    const all = links.map(() => world.spawn([Health, { hp: 1 }]));
+    links.forEach((to, i) => {
+      world.insert(all[i] as Entity, Target, { of: all[to] as Entity });
+    });
+    return worldHash(world).hash;
+  };
+  expect(rings([1, 2, 3, 4, 5, 0])).not.toBe(rings([1, 2, 0, 4, 5, 3]));
+});
+
 test("the World Hash covers ChildOf and state Resources but not derived data", () => {
   const Cache = component("game.Cache", 1, { v: f32 }, { derived: true });
   const Brain = objectComponent<{ mood: string }>("game.Brain", 1);
@@ -141,6 +204,24 @@ test("loading a saved Scene into an empty World gives the same World Hash", () =
   expect(world.get(sword as Entity, SceneId)).toBeUndefined();
   expect(world.get(sword as Entity, Velocity)).toEqual({ v: [0, 0, 0] });
   expect(world.resource(Rng)).toEqual({ state: 7 });
+});
+
+test("a Scene gives one World Hash loaded into an empty World, replacing a used World's Entities, or saved and loaded again", () => {
+  const scene = saveScene(sampleWorld()).scene;
+  const fresh = appWith(Health, Target, Velocity, Mover, Player).world;
+  loadScene(fresh, scene);
+
+  const used = appWith(Health, Target, Velocity, Mover, Player).world;
+  const spawned = [0, 1, 2, 3].map((hp) => used.spawn([Health, { hp }]));
+  used.despawn(spawned[2] as Entity);
+  used.despawn(spawned[0] as Entity);
+  loadScene(used, scene, "replace");
+
+  const again = appWith(Health, Target, Velocity, Mover, Player).world;
+  loadScene(again, saveScene(used).scene);
+
+  expect(worldHash(used).hash).toBe(worldHash(fresh).hash);
+  expect(worldHash(again).hash).toBe(worldHash(fresh).hash);
 });
 
 test("a Scene Instance's subtree is left out, while the instance Entity itself is saved", () => {

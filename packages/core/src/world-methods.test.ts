@@ -78,6 +78,25 @@ test("undoing a despawn respawns the whole subtree, children attached to their r
   expect(await client.call("world.hash")).toEqual(middle);
 });
 
+test("undoing the despawn of an Entity spawned between others brings the World Hash back", async () => {
+  const { client } = connect();
+  const { results } = await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "game.Health": { hp: 1 } } },
+      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~0" } } },
+      { op: "spawn", components: { "game.Health": { hp: 3 } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~1" } } },
+    ],
+  });
+  const before = await client.call("world.hash");
+
+  const b = results[1]?.entity as number;
+  const { inverse } = await client.call("world.despawn_entity", { entity: b });
+  const [respawned] = (await client.call("world.apply", { ops: inverse })).results;
+  expect(respawned?.entity).not.toBe(b);
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
 test("inverses of insert, mutate and remove restore old values and drop Required Components that came along", async () => {
   const { client } = connect();
   const { entity } = await client.call("world.spawn_entity", {

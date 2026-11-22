@@ -10,7 +10,6 @@ import {
   type Fields,
   type JsonObject,
   type JsonValue,
-  type Layout,
   type ObjectComponent,
   objectComponent,
   type Words,
@@ -65,7 +64,7 @@ function coverage(registry: Registry) {
   };
 }
 
-/** The Entities the World Hash and Scenes cover, ascending: an Entity's position is its rank. */
+/** The Entities the World Hash and Scenes cover, ascending. */
 function covered(world: WorldData): Entity[] {
   const all: Entity[] = [];
   const instances = new Set<Entity>();
@@ -94,21 +93,6 @@ const zeroWords = (bytes: number): Words => {
   };
 };
 
-/** The words of a POD value with its leaves mapped through `leaf`. */
-function podBytes(
-  fields: Fields,
-  layout: Layout,
-  value: unknown,
-  leaf: (field: Field<unknown>, value: unknown) => unknown,
-): Uint8Array {
-  const words = zeroWords(layout.size);
-  for (const [name, field] of Object.entries(fields)) {
-    const v = mapLeaves(field, (value as Record<string, unknown>)[name], leaf);
-    field.write(words, (layout.offsets[name] as number) / 4, v);
-  }
-  return new Uint8Array(words.u32.buffer);
-}
-
 /** The App's Assets, which turn Asset Handles into reference strings and back. */
 export const assetsOf = (w: WorldData): AssetStore => {
   const assets = w.registry.entries(ResourceKind).some((e) => e.value === AssetsResource)
@@ -128,59 +112,244 @@ export interface WorldHash {
   readonly uncovered: readonly string[];
 }
 
+/** Words written one after another into one buffer that grows; a written span never changes. */
+function wordWriter(w: WorldData) {
+  let words = zeroWords(4096);
+  let length = 0;
+  /** Where `n` more words start. */
+  const reserve = (n: number): number => {
+    if (length + n > words.u32.length) {
+      const grown = zeroWords(Math.max(2 * words.u32.length, length + n) * 4);
+      grown.u32.set(words.u32.subarray(0, length));
+      words = grown;
+    }
+    length += n;
+    return length - n;
+  };
+  const writer = {
+    get length() {
+      return length;
+    },
+    /** The words written since `from`. */
+    since: (from: number): Uint32Array => words.u32.subarray(from, length),
+    number(n: number) {
+      words.u32[reserve(1)] = n;
+    },
+    /** Its UTF-8 byte length, then the bytes padded with zeros to whole words. */
+    text(s: string) {
+      const bytes = utf8.encode(s);
+      writer.number(bytes.length);
+      const at = reserve(Math.ceil(bytes.length / 4));
+      new Uint8Array(words.u32.buffer, at * 4, bytes.length).set(bytes);
+    },
+    /** A value, its Entity leaves through `ref`. */
+    value(x: AnyComponent | AnyResource, v: unknown, ref: (e: Entity) => number) {
+      if (x.object) {
+        writer.text(JSON.stringify(v === undefined ? null : x.serialize?.save(v)));
+        return;
+      }
+      // An Asset counts by its reference string, so the hash does not depend on Handle allocation order.
+      const refs: string[] = [];
+      const leaf = (f: Field<unknown>, held: unknown) => {
+        if (f === entity) return ref(held as Entity);
+        if (f.asset === undefined) return held;
+        refs.push(refOf(w, held as AssetHandle) ?? "");
+        return 0;
+      };
+      const at = reserve(x.layout.size / 4);
+      for (const [name, field] of Object.entries(x.fields)) {
+        const mapped = mapLeaves(field, (v as Record<string, unknown>)[name], leaf);
+        field.write(words, at + (x.layout.offsets[name] as number) / 4, mapped);
+      }
+      for (const r of refs) writer.text(r);
+    },
+  };
+  return writer;
+}
+
+/** Lexicographic, then shorter first. */
+const compare = (a: ArrayLike<number>, b: ArrayLike<number>): number => {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return (a[i] as number) - (b[i] as number);
+  return a.length - b.length;
+};
+
 /**
- * A canonical hash of the World's state. Entities count by their rank in ascending order,
- * so the hash survives Entities being allocated differently, as after loading a Scene.
+ * The Entities in an order that depends only on their content: by their own words, then by the
+ * classes of the Entities each refers to and is referred to by, until no class splits. A class
+ * left with several members has one set apart and the rest refined again. `targets[i]` lists
+ * what Entity `i`'s Entity leaves refer to, -1 for none.
+ */
+function canonicalOrder(
+  records: readonly Uint32Array[],
+  targets: readonly number[][],
+): { order: readonly number[]; position: Int32Array } {
+  const n = records.length;
+  const order = [...records.keys()].sort((a, b) =>
+    compare(records[a] as Uint32Array, records[b] as Uint32Array),
+  );
+  // A class is a run of `order`; its id is where it starts.
+  const cls = new Int32Array(n);
+  const size = new Int32Array(n);
+  order.forEach((i, p) => {
+    const before = order[p - 1] as number;
+    const same = p > 0 && compare(records[before] as Uint32Array, records[i] as Uint32Array) === 0;
+    const c = same ? (cls[before] as number) : p;
+    cls[i] = c;
+    size[c] = (size[c] as number) + 1;
+  });
+  const leaves = targets.reduce((most, t) => Math.max(most, t.length), 1);
+  const incoming: number[][] = records.map(() => []);
+  const neighbors: number[][] = targets.map((to) => to.filter((t) => t >= 0));
+  targets.forEach((to, i) => {
+    to.forEach((t, leaf) => {
+      if (t < 0) return;
+      (incoming[t] as number[]).push(i, leaf);
+      (neighbors[t] as number[]).push(i);
+    });
+  });
+  const signature = (i: number): number[] => {
+    const from = incoming[i] as number[];
+    const by: number[] = [];
+    for (let k = 0; k < from.length; k += 2) {
+      by.push((cls[from[k] as number] as number) * leaves + (from[k + 1] as number));
+    }
+    const to = (targets[i] as number[]).map((t) => (t < 0 ? -1 : (cls[t] as number)));
+    return to.concat(by.sort((a, b) => a - b));
+  };
+
+  const mark = new Int32Array(n).fill(-1);
+  let wave = 0;
+  const pos = new Int32Array(n);
+  const place = (i: number, p: number) => {
+    order[p] = i;
+    pos[i] = p;
+  };
+  order.forEach(place);
+  /** Splits class `s`: its `touched` members move to its end, grouped by signature. */
+  const split = (s: number, touched: number[], changed: number[]) => {
+    let tail = s + (size[s] as number);
+    for (const y of touched) {
+      tail--;
+      place(order[tail] as number, pos[y] as number);
+      place(y, tail);
+    }
+    const sig = new Map(touched.map((i) => [i, signature(i)]));
+    const of = (i: number) => sig.get(i) as number[];
+    touched.sort((a, b) => compare(of(a), of(b)));
+    // The untouched keep the class; each signature among the touched starts its own.
+    let start = s;
+    touched.forEach((i, k) => {
+      const p = tail + k;
+      place(i, p);
+      if (p > s && (k === 0 || compare(of(touched[k - 1] as number), of(i)) !== 0)) start = p;
+      size[start] = start === p ? 1 : (size[start] as number) + 1;
+      if (start !== s) {
+        cls[i] = start;
+        changed.push(i);
+      }
+    });
+    if (tail > s) size[s] = tail - s;
+  };
+  /** Refines every class with a member next to an Entity whose class changed. */
+  const refine = (changed: number[]) => {
+    while (changed.length > 0) {
+      wave++;
+      const touched = new Map<number, number[]>();
+      for (const x of changed) {
+        for (const y of neighbors[x] as number[]) {
+          if (mark[y] === wave) continue;
+          mark[y] = wave;
+          const s = cls[y] as number;
+          const list = touched.get(s);
+          if (list) list.push(y);
+          else touched.set(s, [y]);
+        }
+      }
+      changed = [];
+      for (const s of [...touched.keys()].sort((a, b) => a - b)) {
+        if ((size[s] as number) > 1) split(s, touched.get(s) as number[], changed);
+      }
+    }
+  };
+  refine([...records.keys()]);
+  for (let s = 0; s < n; ) {
+    if (size[s] === 1) {
+      s++;
+      continue;
+    }
+    // Its members are alike so far: set the first apart, at the class's end, and refine again.
+    const end = s + (size[s] as number) - 1;
+    const x = order[s] as number;
+    place(order[end] as number, s);
+    place(x, end);
+    size[s] = end - s;
+    size[end] = 1;
+    cls[x] = end;
+    refine([x]);
+  }
+  // Every class has one member now, so its id is its position.
+  return { order, position: cls };
+}
+
+/**
+ * A canonical hash of the World's state. It depends only on content, never on how Entities were
+ * allocated: Entities count in an order of their content, and each Entity leaf by the position
+ * of the Entity it refers to.
  */
 export function worldHash(world: World): WorldHash {
   const w = world as WorldData;
   const { components, resources, uncovered } = coverage(w.registry);
   const entities = covered(w);
-  const ranks = new Map(entities.map((e, i) => [e, i]));
-  const rank = (e: Entity) => ranks.get(e) ?? NO_ENTITY;
-  const h = createHasher();
-  const number = (n: number) => h.bytes(new Uint8Array(new Uint32Array([n]).buffer));
-  const text = (s: string) => {
-    const bytes = new TextEncoder().encode(s);
-    number(bytes.length);
-    h.bytes(bytes);
-  };
-  // An Asset counts by its reference string, so the hash does not depend on Handle allocation order.
-  const refs: string[] = [];
-  const leaf = (f: Field<unknown>, x: unknown) => {
-    if (f === entity) return rank(x as Entity);
-    if (f.asset === undefined) return x;
-    refs.push(refOf(w, x as AssetHandle) ?? "");
-    return 0;
-  };
-  const value = (x: AnyComponent | AnyResource, v: unknown) => {
-    if (x.object) return text(JSON.stringify(v === undefined ? null : x.serialize?.save(v)));
-    refs.length = 0;
-    h.bytes(podBytes(x.fields, x.layout, v, leaf));
-    for (const ref of refs) text(ref);
-  };
-
-  number(components.length);
-  for (const c of components) {
-    text(c.id);
-    number(c.version);
-  }
-  number(entities.length);
-  for (const e of entities) {
+  const index = new Map(entities.map((e, i) => [e, i]));
+  const out = wordWriter(w);
+  // Each Entity's words, its Entity leaves zero; what those leaves refer to goes in `targets`.
+  const targets: number[][] = [];
+  const records = entities.map((e) => {
     const [archetype] = w.locate(e);
     const own = components.filter((c) => archetype.has(c));
-    number(own.length);
+    const to: number[] = [];
+    const ref = (t: Entity) => {
+      to.push(index.get(t) ?? -1);
+      return 0;
+    };
+    const from = out.length;
+    out.number(own.length);
     for (const c of own) {
-      number(components.indexOf(c));
-      value(c, w.get(e, c as never));
+      out.number(components.indexOf(c));
+      out.value(c, w.get(e, c as never), ref);
     }
+    targets.push(to);
+    return out.since(from);
+  });
+  const { order, position } = canonicalOrder(records, targets);
+  const rank = (t: number) => (t < 0 ? NO_ENTITY : (position[t] as number));
+
+  const h = createHasher();
+  const hash = (u32: Uint32Array) =>
+    h.bytes(new Uint8Array(u32.buffer, u32.byteOffset, u32.byteLength));
+  let from = out.length;
+  out.number(components.length);
+  for (const c of components) {
+    out.text(c.id);
+    out.number(c.version);
   }
-  number(resources.length);
+  out.number(entities.length);
+  hash(out.since(from));
+  for (const i of order) {
+    hash(records[i] as Uint32Array);
+    from = out.length;
+    for (const t of targets[i] as number[]) out.number(rank(t));
+    hash(out.since(from));
+  }
+  from = out.length;
+  out.number(resources.length);
   for (const r of resources) {
-    text(r.id);
-    number(r.version);
-    value(r, w.resource(r as never));
+    out.text(r.id);
+    out.number(r.version);
+    out.value(r, w.resource(r as never), (e) => rank(index.get(e) ?? -1));
   }
+  hash(out.since(from));
   return { hash: h.digest(), uncovered };
 }
 
