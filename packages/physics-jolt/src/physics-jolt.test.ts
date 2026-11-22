@@ -1,4 +1,5 @@
 import {
+  ChildOf,
   createApp,
   type Entity,
   type Host,
@@ -198,4 +199,61 @@ test("an ExternalImpulse applies once and clears; an ExternalForce applies every
   for (let i = 0; i < 59; i++) app.step(1 / 60);
   expect(app.world.get(pushed, Velocity)?.linear[0]).toBeCloseTo(2, 4);
   expect(app.world.get(pulled, Velocity)?.linear[2]).toBeCloseTo(2, 4);
+});
+
+test("despawning a Rigid Body, or taking its Collider away, removes its body", async () => {
+  const app = await started(plain);
+  const boxes = boxesOverGround(app.world);
+  app.step(1 / 60);
+  const { physicsSystem, entityOf } = app.world.resource(JoltWorld) as JoltPhysics;
+  const [first, second] = boxes as [Entity, Entity];
+  const handle = app.world.get(first, PhysicsHandle)?.handle as number;
+  expect(entityOf(handle)).toBe(first);
+  expect(physicsSystem.GetNumBodies()).toBe(11);
+
+  app.world.despawn(first);
+  app.world.remove(second, Collider);
+  app.step(1 / 60);
+  expect(entityOf(handle)).toBeUndefined();
+  expect(app.world.get(second, PhysicsHandle)?.handle).toBe(2 ** 32 - 1);
+  expect(physicsSystem.GetNumBodies()).toBe(9);
+});
+
+test("a Rigid Body the Physics World cannot hold gets no body and a warning, and stepping goes on", async () => {
+  const app = await started(plain, { maxBodies: 1 });
+  const parent = app.world.spawn([Transform]);
+  const child = app.world.spawn(
+    [Transform],
+    [ChildOf, { parent }],
+    [RigidBody, { kind: "dynamic" }],
+    [Collider],
+  );
+  const [built, extra] = [0, 1].map(() =>
+    app.world.spawn([Transform], [RigidBody, { kind: "dynamic" }], [Collider]),
+  ) as [Entity, Entity];
+  app.step(1 / 60);
+  app.step(1 / 60);
+  expect(app.world.get(built, PhysicsHandle)?.handle).not.toBe(2 ** 32 - 1);
+  expect(app.world.get(child, PhysicsHandle)?.handle).toBe(2 ** 32 - 1);
+  expect(app.world.get(extra, PhysicsHandle)?.handle).toBe(2 ** 32 - 1);
+  expect(app.log.read({ level: "warn" }).records.map((r) => [r.source, r.data])).toEqual([
+    ["icicle.jolt.prepare", { entity: child }],
+    ["icicle.jolt.prepare", { entity: extra }],
+  ]);
+});
+
+test("Colliders whose Collision Layers miss each other pass through each other", async () => {
+  const app = await started(plain);
+  app.world.spawn(
+    [Transform, { translation: [0, -0.5, 0] }],
+    [RigidBody],
+    [Collider, { halfExtents: [20, 0.5, 20], layers: 0b01 }],
+  );
+  const ghost = app.world.spawn(
+    [Transform, { translation: [0, 2, 0] }],
+    [RigidBody, { kind: "dynamic" }],
+    [Collider, { layers: 0b10, mask: 0b10 }],
+  );
+  for (let i = 0; i < 120; i++) app.step(1 / 60);
+  expect(app.world.get(ghost, Transform)?.translation[1]).toBeLessThan(-5);
 });

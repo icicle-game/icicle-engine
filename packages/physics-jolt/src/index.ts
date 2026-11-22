@@ -274,6 +274,7 @@ const prepare = system(
     removedBodies: readMessages(removed(RigidBody)),
     removedColliders: readMessages(removed(Collider)),
     bodies,
+    handles: query([write(PhysicsHandle)]),
     moved: query([read(RigidBody), read(Transform)], { changed: [Transform] }),
     pushed: query([read(RigidBody), read(Velocity)], { changed: [Velocity] }),
     poses: query([read(Transform)]),
@@ -290,6 +291,7 @@ const prepare = system(
     removedBodies,
     removedColliders,
     bodies,
+    handles,
     moved,
     pushed,
     poses,
@@ -314,13 +316,14 @@ const prepare = system(
       s.ids[index] = s.entities[index] = undefined;
       s.handles.delete(entity);
       s.kinematic.delete(entity);
-      const row = bodies.get(entity);
-      if (row) row[4].handle = NO_BODY;
+      const row = handles.get(entity);
+      if (row) row[0].handle = NO_BODY;
     }
 
     const { created } = s;
     created.clear();
-    for (const { entity } of [...addedBodies, ...addedColliders]) {
+    // Spawning gives both Lifecycle Messages; each Entity is tried once.
+    for (const entity of new Set([...addedBodies, ...addedColliders].map((m) => m.entity))) {
       if (s.handles.has(entity)) continue;
       const row = bodies.get(entity);
       if (!row) continue;
