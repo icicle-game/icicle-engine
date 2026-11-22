@@ -1,0 +1,87 @@
+// The test stands in for the Host: it builds an App and serves it to the Editor's client.
+import {
+  type Changes,
+  createApp,
+  createInspectionClient,
+  InspectionPlugin,
+  serveInspection,
+  TransformPlugin,
+} from "@icicle-engine/core";
+import { expect, test } from "vitest";
+import { entityName, entityTree } from "./entity-tree.ts";
+
+async function start() {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const agent = createInspectionClient(serveInspection(app));
+  return { app, agent };
+}
+
+test("an Entity is named by the last segment of its Scene Id, or else by its number", () => {
+  expect(entityName({ entity: 7, sceneId: "level/crate" })).toBe("crate");
+  expect(entityName({ entity: 7 })).toBe("#7");
+});
+
+test("loading reads every Entity, page by page, with its Scene Id and parent", async () => {
+  const { app, agent } = await start();
+  const { results } = await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "level/crate" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "level/crate" } } },
+      ...Array.from({ length: 150 }, () => ({ op: "spawn" as const, components: {} })),
+    ],
+  });
+  const [crate, lid] = results.map((r) => r?.entity as number);
+
+  const tree = entityTree(createInspectionClient(serveInspection(app)));
+  await tree.load();
+
+  expect(tree.entities.value.size).toBe(152);
+  expect(tree.entities.value.get(crate as number)).toEqual({
+    entity: crate,
+    sceneId: "level/crate",
+  });
+  expect(tree.entities.value.get(lid as number)).toEqual({ entity: lid, parent: crate });
+});
+
+test("the tree follows another client's spawns, reparents and despawns through the Change Feed", async () => {
+  const { app, agent } = await start();
+  const updates: Promise<void>[] = [];
+  const editor = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(tree.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  const tree = entityTree(editor);
+  await editor.call("rpc.subscribe", { method: "world.changes" });
+  await tree.load();
+  const settled = () => Promise.all(updates.splice(0));
+
+  const parent = await agent.call("world.spawn_entity", { components: {}, sceneId: "parent" });
+  const child = await agent.call("world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+  });
+  // A spawn is in the tree as soon as its notification is, before the Editor asks about it.
+  expect(tree.entities.value.get(child.entity)).toEqual({ entity: child.entity });
+  await settled();
+  expect(tree.entities.value.get(parent.entity)).toEqual({
+    entity: parent.entity,
+    sceneId: "parent",
+  });
+
+  await agent.call("world.insert_components", {
+    entity: child.entity,
+    components: { "icicle.ChildOf": { parent: "parent" } },
+  });
+  await settled();
+  expect(tree.entities.value.get(child.entity)).toEqual({
+    entity: child.entity,
+    parent: parent.entity,
+  });
+
+  await agent.call("world.despawn_entity", { entity: "parent" });
+  await settled();
+  expect([...tree.entities.value.keys()]).toEqual([]);
+});

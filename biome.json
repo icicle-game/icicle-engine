@@ -64,7 +64,7 @@
       }
     },
     {
-      "includes": ["packages/editor/**"],
+      "includes": ["packages/editor/**", "!**/*.test.ts"],
       "linter": {
         "rules": {
           "style": {
