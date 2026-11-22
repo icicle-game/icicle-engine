@@ -4,6 +4,7 @@ import {
   ChildOf,
   createApp,
   type Entity,
+  GlobalTransform,
   type Host,
   type JsonObject,
   Transform,
@@ -204,6 +205,17 @@ test("an ExternalImpulse applies once and clears; an ExternalForce applies every
   expect(app.world.get(pulled, Velocity)?.linear[2]).toBeCloseTo(2, 4);
 });
 
+test("at 144 frames per second, bodies spawned or despawned between fixed updates are still built and removed", async () => {
+  const app = await started(plain);
+  const { physicsSystem } = app.world.resource(JoltWorld) as JoltPhysics;
+  const boxes = boxesOverGround(app.world);
+  for (let i = 0; i < 6; i++) app.step(1 / 144);
+  expect(physicsSystem.GetNumBodies()).toBe(11);
+  for (const box of boxes) app.world.despawn(box);
+  for (let i = 0; i < 6; i++) app.step(1 / 144);
+  expect(physicsSystem.GetNumBodies()).toBe(1);
+});
+
 test("despawning a Rigid Body, or taking its Collider away, removes its body", async () => {
   const app = await started(plain);
   const boxes = boxesOverGround(app.world);
@@ -271,4 +283,48 @@ test("Colliders whose Collision Layers miss each other pass through each other",
   );
   for (let i = 0; i < 120; i++) app.step(1 / 60);
   expect(app.world.get(ghost, Transform)?.translation[1]).toBeLessThan(-5);
+});
+
+test("at 144 frames per second a falling box's GlobalTransform descends monotonically between its two latest step poses", async () => {
+  const app = await started(plain);
+  const box = app.world.spawn(
+    [Transform, { translation: [0, 10, 0] }],
+    [RigidBody, { kind: "dynamic" }],
+    [Collider],
+  );
+  const shownY = () => app.world.get(box, GlobalTransform)?.matrix[7] as number;
+  const stepY = () => app.world.get(box, Transform)?.translation[1] as number;
+  let y = 10;
+  let previous = 10;
+  for (let i = 0; i < 144; i++) {
+    const at = stepY();
+    app.step(1 / 144);
+    if (stepY() !== at) previous = at;
+    expect(shownY()).toBeLessThanOrEqual(y);
+    expect(shownY()).toBeLessThanOrEqual(previous);
+    expect(shownY()).toBeGreaterThanOrEqual(stepY());
+    y = shownY();
+  }
+  expect(y).toBeLessThan(6);
+  await app.dispose();
+});
+
+test("turning interpolation off leaves the World Hash unchanged and shows each Transform as is", async () => {
+  const at144 = async (interpolate: boolean) => {
+    const app = await started(plain, { interpolate });
+    const boxes = boxesOverGround(app.world);
+    for (let i = 0; i < 100; i++) app.step(1 / 144);
+    const { hash } = worldHash(app.world);
+    const ys = boxes.map((b) => [
+      app.world.get(b, GlobalTransform)?.matrix[7],
+      app.world.get(b, Transform)?.translation[1],
+    ]);
+    await app.dispose();
+    return { hash, ys };
+  };
+  const on = await at144(true);
+  const off = await at144(false);
+  expect(off.hash).toBe(on.hash);
+  for (const [shown, at] of off.ys) expect(shown).toBe(at);
+  expect(on.ys.some(([shown, at]) => shown !== at)).toBe(true);
 });

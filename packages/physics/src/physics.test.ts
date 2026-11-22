@@ -1,13 +1,17 @@
 import {
   AppBuildError,
+  ChildOf,
   createApp,
   definePlugin,
   type Entity,
   type Fields,
   FixedUpdate,
+  GlobalTransform,
   jsonSchema,
   type Layout,
   loadScene,
+  query,
+  read,
   readMessages,
   res,
   SystemKind,
@@ -17,6 +21,7 @@ import {
   TransformPlugin,
   Update,
   worldHash,
+  write,
   writeMessages,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -290,4 +295,73 @@ test("the contract's schemas and layouts stay as published", () => {
       ...others.map((r) => [r.id, { layout: r.layout, fields: fieldsOf(r.fields) }]),
     ]),
   ).toMatchSnapshot();
+});
+
+test("between Physics Steps, a moving body's GlobalTransform shows its pose interpolated by the leftover fixed time, and its subtree follows", async () => {
+  // Each Physics Step moves dynamic bodies 1 m down and turns them 90° about Z, until y reaches 5.
+  type Quat = [number, number, number, number];
+  const turn = ([x, y, z, w]: Quat): Quat => {
+    const s = Math.SQRT1_2;
+    return [(x + y) * s, (y - x) * s, (z + w) * s, (w - z) * s];
+  };
+  const backend = definePlugin({
+    name: "acme.physics",
+    provides: "icicle.physics",
+    requires: [PhysicsPlugin],
+    build(app) {
+      const writeback = system(
+        "acme.physics.writeback",
+        { bodies: query([read(RigidBody), write(Transform)]) },
+        ({ bodies }) =>
+          bodies.forEach((body, t) => {
+            const [x, y, z] = t.translation;
+            if (body.kind !== "dynamic" || y <= 5) return;
+            t.translation = [x, y - 1, z];
+            t.rotation = turn(t.rotation);
+          }),
+      );
+      app.replace(SystemKind, "icicle.physics.writeback", writeback);
+    },
+  });
+  const app = createApp({ plugins: [TransformPlugin, backend] });
+  await app.start();
+  const { world } = app;
+  const box = world.spawn(
+    [Transform, { translation: [0, 10, 0] }],
+    [RigidBody, { kind: "dynamic" }],
+  );
+  const child = world.spawn([Transform, { translation: [2, 0, 0] }], [ChildOf, { parent: box }]);
+  const ground = world.spawn([Transform, { translation: [0, -1, 0] }], [RigidBody]);
+  const shown = (e: Entity) => world.get(e, GlobalTransform)?.matrix as number[];
+  /** The angle about Z of a rotation about Z. */
+  const angle = (m: number[]) => Math.atan2(m[4] as number, m[0] as number);
+
+  // Six frames of 1/144 s make two 1/60 s Physics Steps and leave half a step over. A body has
+  // no pose before its first step, so only the second one interpolates.
+  for (let i = 0; i < 6; i++) app.step(1 / 144);
+  expect(world.get(box, Transform)?.translation).toEqual([0, 8, 0]);
+  expect(shown(box)[7]).toBeCloseTo(8.5, 4);
+  expect(angle(shown(box))).toBeCloseTo((3 * Math.PI) / 4, 4);
+  // The child sits 2 m along the body's interpolated x axis.
+  expect(shown(child)[3]).toBeCloseTo(-Math.SQRT2, 4);
+  expect(shown(child)[7]).toBeCloseTo(8.5 + Math.SQRT2, 4);
+
+  let y = shown(box)[7] as number;
+  for (let i = 0; i < 20; i++) {
+    app.step(1 / 144);
+    const now = shown(box)[7] as number;
+    const at = world.get(box, Transform)?.translation[1] as number;
+    expect(now).toBeLessThanOrEqual(y);
+    expect(now).toBeGreaterThanOrEqual(at);
+    expect(now).toBeLessThanOrEqual(at + 1);
+    y = now;
+  }
+
+  // Once the body stops, it shows exactly its Transform again, as do its subtree and static bodies.
+  for (let i = 0; i < 20; i++) app.step(1 / 144);
+  expect(world.get(box, Transform)?.translation).toEqual([0, 5, 0]);
+  const settled = shown(box);
+  expect(settled[7]).toBe(5);
+  expect(shown(child)[7]).toBeCloseTo(5 + 2 * Math.sin(angle(settled)), 4);
+  expect(shown(ground)).toEqual([1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0]);
 });

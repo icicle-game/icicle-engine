@@ -627,6 +627,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         "requires": [
           "icicle.Velocity",
           "icicle.PhysicsHandle",
+          "icicle.StepPoses",
         ],
         "tag": false,
         "version": 1,
@@ -689,6 +690,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         "requires": [
           "icicle.Velocity2D",
           "icicle.PhysicsHandle",
+          "icicle.StepPoses",
         ],
         "tag": false,
         "version": 1,

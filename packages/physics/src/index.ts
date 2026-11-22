@@ -2,29 +2,42 @@ import {
   array,
   type Component,
   ComponentKind,
+  type ComponentValue,
   component,
   definePlugin,
   type Entity,
   entity,
   enumOf,
   type Field,
+  FixedTime,
   FixedUpdate,
   f32,
+  GlobalTransform,
+  globalMatrix,
+  Hierarchy,
   type Message,
   MessageKind,
   message,
   type ObjectResource,
   objectResource,
   type Plugin,
+  PostUpdate,
+  query,
   type Resource,
   ResourceKind,
+  read,
+  res,
   resource,
   SystemSetKind,
   system,
+  Transform,
+  TransformPlugin,
   type Tuple,
   u32,
   vec2f,
   vec3f,
+  vec4f,
+  write,
   zeroReadsAs,
 } from "@icicle-engine/core";
 
@@ -89,6 +102,14 @@ export const PhysicsHandle: Component<{ readonly handle: Num }> = component(
   { derived: true },
 );
 
+/** A moving Rigid Body's poses after the latest two Physics Steps; a zero rotation means none yet. */
+const StepPoses = component(
+  "icicle.StepPoses",
+  1,
+  { previousTranslation: vec3f, previousRotation: vec4f, translation: vec3f, rotation: vec4f },
+  { derived: true },
+);
+
 /** Linear velocity in m/s and angular velocity in rad/s, both in world space. */
 export const Velocity: Component<{ readonly linear: Vec3; readonly angular: Vec3 }> = component(
   "icicle.Velocity",
@@ -101,7 +122,7 @@ export const RigidBody: Component<RigidBodyFields> = component(
   "icicle.RigidBody",
   1,
   rigidBodyFields(),
-  { requires: [Velocity, PhysicsHandle], track: true },
+  { requires: [Velocity, PhysicsHandle, StepPoses], track: true },
 );
 
 /** A 3D Collider of a Rigid Body on the same Entity; changing the shape rebuilds it. */
@@ -150,7 +171,7 @@ export const RigidBody2D: Component<RigidBodyFields> = component(
   "icicle.RigidBody2D",
   1,
   rigidBodyFields(),
-  { requires: [Velocity2D, PhysicsHandle], track: true },
+  { requires: [Velocity2D, PhysicsHandle, StepPoses], track: true },
 );
 
 /** A Collider in the XY plane of a 2D Rigid Body on the same Entity. */
@@ -320,12 +341,97 @@ export const PhysicsSet = "icicle.physics";
 // Empty slots the Backend replaces by id; replacing keeps their place in the Set and their order.
 const slot = (name: string) => system(`icicle.physics.${name}`, {}, () => {});
 
+type Quat = readonly [number, number, number, number];
+type Poses = Readonly<ComponentValue<typeof StepPoses>>;
+const same = (a: readonly number[], b: readonly number[]): boolean =>
+  a.every((x, i) => Object.is(x, b[i]));
+/** Whether the Transform is still the pose of the latest Physics Step. */
+const atStep = (t: Readonly<Transform>, p: Poses): boolean =>
+  same(t.translation, p.translation) && same(t.rotation, p.rotation);
+/** Whether the latest Physics Step left the pose as it was. */
+const atRest = (p: Poses): boolean =>
+  same(p.previousTranslation, p.translation) && same(p.previousRotation, p.rotation);
+
+const record = system(
+  "icicle.physics.record",
+  {
+    bodies: query([read(RigidBody), read(Transform), read(StepPoses)]),
+    bodies2d: query([read(RigidBody2D), read(Transform), read(StepPoses)]),
+    // Only `get` reaches this write Query, so resting bodies leave their Chunks unchanged.
+    poses: query([write(StepPoses)]),
+  },
+  ({ bodies, bodies2d, poses }) => {
+    const remember = (
+      body: { readonly kind: string },
+      t: Readonly<Transform>,
+      was: Poses,
+      e: Entity,
+    ) => {
+      if (body.kind === "static" || (atRest(was) && atStep(t, was))) return;
+      const p = poses.get(e)?.[0] as ComponentValue<typeof StepPoses>;
+      const first = p.rotation.every((x) => x === 0);
+      p.previousTranslation = first ? t.translation : p.translation;
+      p.previousRotation = first ? t.rotation : p.rotation;
+      p.translation = t.translation;
+      p.rotation = t.rotation;
+    };
+    bodies.forEach(remember);
+    bodies2d.forEach(remember);
+  },
+);
+
+const interpolate = system(
+  "icicle.physics.interpolate",
+  {
+    fixed: res(FixedTime),
+    hierarchy: res(Hierarchy),
+    bodies: query([read(Transform), read(StepPoses), read(GlobalTransform)]),
+    // Only `get` reaches this write Query, so only the Chunks of redrawn Entities count as changed.
+    globals: query([read(Transform), write(GlobalTransform)]),
+  },
+  ({ fixed, hierarchy, bodies, globals }) => {
+    const a = fixed.step > 0 ? fixed.accumulator / fixed.step : 0;
+    const place = (e: Entity, matrix: Tuple<number, 12>): void => {
+      const row = globals.get(e);
+      if (!row) return;
+      row[1].matrix = matrix;
+      const m = row[1].matrix;
+      for (const child of hierarchy.children(e)) {
+        const t = globals.get(child)?.[0];
+        if (t) place(child, globalMatrix(t, m));
+      }
+    };
+    bodies.forEach((t, p, g, e) => {
+      // Moved since the latest Physics Step, or never stepped: it shows its Transform.
+      if (!atStep(t, p)) return;
+      let shown: Readonly<Transform> = t;
+      if (!atRest(p)) {
+        const [p0, p1] = [p.previousTranslation, p.translation];
+        const [q0, q1] = [p.previousRotation as Quat, p.rotation as Quat];
+        // q and -q are the same rotation; blend toward the nearer one.
+        const sign = q0.reduce((d, x, i) => d + x * (q1[i] as number), 0) < 0 ? -a : a;
+        const q = q0.map((x, i) => x * (1 - a) + (q1[i] as number) * sign);
+        const n = Math.hypot(...q);
+        shown = {
+          translation: p0.map((x, i) => x + ((p1[i] as number) - x) * a) as Tuple<number, 3>,
+          rotation: q.map((x) => x / n) as Tuple<number, 4>,
+          scale: t.scale,
+        };
+      }
+      const m = globalMatrix(shown);
+      if (!m.every((x, i) => Math.fround(x) === g.matrix[i])) place(e, m);
+    });
+  },
+  { edit: "skip" },
+);
+
 /** The backend-neutral physics contract; an App also needs a Backend that provides `icicle.physics`. */
 export const PhysicsPlugin: Plugin = definePlugin({
   name: "icicle.physics",
-  requires: ["icicle.physics"],
+  requires: ["icicle.physics", TransformPlugin],
   build(app) {
     for (const c of [
+      StepPoses,
       PhysicsHandle,
       Velocity,
       RigidBody,
@@ -354,6 +460,8 @@ export const PhysicsPlugin: Plugin = definePlugin({
       .addSystems(FixedUpdate, [slot("writeback")], {
         in: [PhysicsSet],
         after: ["icicle.physics.step"],
-      });
+      })
+      .addSystems(FixedUpdate, [record], { in: [PhysicsSet], after: ["icicle.physics.writeback"] })
+      .addSystems(PostUpdate, [interpolate], { after: ["icicle.transform"] });
   },
 });

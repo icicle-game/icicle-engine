@@ -230,6 +230,7 @@ export { FixedTime, Rng, random, Time } from "./time.ts";
 export {
   angle2d,
   GlobalTransform,
+  globalMatrix,
   Transform,
   TransformPlugin,
   transform2d,
