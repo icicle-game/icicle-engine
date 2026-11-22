@@ -1,4 +1,14 @@
+import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
+
+// Default: the real GPU through ANGLE on Vulkan. WEBGPU_ADAPTER=swiftshader: Chromium's CPU fallback.
+// ANGLE must be on Vulkan or SwiftShader too: on its default GL backend, presenting a WebGPU canvas
+// destroys the device.
+const webgpuFlags = [
+  "--enable-unsafe-webgpu",
+  "--enable-features=Vulkan",
+  process.env.WEBGPU_ADAPTER === "swiftshader" ? "--use-angle=swiftshader" : "--use-angle=vulkan",
+];
 
 const config: ViteUserConfig = defineConfig({
   test: {
@@ -19,6 +29,24 @@ const config: ViteUserConfig = defineConfig({
           pool: "forks",
           include: ["packages/*/src/**/*.gpu.test.ts", "test/**/*.gpu.test.ts"],
           setupFiles: ["test/setup/gpu-node.ts"],
+        },
+      },
+      {
+        server: {
+          headers: {
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Embedder-Policy": "require-corp",
+          },
+        },
+        test: {
+          name: "browser",
+          include: ["packages/*/src/**/*.browser.test.ts", "test/**/*.browser.test.ts"],
+          browser: {
+            enabled: true,
+            headless: true,
+            provider: playwright({ launchOptions: { args: webgpuFlags } }),
+            instances: [{ browser: "chromium" }],
+          },
         },
       },
     ],
