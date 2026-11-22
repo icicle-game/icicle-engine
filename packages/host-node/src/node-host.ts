@@ -1,9 +1,9 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { Host } from "@icicle-engine/core";
-import { nodeFiles } from "./file-asset-source.ts";
+import { nodeFiles, writeWhole } from "./file-asset-source.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { encodePng } from "./png.ts";
 
@@ -41,7 +41,8 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     async writeImage(path, image) {
       const target = resolve(root, path);
       await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, encodePng(image));
+      // Another run may read it back right now, e.g. to compare it with its Golden Image.
+      await writeWhole(target, encodePng(image));
     },
     get gpu() {
       return createNodeGpu({ adapter });

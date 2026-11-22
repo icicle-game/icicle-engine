@@ -29,7 +29,7 @@ export const assetDirectory = (root: string): AddressedPlugin => ({
  * Writes `file` whole or not at all, so writes of it at once never mix: a temporary file beside
  * it, then renamed over it.
  */
-async function writeWhole(file: string, bytes: Uint8Array): Promise<void> {
+export async function writeWhole(file: string, bytes: Uint8Array): Promise<void> {
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, bytes);
