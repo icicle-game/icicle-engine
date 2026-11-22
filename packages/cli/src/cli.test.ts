@@ -182,7 +182,15 @@ test("--assets with --executor parallel reaches the World Hash of --executor sin
   await mkdir(assets);
   await writeFile(join(assets, "a.txt"), "hello");
   const hash = async (...args: string[]) => {
-    const { code, stdout } = await icicle("run", game, "--assets", assets, "--frames", "3", ...args);
+    const { code, stdout } = await icicle(
+      "run",
+      game,
+      "--assets",
+      assets,
+      "--frames",
+      "3",
+      ...args,
+    );
     expect(code).toBe(0);
     return JSON.parse(stdout).worldHash;
   };
@@ -244,6 +252,19 @@ test("rpc sends one call to a served App and prints its result", async () => {
     exitCode: 2,
     errors: [{ kind: "icicle.method_not_found", candidates: expect.arrayContaining(["app.step"]) }],
   });
+});
+
+test("serve --executor parallel steps to the World Hash of serve --executor single", async () => {
+  const stepped = async (...flags: string[]) => {
+    const url = await served(...flags);
+    const report = await icicle("rpc", "--url", url, "registry.report");
+    const step = await icicle("rpc", "--url", url, "app.step", '{"frames":3,"hash":true}');
+    expect(step.code).toBe(0);
+    return [JSON.parse(report.stdout).executor.kind, JSON.parse(step.stdout).worldHash];
+  };
+  const [parallel, hash] = await stepped("--executor", "parallel", "--threads", "2");
+  expect(parallel).toBe("parallel");
+  expect(await stepped("--executor", "single")).toEqual(["single", hash]);
 });
 
 test("a read-only serve refuses control methods", async () => {

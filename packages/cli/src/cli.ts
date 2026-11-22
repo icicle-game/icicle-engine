@@ -225,6 +225,8 @@ async function serveCommand(args: string[], io: Io): Promise<number> {
       stdio: { type: "boolean" },
       http: { type: "string" },
       "read-only": { type: "boolean" },
+      executor: { type: "string" },
+      threads: { type: "string" },
     },
   });
   if (values.stdio && values.http !== undefined) throw usage("Pick one of --stdio and --http.");
@@ -239,6 +241,8 @@ async function serveCommand(args: string[], io: Io): Promise<number> {
       seed: integer("seed", values.seed),
       http: port === undefined ? undefined : { port: Number(port) },
       readOnly: values["read-only"],
+      executor: oneOf("executor", values.executor, ["auto", "single", "parallel"]),
+      workers: threads(values.threads),
       input: undefined,
       output: undefined,
     }),
