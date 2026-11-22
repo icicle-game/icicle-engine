@@ -195,7 +195,7 @@ _Avoid_: Checksum, State hash, Snapshot hash
 _Avoid_: Project, App, Main, Entry
 
 **Scene**:
-一组 Entity 及其 Component 值（可附带属于状态的 Resource）的数据描述，可序列化、可 diff；它覆盖的范围与 World Hash 相同。加载 Scene 与用代码生成实体走同一条生成路径。
+一组 Entity 及其 Component 值（可附带属于状态的 Resource）的数据描述，可序列化、可 diff，本身也是一种 Asset；它覆盖的范围与 World Hash 相同。加载 Scene 与用代码生成实体走同一条生成路径。
 _Avoid_: Level, Map, Scene graph, Prefab
 
 **Scene Id**:
@@ -451,3 +451,81 @@ _Avoid_: Scene query, Raycast（只是其中一种）, Trace
 **Physics Interpolation**:
 在前后两次 Physics Step 的位姿之间、按 fixed update 剩余时间插出的显示用位姿；只改 GlobalTransform，不改 Transform，不影响 World Hash。
 _Avoid_: Smoothing, Extrapolation, Render transform
+
+### 资产
+
+**Asset**:
+由 Asset Path 标识、从源文件导入得到的共享数据，例如 Mesh、Texture、Material、Scene；它被实体引用，但不属于 World 的状态。
+_Avoid_: Resource（Resource 是 ECS 的全局单例）, Content, File
+
+**Asset Kind**:
+Asset 的种类，以带命名空间的注册名加版本号标识，决定这种 Asset 的数据形状和驻留方式。
+_Avoid_: Asset type, Resource type, Loader
+
+**Asset Path**:
+Asset 的持久身份：相对 Asset Source 根目录的路径，可带 `#` 后的名字指向同一源文件导入出的某一个 Asset。
+_Avoid_: GUID, UID, Asset ID, URL
+
+**Asset Handle**:
+组件字段里引用 Asset 的数值，只在一次运行内有效；持久化时换回 Asset Path。
+_Avoid_: Asset ID, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
+
+**Asset Source**:
+由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入和变更通知。
+_Avoid_: File system, VFS, Storage, Loader
+
+**Importer**:
+把一个源文件连同其依赖确定性地转换成一个或多个 Asset 的 Baked Data 的部件，以注册名加版本号标识。
+_Avoid_: Loader, Converter, Processor, Asset pipeline
+
+**Import Settings**:
+某个源文件交给 Importer 的参数，存放在源文件旁；缺省的项取 Importer 声明的默认值。
+_Avoid_: Meta file, Import options, Preset
+
+**Baked Data**:
+Importer 的输出，引擎可以直接驻留的 Asset 数据；它是随时可从源文件重建的缓存，不是事实来源。
+_Avoid_: Cooked data, Processed asset, Artifact, Binary asset
+
+**Bake**:
+在发行前离线运行 Importer，产出 Baked Data 文件和 Asset Manifest。
+_Avoid_: Build, Cook, Export, Compile
+
+**Asset Manifest**:
+Bake 产出的索引，把 Asset Path 对应到 Baked Data 文件；发行版只靠它加载 Asset。
+_Avoid_: Bundle, Pak, Catalog
+
+**Material Mapper**:
+Importer 用来把源格式里的材质描述（例如某个 glTF 材质扩展）翻译成某个 Shading Model 的 Material 的可注册部件。
+_Avoid_: Material converter, Material importer, Shader mapping
+
+**Mesh**:
+已切成 Cluster 的三角形几何，作为一个整体被一个实体引用；由若干 Section 组成。
+_Avoid_: Model, Geometry, Primitive（glTF 的叫法）
+
+**Section**:
+Mesh 中使用同一个 Material 的那部分 Cluster，带一个默认 Material。
+_Avoid_: Submesh, Primitive, Material slot
+
+**Texture**:
+一张图像连同它的色彩空间和 sampler 种类，驻留在某个 Texture Page 里，经 Texture Handle 被引用。
+_Avoid_: Image（图像只是像素）, Sprite（Sprite 是 Entity 上的绘制单位）
+
+**Texture Page**:
+存放 Texture 像素的一层固定尺寸存储；一层可以整层放一张 Texture，也可以打包多张图像（图集）。
+_Avoid_: Page（Page 是 ECS 的内存块）, Atlas, Layer
+
+**Texture Page Group**:
+格式、边长、mip 层数都相同的一组 Texture Page，在绑定上作为一个整体。
+_Avoid_: Texture array, Atlas group, Page set
+
+**Size Tier**:
+整层放置的 Texture 可取的固定边长之一；导入时图像被重采样到某一档。
+_Avoid_: Mip level, Texture size class, LOD
+
+**Texture Table**:
+GPU 上以 Texture Handle 为下标的表，每项记录 Texture 所在的 Texture Page Group、层、区域和 sampler 种类。
+_Avoid_: Descriptor table, Resource table（那是 T2 的 bindless 表）, Texture index
+
+**Scene Instance**:
+引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存。
+_Avoid_: Prefab instance, Nested scene, Model
