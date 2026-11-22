@@ -413,3 +413,41 @@ _Avoid_: Sorting group, Y-sort parent, Canvas group
 **Sorted Draw**:
 2D Render Path 中不经 Sprite Pool 绘制、必须在自己的 Sort Key 位置单独发起绘制的一项内容，例如 2D 网格、Spine 骨架、Live2D 模型。
 _Avoid_: Batch breaker, Custom draw, Render item
+
+### 物理
+
+**Physics World**:
+物理 Backend 根据 Rigid Body 和 Collider 建出的模拟状态，只在 App Thread 上；它是派生数据，不属于 World，不进 World Hash 和 Scene。
+_Avoid_: Physics scene, Space, PhysicsSystem（Jolt 里的同名类）
+
+**Rigid Body**:
+由物理 Backend 模拟的 Entity，种类是 static（不动）、dynamic（由模拟驱动）或 kinematic（由 gameplay 驱动，会推开别人但自己不受力）之一；2D 和 3D 各有一套组件。
+_Avoid_: Physics object, Actor, Body（单独使用时）
+
+**Collider**:
+Rigid Body 用来碰撞的形状，连同它的表面属性（摩擦、弹性、密度）和 Collision Layers。
+_Avoid_: Shape（形状只是 Collider 的一部分）, Hitbox, Fixture
+
+**Sensor**:
+只报告重叠开始与结束、不产生碰撞响应的 Collider。
+_Avoid_: Trigger, Area, Ghost
+
+**Collision Layers**:
+Collider 的成员位和过滤位；两个 Collider 都在对方的过滤位里时才会交互。与 Sorting Layer 无关。
+_Avoid_: Collision group, Physics layer, Category
+
+**Physics Step**:
+在一次 fixed update 迭代里把 Physics World 推进一个固定步长；前后各有一次 ECS 与 Physics World 之间的同步。
+_Avoid_: Physics tick, Simulate, Physics update
+
+**Teleport**:
+gameplay 或 agent 对 dynamic Rigid Body 的 Transform 所做的直接改写；它在下一次 Physics Step 之前原样生效，不经过模拟。
+_Avoid_: Warp, Set position, Reset
+
+**Physics Query**:
+对 Physics World 的射线、形状扫掠或重叠查询；看到的是最近一次 Physics Step 之后的状态，结果顺序确定。
+_Avoid_: Scene query, Raycast（只是其中一种）, Trace
+
+**Physics Interpolation**:
+在前后两次 Physics Step 的位姿之间、按 fixed update 剩余时间插出的显示用位姿；只改 GlobalTransform，不改 Transform，不影响 World Hash。
+_Avoid_: Smoothing, Extrapolation, Render transform
