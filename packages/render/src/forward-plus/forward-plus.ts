@@ -161,6 +161,20 @@ struct Varyings {
   @location(6) @interpolate(flat) material: u32,
 }
 
+/**
+ * A local normal in world space, unit length: through the inverse transpose of the world matrix,
+ * so it stays perpendicular to the surface under non-uniform scale.
+ */
+fn world_normal(n: vec3f, world: mat3x4f) -> vec3f {
+  // world[k].xyz is row k of the linear part; the cofactor rows are the crosses of the other two.
+  let r0 = world[0].xyz;
+  let r1 = world[1].xyz;
+  let r2 = world[2].xyz;
+  let cofactor = vec3f(dot(cross(r1, r2), n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
+  // The cofactor matrix is the inverse transpose times the determinant, whose sign a mirror flips.
+  return normalize(cofactor) * sign(dot(r0, cross(r1, r2)));
+}
+
 /** Corner \`vertex_index\` of visible Cluster \`instance_index\`; corners past its triangles collapse. */
 fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
   var out: Varyings;
@@ -174,8 +188,7 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   let world = vec4f(position(&geometry, deformed), 1.0) * inst.world;
   out.clip = clip_from_world * vec4f(world, 1.0);
   out.world = world;
-  // shortcut: normals go through the world matrix itself, right under uniform scale only; pass the inverse transpose once non-uniform scale shows.
-  out.normal = vec4f(normal(&geometry, deformed), 0.0) * inst.world;
+  out.normal = world_normal(normal(&geometry, deformed), inst.world);
   let t = tangent(&geometry, deformed);
   out.tangent = vec4f(vec4f(t.xyz, 0.0) * inst.world, t.w);
   out.uv = uv(&geometry, unchanged);
@@ -190,7 +203,7 @@ fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
   let entry = visible[first_visible() + instance_index];
   let inst = instances[entry.x];
   let v = inst.deform_vertex_base + cluster_vertex(&geometry, cluster(&geometry, entry.y), vertex_index);
-  return normalize((vec4f(outline_direction(&geometry, v), 0.0) * inst.world).xyz);
+  return world_normal(outline_direction(&geometry, v), inst.world);
 }
 
 fn surface_input(in: Varyings, front: bool) -> SurfaceInput {

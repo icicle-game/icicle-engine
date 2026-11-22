@@ -96,8 +96,11 @@ function clustered(
   };
 }
 
-/** A unit sphere of 24 rings by 32 segments, counter-clockwise from outside. */
-function sphere(): MeshData {
+/**
+ * A unit sphere of 24 rings by 32 segments, counter-clockwise from outside; `position` and
+ * `normal` map each point of the unit sphere to its vertex's position and normal.
+ */
+function sphere(position = (p: Vec3) => p, normal = (p: Vec3) => p): MeshData {
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -122,8 +125,19 @@ function sphere(): MeshData {
       indices.push(a, b, a + 1, a + 1, b, b + 1);
     }
   }
-  return clustered(positions, positions, uvs, indices);
+  const points = Array.from(
+    { length: positions.length / 3 },
+    (_, v) => positions.slice(3 * v, 3 * v + 3) as Vec3,
+  );
+  return clustered(points.flatMap(position), points.flatMap(normal), uvs, indices);
 }
+
+/** The squashed sphere: scaled by `scale` along its own axes, then turned by `yaw` about Y. */
+const squash = { at: [-0.7, 0.3, 2.3] as Vec3, scale: [0.75, 0.3, 0.5] as Vec3, yaw: 0.6 };
+const turn = ([x, y, z]: Vec3): Vec3 => {
+  const [c, s] = [Math.cos(squash.yaw), Math.sin(squash.yaw)];
+  return [c * x + s * z, y, -s * x + c * z];
+};
 
 /** A 12 m square floor at y = 0 facing +Y. */
 function floor(): MeshData {
@@ -189,8 +203,15 @@ function lookAt(eye: Vec3, at: Vec3): number[] {
 const width = 128;
 const height = 96;
 
-/** Two PBR spheres and an unlit one on a PBR floor, lit by the sun with its shadow. */
-async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
+/**
+ * Two PBR spheres, an unlit one and a squashed PBR one on a PBR floor, lit by the sun with its
+ * shadow. The squashed one is the unit sphere under a non-uniform world matrix, or with
+ * `baked`, an ellipsoid Mesh carrying its surface's own normals, placed without scale.
+ */
+async function renderScene(
+  tier: CapabilityTier,
+  squashed: "scaled" | "baked" = "scaled",
+): Promise<RgbaImage> {
   const session = await createGpuSession(navigator.gpu, { tier });
   const { device } = session;
   const geometry = new GeometryPool(session);
@@ -215,10 +236,12 @@ async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
   const ball = geometry.add(sphere());
   const ground = geometry.add(floor());
   let entity = 0;
-  const place = (mesh: typeof ball, at: Vec3, scale: number, slot: number) => {
+  /** Places `mesh` at `at`, scaled by `scale`, or transformed by it as a row-major 3x3 matrix. */
+  const place = (mesh: typeof ball, at: Vec3, scale: number | number[], slot: number) => {
+    const m = typeof scale === "number" ? [scale, 0, 0, 0, scale, 0, 0, 0, scale] : scale;
     const first = instances.allocate(++entity, 1);
     instances.write(first, {
-      world: [scale, 0, 0, at[0], 0, scale, 0, at[1], 0, 0, scale, at[2]],
+      world: [0, 1, 2].flatMap((r) => [...m.slice(3 * r, 3 * r + 3), at[r] as number]),
       bounds: mesh.bounds,
       firstCluster: mesh.sections[0]?.firstCluster ?? 0,
       clusterCount: mesh.sections[0]?.clusterCount ?? 0,
@@ -262,6 +285,31 @@ async function renderScene(tier: CapabilityTier): Promise<RgbaImage> {
     0.5,
     material({ shadingModel: "icicle.unlit@1", params: { baseColorFactor: [0.1, 0.6, 0.9, 1] } }),
   );
+  const green = material({
+    shadingModel: "icicle.pbr@1",
+    params: { baseColorFactor: [0.2, 0.7, 0.3, 1], metallicFactor: 0, roughnessFactor: 0.4 },
+  });
+  if (squashed === "scaled") {
+    // Column j of the matrix is axis j, scaled, then turned.
+    const columns = [0, 1, 2].map((j) =>
+      turn([0, 1, 2].map((i) => (i === j ? squash.scale[j] : 0)) as Vec3),
+    );
+    place(
+      ball,
+      squash.at,
+      [0, 1, 2].flatMap((r) => columns.map((c) => c[r] as number)),
+      green,
+    );
+  } else {
+    // The ellipsoid's normal at the image of unit point p is turn(p / scale), its surface's gradient.
+    const ellipsoid = geometry.add(
+      sphere(
+        (p) => turn(p.map((c, i) => c * (squash.scale[i] as number)) as Vec3),
+        (p) => turn(p.map((c, i) => c / (squash.scale[i] as number)) as Vec3),
+      ),
+    );
+    place(ellipsoid, squash.at, 1, green);
+  }
   forwardPlus.lighting = { ...forwardPlus.lighting, sunDirection: [0.5, 1, 0.4] };
 
   const target = device.createTexture({
@@ -334,8 +382,15 @@ test("a PBR scene renders as its Golden Image, the same at T1 and forced T0", as
 
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
   expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
-    /match|updated/,
+    /^(match|updated)$/,
   );
+});
+
+test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own normals", async () => {
+  const scaled = await renderScene("T1", "scaled");
+  const baked = await renderScene("T1", "baked");
+
+  expect(compareImages(scaled, baked, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
 });
 
 /** The adapter features that lift a GPU Session above each tier. */
@@ -519,6 +574,6 @@ test("the Destination 3D scene renders as its Golden Image, the same at T1 and f
   expect([t1Tier, t0Tier]).toEqual(["T1", "T0"]);
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
   expect((await expectGolden(t1, golden, { threshold: 0.05, ratio: 0.005 })).status).toMatch(
-    /match|updated/,
+    /^(match|updated)$/,
   );
 });
