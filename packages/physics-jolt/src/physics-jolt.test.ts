@@ -141,8 +141,21 @@ test("the Host picks the build, and the core budget less two, at most 15, picks 
   expect(await picked({ ...isolated, threads: false })).toEqual(["singlethread", 0]);
   expect(await picked(isolated, { build: "singlethread" })).toEqual(["singlethread", 0]);
   expect(await picked(isolated, { workerThreads: 2 })).toEqual(["multithread", 2]);
-  // Seven Wasm instances, four with a pthread pool each, take seconds on a busy two-core runner.
-}, 30_000);
+});
+
+test("an App started after another disposes reuses its Jolt instance, while Apps alive together get their own", async () => {
+  const jolt = (app: { world: World }) => (app.world.resource(JoltWorld) as JoltPhysics).jolt;
+  const first = await started(isolated);
+  const second = await started(isolated);
+  // Identity only: a diff of two Jolt modules exhausts the heap.
+  expect(jolt(second) === jolt(first)).toBe(false);
+  const firstJolt = jolt(first);
+  await first.dispose();
+  const third = await started(isolated);
+  expect(jolt(third) === firstJolt).toBe(true);
+  await second.dispose();
+  await third.dispose();
+});
 
 /** Whether the Physics World is simulating the Entity's body rather than letting it sleep. */
 function awake(world: World, e: Entity): boolean {

@@ -66,6 +66,7 @@ type JoltModule = typeof Jolt;
 /** What the official builds have that their types leave out. */
 type JoltExtras = {
   _webidl_malloc(bytes: number): number;
+  _webidl_free(pointer: number): void;
   configureWorkerScripts(url: string, params: unknown): void;
 };
 
@@ -159,6 +160,14 @@ const Backend: ObjectResource<State> = objectResource<State>("icicle.jolt.Jolt",
 /** The Physics World the Jolt Backend loaded at start. */
 export const JoltWorld: ObjectResource<JoltPhysics> = Backend;
 
+// Destroying a JoltInterface tears down its Wasm instance's global Factory, so an instance serves one
+// App at a time. A disposed App's instance goes to the next App: a multithread instance starts 16
+// pthreads that never exit, so a fresh one per App costs a second of CPU and leaks the threads.
+const idle: Record<JoltPhysics["build"], (JoltModule & JoltExtras)[]> = {
+  multithread: [],
+  singlethread: [],
+};
+
 const NO_BODY = 2 ** 32 - 1;
 /** The bits of a Jolt BodyID that are its index. */
 const INDEX = 0x7fffff;
@@ -236,12 +245,13 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     const multithread =
       config.build === "multithread" ||
       (config.build === "auto" && host.sharedMemory && host.threads);
-    const init = (
-      multithread
+    const build = multithread ? "multithread" : "singlethread";
+    const J =
+      idle[build].pop() ??
+      ((await (multithread
         ? await import("jolt-physics/wasm-multithread")
         : await import("jolt-physics/wasm")
-    ).default;
-    const J = (await init()) as JoltModule & JoltExtras;
+      ).default()) as JoltModule & JoltExtras);
     const workerThreads = !multithread
       ? 0
       : config.workerThreads === "auto"
@@ -305,7 +315,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       jolt: J,
       physicsSystem,
       bodyInterface: physicsSystem.GetBodyInterface(),
-      build: multithread ? "multithread" : "singlethread",
+      build,
       workerThreads,
       entityOf: (handle) => {
         const e = entities[handle & INDEX];
@@ -355,11 +365,14 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
   dispose({ world }) {
     const s = world.resource(Backend);
     if (!s) return;
-    const J = s.jolt;
+    const J = s.jolt as JoltModule & JoltExtras;
     for (const id of s.ids) if (id) J.destroy(id);
     for (const o of [s.active, s.created, s.r, s.q, s.v, s.w, s.joltInterface, s.contacts])
       J.destroy(o);
     J.destroy(s.activation);
+    J._webidl_free(s.collector.records);
+    J._webidl_free(s.collector.reports);
+    idle[s.build].push(J);
   },
 });
 
