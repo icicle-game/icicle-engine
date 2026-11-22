@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": ".tsbuild",
+    "types": ["@webgpu/types", "node"],
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact"
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../core" },
+    { "path": "../editor" },
+    { "path": "../host-browser" },
+    { "path": "../vite" }
+  ]
+}

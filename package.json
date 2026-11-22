@@ -23,6 +23,7 @@
     "typecheck": "tsc -b",
     "test": "vitest run --project unit --project gpu-node",
     "test:browser": "vitest run --project browser",
+    "test:electron": "vitest run --project electron",
     "verify": "pnpm check && pnpm typecheck && pnpm test && pnpm test:browser"
   },
   "devDependencies": {

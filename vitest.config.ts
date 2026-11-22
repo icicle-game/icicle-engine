@@ -27,7 +27,7 @@ const config: ViteUserConfig = defineConfig({
           name: "unit",
           environment: "node",
           include: ["packages/*/src/**/*.test.ts", "test/**/*.test.ts"],
-          exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts"],
+          exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts", "**/*.electron.test.ts"],
         },
       },
       {
@@ -67,6 +67,16 @@ const config: ViteUserConfig = defineConfig({
               runPhysicsPage,
             },
           },
+        },
+      },
+      {
+        test: {
+          name: "electron",
+          environment: "node",
+          include: ["packages/*/src/**/*.electron.test.ts"],
+          // Starting Electron and its first App Worker takes seconds on a cold machine.
+          hookTimeout: 60_000,
+          testTimeout: 30_000,
         },
       },
     ],

@@ -11,6 +11,8 @@
     { "path": "packages/cli" },
     { "path": "packages/importers" },
     { "path": "packages/vite" },
+    { "path": "packages/editor" },
+    { "path": "packages/editor-electron" },
     { "path": "examples/hello" },
     { "path": "test" }
   ]
