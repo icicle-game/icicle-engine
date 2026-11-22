@@ -6,6 +6,7 @@ import {
   CameraPlugin,
   camera2d,
   camera3d,
+  clipFromWorld,
   extractViews,
   type Projection,
   projectionMatrix,
@@ -152,4 +153,13 @@ test("a Camera naming an unknown Render Path fails extraction with both names", 
   expect(() => extractViews(app.world, { window: texture(4, 4), paths: [path2d] })).toThrow(
     `Camera ${e} runs Render Path "acme.missing", which is not registered`,
   );
+});
+
+test("clip from world undoes a moved, turned and scaled Camera before projecting", () => {
+  // Turned 90 degrees about z, at (5, 0, 0), twice as large: view +x points along world +y.
+  const transform = [0, -2, 0, 5, 2, 0, 0, 0, 0, 0, 2, 0];
+  const projection = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const m = clipFromWorld({ projection, transform });
+  expectNdc(ndc([...m], [5, 4, 0]), [2, 0, 0]);
+  expectNdc(ndc([...m], [3, 0, 6]), [0, 1, 3]);
 });

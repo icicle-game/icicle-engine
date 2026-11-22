@@ -121,3 +121,13 @@ test("Sprites draw by Sorting Layer, then order, then position on the layer's So
   expect(world.get(back, SortKey)).toEqual(sortKey(0, 0, -2));
   expect(drawn()).toEqual([first, back, front, ui]);
 });
+
+test("a Sprite of zero size takes its Texture's size in meters, scaled by its UV rectangle", async () => {
+  const { app, world, pool } = await started();
+  pool.textureSize = (texture) => (texture === 5 ? [3, 2] : [0, 0]);
+  const e = world.spawn([Sprite, { texture: 5, rect: [0, 0, 0.5, 1] }]);
+  const sized = world.spawn([Sprite, { texture: 5, size: [7, 7] }]);
+  app.step(0);
+  expect(record(pool, e)).toMatchObject({ size: [1.5, 2] });
+  expect(record(pool, sized)).toMatchObject({ size: [7, 7] });
+});

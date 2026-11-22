@@ -187,6 +187,35 @@ export function projectionMatrix(p: Readonly<Projection>, width: number, height:
   ];
 }
 
+/** Clip from world: the projection times the inverse of the Camera's affine world-from-view. */
+export function clipFromWorld({
+  projection: p,
+  transform: m,
+}: Pick<CameraView, "projection" | "transform">): Float32Array {
+  const [a, b, c, x, d, e, f, y, g, h, i, z] = m as unknown as Tuple<number, 12>;
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+  // Rows of the inverse rotation-scale.
+  const r = [
+    [e * i - f * h, c * h - b * i, b * f - c * e],
+    [f * g - d * i, a * i - c * g, c * d - a * f],
+    [d * h - e * g, b * g - a * h, a * e - b * d],
+  ].map((row) => row.map((v) => v / det)) as number[][];
+  const t = r.map(
+    (row) => -((row[0] as number) * x + (row[1] as number) * y + (row[2] as number) * z),
+  );
+  const view = (row: number, col: number): number =>
+    row === 3 ? Number(col === 3) : col === 3 ? (t[row] as number) : (r[row]?.[col] as number);
+  const out = new Float32Array(16);
+  for (let col = 0; col < 4; col++) {
+    for (let row = 0; row < 4; row++) {
+      let sum = 0;
+      for (let k = 0; k < 4; k++) sum += (p[4 * k + row] as number) * view(k, col);
+      out[4 * col + row] = sum;
+    }
+  }
+  return out;
+}
+
 /** One Camera's View this frame, as the render side keeps it after Extract. */
 export interface CameraView extends View {
   readonly camera: Entity;

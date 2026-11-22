@@ -35,8 +35,10 @@ import {
   write,
   zeroReadsAs,
 } from "@icicle-engine/core";
+import type { GpuSession } from "@icicle-engine/gpu";
 import { sortKey } from "../sprites/sort-key.ts";
 import { SortedSprites } from "../sprites/sorted-sprites.ts";
+import { uploadWords } from "../storage-words.ts";
 
 /** The Sort Key of the Entity's Sorting and position; derived each Step. */
 export const SortKey: Component<{ readonly hi: Field<number>; readonly lo: Field<number> }> =
@@ -133,6 +135,16 @@ const wordsOf = (buffer: ArrayBuffer): Words => ({
   i32: new Int32Array(buffer),
 });
 
+/** The Sprite Pool's GPU buffers; an upload may replace any of them. */
+export interface SpritePoolBuffers {
+  /** `spriteRecord`s by slot. */
+  readonly records: GPUBuffer;
+  /** The sorted slots, one u32 each. */
+  readonly sorted: GPUBuffer;
+  /** The segments, two u32 each: the first sorted index and the count. */
+  readonly segments: GPUBuffer;
+}
+
 /** The Sprite Pool on the CPU: one record per slot, and the slots in draw order. */
 export interface SpritePool {
   /** One `spriteRecord` per slot, by slot; a free slot's record is zero. */
@@ -140,17 +152,26 @@ export interface SpritePool {
   readonly sorted: SortedSprites;
   /** The Draw Bucket of a Sprite's Material, which decides where segments cut. */
   drawBucket: (material: number) => number;
+  /** A Texture Handle region's size in meters, its pixels over Pixels Per Unit; sizes zero-sized Sprites. */
+  textureSize: (texture: number) => readonly [number, number];
   slotOf(e: Entity): number | undefined;
   entityOf(slot: number): Entity | undefined;
+  /** Sends the records changed since the last upload, and the sorted slots and segments if they changed. */
+  upload(session: GpuSession): SpritePoolBuffers;
 }
 
 class Pool implements SpritePool {
   readonly sorted: SortedSprites = new SortedSprites();
   drawBucket: (material: number) => number = () => 0;
+  textureSize: (texture: number) => readonly [number, number] = () => [0, 0];
   readonly #slots = new Map<Entity, number>();
   readonly #entities: (Entity | undefined)[] = [];
   readonly #free: number[] = [];
   #words: Words = wordsOf(new ArrayBuffer(0));
+  readonly #dirty = new Set<number>();
+  readonly #before = new Uint32Array(recordWords);
+  #reordered = true;
+  #buffers: { -readonly [K in keyof SpritePoolBuffers]?: GPUBuffer } = {};
 
   get records(): Uint32Array {
     return this.#words.u32.subarray(0, this.#entities.length * recordWords);
@@ -184,6 +205,7 @@ class Pool implements SpritePool {
     this.#entities[slot] = undefined;
     this.#free.push(slot);
     this.records.fill(0, slot * recordWords, (slot + 1) * recordWords);
+    this.#dirty.add(slot);
     this.sorted.delete(slot);
   }
 
@@ -191,11 +213,57 @@ class Pool implements SpritePool {
     const slot = this.#slots.get(e);
     if (slot === undefined) return;
     const at = slot * recordWords;
+    this.#before.set(this.#words.u32.subarray(at, at + recordWords));
+    const [w, h] = sprite.size;
+    const [tw, th] = w === 0 && h === 0 ? this.textureSize(sprite.texture) : [0, 0];
+    const size = [w || tw * sprite.rect[2], h || th * sprite.rect[3]];
     for (const [name, field] of Object.entries(spriteRecord)) {
-      const value = name === "transform" ? transform : sprite[name as keyof Sprite];
+      const value =
+        name === "transform" ? transform : name === "size" ? size : sprite[name as keyof Sprite];
       field.write(this.#words, at + (offsets[name] as number) / 4, value);
     }
+    if (this.#before.some((word, i) => word !== this.#words.u32[at + i])) this.#dirty.add(slot);
     this.sorted.set(slot, key, this.drawBucket(sprite.material));
+  }
+
+  sort(): void {
+    if (this.sorted.update()) this.#reordered = true;
+  }
+
+  upload(session: GpuSession): SpritePoolBuffers {
+    const buffers = this.#buffers;
+    const records = this.records;
+    if (!buffers.records || buffers.records.size < records.byteLength) {
+      buffers.records?.destroy();
+      buffers.records = session.createBuffer({
+        label: "icicle.spritePool",
+        size: Math.max(16, this.#words.u32.byteLength),
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      for (let slot = 0; slot < this.#entities.length; slot++) this.#dirty.add(slot);
+    }
+    const dirty = [...this.#dirty].sort((a, b) => a - b);
+    for (let i = 0; i < dirty.length; ) {
+      const first = dirty[i] as number;
+      let end = first + 1;
+      while (dirty[++i] === end) end++;
+      const run = records.subarray(first * recordWords, end * recordWords);
+      session.device.queue.writeBuffer(buffers.records, first * recordWords * 4, run);
+    }
+    this.#dirty.clear();
+    if (this.#reordered || !buffers.sorted || !buffers.segments) {
+      const { slots, segments } = this.sorted;
+      buffers.sorted = uploadWords(
+        session,
+        "icicle.sortedSprites",
+        buffers.sorted,
+        new Uint32Array(slots),
+      );
+      const table = new Uint32Array(segments.flatMap((s) => [s.first, s.count]));
+      buffers.segments = uploadWords(session, "icicle.spriteSegments", buffers.segments, table);
+      this.#reordered = false;
+    }
+    return { records: buffers.records, sorted: buffers.sorted, segments: buffers.segments };
   }
 }
 
@@ -222,7 +290,7 @@ const extract: System = system(
     sprites.forEach((sprite, global, key, e) => {
       p.write(e, sprite, global.matrix, key);
     });
-    p.sorted.update();
+    p.sort();
   },
 );
 

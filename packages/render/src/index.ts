@@ -11,6 +11,7 @@ export {
   type CameraView,
   camera2d,
   camera3d,
+  clipFromWorld,
   extractViews,
   Projection,
   projectionMatrix,
@@ -33,6 +34,9 @@ export {
   SpritePool,
   spriteRecord,
 } from "./extract/sprites.ts";
+export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
+export { compositeFeature } from "./features/composite.ts";
+export { type Path2dOptions, path2d, path2dFeatures } from "./features/path-2d.ts";
 export {
   type Material,
   MaterialError,
