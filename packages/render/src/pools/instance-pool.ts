@@ -73,6 +73,11 @@ export class InstancePool {
     return this.#entities.length;
   }
 
+  /** Entities holding slots. */
+  get entities(): number {
+    return this.#slots.size;
+  }
+
   /** Clusters of every record together, by Material Table slot. */
   clustersByMaterial(): Map<number, number> {
     const sums = new Map<number, number>();
