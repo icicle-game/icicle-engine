@@ -78,6 +78,34 @@ test("a file an Importer claims loads as the Baked Data it imports, by the name 
   );
 });
 
+test("a failed load writes an error log record with the Asset Path, the Importer and why", async () => {
+  const app = await appWith({ "a.txt": "ab", "b.md": "x" }, upper);
+  await loaded(app, "game.text:a.txt#lines/9");
+  await loaded(app, "game.text:gone.md");
+  expect(app.log.read({ level: "warn" }).records).toEqual([
+    {
+      frame: 0,
+      level: "error",
+      source: "icicle.applyAssetLoads",
+      msg: 'Asset "game.text:a.txt#lines/9" failed to load: Importer "game.upper" made no Asset "a.txt#lines/9".',
+      data: {
+        ref: "game.text:a.txt#lines/9",
+        path: "a.txt#lines/9",
+        importer: "game.upper@1",
+        error: 'Importer "game.upper" made no Asset "a.txt#lines/9".',
+      },
+    },
+    {
+      frame: 1,
+      level: "error",
+      source: "icicle.applyAssetLoads",
+      msg: 'Asset "game.text:gone.md" failed to load: No file "gone.md".',
+      data: { ref: "game.text:gone.md", path: "gone.md", error: 'No file "gone.md".' },
+    },
+  ]);
+  expect(app.assets.info(1).importer).toBe("game.upper@1");
+});
+
 test("Import Settings come from the file's .import.json, and a reload imports with changed ones", async () => {
   const files = { "a.txt": "ab", "a.txt.import.json": '{ "suffix": "!" }' };
   const app = await appWith(files, upper);

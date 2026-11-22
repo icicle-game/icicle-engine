@@ -10,7 +10,7 @@ import {
 import { type Message, message } from "./message.ts";
 import { defineKind, type Kind, type Registry } from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
-import { resMut, type System, system, writeMessages } from "./system.ts";
+import { logger, resMut, type System, system, writeMessages } from "./system.ts";
 
 /** Refers to an Asset within one run; 0 refers to none. Persisted as the Asset's reference string. */
 export type AssetHandle = number;
@@ -233,7 +233,7 @@ interface Request {
   readonly entry: Entry;
   readonly generation: number;
   readonly reload: boolean;
-  outcome?: { data: unknown; imported: Imported } | { error: string };
+  outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
 export function createAssets(registry: Registry): AssetStore {
@@ -323,7 +323,11 @@ export function createAssets(registry: Registry): AssetStore {
         warnings.unshift(...(imported.warnings ?? []));
         r.outcome = { data, imported: { ...imported, ...(warnings.length > 0 && { warnings }) } };
       } catch (e) {
-        r.outcome = { error: e instanceof Error ? e.message : String(e) };
+        const importer = importerOf(entry.kind.id, entry.path.split("#", 1)[0] as string);
+        r.outcome = {
+          error: e instanceof Error ? e.message : String(e),
+          imported: importer ? { importer: `${importer.id}@${importer.version}` } : {},
+        };
       }
     })().then(() => {
       inflight.delete(done);
@@ -452,7 +456,7 @@ export function createAssets(registry: Registry): AssetStore {
             state: "failed",
             data: undefined,
             error: outcome.error,
-            imported: {},
+            imported: outcome.imported,
           });
           events.push({ asset: entry.handle, event: "failed" });
         } else {
@@ -487,8 +491,19 @@ export const AssetsResource: ObjectResource<AssetStore> = objectResource<AssetSt
 /** Runs first in each Step: finished loads take effect, in request order. */
 export const applyAssetLoads: System = system(
   "icicle.applyAssetLoads",
-  { assets: resMut(AssetsResource), events: writeMessages(AssetEvent) },
-  ({ assets, events }) => {
-    for (const e of assets.apply()) events.write(e);
+  { assets: resMut(AssetsResource), events: writeMessages(AssetEvent), log: logger() },
+  ({ assets, events, log }) => {
+    for (const e of assets.apply()) {
+      events.write(e);
+      if (e.event !== "failed") continue;
+      const { ref, importer, error = "" } = assets.info(e.asset);
+      const path = ref.slice(ref.indexOf(":") + 1);
+      log.error(`Asset "${ref}" failed to load: ${error}`, {
+        ref,
+        path,
+        ...(importer !== undefined && { importer }),
+        error,
+      });
+    }
   },
 );
