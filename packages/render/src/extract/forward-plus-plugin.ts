@@ -2,10 +2,15 @@ import {
   type AssetStore,
   AssetsResource,
   definePlugin,
+  Extract,
   type ObjectResource,
   objectResource,
   type Plugin,
   ResourceKind,
+  type System,
+  system,
+  Time,
+  world,
 } from "@icicle-engine/core";
 import type { ViewFeature } from "@icicle-engine/gpu";
 import {
@@ -37,6 +42,12 @@ export const ForwardPlus: ObjectResource<ForwardPlus> = objectResource<ForwardPl
   { state: false },
 );
 
+/** Hands forward+ the elapsed time of the Step it renders, for `icicle::frame::time()`. */
+const extractTime: System = system("icicle.forwardPlus.time", { world: world() }, ({ world }) => {
+  const forwardPlus = world.resource(ForwardPlus);
+  if (forwardPlus) forwardPlus.time = world.resource(Time).elapsed;
+});
+
 /**
  * The default 3D Render Path `icicle.forwardPlus`: its Shading Models, Material Passes and Render
  * Features, all Registry Entries. At start it makes the ForwardPlus Resource from every registered
@@ -58,7 +69,9 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
           world.resource(ForwardPlus)?.features.find((f) => f.id === id) as ViewFeature,
       });
     }
-    app.order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.opaque"] });
+    app
+      .order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.opaque"] })
+      .addSystems(Extract, [extractTime]);
   },
   start({ world, registry }) {
     const renderer = world.resource(Renderer);
