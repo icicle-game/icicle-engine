@@ -1,12 +1,12 @@
-import { f32, vec3f, vec4f } from "@icicle-engine/core";
+import { enumOf, f32, u32, vec3f, vec4f } from "@icicle-engine/core";
 import { param, texture } from "../materials/material-schema.ts";
 import { defineShadingModel, type ShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 
 /**
  * The engine's Shader Library `icicle`. `icicle::shading` holds the inputs a Shading Model
- * receives, `icicle::gi` the GI function, and `icicle::pbr`, `icicle::unlit` and
- * `icicle::position_only` the engine's Shading Models.
+ * receives, `icicle::gi` the GI function, `icicle::frame` the frame time, and `icicle::pbr`,
+ * `icicle::unlit`, `icicle::toon` and `icicle::position_only` the engine's Shading Models.
  */
 export const icicleLibrary: ShaderLibrary = {
   name: "icicle",
@@ -56,6 +56,19 @@ fn irradiance(dir: vec3f) -> vec3f {
 fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   sky = sky_color;
   ground = ground_color;
+}
+`,
+    "./frame.wesl": /* wgsl */ `
+var<private> elapsed: f32;
+
+/** Seconds summed over every Step's dt, not wall-clock time, so Headless runs repeat exactly. */
+fn time() -> f32 {
+  return elapsed;
+}
+
+/** Set by the Material Pass before it calls any Shading Model. */
+fn set_time(seconds: f32) {
+  elapsed = seconds;
 }
 `,
     "./pbr.wesl": /* wgsl */ `
@@ -165,6 +178,67 @@ fn coverage(p: Params, i: SurfaceInput) -> f32 {
   return surface(p, i).color.a;
 }
 `,
+    "./toon.wesl": /* wgsl */ `
+import icicle_toon_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+import icicle::gi::irradiance;
+import icicle_texture::sample;
+
+struct Surface {
+  base: vec3f,
+  alpha: f32,
+  shade: vec3f,
+  n: vec3f,
+  shading_shift: f32,
+  toony: f32,
+  receive_shadow: f32,
+  gi_equalization: f32,
+  emissive: vec3f,
+}
+
+fn texel(handle: u32, i: SurfaceInput) -> vec4f {
+  return sample(handle, i.uv0, i.uv0_ddx, i.uv0_ddy);
+}
+
+// MToon leaves vertex colors out.
+fn surface(p: Params, i: SurfaceInput) -> Surface {
+  let base = p.base_color_factor * texel(p.base_color_texture, i);
+  return Surface(
+    base.rgb,
+    base.a,
+    p.shade_color_factor * texel(p.shade_multiply_texture, i).rgb,
+    normalize(i.normal),
+    p.shading_shift_factor,
+    p.shading_toony_factor,
+    p.receive_shadow_factor,
+    p.gi_equalization_factor,
+    p.emissive_factor * texel(p.emissive_texture, i).rgb,
+  );
+}
+
+/** MToon's blend from shade to base color; shadow pulls it toward the shade color, not to black. */
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
+  let lo = -1.0 + s.toony;
+  // MToon's linearstep, kept finite when a toony of 1 closes the band.
+  let width = max(1.0 - s.toony - lo, 1e-5);
+  let lit = saturate((dot(s.n, l.direction) + s.shading_shift - lo) / width);
+  return mix(s.shade, s.base, lit * mix(1.0, l.shadow, s.receive_shadow)) * l.color;
+}
+
+/** GI blended toward the average of straight up and straight down, by giEqualizationFactor. */
+fn indirect(s: Surface, v: vec3f) -> vec3f {
+  let even = (irradiance(vec3f(0.0, 1.0, 0.0)) + irradiance(vec3f(0.0, -1.0, 0.0))) * 0.5;
+  return mix(irradiance(s.n), even, s.gi_equalization) * s.base;
+}
+
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
+  return vec4f(lit + s.emissive, s.alpha);
+}
+
+fn coverage(p: Params, i: SurfaceInput) -> f32 {
+  return p.base_color_factor.a * texel(p.base_color_texture, i).a;
+}
+`,
     "./position_only.wesl": /* wgsl */ `
 import icicle_position_only_params::Params;
 import icicle::shading::{SurfaceInput, LightSample};
@@ -226,6 +300,74 @@ export const unlitShadingModel: ShadingModel = defineShadingModel({
     baseColorTexture: texture,
   },
   functions: ["coverage"],
+});
+
+const later = { evaluated: false } as const;
+const color = { min: 0, max: 1, doc: "Linear RGB." };
+
+/**
+ * Toon shading as a superset of VRM MToon 1.0: MToon's params by MToon's names and defaults,
+ * plus the engine's extensions; params it does not evaluate yet are stored and validated.
+ */
+export const toonShadingModel: ShadingModel = defineShadingModel({
+  id: "icicle.toon",
+  version: 1,
+  shader: { library: icicleLibrary, module: "icicle::toon" },
+  schema: {
+    baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorTexture: texture,
+    normalTexture: param(texture, later),
+    normalTextureScale: param(f32, { default: 1, ...later }),
+    emissiveFactor: param(vec3f, { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
+    emissiveTexture: texture,
+    shadeColorFactor: param(vec3f, { default: [0, 0, 0], ...color }),
+    shadeMultiplyTexture: texture,
+    shadingShiftFactor: param(f32, { default: 0 }),
+    shadingShiftTexture: param(texture, later),
+    shadingShiftTextureScale: param(f32, { default: 1, ...later }),
+    shadingToonyFactor: param(f32, { default: 0.9, ...unit }),
+    rampTexture: param(texture, {
+      doc: "Replaces the shading blend per channel: mix(shade, base, ramp.rgb).",
+      ...later,
+    }),
+    rampRow: param(u32, { default: 0, doc: "The row of rampTexture to read.", ...later }),
+    receiveShadowFactor: param(f32, {
+      default: 1,
+      ...unit,
+      doc: "How far cast shadow pulls the surface to its shade color.",
+    }),
+    giEqualizationFactor: param(f32, { default: 0.9, ...unit }),
+    matcapFactor: param(vec3f, { default: [1, 1, 1], ...color, ...later }),
+    matcapTexture: param(texture, later),
+    parametricRimColorFactor: param(vec3f, { default: [0, 0, 0], ...color, ...later }),
+    parametricRimFresnelPowerFactor: param(f32, { default: 5, min: 0, ...later }),
+    parametricRimLiftFactor: param(f32, { default: 0, ...later }),
+    rimMultiplyTexture: param(texture, later),
+    rimLightingMixFactor: param(f32, { default: 1, ...unit, ...later }),
+    outlineWidthMode: param(enumOf("none", "worldCoordinates", "screenCoordinates"), {
+      default: "none",
+      doc: "worldCoordinates measures outlineWidthFactor in meters, screenCoordinates in screen heights.",
+      ...later,
+    }),
+    outlineWidthFactor: param(f32, { default: 0, min: 0, ...later }),
+    outlineWidthMultiplyTexture: param(texture, later),
+    outlineColorFactor: param(vec3f, { default: [0, 0, 0], ...color, ...later }),
+    outlineLightingMixFactor: param(f32, { default: 1, ...unit, ...later }),
+    uvAnimationMaskTexture: param(texture, later),
+    uvAnimationScrollXSpeedFactor: param(f32, { default: 0, ...later }),
+    uvAnimationScrollYSpeedFactor: param(f32, { default: 0, ...later }),
+    uvAnimationRotationSpeedFactor: param(f32, { default: 0, ...later }),
+    vertexColorMode: param(enumOf("ignore", "multiplyBase", "toonControl"), {
+      default: "ignore",
+      doc: "toonControl: R shifts the shading threshold (0 is always in shade), G scales the outline width.",
+      ...later,
+    }),
+    faceShadowTexture: param(texture, { doc: "A Face Shadow Map.", ...later }),
+    faceShadowSoftnessFactor: param(f32, { default: 0, min: 0, ...later }),
+  },
+  functions: ["coverage"],
+  participates: (pass, p) =>
+    pass !== "icicle.outline" || (p.outlineWidthMode !== "none" && p.outlineWidthFactor > 0),
 });
 
 /**

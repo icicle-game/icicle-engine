@@ -1,6 +1,12 @@
-import { type AssetKind, AssetKindKind, definePlugin, type Plugin } from "@icicle-engine/core";
+import {
+  type AssetKind,
+  AssetKindKind,
+  definePlugin,
+  type JsonObject,
+  type Plugin,
+} from "@icicle-engine/core";
 import { type Material, readMaterial } from "../materials/material.ts";
-import { baseOf, texture } from "../materials/material-schema.ts";
+import { baseOf, defaultOf, texture } from "../materials/material-schema.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
 import { type BakedTexture, decodeBakedTexture } from "../textures/baked-texture.ts";
@@ -34,9 +40,19 @@ export const MaterialAssetKind: AssetKind<Material> = {
       .map((e) => e.value);
     const material = readMaterial(JSON.parse(new TextDecoder().decode(bytes)), models);
     const model = models.find((m) => m.id === material.shadingModel);
+    const unevaluated: string[] = [];
     for (const [name, field] of Object.entries(model?.schema ?? {})) {
       const ref = material.params[name];
       if (baseOf(field) === texture && typeof ref === "string") ctx.load(ref);
+      const evaluated = (field.json["x-icicle"] as JsonObject | undefined)?.evaluated !== false;
+      if (!evaluated && JSON.stringify(ref) !== JSON.stringify(defaultOf(field))) {
+        unevaluated.push(`params.${name}`);
+      }
+    }
+    if (model && unevaluated.length > 0) {
+      ctx.warn(
+        `${model.id}@${model.version} does not evaluate ${unevaluated.join(", ")} yet; they are kept but change nothing.`,
+      );
     }
     return material;
   },

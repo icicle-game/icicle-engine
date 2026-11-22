@@ -245,6 +245,11 @@ export function zeroReadsAs<V>(base: Field<V>, fallback: NoInfer<V>): Field<V> {
   };
 }
 
+/** `base`, marked in its JSON Schema as a field Animation Clips may drive. */
+export function animatable<V>(base: Field<V>): Field<V> {
+  return { ...base, json: { ...base.json, "x-icicle": { animatable: true } } };
+}
+
 /** Lays the fields out in order as one WGSL host-shareable struct. */
 export function layoutOf(fields: Fields): Layout {
   const offsets: Record<string, number> = {};
