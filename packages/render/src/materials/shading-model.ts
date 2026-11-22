@@ -1,0 +1,104 @@
+import { defineKind, type Fields, type Kind, type Layout, layoutOf } from "@icicle-engine/core";
+import type { ShaderLibrary } from "../shaders/link-shader.ts";
+import {
+  baseOf,
+  type MaterialParams,
+  paramsLibrary,
+  snakeCase,
+  wgslTypeOf,
+} from "./material-schema.ts";
+
+export interface ShadingModelOptions<S extends Fields> {
+  /** `<namespace>.<name>`, e.g. `icicle.pbr`. */
+  readonly id: string;
+  /** Raised, with a params migration, whenever the Material Schema changes its layout. */
+  readonly version: number;
+  /** The module defining `surface`, `direct`, `indirect`, `resolve` and any optional shading functions. */
+  readonly shader: { readonly library: ShaderLibrary; readonly module: string };
+  readonly schema: S;
+  /** Boolean link conditions a Material picks values for; each combination is its own Shader Variant. */
+  readonly switches?: readonly string[];
+  /** Optional shading functions the module defines, such as `coverage` or `deform`. */
+  readonly functions?: readonly string[];
+  /** Whether a Material with these params takes part in a Material Pass; all do when left out. */
+  participates?(pass: string, params: MaterialParams<S>): boolean;
+}
+
+export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOptions<S> {
+  readonly switches: readonly string[];
+  readonly functions: readonly string[];
+  /** Where each param sits in the Material's record of the Material Table. */
+  readonly layout: Layout;
+  /** Generated `<id>_params` library; register it like any other Shader Library. */
+  readonly params: ShaderLibrary;
+}
+
+const maxSwitchCombinations = 8;
+
+/** Throws when the Material Schema holds a type a Material cannot store, or switches exceed the limit. */
+export function defineShadingModel<const S extends Fields>(
+  options: ShadingModelOptions<S>,
+): ShadingModel<S> {
+  const { id, schema, switches = [], functions = [] } = options;
+  const byWgslName = new Map<string, string>();
+  for (const [name, field] of Object.entries(schema)) {
+    if (!wgslTypeOf(field)) {
+      throw new Error(
+        `Param "${name}" of ${id} must be a scalar, vector, enum or texture field to fit a Material Schema.`,
+      );
+    }
+    const other = byWgslName.get(snakeCase(name));
+    if (other) {
+      throw new Error(
+        `Params "${other}" and "${name}" of ${id} both become "${snakeCase(name)}" in WGSL.`,
+      );
+    }
+    byWgslName.set(snakeCase(name), name);
+  }
+  if (2 ** switches.length > maxSwitchCombinations) {
+    throw new Error(
+      `${id} declares ${switches.length} switches, which make ${2 ** switches.length} combinations; at most ${maxSwitchCombinations} are allowed.`,
+    );
+  }
+  const layout = layoutOf(schema);
+  return { ...options, switches, functions, layout, params: paramsLibrary(id, schema, layout) };
+}
+
+/** Why `next` cannot shade the Materials written for `old`, or nothing when it can. */
+function replacementProblem(old: ShadingModel, next: ShadingModel): string | undefined {
+  const problems: string[] = [];
+  if (next.version !== old.version) {
+    problems.push(`it is version ${next.version}, not ${old.version}`);
+  }
+  for (const [name, field] of Object.entries(old.schema)) {
+    const replacement = next.schema[name];
+    if (!replacement) problems.push(`it lacks param "${name}"`);
+    else if (wgslTypeOf(replacement) !== wgslTypeOf(field)) {
+      problems.push(
+        `param "${name}" is ${wgslTypeOf(replacement)} instead of ${wgslTypeOf(field)}`,
+      );
+    } else if (JSON.stringify(baseOf(replacement).json) !== JSON.stringify(baseOf(field).json)) {
+      problems.push(`param "${name}" changes its enum values`);
+    }
+  }
+  for (const name of old.switches) {
+    if (!next.switches.includes(name)) problems.push(`it lacks switch "${name}"`);
+  }
+  for (const name of old.functions) {
+    if (!next.functions.includes(name)) problems.push(`it lacks shading function "${name}"`);
+  }
+  return problems.length > 0 ? problems.join("; ") : undefined;
+}
+
+/** Materials reference Shading Models by id, so one can be replaced but never disabled. */
+export const ShadingModelKind: Kind<ShadingModel> = defineKind<ShadingModel>(
+  "icicle.shadingModel",
+  {
+    verbs: ["add", "replace"],
+    check: ({ version }) =>
+      Number.isInteger(version) && version >= 1
+        ? undefined
+        : `its version must be a positive integer, not ${version}`,
+    checkReplace: replacementProblem,
+  },
+);

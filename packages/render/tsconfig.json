@@ -2,5 +2,5 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": ".tsbuild" },
   "include": ["src"],
-  "references": [{ "path": "../gpu" }]
+  "references": [{ "path": "../core" }, { "path": "../gpu" }]
 }

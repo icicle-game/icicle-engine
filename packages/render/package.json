@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@icicle-engine/core": "workspace:^",
     "@icicle-engine/gpu": "workspace:^",
     "wesl": "catalog:"
   },

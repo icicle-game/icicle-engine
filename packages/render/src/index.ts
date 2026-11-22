@@ -1,3 +1,24 @@
+export {
+  type Material,
+  MaterialError,
+  type MaterialIssue,
+  materialJsonSchema,
+  type RenderState,
+  readMaterial,
+} from "./materials/material.ts";
+export { drawBucket, type MaterialPass, MaterialPassKind } from "./materials/material-pass.ts";
+export {
+  type MaterialParams,
+  type ParamOptions,
+  param,
+  texture,
+} from "./materials/material-schema.ts";
+export {
+  defineShadingModel,
+  type ShadingModel,
+  ShadingModelKind,
+  type ShadingModelOptions,
+} from "./materials/shading-model.ts";
 export type {
   LinkedShader,
   ShaderLibrary,

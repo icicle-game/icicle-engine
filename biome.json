@@ -69,7 +69,8 @@
       "includes": [
         "packages/render/src/**",
         "!packages/render/src/extract/**",
-        "!packages/render/src/index.ts"
+        "!packages/render/src/index.ts",
+        "!**/*.test.ts"
       ],
       "linter": {
         "rules": {
@@ -78,7 +79,32 @@
               "level": "error",
               "options": {
                 "paths": {
-                  "@icicle-engine/core": "Render code reads the World only in Extract and the Plugin entry."
+                  "@icicle-engine/core": {
+                    "message": "Render code reads the World only in Extract and the Plugin entry; elsewhere it may use only the schema and Registry vocabulary of core.",
+                    "allowImportNames": [
+                      "defineKind",
+                      "enumOf",
+                      "f32",
+                      "Field",
+                      "Fields",
+                      "JsonObject",
+                      "JsonValue",
+                      "i32",
+                      "Kind",
+                      "Layout",
+                      "layoutOf",
+                      "u32",
+                      "vec2f",
+                      "vec2i",
+                      "vec2u",
+                      "vec3f",
+                      "vec3i",
+                      "vec3u",
+                      "vec4f",
+                      "vec4i",
+                      "vec4u"
+                    ]
+                  }
                 }
               }
             }
