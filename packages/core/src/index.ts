@@ -166,6 +166,13 @@ export {
 } from "./system.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
 export {
+  angle2d,
+  GlobalTransform,
+  Transform,
+  TransformPlugin,
+  transform2d,
+} from "./transform.ts";
+export {
   type Archetype,
   type Chunk,
   type Column,
