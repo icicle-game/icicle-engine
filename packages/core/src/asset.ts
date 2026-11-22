@@ -1,4 +1,5 @@
 import { enumOf, type Field, u32 } from "./component.ts";
+import { claimedImporters, type Importer, importAsset } from "./importer.ts";
 import { type Message, message } from "./message.ts";
 import { defineKind, type Kind, type Registry } from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
@@ -177,6 +178,7 @@ export function createAssets(registry: Registry): AssetStore {
       .map((e) => e.value);
   const kinds = new Map(enabled(AssetKindKind).map((k) => [k.id, k]));
   const sources = enabled(AssetSourceKind).sort((a, b) => b.prefix.length - a.prefix.length);
+  const importers = claimedImporters(registry);
   const entries: Entry[] = [];
   const byRef = new Map<string, Entry>();
   const requests: Request[] = [];
@@ -196,6 +198,27 @@ export function createAssets(registry: Registry): AssetStore {
     if (!source) throw new Error(`No Asset Source mounts "${file}".`);
     return source.read(file.slice(source.prefix.length));
   };
+  const importerOf = (kind: string, file: string): Importer<unknown> | undefined => {
+    let found: Importer<unknown> | undefined;
+    let longest = 0;
+    for (const i of importers) {
+      if (!i.produces.includes(kind)) continue;
+      for (const ext of i.extensions) {
+        if (file.endsWith(ext) && ext.length > longest) [found, longest] = [i, ext.length];
+      }
+    }
+    return found;
+  };
+  // shortcut: each Asset of a file imports the whole file again; share one import per file when sprite sheets get large.
+  const baked = async (entry: Entry): Promise<Uint8Array> => {
+    const [file, name = ""] = entry.path.split("#") as [string, string?];
+    const importer = importerOf(entry.kind.id, file);
+    if (!importer) return read(file);
+    const { assets } = await importAsset(importer, file, (path) => read(assetPath(path)));
+    const data = assets[name];
+    if (!data) throw new Error(`Importer "${importer.id}" made no Asset "${entry.path}".`);
+    return data;
+  };
   const request = (entry: Entry, reload: boolean): void => {
     entry.generation++;
     if (entry.state === "released") entry.state = "loading";
@@ -204,7 +227,7 @@ export function createAssets(registry: Registry): AssetStore {
     const ctx: AssetContext = { path: entry.path, load: (ref) => store.load(ref) };
     const done: Promise<void> = (async () => {
       try {
-        r.outcome = { data: await entry.kind.decode(await read(entry.path), ctx) };
+        r.outcome = { data: await entry.kind.decode(await baked(entry), ctx) };
       } catch (e) {
         r.outcome = { error: e instanceof Error ? e.message : String(e) };
       }

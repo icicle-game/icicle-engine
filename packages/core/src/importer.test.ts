@@ -1,0 +1,151 @@
+import { expect, test } from "vitest";
+import { createApp } from "./app.ts";
+import { type AssetKind, AssetKindKind, AssetSourceKind, memoryAssetSource } from "./asset.ts";
+import { type Importer, ImporterKind, importAsset } from "./importer.ts";
+import { definePlugin } from "./plugin.ts";
+import { schema } from "./schema.ts";
+
+const text: AssetKind<string> = {
+  id: "game.text",
+  decode: (bytes) => new TextDecoder().decode(bytes),
+};
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const utf8Text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+/** Upper-cases a text file; `#lines/<i>` is its line i. */
+const upper: Importer<{ suffix: string }> = {
+  id: "game.upper",
+  version: 1,
+  extensions: [".txt"],
+  produces: ["game.text"],
+  settings: schema.object({ suffix: schema.string() }),
+  defaults: { suffix: "" },
+  async import(ctx) {
+    const lines = utf8Text(await ctx.read(ctx.path))
+      .toUpperCase()
+      .split("\n");
+    const assets: Record<string, Uint8Array> = { "": utf8(lines.join("\n") + ctx.settings.suffix) };
+    for (const [i, line] of lines.entries()) assets[`lines/${i}`] = utf8(line);
+    return assets;
+  },
+};
+
+async function appWith(files: Record<string, string>, ...importers: Importer[]) {
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(AssetSourceKind, memoryAssetSource("game.files", files));
+      app.add(AssetKindKind, text);
+      for (const i of importers) app.add(ImporterKind, i);
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  return app;
+}
+
+async function loaded(app: Awaited<ReturnType<typeof appWith>>, ref: string) {
+  const handle = app.assets.load(ref);
+  await app.assets.settled();
+  app.step(0);
+  return app.assets.info(handle).state === "ready"
+    ? app.assets.get(handle)
+    : app.assets.info(handle).error;
+}
+
+test("a file an Importer claims loads as the Baked Data it imports, by the name after #", async () => {
+  const app = await appWith({ "a.txt": "ab\ncd", "a.md": "ab" }, upper);
+  expect(await loaded(app, "game.text:a.txt")).toBe("AB\nCD");
+  expect(await loaded(app, "game.text:a.txt#lines/1")).toBe("CD");
+  expect(await loaded(app, "game.text:a.md")).toBe("ab");
+  expect(await loaded(app, "game.text:a.txt#lines/9")).toBe(
+    'Importer "game.upper" made no Asset "a.txt#lines/9".',
+  );
+});
+
+test("Import Settings come from the file's .import.json, and a reload imports with changed ones", async () => {
+  const files: Record<string, string> = { "a.txt": "ab", "a.txt.import.json": '{ "suffix": "!" }' };
+  const app = await appWith(files, upper);
+  expect(await loaded(app, "game.text:a.txt")).toBe("AB!");
+
+  files["a.txt.import.json"] = '{ "importer": "game.upper@1", "suffix": "?" }';
+  const a = app.assets.reload("game.text:a.txt");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(a)).toBe("AB?");
+});
+
+test("the import key changes with the Importer version, the Import Settings and every file read", async () => {
+  const files: Record<string, string> = { "a.txt": "ab", "b.txt": "x" };
+  const withDep: Importer<{ suffix: string }> = {
+    ...upper,
+    async import(ctx) {
+      const [a, b] = await Promise.all([ctx.read(ctx.path), ctx.read("b.txt")]);
+      return { "": new Uint8Array([...a, ...b]) };
+    },
+  };
+  const source = memoryAssetSource("game.files", files);
+  const run = (importer = withDep) => importAsset(importer, "a.txt", source.read);
+  const first = await run();
+  expect(first.reads).toEqual(["a.txt", "b.txt"]);
+  expect((await run()).key).toBe(first.key);
+
+  expect((await run({ ...withDep, version: 2 })).key).not.toBe(first.key);
+  files["b.txt"] = "y";
+  const depChanged = await run();
+  expect(depChanged.key).not.toBe(first.key);
+  files["a.txt.import.json"] = '{ "suffix": "" }';
+  expect((await run()).key).toBe(depChanged.key);
+  files["a.txt.import.json"] = '{ "suffix": "!" }';
+  expect((await run()).key).not.toBe(depChanged.key);
+});
+
+const lower: Importer<{ suffix: string }> = {
+  ...upper,
+  id: "acme.lower",
+  async import(ctx) {
+    return { "": utf8(utf8Text(await ctx.read(ctx.path)).toLowerCase()) };
+  },
+};
+const game = definePlugin({
+  name: "game",
+  build(app) {
+    app.add(AssetSourceKind, memoryAssetSource("game.files", { "a.txt": "aB" }));
+    app.add(AssetKindKind, text).add(ImporterKind, upper);
+  },
+});
+
+test("two Plugins that do not require each other cannot claim one extension", () => {
+  const acme = definePlugin({ name: "acme", build: (app) => app.add(ImporterKind, lower) });
+  expect(() => createApp({ plugins: [game, acme] })).toThrow(
+    'Importers "game.upper" (Plugin "game") and "acme.lower" (Plugin "acme") both claim ".txt".',
+  );
+});
+
+test("an outer Plugin replaces an Importer, but only with one producing the same Asset Kinds", async () => {
+  const outer = (value: Importer<{ suffix: string }>) =>
+    definePlugin({
+      name: "acme",
+      requires: [game],
+      build: (app) => app.replace(ImporterKind, "game.upper", value),
+    });
+  const app = createApp({ plugins: [outer(lower)] });
+  await app.start();
+  const a = app.assets.load("game.text:a.txt");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(a)).toBe("ab");
+
+  expect(() => createApp({ plugins: [outer({ ...lower, produces: ["acme.text"] })] })).toThrow(
+    "it must produce the same Asset Kinds (game.text)",
+  );
+});
+
+test.each([
+  ['{ "suffix": 1 }', 'Import Settings of "a.txt" are invalid: suffix must be a string.'],
+  ['{ "sufix": "" }', 'Import Settings of "a.txt" are invalid: sufix is not a known property.'],
+  ["{", '"a.txt.import.json" is not JSON'],
+])("Import Settings %s fail the load", async (json, message) => {
+  const app = await appWith({ "a.txt": "ab", "a.txt.import.json": json }, upper);
+  expect(await loaded(app, "game.text:a.txt")).toContain(message);
+});

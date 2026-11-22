@@ -69,6 +69,13 @@ export {
 } from "./component.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {
+  type ImportContext,
+  type Importer,
+  ImporterKind,
+  type ImportResult,
+  importAsset,
+} from "./importer.ts";
+export {
   type Connection,
   type Effect,
   type InspectionMethod,
