@@ -99,10 +99,16 @@ function compose(a: readonly number[], b: readonly number[]): number[] {
 const propagate: System = system(
   "icicle.transform.propagate",
   {
-    transforms: query([read(Transform), write(GlobalTransform), opt(ChildOf)]),
+    // Only `get` reaches this write Query, so only the Chunks of placed Entities count as changed.
+    transforms: query([read(Transform), write(GlobalTransform)]),
+    nodes: query([read(GlobalTransform), opt(ChildOf)], { with: [Transform] }),
+    moved: query([read(Transform)], { changed: [Transform] }),
+    reparented: query([read(ChildOf)], { with: [Transform], changed: [ChildOf] }),
+    // An Entity that lost its Transform keeps its GlobalTransform, freshly copied on the move.
+    orphaning: query([read(GlobalTransform)], { without: [Transform], changed: [GlobalTransform] }),
     hierarchy: res(Hierarchy),
   },
-  ({ transforms, hierarchy }) => {
+  ({ transforms, nodes, moved, reparented, orphaning, hierarchy }) => {
     // Children compose with the parent's stored f32 matrix, so a subtree recomputed later agrees.
     const place = (e: Entity, parent?: readonly number[]): void => {
       const row = transforms.get(e);
@@ -112,10 +118,30 @@ const propagate: System = system(
       const matrix = g.matrix;
       for (const child of hierarchy.children(e)) place(child, matrix);
     };
-    // A root has no parent with a Transform.
-    transforms.forEach((_, __, childOf, e) => {
-      if (!(childOf && transforms.get(childOf.parent))) place(e);
-    });
+    // The parent when it has a Transform; otherwise e is a root.
+    const parentOf = (e: Entity): Entity | undefined => {
+      const parent = nodes.get(e)?.[1]?.parent;
+      return parent !== undefined && nodes.get(parent) ? parent : undefined;
+    };
+    const dirty = new Set<Entity>();
+    for (const q of [moved, reparented]) {
+      for (const chunk of q.chunks()) {
+        for (let i = 0; i < chunk.length; i++) dirty.add(chunk.entities[i] as Entity);
+      }
+    }
+    for (const chunk of orphaning.chunks()) {
+      for (let i = 0; i < chunk.length; i++) {
+        for (const child of hierarchy.children(chunk.entities[i] as Entity)) dirty.add(child);
+      }
+    }
+    // Place each subtree once, from its topmost dirty Entity.
+    for (const e of dirty) {
+      const parent = parentOf(e);
+      let a = parent;
+      while (a !== undefined && !dirty.has(a)) a = parentOf(a);
+      if (a === undefined)
+        place(e, parent === undefined ? undefined : nodes.get(parent)?.[0].matrix);
+    }
   },
 );
 

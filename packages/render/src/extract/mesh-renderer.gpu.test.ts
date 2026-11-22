@@ -3,10 +3,9 @@ import {
   createApp,
   definePlugin,
   type Entity,
-  GlobalTransform,
   query,
-  SystemKind,
   system,
+  Transform,
   type Tuple,
   tag,
   Update,
@@ -35,20 +34,15 @@ const mesh = (sections: number): MeshData => ({
 const Red = tag("acme.Red");
 const Blue = tag("acme.Blue");
 let moving: Entity | undefined;
-const move = system("acme.move", { q: query([write(GlobalTransform)]) }, ({ q }) => {
+const move = system("acme.move", { q: query([write(Transform)]) }, ({ q }) => {
   const row = moving === undefined ? undefined : q.get(moving);
-  if (row) row[0].matrix = [1, 0, 0, 9, 0, 1, 0, 9, 0, 0, 1, 9];
+  if (row) row[0].translation = [9, 9, 9];
 });
 const TestPlugin = definePlugin({
   name: "acme.test",
   requires: [MeshRendererPlugin],
   build(app) {
-    app
-      .add(ComponentKind, Red)
-      .add(ComponentKind, Blue)
-      // Propagation writes every GlobalTransform each Step; only `move` writes them here.
-      .disable(SystemKind, "icicle.transform.propagate")
-      .addSystems(Update, [move]);
+    app.add(ComponentKind, Red).add(ComponentKind, Blue).addSystems(Update, [move]);
   },
 });
 
@@ -94,7 +88,7 @@ test("Extract keeps each Entity's slots, reuses freed ones, and uploads only cha
   const spawn = (handle: number, material: number, x: number, color: typeof Red) =>
     world.spawn(
       [MeshRenderer, { mesh: handle, material }],
-      [GlobalTransform, { matrix: at(x) }],
+      [Transform, { translation: [x, 0, 0] }],
       [color],
     );
   const a = spawn(1, 1, 1, Red);
@@ -104,14 +98,20 @@ test("Extract keeps each Entity's slots, reuses freed ones, and uploads only cha
   app.step(0);
   expect([0, 1, 2, 3, 4].map((s) => instances.entityOf(s))).toEqual([a, b, b, c, d]);
 
-  // `a` and `d` share a Chunk, so moving `a` uploads both and nothing else.
   const writes = vi.spyOn(session.device.queue, "writeBuffer");
+  const uploaded = () => {
+    const bytes = writes.mock.calls.reduce((n, call) => n + (call[2] as Uint32Array).byteLength, 0);
+    writes.mockClear();
+    return bytes;
+  };
+  // A still scene uploads nothing, Transform propagation included.
+  app.step(0);
+  expect(uploaded()).toBe(0);
+  // `a` and `d` share a Chunk, so moving `a` uploads both and nothing else.
   moving = a;
   app.step(0);
   moving = undefined;
-  expect(writes.mock.calls.reduce((n, call) => n + (call[2] as Uint32Array).byteLength, 0)).toBe(
-    2 * 96,
-  );
+  expect(uploaded()).toBe(2 * 96);
 
   world.despawn(b);
   const e = spawn(1, 5, 5, Blue);
