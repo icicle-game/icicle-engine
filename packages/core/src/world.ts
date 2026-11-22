@@ -74,12 +74,18 @@ interface Info {
 
 interface Page {
   readonly buffer: ArrayBuffer;
+  /** Bytes below it have been handed out. */
   top: number;
+  /** Offsets of returned Chunks, by byte size. */
+  readonly free: Map<number, number[]>;
 }
 
 interface ChunkData extends Chunk {
   length: number;
+  /** Its slot in the location table's Chunk column. */
   readonly id: number;
+  readonly page: Page;
+  readonly offset: number;
   /** By Archetype slot. */
   readonly columns: readonly (Column | undefined)[];
   readonly objects: readonly (unknown[] | undefined)[];
@@ -121,14 +127,21 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const pages: Page[] = [];
+  // shortcut: only a returned Chunk of the same byte size is reused; coalesce free space if Pages fragment.
   const allocate = (bytes: number): [Page, number] => {
     for (const page of pages) {
+      const reused = page.free.get(bytes)?.pop();
+      if (reused !== undefined) return [page, reused];
       if (page.top + bytes <= page.buffer.byteLength) {
         page.top += bytes;
         return [page, page.top - bytes];
       }
     }
-    const page = { buffer: new ArrayBuffer(Math.max(pageBytes, bytes)), top: bytes };
+    const page = {
+      buffer: new ArrayBuffer(Math.max(pageBytes, bytes)),
+      top: bytes,
+      free: new Map(),
+    };
     pages.push(page);
     return [page, 0];
   };
@@ -154,6 +167,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
 
   const chunkTable: ChunkData[] = [];
+  const freeChunkIds: number[] = [];
   const archetypes: ArchetypeData[] = [];
   const byKey = new Map<string, ArchetypeData>();
   const archetypeOf = (members: readonly Info[]): ArchetypeData => {
@@ -204,7 +218,9 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     );
     const chunk: ChunkData = {
       length: 0,
-      id: chunkTable.length,
+      id: freeChunkIds.pop() ?? chunkTable.length,
+      page,
+      offset,
       entities: new Float64Array(buffer, offset, rows),
       columns,
       objects,
@@ -213,7 +229,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         return slot === undefined ? undefined : columns[slot];
       },
     };
-    chunkTable.push(chunk);
+    chunkTable[chunk.id] = chunk;
     archetype.chunks.push(chunk);
     return chunk;
   };
@@ -297,6 +313,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       words.set([chunk.id, row], at + 2);
     }
     for (const objects of tail.objects) if (objects) objects[tailRow] = undefined;
+    if (tail.length > 0) return;
+    archetype.chunks.pop();
+    freeChunkIds.push(tail.id);
+    const { free } = tail.page;
+    if (!free.get(archetype.bytes)?.push(tail.offset)) free.set(archetype.bytes, [tail.offset]);
   };
 
   const move = (e: Entity, from: Row, to: ArchetypeData): Row => {

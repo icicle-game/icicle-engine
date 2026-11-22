@@ -4,6 +4,7 @@ import {
   array,
   ComponentKind,
   component,
+  type Entity,
   entity,
   enumOf,
   f32,
@@ -15,7 +16,7 @@ import {
   vec3f,
 } from "./component.ts";
 import { createRegistryBuilder } from "./registry.ts";
-import { createWorld } from "./world.ts";
+import { type Archetype, createWorld, type World } from "./world.ts";
 
 function registryOf(...components: AnyComponent[]) {
   const builder = createRegistryBuilder();
@@ -118,4 +119,29 @@ test("an index whose generation runs out is retired instead of reused", () => {
   expect(e).toBe((2 ** 21 - 1) * 2 ** 32);
   world.despawn(e);
   expect(world.spawn()).toBe(1);
+});
+
+const rowsOf = (world: World) =>
+  world.archetypes.map((a) => a.chunks.map((c) => [...c.entities.subarray(0, c.length)]));
+
+test("the last row fills a hole, and a Chunk that empties goes back to its Page for the next Chunk", () => {
+  const world = createWorld(registryOf(Velocity), { chunkRows: 4 });
+  const [e0, e1, e2, e3, e4] = Array.from({ length: 5 }, () => world.spawn([Velocity])) as [
+    Entity,
+    Entity,
+    Entity,
+    Entity,
+    Entity,
+  ];
+  const [archetype] = world.archetypes as [Archetype];
+  const freed = archetype.chunks[1]?.entities as Float64Array;
+  expect(rowsOf(world)).toEqual([[[e0, e1, e2, e3], [e4]]]);
+
+  world.despawn(e1);
+  expect(rowsOf(world)).toEqual([[[e0, e4, e2, e3]]]);
+
+  const e5 = world.spawn([Velocity]);
+  expect(rowsOf(world)).toEqual([[[e0, e4, e2, e3], [e5]]]);
+  const reused = archetype.chunks[1]?.entities as Float64Array;
+  expect([reused.buffer, reused.byteOffset]).toEqual([freed.buffer, freed.byteOffset]);
 });
