@@ -43,6 +43,7 @@ export {
   SpritePool,
   spriteRecord,
 } from "./extract/sprites.ts";
+export { ToonFace, ToonLight, ToonPlugin } from "./extract/toon-plugin.ts";
 export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
 export { compositeFeature } from "./features/composite.ts";
 export {
@@ -71,6 +72,7 @@ export {
   icicleLibrary,
   pbrShadingModel,
   positionOnlyShadingModel,
+  toonShadingModel,
   unlitShadingModel,
 } from "./forward-plus/shading-models.ts";
 export {

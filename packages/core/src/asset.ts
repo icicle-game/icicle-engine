@@ -16,6 +16,8 @@ export interface AssetContext {
   readonly path: string;
   /** Requests an Asset this one depends on; `settled()` waits for it too. */
   load(ref: string): AssetHandle;
+  /** Records what the decode lost or approximated, listed with the Asset's import warnings. */
+  warn(message: string): void;
   /** The App's Registry, e.g. for the Shading Models a Material names. */
   readonly registry: Registry;
 }
@@ -261,11 +263,19 @@ export function createAssets(registry: Registry): AssetStore {
     if (entry.state === "released") entry.state = "loading";
     const r: Request = { entry, generation: entry.generation, reload };
     requests.push(r);
-    const ctx: AssetContext = { path: entry.path, load: (ref) => store.load(ref), registry };
+    const warnings: string[] = [];
+    const ctx: AssetContext = {
+      path: entry.path,
+      load: (ref) => store.load(ref),
+      warn: (message) => void warnings.push(message),
+      registry,
+    };
     const done: Promise<void> = (async () => {
       try {
         const [bytes, imported] = await baked(entry);
-        r.outcome = { data: await entry.kind.decode(bytes, ctx), imported };
+        const data = await entry.kind.decode(bytes, ctx);
+        warnings.unshift(...(imported.warnings ?? []));
+        r.outcome = { data, imported: { ...imported, ...(warnings.length > 0 && { warnings }) } };
       } catch (e) {
         r.outcome = { error: e instanceof Error ? e.message : String(e) };
       }

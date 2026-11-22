@@ -20,6 +20,7 @@ export {
 export type { Commands } from "./commands.ts";
 export {
   type AnyComponent,
+  animatable,
   array,
   type Component,
   ComponentKind,

@@ -291,6 +291,27 @@ test("a failed load reports why, at the start of a Step", async () => {
   expect(events).toEqual(["failed 1"]);
 });
 
+test("what a decode warns about shows in the Asset's info, once per load", async () => {
+  const shouty: AssetKind<string> = {
+    id: "game.shouty",
+    decode: (bytes, ctx) => {
+      ctx.warn("shouting is not supported; read as is.");
+      return new TextDecoder().decode(bytes);
+    },
+  };
+  const { app, assets } = await appWith(memoryAssetSource("game.files", { "a.txt": "HI" }), shouty);
+  const a = assets.load("game.shouty:a.txt");
+  const plain = assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+  assets.reload("game.shouty:a.txt");
+  await assets.settled();
+  app.step(0);
+
+  expect(assets.info(a).warnings).toEqual(["shouting is not supported; read as is."]);
+  expect(assets.info(plain)).not.toHaveProperty("warnings");
+});
+
 test("reload replaces the data in place under the same Handle", async () => {
   const files: Record<string, string> = { "a.txt": "old" };
   const { app, assets, events } = await appWith({
