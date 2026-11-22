@@ -11,6 +11,7 @@ import {
   type Access,
   accessOf,
   conflicts,
+  type EditPolicy,
   type System,
   SystemKind,
   SystemSetKind,
@@ -19,6 +20,8 @@ import {
 /** A named group of Systems that a Step runs as a whole, zero or more times. */
 export interface Schedule {
   readonly id: string;
+  /** Whether its Systems run in Edit Mode unless they say otherwise; `run` when unset. */
+  readonly edit?: EditPolicy;
 }
 
 /** Plugins add Schedules and anchor them into the Step's main sequence. */
@@ -60,6 +63,8 @@ export interface FrozenSystem {
   /** Disabled Systems keep their slot so constraints through them still hold, but never run. */
   readonly enabled: boolean;
   readonly access: Access;
+  /** Whether it runs in Edit Mode. */
+  readonly edit: EditPolicy;
 }
 
 export interface FrozenSchedule {
@@ -85,6 +90,8 @@ export interface ScheduleReport {
       readonly write: readonly string[];
       readonly exclusive: boolean;
       readonly pinned: boolean;
+      /** Whether it runs in Edit Mode. */
+      readonly edit: EditPolicy;
     }[];
     /** Pairs of enabled Systems whose Access conflicts; they run one after the other in linear order. */
     readonly conflicts: readonly (readonly [string, string])[];
@@ -148,7 +155,8 @@ export function buildSchedules(
 
   const schedules: FrozenSchedule[] = [];
   const report: ScheduleReport["schedules"][number][] = [];
-  for (const id of main.order.map((i) => scheduleIds[i] as string)) {
+  for (const i of main.order) {
+    const { id, value: schedule } = scheduleEntries[i] as Entry<Schedule>;
     const members = systems.filter((e) => placements.get(e.id)?.schedule === id);
     const setsOf = (e: Entry<System>) => placements.get(e.id)?.sets ?? [];
     const inSet = (set: string) => members.flatMap((e, i) => (setsOf(e).includes(set) ? [i] : []));
@@ -176,6 +184,7 @@ export function buildSchedules(
         entry,
         enabled: entry.enabled && setsOf(entry).every((s) => sets.get(s)?.enabled !== false),
         access: id === Extract ? { ...access, pinned: true } : access,
+        edit: entry.value.edit ?? schedule.edit ?? "run",
       };
     });
     const reach = reachability(members.length, graph);
@@ -205,7 +214,7 @@ export function buildSchedules(
     schedules.push({ id, systems: frozen });
     report.push({
       id,
-      systems: frozen.map(({ entry, enabled, access }) => ({
+      systems: frozen.map(({ entry, enabled, access, edit }) => ({
         id: entry.id,
         plugin: entry.plugin,
         overriddenBy: entry.overriddenBy,
@@ -214,6 +223,7 @@ export function buildSchedules(
         before: entry.before,
         after: entry.after,
         ...access,
+        edit,
       })),
       conflicts: pairs,
       ambiguities: ambiguous,

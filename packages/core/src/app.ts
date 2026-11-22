@@ -26,6 +26,7 @@ import {
   ScheduleKind,
   type ScheduleReport,
   Startup,
+  Update,
 } from "./schedule.ts";
 import { bindParams, resourceCursor, SystemKind } from "./system.ts";
 import { FixedTime, Rng, Time } from "./time.ts";
@@ -43,7 +44,12 @@ export interface AppOptions {
   readonly configure?: Readonly<Record<string, JsonObject>>;
   /** `error` fails the build when conflicting Systems are ordered only by registration order. */
   readonly ambiguity?: AmbiguityPolicy;
+  /** `edit` builds an App whose Steps skip Simulation Systems and leave time alone; `play` by default. */
+  readonly mode?: AppMode;
 }
+
+/** Edit Mode edits a World; Play Mode runs the game. */
+export type AppMode = "edit" | "play";
 
 export interface RegistryReport {
   /** In registration order. */
@@ -76,6 +82,7 @@ export interface RegistryReport {
 
 /** An engine instance: the caller owns it and advances it with `step`. */
 export interface App {
+  readonly mode: AppMode;
   readonly registry: Registry;
   /** Read and change it directly between Steps. */
   readonly world: World;
@@ -103,7 +110,8 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
   defaults: { seed: 0, fixedStep: 1 / 60, maxFixedSteps: 4 },
   build(app) {
     mainSchedules.forEach((id, i) => {
-      app.add(ScheduleKind, { id });
+      const simulation = id === Startup || id === FixedUpdate || id === Update;
+      app.add(ScheduleKind, simulation ? { id, edit: "skip" } : { id });
       const previous = mainSchedules[i - 1];
       if (previous) app.order(ScheduleKind, id, { after: [previous] });
     });
@@ -120,6 +128,8 @@ const CLAMP_EVERY = 2 ** 28;
 /** Resolves the Plugins, runs every `build`, and freezes the Registry and schedules; throws AppBuildError. */
 export function createApp(options: AppOptions): App {
   const host = options.host ?? noHost;
+  const mode = options.mode ?? "play";
+  const edit = mode === "edit";
   const resolution = resolvePlugins([AppPlugin, ...options.plugins], options);
   const builder = createRegistryBuilder({ requires: resolution.graph });
   const placements = new Map<string, Placement>();
@@ -169,7 +179,7 @@ export function createApp(options: AppOptions): App {
       // Bound in linear order, so replaying the buffers in order sorts Commands by System position.
       const buffers: CommandBuffer[] = [];
       const systems = s.systems
-        .filter((f) => f.enabled)
+        .filter((f) => f.enabled && (!edit || f.edit === "run"))
         .map(({ entry, access }) => ({
           system: entry.value,
           exclusive: access.exclusive,
@@ -210,6 +220,7 @@ export function createApp(options: AppOptions): App {
   const registryReport = makeRegistryReport(registry, resolution.plugins, resolution.backends);
 
   return {
+    mode,
     registry,
     world,
     log,
@@ -239,13 +250,17 @@ export function createApp(options: AppOptions): App {
       scheduleMs = {};
       systemMs = {};
       try {
-        time.dt = dt;
-        time.elapsed += dt;
+        // Time is World state, so Edit Mode never moves it.
+        if (!edit) {
+          time.dt = dt;
+          time.elapsed += dt;
+        }
         for (const { id } of schedules) {
           const start = now?.() ?? 0;
           if (id === Startup) {
             if (!ranStartup) run(id);
           } else if (id === FixedUpdate) {
+            if (edit) continue;
             fixed.accumulator += dt;
             time.dt = fixed.step;
             for (let n = 0; fixed.step > 0 && fixed.accumulator >= fixed.step; n++) {
@@ -262,7 +277,7 @@ export function createApp(options: AppOptions): App {
         }
         world.messages.endStep();
         ranStartup = true;
-        time.frame += 1;
+        if (!edit) time.frame += 1;
       } finally {
         stepping = false;
       }

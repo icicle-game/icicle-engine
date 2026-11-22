@@ -109,10 +109,16 @@ export interface System<P extends Params = Params> {
   run(params: ParamValues<P>): void;
   /** Declared Pinned; a System is also Pinned when its Access says so. */
   readonly pinned: boolean;
+  /** Whether it runs in Edit Mode; unset, its Schedule decides. */
+  readonly edit?: EditPolicy;
 }
+
+/** `skip` makes a System a Simulation System: it does not run in Edit Mode. */
+export type EditPolicy = "run" | "skip";
 
 export interface SystemOptions {
   readonly pinned?: boolean;
+  readonly edit?: EditPolicy;
 }
 
 export function system<const P extends Params>(
@@ -121,7 +127,13 @@ export function system<const P extends Params>(
   run: (params: ParamValues<P>) => void,
   options: SystemOptions = {},
 ): System<P> {
-  return { id, params, run, pinned: options.pinned ?? false };
+  return {
+    id,
+    params,
+    run,
+    pinned: options.pinned ?? false,
+    ...(options.edit && { edit: options.edit }),
+  };
 }
 
 /** What a System reads and writes, by Component and Resource id, and where it must run. */

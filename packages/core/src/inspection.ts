@@ -63,6 +63,7 @@ export const InspectionPlugin: Plugin = definePlugin({
   build(app) {
     app
       .add(InspectionMethodKind, discover)
+      .add(InspectionMethodKind, appInfo)
       .add(InspectionMethodKind, logRead)
       .add(InspectionMethodKind, perfRead)
       .add(PerfCounterKind, entityCount);
@@ -101,6 +102,15 @@ const discover = inspectionMethod({
         };
       }),
   }),
+});
+
+const appInfo = inspectionMethod({
+  id: "app.info",
+  summary: "Describes how the App was built: its mode, edit or play.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({ mode: schema.enum("edit", "play") }),
+  handle: (_, app) => ({ mode: app.mode }),
 });
 
 /** Answers JSON-RPC 2.0 messages for `app`; every transport passes its messages through this. */

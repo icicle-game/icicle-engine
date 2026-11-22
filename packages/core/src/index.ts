@@ -1,4 +1,4 @@
-export { type App, type AppOptions, createApp, type RegistryReport } from "./app.ts";
+export { type App, type AppMode, type AppOptions, createApp, type RegistryReport } from "./app.ts";
 export type { Commands } from "./commands.ts";
 export {
   type AnyComponent,
@@ -167,6 +167,7 @@ export {
   type Access,
   type CommandsParam,
   commands,
+  type EditPolicy,
   type Logger,
   type LogParam,
   logger,

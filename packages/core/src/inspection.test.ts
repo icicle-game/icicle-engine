@@ -76,6 +76,7 @@ test("rpc.discover describes every method as OpenRPC, sorted by name whatever th
   const b = await connect([game, late, InspectionPlugin]).client.call("rpc.discover");
   expect(a).toEqual(b);
   expect(a.methods.map((m) => m.name)).toEqual([
+    "app.info",
     "game.add",
     "game.reset",
     "log.read",
@@ -122,6 +123,14 @@ test("rpc.discover describes every method as OpenRPC, sorted by name whatever th
       },
     ],
   });
+});
+
+test("app.info reports whether the App was built in Edit Mode or Play Mode", async () => {
+  const app = createApp({ plugins: [InspectionPlugin], mode: "edit" });
+  expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
+    mode: "edit",
+  });
+  expect(await connect().client.call("app.info")).toEqual({ mode: "play" });
 });
 
 function buildIssues(plugins: readonly PluginRef[]) {
