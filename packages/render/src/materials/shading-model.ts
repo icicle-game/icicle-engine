@@ -1,6 +1,6 @@
-import { type Fields, type Layout, layoutOf } from "@icicle-engine/core";
+import { defineKind, type Fields, type Kind, type Layout, layoutOf } from "@icicle-engine/core";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
-import { paramsLibrary, snakeCase, wgslTypeOf } from "./material-schema.ts";
+import { baseOf, paramsLibrary, snakeCase, wgslTypeOf } from "./material-schema.ts";
 
 export interface ShadingModelOptions<S extends Fields> {
   /** `<namespace>.<name>`, e.g. `icicle.pbr`. */
@@ -54,3 +54,42 @@ export function defineShadingModel<const S extends Fields>(
   const layout = layoutOf(schema);
   return { ...options, switches, functions, layout, params: paramsLibrary(id, schema, layout) };
 }
+
+/** Why `next` cannot shade the Materials written for `old`, or nothing when it can. */
+function replacementProblem(old: ShadingModel, next: ShadingModel): string | undefined {
+  const problems: string[] = [];
+  if (next.version !== old.version) {
+    problems.push(`it is version ${next.version}, not ${old.version}`);
+  }
+  for (const [name, field] of Object.entries(old.schema)) {
+    const replacement = next.schema[name];
+    if (!replacement) problems.push(`it lacks param "${name}"`);
+    else if (wgslTypeOf(replacement) !== wgslTypeOf(field)) {
+      problems.push(
+        `param "${name}" is ${wgslTypeOf(replacement)} instead of ${wgslTypeOf(field)}`,
+      );
+    } else if (JSON.stringify(baseOf(replacement).json) !== JSON.stringify(baseOf(field).json)) {
+      problems.push(`param "${name}" changes its enum values`);
+    }
+  }
+  for (const name of old.switches) {
+    if (!next.switches.includes(name)) problems.push(`it lacks switch "${name}"`);
+  }
+  for (const name of old.functions) {
+    if (!next.functions.includes(name)) problems.push(`it lacks shading function "${name}"`);
+  }
+  return problems.length > 0 ? problems.join("; ") : undefined;
+}
+
+/** Materials reference Shading Models by id, so one can be replaced but never disabled. */
+export const ShadingModelKind: Kind<ShadingModel> = defineKind<ShadingModel>(
+  "icicle.shadingModel",
+  {
+    verbs: ["add", "replace"],
+    check: ({ version }) =>
+      Number.isInteger(version) && version >= 1
+        ? undefined
+        : `its version must be a positive integer, not ${version}`,
+    checkReplace: replacementProblem,
+  },
+);

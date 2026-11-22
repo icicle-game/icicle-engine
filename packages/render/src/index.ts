@@ -6,6 +6,7 @@ export {
   type RenderState,
   readMaterial,
 } from "./materials/material.ts";
+export { type MaterialPass, MaterialPassKind } from "./materials/material-pass.ts";
 export {
   type MaterialParams,
   type ParamOptions,
@@ -15,6 +16,7 @@ export {
 export {
   defineShadingModel,
   type ShadingModel,
+  ShadingModelKind,
   type ShadingModelOptions,
 } from "./materials/shading-model.ts";
 export type {
