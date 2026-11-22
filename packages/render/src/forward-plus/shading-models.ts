@@ -5,8 +5,8 @@ import type { ShaderLibrary } from "../shaders/link-shader.ts";
 
 /**
  * The engine's Shader Library `icicle`. `icicle::shading` holds the inputs a Shading Model
- * receives, `icicle::gi` the GI function, and `icicle::pbr`, `icicle::unlit`, `icicle::toon` and
- * `icicle::position_only` the engine's Shading Models.
+ * receives, `icicle::gi` the GI function, `icicle::frame` the frame time, and `icicle::pbr`,
+ * `icicle::unlit`, `icicle::toon` and `icicle::position_only` the engine's Shading Models.
  */
 export const icicleLibrary: ShaderLibrary = {
   name: "icicle",
@@ -56,6 +56,19 @@ fn irradiance(dir: vec3f) -> vec3f {
 fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   sky = sky_color;
   ground = ground_color;
+}
+`,
+    "./frame.wesl": /* wgsl */ `
+var<private> elapsed: f32;
+
+/** Seconds summed over every Step's dt, not wall-clock time, so Headless runs repeat exactly. */
+fn time() -> f32 {
+  return elapsed;
+}
+
+/** Set by the Material Pass before it calls any Shading Model. */
+fn set_time(seconds: f32) {
+  elapsed = seconds;
 }
 `,
     "./pbr.wesl": /* wgsl */ `

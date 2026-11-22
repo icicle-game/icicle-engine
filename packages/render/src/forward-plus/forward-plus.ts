@@ -84,6 +84,8 @@ export interface ForwardPlus {
   /** Every feature of the path except `icicle.tonemap` and `icicle.debug_draw`, which Render Paths share. */
   readonly features: readonly ViewFeature[];
   lighting: Lighting;
+  /** Seconds summed over every Step's dt, i.e. `icicle.Time`'s `elapsed`; what `icicle::frame::time()` returns. */
+  time: number;
   /** Every Draw Bucket the Material Table knows, requesting the pipelines not yet requested. */
   drawBuckets(): DrawBucketState[];
   /** Resolves once every Draw Bucket's pipeline has settled. */
@@ -97,12 +99,13 @@ const computeStage = 4;
 const verticesPerCluster = 384;
 // The fixed part of a Draw Bucket's dynamic offset at T0.
 const offsetAlignment = 256;
-const viewWords = 124;
+const viewWords = 128;
 
 const draw = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, uv, color};
 import icicle_instance_pool::Instance;
 import icicle::shading::SurfaceInput;
+import icicle::frame::set_time;
 
 struct View {
   clip_from_world: mat4x4f,
@@ -120,6 +123,8 @@ struct View {
   shadow_planes: array<vec4f, 6>,
   /** Instance Pool slots, Draw Buckets, visible Cluster capacity of each Draw Bucket. */
   counts: vec4u,
+  /** x: icicle::frame::time. */
+  frame: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -172,6 +177,7 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
 }
 
 fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
+  set_time(view.frame.x);
   // Back faces reach a pass only on double-sided Materials, whose normals then face the viewer.
   let n = select(-in.normal, in.normal, front);
   return SurfaceInput(in.world, n, in.tangent, in.uv, dpdx(in.uv), dpdy(in.uv), in.color, in.slot, front);
@@ -536,6 +542,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
     words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
     new Uint32Array(words.buffer).set([instances.length, buckets, capacity, 0], 120);
+    words[124] = forwardPlus.time;
     device.queue.writeBuffer(buffer, 0, words);
     return buffer;
   }
@@ -789,6 +796,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       sky: [0.3, 0.35, 0.4],
       ground: [0.1, 0.08, 0.06],
     },
+    time: 0,
     drawBuckets: () =>
       materials.drawBuckets.map((key) => {
         const { status, diagnostics } = pipelineOf(key);

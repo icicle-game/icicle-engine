@@ -18,6 +18,16 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
 fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
 fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.0); }
 `,
+    "./clock.wesl": `
+import acme_clock_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+import icicle::frame::time;
+struct Surface { unused: f32 }
+fn surface(p: Params, i: SurfaceInput) -> Surface { return Surface(0.0); }
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(vec3f(time()), 1.0); }
+`,
   },
 };
 
@@ -71,4 +81,30 @@ test("the Graph Snapshot's draws follow Draw Buckets, not Meshes", async () => {
   s.session.device.destroy();
 
   expect([oneMesh, fourMeshes, twoBuckets]).toEqual([1, 1, 2]);
+});
+
+test("a Shading Model reads the time summed over every Step from icicle::frame", async () => {
+  const clock = defineShadingModel({
+    id: "acme.clock",
+    version: 1,
+    shader: { library: acme, module: "acme::clock" },
+    schema: {},
+  });
+  const s = await scene(navigator.gpu, undefined, [clock]);
+  s.add(
+    square,
+    s.forwardPlus.materials.add(readMaterial({ shadingModel: "acme.clock@1" }, [clock])),
+  );
+  s.forwardPlus.time = 0.5;
+
+  const pixels = await s.render();
+  s.session.device.destroy();
+
+  // 0.5 through PBR Neutral sRGB-encodes to 181.
+  expect(
+    s
+      .pixel(pixels, 4, 4)
+      .slice(0, 3)
+      .map((v) => Math.abs(v - 181) <= 2),
+  ).toEqual([true, true, true]);
 });
