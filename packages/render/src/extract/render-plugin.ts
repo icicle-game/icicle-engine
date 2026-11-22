@@ -38,6 +38,7 @@ import type { CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { SpritePool } from "./sprites.ts";
+import { ViewOverridePlugin } from "./view-override.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
 
 /** Render Features: Plugins add, replace, disable and order them by id. */
@@ -60,8 +61,8 @@ export interface Renderer {
   readonly paths: Map<string, RenderPath>;
   /** The texture the window Views render to in the coming frame. */
   window(): GPUTexture;
-  /** The last rendered Step's Views, onto the window texture `target`. */
-  views: readonly CameraView[];
+  /** The last rendered Step's Views as RenderViews holds them, onto the window texture `target`. */
+  readonly views: readonly CameraView[];
   target: GPUTexture | undefined;
   /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
   snapshot: GraphSnapshot | undefined;
@@ -139,9 +140,8 @@ const renderFrame = system(
   { renderer: res(Renderer), views: res(RenderViews) },
   ({ renderer, views }) => {
     if (!(renderer && views)) return;
-    renderer.views = views.views;
     renderer.target = views.targets.window;
-    renderer.graph.render(renderer.views);
+    renderer.graph.render(views.views);
     renderer.snapshot = undefined;
   },
 );
@@ -461,7 +461,7 @@ export type RenderConfig = { readonly width: number; readonly height: number };
  */
 export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   name: "icicle.render",
-  requires: [RenderViewsPlugin],
+  requires: [RenderViewsPlugin, ViewOverridePlugin],
   defaults: { width: 1280, height: 720 },
   build(app) {
     const debug = debugDraw(rendererOf);
@@ -516,7 +516,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       graph,
       paths,
       window: () => own ?? (presented as GPUCanvasContext).getCurrentTexture(),
-      views: [],
+      // A View Override changes RenderViews between Steps, and a capture must render that.
+      get views() {
+        return world.resource(RenderViews)?.views ?? [];
+      },
       target: undefined,
       snapshot: undefined,
       features: features.map((f) => f.id),

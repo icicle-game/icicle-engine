@@ -1,0 +1,324 @@
+import {
+  type App,
+  ComponentKind,
+  definePlugin,
+  type Entity,
+  type EntityRef,
+  Extract,
+  entityRef,
+  GlobalTransform,
+  globalMatrix,
+  IcicleError,
+  type InspectionMethod,
+  InspectionMethodKind,
+  inspectionMethod,
+  type ObjectResource,
+  objectResource,
+  type Plugin,
+  ResourceKind,
+  res,
+  resolveEntity,
+  type Schema,
+  schema,
+  system,
+  type Tuple,
+} from "@icicle-engine/core";
+import { fromAffine, invert } from "../forward-plus/view-math.ts";
+import { Camera, type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
+import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
+import { RenderViews, RenderViewsPlugin } from "./views.ts";
+
+/** A View Override: where the overridden View looks from and how it projects. */
+export interface ViewOverride {
+  /** The Camera whose View it replaces; the lowest-order window View's by default. */
+  readonly camera?: EntityRef | undefined;
+  /** World from view; scale is 1. */
+  readonly transform: { readonly translation: number[]; readonly rotation: number[] };
+  readonly projection: {
+    readonly kind: "perspective" | "orthographic";
+    /** Perspective: vertical field of view in radians; π/4 by default. */
+    readonly fovY?: number | undefined;
+    /** Orthographic: meters visible vertically; 10 by default. */
+    readonly height?: number | undefined;
+    readonly near: number;
+    readonly far: number;
+  };
+}
+
+/** The View Override in effect, and the Views as Extract last listed them before it. */
+interface ViewOverrideState {
+  override: (Omit<ViewOverride, "camera"> & { readonly camera: Entity | undefined }) | null;
+  extracted: readonly CameraView[];
+}
+
+const ViewOverrideState: ObjectResource<ViewOverrideState> = objectResource<ViewOverrideState>(
+  "icicle.ViewOverride",
+  1,
+  { state: false },
+);
+
+/** The `camera` of the View a View Override adds when no Camera renders to the window. */
+const noCamera = -1;
+
+/** The window View a View Override adds when no Camera renders there, or undefined without the default 3D Render Path. */
+function cameraless({ window, paths }: ViewTargets): CameraView | undefined {
+  const path = paths.find((p) => p.id === "icicle.forwardPlus");
+  return (
+    path && {
+      id: "view-override",
+      camera: noCamera,
+      path,
+      target: window,
+      order: 0,
+      viewport: [0, 0, window.width, window.height],
+      clearColor: [0, 0, 0, 1],
+      layers: 1,
+      projection: [],
+      transform: [],
+    }
+  );
+}
+
+/** The Views with the overridden one's matrices replaced. */
+function overridden(
+  { override, extracted }: ViewOverrideState,
+  targets: ViewTargets,
+): readonly CameraView[] {
+  if (!override) return extracted;
+  const { camera, transform, projection: p } = override;
+  let i = extracted.findIndex((v) =>
+    camera === undefined ? v.target === targets.window : v.camera === camera,
+  );
+  let view = extracted[i];
+  if (i < 0 && camera === undefined) {
+    view = cameraless(targets);
+    i = extracted.length;
+  }
+  if (!view) return extracted;
+  const [, , width, height] = view.viewport;
+  const projection = projectionMatrix(
+    {
+      kind: p.kind,
+      fovY: p.fovY ?? Math.PI / 4,
+      height: p.height ?? 10,
+      near: p.near,
+      far: p.far,
+      scaling: "fixedHeight",
+      pixelsPerUnit: 100,
+      matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+    },
+    width,
+    height,
+  );
+  const world = globalMatrix({
+    translation: transform.translation as Tuple<number, 3>,
+    rotation: transform.rotation as Tuple<number, 4>,
+    scale: [1, 1, 1],
+  });
+  const views = [...extracted];
+  views[i] = { ...view, transform: world, projection };
+  return views;
+}
+
+const applyOverride = system(
+  "icicle.viewOverride.apply",
+  { views: res(RenderViews), state: res(ViewOverrideState) },
+  ({ views, state }) => {
+    if (!(views && state)) return;
+    state.extracted = views.views;
+    views.views = overridden(state, views.targets);
+  },
+);
+
+function viewsOf(app: App): RenderViews {
+  const views = app.world.resource(RenderViews);
+  if (!views) {
+    throw new IcicleError("icicle.bad_state", "The App renders nothing: its Host has no GPU.");
+  }
+  return views;
+}
+
+/** One View of the last completed Step's frame, for a client that projects and unprojects points. */
+export interface ViewInfo {
+  readonly id: string;
+  /** Null for the View a View Override adds when no Camera renders to the window. */
+  readonly camera: Entity | null;
+  readonly target: "window" | "image";
+  /** The Render Path it runs. */
+  readonly path: string;
+  /** x, y, width and height in pixels, from the target's top-left corner. */
+  readonly viewport: readonly number[];
+  /** Whether a View Override set its matrices. */
+  readonly override: boolean;
+  /** View from world, column-major like a WGSL `mat4x4f`. */
+  readonly view: readonly number[];
+  /** Clip from view, column-major. */
+  readonly projection: readonly number[];
+}
+
+const numbers = schema.array(schema.number());
+
+const vector = (length: number): Schema<number[]> =>
+  schema.raw(
+    { type: "array", items: { type: "number" }, minItems: length, maxItems: length },
+    (v, path) =>
+      Array.isArray(v) && v.length === length && v.every((x) => typeof x === "number")
+        ? undefined
+        : { path, message: `must be an array of ${length} numbers` },
+  );
+
+const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = inspectionMethod({
+  id: "render.view_info",
+  summary:
+    "Every View of the last completed Step's frame in the order they ran: its Camera, target, Render Path, pixel viewport, and view and projection matrices.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({
+    views: schema.array(
+      schema.object({
+        id: schema.string(),
+        camera: schema.union(schema.integer(), schema.literal(null)),
+        target: schema.enum("window", "image"),
+        path: schema.string(),
+        viewport: numbers,
+        override: schema.boolean(),
+        view: numbers,
+        projection: numbers,
+      }),
+    ),
+  }),
+  handle(_, app) {
+    const { views, targets } = viewsOf(app);
+    const extracted = app.world.resource(ViewOverrideState)?.extracted ?? [];
+    return {
+      views: views.map((v) => ({
+        id: v.id,
+        camera: v.camera === noCamera ? null : v.camera,
+        target: v.target === targets.window ? "window" : "image",
+        path: v.path.id,
+        viewport: [...v.viewport],
+        override: !extracted.includes(v),
+        view: invert(fromAffine(v.transform)),
+        projection: [...v.projection],
+      })),
+    };
+  },
+});
+
+type SetViewOverrideParams = { override: ViewOverride | null };
+
+const setViewOverride: InspectionMethod<
+  SetViewOverrideParams,
+  Record<never, never>
+> = inspectionMethod({
+  id: "render.set_view_override",
+  summary:
+    "Sets or, with null, clears the View Override: one View's pose and projection, the lowest-order window Camera's unless `camera` names another. It applies to the last frame at once and to every later one, and changes neither the World nor any Camera.",
+  effect: "control",
+  params: schema.object({
+    override: schema.union(
+      schema.object({
+        camera: schema.optional(entityRef),
+        transform: schema.object({ translation: vector(3), rotation: vector(4) }),
+        projection: schema.object({
+          kind: schema.enum("perspective", "orthographic"),
+          fovY: schema.optional(schema.number()),
+          height: schema.optional(schema.number()),
+          near: schema.number(),
+          far: schema.number(),
+        }),
+      }),
+      schema.literal(null),
+    ),
+  }),
+  result: schema.object({}),
+  handle({ override }, app) {
+    const views = viewsOf(app);
+    const state = app.world.resource(ViewOverrideState) as ViewOverrideState;
+    let camera: Entity | undefined;
+    if (override?.camera !== undefined) {
+      camera = resolveEntity(app.world, override.camera, "override.camera");
+      if (app.world.get(camera, Camera) === undefined) {
+        throw new IcicleError("icicle.invalid_params", `Entity ${camera} has no Camera.`, {
+          path: "override.camera",
+        });
+      }
+    }
+    if (override && !(override.projection.far > override.projection.near)) {
+      throw new IcicleError("icicle.invalid_params", "Invalid params: far must exceed near.", {
+        path: "override.projection.far",
+      });
+    }
+    state.override = override && { ...override, camera };
+    views.views = overridden(state, views.targets);
+    return {};
+  },
+});
+
+/** A world-space axis-aligned box. */
+export interface Bounds {
+  readonly min: number[];
+  readonly max: number[];
+}
+
+const bounds: InspectionMethod<{ entities: EntityRef[] }, Bounds | null> = inspectionMethod({
+  id: "render.bounds",
+  summary:
+    "The world-space axis-aligned box around the resident Meshes the given Entities draw, as of their GlobalTransforms now; null when none draws one.",
+  effect: "read",
+  params: schema.object({ entities: schema.array(entityRef) }),
+  result: schema.union(schema.object({ min: numbers, max: numbers }), schema.literal(null)),
+  handle({ entities }, app) {
+    const { world, registry } = app;
+    const meshes = registry.entries(ComponentKind).some((e) => e.value === MeshRenderer)
+      ? world.resource(MeshExtract)
+      : undefined;
+    let box: Bounds | null = null;
+    entities.forEach((ref, i) => {
+      const entity = resolveEntity(world, ref, `entities[${i}]`);
+      const renderer = meshes && world.get(entity, MeshRenderer);
+      const global = world.get(entity, GlobalTransform);
+      const aabb = renderer && meshes?.resolve(renderer.mesh, renderer.material)?.mesh.aabb;
+      if (!(aabb && global)) return;
+      const m = global.matrix;
+      const at = (k: number) => m[k] as number;
+      const half = [0, 1, 2].map((k) => ((aabb[k + 3] as number) - (aabb[k] as number)) / 2);
+      const center = [0, 1, 2].map((k) => (aabb[k] as number) + (half[k] as number));
+      for (let r = 0; r < 3; r++) {
+        const row = [at(4 * r), at(4 * r + 1), at(4 * r + 2)];
+        const c = row.reduce((sum, v, k) => sum + v * (center[k] as number), at(4 * r + 3));
+        // The transformed box's half extent along world axis r: |row| dotted with the local one.
+        const e = row.reduce((sum, v, k) => sum + Math.abs(v) * (half[k] as number), 0);
+        box ??= { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+        box.min[r] = Math.min(box.min[r] as number, c - e);
+        box.max[r] = Math.max(box.max[r] as number, c + e);
+      }
+    });
+    return box;
+  },
+});
+
+/** View Override and the `render.*` methods a viewport camera needs. */
+export const ViewOverridePlugin: Plugin = definePlugin({
+  name: "icicle.viewOverride",
+  requires: [RenderViewsPlugin],
+  build(app) {
+    app
+      .add(ResourceKind, ViewOverrideState)
+      .add(InspectionMethodKind, viewInfo)
+      .add(InspectionMethodKind, setViewOverride)
+      .add(InspectionMethodKind, bounds)
+      .addSystems(Extract, [applyOverride], { after: ["icicle.views.extract"] });
+  },
+  start({ world }) {
+    world.insertResource(ViewOverrideState, { override: null, extracted: [] });
+  },
+});
+
+declare module "@icicle-engine/core/protocol-client" {
+  interface InspectionMethods {
+    "render.view_info": { params: Record<never, never>; result: { views: ViewInfo[] } };
+    "render.set_view_override": { params: SetViewOverrideParams; result: Record<never, never> };
+    "render.bounds": { params: { entities: EntityRef[] }; result: Bounds | null };
+  }
+}

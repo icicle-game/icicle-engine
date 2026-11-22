@@ -30,6 +30,8 @@ export interface GeometryMesh {
   readonly vertexBase: number;
   /** Local bounding sphere: center xyz, radius. */
   readonly bounds: readonly number[];
+  /** Local axis-aligned bounding box: min xyz, max xyz. */
+  readonly aabb: readonly number[];
   /** Each Section's Clusters, as Cluster indices of the pool. */
   readonly sections: readonly { readonly firstCluster: number; readonly clusterCount: number }[];
 }
@@ -246,6 +248,7 @@ export class GeometryPool {
     const max = b.slice(3, 6);
     const resident: GeometryMesh = {
       vertexBase: at.vertices,
+      aabb: b.slice(0, 6),
       bounds: [
         ...min.map((v, i) => (v + (max[i] as number)) / 2),
         Math.hypot(...min.map((v, i) => (max[i] as number) - v)) / 2,
