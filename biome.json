@@ -1,0 +1,90 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "root": true,
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "includes": ["**", "!**/*.md"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        "noUnusedImports": "error",
+        "useImportExtensions": "error",
+        "noUndeclaredDependencies": {
+          "level": "error",
+          "options": { "devDependencies": ["**/*.test.ts", "**/*.config.ts", "**/test/**"] }
+        }
+      },
+      "suspicious": { "noImportCycles": "error", "noExplicitAny": "error" },
+      "style": { "useImportType": "error", "noDefaultExport": "error" },
+      "performance": { "noReExportAll": "error" },
+      "nursery": { "noFloatingPromises": "error", "noMisusedPromises": "error" }
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "packages/*/src/**",
+        "examples/*/src/**",
+        "!packages/host-*/**",
+        "!packages/cli/**",
+        "!**/*.test.ts",
+        "!examples/*/src/main.ts"
+      ],
+      "linter": {
+        "rules": {
+          "correctness": { "noNodejsModules": "error" },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "window": "Host-agnostic code gets browser state from the Host.",
+                  "document": "Host-agnostic code gets browser state from the Host.",
+                  "navigator": "Host-agnostic code gets the GPU and platform info from the Host.",
+                  "location": "Host-agnostic code gets browser state from the Host.",
+                  "localStorage": "Host-agnostic code does storage through Host IO.",
+                  "sessionStorage": "Host-agnostic code does storage through Host IO.",
+                  "requestAnimationFrame": "Frame pacing belongs to a Driver.",
+                  "cancelAnimationFrame": "Frame pacing belongs to a Driver.",
+                  "process": "Host-agnostic code must not read process state.",
+                  "Buffer": "Use Uint8Array; Buffer exists only on Node.",
+                  "require": "Use ES module imports.",
+                  "__dirname": "Use import.meta.url; __dirname exists only in CommonJS.",
+                  "__filename": "Use import.meta.url; __filename exists only in CommonJS.",
+                  "Date": "Read time from the App's Time, never from the wall clock.",
+                  "performance": "Read time from the App's Time, never from the wall clock."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/*.config.ts", "examples/*/src/game.ts"],
+      "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
+    },
+    {
+      "includes": [
+        "packages/render/src/**",
+        "!packages/render/src/extract/**",
+        "!packages/render/src/index.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@icicle-engine/core": "Render code reads the World only in Extract and the Plugin entry."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

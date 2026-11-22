@@ -1,0 +1,7 @@
+node_modules/
+.tsbuild/
+dist/
+*.tsbuildinfo
+.vitest/
+__golden__/*.actual.png
+__golden__/*.diff.png

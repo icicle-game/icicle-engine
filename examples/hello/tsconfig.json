@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": ".tsbuild" },
+  "include": ["src", "vite.config.ts"]
+}

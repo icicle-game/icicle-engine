@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Reads pnpm and Node versions from devEngines, then runs pnpm install --frozen-lockfile.
+      - uses: pnpm/setup@v3
+        with:
+          cache: true
+          require-lockfile: true
+
+      # lavapipe: the software Vulkan driver the gpu-node tests run on.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+
+      - run: pnpm check --reporter=github
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm test:browser
+        env:
+          WEBGPU_ADAPTER: swiftshader
+      - run: pnpm --filter "./examples/*" build
+
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-output
+          path: |
+            **/__golden__/*.actual.png
+            **/__golden__/*.diff.png
+            .vitest/attachments/
+          if-no-files-found: ignore

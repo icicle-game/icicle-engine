@@ -1,0 +1,21 @@
+packages:
+  - packages/*
+  - examples/*
+
+# Every external version is written once, here.
+catalog:
+  "@biomejs/biome": 2.6.8
+  "@types/node": ^24.0.0
+  "@vitest/browser-playwright": ^5.1.1
+  "@webgpu/types": ^0.1.74
+  playwright: ^1.65.0
+  typescript: ^7.0.2
+  vite: ^8.3.8
+  vitest: ^5.1.1
+  webgpu: ^0.6.2
+
+catalogMode: strict
+saveWorkspaceProtocol: rolling
+
+allowBuilds:
+  webgpu: true
