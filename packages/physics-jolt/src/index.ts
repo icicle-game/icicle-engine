@@ -289,7 +289,9 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     const activation = new J.BodyActivationListenerJS();
     const records = J._webidl_malloc(4 + RECORDS * RECORD * 4);
     const reports = J._webidl_malloc(config.maxBodies);
+    const started = J._webidl_malloc(4);
     J.HEAPU32[records >> 2] = 0;
+    J.HEAPU32[started >> 2] = 0;
     J.HEAPU8.fill(0, reports, reports + config.maxBodies);
     const collector: CollectorParams = {
       contacts: J.getPointer(contacts),
@@ -297,6 +299,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
       records,
       capacity: RECORDS,
       reports,
+      started,
     };
     installCollector(J, collector);
     if (multithread) J.configureWorkerScripts(collectorScript, collector);
@@ -372,6 +375,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     J.destroy(s.activation);
     J._webidl_free(s.collector.records);
     J._webidl_free(s.collector.reports);
+    J._webidl_free(s.collector.started);
     idle[s.build].push(J);
   },
 });
@@ -415,7 +419,9 @@ const stats: (typeof physicsStats)["handle"] = (_, { world }) => {
     droppedEvents: s.dropped,
     heapBytes: ji.sGetTotalMemory() - ji.sGetFreeMemory(),
     build: s.build,
-    workerThreads: s.workerThreads,
+    // A Jolt thread starts only once it has imported the collector, which a Content Security
+    // Policy without data: in script-src forbids; Jolt then does without it.
+    workerThreads: Atomics.load(s.jolt.HEAPU32, s.collector.started >> 2) - 1,
   };
 };
 

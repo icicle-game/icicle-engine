@@ -3,7 +3,7 @@ import { lstat, mkdir, readdir, realpath, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseProjectManifest, projectManifestFile } from "@icicle-engine/core";
-import { type EnvironmentModuleNode, normalizePath, type Plugin } from "vite";
+import { type EnvironmentModuleNode, normalizePath, type Plugin, type Rolldown } from "vite";
 
 /** The Page Bridge's end of the HMR channel: its client object stays the same while it is connected. */
 type PageClient = { send(event: string, payload?: unknown): void };
@@ -45,16 +45,33 @@ function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolea
 }
 
 /**
- * The icicle dev server plugin: cross-origin isolation headers, and the Relay that lets agents
- * call the page's Apps at `POST /__icicle/rpc[/<appId>]` (without one, the latest App, or the
+ * The icicle Vite plugin: cross-origin isolation headers, and the Relay that lets agents call the
+ * dev server page's Apps at `POST /__icicle/rpc[/<appId>]` (without one, the latest App, or the
  * Host when there is none), list them at `GET /__icicle/apps`, and lets the page write files
  * under the Project root (the Vite root). A change to the code of the Project's Game module
- * reaches pages as the `icicle:game-changed` event instead of an update or reload.
+ * reaches pages as the `icicle:game-changed` event instead of an update or reload. A production
+ * build keeps the page, its Workers and its Games in one module graph (see `oneModuleGraph`).
  */
 export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {}): Plugin {
+  let building = false;
   return {
     name: "icicle",
-    config: () => ({ server: { headers: isolation }, preview: { headers: isolation } }),
+    // Ahead of Vite's own Worker and asset handling of `new URL(..., import.meta.url)`.
+    enforce: "pre",
+    config: (_, { command }) => {
+      building = command === "build";
+      return {
+        server: { headers: isolation },
+        preview: { headers: isolation },
+        // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
+        optimizeDeps: { exclude: ["jolt-physics"] },
+        // Vite's preload helper reads `document`, which Workers lack.
+        build: { modulePreload: false },
+      };
+    },
+    transform(code, id) {
+      if (building) return oneModuleGraph(this, code, id);
+    },
     hotUpdate({ file, modules, timestamp, server }) {
       if (this.environment.name !== "client") return;
       const game = gameOf(server.config.root);
@@ -180,6 +197,38 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       });
     },
   };
+}
+
+/**
+ * Threads find modules by URL: a Worker's entry, a Game given to `mount`, a Plugin's address (its
+ * module's own `import.meta.url`). In a build, each such module becomes a chunk of its own that
+ * keeps its exports' names, and the URL becomes that chunk's. All of them stay in the page's one
+ * module graph, so every thread loads the same chunks.
+ */
+function oneModuleGraph(
+  ctx: { emitFile(file: Rolldown.EmittedChunk): string },
+  code: string,
+  id: string,
+): string | undefined {
+  if (id.startsWith("\0") || id.includes("?") || !code.includes("import.meta.url")) return;
+  const chunkUrl = (module: string) => {
+    const ref = ctx.emitFile({ type: "chunk", id: module, preserveSignature: "allow-extension" });
+    return `new URL(import.meta.ROLLUP_FILE_URL_${ref}, import.meta.url)`;
+  };
+  let own: string | undefined;
+  return code.replace(
+    /new\s+URL\(\s*(["'`])([^"'`]+)\1\s*,\s*import\.meta\.url\s*\)|import\.meta\.url/g,
+    (match, _quote, path?: string) => {
+      // The module's own URL: its chunk exports its names, even when its code lands in a shared chunk.
+      if (path === undefined) {
+        own ??= `${chunkUrl(id)}.href`;
+        return own;
+      }
+      // Other files, such as Wasm, are Vite's assets; root-relative and absolute URLs stay as they are.
+      if (!/\.[mc]?[jt]s$/.test(path) || /^\/|^[a-z][\w+.-]*:|\$\{/i.test(path)) return match;
+      return chunkUrl(resolve(dirname(id), path));
+    },
+  );
 }
 
 interface RpcReply {

@@ -197,6 +197,7 @@ export interface PhysicsStats {
   readonly heapBytes: number;
   /** Which build of the Backend runs, such as `multithread`. */
   readonly build: string;
+  /** The Backend's worker threads that are running, besides the App Thread. */
   readonly workerThreads: number;
 }
 
