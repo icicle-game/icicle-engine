@@ -137,7 +137,7 @@ function readyAsset(store: AssetStore, ref: string): AssetHandle {
 export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = inspectionMethod({
   id: "render.thumbnail",
   summary:
-    'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down, a Mesh or a Material in a fixed scene of its own; the Thumbnailer of its Asset Kind draws it. The World is unchanged. A Thumbnail is drawn once per size and generation of the Asset and of the Assets it depends on; with inline "preview", the result also carries it as a base64 PNG. For icicle.thumbnail_pending, retry once asset.changes reports the generations in error.data.details.waitingFor (a list of {ref, generation}) or later ones.',
+    'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down; a Mesh, a Material, or the MeshRenderers of a Scene in a fixed scene of its own; a Material only the 2D Render Path draws on a white Sprite filling the image; the Thumbnailer of its Asset Kind draws it. The World is unchanged. A Thumbnail is drawn once per size and generation of the Asset and of the Assets it depends on; with inline "preview", the result also carries it as a base64 PNG. For icicle.thumbnail_pending, retry once asset.changes reports the generations in error.data.details.waitingFor (a list of {ref, generation}) or later ones.',
   effect: "read",
   params: schema.object({
     /** `"<Asset Kind>:<Asset Path>"` of a ready Asset. */

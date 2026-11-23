@@ -8,6 +8,8 @@ export interface LoggedCall {
   readonly params?: unknown;
   /** Whether it was answered with an error, or not at all. */
   failed?: true;
+  /** The kind of the error it was answered with, if the error has one. */
+  error?: string;
 }
 
 /** `connect`, with each call made through any of its clients pushed onto `calls` as it is sent. */
@@ -24,7 +26,9 @@ export function logCalls(connect: Connect, calls: LoggedCall[]): Connect {
       calls.push(call);
       try {
         const answer = await send(message);
-        if (answer !== undefined && JSON.parse(answer).error) call.failed = true;
+        const { error } = answer === undefined ? {} : JSON.parse(answer);
+        if (error) call.failed = true;
+        if (typeof error?.data?.kind === "string") call.error = error.data.kind;
         return answer;
       } catch (e) {
         call.failed = true;

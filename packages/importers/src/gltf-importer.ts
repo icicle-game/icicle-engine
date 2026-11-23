@@ -713,6 +713,7 @@ export const gltfImporter: Importer<GltfSettings> = {
       const materials = materialNames.map((name) => ref("icicle.material", name));
       assets.vrm = utf8({ ...Object.fromEntries(vrmc), nodes, materials });
     }
-    return assets;
+    // The whole file first: the asset browser shows a file's first Asset it can draw.
+    return { scene: assets.scene, ...assets };
   },
 };

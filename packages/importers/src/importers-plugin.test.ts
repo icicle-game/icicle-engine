@@ -119,7 +119,7 @@ test("a glTF's #scene spawns under a Scene Instance, its MeshRenderers referring
   });
 });
 
-test("asset.file lists a glTF's Assets, each of the kind its name begins with", async () => {
+test("asset.file lists a glTF's Assets, #scene first, each of the kind its name begins with", async () => {
   const doc = new Document();
   const positions = doc
     .createAccessor()
@@ -143,10 +143,10 @@ test("asset.file lists a glTF's Assets, each of the kind its name begins with", 
   app.step(0);
   const client = createInspectionClient(serveInspection(app));
   expect((await client.call("asset.file", { path: "tri.glb" })).assets).toEqual([
-    // The Mesh requested its Material.
+    // The whole file first, so the asset browser shows it; the Mesh requested its Material.
+    { path: "tri.glb#scene", kind: "icicle.scene" },
     { path: "tri.glb#material/default", kind: "icicle.material", state: "ready" },
     { path: "tri.glb#mesh/Tri", kind: "icicle.mesh", state: "ready" },
-    { path: "tri.glb#scene", kind: "icicle.scene" },
   ]);
   expect(gltfImporter.kindOf?.("vrm")).toBe("icicle.vrm");
   expect(gltfImporter.kindOf?.("texture/0/linear")).toBe("icicle.texture");

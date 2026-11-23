@@ -69,7 +69,7 @@ test("an Asset's referrers are the Entity fields, array items and Resource field
   ]);
 });
 
-test("Entities in a Scene Instance's subtree refer to Assets too", async () => {
+test("Entities in a Scene Instance's subtree refer to Assets too, as does the Scene that loaded them", async () => {
   const sign = JSON.stringify({
     format: "icicle.scene@1",
     components: { "game.Label": 1 },
@@ -87,6 +87,7 @@ test("Entities in a Scene Instance's subtree refer to Assets too", async () => {
   ]);
   expect(assetReferrers(app.world, app.assets.load("game.text:a.txt"))).toEqual([
     { entity: board, sceneId: "left/Board", component: "game.Label", field: "text" },
+    { asset: "icicle.scene:sign.scene.json" },
   ]);
 });
 
