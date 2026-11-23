@@ -40,10 +40,19 @@ export interface AssetSource {
   readonly id: string;
   /** `""` mounts it at the root; otherwise it ends with `/`. The longest matching prefix wins. */
   readonly prefix: string;
+  /**
+   * Rejects with an error named `"NotFoundError"` when the file does not exist, like NotFoundError
+   * or the web platform's DOMException of that name, and with any other error when it cannot be read.
+   */
   read(path: string): Promise<Uint8Array>;
   write?(path: string, bytes: Uint8Array): Promise<void>;
   /** Every file's path, relative to the prefix. */
   list?(): Promise<string[]>;
+}
+
+/** What an Asset Source's `read` rejects with for a file that does not exist; known by its name. */
+export class NotFoundError extends Error {
+  override name = "NotFoundError";
 }
 
 export const AssetKindKind: Kind<AssetKind> = defineKind<AssetKind>("icicle.assetKind", {
@@ -121,7 +130,7 @@ export function memoryAssetSource(
     prefix,
     read: async (path) => {
       const file = held.get(path);
-      if (file === undefined) throw new Error(`No file "${path}".`);
+      if (file === undefined) throw new NotFoundError(`No file "${path}".`);
       return file.slice();
     },
     write: async (path, bytes) => void held.set(path, bytes.slice()),

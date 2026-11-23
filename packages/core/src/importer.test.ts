@@ -3,6 +3,7 @@ import { createApp } from "./app.ts";
 import {
   type AssetKind,
   AssetKindKind,
+  type AssetSource,
   AssetSourceKind,
   type AssetStore,
   AssetsResource,
@@ -45,11 +46,12 @@ const upper: Importer<{ suffix: string }> = {
   },
 };
 
-async function appWith(files: Record<string, string>, ...importers: Importer[]) {
+async function appWith(files: Record<string, string> | AssetSource, ...importers: Importer[]) {
+  const source = "id" in files ? (files as AssetSource) : memoryAssetSource("game.files", files);
   const game = definePlugin({
     name: "game",
     build(app) {
-      app.add(AssetSourceKind, memoryAssetSource("game.files", files));
+      app.add(AssetSourceKind, source);
       app.add(AssetKindKind, text);
       for (const i of importers) app.add(ImporterKind, i);
     },
@@ -117,6 +119,35 @@ test("Import Settings come from the file's .import.json, and a reload imports wi
   await app.assets.settled();
   app.step(0);
   expect(app.assets.get(a)).toBe("AB?");
+});
+
+/** The files, except that reading `path` rejects with `error`; its writes are recorded. */
+function failingAt(files: Record<string, string>, path: string, error: Error) {
+  const held = memoryAssetSource("game.files", files);
+  const written: string[] = [];
+  const source: AssetSource = {
+    ...held,
+    read: (p) => (p === path ? Promise.reject(error) : held.read(p)),
+    write: async (p, bytes) => {
+      written.push(p);
+      await held.write?.(p, bytes);
+    },
+  };
+  return { source, written };
+}
+
+test("an .import.json that exists but cannot be read fails the import, naming the file and why", async () => {
+  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import.json", new Error("disk on fire"));
+  const app = await appWith(source, upper);
+  expect(await loaded(app, "game.text:a.txt")).toBe(
+    '"a.txt.import.json" could not be read: disk on fire',
+  );
+});
+
+test("a read rejected with any error named NotFoundError counts as no .import.json", async () => {
+  const absent = new DOMException("gone", "NotFoundError");
+  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import.json", absent);
+  expect(await loaded(await appWith(source, upper), "game.text:a.txt")).toBe("AB");
 });
 
 test("the import key changes with the Importer version, the Import Settings and every file read", async () => {
@@ -434,14 +465,15 @@ const marked: Importer<{ marks: string[] }> = {
   }),
 };
 
-async function configuring(files: Record<string, string>) {
+async function configuring(files: Record<string, string> | AssetSource) {
+  const source = "id" in files ? (files as AssetSource) : memoryAssetSource("game.files", files);
   const app = createApp({
     plugins: [
       InspectionPlugin,
       definePlugin({
         name: "game",
         build(app) {
-          app.add(AssetSourceKind, memoryAssetSource("game.files", files));
+          app.add(AssetSourceKind, source);
           app.add(AssetKindKind, text).add(ImporterKind, upper).add(ImporterKind, marked);
         },
       }),
@@ -493,4 +525,22 @@ test("asset.configure fails for a file no Importer claims, and for an item the a
     kind: "icicle.invalid_params",
     path: "patch",
   });
+});
+
+test("asset.configure fails, and writes nothing, when the .import.json exists but cannot be read", async () => {
+  const { source, written } = failingAt(
+    { "x.marked": "x" },
+    "x.marked.import.json",
+    new Error("disk on fire"),
+  );
+  const client = await configuring(source);
+  const failed = await client
+    .call("asset.configure", { path: "x.marked", patch: { marks: { "1": "B" } } })
+    .catch((e) => e);
+  expect(failed).toMatchObject({
+    kind: "icicle.method_failed",
+    message:
+      'Method "asset.configure" failed: "x.marked.import.json" could not be read: disk on fire',
+  });
+  expect(written).toEqual([]);
 });
