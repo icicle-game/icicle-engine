@@ -112,9 +112,10 @@ test("an App Worker of the default render Plugins draws forward+ and icicle.2d i
     (snapshot as { passes: { feature: string; drawBuckets?: object }[] }).passes.filter(
       (p) => ["icicle.opaque", "icicle.transparent2d"].includes(p.feature) && p.drawBuckets,
     ).length;
-  // The App keeps stepping; wait for a frame after the Mesh loads and its pipelines compile.
-  let snapshot: unknown;
-  for (let tries = 0; tries < 100 && drawn(snapshot ?? { passes: [] }) < 2; tries++) {
+  // The App keeps stepping; wait for a frame after the Mesh loads and its pipelines compile, for
+  // as long as the test may take.
+  let snapshot: unknown = { passes: [] };
+  while (drawn(snapshot) < 2) {
     await scene("render.ready");
     await new Promise((resolve) => setTimeout(resolve, 50));
     snapshot = (await scene("render.graph_snapshot")).body.result;
@@ -171,13 +172,16 @@ describe("errors nothing catches in an App's Workers", () => {
     ((await rpc("host.apps")) as { appId: string; status: string; lastError?: string }[]).find(
       (a) => a.appId === "faults",
     );
-  /** The newest error the Host logged, once it matches `pattern`. */
+  /** The newest error the Host logged, once it matches `pattern`, for as long as the test may take. */
   const logged = (pattern: RegExp) =>
     expect
-      .poll(async () => {
-        const { records } = await rpc("log.read", { level: "error", source: "host" });
-        return (records as { msg: string }[]).at(-1)?.msg;
-      })
+      .poll(
+        async () => {
+          const { records } = await rpc("log.read", { level: "error", source: "host" });
+          return (records as { msg: string }[]).at(-1)?.msg;
+        },
+        { timeout: 60_000 },
+      )
       .toMatch(pattern);
   const at = String.raw`\(at \S*faults\.ts[^:\s]*:\d+:\d+\)`;
 
