@@ -170,6 +170,26 @@ test("a Mesh's Entities are drawn once it is resident, a Section to a slot, in c
   await app.dispose();
 });
 
+test("the Steps after resident Assets are released still run", async () => {
+  const app = await start([AssetResidencyPlugin]);
+  const refs = [
+    "icicle.mesh:crate.mesh",
+    "icicle.material:red.material.json",
+    "icicle.texture:rust.tex",
+  ];
+  const handles = refs.map((ref) => app.assets.load(ref));
+  await app.assets.settled();
+  app.step(0);
+  const states = () => handles.map((h) => app.assets.info(h).state);
+  expect(states()).toEqual(["ready", "ready", "ready"]);
+
+  for (const ref of refs) app.assets.release(ref);
+  app.step(0);
+  app.step(0);
+  expect(states()).toEqual(["released", "released", "released"]);
+  await app.dispose();
+});
+
 test("a Material Asset is written into the forward+ and 2D Material Tables whose Material Passes its Shading Model takes part in", async () => {
   const models = [
     model("acme.both"),
