@@ -1,8 +1,8 @@
 import type { AssetSource } from "@icicle-engine/core";
 
 /** The bytes of the file at `url`, named `path` in errors; a missing file fails the read. */
-export async function fetchFile(url: URL, path: string): Promise<Uint8Array> {
-  const response = await fetch(url);
+export async function fetchFile(url: URL, path: string, init?: RequestInit): Promise<Uint8Array> {
+  const response = await fetch(url, init);
   if (!response.ok) {
     throw new Error(
       `"${path}" could not be fetched: ${response.status} ${response.statusText}`.trimEnd(),
