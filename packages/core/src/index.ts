@@ -280,6 +280,7 @@ export {
   world,
   writeMessages,
 } from "./system.ts";
+export { type TaskWorkerLifeline, taskWorkerDied } from "./task-pool.ts";
 export { serveTaskWorker } from "./task-worker.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
 export {

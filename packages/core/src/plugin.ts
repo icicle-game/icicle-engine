@@ -9,6 +9,7 @@ import {
   reservedNamespaces,
 } from "./registry.ts";
 import type { System } from "./system.ts";
+import type { TaskWorkerLifeline } from "./task-pool.ts";
 import type { World } from "./world.ts";
 
 /** What the Host running the App can do; engine code checks these instead of probing globals. */
@@ -44,8 +45,13 @@ export interface Host {
     path: string,
     image: { readonly width: number; readonly height: number; readonly data: Uint8Array },
   ): Promise<void>;
-  /** Starts a Task Pool Worker whose thread serves `serveTaskWorker`; absent when the Host cannot. */
-  spawnTaskWorker?(): TaskWorker;
+  /**
+   * Starts a Task Pool Worker whose thread serves `serveTaskWorker`; absent when the Host cannot.
+   * When that thread ends without saying why (killed, out of memory), a thread that never blocks
+   * calls `taskWorkerDied(lifeline, why)`, so the Step waiting for the Worker fails instead of
+   * waiting forever.
+   */
+  spawnTaskWorker?(lifeline: TaskWorkerLifeline): TaskWorker;
   /** Host IO: files by path relative to the Project root, which they cannot leave. */
   readonly files?: HostFiles;
 }

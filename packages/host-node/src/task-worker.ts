@@ -1,9 +1,12 @@
-import { parentPort } from "node:worker_threads";
+import { MessagePort, workerData } from "node:worker_threads";
 import { serveTaskWorker } from "@icicle-engine/core";
 
-// The entry module of every Task Pool Worker the Node Host starts.
-const port = parentPort;
-if (!port) throw new Error("The Task Pool Worker entry must run in a worker thread.");
+// The entry module of every Task Pool Worker the Node Host starts; it talks to the App Thread over
+// the port it is started with.
+const port: unknown = workerData;
+if (!(port instanceof MessagePort)) {
+  throw new Error("The Task Pool Worker entry must run in a worker thread given its port.");
+}
 const died = serveTaskWorker({
   postMessage: (message) => port.postMessage(message),
   onMessage: (listener) => port.on("message", listener),
