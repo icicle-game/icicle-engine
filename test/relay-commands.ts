@@ -35,12 +35,20 @@ export const openRelayPage: BrowserCommand<
   const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
   const page = await ctx.context.newPage();
   open.set(root, { server, page });
+  // The page mounts its Apps one after another, each compiled cold: seconds of CPU time apiece,
+  // so it waits for them however long that takes, unless a mount fails.
+  let failed: Error | undefined;
+  page.on("pageerror", (e) => {
+    failed ??= e;
+  });
   await page.goto(`${base}/`);
-  for (let tries = 0; ; tries++) {
+  for (;;) {
     const listed = (await (await fetch(`${base}/__icicle/apps`)).json()) as { appId: string }[];
     if (apps.every((a) => listed.some((l) => l.appId === a))) return base;
-    if (tries === 100)
-      throw new Error(`The page announced ${JSON.stringify(listed)}, not ${apps}.`);
+    if (failed)
+      throw new Error(
+        `The page announced ${JSON.stringify(listed)}, not ${apps}: ${failed.message}`,
+      );
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 };
