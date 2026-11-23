@@ -6,7 +6,7 @@ import type {
   JsonValue,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
-import { useEffect } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { type AssetBrowser, assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
 import { type EntityTree, entityName, type TreeEntity } from "./entity-tree.ts";
@@ -19,17 +19,18 @@ import type { UndoStack } from "./undo-stack.ts";
 /** What the panels work with once the Edit App is open. */
 export interface Session {
   readonly client: InspectionClient;
-  /** Subscribes `client` to a method that reads from a cursor; `listener` hears each later result. */
+  /** With params, delivers the initial cursor read too. Returns a function to unsubscribe. */
   readonly subscribe: <M extends keyof InspectionMethods>(
     method: M,
     listener: (result: InspectionMethods[M]["result"]) => void,
-  ) => Promise<void>;
+    params?: JsonObject,
+  ) => Promise<() => void>;
   readonly tree: EntityTree;
   readonly inspect: Inspector;
   readonly assets: AssetBrowser;
   /** `registry.schema` of each Component. */
   readonly schemas: Readonly<Record<string, JsonObject>>;
-  /** Every write of the Editor goes through it, so it can be undone. */
+  /** Scene edits go through it so they can be undone. */
   readonly undo: UndoStack;
   readonly scene: SceneFile;
   /** Only the Edit App's Session has one. */
@@ -126,13 +127,18 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
   const { undo, tree, inspect, schemas, preview, report } = session;
   const entities = tree.entities.value;
   const selected = inspect.selected.value;
-  if (!selected) return <h2>Inspector</h2>;
-  const entity = ref(selected);
   const values = inspect.components.value;
   const addable = Object.entries(schemas).filter(
     ([name, s]) => !(name in values) && !meta(s).derived && !meta(s).object,
   );
   const instance = values["icicle.SceneInstance"] as { scene?: string | null } | undefined;
+  const selectedInstance = instance ? selected?.entity : undefined;
+  const scene = instance?.scene ?? undefined;
+  useLayoutEffect(() => {
+    preview?.target(selectedInstance, scene).catch(report);
+  }, [preview, selectedInstance, scene, report]);
+  if (!selected) return <h2>Inspector</h2>;
+  const entity = ref(selected);
   return (
     <>
       <h2>Inspector · {entityName(selected)}</h2>
@@ -179,14 +185,7 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
           </fieldset>
         );
       })}
-      {preview && instance && (
-        <PosePreviewPanel
-          preview={preview}
-          entity={entity}
-          scene={instance.scene ?? undefined}
-          report={report}
-        />
-      )}
+      {preview && instance && <PosePreviewPanel preview={preview} report={report} />}
       <select
         aria-label="Add Component"
         value=""
@@ -210,29 +209,27 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
   );
 }
 
-/**
- * The selected Scene Instance's Pose Preview: one of its Clips, and a timeline in seconds. The
- * preview ends when the Selection, its Scene or the Session changes, or the Inspector shows Play.
- */
+/** The selected Scene Instance's Animation Clips and timeline in seconds. */
 function PosePreviewPanel({
   preview,
-  entity,
-  scene,
   report,
 }: {
   preview: PosePreview;
-  entity: EntityRef;
-  scene: string | undefined;
   report: (error: Error) => void;
 }): JSX.Element {
-  useEffect(() => {
-    preview.target(entity, scene).catch(report);
-    return () => void preview.target(undefined).catch(report);
-  }, [preview, entity, scene, report]);
   const clips = preview.clips.value;
   const clip = preview.clip.value;
   const duration = preview.duration.value;
   const time = preview.time.value;
+  const sliderTime = preview.sliderTime.value ?? 0;
+  const slider = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const input = slider.current;
+    // Keep the native input's precision when the App confirms the same f32 sample.
+    if (input && Math.fround(input.valueAsNumber) !== Math.fround(sliderTime)) {
+      input.valueAsNumber = sliderTime;
+    }
+  }, [sliderTime, duration]);
   return (
     <fieldset data-pose-preview>
       <legend>
@@ -240,6 +237,7 @@ function PosePreviewPanel({
         <button
           type="button"
           aria-label="Clear Pose Preview"
+          disabled={!preview.supported.value}
           onClick={() => preview.clear().catch(report)}
         >
           ×
@@ -249,7 +247,7 @@ function PosePreviewPanel({
         <span>clip</span>
         <select
           aria-label="Animation Clip"
-          disabled={clips.length === 0}
+          disabled={!preview.supported.value || clips.length === 0}
           value={clip ?? ""}
           onChange={({ currentTarget: { value } }) =>
             (value === "" ? preview.clear() : preview.pick(value)).catch(report)
@@ -265,16 +263,15 @@ function PosePreviewPanel({
       </div>
       <div class="field">
         <span>time</span>
-        {/* Uncontrolled, so a drag is not pulled back by the replies it waits on. */}
         <input
           type="range"
           aria-label="Animation time"
-          key={clip}
           min={0}
           max={duration ?? 0}
           step="any"
+          ref={slider}
           defaultValue="0"
-          disabled={duration === undefined}
+          disabled={!preview.ready.value || duration === undefined}
           aria-valuetext={time === undefined ? undefined : `${time.toFixed(2)} seconds`}
           onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
         />

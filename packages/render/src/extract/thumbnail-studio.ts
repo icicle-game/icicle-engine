@@ -3,26 +3,41 @@ import {
   type AssetHandle,
   type AssetStore,
   AssetsResource,
+  ComponentKind,
+  definePlugin,
   type Entity,
   globalMatrix,
   IcicleError,
+  type JsonObject,
+  type Plugin,
   type Scene,
-  type Transform,
+  sceneInlineAsset,
+  Transform,
 } from "@icicle-engine/core";
 import { createRenderGraph, type RenderGraph } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
-import { createPath2d } from "../features/path-2d.ts";
-import { createForwardPlus } from "../forward-plus/forward-plus.ts";
+import { createPath2d, path2d } from "../features/path-2d.ts";
+import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import type { GeometryMesh, MeshData } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { sortKey } from "../sprites/sort-key.ts";
-import { AssetResidency } from "./asset-residency.ts";
+import { AssetResidency, meshMaterialSlot } from "./asset-residency.ts";
 import { type CameraView, type Projection, projectionMatrix } from "./camera.ts";
+import type { MeshExtractTarget } from "./mesh-renderer.ts";
 import type { Rgba } from "./preview.ts";
 import { Renderer, readPixels } from "./render-plugin.ts";
-import { Pool } from "./sprites.ts";
-import type { Thumbnailer } from "./thumbnails.ts";
+import {
+  Pool,
+  type Sorting,
+  type SortingLayer,
+  SortingLayers,
+  type SortKey,
+  Sprite,
+  spriteSize,
+  spriteSortKey,
+} from "./sprites.ts";
+import { type Thumbnailer, ThumbnailerKind } from "./thumbnails.ts";
 
 /** A UV sphere of radius 1, `rings` by `segments`, in Clusters of whole rings. */
 function uvSphere(rings: number, segments: number): MeshData {
@@ -88,7 +103,7 @@ interface Studio {
   readonly instances: InstancePool;
   readonly path: CameraView["path"];
   readonly slotOf: (material: AssetHandle) => number | undefined;
-  readonly sphere: GeometryMesh;
+  sphere?: GeometryMesh;
   /** The last render, which the next one waits for: they share the Instance Pool and the View. */
   queue: Promise<unknown>;
 }
@@ -136,7 +151,6 @@ function studioOf(app: App, renderer: Renderer, residency: AssetResidency): Stud
     instances,
     path: { ...forwardPlus.path, id: "icicle.thumbnail", features },
     slotOf: residency.addMaterialTable(forwardPlus.materials),
-    sphere: residency.geometry.add(uvSphere(16, 32)),
     queue: Promise.resolve(),
   };
   studios.set(residency, studio);
@@ -149,7 +163,7 @@ function flatStudioOf(app: App, renderer: Renderer, residency: AssetResidency): 
   const { session, pages, textures } = renderer;
   const pool = new Pool();
   const view: FlatStudio["view"] = { views: [] };
-  const path2d = createPath2d({
+  const flat = createPath2d({
     session,
     pool,
     views: view,
@@ -157,9 +171,14 @@ function flatStudioOf(app: App, renderer: Renderer, residency: AssetResidency): 
     textures,
     models: app.registry.entries(ShadingModelKind).map((e) => e.value),
   });
+  const slotOf = residency.addMaterialTable(flat.materials);
+  pool.textureHandle = (texture) => residency.textureHandle(texture);
+  // The studio has no Cameras producing Image Targets.
+  pool.imageHandle = () => 0;
+  pool.materialSlot = (material) => (material === 0 ? 0 : (slotOf(material) ?? 0xffffffff));
   studio = {
     graph: createRenderGraph(session, {
-      features: [...path2d.features, compositeFeature(session, view)],
+      features: [...flat.features, compositeFeature(session, view)],
     }),
     view,
     pool,
@@ -167,7 +186,7 @@ function flatStudioOf(app: App, renderer: Renderer, residency: AssetResidency): 
       id: "icicle.thumbnail2d",
       features: ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"],
     },
-    slotOf: residency.addMaterialTable(path2d.materials),
+    slotOf,
     queue: Promise.resolve(),
   };
   flatStudios.set(residency, studio);
@@ -178,6 +197,14 @@ const fovY = Math.PI / 6;
 type Vec3 = [number, number, number];
 const dot = (a: readonly number[], b: readonly number[]) =>
   a.reduce((sum, v, i) => sum + v * (b[i] as number), 0);
+const centerOf = (min: readonly number[], max: readonly number[]) =>
+  min.map((v, i) => (v + (max[i] as number)) / 2);
+const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+const empty = (size: number): Rgba => ({
+  width: size,
+  height: size,
+  data: new Uint8Array(4 * size * size),
+});
 const unit = (v: Vec3): Vec3 => v.map((c) => c / Math.hypot(...v)) as Vec3;
 /** The camera's axes: from the object toward the camera, up and to the right of its front, and level. */
 const z = unit([0.45, 0.4, 0.8]);
@@ -321,8 +348,7 @@ async function renderIn(
   { draws, center, radius, box, round }: Shot,
   size: number,
 ): Promise<Rgba> {
-  if (draws.length === 0)
-    return { width: size, height: size, data: new Uint8Array(4 * size * size) };
+  if (draws.length === 0) return empty(size);
   // Centered on the origin and scaled to fit a sphere of radius 1, whatever their own size.
   const s = radius > 0 ? 1 / radius : 1;
   const fitted = box.map((v, i) => (v - (center[i % 3] as number)) * s);
@@ -331,7 +357,7 @@ async function renderIn(
     1,
     draws.reduce((n, d) => n + d.mesh.sections.length, 0),
   );
-  for (const { mesh, slots, world = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] } of draws) {
+  for (const { mesh, slots, world = identity } of draws) {
     const placed = world.map((v, i) =>
       i % 4 === 3 ? (v - (center[i >> 2] as number)) * s : v * s,
     );
@@ -362,47 +388,71 @@ async function renderIn(
   }
 }
 
-/** Renders a white Sprite of the Material in Flat Studio slot `material`, filling the image. */
-async function renderSprite(
+const zero = new ArrayBuffer(Sprite.layout.size);
+const words = {
+  f32: new Float32Array(zero),
+  u32: new Uint32Array(zero),
+  i32: new Int32Array(zero),
+};
+const defaultSprite = Object.fromEntries(
+  Object.entries(Sprite.fields).map(([name, field]) => [name, field.read(words, 0)]),
+) as Sprite;
+
+interface SpriteDraw {
+  readonly sprite: Sprite;
+  readonly world: readonly number[];
+  readonly key: SortKey;
+}
+
+/** Fits the corners of the Sprites' quads in the Flat Studio's orthographic camera. */
+async function renderSprites(
   studio: FlatStudio,
   renderer: Renderer,
-  material: number,
+  draws: readonly SpriteDraw[],
   size: number,
+  fill: number,
 ): Promise<Rgba> {
+  if (draws.length === 0) return empty(size);
   const { pool } = studio;
-  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
-  pool.allocate(1);
-  pool.write(
-    1,
-    {
-      source: "texture",
-      texture: 0,
-      image: 0,
-      rect: [0, 0, 1, 1],
-      color: [1, 1, 1, 1],
-      size: [1, 1],
-      anchor: [0.5, 0.5],
-      flags: 0,
-      material,
-    },
-    identity,
-    sortKey(0, 0, 0),
-  );
-  pool.sort();
-  const projection = {
-    kind: "orthographic",
-    near: -1,
-    far: 1,
-    scaling: "fixedHeight",
-    height: 1,
-  } as Projection;
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  let count = 0;
   try {
+    for (const { sprite, world, key } of draws) {
+      const [w, h] = spriteSize(sprite, pool.textureSize);
+      if (w === 0 || h === 0) continue;
+      pool.allocate(++count);
+      pool.write(count, sprite, world, key);
+      for (let corner = 0; corner < 4; corner++) {
+        const x = ((corner & 1) - sprite.anchor[0]) * w;
+        const y = ((corner >> 1) - sprite.anchor[1]) * h;
+        for (let row = 0; row < 3; row++) {
+          const at = 4 * row;
+          const v =
+            (world[at] as number) * x + (world[at + 1] as number) * y + (world[at + 3] as number);
+          min[row] = Math.min(min[row] as number, v);
+          max[row] = Math.max(max[row] as number, v);
+        }
+      }
+    }
+    if (count === 0) return empty(size);
+    pool.sort();
+    const [width, height, depth] = max.map((v, i) => v - (min[i] as number)) as Vec3;
+    const [x, y, z] = centerOf(min, max) as Vec3;
+    const projection = {
+      kind: "orthographic",
+      near: -depth / 2 - 1,
+      far: depth / 2 + 1,
+      scaling: "fixedHeight",
+      height: Math.max(width, height) / fill || 1,
+    } as Projection;
     return await shoot(renderer, studio, size, {
       projection: projectionMatrix(projection, size, size),
-      transform: identity,
+      transform: [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z],
     });
   } finally {
-    pool.free(1);
+    // Reuse slots in the same order so equal Sort Keys break ties the same way on every shot.
+    for (let i = count; i > 0; i--) pool.free(i);
   }
 }
 
@@ -441,14 +491,17 @@ function slotsOf(
   owner: AssetHandle,
   materials: readonly AssetHandle[],
   slotOf: Studio["slotOf"],
+  overrides?: Parameters<MeshExtractTarget["resolve"]>[2],
 ): number[] {
-  const slots = materials.map(slotOf);
+  const absent = new Set<AssetHandle>();
+  const lookup = (material: AssetHandle) => {
+    const slot = slotOf(material);
+    if (slot === undefined && material !== 0) absent.add(material);
+    return slot;
+  };
+  const slots = materials.map((material) => meshMaterialSlot(material, overrides, lookup));
   if (slots.every((slot) => slot !== undefined)) return slots;
-  throw unready(
-    app,
-    owner,
-    materials.filter((_, i) => slots[i] === undefined),
-  );
+  throw unready(app, owner, [...absent]);
 }
 
 /** A Mesh with its Sections' default Materials, filling the image. */
@@ -467,96 +520,219 @@ export const meshThumbnailer: Thumbnailer = {
 };
 
 /**
- * A Material on a sphere filling the image, or when only the 2D Render Path draws it, on a white
- * Sprite filling it.
+ * A Material on a sphere filling the image if the App has forward+ and the Material participates in
+ * it. Other Materials are drawn on a white Sprite filling the image.
  */
-export const materialThumbnailer: Thumbnailer = {
+const materialThumbnailer: Thumbnailer = {
   id: "icicle.material",
   draw(app, asset, size) {
     const { renderer, residency } = live(app);
-    const studio = studioOf(app, renderer, residency);
-    if (studio.slotOf(asset) === undefined) {
-      const flat = flatStudioOf(app, renderer, residency);
-      return queued(flat, () => {
-        const slot = flat.slotOf(asset);
+    const studio = renderer.paths.has(forwardPlusPath.id)
+      ? studioOf(app, renderer, residency)
+      : undefined;
+    if (studio && studio.slotOf(asset) !== undefined) {
+      return queued(studio, () => {
+        const slot = studio.slotOf(asset);
         if (slot === undefined) throw notResident(refOf(app, asset));
-        return renderSprite(flat, renderer, slot, size);
+        studio.sphere ??= residency.geometry.add(uvSphere(16, 32));
+        return renderIn(studio, renderer, alone(studio.sphere, [slot], true), size);
       });
     }
-    return queued(studio, () => {
-      const slot = studio.slotOf(asset);
+    const flat = flatStudioOf(app, renderer, residency);
+    return queued(flat, () => {
+      const slot = flat.slotOf(asset);
       if (slot === undefined) throw notResident(refOf(app, asset));
-      return renderIn(studio, renderer, alone(studio.sphere, [slot], true), size);
+      return renderSprites(
+        flat,
+        renderer,
+        [
+          {
+            sprite: { ...defaultSprite, size: [1, 1], material: asset },
+            world: identity,
+            key: sortKey(0, 0, 0),
+          },
+        ],
+        size,
+        1,
+      );
     });
   },
 };
 
+/** The Thumbnailers both Render Path Plugins use. */
+export const StudioThumbnailersPlugin: Plugin = definePlugin({
+  name: "icicle.studioThumbnailers",
+  build(app) {
+    app.add(ThumbnailerKind, materialThumbnailer).add(ThumbnailerKind, sceneThumbnailer);
+  },
+});
+
+type SceneAssetValue = string | JsonObject | null;
+
 type SceneComponents = {
-  readonly "icicle.ChildOf"?: { readonly parent?: string };
+  readonly "icicle.ChildOf"?: { readonly parent?: string | null };
+  readonly "icicle.MaterialOverrides"?: {
+    readonly from?: readonly SceneAssetValue[];
+    readonly to?: readonly SceneAssetValue[];
+  };
   readonly "icicle.MeshRenderer"?: {
     readonly mesh?: string | null;
-    readonly material?: string | null;
+    readonly material?: SceneAssetValue;
+  };
+  readonly "icicle.SceneInstance"?: { readonly scene?: string | null };
+  readonly "icicle.Sorting"?: Partial<Sorting>;
+  readonly "icicle.Sprite"?: Partial<Omit<Sprite, "texture" | "material">> & {
+    readonly texture?: SceneAssetValue;
+    readonly material?: SceneAssetValue;
   };
   readonly "icicle.Transform"?: Partial<Transform>;
 };
 
-/**
- * A Scene's MeshRenderers where their Transforms and ChildOf put them, together filling the image.
- * shortcut: Scene Instances inside it and Sprites are left out; draw them when Scenes nest or are 2D.
- */
-export const sceneThumbnailer: Thumbnailer = {
-  id: "icicle.scene",
-  draw: (app, asset, size) =>
-    render(
-      app,
-      ({ slotOf }, residency) => {
-        const store = app.world.resource(AssetsResource) as AssetStore;
-        const { entities } = store.get(asset) as Scene;
-        const byId = new Map(entities.map((e) => [e.id, e.components as SceneComponents]));
-        const worlds = new Map<string, readonly number[]>();
-        const worldOf = (id: string, seen = new Set<string>()): readonly number[] => {
-          const known = worlds.get(id);
-          if (known) return known;
-          seen.add(id);
-          const c = byId.get(id);
-          const parent = c?.["icicle.ChildOf"]?.parent;
-          const t = c?.["icicle.Transform"];
-          const world = globalMatrix(
-            {
-              translation: t?.translation ?? [0, 0, 0],
-              rotation: t?.rotation ?? [0, 0, 0, 1],
-              scale: t?.scale ?? [1, 1, 1],
-            },
-            parent !== undefined && byId.has(parent) && !seen.has(parent)
-              ? worldOf(parent, seen)
-              : undefined,
+interface SceneDraw {
+  readonly components: SceneComponents;
+  readonly world: readonly number[];
+}
+
+interface ScenePlacement {
+  readonly asset: AssetHandle;
+  readonly world?: readonly number[] | undefined;
+  readonly parent?: ScenePlacement;
+}
+
+/** The drawable Entities of the Scene and its Instances, in the order they would spawn. */
+function sceneDraws(
+  app: App,
+  asset: AssetHandle,
+  store: AssetStore,
+  handleOf: (ref: string) => AssetHandle,
+): SceneDraw[] {
+  const withTransform = new Set(
+    app.registry
+      .entries(ComponentKind)
+      .filter(({ value }) => {
+        const required = new Set([value]);
+        for (const component of required) {
+          if (component === Transform) return true;
+          for (const dependency of component.requires) required.add(dependency);
+        }
+        return false;
+      })
+      .map(({ id }) => id),
+  );
+  const draws: SceneDraw[] = [];
+  const placements: ScenePlacement[] = [{ asset }];
+  for (const placement of placements) {
+    const scene = store.get(placement.asset) as Scene | undefined;
+    if (scene === undefined && store.info(placement.asset).pending) {
+      throw unready(app, asset, [placement.asset]);
+    }
+    if (!Array.isArray(scene?.entities)) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        `Asset "${refOf(app, placement.asset)}" does not hold a drawable Scene.`,
+      );
+    }
+    const byId = new Map(scene.entities.map((e) => [e.id, e.components as SceneComponents]));
+    const worlds = new Map<string, readonly number[] | undefined>();
+    const worldOf = (id: string, seen = new Set<string>()): readonly number[] | undefined => {
+      if (worlds.has(id)) return worlds.get(id);
+      const c = byId.get(id);
+      if (!c || !Object.keys(c).some((key) => withTransform.has(key))) {
+        worlds.set(id, undefined);
+        return undefined;
+      }
+      seen.add(id);
+      const child = c["icicle.ChildOf"];
+      const parent = child?.parent;
+      const t = c["icicle.Transform"];
+      const above =
+        parent && byId.has(parent) && !seen.has(parent)
+          ? worldOf(parent, seen)
+          : child === undefined
+            ? placement.world
+            : undefined;
+      const world = globalMatrix(
+        {
+          translation: t?.translation ?? [0, 0, 0],
+          rotation: t?.rotation ?? [0, 0, 0, 1],
+          scale: t?.scale ?? [1, 1, 1],
+        },
+        above,
+      );
+      worlds.set(id, world);
+      return world;
+    };
+    for (const [id, components] of byId) {
+      const world = worldOf(id);
+      if (components["icicle.MeshRenderer"]?.mesh || components["icicle.Sprite"]) {
+        if (world) draws.push({ components, world });
+      }
+      const ref = components["icicle.SceneInstance"]?.scene;
+      if (!ref) continue;
+      const nested = handleOf(ref);
+      for (
+        let ancestor: ScenePlacement | undefined = placement;
+        ancestor;
+        ancestor = ancestor.parent
+      ) {
+        if (ancestor.asset === nested) {
+          throw new IcicleError(
+            "icicle.bad_state",
+            `Scene Instance references "${ref}" in its own ancestry.`,
           );
-          worlds.set(id, world);
-          return world;
-        };
-        // An Asset no one requested has no Handle.
-        const handleOf = (ref: string): AssetHandle => {
-          try {
-            return store.refs().indexOf(store.canonical(ref)) + 1;
-          } catch {
-            return 0;
-          }
-        };
+        }
+      }
+      placements.push({ asset: nested, world, parent: placement });
+    }
+  }
+  return draws;
+}
+
+/** A Scene's MeshRenderers or Sprites where their Transforms and Hierarchy put them. */
+const sceneThumbnailer: Thumbnailer = {
+  id: "icicle.scene",
+  async draw(app, asset, size) {
+    const { renderer, residency } = live(app);
+    const store = app.world.resource(AssetsResource) as AssetStore;
+    const handles = new Map(store.refs().map((ref, i) => [ref, i + 1]));
+    const handleOf = (ref: SceneAssetValue | undefined): AssetHandle => {
+      if (!ref) return 0;
+      if (typeof ref !== "string") {
+        const inline = sceneInlineAsset(ref);
+        if (inline !== undefined) return inline;
+        throw new IcicleError("icicle.bad_state", "The Scene's inline Asset could not be loaded.");
+      }
+      try {
+        const handle = handles.get(store.canonical(ref));
+        if (handle !== undefined) return handle;
+      } catch {}
+      throw notResident(ref);
+    };
+    const entities = sceneDraws(app, asset, store, handleOf);
+    if (
+      renderer.paths.has(forwardPlusPath.id) &&
+      entities.some(({ components }) => components["icicle.MeshRenderer"]?.mesh)
+    ) {
+      const studio = studioOf(app, renderer, residency);
+      return queued(studio, () => {
         const draws: Shot["draws"][number][] = [];
         const min = [Infinity, Infinity, Infinity];
         const max = [-Infinity, -Infinity, -Infinity];
-        for (const { id } of entities) {
-          const renderer = byId.get(id)?.["icicle.MeshRenderer"];
-          if (!renderer?.mesh) continue;
-          const mesh = handleOf(renderer.mesh);
-          if (mesh === 0) throw notResident(renderer.mesh);
+        for (const { components, world } of entities) {
+          const meshRenderer = components["icicle.MeshRenderer"];
+          if (!meshRenderer?.mesh) continue;
+          const mesh = handleOf(meshRenderer.mesh);
           const resident = residency.mesh(mesh);
           if (!resident) throw unready(app, asset, [mesh]);
-          const material = renderer.material ? handleOf(renderer.material) : 0;
-          if (renderer.material && material === 0) throw notResident(renderer.material);
+          const material = handleOf(meshRenderer.material);
           const materials = material ? resident.materials.map(() => material) : resident.materials;
-          const world = worldOf(id);
-          draws.push({ mesh: resident.mesh, slots: slotsOf(app, mesh, materials, slotOf), world });
+          const swaps = components["icicle.MaterialOverrides"];
+          const overrides = swaps && {
+            from: swaps.from?.map(handleOf) ?? [],
+            to: swaps.to?.map(handleOf) ?? [],
+          };
+          const slots = slotsOf(app, mesh, materials, studio.slotOf, overrides);
+          draws.push({ mesh: resident.mesh, slots, world });
           const { aabb } = resident.mesh;
           for (let corner = 0; corner < 8; corner++) {
             const p = [0, 1, 2].map((a) => aabb[(corner >> a) & 1 ? a + 3 : a] as number);
@@ -568,10 +744,44 @@ export const sceneThumbnailer: Thumbnailer = {
             }
           }
         }
-        const center = min.map((v, i) => (v + (max[i] as number)) / 2);
+        const center = centerOf(min, max);
         const radius = Math.hypot(...max.map((v, i) => v - (center[i] as number)));
-        return { draws, center, radius, box: [...min, ...max] };
-      },
-      size,
-    ),
+        return renderIn(studio, renderer, { draws, center, radius, box: [...min, ...max] }, size);
+      });
+    }
+    if (
+      renderer.paths.has(path2d.id) &&
+      entities.some(({ components }) => components["icicle.Sprite"])
+    ) {
+      const studio = flatStudioOf(app, renderer, residency);
+      const scene = store.get(asset) as Scene;
+      const layers = scene.resources?.[SortingLayers.id] as unknown as
+        | readonly SortingLayer[]
+        | undefined;
+      return queued(studio, () => {
+        const draws: SpriteDraw[] = [];
+        for (const { components, world } of entities) {
+          const raw = components["icicle.Sprite"];
+          if (!raw) continue;
+          const material = handleOf(raw.material);
+          const texture = raw.source === "image" ? 0 : handleOf(raw.texture);
+          const sprite = { ...defaultSprite, ...raw, texture, material };
+          if (material !== 0 && studio.slotOf(material) === undefined) {
+            throw unready(app, asset, [material]);
+          }
+          if (texture !== 0) {
+            const { state, pending } = app.assets.info(texture);
+            if (state === "loading" && pending) throw unready(app, asset, [texture]);
+          }
+          draws.push({
+            sprite,
+            world,
+            key: spriteSortKey(components["icicle.Sorting"], world, layers),
+          });
+        }
+        return renderSprites(studio, renderer, draws, size, 0.95);
+      });
+    }
+    return empty(size);
+  },
 };

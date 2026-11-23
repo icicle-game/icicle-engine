@@ -45,10 +45,8 @@ const square: BakedMesh = {
   },
 };
 
-/** The square unskinned, with a Morph Target that moves it 100 m along -X. */
-const { joints: _, weights: __, skin: ___, ...unskinned } = square;
-const morphed: BakedMesh = {
-  ...unskinned,
+/** A Morph Target that moves the square 100 m along -X. */
+const home = {
   morphTargets: [{ name: "home", weight: 0 }],
   morphDeltas: {
     offsets: new Uint32Array([0, 1, 2, 3, 4]),
@@ -57,6 +55,13 @@ const morphed: BakedMesh = {
     normals: new Float32Array(12),
   },
 };
+
+/** The square unskinned, with the Morph Target. */
+const { joints: _, weights: __, skin: ___, ...unskinned } = square;
+const morphed: BakedMesh = { ...unskinned, ...home };
+
+/** The square both skinned and with the Morph Target. */
+const both: BakedMesh = { ...square, ...home };
 
 /**
  * An 8×8 App of forward+ with the square posed at the origin, in front of a Camera 3 m back on +Z:
@@ -70,6 +75,7 @@ async function start(morph = false) {
       const files = {
         "square.mesh": encodeBakedMesh(square),
         "morphed.mesh": encodeBakedMesh(morphed),
+        "both.mesh": encodeBakedMesh(both),
         "grey.material.json": JSON.stringify({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
@@ -118,7 +124,7 @@ async function start(morph = false) {
   const client = createInspectionClient(serveInspection(app));
   await app.assets.settled();
   app.step(1 / 60);
-  return { app, body, client };
+  return { app, body, client, skeleton };
 }
 
 test("an instance whose bind pose is outside the frustum is drawn where its joints pose it", async () => {
@@ -161,6 +167,82 @@ test("with two Views icicle.deform runs once a frame, and render.residency repor
   // Both squares' 4 vertices, each with its position, normal and tangent, and Outline Normal.
   const { geometry } = await client.call("render.residency", {});
   expect(geometry.regions).toEqual({ count: 2, vertices: 8, bytes: 8 * 11 * 4 });
+  await app.dispose();
+});
+
+/** Steps a frame and reports what draws at the middle of the main View and how many exclusive regions are resident. */
+async function frame(app: App, client: ReturnType<typeof createInspectionClient>) {
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  const pick = await client.call("render.pick", { x: 4, y: 4 });
+  const { geometry } = await client.call("render.residency", {});
+  return { pick: pick?.entity ?? null, regions: geometry.regions.count };
+}
+
+test.each(["skin", "morph"] as const)(
+  "removing and adding back a placed MeshRenderer's %s deformation takes effect in the next GPU frame",
+  async (variant) => {
+    const { app, body, client, skeleton } = await start(variant === "morph");
+    const weights = Array.from({ length: 128 }, (_, i) => (i === 0 ? 1 : 0));
+    const add = () =>
+      variant === "skin"
+        ? app.world.insert(body, SkinnedMesh, { skeleton })
+        : app.world.insert(body, MorphWeights, { weights } as ComponentValue<typeof MorphWeights>);
+    const deformation = variant === "skin" ? SkinnedMesh : MorphWeights;
+    // The other Entity with MorphWeights keeps its own region throughout.
+    expect(await frame(app, client)).toEqual({ pick: body, regions: 2 });
+
+    app.world.remove(body, deformation);
+    expect(await frame(app, client)).toEqual({ pick: null, regions: 1 });
+
+    add();
+    expect(await frame(app, client)).toEqual({ pick: body, regions: 2 });
+
+    app.world.remove(body, deformation);
+    expect(await frame(app, client)).toEqual({ pick: null, regions: 1 });
+
+    add();
+    expect(await frame(app, client)).toEqual({ pick: body, regions: 2 });
+    await app.dispose();
+  },
+);
+
+test("an instance keeps its exclusive region while any deformation Component is left, across two Views", async () => {
+  // Its skinned square is drawn behind wherever this instance's square is not.
+  const { app, client, body: behind } = await start();
+  app.world.spawn(...camera3d({ target: "image", image: 1 }), [Transform, {}]);
+  // A joint where the instance is skins in place, so only the Morph Target moves the square into view.
+  const still = app.world.spawn([Skeleton]);
+  app.world.spawn([Joint, { skeleton: still, index: 0 }], [Transform, { translation: [0, 0, 1] }]);
+  const weights = Array.from({ length: 128 }, (_, i) => (i === 0 ? 1 : 0));
+  const morph = () =>
+    app.world.insert(body, MorphWeights, { weights } as ComponentValue<typeof MorphWeights>);
+  const body = app.world.spawn(
+    [MeshRenderer, { mesh: app.assets.load("icicle.mesh:both.mesh") }],
+    [Transform, { translation: [0, 0, 1] }],
+    [SkinnedMesh, { skeleton: still }],
+  );
+  morph();
+  await app.assets.settled();
+  expect(await frame(app, client)).toEqual({ pick: body, regions: 3 });
+
+  app.world.remove(body, SkinnedMesh);
+  expect(await frame(app, client)).toEqual({ pick: body, regions: 3 });
+
+  app.world.insert(body, SkinnedMesh, { skeleton: still });
+  app.world.remove(body, MorphWeights);
+  expect(await frame(app, client)).toEqual({ pick: behind, regions: 3 });
+
+  app.world.remove(body, SkinnedMesh);
+  expect(await frame(app, client)).toEqual({ pick: behind, regions: 2 });
+
+  morph();
+  expect(await frame(app, client)).toEqual({ pick: body, regions: 3 });
+
+  // Lost and regained within one frame.
+  app.world.remove(body, MorphWeights);
+  morph();
+  expect(await frame(app, client)).toEqual({ pick: body, regions: 3 });
   await app.dispose();
 });
 

@@ -18,6 +18,7 @@ import {
   read,
   SpringChain,
   SpringCollider,
+  SpringJoint,
   type SystemRun,
   serveInspection,
   serveTaskWorker,
@@ -227,7 +228,7 @@ test("400 Players driving 1200 targets, a clip reloaded on the way, reach the sa
   expect([apply.size > 1, apply.has("app")]).toEqual([true, false]);
 });
 
-/** Runs the springs for 90 Steps, moving every model on Step 60; returns the World Hash and the chain statuses. */
+/** Runs the springs for 90 Steps, moving every model on Step 60. */
 async function runSprings(options: Omit<AppOptions, "plugins">) {
   const springs = {
     module: new URL("./fixtures/springs.ts", import.meta.url).href,
@@ -247,10 +248,15 @@ async function runSprings(options: Omit<AppOptions, "plugins">) {
     }
     const statuses = new Set<string>();
     app.world.query(query([read(SpringChain)])).forEach((c) => void statuses.add(c.status));
+    let solved = 0;
+    app.world.query(query([read(SpringJoint)])).forEach(({ rest }) => {
+      if (rest.some((value) => value !== 0)) solved++;
+    });
     return {
       executor: app.registryReport().executor.kind,
       hash: worldHash(app.world).hash,
       statuses,
+      solved,
     };
   } finally {
     await app.dispose();
@@ -264,6 +270,7 @@ test("Spring Bone chains, simulated a Chunk per Slice, reach the same World Hash
   const one = await runSprings({ host: nodeHost(), executor: "parallel", workers: 1 });
   const three = await runSprings({ host: nodeHost(), executor: "parallel", workers: 3 });
   expect([...single.statuses]).toEqual(["active"]);
+  expect(single.solved).toBe(1600);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
 });

@@ -52,6 +52,7 @@ export type SortKey = ComponentValue<typeof SortKey>;
 /** Where the Entity draws in 2D: its Sorting Layer, by index into SortingLayers, and its order within it. */
 export const Sorting: Component<{ readonly layer: Field<number>; readonly order: Field<number> }> =
   component("icicle.Sorting", 1, { layer: u32, order: i32 }, { requires: [SortKey] });
+export type Sorting = ComponentValue<typeof Sorting>;
 
 /**
  * A rectangle drawn with a Texture's region. `rect` is the UV rectangle `[x, y, width, height]`
@@ -105,6 +106,20 @@ export const SortingLayers: ObjectResource<readonly SortingLayer[]> = objectReso
   },
 });
 
+export function spriteSortKey(
+  sorting: Readonly<Partial<Sorting>> | undefined,
+  matrix: readonly number[],
+  layers?: readonly SortingLayer[],
+): SortKey {
+  const layer = sorting?.layer ?? 0;
+  const [x, y, z] = layers?.[layer]?.axis ?? [0, 0, 1];
+  return sortKey(
+    layer,
+    sorting?.order ?? 0,
+    (matrix[3] as number) * x + (matrix[7] as number) * y + (matrix[11] as number) * z,
+  );
+}
+
 const keys: System = system(
   "icicle.sort2d.keys",
   {
@@ -115,13 +130,7 @@ const keys: System = system(
   },
   ({ sprites, keys, layers }) => {
     sprites.forEach((sorting, global, key, e) => {
-      const [x, y, z] = layers?.[sorting.layer]?.axis ?? [0, 0, 1];
-      const m = global.matrix;
-      const { hi, lo } = sortKey(
-        sorting.layer,
-        sorting.order,
-        (m[3] as number) * x + (m[7] as number) * y + (m[11] as number) * z,
-      );
+      const { hi, lo } = spriteSortKey(sorting, global.matrix, layers);
       if (key.hi === hi && key.lo === lo) return;
       const [written] = keys.get(e) ?? [];
       if (written) Object.assign(written, { hi, lo });

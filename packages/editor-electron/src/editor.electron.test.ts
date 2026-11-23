@@ -1362,6 +1362,67 @@ describe("the Pose Preview", () => {
     expect(await clipPicker().inputValue()).toBe("");
   });
 
+  test("the Inspector follows another client's sampling, clearing, Scene replacement and reload", async () => {
+    const scene = `icicle.scene:${model}#scene`;
+    const otherModel = "models/second-dancer.glb";
+    const otherClip = `icicle.animationClip:${otherModel}#animation/Sway`;
+    await writeFile(
+      `${project}/assets/${otherModel}`,
+      await readFile(`${project}/assets/${model}`),
+    );
+    onTestFinished(() => rm(`${project}/assets/${otherModel}`, { force: true }));
+    await select("dancer");
+    await poseSway();
+
+    const sample = (clip: string, time: number) =>
+      relayCall(editRpc, "animation.preview", { entity: "dancer", clip, time });
+    const expectTime = async (time: number) => {
+      await expect
+        .poll(() => inspector().locator("output").textContent())
+        .toBe(`${time.toFixed(2)} s / 2.00 s`);
+      expect(Number(await timeline().inputValue())).toBe(time);
+    };
+    await sample(sway, 1);
+    await expectTime(1);
+
+    await relayCall(editRpc, "asset.load", { ref: otherClip });
+    await expect
+      .poll(() => relayCall(editRpc, "asset.info", { ref: otherClip }))
+      .toMatchObject({ state: "ready" });
+    await sample(otherClip, 0.75);
+    await expect.poll(() => clipPicker().inputValue()).toBe(otherClip);
+    await expectTime(0.75);
+
+    const expectClear = async () => {
+      await expect.poll(() => clipPicker().inputValue()).toBe("");
+      expect(await timeline().isDisabled()).toBe(true);
+      expect(await inspector().locator("output").count()).toBe(0);
+    };
+    await relayCall(editRpc, "animation.clear_preview");
+    await expectClear();
+
+    const { scene: savedScene } = (await relayCall(editRpc, "scene.save")) as { scene: object };
+    const entityOf = async (entity: string) =>
+      ((await relayCall(editRpc, "world.get_components", { entity })) as { entity: number }).entity;
+    const before = await entityOf("dancer");
+    await sample(sway, 0.25);
+    await expectTime(0.25);
+    await relayCall(editRpc, "scene.load", { scene: savedScene, mode: "replace" });
+    expect(await entityOf("dancer")).not.toBe(before);
+    await expect.poll(() => inspector().locator("h2").textContent()).toBe("Inspector · dancer");
+    await expectClear();
+    await expect.poll(spine).toEqual(rest);
+    await sample(sway, 0.5);
+    await expectTime(0.5);
+
+    const child = "dancer/Rig/Hips/Spine";
+    const beforeReload = await entityOf(child);
+    await relayCall(editRpc, "asset.reload", { ref: scene });
+    await expect.poll(() => entityOf(child)).not.toBe(beforeReload);
+    await expectClear();
+    await expect.poll(spine).toEqual(rest);
+  });
+
   test("a Scene Instance with no Clips says so, and its inspector still edits it", async () => {
     await relayCall(editRpc, "world.spawn_entity", {
       components: {
@@ -1385,6 +1446,23 @@ describe("the Pose Preview", () => {
     await expect
       .poll(async () => (await componentsOf("still"))["icicle.Transform"]?.translation)
       .toEqual([3, 0, 0]);
+  });
+
+  test("creating a Play App externally clears a pose outside the Inspector's Selection", async () => {
+    await select("camera");
+    await relayCall(editRpc, "asset.load", { ref: sway });
+    await expect
+      .poll(() => relayCall(editRpc, "asset.info", { ref: sway }))
+      .toMatchObject({ state: "ready" });
+    await relayCall(editRpc, "animation.preview", { entity: "dancer", clip: sway, time: 0.5 });
+    await expect.poll(spine).not.toEqual(rest);
+    await relayCall("/__icicle/rpc", "host.create_app", { appId: "play", mode: "play" });
+    try {
+      await expect.poll(spine).toEqual(rest);
+    } finally {
+      await relayCall("/__icicle/rpc", "host.dispose_app", { appId: "play" });
+      await untilStopped();
+    }
   });
 
   test("the preview ends when the Selection changes, another Scene opens, Run starts or the Edit App is rebuilt", async () => {

@@ -147,6 +147,19 @@ export interface InspectionMethods {
     result: { time: number; duration: number };
   };
   "animation.clear_preview": { params: Record<never, never>; result: null };
+  "animation.clear_preview_for": {
+    /** Clears only this live Entity's preview. An Instance Id also guards against an App rebuild. */
+    params: { entity: number; instance?: string | undefined };
+    result: null;
+  };
+  /**
+   * The App's pose preview and the state of the Scene Instance `entity` names. Without `since`, or
+   * with a cursor of another state, `updates` holds the current one; otherwise it is empty.
+   */
+  "animation.preview_state": {
+    params: { entity?: EntityRef | undefined; since?: string | undefined };
+    result: { cursor: string; updates: PosePreviewState[] };
+  };
   "registry.schema": {
     params: Record<never, never>;
     /** JSON Schemas by registered name, with engine metadata under `x-icicle`. */
@@ -327,6 +340,30 @@ export interface InspectionMethods {
  * Entity that `ops[k]` of the same batch spawned.
  */
 export type EntityRef = number | string;
+
+/** What `animation.preview_state` reads. */
+export interface PosePreviewState {
+  /**
+   * The last successful sample, while the subtree it posed has not been spawned again; seconds
+   * clamped to the clip, and the clip's canonical reference.
+   */
+  readonly preview: {
+    readonly entity: number;
+    readonly clip: string;
+    readonly time: number;
+    readonly duration: number;
+  } | null;
+  /**
+   * The Scene Instance asked about, or null when none was or it names no live Scene Instance.
+   * `ready` once it has spawned its current Scene; `loading` until then; `unavailable`, with why,
+   * when it has no Scene, the Scene failed, or spawning it failed.
+   */
+  readonly instance: {
+    readonly entity: number;
+    readonly state: "loading" | "ready" | "unavailable";
+    readonly reason?: string | undefined;
+  } | null;
+}
 
 /** An Entity in results: its number in this run and its Scene Id, if it has one. */
 export interface EntityInfo {

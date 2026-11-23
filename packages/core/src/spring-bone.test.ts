@@ -212,6 +212,31 @@ test("a chain with a Joint of an earlier chain, or under one, is disabled and lo
   expect(world.get(ribbon, Transform)!.rotation).toEqual([0, 0, 0, 1]);
 });
 
+test("a chain stops and warns at a tail outside the Joint's subtree, then resumes after reparenting", async () => {
+  const app = await started();
+  const { world } = app;
+  const {
+    head,
+    joints: [, joint],
+    tip,
+    spring,
+  } = hair(app, { joints: 2 });
+  world.insert(tip, ChildOf, { parent: head });
+  steps(app, 3);
+
+  expect(
+    app.log.read({ level: "warn", source: "icicle.vrm.springBone.prepare" }).records,
+  ).toMatchObject([{ data: { chain: spring, joint, target: tip } }]);
+  expect(world.get(spring, SpringChain)!.status).toBe("invalid");
+  expect(position(app, joint!)[1]).toBeLessThan(1);
+  expect(position(app, tip)).toEqual([0.5, 1, 0]);
+
+  world.insert(tip, ChildOf, { parent: joint! });
+  steps(app, 3);
+  expect(world.get(spring, SpringChain)!.status).toBe("active");
+  expect(world.get(joint!, Transform)!.rotation).not.toEqual([0, 0, 0, 1]);
+});
+
 test("an accessory under a chain Joint follows the Joint in the same Step", async () => {
   const app = await started();
   const { head, joints } = hair(app, { joints: 2 });

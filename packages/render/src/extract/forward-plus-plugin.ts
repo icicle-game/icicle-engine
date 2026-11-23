@@ -27,7 +27,7 @@ import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset
 import { Deformer, extractDeform } from "./deform-extract.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
-import { materialThumbnailer, meshThumbnailer, sceneThumbnailer } from "./thumbnail-studio.ts";
+import { meshThumbnailer, StudioThumbnailersPlugin } from "./thumbnail-studio.ts";
 import { ThumbnailerKind } from "./thumbnails.ts";
 import { RenderViews } from "./views.ts";
 import { VrmMaterialsPlugin } from "./vrm-materials.ts";
@@ -50,21 +50,24 @@ const extractTime: System = system("icicle.forwardPlus.time", { world: world() }
 /**
  * The default 3D Render Path `icicle.forwardPlus`: its Shading Models, Material Passes and Render
  * Features, the Deformer's once-a-frame `icicle.deform` and `icicle.deform.bounds`, and the
- * Thumbnailers of Meshes and Materials, all Registry Entries. At start it makes the ForwardPlus
+ * Thumbnailers of Meshes and Scenes, all Registry Entries. At start it makes the ForwardPlus
  * Resource from every registered Shading Model, feeds its Material Table to the asset residency
  * and draws MeshRenderers from it, deformed ones from their exclusive regions.
  */
 export const ForwardPlusPlugin: Plugin = definePlugin({
   name: "icicle.forwardPlus",
-  requires: [RenderPlugin, MeshRendererPlugin, VrmMaterialsPlugin, AssetResidencyPlugin],
+  requires: [
+    RenderPlugin,
+    MeshRendererPlugin,
+    VrmMaterialsPlugin,
+    AssetResidencyPlugin,
+    StudioThumbnailersPlugin,
+  ],
   build(app) {
     app.add(ShadingModelKind, positionOnlyShadingModel);
     for (const pass of materialPasses) app.add(MaterialPassKind, pass);
     app.add(ResourceKind, ForwardPlus).add(RenderPathKind, forwardPlusPath);
-    app
-      .add(ThumbnailerKind, meshThumbnailer)
-      .add(ThumbnailerKind, materialThumbnailer)
-      .add(ThumbnailerKind, sceneThumbnailer);
+    app.add(ThumbnailerKind, meshThumbnailer);
     for (const id of [
       "icicle.cull",
       "icicle.shadow",

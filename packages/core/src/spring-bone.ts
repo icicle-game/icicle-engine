@@ -16,14 +16,20 @@ import { ChildOf } from "./hierarchy.ts";
 import { query, read, write } from "./query.ts";
 import { hierarchy, logger, res, type System, system } from "./system.ts";
 import { Time } from "./time.ts";
-import { GlobalTransform, globalMatrix, placeSubtree, Transform } from "./transform.ts";
+import {
+  GlobalTransform,
+  globalMatrix,
+  multiplyRotations,
+  placeSubtree,
+  Transform,
+} from "./transform.ts";
 
 type Vec3 = Tuple<number, 3>;
-type Quat = Tuple<number, 4>;
 type Mat = Readonly<Tuple<number, 12>>;
+type ChainStatus = "active" | "duplicate" | "nested" | "invalid";
 
 /**
- * A Joint of a Spring Bone chain, swung toward `next`, the child that is its tail. `tail` and
+ * A Joint of a Spring Bone chain, swung toward `next`, the descendant that is its tail. `tail` and
  * `prevTail` are where the tail is and was, in the chain's center space; `rest` is the local rotation
  * the Joint swings from. A `rest` of zeros starts the Joint over from its current pose.
  */
@@ -53,7 +59,8 @@ export const SpringJoint: Component<{
  * A Spring Bone chain: its Joints from `root` along each Joint's `next`. It collides with the
  * colliders of its `model` in any of its `colliderGroups` bits, and simulates in world space or,
  * so that moving `center` does not swing it, in `center`'s space. Spring Bone sets `status`: a
- * chain with a Joint of an earlier chain, or under one, is disabled.
+ * chain with a Joint of an earlier chain, or under one, is disabled. An invalid chain stops at
+ * its first target outside the Joint's subtree.
  */
 export const SpringChain: Component<{
   readonly root: Field<Entity>;
@@ -61,14 +68,14 @@ export const SpringChain: Component<{
   readonly space: Field<"world" | "center">;
   readonly center: Field<Entity>;
   readonly colliderGroups: Field<number>;
-  readonly status: Field<"active" | "duplicate" | "nested">;
+  readonly status: Field<ChainStatus>;
 }> = component("icicle.vrm.SpringChain", 1, {
   root: entity,
   model: entity,
   space: enumOf("world", "center"),
   center: entity,
   colliderGroups: u32,
-  status: enumOf("active", "duplicate", "nested"),
+  status: enumOf("active", "duplicate", "nested", "invalid"),
 });
 
 /** Where a collider is this Step, in world space: a sphere at `from`, or a capsule from `from` to `to`. */
@@ -140,25 +147,27 @@ function fromTo(a: Vec3, b: Vec3): Tuple<number, 4> {
   return [x / n, y / n, z / n, w / n];
 }
 
-const multiply = ([ax, ay, az, aw]: Readonly<Quat>, [bx, by, bz, bw]: Readonly<Quat>): Quat => [
-  aw * bx + ax * bw + ay * bz - az * by,
-  aw * by - ax * bz + ay * bw + az * bx,
-  aw * bz + ax * by - ay * bx + az * bw,
-  aw * bw - ax * bx - ay * by - az * bz,
-];
-
-/** A chain's Joints from `root`: each Joint's `next` must be its child. */
-function jointsOf(
+/** A chain's segments from `root`, with the intermediate Entities in parent-to-child order. */
+function segmentsOf(
   root: Entity,
   joints: { get(e: Entity): readonly [{ readonly next: Entity }] | undefined },
   parents: { get(e: Entity): readonly [{ readonly parent: Entity }] | undefined },
-): Entity[] {
-  const list: Entity[] = [];
-  for (let j = root; ; ) {
-    const next = joints.get(j)?.[0].next;
-    if (next === undefined || parents.get(next)?.[0].parent !== j) return list;
-    list.push(j);
-    j = next;
+) {
+  const segments: { head: Entity; tail: Entity; between: Entity[] }[] = [];
+  for (let head = root; ; ) {
+    const tail = joints.get(head)?.[0].next;
+    if (tail === undefined) return { segments };
+    const between: Entity[] = [];
+    for (
+      let node = parents.get(tail)?.[0].parent;
+      node !== head;
+      node = parents.get(node)?.[0].parent
+    ) {
+      if (node === undefined) return { segments, invalid: { joint: head, target: tail } };
+      between.push(node);
+    }
+    segments.push({ head, tail, between: between.reverse() });
+    head = tail;
   }
 }
 
@@ -183,20 +192,21 @@ const prepare: System = system(
       e: Entity;
       root: Entity;
       joint?: Entity;
-      status: "active" | "duplicate" | "nested";
+      target?: Entity;
+      status: ChainStatus;
     }[] = [];
     chains.forEach(({ root }, e) => {
-      const list = jointsOf(root, joints, parents);
-      const joint = list.find((j) => owner.has(j));
+      const { segments, invalid } = segmentsOf(root, joints, parents);
+      const joint = segments.find(({ head }) => owner.has(head))?.head;
       if (joint !== undefined) found.push({ e, root, joint, status: "duplicate" });
       else {
-        for (const j of list) owner.set(j, e);
-        found.push({ e, root, status: "active" });
+        for (const { head } of segments) owner.set(head, e);
+        found.push({ e, root, ...invalid, status: invalid ? "invalid" : "active" });
       }
     });
     // Chains run in parallel, so one under another chain's Joints would race it for its pose.
     for (const f of found) {
-      if (f.status !== "active") continue;
+      if (f.status === "duplicate") continue;
       for (
         let a = parents.get(f.root)?.[0].parent;
         a !== undefined;
@@ -209,11 +219,18 @@ const prepare: System = system(
         }
       }
     }
-    for (const { e, joint, status } of found) {
+    for (const { e, joint, target, status } of found) {
       const row = chains.get(e)?.[0];
       if (!row || row.status === status) continue;
       row.status = status;
       if (joint === undefined) continue;
+      if (status === "invalid" && target !== undefined) {
+        log.warn(
+          `Spring chain ${e} stops at Joint ${joint} because target ${target} is outside its subtree.`,
+          { chain: e, joint, target },
+        );
+        continue;
+      }
       const other = owner.get(joint) as Entity;
       log.warn(
         status === "duplicate"
@@ -245,7 +262,7 @@ const springBone: System = system(
     if (!(n > 0)) return;
     const h = time.dt / n;
     chains.forEach((chain) => {
-      if (chain.status !== "active") return;
+      if (chain.status === "duplicate" || chain.status === "nested") return;
       const shapes: { from: Vec3; to: Vec3; radius: number }[] = [];
       colliders.forEach((c, shape) => {
         if (c.model === chain.model && (c.groups & chain.colliderGroups) !== 0) {
@@ -256,11 +273,22 @@ const springBone: System = system(
       const parent = parents.get(chain.root)?.[0].parent;
       const top = parent === undefined ? undefined : globals.get(parent)?.[0].matrix;
       const list = [];
-      for (const e of jointsOf(chain.root, joints, parents)) {
-        const j = joints.get(e)?.[0];
-        const t = nodes.get(e)?.[0];
-        const axis = j && nodes.get(j.next)?.[0].translation;
-        if (!j || !t || !axis) break;
+      const { segments } = segmentsOf(chain.root, joints, parents);
+      for (const { head, tail, between } of segments) {
+        const j = joints.get(head)?.[0];
+        const t = nodes.get(head)?.[0];
+        const target = nodes.get(tail)?.[0];
+        if (!j || !t || !target) break;
+        const intermediates: Readonly<Transform>[] = [];
+        let tailParent: Mat | undefined;
+        for (const entity of between) {
+          const transform = nodes.get(entity)?.[0];
+          if (!transform) break;
+          intermediates.push(transform);
+          tailParent = globalMatrix(transform, tailParent);
+        }
+        if (intermediates.length !== between.length) break;
+        const axis = tailParent ? apply(tailParent, target.translation) : target.translation;
         const fresh = j.rest.every((v) => v === 0);
         const state = (p: Vec3) => (fresh ? undefined : center ? apply(center, p) : p);
         const rest = fresh ? t.rotation : j.rest;
@@ -268,6 +296,7 @@ const springBone: System = system(
           j,
           t,
           axis,
+          intermediates,
           rest,
           tail: state(j.tail),
           prev: state(j.prevTail),
@@ -305,7 +334,7 @@ const springBone: System = system(
           x.prev = tail;
           x.tail = next;
           // The new tail direction in the rest pose's local space.
-          x.rotation = multiply(
+          x.rotation = multiplyRotations(
             x.rest,
             fromTo(normalized(x.axis), normalized(applyInverse(rest, next))),
           );
@@ -313,6 +342,7 @@ const springBone: System = system(
             { translation: t.translation, rotation: x.rotation, scale: t.scale },
             above,
           );
+          for (const transform of x.intermediates) above = globalMatrix(transform, above);
         }
       }
       const toCenter = (p: Vec3) => (center ? applyInverse(center, p) : p);
@@ -322,7 +352,7 @@ const springBone: System = system(
         if (x.prev) x.j.prevTail = toCenter(x.prev);
         x.t.rotation = x.rotation;
       }
-      placeSubtree(chain.root, nodes, hierarchy, top);
+      if (list.length > 0) placeSubtree(chain.root, nodes, hierarchy, top);
     });
   },
   { parallel: "chains", edit: "skip" },

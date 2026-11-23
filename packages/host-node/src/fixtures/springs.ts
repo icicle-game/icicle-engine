@@ -12,7 +12,7 @@ import {
   VrmPlugin,
 } from "@icicle-engine/core";
 
-/** Models over many Chunks of Spring Bone chains, swinging into colliders, half of them in center space. */
+/** Models over many Chunks of Spring Bone chains, including chains that skip an intermediate Entity. */
 const seed = system("springs.seed", { cmd: commands() }, ({ cmd }) => {
   for (let i = 0; i < 800; i++) {
     const model = cmd.spawn([Transform, { translation: [i, 0, 0] }]);
@@ -25,8 +25,18 @@ const seed = system("springs.seed", { cmd: commands() }, ({ cmd }) => {
     cmd.insert(ball, ChildOf, { parent: model });
     const a = cmd.spawn([Transform]);
     cmd.insert(a, ChildOf, { parent: head });
+    const parent =
+      i % 4 < 2
+        ? cmd.spawn(
+            [
+              Transform,
+              { translation: [0.05, 0.1, 0], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
+            ],
+            [ChildOf, { parent: a }],
+          )
+        : a;
     const b = cmd.spawn([Transform, { translation: [0.3, 0, 0.1] }]);
-    cmd.insert(b, ChildOf, { parent: a });
+    cmd.insert(b, ChildOf, { parent });
     const tip = cmd.spawn([Transform, { translation: [0.3, 0, 0] }]);
     cmd.insert(tip, ChildOf, { parent: b });
     const joint = { stiffness: (i % 7) / 7, gravityPower: 1, dragForce: 0.4, hitRadius: 0.02 };

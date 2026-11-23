@@ -47,6 +47,19 @@ export const Transform: Component<{
 );
 export type Transform = ComponentValue<typeof Transform>;
 
+/** Composes unit quaternions, applying `b` followed by `a`. */
+export function multiplyRotations(
+  [ax, ay, az, aw]: Readonly<Transform["rotation"]>,
+  [bx, by, bz, bw]: Readonly<Transform["rotation"]>,
+): Transform["rotation"] {
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+
 /** A Transform in the XY plane: `angle` is radians about Z, and z stays 0. */
 export function transform2d(x: number, y: number, angle = 0, sx = 1, sy = 1): Transform {
   return {

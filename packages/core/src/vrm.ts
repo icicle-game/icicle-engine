@@ -35,7 +35,14 @@ import {
   springBoneSystems,
 } from "./spring-bone.ts";
 import { commands, hierarchy, res, type System, system } from "./system.ts";
-import { GlobalTransform, POSE, placeSubtree, Transform } from "./transform.ts";
+import {
+  GlobalTransform,
+  globalMatrix,
+  multiplyRotations,
+  POSE,
+  placeSubtree,
+  Transform,
+} from "./transform.ts";
 import type { World } from "./world.ts";
 
 /** The preset Expressions, in the order of the VRM 1.0 schema; they take the first Expression indices. */
@@ -115,6 +122,8 @@ export interface Vrm {
   /** The Target Id of each humanoid bone's node, by bone name. */
   readonly humanoid: Readonly<Record<string, number>>;
   readonly lookAt: VrmLookAt;
+  /** Static rotation bases baked by the Importer, absent in older assets. */
+  readonly lookAtRest?: LookAtRest;
   /** `VRMC_springBone` as in the file, its `node` and `center` fields made Target Ids. */
   readonly springBone?: JsonObject;
 }
@@ -138,6 +147,35 @@ export interface VrmLookAt {
 
 // biome-ignore lint/suspicious/noExplicitAny: raw VRM JSON is checked field by field.
 type Raw = any;
+type Rotation = Readonly<Tuple<number, 4>>;
+
+interface EyeRest {
+  readonly local: Rotation;
+  readonly parent: Rotation;
+}
+
+interface LookAtRest {
+  readonly head: Rotation;
+  readonly leftEye: EyeRest | undefined;
+  readonly rightEye: EyeRest | undefined;
+}
+
+const identityRotation: Rotation = [0, 0, 0, 1];
+const inverseRotation = ([x, y, z, w]: Rotation): Tuple<number, 4> => [-x, -y, -z, w];
+
+function readRotation(value: unknown): Rotation | undefined {
+  if (!Array.isArray(value) || value.length !== 4 || !value.every(Number.isFinite)) return;
+  const length = Math.hypot(...value);
+  if (!length || !Number.isFinite(length)) return;
+  const [x, y, z, w] = value as Tuple<number, 4>;
+  return [x / length, y / length, z / length, w / length];
+}
+
+function readEyeRest(value: Raw): EyeRest | undefined {
+  const local = readRotation(value?.local);
+  const parent = readRotation(value?.parent);
+  return local && parent && { local, parent };
+}
 
 export const VrmKind: AssetKind<Vrm> = {
   id: "icicle.vrm",
@@ -221,6 +259,12 @@ export const VrmKind: AssetKind<Vrm> = {
       rangeMapVerticalDown: range(l.rangeMapVerticalDown),
       rangeMapVerticalUp: range(l.rangeMapVerticalUp),
     };
+    const head = readRotation(raw.lookAtRest?.head);
+    const lookAtRest = head && {
+      head,
+      leftEye: readEyeRest(raw.lookAtRest.leftEye),
+      rightEye: readEyeRest(raw.lookAtRest.rightEye),
+    };
     const sb: Raw = raw.VRMC_springBone;
     const groupCount = sb?.colliderGroups?.length ?? 0;
     if (groupCount > 32) {
@@ -237,7 +281,13 @@ export const VrmKind: AssetKind<Vrm> = {
         ...(s.center !== undefined && { center: target(s.center) ?? null }),
       })),
     };
-    return { expressions, humanoid, lookAt, ...(springBone && { springBone }) };
+    return {
+      expressions,
+      humanoid,
+      lookAt,
+      ...(lookAtRest && { lookAtRest }),
+      ...(springBone && { springBone }),
+    };
   },
   describe: ({ expressions, humanoid, lookAt }) => ({
     expressions: expressions.map((e) => e.name),
@@ -495,19 +545,22 @@ const lookAtSystem: System = system(
       const point = look.mode === "point" ? look.point : t && ([t[3], t[7], t[11]] as const);
       if (!m || !point) return;
       const [px, py, pz] = point;
-      const [a, b, c, tx, e, f, g, ty, h, i, j, tz] = m;
-      const [ox, oy, oz] = data.lookAt.offsetFromHeadBone;
-      // The target from between the eyes, in the head's space (uniform scale keeps its direction).
-      const [dx, dy, dz] = [
-        px - (a * ox + b * oy + c * oz + tx),
-        py - (e * ox + f * oy + g * oz + ty),
-        pz - (h * ox + i * oy + j * oz + tz),
-      ];
-      const [x, y, z] = [
-        a * dx + e * dy + h * dz,
-        b * dx + f * dy + i * dz,
-        c * dx + g * dy + j * dz,
-      ];
+      const [a, b, c, tx, d, e, f, ty, g, h, i, tz] = globalMatrix(
+        {
+          translation: [...data.lookAt.offsetFromHeadBone],
+          rotation: inverseRotation(data.lookAtRest?.head ?? identityRotation),
+          scale: [1, 1, 1],
+        },
+        m,
+      );
+      // Invert the Look At transform for the direction from between the eyes to the target.
+      const [dx, dy, dz] = [px - tx, py - ty, pz - tz];
+      const [ca, cb, cc] = [e * i - f * h, f * g - d * i, d * h - e * g];
+      const det = a * ca + b * cb + c * cc;
+      if (!det) return;
+      const x = (ca * dx + (c * h - b * i) * dy + (b * f - c * e) * dz) / det;
+      const y = (cb * dx + (a * i - c * g) * dy + (c * d - a * f) * dz) / det;
+      const z = (cc * dx + (b * g - a * h) * dy + (a * e - b * d) * dz) / det;
       const yaw = (Math.atan2(x, z) * 180) / Math.PI;
       const pitch = (Math.atan2(-y, Math.hypot(x, z)) * 180) / Math.PI;
       const { rangeMapHorizontalInner: inner, rangeMapHorizontalOuter: outer } = data.lookAt;
@@ -537,7 +590,15 @@ const lookAtSystem: System = system(
         const eye = at.get(data.humanoid[bone] ?? -1);
         const row = eye === undefined ? undefined : nodes.get(eye);
         if (eye === undefined || !row) continue;
-        row[0].rotation = yawPitch(yaw > 0 ? mapRange(yaw, left) : -mapRange(yaw, right), vertical);
+        const delta = yawPitch(yaw > 0 ? mapRange(yaw, left) : -mapRange(yaw, right), vertical);
+        const rest = data.lookAtRest?.[bone];
+        // Express the model-space turn in the eye parent's rest axes, then apply it to the eye.
+        row[0].rotation = rest
+          ? multiplyRotations(
+              multiplyRotations(inverseRotation(rest.parent), delta),
+              multiplyRotations(rest.parent, rest.local),
+            )
+          : delta;
         const parent = parents.get(eye)?.[0].parent;
         placeSubtree(
           eye,
