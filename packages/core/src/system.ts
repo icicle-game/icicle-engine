@@ -253,7 +253,7 @@ export interface BoundParams {
   iterated(): string[];
   /** Moves on the cursors of Message readers that another thread's copy iterated in this run. */
   iteratedElsewhere(names: readonly string[]): void;
-  /** The values for the run, or for one slice of it; each slice records into Commands of its own. */
+  /** The values for the run, or for one slice of it; each call records into Commands of its own. */
   values(slice?: Slice): ParamValues<Params>;
   /** The run's Commands in replay order; the Sync Point empties them. */
   readonly commands: CommandBuffer[];
@@ -285,14 +285,8 @@ export function bindParams(
       queries.push([name, q]);
       values[name] = q;
     } else if (p.type === "world") values[name] = w;
-    else if (p.type === "commands") {
-      commandParams.push(name);
-      if (s.parallel === undefined) {
-        const buffer = createCommandBuffer();
-        commands.push(buffer);
-        values[name] = buffer;
-      }
-    } else if (p.type === "messages") {
+    else if (p.type === "commands") commandParams.push(name);
+    else if (p.type === "messages") {
       const { message: m } = p;
       if (p.write) values[name] = { write: (value: unknown) => messages.write(m, value) };
       else {
@@ -321,9 +315,8 @@ export function bindParams(
   }
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
   const slices = (): Slice[] => {
-    if (!sliced) return [];
     commands.length = 0;
-    return sliced.slices();
+    return sliced ? sliced.slices() : [];
   };
   return {
     begin() {
@@ -360,13 +353,11 @@ export function bindParams(
         }
         values[name] = value;
       }
-      if (sliced) {
-        sliced.only = slice;
-        for (const name of commandParams) {
-          const buffer = createCommandBuffer();
-          commands.push(buffer);
-          values[name] = buffer;
-        }
+      if (sliced) sliced.only = slice;
+      for (const name of commandParams) {
+        const buffer = createCommandBuffer();
+        commands.push(buffer);
+        values[name] = buffer;
       }
       return values as ParamValues<Params>;
     },
