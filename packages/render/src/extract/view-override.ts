@@ -144,6 +144,8 @@ export interface ViewInfo {
   readonly target: "window" | "image";
   /** The Render Path it runs. */
   readonly path: string;
+  /** The target's width and height in pixels. */
+  readonly size: readonly number[];
   /** x, y, width and height in pixels, from the target's top-left corner. */
   readonly viewport: readonly number[];
   /** Whether a View Override set its matrices. */
@@ -168,7 +170,7 @@ const vector = (length: number): Schema<number[]> =>
 const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = inspectionMethod({
   id: "render.view_info",
   summary:
-    "Every View of the last completed Step's frame in the order they ran: its Camera, target, Render Path, pixel viewport, and view and projection matrices.",
+    "Every View of the last completed Step's frame in the order they ran: its Camera, target and its size, Render Path, pixel viewport, and view and projection matrices.",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
@@ -178,6 +180,7 @@ const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = 
         camera: schema.union(schema.integer(), schema.literal(null)),
         target: schema.enum("window", "image"),
         path: schema.string(),
+        size: numbers,
         viewport: numbers,
         override: schema.boolean(),
         view: numbers,
@@ -194,6 +197,7 @@ const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = 
         camera: v.camera === noCamera ? null : v.camera,
         target: v.target === targets.window ? "window" : "image",
         path: v.path.id,
+        size: [v.target.width, v.target.height],
         viewport: [...v.viewport],
         override: !extracted.includes(v),
         view: invert(fromAffine(v.transform)),

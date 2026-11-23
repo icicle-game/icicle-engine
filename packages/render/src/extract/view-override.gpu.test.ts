@@ -53,6 +53,7 @@ test("render.view_info gives each View its Camera, viewport, and view and projec
         camera,
         target: "window",
         path: "acme.path",
+        size: [4, 2],
         viewport: [0, 0, 4, 2],
         override: false,
         // Column-major view-from-world: the origin lies 3 m ahead, down view -Z.

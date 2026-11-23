@@ -61,11 +61,14 @@ export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Fi
   return wrapped;
 }
 
-/** A texture as an asset reference such as `"icicle.texture:rocks.png"`, or null for none; stored as a u32 Texture Handle. */
+/**
+ * A texture as an asset reference such as `"icicle.texture:rocks.png"`, an image Cameras render to
+ * as `"icicle.image:<image>"`, or null for none; stored as a u32 Texture Handle.
+ */
 export const texture: Field<string | null> = {
   align: 4,
   size: 4,
-  json: { type: ["string", "null"], pattern: "^icicle\\.texture:" },
+  json: { type: ["string", "null"], pattern: "^icicle\\.(texture|image):" },
   write: (words, at, value) => {
     if (value !== null) {
       throw new Error(

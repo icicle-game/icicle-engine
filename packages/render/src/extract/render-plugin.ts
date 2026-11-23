@@ -44,10 +44,11 @@ import {
 } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
-import { TextureTable } from "../textures/texture-table.ts";
+import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
 import { highlight } from "./highlight.ts";
+import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import { SpritePool } from "./sprites.ts";
@@ -110,8 +111,14 @@ export interface Renderer {
   readonly paths: Map<string, RenderPath>;
   /** The texture the window Views render to in the coming frame. */
   window(): GPUTexture;
-  /** The texture Views onto the image with Texture Handle `handle` render to. */
-  image(handle: number): GPUTexture;
+  /**
+   * The textures Views onto each image of `sizes` render to this frame, by image number in the order
+   * of their render-target pages, each made again when its size changes. Texture Handle
+   * `icicle.image:<image>` samples the image's page; an image left out samples as white again.
+   */
+  placeImages(sizes: ReadonlyMap<number, readonly [number, number]>): Map<number, GPUTexture>;
+  /** The images of the last Step's Views, as `placeImages` gave them. */
+  readonly images: ReadonlyMap<number, GPUTexture>;
   /** The window size `render.set_window_size` asked for, until the next frame takes it. */
   resize: WindowSize | undefined;
   /** The last rendered Step's Views as RenderViews holds them, onto the window texture `target`. */
@@ -186,11 +193,31 @@ const cameras = query([read(Camera)]);
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
   if (!renderer || !views || renderer.rebuilding || !renderer.enabled) return;
-  const images = new Map<number, GPUTexture>();
-  world.query(cameras).forEach(({ target, image }) => {
-    if (target === "image") images.set(image, renderer.image(image));
+  const window = renderer.window();
+  const max = renderer.session.device.limits.maxTextureDimension2D;
+  const sizes = new Map<number, { camera: Entity; width: number; height: number }>();
+  world.query(cameras).forEach(({ target, image, width: w, height: h }, camera) => {
+    if (target !== "image") return;
+    const [width, height] = [w || window.width, h || window.height];
+    const other = sizes.get(image);
+    if (other && (other.width !== width || other.height !== height)) {
+      throw new Error(
+        `Cameras ${other.camera} and ${camera} give image ${image} different sizes: ${other.width}×${other.height} and ${width}×${height}.`,
+      );
+    }
+    if (width > max || height > max) {
+      throw new Error(
+        `Camera ${camera} gives image ${image} a size of ${width}×${height}, past the device's largest texture of ${max}.`,
+      );
+    }
+    sizes.set(image, { camera, width, height });
   });
-  views.targets = { window: renderer.window(), images, paths: [...renderer.paths.values()] };
+  // By image number, so the pages are the same however the Cameras are stored.
+  const ordered = [...sizes].sort(([a], [b]) => a - b);
+  const images = renderer.placeImages(
+    new Map(ordered.map(([image, { width, height }]) => [image, [width, height]])),
+  );
+  views.targets = { window, images, paths: [...renderer.paths.values()] };
 });
 
 const renderFrame = system(
@@ -202,7 +229,7 @@ const renderFrame = system(
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
     if (renderer.rebuilding || !renderer.enabled) return;
     renderer.target = views.targets.window;
-    renderer.graph.render(views.views);
+    renderer.graph.render(withImageCopies(views.views, renderer.images));
     renderer.frames++;
     renderer.snapshot = undefined;
   },
@@ -267,7 +294,7 @@ function renderAgain(renderer: Renderer, pick?: Renderer["pick"]): GPUTexture {
     : [];
   renderer.pick = pick;
   try {
-    graph.render([...again, ...extra]);
+    graph.render([...withImageCopies(again, renderer.images), ...extra]);
   } finally {
     renderer.pick = undefined;
   }
@@ -730,6 +757,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
       .add(RenderFeatureKind, {
+        id: "icicle.image",
+        create: ({ world }) => imageCopyFeature(() => (world.resource(Renderer) as Renderer).pages),
+      })
+      .add(RenderFeatureKind, {
         id: "icicle.tonemap",
         create: ({ session, world }) =>
           compositeFeature(session, world.resource(RenderViews) as RenderViews),
@@ -781,21 +812,18 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           disable: features.filter((f) => !f.enabled).map((f) => f.id),
         });
       };
-      // shortcut: a 1-pixel render-target group, as image Views render to textures of their own; size it once Materials sample images.
+      // sRGB, as the tonemap writes display-encoded colors, which Materials sample as linear ones.
       const pages = new TexturePages(session, {
-        renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+        renderTargets: { format: "rgba8unorm-srgb", size: 1, layers: 1 },
         bindGroup: 1,
       });
       presented?.configure({ device: session.device, format: "rgba8unorm", usage });
-      const texture = () =>
-        session.createTexture({
-          label: "window",
-          size: [size.width, size.height],
-          format: "rgba8unorm",
-          usage,
-        });
+      const texture = (label = "window", { width, height } = size) =>
+        session.createTexture({ label, size: [width, height], format: "rgba8unorm", usage });
       let own = presented ? undefined : texture();
       const images = new Map<number, GPUTexture>();
+      /** Each image's Texture Table entry as last placed, as JSON. */
+      const placed = new Map<number, string>();
       const opened: Renderer = {
         host,
         session,
@@ -827,10 +855,34 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           }
           return own ?? (presented as GPUCanvasContext).getCurrentTexture();
         },
-        image(handle) {
-          // shortcut: an image is made the window's size and never sampled; give images their own size once Materials sample them.
-          if (!images.has(handle)) images.set(handle, texture());
-          return images.get(handle) as GPUTexture;
+        placeImages(sizes) {
+          for (const [image, made] of images) {
+            if (sizes.has(image)) continue;
+            made.destroy();
+            images.delete(image);
+            placed.delete(image);
+            opened.textures.place(`icicle.image:${image}`, pages.white);
+          }
+          const entries = pages.placeImages([...sizes.values()]);
+          const out = new Map<number, GPUTexture>();
+          [...sizes].forEach(([image, [width, height]], i) => {
+            let made = images.get(image);
+            if (made?.width !== width || made.height !== height) {
+              made?.destroy();
+              made = texture(`icicle.image:${image}`, { width, height });
+              images.set(image, made);
+            }
+            out.set(image, made);
+            const entry = entries[i] as TextureTableEntry;
+            const key = JSON.stringify(entry);
+            if (placed.get(image) === key) return;
+            placed.set(image, key);
+            opened.textures.place(`icicle.image:${image}`, entry);
+          });
+          return out;
+        },
+        get images() {
+          return world.resource(RenderViews)?.targets.images ?? new Map();
         },
         resize: undefined,
         // A View Override changes RenderViews between Steps, and a capture must render that.
