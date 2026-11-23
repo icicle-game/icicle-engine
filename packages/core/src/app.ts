@@ -7,7 +7,13 @@ import {
   createAssets,
 } from "./asset.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
-import { createExecutor, type Executor, type ExecutorFactory } from "./executor.ts";
+import {
+  builtInExecutor,
+  createScheduleRuns,
+  type Executor,
+  type ExecutorContext,
+  type ExecutorFactory,
+} from "./executor.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
@@ -207,10 +213,14 @@ export function createApp(options: AppOptions): App {
   const fixed = resourceCursor(world, FixedTime, true);
   const log = createLog(() => time.frame);
   const now = host.now?.bind(host);
-  const third = custom?.({
+  let systemMs: Record<string, number> = {};
+  const runs = createScheduleRuns(world, schedules, { edit, log, now, ms: () => systemMs });
+  const executorContext: ExecutorContext = {
     world,
-    single: () => createExecutor(world, schedules, { edit, log, now }),
-  });
+    begin: runs.begin,
+    single: () => builtInExecutor(executorContext),
+  };
+  const third = custom?.(executorContext);
 
   const registryReport = makeRegistryReport(
     registry,
@@ -239,11 +249,9 @@ export function createApp(options: AppOptions): App {
         scheduleHash: report.hash,
       })
     : undefined;
-  const executor =
-    third ?? createExecutor(world, schedules, { edit, log, now, ...(pool && { pool }) });
+  const executor = third ?? builtInExecutor(executorContext, pool && runs.pool(pool));
   let scheduleMs: Record<string, number> = {};
-  let systemMs: Record<string, number> = {};
-  const run = (id: string): void => executor.run(id, systemMs);
+  const run = (id: string): void => executor.run(id);
 
   const stepListeners: (() => void)[] = [];
   const onStep = (listener: () => void): void => void stepListeners.push(listener);
@@ -270,6 +278,7 @@ export function createApp(options: AppOptions): App {
     async start() {
       if (state !== "created") throw new Error("The App has already been started.");
       state = "starting";
+      await pool?.ready;
       await executor.start();
       for (const resolved of resolution.plugins) {
         await resolved.plugin.start?.(ctx, resolved.config);
@@ -329,6 +338,7 @@ export function createApp(options: AppOptions): App {
       }
       started.length = 0;
       executor.dispose();
+      pool?.terminate();
     },
     registryReport: () => registryReport,
     scheduleReport: () => report,

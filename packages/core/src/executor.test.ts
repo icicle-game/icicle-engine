@@ -1,13 +1,26 @@
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
-import { ComponentKind, component, f32 } from "./component.ts";
+import { ComponentKind, component, type Entity, f32 } from "./component.ts";
+import type { ExecutorFactory, SystemRun } from "./executor.ts";
+import { MessageKind, message } from "./message.ts";
 import { definePlugin, type Host, importPlugin } from "./plugin.ts";
-import { query, write } from "./query.ts";
+import { query, read, write } from "./query.ts";
 import type { AppBuildError } from "./registry.ts";
 import { ResourceKind, resource } from "./resource.ts";
 import { worldHash } from "./scene.ts";
-import { Update } from "./schedule.ts";
-import { commands, type Params, res, resMut, type System, system, world } from "./system.ts";
+import { FixedUpdate, Startup, Update } from "./schedule.ts";
+import {
+  commands,
+  type Params,
+  readMessages,
+  res,
+  resMut,
+  type System,
+  system,
+  world,
+  writeMessages,
+} from "./system.ts";
+import { Time } from "./time.ts";
 import { TransformPlugin } from "./transform.ts";
 
 const Position = component("game.Position", 1, { x: f32 });
@@ -221,9 +234,9 @@ test("a third-party Executor given in the App options reaches the Single-Thread 
     return {
       ...reference,
       kind: "game.recording",
-      run(schedule, ms) {
+      run(schedule) {
         ran.push(schedule);
-        reference.run(schedule, ms);
+        reference.run(schedule);
       },
     };
   };
@@ -240,4 +253,157 @@ test("a third-party Executor given in the App options reaches the Single-Thread 
     hash,
   });
   expect(ran.filter((s) => s === Update)).toHaveLength(3);
+});
+
+const Velocity = component("game.Velocity", 1, { v: f32 });
+const Spin = component("game.Spin", 1, { a: f32 });
+const Crossed = message("game.Crossed", { at: f32 });
+const Tally = resource("game.Tally", 1, { crossed: f32, changed: f32, culled: f32 });
+
+/** Startup, Commands with temporary Entities, Messages, a `changed` filter, an Exclusive System and two sliced Systems. */
+const scenario = definePlugin({
+  name: "game",
+  build(app) {
+    const seed = system("game.seed", { cmd: commands() }, ({ cmd }) => {
+      for (let i = 0; i < 700; i++) {
+        const e = cmd.spawn([Position, { x: i % 90 }]);
+        cmd.insert(e, Velocity, { v: (i % 7) - 3 });
+        if (i % 2) cmd.insert(e, Spin, { a: i });
+      }
+    });
+    const integrate = system(
+      "game.integrate",
+      { q: query([write(Position), read(Velocity)]), crossed: writeMessages(Crossed), cmd: commands() },
+      ({ q, crossed, cmd }) => {
+        q.forEach((p, v) => {
+          const x = p.x + v.v;
+          if (x > 100 !== p.x > 100) {
+            crossed.write({ at: x });
+            const marker = cmd.spawn([Spin, { a: -1 }]);
+            cmd.insert(marker, Position, { x: -x });
+          }
+          p.x = x;
+        });
+      },
+      { parallel: "q" },
+    );
+    const spin = system(
+      "game.spin",
+      { q: query([write(Spin)], { changed: [Velocity] }) },
+      ({ q }) => {
+        q.forEach((s) => {
+          s.a = (s.a * 1.5) % 1000;
+        });
+      },
+      { parallel: "q" },
+    );
+    const steer = system(
+      "game.steer",
+      { q: query([write(Velocity), read(Position)], { without: [Spin] }) },
+      ({ q }) => {
+        q.forEach((v, p) => {
+          if (Math.abs(p.x) > 120) v.v = -v.v;
+        });
+      },
+    );
+    const tally = system(
+      "game.tally",
+      { crossed: readMessages(Crossed), t: resMut(Tally) },
+      ({ crossed, t }) => {
+        for (const { at } of crossed) t.crossed += at > 0 ? 1 : 2;
+      },
+    );
+    const cull = system("game.cull", { w: world(), t: resMut(Tally) }, ({ w, t }) => {
+      const doomed: Entity[] = [];
+      w.query(query([read(Position)], { without: [Velocity] })).forEach((p, e) => {
+        if (p.x < -100) doomed.push(e);
+      });
+      for (const e of doomed) w.despawn(e);
+      t.culled += doomed.length;
+    });
+    const boost = system(
+      "game.boost",
+      { q: query([write(Velocity)], { with: [Spin] }), time: res(Time) },
+      ({ q, time }) => {
+        if (time.frame % 3 === 0)
+          q.forEach((v) => {
+            v.v *= 1.25;
+          });
+      },
+    );
+    const watch = system(
+      "game.watch",
+      { q: query([read(Position)], { changed: [Velocity] }), t: resMut(Tally) },
+      ({ q, t }) => {
+        q.forEach(() => {
+          t.changed += 1;
+        });
+      },
+    );
+    app
+      .add(ComponentKind, Position)
+      .add(ComponentKind, Velocity)
+      .add(ComponentKind, Spin)
+      .add(MessageKind, Crossed)
+      .add(ResourceKind, Tally)
+      .addSystems(Startup, [seed])
+      .addSystems(FixedUpdate, [integrate, spin, steer])
+      .addSystems(Update, [tally, cull, boost, watch]);
+  },
+});
+
+/** Runs, from the back, every System Run whose conflicting predecessors are done, taking turns over their Slices. */
+const reversed =
+  (slices: string[]): ExecutorFactory =>
+  (ctx) => ({
+    kind: "test.reversed",
+    run(schedule) {
+      const s = ctx.begin(schedule);
+      const done = new Set<number>();
+      while (done.size < s.systems.length) {
+        // None of these conflict: a later one conflicting with an earlier one would list it in `after`.
+        const ready = [...s.systems.keys()]
+          .reverse()
+          .filter((i) => !done.has(i) && s.systems[i]?.after.every((j) => done.has(j)));
+        const runs = ready.map((i) => s.systems[i] as SystemRun);
+        const counts = runs.map((r) => r.start());
+        for (let k = 0; k < Math.max(...counts); k++) {
+          runs.forEach((r, i) => {
+            if (k >= (counts[i] as number)) return;
+            slices.push(`${r.id}:${k}`);
+            r.runSlices(k, k + 1);
+          });
+        }
+        for (const r of runs) {
+          if (!r.sliced) r.runSlices(0, 0);
+          r.finish();
+        }
+        for (const i of ready) done.add(i);
+      }
+      s.end();
+    },
+    start: async () => {},
+    dispose() {},
+  });
+
+async function scenarioRun(executor: AppOptions["executor"]) {
+  const app = createApp({ plugins: [scenario], ...(executor && { executor }) });
+  await app.start();
+  for (let i = 0; i < 12; i++) app.step(3 / 60);
+  return { hash: worldHash(app.world).hash, tally: { ...app.world.resource(Tally) } };
+}
+
+test("a third-party Executor written from scratch, running System Runs back to front and interleaving two sliced Systems' Slices, reaches the Single-Thread Executor's World Hash", async () => {
+  const single = await scenarioRun("single");
+  const slices: string[] = [];
+  expect(await scenarioRun(reversed(slices))).toEqual(single);
+  expect(single.tally.crossed).toBeGreaterThan(0);
+  expect(single.tally.changed).toBeGreaterThan(0);
+  expect(single.tally.culled).toBeGreaterThan(0);
+  expect(slices.slice(0, 4)).toEqual([
+    "game.spin:0",
+    "game.integrate:0",
+    "game.spin:1",
+    "game.integrate:1",
+  ]);
 });
