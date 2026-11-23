@@ -1,19 +1,30 @@
 import type { MeshData } from "./geometry-pool.ts";
 
-/** A Morph Target of a Mesh: per-vertex offsets, carried for deformation. */
+/** A Morph Target's name and its default weight. */
 export interface BakedMorphTarget {
   readonly name: string;
   /** The default weight. */
   readonly weight: number;
-  /** Per vertex: position offset xyz. */
-  readonly positions: Float32Array;
-  /** Per vertex: normal offset xyz. */
+  /** Legacy Baked Data: position offset xyz per vertex. */
+  readonly positions?: Float32Array;
+  /** Legacy Baked Data: normal offset xyz per vertex. */
   readonly normals?: Float32Array;
+}
+
+/** Sparse Morph Target deltas grouped by Mesh vertex, in ascending target order. */
+export interface BakedMorphDeltas {
+  /** A vertex's deltas run from offsets[v] to offsets[v + 1], exclusive. */
+  readonly offsets: Uint32Array;
+  /** Morph Target index per delta. */
+  readonly targets: Uint8Array;
+  /** Position and normal offsets, xyz per delta. */
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
 }
 
 /**
  * A Mesh's Baked Data: what the Geometry Pool takes, each Section's default Material, and the
- * skin and Morph Target streams carried as the source had them.
+ * Skin and Morph Target streams used by the Deformer.
  */
 export interface BakedMesh extends MeshData {
   readonly sections: readonly {
@@ -29,10 +40,13 @@ export interface BakedMesh extends MeshData {
   /** The source skin: each joint's Scene Id in the source's Scene (null outside it), and its inverse bind matrix. */
   readonly skin?: {
     readonly joints: readonly (string | null)[];
+    /** Maps local joint indices to their indices in the Scene's Skeleton. */
+    readonly skeletonIndices?: Uint32Array;
     /** Column-major 4×4 per joint. */
     readonly inverseBindMatrices: Float32Array;
   };
   readonly morphTargets?: readonly BakedMorphTarget[];
+  readonly morphDeltas?: BakedMorphDeltas;
 }
 
 const arrays = { Float32Array, Uint32Array, Uint16Array, Uint8Array };

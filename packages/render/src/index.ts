@@ -132,6 +132,7 @@ export {
 } from "./materials/shading-model.ts";
 export {
   type BakedMesh,
+  type BakedMorphDeltas,
   type BakedMorphTarget,
   decodeBakedMesh,
   encodeBakedMesh,

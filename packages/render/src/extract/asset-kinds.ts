@@ -21,6 +21,11 @@ export const MeshAssetKind: AssetKind<BakedMesh> = {
     for (const section of mesh.sections) ctx.load(section.material);
     return mesh;
   },
+  describe: ({ morphTargets }) => ({
+    ...(morphTargets && {
+      morphTargets: morphTargets.map(({ name, weight }) => ({ name, weight })),
+    }),
+  }),
 };
 
 /** The Asset Kind `icicle.texture`: a Baked Texture. */

@@ -5,14 +5,18 @@ import { Document, Format, type TypedArray, WebIO } from "@gltf-transform/core";
 import {
   AssetSourceKind,
   createApp,
+  createInspectionClient,
   definePlugin,
+  InspectionPlugin,
   importAsset,
   memoryAssetSource,
+  serveInspection,
 } from "@icicle-engine/core";
 import {
   type BakedMesh,
   decodeBakedMesh,
   decodeBakedTexture,
+  MeshRendererPlugin,
   RenderAssetsPlugin,
   ToonPlugin,
 } from "@icicle-engine/render";
@@ -59,13 +63,425 @@ async function glb(doc: Document, patch: (json: any) => void = () => {}): Promis
 const run = (files: Record<string, Uint8Array | string>, path: string) =>
   importAsset(gltfImporter, path, memoryAssetSource("t", files).read, mappers);
 
-function accessor(doc: Document, type: "SCALAR" | "VEC2" | "VEC3" | "VEC4", array: TypedArray) {
+function accessor(
+  doc: Document,
+  type: "SCALAR" | "VEC2" | "VEC3" | "VEC4" | "MAT4",
+  array: TypedArray,
+) {
   return doc
     .createAccessor()
     .setType(type)
     .setArray(array)
     .setBuffer(doc.getRoot().listBuffers()[0]!);
 }
+
+/** Two skinned triangles under one rig; the first palette reverses the scene's joint order. */
+function skinnedRig() {
+  const doc = new Document();
+  doc.createBuffer();
+  const root = doc.createNode("Rig");
+  const hips = doc.createNode("Hips");
+  const spine = doc.createNode("Spine");
+  root.addChild(hips.addChild(spine));
+  const bodySkin = doc.createSkin().addJoint(spine).addJoint(hips);
+  const coatSkin = doc.createSkin().addJoint(hips);
+  const makeMesh = (name: string, joint: number) =>
+    doc.createMesh(name).addPrimitive(
+      doc
+        .createPrimitive()
+        .setAttribute(
+          "POSITION",
+          accessor(doc, "VEC3", new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])),
+        )
+        .setAttribute(
+          "JOINTS_0",
+          accessor(doc, "VEC4", Uint16Array.from([joint, 0, 0, 0, joint, 0, 0, 0, joint, 0, 0, 0])),
+        )
+        .setAttribute(
+          "WEIGHTS_0",
+          accessor(doc, "VEC4", Float32Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])),
+        ),
+    );
+  const body = doc.createNode("Body").setMesh(makeMesh("Body", 1)).setSkin(bodySkin);
+  const coat = doc.createNode("Coat").setMesh(makeMesh("Coat", 0)).setSkin(coatSkin);
+  root.addChild(body).addChild(coat);
+  doc.createScene().addChild(root);
+  return { doc, hips, spine, body, coat };
+}
+
+test("two imported skinned Meshes share a Skeleton whose Joints have Scene Ids", async () => {
+  const files = { "rig.glb": await glb(skinnedRig().doc) };
+  const first = await run(files, "rig.glb");
+  const second = await run(files, "rig.glb");
+  expect(second.assets).toEqual(first.assets);
+  const body = decodeBakedMesh(first.assets["mesh/Body"]!);
+  const coat = decodeBakedMesh(first.assets["mesh/Coat"]!);
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  expect(body.skin).toMatchObject({
+    skeletonIndices: Uint32Array.of(1, 0),
+    inverseBindMatrices: Float32Array.of(...identity, ...identity),
+  });
+  expect(coat.skin).toMatchObject({
+    skeletonIndices: Uint32Array.of(0),
+    inverseBindMatrices: Float32Array.of(...identity),
+  });
+
+  const game = definePlugin({
+    name: "test.rig",
+    requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "hero",
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:rig.glb#scene" } },
+      },
+    ],
+  });
+  await app.assets.settled();
+  app.step(0);
+  const { entities: skeletons } = await client.call("world.query", { with: ["icicle.Skeleton"] });
+  expect(skeletons).toHaveLength(1);
+  const skeleton = skeletons[0]!.entity;
+  const { entities: joints } = await client.call("world.query", { with: ["icicle.Joint"] });
+  expect(joints).toMatchObject([
+    { sceneId: "hero/Rig/Hips", components: { "icicle.Joint": { skeleton, index: 0 } } },
+    { sceneId: "hero/Rig/Hips/Spine", components: { "icicle.Joint": { skeleton, index: 1 } } },
+  ]);
+  const { entities: skins } = await client.call("world.query", { with: ["icicle.SkinnedMesh"] });
+  expect(skins).toMatchObject([
+    { sceneId: "hero/Rig/Body", components: { "icicle.SkinnedMesh": { skeleton } } },
+    { sceneId: "hero/Rig/Coat", components: { "icicle.SkinnedMesh": { skeleton } } },
+  ]);
+});
+
+test("two instances of the same glTF Mesh get the palette of their own Skin", async () => {
+  const { doc, body, coat, spine } = skinnedRig();
+  coat.setMesh(body.getMesh()).getSkin()!.addJoint(spine);
+  const inverseBind = Float32Array.of(
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    2,
+    3,
+    4,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    5,
+    6,
+    7,
+    1,
+  );
+  coat.getSkin()!.setInverseBindMatrices(accessor(doc, "MAT4", inverseBind));
+  const files = { "rig.glb": await glb(doc) };
+  const result = await run(files, "rig.glb");
+  expect((await run(files, "rig.glb")).assets).toEqual(result.assets);
+  const entities = json(result.assets.scene).entities;
+  const meshOf = (id: string) => {
+    const entity = entities.find((e: { id: string }) => e.id === id);
+    const subAsset = entity.components["icicle.MeshRenderer"].mesh.split("#")[1];
+    return decodeBakedMesh(result.assets[subAsset]!);
+  };
+  expect(meshOf("Rig/Body").skin?.skeletonIndices).toEqual(Uint32Array.of(1, 0));
+  expect(meshOf("Rig/Coat").skin).toMatchObject({
+    skeletonIndices: Uint32Array.of(0, 1),
+    inverseBindMatrices: inverseBind,
+  });
+});
+
+test("asset.file and asset.info expose an imported Clip with each Channel's Target Id and Scene path", async () => {
+  const { doc, hips } = skinnedRig();
+  const times = accessor(doc, "SCALAR", Float32Array.of(0, 2));
+  const sampler = doc
+    .createAnimationSampler()
+    .setInput(times)
+    .setOutput(accessor(doc, "VEC3", Float32Array.of(0, 0, 0, 2, 0, 0)));
+  const rotations = accessor(doc, "VEC4", Int16Array.of(0, 0, 0, 32767)).setNormalized(true);
+  const rotate = doc
+    .createAnimationSampler()
+    .setInterpolation("STEP")
+    .setInput(accessor(doc, "SCALAR", Float32Array.of(0)))
+    .setOutput(rotations);
+  doc
+    .createAnimation("Walk")
+    .addSampler(sampler)
+    .addSampler(rotate)
+    .addChannel(
+      doc
+        .createAnimationChannel()
+        .setTargetNode(hips)
+        .setTargetPath("translation")
+        .setSampler(sampler),
+    )
+    .addChannel(
+      doc.createAnimationChannel().setTargetNode(hips).setTargetPath("rotation").setSampler(rotate),
+    );
+  const files = { "rig.glb": await glb(doc) };
+  const imported = await run(files, "rig.glb");
+  expect((await run(files, "rig.glb")).assets).toEqual(imported.assets);
+  const hipsId = 1158857620;
+  expect(json(imported.assets.scene).entities).toContainEqual(
+    expect.objectContaining({
+      id: "Rig/Hips",
+      components: expect.objectContaining({
+        "icicle.AnimationTarget": { player: null, id: hipsId },
+      }),
+    }),
+  );
+
+  const game = definePlugin({
+    name: "test.clip",
+    requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const path = "rig.glb#animation/Walk";
+  const ref = `icicle.animationClip:${path}`;
+  const handle = app.assets.load(ref);
+  await app.assets.settled();
+  app.step(0);
+  const client = createInspectionClient(serveInspection(app));
+  expect((await client.call("asset.file", { path: "rig.glb" })).assets).toContainEqual({
+    path,
+    kind: "icicle.animationClip",
+    state: "ready",
+  });
+  expect(await client.call("asset.info", { ref })).toMatchObject({
+    state: "ready",
+    details: {
+      duration: 2,
+      targetPaths: { [hipsId]: "Rig/Hips" },
+      channels: [
+        {
+          target: hipsId,
+          path: "rotation",
+          interpolation: "step",
+          keys: 1,
+          targetPath: "Rig/Hips",
+        },
+        {
+          target: hipsId,
+          path: "translation",
+          interpolation: "linear",
+          keys: 2,
+          targetPath: "Rig/Hips",
+        },
+      ],
+    },
+  });
+  expect(app.assets.get(handle)).toMatchObject({
+    channels: [
+      { values: Float32Array.of(0, 0, 0, 1) },
+      { values: Float32Array.of(0, 0, 0, 2, 0, 0) },
+    ],
+  });
+});
+
+test("colliding Target Ids reject the import with both Scene paths", async () => {
+  const doc = new Document();
+  const rig = doc
+    .createNode("Rig")
+    .addChild(doc.createNode("Bone4ef578be"))
+    .addChild(doc.createNode("Bonefcfdd281"));
+  doc.createScene().addChild(rig);
+  await expect(run({ "collision.glb": await glb(doc) }, "collision.glb")).rejects.toThrow(
+    /Target Id.*"Rig\/Bone4ef578be".*"Rig\/Bonefcfdd281"/,
+  );
+});
+
+test("the strongest four influences survive across joint sets, with weights totaling 65535", async () => {
+  const { doc, hips, body } = skinnedRig();
+  const primitive = body.getMesh()!.listPrimitives()[0]!;
+  const skin = body.getSkin()!;
+  for (let i = 0; i < 6; i++) {
+    const joint = doc.createNode(`ExtraJoint${i}`);
+    hips.addChild(joint);
+    skin.addJoint(joint);
+  }
+  const repeat = (values: number[]) => [...values, ...values, ...values];
+  primitive
+    .setAttribute("JOINTS_0", accessor(doc, "VEC4", Uint16Array.from(repeat([0, 1, 2, 3]))))
+    .setAttribute("JOINTS_1", accessor(doc, "VEC4", Uint16Array.from(repeat([4, 5, 6, 7]))))
+    .setAttribute(
+      "WEIGHTS_0",
+      accessor(doc, "VEC4", Float32Array.from(repeat([0.125, 0.0625, 0.125, 0.125]))),
+    )
+    .setAttribute(
+      "WEIGHTS_1",
+      accessor(doc, "VEC4", Float32Array.from(repeat([0.25, 0.125, 0.0625, 0.125]))),
+    );
+  const result = await run({ "rig.glb": await glb(doc) }, "rig.glb");
+  const mesh = decodeBakedMesh(result.assets["mesh/Body"]!);
+  expect(mesh.joints).toEqual(Uint16Array.from(repeat([4, 0, 2, 3])));
+  expect(mesh.weights).toEqual(Uint16Array.from(repeat([26214, 13107, 13107, 13107])));
+  expect(result.warnings).toEqual([
+    "mesh/Body: more than 4 joint influences on a vertex; kept the strongest 4 and normalized their weights.",
+  ]);
+});
+
+/** A triangle with independent sparse deltas on its first and third vertices. */
+function animatedMorph(targetCount: number, interpolation: "LINEAR" | "CUBICSPLINE") {
+  const doc = new Document();
+  doc.createBuffer();
+  const mesh = doc.createMesh("Face");
+  const primitive = doc
+    .createPrimitive()
+    .setAttribute("POSITION", accessor(doc, "VEC3", Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0)))
+    .setAttribute("NORMAL", accessor(doc, "VEC3", Float32Array.of(0, 0, 1, 0, 0, 1, 0, 0, 1)));
+  const lift = accessor(doc, "VEC3", Float32Array.of(0, 0, 1, 0, 0, 0, 0, 0, 0)).setSparse(true);
+  const tilt = accessor(doc, "VEC3", Float32Array.of(0, 0, 0, 0, 0, 0, 0.5, 0, 0)).setSparse(true);
+  const zero = accessor(doc, "VEC3", new Float32Array(9));
+  primitive.addTarget(doc.createPrimitiveTarget("Lift").setAttribute("POSITION", lift));
+  primitive.addTarget(doc.createPrimitiveTarget("Tilt").setAttribute("NORMAL", tilt));
+  for (let i = 2; i < targetCount; i++) {
+    primitive.addTarget(doc.createPrimitiveTarget(`Target${i}`).setAttribute("POSITION", zero));
+  }
+  mesh
+    .addPrimitive(primitive)
+    .setWeights(Array.from({ length: targetCount }, (_, i) => (i === 0 ? 0.25 : 0)));
+  const face = doc
+    .createNode("Face")
+    .setMesh(mesh)
+    .setWeights(Array.from({ length: targetCount }, (_, i) => (i === 1 ? 0.5 : 0)));
+  doc.createScene().addChild(face);
+  const samples = Array.from({ length: interpolation === "CUBICSPLINE" ? 6 : 2 }, (_, sample) =>
+    Array.from({ length: targetCount }, (_, t) => sample + t / 128),
+  );
+  const sampler = doc
+    .createAnimationSampler()
+    .setInterpolation(interpolation)
+    .setInput(accessor(doc, "SCALAR", Float32Array.of(0, 1)))
+    .setOutput(accessor(doc, "SCALAR", Float32Array.from(samples.flat())));
+  doc
+    .createAnimation("Face")
+    .addSampler(sampler)
+    .addChannel(
+      doc.createAnimationChannel().setTargetNode(face).setTargetPath("weights").setSampler(sampler),
+    );
+  return { doc, samples };
+}
+
+test("an animated mesh stores sparse deltas by vertex and spawns with its node's Morph weights", async () => {
+  const { doc } = animatedMorph(2, "LINEAR");
+  const files = { "face.glb": await glb(doc) };
+  const first = await run(files, "face.glb");
+  expect((await run(files, "face.glb")).assets).toEqual(first.assets);
+  expect(decodeBakedMesh(first.assets["mesh/Face"]!)).toMatchObject({
+    morphTargets: [
+      { name: "Lift", weight: 0.25 },
+      { name: "Tilt", weight: 0 },
+    ],
+    morphDeltas: {
+      offsets: Uint32Array.of(0, 1, 1, 2),
+      targets: Uint8Array.of(0, 1),
+      positions: Float32Array.of(0, 0, 1, 0, 0, 0),
+      normals: Float32Array.of(0, 0, 0, 0.5, 0, 0),
+    },
+  });
+  expect(json(first.assets.scene).entities[0].components["icicle.MorphWeights"]).toEqual({
+    weights: [0, 0.5, ...new Array(126).fill(0)],
+  });
+  const game = definePlugin({
+    name: "test.morph",
+    requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const meshRef = "icicle.mesh:face.glb#mesh/Face";
+  const clipRef = "icicle.animationClip:face.glb#animation/Face";
+  app.assets.load(meshRef);
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "model",
+        components: {
+          "icicle.SceneInstance": { scene: "icicle.scene:face.glb#scene" },
+          "icicle.AnimationPlayer": {
+            clip: [clipRef, null, null, null],
+            time: [0.5, 0, 0, 0],
+            weight: [1, 0, 0, 0],
+          },
+        },
+      },
+    ],
+  });
+  await app.assets.settled();
+  app.step(0);
+  const { entities } = await client.call("world.query", { with: ["icicle.MorphWeights"] });
+  expect(entities).toMatchObject([
+    {
+      sceneId: "model/Face",
+      components: {
+        "icicle.MorphWeights": { weights: [0.5, 0.5078125, ...new Array(126).fill(0)] },
+      },
+    },
+  ]);
+  expect(await client.call("asset.info", { ref: meshRef })).toMatchObject({
+    details: {
+      morphTargets: [
+        { name: "Lift", weight: 0.25 },
+        { name: "Tilt", weight: 0 },
+      ],
+    },
+  });
+});
+
+test("discarded Morph Targets are removed from each cubic spline sample as well as the Mesh", async () => {
+  const { doc, samples } = animatedMorph(129, "CUBICSPLINE");
+  const files = { "face.glb": await glb(doc) };
+  const result = await run(files, "face.glb");
+  expect(result.warnings).toContain("mesh/Face: 129 Morph Targets; kept the first 128.");
+  expect(decodeBakedMesh(result.assets["mesh/Face"]!).morphTargets).toHaveLength(128);
+  const game = definePlugin({
+    name: "test.morphLimit",
+    requires: [ImportersPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const handle = app.assets.load("icicle.animationClip:face.glb#animation/Face");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(handle)).toMatchObject({
+    channels: [
+      {
+        path: "morphWeights",
+        interpolation: "cubicSpline",
+        stride: 128,
+        values: Float32Array.from(samples.flatMap((sample) => sample.slice(0, 128))),
+      },
+    ],
+  });
+});
 
 /** Each Section's triangles, as Mesh vertex indices read back through its Clusters. */
 function sectionTriangles(mesh: BakedMesh): number[][][] {
@@ -192,6 +608,7 @@ test("a GLB imports to a Mesh with a Section per primitive, its Materials, Textu
   expect(text(result.assets.scene)).toBe(`{
   "format": "icicle.scene@1",
   "components": {
+    "icicle.AnimationTarget": 1,
     "icicle.ChildOf": 1,
     "icicle.MeshRenderer": 1,
     "icicle.Transform": 1
@@ -200,6 +617,10 @@ test("a GLB imports to a Mesh with a Section per primitive, its Materials, Textu
     {
       "id": "Root",
       "components": {
+        "icicle.AnimationTarget": {
+          "player": null,
+          "id": 2703841893
+        },
         "icicle.Transform": {
           "translation": [
             0,
@@ -217,6 +638,10 @@ test("a GLB imports to a Mesh with a Section per primitive, its Materials, Textu
         },
         "icicle.MeshRenderer": {
           "mesh": "icicle.mesh:props/panel.glb#mesh/Panel"
+        },
+        "icicle.AnimationTarget": {
+          "player": null,
+          "id": 858441586
         },
         "icicle.Transform": {
           "rotation": [
@@ -397,13 +822,16 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
   const mesh = decodeBakedMesh(result.assets["mesh/Face"]!);
   expect(Array.from(mesh.joints!)).toEqual([0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0]);
   expect(Array.from(mesh.weights!)).toEqual([
-    32768, 32768, 0, 0, 32768, 32768, 0, 0, 65535, 0, 0, 0,
+    32768, 32767, 0, 0, 32768, 32767, 0, 0, 65535, 0, 0, 0,
   ]);
   expect(mesh.skin?.joints).toEqual(["Armature/Hips", "Armature/Hips/Spine"]);
   expect(mesh.skin?.inverseBindMatrices).toHaveLength(32);
-  expect(mesh.morphTargets).toEqual([
-    { name: "Blink", weight: 0.25, positions: new Float32Array([0, -0.1, 0, 0, -0.1, 0, 0, 0, 0]) },
-  ]);
+  expect(mesh.morphTargets).toEqual([{ name: "Blink", weight: 0.25 }]);
+  expect(mesh.morphDeltas).toMatchObject({
+    offsets: Uint32Array.of(0, 1, 2, 2),
+    targets: Uint8Array.of(0, 0),
+    positions: Float32Array.of(0, -0.1, 0, 0, -0.1, 0),
+  });
   expect(mesh.outlineNormals).toHaveLength(3);
 
   expect(json(result.assets.vrm)).toEqual({

@@ -2,7 +2,6 @@ import { Document, WebIO } from "@gltf-transform/core";
 import {
   AssetKindKind,
   AssetSourceKind,
-  ComponentKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -15,9 +14,8 @@ import {
   SceneInstance,
   serveInspection,
   Transform,
-  TransformPlugin,
 } from "@icicle-engine/core";
-import { MeshRenderer, RenderAssetsPlugin } from "@icicle-engine/render";
+import { MeshRenderer, MeshRendererPlugin, RenderAssetsPlugin } from "@icicle-engine/render";
 import { encode as encodePng } from "fast-png";
 import { expect, test } from "vitest";
 import { gltfImporter } from "./gltf-importer.ts";
@@ -97,12 +95,8 @@ test("a glTF's #scene spawns under a Scene Instance, its MeshRenderers referring
   const files = { "tri.glb": await new WebIO().writeBinary(doc) };
   const game = definePlugin({
     name: "icicle.testScene",
-    // MeshRenderer without its Extract, which needs a GPU.
-    requires: [ImportersPlugin, RenderAssetsPlugin, TransformPlugin],
-    build: (app) =>
-      app
-        .add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files))
-        .add(ComponentKind, MeshRenderer),
+    requires: [ImportersPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files)),
   });
   const app = createApp({ plugins: [game] });
   await app.start();

@@ -58,6 +58,8 @@ export interface AnimationClipData {
   /** Seconds; the last keyframe time of any Channel when omitted. */
   readonly duration?: number;
   readonly channels: readonly ChannelData[];
+  /** Name path of each known Target Id. */
+  readonly targetPaths?: Readonly<Record<number, string>>;
 }
 
 /** A Channel of a loaded Animation Clip, its Property Path resolved to a Component field. */
@@ -84,6 +86,7 @@ export interface AnimationClip {
   readonly duration: number;
   /** Sorted by Target Id, then Property Path. */
   readonly channels: readonly Channel[];
+  readonly targetPaths?: Readonly<Record<number, string>>;
 }
 
 /** The Target Id of an Animation Target's name path: FNV-1a 32 of its UTF-8 bytes. */
@@ -95,6 +98,7 @@ export function targetId(namePath: string): number {
 
 interface Header {
   readonly duration: number;
+  readonly targetPaths?: Readonly<Record<number, string>>;
   readonly channels: readonly {
     target: number;
     path: string;
@@ -109,6 +113,7 @@ export function encodeAnimationClip(clip: AnimationClipData): Uint8Array {
   const duration = clip.duration ?? Math.max(0, ...clip.channels.map((c) => c.times.at(-1) ?? 0));
   const header: Header = {
     duration,
+    ...(clip.targetPaths && { targetPaths: clip.targetPaths }),
     channels: clip.channels.map((c) => ({
       target: c.target,
       path: c.path,
@@ -206,16 +211,25 @@ export const AnimationClipKind: AssetKind<AnimationClip> = {
       };
     });
     channels.sort((a, b) => a.target - b.target || (a.path < b.path ? -1 : 1));
-    return { duration: Math.fround(header.duration), channels };
+    return {
+      duration: Math.fround(header.duration),
+      channels,
+      ...(header.targetPaths && { targetPaths: header.targetPaths }),
+    };
   },
-  describe: ({ duration, channels }) => ({
+  describe: ({ duration, channels, targetPaths }) => ({
     duration,
-    channels: channels.map(({ target, path, interpolation, times }) => ({
-      target,
-      path,
-      interpolation,
-      keys: times.length,
-    })),
+    ...(targetPaths && { targetPaths }),
+    channels: channels.map(({ target, path, interpolation, times }) => {
+      const targetPath = targetPaths?.[target];
+      return {
+        target,
+        path,
+        interpolation,
+        keys: times.length,
+        ...(targetPath !== undefined ? { targetPath } : {}),
+      };
+    }),
   }),
 };
 
@@ -225,6 +239,13 @@ export const Skeleton: Component<Record<never, never>> = tag("icicle.Skeleton");
 /** An Entity whose Transform poses a Skin: joint `index` of `skeleton`. */
 export const Joint: Component<{ readonly skeleton: Field<Entity>; readonly index: Field<number> }> =
   component("icicle.Joint", 1, { skeleton: entity, index: u32 }, { requires: [Transform] });
+
+/** A Mesh Instance posed by the Joints of a Skeleton. */
+export const SkinnedMesh: Component<{ readonly skeleton: Field<Entity> }> = component(
+  "icicle.SkinnedMesh",
+  1,
+  { skeleton: entity },
+);
 
 /**
  * An Entity Animation Clips drive: their Channels for Target Id `id`, played by `player`. With no
@@ -568,6 +589,7 @@ export const AnimationPlugin: Plugin = definePlugin({
     app
       .add(ComponentKind, Skeleton)
       .add(ComponentKind, Joint)
+      .add(ComponentKind, SkinnedMesh)
       .add(ComponentKind, AnimationTarget)
       .add(ComponentKind, AnimationPlayer)
       .add(ComponentKind, MorphWeights)
