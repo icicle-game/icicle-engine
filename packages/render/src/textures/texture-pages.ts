@@ -22,6 +22,10 @@ export const defaultTexturePageGroups: readonly TexturePageGroup[] = [
   { format: "rgba8unorm-srgb", size: 2048, layers: 1, usage: "atlas" },
 ];
 
+/** A Texture Page Group's key in Residency Budgets: `<usage>/<format>/<size>`, like `wrap/rgba8unorm-srgb/2048`. */
+export const texturePageGroupKey = ({ usage = "wrap", format, size }: TexturePageGroup): string =>
+  `${usage}/${format}/${size}`;
+
 export interface TexturePagesOptions {
   /** The asset Texture Page Groups, by Texture Table group index; `defaultTexturePageGroups` when left out. */
   readonly groups?: readonly TexturePageGroup[];

@@ -1,4 +1,5 @@
 import {
+  AppBuildError,
   AssetEvent,
   type AssetHandle,
   type AssetStore,
@@ -15,7 +16,9 @@ import {
   type Plugin,
   ResourceKind,
   readMessages,
+  type Schema,
   type System,
+  schema,
   system,
   world,
 } from "@icicle-engine/core";
@@ -26,7 +29,11 @@ import type { BakedMesh } from "../pools/baked-mesh.ts";
 import { type GeometryMesh, GeometryPool } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
-import type { TexturePages } from "../textures/texture-pages.ts";
+import {
+  defaultTexturePageGroups,
+  type TexturePages,
+  texturePageGroupKey,
+} from "../textures/texture-pages.ts";
 import type { TextureTable, TextureTableEntry } from "../textures/texture-table.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 import type { MeshExtractTarget, ResolvedMesh } from "./mesh-renderer.ts";
@@ -300,39 +307,76 @@ async function restore(assets: AssetStore, residency: AssetResidency): Promise<v
 }
 
 /**
+ * `budgets`: the Residency Budget in bytes of each Texture Page Group, by its key like
+ * `wrap/rgba8unorm-srgb/2048`, and of the Geometry Pool, `geometry`; none by default.
+ */
+export type AssetResidencyConfig = { readonly budgets: Readonly<Record<string, number>> };
+
+const bytes: Schema<number> = schema.raw({ type: "integer", minimum: 0 }, (v, path) =>
+  Number.isSafeInteger(v) && (v as number) >= 0
+    ? undefined
+    : { path, message: "must be a whole number of bytes >= 0" },
+);
+const configSchema = schema.object({
+  budgets: schema.object(
+    Object.fromEntries(
+      [...defaultTexturePageGroups.map(texturePageGroupKey), "geometry"].map((key) => [
+        key,
+        schema.optional(bytes),
+      ]),
+    ),
+  ),
+});
+
+/**
  * The AssetResidency Resource every Render Path draws from, made at start by the entry
  * `icicle.assetResidency`, and the Extract System `icicle.assetResidency` that applies each Step's
  * Asset loads and releases to it, logging a warning for each Asset released while something refers
  * to it; Systems that read it order themselves after that one.
  */
-export const AssetResidencyPlugin: Plugin = definePlugin({
-  name: "icicle.assetResidency",
-  requires: [RenderPlugin, RenderAssetsPlugin],
-  build(app) {
-    app
-      .add(ResourceKind, AssetResidency)
-      .add(AssetResidencyKind, {
-        id: "icicle.assetResidency",
-        create: ({ session, world }) => {
-          const { pages, textures } = world.resource(Renderer) as Renderer;
-          const assets = world.resource(AssetsResource) as AssetStore;
-          return createAssetResidency({ session, assets, pages, textures });
-        },
-      })
-      .addSystems(Extract, [applyAssets]);
-  },
-  async start({ world, registry }) {
-    const renderer = world.resource(Renderer);
-    if (!renderer) return;
-    // The Plugin added it, so it is there, perhaps replaced.
-    const [{ value }] = registry
-      .entries(AssetResidencyKind)
-      .filter((e) => e.id === "icicle.assetResidency") as [Entry<AssetResidencyFactory>];
-    const assets = world.resource(AssetsResource) as AssetStore;
-    await renderer.onSession(async ({ session }) => {
-      const residency = value.create({ session, world });
-      await restore(assets, residency);
-      world.insertResource(AssetResidency, residency);
-    });
-  },
-});
+export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
+  definePlugin<AssetResidencyConfig>({
+    name: "icicle.assetResidency",
+    requires: [RenderPlugin, RenderAssetsPlugin],
+    defaults: { budgets: {} },
+    build(app, config) {
+      const problem = configSchema.check(config, "");
+      if (problem) {
+        const name = "icicle.assetResidency";
+        throw new AppBuildError([
+          {
+            code: "plugin/config-invalid",
+            kind: "plugin",
+            id: name,
+            plugins: [name],
+            message: `Config of Plugin "${name}" is invalid: ${problem.path} ${problem.message}.`,
+          },
+        ]);
+      }
+      app
+        .add(ResourceKind, AssetResidency)
+        .add(AssetResidencyKind, {
+          id: "icicle.assetResidency",
+          create: ({ session, world }) => {
+            const { pages, textures } = world.resource(Renderer) as Renderer;
+            const assets = world.resource(AssetsResource) as AssetStore;
+            return createAssetResidency({ session, assets, pages, textures });
+          },
+        })
+        .addSystems(Extract, [applyAssets]);
+    },
+    async start({ world, registry }) {
+      const renderer = world.resource(Renderer);
+      if (!renderer) return;
+      // The Plugin added it, so it is there, perhaps replaced.
+      const [{ value }] = registry
+        .entries(AssetResidencyKind)
+        .filter((e) => e.id === "icicle.assetResidency") as [Entry<AssetResidencyFactory>];
+      const assets = world.resource(AssetsResource) as AssetStore;
+      await renderer.onSession(async ({ session }) => {
+        const residency = value.create({ session, world });
+        await restore(assets, residency);
+        world.insertResource(AssetResidency, residency);
+      });
+    },
+  });

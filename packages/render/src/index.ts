@@ -6,6 +6,7 @@ export {
 } from "./extract/asset-kinds.ts";
 export {
   AssetResidency,
+  type AssetResidencyConfig,
   type AssetResidencyFactory,
   AssetResidencyKind,
   type AssetResidencyOptions,
@@ -154,6 +155,7 @@ export {
   type TexturePageGroup,
   TexturePages,
   type TexturePagesOptions,
+  texturePageGroupKey,
 } from "./textures/texture-pages.ts";
 export {
   type SamplerKind,
