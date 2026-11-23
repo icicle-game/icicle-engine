@@ -637,6 +637,18 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
   let drawOrder: number[] = [];
 
+  /** The View's matrices and the sun's shadow cascade fit to it. */
+  function viewMatrices(view: CameraView) {
+    const viewFromWorld = invert(fromAffine(view.transform));
+    const clipFromWorld = multiply(view.projection, viewFromWorld);
+    const cascade = fitCascade(clipFromWorld, forwardPlus.lighting.sunDirection, {
+      distance: shadowDistance,
+      casters: shadowDistance,
+      size: shadowMapSize,
+    });
+    return { viewFromWorld, clipFromWorld, cascade };
+  }
+
   /** Writes the View's uniforms: matrices, light, cascade, culling planes and counts. */
   function writeView(view: CameraView, buckets: number): GPUBuffer {
     let buffer = viewBuffers.get(view.id);
@@ -648,14 +660,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       });
       viewBuffers.set(view.id, buffer);
     }
-    const viewFromWorld = invert(fromAffine(view.transform));
-    const clipFromWorld = multiply(view.projection, viewFromWorld);
+    const { viewFromWorld, clipFromWorld, cascade } = viewMatrices(view);
     const { sunDirection, sunColor, sky, ground } = forwardPlus.lighting;
-    const cascade = fitCascade(clipFromWorld, sunDirection, {
-      distance: shadowDistance,
-      casters: shadowDistance,
-      size: shadowMapSize,
-    });
     const words = new Float32Array(viewWords);
     const t = view.transform;
     words.set([...clipFromWorld, ...viewFromWorld, ...cascade.clipFromWorld]);
@@ -788,14 +794,26 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     },
   };
 
-  /** The images the Materials of the instances inside View `id` sample. */
-  function sampledImages(id: string): number[] {
+  /**
+   * The images `pass` of View `id` samples: those of the Materials it draws with more than positions,
+   * of the instances inside the cascade for the shadow pass and the camera frustum otherwise.
+   */
+  function sampledImages(id: string, pass: MaterialPass): number[] {
     if (materials.images.size === 0) return [];
-    // shortcut: tests the camera frustum only, so an alpha-masked shadow caster outside it may sample last frame's image; test the cascade too once that shows.
-    const view = cameraView(views, id);
-    const planes = frustumPlanes(multiply(view.projection, invert(fromAffine(view.transform))));
-    const slots = instances.materialsInside(planes, materials.images);
-    return [...slots].flatMap((slot) => materials.images.get(slot) ?? []);
+    const index = materialPasses.indexOf(pass);
+    const sampling = new Map(
+      [...materials.images].filter(([slot]) => {
+        const key = materials.drawBuckets[materials.drawBucketOf(slot, index) ?? -1];
+        return key !== undefined && !key.startsWith(`${pass.id}/icicle.positionOnly/`);
+      }),
+    );
+    if (sampling.size === 0) return [];
+    const { clipFromWorld, cascade } = viewMatrices(cameraView(views, id));
+    const planes = frustumPlanes(
+      pass === shadowMaterialPass ? cascade.clipFromWorld : clipFromWorld,
+    );
+    const slots = instances.materialsInside(planes, sampling);
+    return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
   }
 
   /** The published buffers and images a Material Pass of View `id` reads, and the encoder that draws its Draw Buckets. */
@@ -818,7 +836,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       [draws, "indirect"],
       [table, "storage"],
       ...(offsets ? [[offsets, "uniform"]] : []),
-      ...imageReads(graph, id, sampledImages(id), views, (ref) => textures.handleOf(ref)),
+      ...imageReads(graph, id, sampledImages(id, pass), views, (ref) => textures.handleOf(ref)),
     ] as Access[];
     const encode = (encoder: GPURenderPassEncoder, r: PassResources): void => {
       if (!culling[0].pipeline || !culling[1].pipeline) return;

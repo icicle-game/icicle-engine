@@ -443,7 +443,7 @@ _Avoid_: World matrix, Model matrix, Absolute transform
 _Avoid_: Camera2D, Camera3D, Viewport
 
 **Image Target**:
-Camera 渲染的一张离屏图像，以编号区分，尺寸由渲染它的 Camera 给出；Material 以 `icicle.image:<编号>` 把它当作 Texture 采样。
+Camera 渲染的一张离屏图像，以编号区分，尺寸由渲染它的 Camera 给出；Material 以 `icicle.image:<编号>` 把它当作 Texture 采样，Sprite 以 `source: "image"` 和 `image` 直接采样它。
 _Avoid_: Render texture, Offscreen target, Image
 
 **Pixels Per Unit**:
