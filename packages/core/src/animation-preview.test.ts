@@ -5,11 +5,12 @@ import {
   encodeAnimationClip,
   targetId,
 } from "./animation.ts";
-import { type AppMode, createApp } from "./app.ts";
+import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
 import { InspectionMethodKind, InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
+import { SpawnedScene } from "./scene-instance.ts";
 
 const [HIPS, FACE] = [targetId("Hips"), targetId("Hips/Face")];
 
@@ -88,8 +89,10 @@ async function puppets(mode: AppMode = "edit", files: Record<string, Uint8Array 
   return { app, client, source };
 }
 
+type Client = Awaited<ReturnType<typeof puppets>>["client"];
+
 /** The puppet's Hips translation and first two Face Morph weights under one instance. */
-async function pose(client: Awaited<ReturnType<typeof puppets>>["client"], instance: string) {
+async function pose(client: Client, instance: string) {
   const hips = await client.call("world.get_components", {
     entity: `${instance}/Hips`,
     components: ["icicle.Transform"],
@@ -147,6 +150,23 @@ test("animation.clear_preview puts back what the preview wrote, except items wri
 
   expect(await pose(client, "a")).toEqual({ translation: [5, 1, 0], weights: [0, 0] });
   expect(await unchanged()).toEqual(before);
+});
+
+test("a conditional clear only restores the named live Entity of the matching App", async () => {
+  const old = await puppets();
+  const { app, client } = await puppets();
+  const a = await idOf(client, "a");
+  const b = await idOf(client, "b");
+  expect(await idOf(old.client, "a")).toBe(a);
+  await client.call("animation.preview", { entity: a, clip: CLIP, time: 1 });
+  await client.call("animation.clear_preview_for", { entity: a, instance: old.app.instance });
+  await client.call("animation.clear_preview_for", { entity: b, instance: app.instance });
+  await client.call("world.despawn_entity", { entity: b });
+  await client.call("animation.clear_preview_for", { entity: b });
+  expect((await pose(client, "a")).translation).toEqual([1, 1, 0]);
+
+  await client.call("animation.clear_preview_for", { entity: a, instance: app.instance });
+  expect((await pose(client, "a")).translation).toEqual([0, 1, 0]);
 });
 
 test("previewing another clip or another instance first puts back what the last preview wrote", async () => {
@@ -320,7 +340,244 @@ test("Play Mode and read-only connections refuse both pose preview methods", asy
   await app.dispose();
 });
 
-test("rpc.discover lists the pose preview methods as writes of icicle.animation, and a Plugin may replace them", async () => {
+/** A client to `app` whose rpc.notify results land in `inbox`. */
+function subscriber(app: App) {
+  const inbox: unknown[] = [];
+  const client = createInspectionClient(
+    serveInspection(app, {
+      readOnly: true,
+      notify: (message) => void inbox.push(JSON.parse(message).params.result),
+    }),
+  );
+  return { client, inbox };
+}
+
+const idOf = async (client: Client, ref: string) =>
+  (await client.call("world.get_components", { entity: ref })).entity;
+
+test("a read-only subscriber to animation.preview_state follows another client's samples, clip switch and clear, and nothing else", async () => {
+  const nod: AnimationClipData = {
+    channels: [{ target: HIPS, path: "translation", times: [0, 1], values: [0, 0, 0, 0, 0, 4] }],
+  };
+  const NOD = "icicle.animationClip:nod.clip";
+  const { app, client } = await puppets("edit", { "nod.clip": encodeAnimationClip(nod) });
+  await client.call("asset.load", { ref: NOD });
+  await app.assets.settled();
+  app.step(0);
+  const a = await idOf(client, "a");
+  const editor = subscriber(app);
+
+  const { result } = await editor.client.call("rpc.subscribe", {
+    method: "animation.preview_state",
+    params: { entity: "a" },
+  });
+  expect(result).toEqual({
+    cursor: expect.any(String),
+    updates: [{ preview: null, instance: { entity: a, state: "ready" } }],
+  });
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 0.5 });
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 0.5 });
+  await expect(
+    client.call("animation.preview", { entity: "a", clip: CLIP, time: "x" as never }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params" });
+  await expect(
+    client.call("animation.preview", {
+      entity: "a",
+      clip: "icicle.animationClip:no.clip",
+      time: 1,
+    }),
+  ).rejects.toMatchObject({ kind: "icicle.bad_state" });
+  await client.call("animation.preview", { entity: "a", clip: NOD, time: 1 });
+  app.step(0);
+  await client.call("animation.clear_preview", {});
+  app.step(0);
+
+  const instance = { entity: a, state: "ready" };
+  expect(editor.inbox).toEqual([
+    {
+      cursor: expect.any(String),
+      updates: [{ preview: { entity: a, clip: CLIP, time: 0.5, duration: 2 }, instance }],
+    },
+    {
+      cursor: expect.any(String),
+      updates: [{ preview: { entity: a, clip: NOD, time: 1, duration: 1 }, instance }],
+    },
+    { cursor: (result as { cursor: string }).cursor, updates: [{ preview: null, instance }] },
+  ]);
+  const read = await editor.client.call("animation.preview_state", {});
+  expect(read).toEqual({
+    cursor: expect.any(String),
+    updates: [{ preview: null, instance: null }],
+  });
+  expect(await editor.client.call("animation.preview_state", { since: read.cursor })).toEqual({
+    cursor: read.cursor,
+    updates: [],
+  });
+});
+
+test("a failed reload of the Scene keeps the preview, and the subtree spawned again ends even a sample that changed nothing", async () => {
+  const { app, client, source } = await puppets();
+  const a = await idOf(client, "a");
+  const reload = async (text: string) => {
+    await source.write?.("puppet.scene.json", new TextEncoder().encode(text));
+    app.assets.reload("icicle.scene:puppet.scene.json");
+    await app.assets.settled();
+    app.step(0);
+    return (await client.call("animation.preview_state", { entity: "a" })).updates;
+  };
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 0 });
+  const instance = { entity: a, state: "ready" };
+  const preview = { entity: a, clip: CLIP, time: 0, duration: 2 };
+
+  expect(await reload("{")).toEqual([{ preview, instance }]);
+  expect(await reload(JSON.stringify(puppet))).toEqual([{ preview: null, instance }]);
+});
+
+test.each([0, 1])(
+  "a nested Scene Instance must spawn before sampling and ends a sample at %i s when it respawns",
+  async (time) => {
+    const outerRef = "icicle.scene:outer.scene.json";
+    const innerRef = "icicle.scene:inner.scene.json";
+    const { app, client } = await puppets("edit", {
+      "outer.scene.json": JSON.stringify({
+        format: "icicle.scene@1",
+        components: { "icicle.SceneInstance": 1 },
+        entities: [{ id: "inner", components: { "icicle.SceneInstance": { scene: innerRef } } }],
+      }),
+      "inner.scene.json": JSON.stringify(puppet),
+    });
+    const { entity } = await client.call("world.spawn_entity", {
+      sceneId: "root",
+      components: { "icicle.SceneInstance": { scene: outerRef } },
+    });
+    const state = async () => (await client.call("animation.preview_state", { entity })).updates[0];
+    await app.assets.settled();
+    app.step(0);
+    expect(await state()).toEqual({ preview: null, instance: { entity, state: "loading" } });
+    await expect(
+      client.call("animation.preview", { entity, clip: CLIP, time }),
+    ).rejects.toMatchObject({
+      kind: "icicle.bad_state",
+    });
+
+    app.step(0);
+    await client.call("animation.preview", { entity, clip: CLIP, time });
+    expect((await pose(client, "root/inner")).translation).toEqual([time, 1, 0]);
+    expect(await state()).toEqual({
+      preview: { entity, clip: CLIP, time, duration: 2 },
+      instance: { entity, state: "ready" },
+    });
+
+    await client.call("asset.reload", { ref: innerRef });
+    await app.assets.settled();
+    app.step(0);
+    expect(await state()).toEqual({ preview: null, instance: { entity, state: "ready" } });
+    expect((await pose(client, "root/inner")).translation).toEqual([0, 1, 0]);
+
+    await client.call("asset.reload", { ref: outerRef });
+    await app.assets.settled();
+    app.step(0);
+    expect(await state()).toEqual({ preview: null, instance: { entity, state: "loading" } });
+    app.step(0);
+    expect(await state()).toEqual({ preview: null, instance: { entity, state: "ready" } });
+  },
+);
+
+test("removing the previewed SceneInstance restores its live descendants before saving, once the batch succeeds", async () => {
+  const { client } = await puppets();
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 1 });
+  const remove = { op: "remove", entity: "a", components: ["icicle.SceneInstance"] } as const;
+  await expect(
+    client.call("world.apply", {
+      ops: [remove, { op: "remove", entity: "missing", components: ["icicle.Transform"] }],
+    }),
+  ).rejects.toMatchObject({ kind: "icicle.no_entity" });
+  expect((await pose(client, "a")).translation).toEqual([1, 1, 0]);
+
+  await client.call("world.apply", { ops: [remove] });
+  const { scene } = await client.call("scene.save");
+  expect(
+    scene?.entities.find((entry) => entry.id === "a/Hips")?.components["icicle.Transform"],
+  ).toMatchObject({ translation: [0, 1, 0] });
+  expect((await client.call("animation.preview_state", { entity: "a" })).updates).toEqual([
+    { preview: null, instance: null },
+  ]);
+});
+
+test("a Scene Instance is ready only once it spawned its Scene, and unavailable with why when it has none, the Scene failed, or spawning failed", async () => {
+  const { app, client } = await puppets("edit", { "broken.scene.json": "{}" });
+  const scenes = { c: "missing.scene.json", d: "broken.scene.json", e: "puppet.scene.json" };
+  await client.call("world.apply", {
+    ops: [
+      ...Object.entries(scenes).map(([sceneId, path]) => ({
+        op: "spawn" as const,
+        sceneId,
+        components: { "icicle.SceneInstance": { scene: `icicle.scene:${path}` } },
+      })),
+      { op: "spawn", sceneId: "f", components: { "icicle.SceneInstance": { scene: null } } },
+    ],
+  });
+  const states = async () => {
+    const out: Record<string, unknown> = {};
+    for (const id of ["c", "d", "e", "f", "a/Hips", "z", 2 ** 40]) {
+      const { updates } = await client.call("animation.preview_state", { entity: id });
+      const instance = updates[0]?.instance;
+      out[id] = instance && { state: instance.state, reason: instance.reason };
+    }
+    return out;
+  };
+  await client.call("asset.load", { ref: "icicle.scene:missing.scene.json" });
+  await client.call("asset.load", { ref: "icicle.scene:broken.scene.json" });
+
+  expect(await states()).toMatchObject({ c: { state: "loading" }, d: { state: "loading" } });
+  await app.assets.settled();
+  expect(await states()).toMatchObject({ d: { state: "loading" }, e: { state: "loading" } });
+  app.step(0);
+  expect(await states()).toEqual({
+    c: { state: "unavailable", reason: expect.stringContaining("missing.scene.json") },
+    d: { state: "unavailable", reason: expect.stringContaining("broken.scene.json") },
+    e: { state: "ready" },
+    f: { state: "unavailable", reason: expect.any(String) },
+    "a/Hips": null,
+    z: null,
+    [2 ** 40]: null,
+  });
+});
+
+test("a preview lasts while the instance's next Scene loads and ends when it spawns, and replacing the Scene ends it while the gone instance still reads", async () => {
+  const { app, client, source } = await puppets("edit", {
+    "other.scene.json": JSON.stringify(puppet),
+  });
+  const [a, b] = [await idOf(client, "a"), await idOf(client, "b")];
+  const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+  const original = source.read.bind(source);
+  source.read = async (path) => {
+    if (path === "other.scene.json") await gate;
+    return original(path);
+  };
+  const read = async (entity: number) =>
+    (await client.call("animation.preview_state", { entity })).updates;
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 1 });
+  const preview = { entity: a, clip: CLIP, time: 1, duration: 2 };
+
+  await client.call("world.mutate_components", {
+    entity: "a",
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:other.scene.json" } },
+  });
+  app.step(0);
+  expect(await read(a)).toEqual([{ preview, instance: { entity: a, state: "loading" } }]);
+  open();
+  await app.assets.settled();
+  app.step(0);
+  expect(await read(a)).toEqual([{ preview: null, instance: { entity: a, state: "ready" } }]);
+
+  await client.call("animation.preview", { entity: "b", clip: CLIP, time: 1 });
+  const { scene } = await client.call("scene.save", {});
+  await client.call("scene.load", { scene, mode: "replace" });
+  expect(await read(b)).toEqual([{ preview: null, instance: null }]);
+});
+
+test("rpc.discover lists the pose preview methods of icicle.animation, its state a read, and a Plugin may replace them", async () => {
   const { client } = await puppets();
   const { methods } = await client.call("rpc.discover", {});
   expect(
@@ -329,8 +586,46 @@ test("rpc.discover lists the pose preview methods as writes of icicle.animation,
       .map((m) => [m.name, m["x-icicle-effect"], m["x-icicle-plugin"]]),
   ).toEqual([
     ["animation.clear_preview", "write", "icicle.animation"],
+    ["animation.clear_preview_for", "write", "icicle.animation"],
     ["animation.preview", "write", "icicle.animation"],
+    ["animation.preview_state", "read", "icicle.animation"],
   ]);
+  expect(methods.find((m) => m.name === "animation.preview_state")?.result.schema).toMatchObject({
+    properties: {
+      updates: {
+        type: "array",
+        items: {
+          properties: {
+            preview: {
+              anyOf: [
+                {
+                  properties: {
+                    entity: { type: "integer" },
+                    clip: { type: "string" },
+                    time: { type: "number" },
+                    duration: { type: "number" },
+                  },
+                },
+                { const: null },
+              ],
+            },
+            instance: {
+              anyOf: [
+                {
+                  properties: {
+                    entity: { type: "integer" },
+                    state: { enum: ["loading", "ready", "unavailable"] },
+                    reason: { type: "string" },
+                  },
+                },
+                { const: null },
+              ],
+            },
+          },
+        },
+      },
+    },
+  });
 
   const original = createApp({ plugins: [AnimationPlugin] })
     .registry.entries(InspectionMethodKind)
@@ -351,4 +646,16 @@ test("rpc.discover lists the pose preview methods as writes of icicle.animation,
     time: 0,
     duration: 42,
   });
+});
+
+test("the v1 SpawnedScene migrates as an unverified spawn and stays out of Scene state", async () => {
+  const { client } = await puppets();
+  const { components } = await client.call("registry.schema");
+  expect(components["icicle.SpawnedScene"]).toMatchObject({
+    "x-icicle": { version: 2, derived: true },
+  });
+  expect(SpawnedScene.migrate[1]?.({ scene: 7 } as never)).toEqual({ scene: 7, spawn: 0 });
+  const { scene } = await client.call("scene.save");
+  expect(scene?.components["icicle.SceneInstance"]).toBe(1);
+  expect(scene?.components["icicle.SpawnedScene"]).toBeUndefined();
 });

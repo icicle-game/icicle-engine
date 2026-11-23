@@ -296,6 +296,9 @@ function openPort(worker: Worker, readOnly: boolean, notify?: (message: string) 
   };
   if (!onStop.has(worker)) onStop.set(worker, new Set());
   onStop.get(worker)?.add(() => {
+    // This port's subscription ids can be reused by the new Worker.
+    port1.onmessage = null;
+    port1.close();
     const gone = new IcicleError("icicle.bad_state", "The App stopped before it answered.");
     for (const p of pending.values()) p.reject(gone);
     pending.clear();

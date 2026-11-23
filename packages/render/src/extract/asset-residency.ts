@@ -323,6 +323,16 @@ class Residency implements AssetResidency {
   }
 }
 
+/** Resolves one Section's Material, falling back while its override is not resident. */
+export function meshMaterialSlot(
+  material: AssetHandle,
+  overrides: Parameters<MeshExtractTarget["resolve"]>[2],
+  slotOf: (material: AssetHandle) => number | undefined,
+): number | undefined {
+  const i = overrides?.from.indexOf(material) ?? -1;
+  return (i < 0 ? undefined : slotOf(overrides?.to[i] ?? 0)) ?? slotOf(material);
+}
+
 /**
  * Where Extract puts MeshRenderers for a Render Path that draws them from `instances` with the
  * Materials of `table`, which this fed to the residency. An Entity whose Mesh or a Material is not
@@ -342,10 +352,7 @@ export function meshExtractTarget(
       const resident = residency.mesh(mesh);
       if (!resident) return undefined;
       const handles = material === 0 ? resident.materials : resident.materials.map(() => material);
-      const slots = handles.map((h) => {
-        const i = overrides?.from.indexOf(h) ?? -1;
-        return (i < 0 ? undefined : slotOf(overrides?.to[i] ?? 0)) ?? slotOf(h);
-      });
+      const slots = handles.map((h) => meshMaterialSlot(h, overrides, slotOf));
       if (slots.some((slot) => slot === undefined)) return undefined;
       return { mesh: resident.mesh, materials: slots as number[] };
     },

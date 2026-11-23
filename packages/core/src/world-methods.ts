@@ -9,6 +9,7 @@ import {
 } from "./component.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import { MessageKind } from "./message.ts";
+import { restoreInvalidPreview } from "./pose-preview-state.ts";
 import {
   type Applied,
   type ComponentValues,
@@ -495,6 +496,7 @@ const single = <K extends OpName>(
   handle(params, app) {
     const w = app.world as WorldData;
     const { results, inverse } = applyOps(w, [{ op, ...params } as WorldOp], () => "");
+    restoreInvalidPreview(w);
     return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
   },
 });
@@ -539,6 +541,7 @@ const worldApply: InspectionMethod<Params<"world.apply">, Result<"world.apply">>
   }),
   handle({ ops }, app) {
     const done = applyOps(app.world as WorldData, ops, (i) => `ops[${i}]`);
+    restoreInvalidPreview(app.world);
     return { ...done, cursor: changeFeed(app.world).cursor() };
   },
 };

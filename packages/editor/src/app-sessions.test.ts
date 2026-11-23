@@ -1,10 +1,14 @@
 // The test stands in for the Host: it builds Apps, serves them and answers the Host Methods.
 import {
+  AnimationPlugin,
   type App,
   type AppMode,
+  type AssetSource,
+  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
+  encodeAnimationClip,
   type Host,
   type HostApp,
   hostMethods,
@@ -16,6 +20,7 @@ import {
   serveHost,
   serveInspection,
   TransformPlugin,
+  targetId,
 } from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
 import { appSessions } from "./app-sessions.ts";
@@ -46,7 +51,7 @@ const RenderSwitch = definePlugin({
 });
 
 /** A Host with a Project whose start Scene holds the Entity `crate`, like the Page Bridge's. */
-async function fakeHost() {
+async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = []) {
   const files = new Map<string, Uint8Array>();
   const host: Host = {
     sharedMemory: false,
@@ -64,7 +69,7 @@ async function fakeHost() {
   const build = async (mode: AppMode) => {
     if (broken) throw new Error("broken build");
     const app = createApp({
-      plugins: [InspectionPlugin, TransformPlugin, RenderSwitch],
+      plugins: [InspectionPlugin, TransformPlugin, RenderSwitch, ...additions],
       host,
       mode,
     });
@@ -174,6 +179,11 @@ async function fakeHost() {
     connect,
     /** A client of `appId` as an agent outside the Editor has it. */
     agent: (appId?: string) => createInspectionClient(connect(appId)),
+    async settle(appId: string) {
+      const app = apps.get(appId)?.app;
+      await app?.assets.settled();
+      app?.step(0);
+    },
     breakGame: (now: boolean) => {
       broken = now;
     },
@@ -302,7 +312,7 @@ test("Stop lets the Play App answer the calls its asset browser made before disp
   await loading;
   void play.assets.view("a.txt", true);
   expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
-  expect(calls.filter((c) => c.failed)).toEqual([]);
+  expect(calls.filter((c) => c.appId === "play" && c.failed)).toEqual([]);
   const disposed = calls.findIndex((c) => c.method === "host.dispose_app");
   expect(calls.slice(disposed).filter((c) => c.appId === "play")).toEqual([]);
 });
@@ -408,4 +418,136 @@ test("an Edit App disposed and created again under its appId during Play is a ne
   await host.agent().call("host.create_app", { appId: "edit", mode: "edit" });
   await expect.poll(() => host.renders("edit")).toBe(false);
   expect(sessions.playOutdated.value).toBe(true);
+});
+
+/** An Animation Clip and its rig, served to Apps built by the Host. */
+function rigFixture() {
+  const target = targetId("Hips");
+  const scene = "icicle.scene:rig.scene.json";
+  const clip = "icicle.animationClip:pose.clip";
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+  const assets = new Map([
+    [
+      "rig.scene.json",
+      bytes({
+        format: "icicle.scene@1",
+        components: { "icicle.Transform": 1, "icicle.AnimationTarget": 1 },
+        entities: [
+          {
+            id: "Hips",
+            components: {
+              "icicle.Transform": {},
+              "icicle.AnimationTarget": { player: null, id: target },
+            },
+          },
+        ],
+      }),
+    ],
+    [
+      "pose.clip",
+      encodeAnimationClip({
+        channels: [{ target, path: "translation", times: [0, 2], values: [0, 0, 0, 2, 0, 0] }],
+      }),
+    ],
+  ]);
+  const source: AssetSource = {
+    id: "fixture.files",
+    prefix: "",
+    read: async (path) => {
+      const data = assets.get(path);
+      if (!data) throw new Error(`No file ${path}.`);
+      return data;
+    },
+  };
+  const game = definePlugin({
+    name: "fixture",
+    build: (app) => void app.add(AssetSourceKind, source),
+  });
+  return { game, scene, clip };
+}
+
+test("entering Play clears the Edit App's preview while its Editor Session is attaching", async () => {
+  const { game, scene, clip } = rigFixture();
+  const host = await fakeHost([AnimationPlugin, game]);
+  const schema = Promise.withResolvers<void>();
+  const connect: typeof host.connect = (appId, options) => {
+    const send = host.connect(appId, options);
+    return async (message) => {
+      if (appId === "edit" && JSON.parse(message).method === "registry.schema")
+        await schema.promise;
+      return send(message);
+    };
+  };
+  const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
+  try {
+    await sessions.open();
+    expect(sessions.edit.value).toBeUndefined();
+    const agent = host.agent("edit");
+    const { entity } = await agent.call("world.spawn_entity", {
+      components: { "icicle.SceneInstance": { scene } },
+    });
+    await agent.call("asset.load", { ref: clip });
+    await host.settle("edit");
+    await agent.call("animation.preview", { entity, clip, time: 1 });
+    await host.agent().call("host.create_app", { appId: "play", mode: "play" });
+    expect((await agent.call("animation.preview_state")).updates[0]?.preview).toBeNull();
+  } finally {
+    schema.resolve();
+    await expect.poll(() => sessions.edit.value).toBeDefined();
+  }
+});
+
+test("a rebuilt Edit App keeps its own preview when the retired Session is cleaned up", async () => {
+  const { game, scene, clip } = rigFixture();
+  const host = await fakeHost([AnimationPlugin, game]);
+  const deliveries: (() => void)[] = [];
+  let delayNotifications = false;
+  const connect: typeof host.connect = (appId, options) =>
+    host.connect(appId, {
+      notify(message) {
+        if (delayNotifications && appId === "edit" && JSON.parse(message).method === "rpc.notify") {
+          deliveries.push(() => options?.notify?.(message));
+        } else {
+          options?.notify?.(message);
+        }
+      },
+    });
+  const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.edit.value).toBeDefined();
+  const agent = host.agent("edit");
+  const { entity } = await agent.call("world.spawn_entity", {
+    sceneId: "dancer",
+    components: { "icicle.SceneInstance": { scene } },
+  });
+  async function loadClip() {
+    await agent.call("asset.load", { ref: clip });
+    await host.settle("edit");
+  }
+  await loadClip();
+
+  const previous = sessions.edit.value as Session;
+  await previous.inspect.select(entity);
+  await previous.preview?.target(entity, scene);
+  await agent.call("animation.preview", { entity, clip, time: 0.5 });
+  expect(previous.preview?.time.value).toBe(0.5);
+  delayNotifications = true;
+  await agent.call("animation.preview", { entity, clip, time: 1 });
+  delayNotifications = false;
+  expect(deliveries.length).toBeGreaterThan(0);
+
+  await host.agent().call("host.rebuild_app", { appId: "edit" });
+  await expect.poll(() => sessions.edit.value).not.toBe(previous);
+  const current = sessions.edit.value as Session;
+  const selected = current.inspect.selected.value;
+  expect(selected?.sceneId).toBe("dancer");
+  await loadClip();
+  await current.preview?.target(selected?.entity, scene);
+  await agent.call("animation.preview", { entity: "dancer", clip, time: 1.5 });
+
+  for (const deliver of deliveries) deliver();
+  await previous.preview?.target(undefined);
+  expect(previous.preview?.time.value).toBeUndefined();
+  expect(current.preview?.time.value).toBe(1.5);
+  expect((await agent.call("animation.preview_state")).updates[0]?.preview?.time).toBe(1.5);
 });

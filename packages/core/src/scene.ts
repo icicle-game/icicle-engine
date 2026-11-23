@@ -1,5 +1,12 @@
 import type { App } from "./app.ts";
-import { type AssetHandle, AssetKindKind, type AssetStore, AssetsResource } from "./asset.ts";
+import {
+  type AssetHandle,
+  AssetKindKind,
+  type AssetStore,
+  AssetsResource,
+  decodeInlineAsset,
+  type InlineAsset,
+} from "./asset.ts";
 import {
   type AnyComponent,
   type Component,
@@ -14,7 +21,7 @@ import {
   objectComponent,
   type Words,
 } from "./component.ts";
-import { createHasher, hash64 } from "./hash.ts";
+import { createHasher } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import type { HostFiles } from "./plugin.ts";
@@ -644,45 +651,6 @@ export function sceneIds(world: World): Map<string, Entity> {
   return ids;
 }
 
-/** An anonymous Asset a Scene holds inline: its data and the reference to create it under. */
-interface Inline {
-  readonly ref: string;
-  readonly data: unknown;
-  readonly loads: readonly string[];
-}
-
-/**
- * Decodes the inline JSON of an anonymous Asset of `kind`, loading nothing yet. Its name comes
- * from its content, so equal content loads as one Asset.
- */
-function inlineAsset(w: WorldData, kind: string, json: JsonObject, at: string): Inline {
-  const { registry } = w;
-  const found = registry.entries(AssetKindKind).find((e) => e.enabled && e.id === kind)?.value;
-  if (!found?.inline) return fail(at, `cannot hold a "${kind}" Asset inline`);
-  const assets = assetsOf(w);
-  const loads: string[] = [];
-  let data: unknown;
-  try {
-    data = found.decode(utf8.encode(JSON.stringify(json)), {
-      path: "#inline",
-      load: (ref) => {
-        loads.push(assets.canonical(ref));
-        return 0;
-      },
-      warn: () => {},
-      registry,
-    });
-  } catch (e) {
-    return fail(at, (e as Error).message);
-  }
-  if (data instanceof Promise) {
-    data.catch(() => {});
-    return fail(at, `cannot hold a "${kind}" Asset inline, as its decode is asynchronous`);
-  }
-  const name = hash64(JSON.stringify(found.inline(data, registry)));
-  return { ref: `${kind}:#inline/${name}`, data, loads };
-}
-
 /**
  * Spawns the Scene's Entities in file order and sets its Resources; returns the Entities in
  * file order. `replace` despawns every Entity first, which restores the World Hash the Scene was
@@ -769,9 +737,11 @@ export function loadScene(
       // the whole Scene has been checked.
       (ref, at, kind) => {
         if (ref === null) return null;
-        if (typeof ref !== "string") return inlineAsset(w, kind, ref, at);
         try {
-          return assetsOf(w).canonical(ref);
+          const assets = assetsOf(w);
+          return typeof ref === "string"
+            ? assets.canonical(ref)
+            : decodeInlineAsset(w.registry, assets.canonical, kind, ref);
         } catch (e) {
           return fail(at, (e as Error).message);
         }
@@ -818,8 +788,7 @@ export function loadScene(
               if (f.asset === undefined) return x;
               if (x === null) return 0;
               if (typeof x === "string") return assetsOf(w).load(x);
-              const { ref, data, loads } = x as Inline;
-              return assetsOf(w).create(ref, data, loads);
+              return assetsOf(w).loadInline(x as InlineAsset);
             }),
           ]),
         );

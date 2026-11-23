@@ -1,4 +1,5 @@
 import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
+import { hash64 } from "./hash.ts";
 import {
   claimedImporters,
   type Importer,
@@ -24,6 +25,8 @@ export interface AssetContext {
   readonly path: string;
   /** Requests an Asset this one depends on; `settled()` waits for it too. */
   load(ref: string): AssetHandle;
+  /** Requests a content-addressed dependency held inline in this Asset. */
+  loadInline?(kind: string, json: JsonObject): AssetHandle;
   /** Records what the decode lost or approximated, listed with the Asset's import warnings. */
   warn(message: string): void;
   /** The App's Registry, e.g. for the Shading Models a Material names. */
@@ -72,6 +75,41 @@ export class NotFoundError extends Error {
 export const AssetKindKind: Kind<AssetKind> = defineKind<AssetKind>("icicle.assetKind", {
   verbs: ["add", "replace", "disable"],
 });
+
+/** The data and dependencies of a content-addressed Asset, prepared without starting a load. */
+export interface InlineAsset {
+  readonly ref: string;
+  readonly data: unknown;
+  readonly loads: readonly string[];
+}
+
+const utf8 = new TextEncoder();
+
+export function decodeInlineAsset(
+  registry: Registry,
+  canonical: (ref: string) => string,
+  kind: string,
+  json: JsonObject,
+): InlineAsset {
+  const found = registry.entries(AssetKindKind).find((e) => e.enabled && e.id === kind)?.value;
+  if (!found?.inline) throw new Error(`cannot hold a "${kind}" Asset inline`);
+  const loads: string[] = [];
+  const data = found.decode(utf8.encode(JSON.stringify(json)), {
+    path: "#inline",
+    load: (ref) => {
+      loads.push(canonical(ref));
+      return 0;
+    },
+    warn: () => {},
+    registry,
+  });
+  if (data instanceof Promise) {
+    data.catch(() => {});
+    throw new Error(`cannot hold a "${kind}" Asset inline, as its decode is asynchronous`);
+  }
+  const name = hash64(JSON.stringify(found.inline(data, registry)));
+  return { ref: `${kind}:#inline/${name}`, data, loads };
+}
 
 export const AssetSourceKind: Kind<AssetSource> = defineKind<AssetSource>("icicle.assetSource", {
   verbs: ["add", "replace", "disable"],
@@ -217,6 +255,8 @@ export interface Assets {
 export interface AssetStore extends Assets {
   /** Validates a reference against the registered Asset Kinds and returns its canonical form. */
   canonical(ref: string): string;
+  /** Requests an inline Asset, sharing its existing request or data when already held. */
+  loadInline(asset: InlineAsset): AssetHandle;
   /** The reference of each Handle, at index Handle - 1. */
   refs(): readonly string[];
   /** The Asset Paths of the source files under `prefix`, sorted. */
@@ -396,6 +436,11 @@ export function createAssets(registry: Registry): AssetStore {
         r.loads.add(handle);
         return handle;
       },
+      loadInline: (kind, json) => {
+        const handle = store.loadInline(decodeInlineAsset(registry, store.canonical, kind, json));
+        r.loads.add(handle);
+        return handle;
+      },
       warn: (message) => void warnings.push(message),
       registry,
     };
@@ -451,6 +496,13 @@ export function createAssets(registry: Registry): AssetStore {
   };
 
   const store: AssetStore = {
+    loadInline({ ref, data, loads }) {
+      const entry = byRef.get(ref);
+      if (!entry || (!entry.pending && (entry.state === "released" || entry.state === "failed"))) {
+        return store.create(ref, data, loads);
+      }
+      return store.load(ref);
+    },
     load(ref) {
       const [entry, fresh] = bind(ref);
       if (entry.releasing) {
@@ -528,6 +580,8 @@ export function createAssets(registry: Registry): AssetStore {
       return entry.kind.decode(bytes, {
         path: entry.path,
         load: (ref) => store.load(ref),
+        loadInline: (kind, json) =>
+          store.loadInline(decodeInlineAsset(registry, store.canonical, kind, json)),
         warn: () => {},
         registry,
       });

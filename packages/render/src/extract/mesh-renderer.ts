@@ -110,6 +110,7 @@ const terms = [read(GlobalTransform), read(MeshRenderer)] as const;
 /** Targets Extract has placed every MeshRenderer in. */
 const placed = new WeakSet<MeshExtractTarget>();
 
+// Gaining or losing one moves the row to another Chunk, which the `changed` Queries below place again.
 const deforming = [Deformed, SkinnedMesh, MorphWeights];
 const instanceDeformed = 1;
 

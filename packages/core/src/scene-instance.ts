@@ -1,15 +1,22 @@
-import { AssetEvent, type AssetKind, AssetsResource, asset } from "./asset.ts";
+import { AssetEvent, type AssetHandle, type AssetKind, AssetsResource, asset } from "./asset.ts";
 import {
   type Component,
   ComponentKind,
   component,
   type Entity,
   type Field,
+  type JsonObject,
   u32,
 } from "./component.ts";
 import { isObject, loadScene, type Scene } from "./scene.ts";
 import { logger, readMessages, type System, system, world } from "./system.ts";
 import type { WorldData } from "./world.ts";
+
+const inlineAssets = new WeakMap<JsonObject, AssetHandle>();
+
+/** The dependency prepared for an inline Asset value of a decoded Scene Asset. */
+export const sceneInlineAsset = (json: JsonObject): AssetHandle | undefined =>
+  inlineAssets.get(json);
 
 /**
  * The Asset Kind `icicle.scene`: Scene JSON. It loads the Assets its Entities' fields refer to, so
@@ -23,10 +30,14 @@ export const SceneAssetKind: AssetKind<Scene> = {
     const load = (f: Field<unknown>, v: unknown): void => {
       if (f.of) {
         if (Array.isArray(v)) for (const item of v) load(f.of, item);
-      } else if (f.asset !== undefined && typeof v === "string" && v.startsWith(`${f.asset}:`)) {
+      } else if (f.asset !== undefined) {
         // Spawning the Scene reports a reference that is not valid.
         try {
-          ctx.load(v);
+          if (typeof v === "string" && v.startsWith(`${f.asset}:`)) ctx.load(v);
+          else if (isObject(v) && ctx.loadInline) {
+            const json = v as JsonObject;
+            inlineAssets.set(json, ctx.loadInline(f.asset, json));
+          }
         } catch {}
       }
     };
@@ -53,13 +64,22 @@ export const SceneInstance: Component<{ readonly scene: Field<number> }> = compo
   { sceneInstance: true },
 );
 
-/** The Scene a Scene Instance's subtree was spawned from. */
-export const SpawnedScene: Component<{ readonly scene: Field<number> }> = component(
+/**
+ * The Scene a Scene Instance's subtree was spawned from, and which spawn in the World made it,
+ * counting from 1; `spawn` is 0 when the instance has no Scene or spawning it failed.
+ */
+export const SpawnedScene: Component<{
+  readonly scene: Field<number>;
+  readonly spawn: Field<number>;
+}> = component(
   "icicle.SpawnedScene",
-  1,
-  { scene: u32 },
-  { derived: true },
+  2,
+  { scene: u32, spawn: u32 },
+  { derived: true, migrate: { 1: (old: { scene: number }) => ({ scene: old.scene, spawn: 0 }) } },
 );
+
+/** Each World's count of the subtrees it spawned. */
+const spawns = new WeakMap<WorldData, number>();
 
 /**
  * Spawns each Scene Instance's subtree once its Scene is ready, and again when it refers to another
@@ -82,16 +102,20 @@ export const spawnSceneInstances: System = system(
     }
     const { children } = data;
     for (const e of instances) {
+      if (!data.alive(e)) continue;
       const { scene } = data.get(e, SceneInstance) as { scene: number };
       const spawned = data.get(e, SpawnedScene)?.scene ?? 0;
       const ready = scene !== 0 && assets?.info(scene).state === "ready";
       if ((spawned === scene && !renewed.has(scene)) || (scene !== 0 && !ready)) continue;
       for (const child of [...children(e)]) data.despawn(child);
-      data.insert(e, SpawnedScene, { scene });
+      const spawn = ready ? (spawns.get(data) ?? 0) + 1 : 0;
+      data.insert(e, SpawnedScene, { scene, spawn });
       if (!ready) continue;
+      spawns.set(data, spawn);
       try {
         loadScene(data, assets?.get(scene) as Scene, "additive", e);
       } catch (error) {
+        data.insert(e, SpawnedScene, { scene, spawn: 0 });
         log.error(`Scene Instance ${e} cannot spawn ${assets?.info(scene).ref}: ${error}`);
       }
     }

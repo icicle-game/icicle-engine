@@ -3,6 +3,7 @@ import {
   createInspectionClient,
   type HostApp,
   type InspectionClient,
+  type InspectionMethods,
   type Send,
 } from "@icicle-engine/core/protocol-client";
 import { computed, type ReadonlySignal, signal } from "@preact/signals";
@@ -10,7 +11,7 @@ import { assetBrowser } from "./asset-browser.ts";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import type { Session } from "./panels.tsx";
-import { posePreview } from "./pose-preview.ts";
+import { clearPosePreview, posePreview } from "./pose-preview.ts";
 import { recoveryPath, sceneFile } from "./scene-file.ts";
 import { undoStack } from "./undo-stack.ts";
 
@@ -143,7 +144,11 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     const edit = list.find((a) => a.appId === "edit")?.instance;
     const playing = list.some((a) => a.appId === "play");
     if (!playing) playedFrom.value = undefined;
-    else playedFrom.value ??= edit;
+    else if (edit !== undefined && playedFrom.value === undefined) {
+      playedFrom.value = edit;
+      sessions.value.get("edit")?.preview?.cancelPending();
+      clearPosePreview(clientOf("edit")).catch(report);
+    }
     // The Edit App is hidden during Play; each new build of it renders until told otherwise.
     if (edit !== undefined && (playing ? hidden !== edit : hidden !== undefined)) {
       hidden = playing ? edit : undefined;
@@ -153,6 +158,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
       if (!list.some((a) => a.appId === appId)) {
         feeds.delete(appId);
         const next = new Map(sessions.value);
+        next.get(appId)?.preview?.dispose();
         next.delete(appId);
         sessions.value = next;
       }
@@ -167,9 +173,18 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     const client = clientOf(appId);
     const feed = { instance, listeners: new Map<number, (result: unknown) => void>() };
     // Subscribes this build; its subscriptions go with it.
-    const subscribe: Session["subscribe"] = async (method, listener) => {
-      const { subscription } = await client.call("rpc.subscribe", { method });
-      feed.listeners.set(subscription, listener as (result: unknown) => void);
+    const subscribe: Session["subscribe"] = async (method, listener, params) => {
+      const current = () => feeds.get(appId) === feed;
+      if (!current()) return () => {};
+      const { subscription, result } = await client.call("rpc.subscribe", { method, params });
+      if (current()) {
+        feed.listeners.set(subscription, listener as (result: unknown) => void);
+        if (params !== undefined) listener(result as InspectionMethods[typeof method]["result"]);
+      }
+      return () => {
+        feed.listeners.delete(subscription);
+        if (current()) client.call("rpc.unsubscribe", { subscription }).catch(report);
+      };
     };
     const tree = entityTree(client);
     const inspect = inspector(client);
@@ -178,6 +193,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     // The Selection, by Scene Id: from the App's earlier build, or from the Edit App into Play.
     const selected = (earlier ?? edit)?.inspect.selected.value?.sceneId;
     feeds.set(appId, feed);
+    earlier?.preview?.dispose();
     // A Game stuck in a Step answers nothing; the Host still disposes its App at once.
     const stuck = setTimeout(() => {
       if (feeds.get(appId) === feed) report(new Error(`The App "${appId}" is not responding.`));
@@ -214,7 +230,14 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
         schemas,
         undo,
         scene,
-        preview: appId === "edit" ? posePreview(client) : undefined,
+        preview:
+          appId === "edit"
+            ? posePreview(
+                client,
+                (entity, receive) => subscribe("animation.preview_state", receive, { entity }),
+                instance,
+              )
+            : undefined,
         report,
       });
     } catch (e) {

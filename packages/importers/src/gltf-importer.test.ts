@@ -902,6 +902,146 @@ test("on a Scene Instance of a VRM, an agent's Expression weight drives the Morp
   });
 });
 
+async function lookAtApp(type: "bone" | "expression") {
+  const doc = new Document();
+  doc.createBuffer();
+  const h = Math.SQRT1_2;
+  const rig = doc.createNode("Rig").setRotation([0, h, 0, h]);
+  const head = doc.createNode("Head").setTranslation([0, 2, 0]).setRotation([h, 0, 0, h]);
+  const leftEye = doc.createNode("LeftEye").setRotation([h, 0, 0, h]);
+  const rightEye = doc.createNode("RightEye").setRotation([0, 0, -h, h]);
+  const socket = doc.createNode("Socket").setRotation([0, 0, h, h]);
+  head.addChild(leftEye).addChild(socket.addChild(rightEye));
+  doc.createScene().addChild(rig.addChild(head));
+  const turn = doc
+    .createAnimationSampler()
+    .setInput(accessor(doc, "SCALAR", Float32Array.of(0, 1)))
+    .setOutput(accessor(doc, "VEC4", Float32Array.of(h, 0, 0, h, 0, 0, h, h)));
+  doc
+    .createAnimation("TurnHead")
+    .addSampler(turn)
+    .addChannel(
+      doc.createAnimationChannel().setTargetNode(head).setTargetPath("rotation").setSampler(turn),
+    );
+  const bytes = await glb(doc, (json) => {
+    json.extensionsUsed = ["VRMC_vrm"];
+    json.extensions = {
+      VRMC_vrm: {
+        specVersion: "1.0",
+        humanoid: {
+          humanBones: { head: { node: 1 }, leftEye: { node: 2 }, rightEye: { node: 3 } },
+        },
+        lookAt: {
+          type,
+          offsetFromHeadBone: [1, 2, 3],
+          rangeMapHorizontalInner: { inputMaxValue: 90, outputScale: type === "bone" ? 90 : 0.1 },
+          rangeMapHorizontalOuter: { inputMaxValue: 90, outputScale: type === "bone" ? 180 : 0.8 },
+          rangeMapVerticalDown: { inputMaxValue: 90, outputScale: type === "bone" ? 180 : 0.6 },
+          rangeMapVerticalUp: { inputMaxValue: 90, outputScale: type === "bone" ? 90 : 0.4 },
+        },
+      },
+    };
+  });
+  const game = definePlugin({
+    name: "test.lookAt",
+    requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
+    build: (app) =>
+      void app.add(AssetSourceKind, memoryAssetSource("test.files", { "hero.vrm": bytes })),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "hero",
+        components: {
+          "icicle.SceneInstance": { scene: "icicle.scene:hero.vrm#scene" },
+          "icicle.vrm.Model": { vrm: "icicle.vrm:hero.vrm#vrm" },
+          "icicle.Transform": {
+            translation: [10, 4, -3],
+            rotation: [0, 1, 0, 0],
+            scale: [2, 3, 4],
+          },
+          "icicle.AnimationPlayer": {
+            clip: ["icicle.animationClip:hero.vrm#animation/TurnHead", null, null, null],
+            mode: ["once", "loop", "loop", "loop"],
+            weight: [1, 0, 0, 0],
+          },
+        },
+      },
+    ],
+  });
+  await app.assets.settled();
+  async function lookAt(point: number[], dt = 0) {
+    await client.call("world.apply", {
+      ops: [
+        {
+          op: "insert",
+          entity: "hero",
+          components: { "icicle.vrm.LookAt": { mode: "point", point } },
+        },
+      ],
+    });
+    app.step(dt);
+  }
+  return { client, lookAt };
+}
+
+// The head-local offset gives world origin [6, 1, 1]. The scaled instance faces -Z.
+const lookAtPoints = {
+  leftDown: [4, 1 - 3 * Math.SQRT2, -3], // 45° left and down
+  rightUp: [8, 1 + 3 * Math.SQRT2, -3], // 45° right and up
+  neutral: [6, 1, -3],
+  // After the head turns, the origin is [4, 13, -11] and Look At forward is -Y.
+  turnedLeftDown: [4 - 2 * Math.SQRT2, 10, -15],
+};
+
+test("an imported expression Look At faces model forward with rotated rest Joints", async () => {
+  const { client, lookAt } = await lookAtApp("expression");
+  for (const [point, expected, dt] of [
+    [lookAtPoints.leftDown, [0, 0.3, 0.4, 0]],
+    [lookAtPoints.rightUp, [0.2, 0, 0, 0.4]],
+    [lookAtPoints.neutral, [0, 0, 0, 0]],
+    [lookAtPoints.turnedLeftDown, [0, 0.3, 0.4, 0], 1],
+  ] as const) {
+    await lookAt(point, dt);
+    const { entities } = await client.call("world.query", { with: ["icicle.vrm.Expressions"] });
+    const { weights } = entities[0]!.components["icicle.vrm.Expressions"] as { weights: number[] };
+    expect(weights.slice(13, 17)).toEqual(expected.map((v) => expect.closeTo(v, 5)));
+  }
+});
+
+test("an imported bone Look At turns each eye in its parent's rest axes and restores its rest rotation at zero", async () => {
+  const { client, lookAt } = await lookAtApp("bone");
+  const sin45 = Math.SQRT1_2;
+  // In the left parent's axes, yaw is about -Z and pitch about Y. The right socket puts pitch on X.
+  const leftDown = [
+    [sin45, 0, -sin45, 0],
+    [0.65328148, 0.27059805, -0.65328148, 0.27059805],
+  ] as const;
+  for (const [point, left, right, dt] of [
+    [lookAtPoints.leftDown, ...leftDown],
+    [lookAtPoints.rightUp, [sin45, 0, 0.5, 0.5], [0, -0.38268343, 0, 0.92387953]],
+    [lookAtPoints.neutral, [sin45, 0, 0, sin45], [0, 0, -sin45, sin45]],
+    [lookAtPoints.turnedLeftDown, ...leftDown, 1],
+  ] as const) {
+    await lookAt(point, dt);
+    const { entities } = await client.call("world.query", { with: ["icicle.Transform"] });
+    for (const [path, expected] of [
+      ["hero/Rig/Head/LeftEye", left],
+      ["hero/Rig/Head/Socket/RightEye", right],
+    ] as const) {
+      const { rotation } = entities.find((e) => e.sceneId === path)!.components[
+        "icicle.Transform"
+      ] as { rotation: number[] };
+      const sign = expected.reduce((dot, v, i) => dot + v * rotation[i]!, 0) < 0 ? -1 : 1;
+      expect(rotation).toEqual(expected.map((v) => expect.closeTo(v * sign, 5)));
+    }
+  }
+});
+
 test("TEXCOORD_1 imports as the Mesh's second UV set, which a material's texture reads by texCoord", async () => {
   const doc = quadAndTriangle();
   const [quad] = doc.getRoot().listMeshes()[0]!.listPrimitives();
@@ -979,11 +1119,22 @@ test("a normal-mapped quad whose second triangle mirrors its UVs splits the vert
 });
 
 /** A head with a strand of hair sticking out forward, two colliders on the head, and its springs. */
-async function hairFile(springBone: object): Promise<Uint8Array> {
+async function hairFile(springBone: object, withHelper = false): Promise<Uint8Array> {
   const doc = new Document();
   const head = doc.createNode("Head").setTranslation([0, 1.5, 0]);
   const hair = doc.createNode("Hair").setTranslation([0, 0, 0.1]);
-  head.addChild(hair.addChild(doc.createNode("Tip").setTranslation([0, 0, 0.2])));
+  const tip = doc.createNode("Tip").setTranslation([0, 0, 0.2]);
+  head.addChild(hair);
+  if (withHelper) {
+    const helper = doc
+      .createNode("Helper")
+      .setTranslation([0.05, 0, 0])
+      .setRotation([0, Math.SQRT1_2, 0, Math.SQRT1_2]);
+    const spacer = doc.createNode("Spacer").setTranslation([0, 0, 0.05]);
+    const end = doc.createNode("End").setTranslation([0, 0, 0.1]);
+    hair.addChild(helper.addChild(spacer.addChild(tip)));
+    tip.addChild(end.addChild(doc.createNode("Bow").setTranslation([0, 0, 0.1])));
+  } else hair.addChild(tip);
   doc.createScene().addChild(head);
   return glb(doc, (json) => {
     json.extensionsUsed = ["VRMC_vrm", "VRMC_springBone"];
@@ -1097,24 +1248,65 @@ test("on a Scene Instance of a VRM, its springs become Spring Bone chains, Joint
   ]);
 });
 
-/** The world-space position of the hair's tip, as an agent reads it. */
-async function tipOf(client: ReturnType<typeof createInspectionClient>) {
+/** The world-space position of a hair node, as an agent reads it. */
+async function hairPosition(client: ReturnType<typeof createInspectionClient>, path = "Tip") {
   const { entities } = await client.call("world.query", { with: ["icicle.GlobalTransform"] });
-  const tip: any = entities.find((e: any) => e.sceneId === "hero/Head/Hair/Tip");
-  const m = tip.components["icicle.GlobalTransform"].matrix;
+  const node: any = entities.find((e: any) => e.sceneId === `hero/Head/Hair/${path}`);
+  const m = node.components["icicle.GlobalTransform"].matrix;
   return [m[3], m[7], m[11]];
 }
 
 test("in Play Mode, Steps let an imported VRM's hair hang down", async () => {
   const { app, client } = await hairApp({ "hero.vrm": await hairFile(hairSprings) });
   app.step(0);
-  expect(await tipOf(client)).toEqual([0, 1.5, expect.closeTo(0.3, 6)]);
+  expect(await hairPosition(client)).toEqual([0, 1.5, expect.closeTo(0.3, 6)]);
 
   for (let i = 0; i < 240; i++) app.step(1 / 60);
   // At rest the pull back toward +Z (stiffness 1) and gravity (2) balance along the strand.
-  const [, y, z] = await tipOf(client);
+  const [, y, z] = await hairPosition(client);
   expect(y).toBeCloseTo(1.5 - (0.2 * 2) / Math.sqrt(5), 3);
   expect(z).toBeCloseTo(0.1 + 0.2 / Math.sqrt(5), 3);
+});
+
+test("an imported VRM swings a descendant Spring Bone tail and its accessory in the same Step", async () => {
+  const file = await hairFile(
+    {
+      springs: [
+        {
+          joints: [
+            { node: 1, gravityPower: 18, stiffness: 0 },
+            { node: 2, gravityPower: 6, stiffness: 0 },
+            { node: 5 },
+          ],
+        },
+      ],
+    },
+    true,
+  );
+  const { app, client } = await hairApp({ "hero.vrm": file });
+  const tip = "Helper/Spacer/Tip";
+  app.step(0);
+  expect(await hairPosition(client, tip)).toEqual([
+    expect.closeTo(0.3, 6),
+    1.5,
+    expect.closeTo(0.1, 6),
+  ]);
+
+  app.step(1 / 60);
+  // The first segment swings halfway from horizontal toward gravity, and the second starts from there.
+  const diagonal = 0.3 / Math.SQRT2;
+  const angle = (3 * Math.PI) / 8;
+  for (const [path, distance] of [
+    [tip, 0],
+    [`${tip}/End`, 0.1],
+    [`${tip}/End/Bow`, 0.2],
+  ] as const) {
+    expect(await hairPosition(client, path)).toEqual([
+      expect.closeTo(diagonal + distance * Math.cos(angle), 6),
+      expect.closeTo(1.5 - diagonal - distance * Math.sin(angle), 6),
+      expect.closeTo(0.1, 6),
+    ]);
+  }
 });
 
 test("in Edit Mode, an imported VRM gets no Spring Bone Components and its hair holds still", async () => {
@@ -1123,7 +1315,7 @@ test("in Edit Mode, an imported VRM gets no Spring Bone Components and its hair 
 
   for (const c of ["icicle.vrm.SpringChain", "icicle.vrm.SpringJoint", "icicle.vrm.SpringCollider"])
     expect((await client.call("world.query", { with: [c] })).entities).toEqual([]);
-  expect(await tipOf(client)).toEqual([0, 1.5, expect.closeTo(0.3, 6)]);
+  expect(await hairPosition(client)).toEqual([0, 1.5, expect.closeTo(0.3, 6)]);
 });
 
 test("texCoord past 1, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {

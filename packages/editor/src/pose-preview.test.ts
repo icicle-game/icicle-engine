@@ -8,9 +8,9 @@ import {
   createInspectionClient,
   definePlugin,
   encodeAnimationClip,
-  IcicleError,
   type Importer,
   ImporterKind,
+  type InspectionMethods,
   InspectionPlugin,
   memoryAssetSource,
   SceneAssetKind,
@@ -54,8 +54,8 @@ const rigImporter: Importer = {
   kindOf: (name) => (name.startsWith("animation/") ? "icicle.animationClip" : "icicle.scene"),
   settings: schema.object({}),
   defaults: {},
-  import: async () => ({
-    scene: new TextEncoder().encode(JSON.stringify(rig)),
+  import: async (ctx) => ({
+    scene: new TextEncoder().encode(ctx.path === "broken.rig" ? "{}" : JSON.stringify(rig)),
     "animation/Walk": encodeAnimationClip(walk(2)),
     "animation/Run": encodeAnimationClip(walk(4)),
     "animation/Broken": new Uint8Array([1, 2, 3]),
@@ -72,6 +72,7 @@ async function heroApp(plugins = [AnimationPlugin]) {
     "hero.rig": "rig",
     "slow.rig": "rig",
     "plain.scene.json": JSON.stringify(rig),
+    "broken.rig": "rig",
   });
   const game = definePlugin({
     name: "game",
@@ -94,12 +95,40 @@ async function heroApp(plugins = [AnimationPlugin]) {
   // Edit Steps every few milliseconds, as the Edit App's Driver runs them, until the test ends.
   const timer = setInterval(() => app.step(0), 5);
   onTestFinished(() => clearInterval(timer));
-  return { app, client };
+  const listeners = new Map<
+    number,
+    (result: InspectionMethods["animation.preview_state"]["result"]) => void
+  >();
+  const editor = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        const { subscription, result } = JSON.parse(message).params;
+        listeners.get(subscription)?.(result);
+      },
+    }),
+  );
+  return {
+    app,
+    client,
+    preview: (connection = editor) =>
+      posePreview(connection, async (entity, receive) => {
+        const { subscription, result } = await editor.call("rpc.subscribe", {
+          method: "animation.preview_state",
+          params: { entity },
+        });
+        listeners.set(subscription, receive);
+        receive(result as InspectionMethods["animation.preview_state"]["result"]);
+        return () => {
+          listeners.delete(subscription);
+          void editor.call("rpc.unsubscribe", { subscription });
+        };
+      }),
+  };
 }
 
 test("a Scene Instance's Animation Clips are those its source file imports to, in import order; another Scene's are none", async () => {
-  const { client } = await heroApp();
-  const preview = posePreview(client);
+  const { preview: makePreview } = await heroApp();
+  const preview = makePreview();
 
   await preview.target("hero", "icicle.scene:hero.rig#scene");
   expect(preview.clips.value).toEqual([WALK, RUN, BROKEN]);
@@ -109,8 +138,8 @@ test("a Scene Instance's Animation Clips are those its source file imports to, i
 });
 
 test("a selection cleared while finding its Clips does not repopulate them", async () => {
-  const { client } = await heroApp();
-  const preview = posePreview(client);
+  const { preview: makePreview } = await heroApp();
+  const preview = makePreview();
 
   const finding = preview.target("hero", "icicle.scene:hero.rig#scene");
   await preview.target(undefined);
@@ -129,8 +158,8 @@ const hips = async (client: Awaited<ReturnType<typeof heroApp>>["client"]) =>
   ).components["icicle.Transform"] as { translation: number[] };
 
 test("a picked Clip shows it is loading until it is ready, then poses its start, and scrubbing poses the time asked for", async () => {
-  const { client } = await heroApp();
-  const preview = posePreview(client);
+  const { client, preview: makePreview } = await heroApp();
+  const preview = makePreview();
   await preview.target("hero", "icicle.scene:hero.rig#scene");
 
   const picking = preview.pick(RUN);
@@ -161,13 +190,13 @@ test("a Clip already ready waits for the selected Scene to load before posing it
       });
     },
   });
-  const { client } = await heroApp([AnimationPlugin, SlowScene]);
+  const { client, preview: makePreview } = await heroApp([AnimationPlugin, SlowScene]);
   const scene = "icicle.scene:slow.rig#scene";
   const clip = "icicle.animationClip:slow.rig#animation/Walk";
   await client.call("world.apply", {
     ops: [{ op: "spawn", sceneId: "slow", components: { "icicle.SceneInstance": { scene } } }],
   });
-  const preview = posePreview(client);
+  const preview = makePreview();
   await preview.target("slow", scene);
 
   const picking = preview.pick(clip);
@@ -185,29 +214,36 @@ test("a Clip already ready waits for the selected Scene to load before posing it
 });
 
 test("of rapid scrubs, the pose and the time shown are the last one asked for, even when an earlier reply comes later", async () => {
-  const { client } = await heroApp();
-  // Holds back the reply to the first scrub until every later one has its reply.
-  let first: Promise<unknown> | undefined;
-  const later = Promise.withResolvers<void>();
+  const { client, preview: makePreview } = await heroApp();
+  // Replies from the first and last samples wait independently of the preview state feed.
+  const first = Promise.withResolvers<void>();
+  const last = Promise.withResolvers<void>();
   const slow: typeof client = {
     call(method, params) {
       const answer = client.call(method, params);
-      if (method !== "animation.preview" || (params as { time: number }).time === 0) return answer;
-      if (first) return answer;
-      first = answer;
-      return answer.then(async (r) => {
-        await later.promise;
-        return r;
+      if (method !== "animation.preview") return answer;
+      const { time } = params as { time: number };
+      const held = time === 0.1 ? first.promise : time === 1.3 ? last.promise : undefined;
+      if (held === undefined) return answer;
+      return answer.then(async (result) => {
+        await held;
+        return result;
       });
     },
   };
-  const preview = posePreview(slow);
+  const preview = makePreview(slow);
   await preview.target("hero", "icicle.scene:hero.rig#scene");
   await preview.pick(WALK);
+  const thumb: (number | undefined)[] = [];
+  onTestFinished(preview.sliderTime.subscribe((time) => thumb.push(time)));
 
   const drags = [0.1, 0.4, 1.7, 0.9, 1.3].map((t) => preview.scrub(t));
-  await Promise.all(drags.slice(1));
-  later.resolve();
+  await Promise.all(drags.slice(1, -1));
+  expect(preview.sliderTime.value).toBe(1.3);
+  expect(thumb).toEqual([0, 0.1, 0.4, 1.7, 0.9, 1.3]);
+  last.resolve();
+  await drags.at(-1);
+  first.resolve();
   await Promise.all(drags);
 
   expect(preview.time.value).toBeCloseTo(1.3, 6);
@@ -215,7 +251,7 @@ test("of rapid scrubs, the pose and the time shown are the last one asked for, e
 });
 
 test("clearing, or targeting another Scene Instance, puts the pose back and forgets the Clip; a pick still loading poses nothing after", async () => {
-  const { app, client } = await heroApp();
+  const { app, client, preview: makePreview } = await heroApp();
   await client.call("world.apply", {
     ops: [
       {
@@ -226,7 +262,7 @@ test("clearing, or targeting another Scene Instance, puts the pose back and forg
     ],
   });
   await app.assets.settled();
-  const preview = posePreview(client);
+  const preview = makePreview();
   const scene = "icicle.scene:hero.rig#scene";
   await preview.target("hero", scene);
   await preview.pick(WALK);
@@ -258,15 +294,15 @@ test("clearing, or targeting another Scene Instance, puts the pose back and forg
 });
 
 test("a Clip that fails to load shows why and keeps the earlier pose, which clearing still puts back", async () => {
-  const { client } = await heroApp();
-  const preview = posePreview(client);
+  const { client, preview: makePreview } = await heroApp();
+  const preview = makePreview();
   await preview.target("hero", "icicle.scene:hero.rig#scene");
   await preview.pick(WALK);
   await preview.scrub(1);
 
   await preview.pick(BROKEN);
   expect(preview.status.value).toMatch(/^The Clip failed to load: ./);
-  expect(preview.duration.value).toBeUndefined();
+  expect([preview.clip.value, preview.time.value, preview.duration.value]).toEqual([WALK, 1, 2]);
   expect((await hips(client)).translation).toEqual([1, 1, 0]);
 
   await preview.clear();
@@ -274,29 +310,23 @@ test("a Clip that fails to load shows why and keeps the earlier pose, which clea
   expect(preview.status.value).toBe("");
 });
 
-test("an App without the Pose Preview methods shows why it cannot pose, and clearing does not fail", async () => {
-  const { client } = await heroApp();
-  const without: typeof client = {
-    call: (method, params) =>
-      method.startsWith("animation.")
-        ? Promise.reject(
-            new IcicleError("icicle.method_not_found", `Method "${method}" is not registered.`),
-          )
-        : client.call(method, params),
-  };
-  const preview = posePreview(without);
+test("an App without AnimationPlugin keeps its Scene Instance inspector working", async () => {
+  const { preview: makePreview } = await heroApp([]);
+  const preview = makePreview();
   await preview.target("hero", "icicle.scene:hero.rig#scene");
 
+  expect(preview.status.value).toBe("Pose Preview is unavailable in this App.");
   await preview.pick(WALK);
-  expect(preview.status.value).toBe('Method "animation.preview" is not registered.');
   expect(preview.duration.value).toBeUndefined();
+  expect(preview.supported.value).toBe(false);
+  await preview.clear();
   await preview.target(undefined);
   expect(preview.status.value).toBe("");
 });
 
 test("a Clip picked while another is loading is the one posed", async () => {
-  const { client } = await heroApp();
-  const preview = posePreview(client);
+  const { client, preview: makePreview } = await heroApp();
+  const preview = makePreview();
   await preview.target("hero", "icicle.scene:hero.rig#scene");
 
   const first = preview.pick(WALK);
@@ -305,4 +335,182 @@ test("a Clip picked while another is loading is the one posed", async () => {
   expect([preview.clip.value, preview.time.value, preview.status.value]).toEqual([RUN, 0, ""]);
   await preview.scrub(1);
   expect((await hips(client)).translation).toEqual([2, 1, 0]);
+});
+
+test("the selected instance follows the pose, clear and reload from another Inspection client", async () => {
+  const { app, client, preview: makePreview } = await heroApp();
+  const agent = createInspectionClient(serveInspection(app));
+  const editor = makePreview();
+  const scene = "icicle.scene:hero.rig#scene";
+  await editor.target("hero", scene);
+  await editor.pick(WALK);
+  await editor.scrub(0.5);
+
+  await agent.call("asset.load", { ref: RUN });
+  await app.assets.settled();
+  app.step(0);
+  await agent.call("animation.preview", { entity: "hero", clip: RUN, time: 1 });
+  expect((await hips(client)).translation).toEqual([2, 1, 0]);
+  expect([editor.clip.value, editor.time.value, editor.duration.value]).toEqual([RUN, 1, 2]);
+
+  await agent.call("animation.clear_preview", {});
+  expect((await hips(client)).translation).toEqual([0, 1, 0]);
+  expect([editor.clip.value, editor.time.value]).toEqual([undefined, undefined]);
+
+  await agent.call("animation.preview", { entity: "hero", clip: RUN, time: 1 });
+  const previous = await client.call("world.get_components", { entity: "hero/Hips" });
+  await agent.call("asset.reload", { ref: scene });
+  await app.assets.settled();
+  app.step(0);
+  const current = await client.call("world.get_components", { entity: "hero/Hips" });
+  expect(current.entity).not.toBe(previous.entity);
+  expect((await hips(client)).translation).toEqual([0, 1, 0]);
+  expect([editor.clip.value, editor.time.value]).toEqual([undefined, undefined]);
+});
+
+test("a ready Scene Asset that failed to spawn its subtree shows the instance's failure", async () => {
+  const { app, client, preview: makePreview } = await heroApp();
+  const scene = "icicle.scene:broken.rig#scene";
+  const clip = "icicle.animationClip:broken.rig#animation/Walk";
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "icicle.SceneInstance": { scene } },
+  });
+  await app.assets.settled();
+  app.step(0);
+  expect(await client.call("asset.info", { ref: scene })).toMatchObject({ state: "ready" });
+
+  const preview = makePreview();
+  await preview.target(entity, scene);
+  expect(preview.status.value).toContain(`Spawning Scene ${scene} failed`);
+  expect(preview.ready.value).toBe(false);
+  await preview.pick(clip);
+  expect(preview.status.value).toContain(`Spawning Scene ${scene} failed`);
+  expect(preview.time.value).toBeUndefined();
+});
+
+test("switching away from a Scene Instance leaves a different instance's external pose in place", async () => {
+  const { app, client, preview: makePreview } = await heroApp();
+  const scene = "icicle.scene:hero.rig#scene";
+  const { entity: twin } = await client.call("world.spawn_entity", {
+    sceneId: "twin",
+    components: { "icicle.SceneInstance": { scene } },
+  });
+  app.step(0);
+  const preview = makePreview();
+  await preview.target("hero", scene);
+  await preview.pick(WALK);
+
+  const agent = createInspectionClient(serveInspection(app));
+  await agent.call("animation.preview", { entity: twin, clip: WALK, time: 1 });
+  await preview.target(twin, scene);
+  expect(preview.time.value).toBe(1);
+  expect((await agent.call("animation.preview_state")).updates[0]?.preview).toMatchObject({
+    entity: twin,
+    time: 1,
+  });
+});
+
+test.each(["another client samples B", "the Editor selects C"])(
+  "leaving A for B clears only A when %s while the Editor request is in flight",
+  async (during) => {
+    const { app, client, preview: makePreview } = await heroApp();
+    const scene = "icicle.scene:hero.rig#scene";
+    const { entity: a } = await client.call("world.get_components", { entity: "hero" });
+    const spawn = async (sceneId: string) =>
+      (
+        await client.call("world.spawn_entity", {
+          sceneId,
+          components: { "icicle.SceneInstance": { scene } },
+        })
+      ).entity;
+    const b = await spawn("b");
+    const c = await spawn("c");
+    await client.call("asset.load", { ref: WALK });
+    await app.assets.settled();
+    app.step(0);
+
+    const reached = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let held = false;
+    const send = serveInspection(app);
+    const preview = makePreview(
+      createInspectionClient(async (message) => {
+        const { method } = JSON.parse(message);
+        if (
+          !held &&
+          (method === "animation.preview_state" || method === "animation.clear_preview_for")
+        ) {
+          held = true;
+          // Delay the old read's reply or the conditional write's delivery.
+          const read = method === "animation.preview_state" ? await send(message) : undefined;
+          reached.resolve();
+          await resume.promise;
+          if (read !== undefined) return read;
+        }
+        return send(message);
+      }),
+    );
+    await preview.target(a, scene);
+    await client.call("animation.preview", { entity: a, clip: WALK, time: 1 });
+
+    const middle = preview.target(b, scene);
+    await Promise.race([reached.promise, middle]);
+    try {
+      if (during === "another client samples B") {
+        await client.call("animation.preview", { entity: b, clip: WALK, time: 1.5 });
+      } else {
+        await preview.target(c, scene);
+      }
+    } finally {
+      resume.resolve();
+      await middle;
+    }
+
+    const { updates } = await client.call("animation.preview_state");
+    if (during === "another client samples B") {
+      expect(updates[0]?.preview).toMatchObject({ entity: b, time: 1.5 });
+      expect(preview.time.value).toBe(1.5);
+    } else {
+      expect(updates[0]?.preview).toBeNull();
+      expect((await hips(client)).translation).toEqual([0, 1, 0]);
+    }
+  },
+);
+
+test("an external preview lasts while the selected instance's next Scene is loading", async () => {
+  const decoder = Promise.withResolvers<void>();
+  const SlowScene = definePlugin({
+    name: "game.slowScene",
+    build(app) {
+      app.replace(AssetKindKind, SceneAssetKind.id, {
+        ...SceneAssetKind,
+        async decode(bytes, ctx) {
+          if (ctx.path === "slow.rig#scene") await decoder.promise;
+          return SceneAssetKind.decode(bytes, ctx);
+        },
+      });
+    },
+  });
+  const { client, preview: makePreview } = await heroApp([AnimationPlugin, SlowScene]);
+  const preview = makePreview();
+  const entity = (await client.call("world.get_components", { entity: "hero" })).entity;
+  await preview.target(entity, "icicle.scene:hero.rig#scene");
+  await preview.pick(WALK);
+  await client.call("animation.preview", { entity, clip: WALK, time: 1 });
+
+  const scene = "icicle.scene:slow.rig#scene";
+  try {
+    await client.call("world.mutate_components", {
+      entity,
+      components: { "icicle.SceneInstance": { scene } },
+    });
+    await preview.target(entity, scene);
+    expect(preview.time.value).toBe(1);
+    expect(preview.ready.value).toBe(false);
+    expect((await hips(client)).translation).toEqual([1, 1, 0]);
+  } finally {
+    decoder.resolve();
+  }
+  await expect.poll(() => preview.ready.value).toBe(true);
+  expect(preview.time.value).toBeUndefined();
 });

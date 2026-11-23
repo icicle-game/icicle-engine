@@ -26,6 +26,7 @@ import {
   type Importer,
   type JsonObject,
   type MaterialMapContext,
+  multiplyRotations,
   type SceneEntity,
   type Schema,
   schema,
@@ -124,6 +125,13 @@ function animationTargets(ids: ReadonlyMap<Node, string>): Map<Node, number> {
     targets.set(node, target);
   }
   return targets;
+}
+
+/** Compose the local rest rotations along the node's path from the glTF Scene. */
+function modelRotation(node: Node | null): ReturnType<Node["getRotation"]> {
+  return node
+    ? multiplyRotations(modelRotation(node.getParentNode()), node.getRotation())
+    : [0, 0, 0, 1];
 }
 
 const interpolations = { STEP: "step", LINEAR: "linear", CUBICSPLINE: "cubicSpline" } as const;
@@ -472,7 +480,7 @@ function appendPrimitive(
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: Importer<GltfSettings> = {
   id: "icicle.gltf",
-  version: 3,
+  version: 4,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",
@@ -709,9 +717,25 @@ export const gltfImporter: Importer<GltfSettings> = {
     if (vrm) {
       const vrmc = Object.entries(extensions).filter(([k]) => k.startsWith("VRMC_"));
       // Node indices in the VRM extensions resolve to Scene Ids through `nodes`, material indices through `materials`.
-      const nodes = root.listNodes().map((n) => ids.get(n) ?? null);
+      const gltfNodes = root.listNodes();
+      const nodes = gltfNodes.map((n) => ids.get(n) ?? null);
       const materials = materialNames.map((name) => ref("icicle.material", name));
-      assets.vrm = utf8({ ...Object.fromEntries(vrmc), nodes, materials });
+      const bone = (name: string) => {
+        const index = extensions.VRMC_vrm?.humanoid?.humanBones?.[name]?.node;
+        const node = typeof index === "number" ? gltfNodes[index] : undefined;
+        return node && ids.has(node) ? node : undefined;
+      };
+      const eyeRest = (name: string) => {
+        const eye = bone(name);
+        return eye && { local: eye.getRotation(), parent: modelRotation(eye.getParentNode()) };
+      };
+      const head = bone("head");
+      const lookAtRest = head && {
+        head: modelRotation(head),
+        leftEye: eyeRest("leftEye"),
+        rightEye: eyeRest("rightEye"),
+      };
+      assets.vrm = utf8({ ...Object.fromEntries(vrmc), nodes, materials, lookAtRest });
     }
     // The whole file first when it draws a Mesh: the asset browser shows a file's first Asset it can draw.
     return renderers.size > 0 ? { scene: assets.scene, ...assets } : assets;

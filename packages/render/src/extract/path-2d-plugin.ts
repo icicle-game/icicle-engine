@@ -18,6 +18,7 @@ import { ShadingModelKind } from "../materials/shading-model.ts";
 import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { SpritePlugin, SpritePool } from "./sprites.ts";
+import { StudioThumbnailersPlugin } from "./thumbnail-studio.ts";
 import { RenderViews } from "./views.ts";
 
 export type Path2d = Path2dInstance;
@@ -36,7 +37,7 @@ export const Path2d: ObjectResource<Path2d> = objectResource<Path2d>("icicle.Pat
  */
 export const Path2dPlugin: Plugin = definePlugin({
   name: "icicle.2d",
-  requires: [RenderPlugin, SpritePlugin, AssetResidencyPlugin],
+  requires: [RenderPlugin, SpritePlugin, AssetResidencyPlugin, StudioThumbnailersPlugin],
   build(app) {
     app
       .add(MaterialPassKind, transparent2dMaterialPass)

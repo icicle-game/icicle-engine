@@ -26,18 +26,34 @@ import {
   u32,
   zeroReadsAs,
 } from "./component.ts";
+import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { type InspectionMethod, InspectionMethodKind } from "./inspection-method.ts";
 import { type Message, MessageKind, message } from "./message.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
-import { IcicleError, type InspectionMethods } from "./protocol-client.ts";
+import {
+  livePreview,
+  previews,
+  restore,
+  restoreInvalidPreview,
+  type Written,
+} from "./pose-preview-state.ts";
+import { IcicleError, type InspectionMethods, type PosePreviewState } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { NO_ENTITY } from "./scene.ts";
-import { SceneInstance, SpawnedScene } from "./scene-instance.ts";
-import { PostUpdate } from "./schedule.ts";
+import { SceneInstance, SpawnedScene, spawnSceneInstances } from "./scene-instance.ts";
+import { First, PostUpdate } from "./schedule.ts";
 import { schema } from "./schema.ts";
-import { assetData, res, type System, SystemSetKind, system, writeMessages } from "./system.ts";
+import {
+  assetData,
+  res,
+  type System,
+  SystemSetKind,
+  system,
+  world,
+  writeMessages,
+} from "./system.ts";
 import { Time } from "./time.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import type { World } from "./world.ts";
@@ -620,39 +636,22 @@ type Method<M extends keyof InspectionMethods> = InspectionMethod<
 >;
 
 /** Each Entity under `root`, depth first. */
-const descendants = (world: World, root: Entity): Entity[] =>
-  world.children(root).flatMap((child) => [child, ...descendants(world, child)]);
-
-/** One field item a pose preview wrote: the value it had before, and the value written. */
-interface Written {
-  readonly entity: Entity;
-  readonly component: Component;
-  readonly field: string;
-  readonly index: number;
-  readonly before: unknown;
-  readonly after: unknown;
-}
-
-/** Each World's pose preview, as the items it wrote. */
-const previews = new WeakMap<World, readonly Written[]>();
-
-/** Ends the World's pose preview, putting back each item that still holds what it wrote. */
-function restore(world: World): void {
-  type Value = Record<string, unknown[]> | undefined;
-  const values = new Map<string, [Entity, Component, Value]>();
-  for (const w of previews.get(world) ?? []) {
-    // A despawned Entity's number never comes back, so a respawned subtree is left alone.
-    if (!world.alive(w.entity)) continue;
-    const key = `${w.entity}:${w.component.id}`;
-    if (!values.has(key)) {
-      values.set(key, [w.entity, w.component, world.get(w.entity, w.component) as Value]);
-    }
-    const items = values.get(key)?.[2]?.[w.field];
-    if (items && items[w.index] === w.after) items[w.index] = w.before;
+function* descendants(world: World, root: Entity): Iterable<Entity> {
+  const pending: Entity[] = [];
+  let entity = root;
+  for (;;) {
+    const children = world.children(entity);
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i] as Entity);
+    const next = pending.pop();
+    if (next === undefined) return;
+    yield next;
+    entity = next;
   }
-  for (const [e, c, value] of values.values()) if (value) world.insert(e, c, value);
-  previews.delete(world);
 }
+
+const endInvalidPreview = system("icicle.animation.endInvalidPreview", { w: world() }, ({ w }) =>
+  restoreInvalidPreview(w),
+);
 
 function editOnly(app: App): void {
   if (app.mode !== "edit") {
@@ -663,8 +662,8 @@ function editOnly(app: App): void {
 const invalid = (path: string, message: string): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
 
-/** The data of the Animation Clip `ref` names, requesting it if no one has; it must be ready. */
-function readyClip(world: World, ref: string): AnimationClip {
+/** The canonical reference and data of the Animation Clip `ref` names, requesting it if no one has; it must be ready. */
+function readyClip(world: World, ref: string): [string, AnimationClip] {
   const store = world.resource(AssetsResource) as AssetStore;
   let handle: AssetHandle;
   try {
@@ -675,7 +674,7 @@ function readyClip(world: World, ref: string): AnimationClip {
   } catch (e) {
     throw invalid("clip", `is invalid: ${(e as Error).message.replace(/\.$/, "")}`);
   }
-  const { state, error } = store.info(handle);
+  const { state, error, ref: canonical } = store.info(handle);
   if (state !== "ready") {
     throw new IcicleError(
       "icicle.bad_state",
@@ -687,7 +686,7 @@ function readyClip(world: World, ref: string): AnimationClip {
       },
     );
   }
-  return store.get(handle) as AnimationClip;
+  return [canonical, store.get(handle) as AnimationClip];
 }
 
 const preview: Method<"animation.preview"> = {
@@ -701,16 +700,16 @@ const preview: Method<"animation.preview"> = {
     editOnly(app);
     const { world } = app;
     const root = resolveEntity(world, params.entity, "entity");
-    const instance = world.get(root, SceneInstance);
+    const instance = instanceState(world, root);
     if (!instance) throw invalid("entity", `is Entity ${root}, which is not a Scene Instance`);
-    if (instance.scene === 0 || world.get(root, SpawnedScene)?.scene !== instance.scene) {
+    if (instance.state !== "ready") {
       throw new IcicleError(
         "icicle.bad_state",
-        `Scene Instance ${root} has not spawned its Scene.`,
+        instance.reason ?? `Scene Instance ${root} has not spawned its Scene.`,
         { path: "entity", hint: "Step the App until its Scene is ready, then call again." },
       );
     }
-    const clip = readyClip(world, params.clip);
+    const [ref, clip] = readyClip(world, params.clip);
     const time = Math.fround(Math.min(Math.max(params.time, 0), clip.duration));
     const posed: [Entity, Component, number][] = [];
     for (const entity of descendants(world, root)) {
@@ -742,7 +741,15 @@ const preview: Method<"animation.preview"> = {
         });
       }
     }
-    previews.set(world, written);
+    previews.set(world, {
+      entity: root,
+      spawn: world.get(root, SpawnedScene)?.spawn as number,
+      targets: [...new Set(posed.map(([entity]) => entity))],
+      clip: ref,
+      time,
+      duration: clip.duration,
+      written,
+    });
     return { time, duration: clip.duration };
   },
 };
@@ -758,6 +765,109 @@ const clearPreview: Method<"animation.clear_preview"> = {
     editOnly(app);
     restore(app.world);
     return null;
+  },
+};
+
+const clearPreviewFor: Method<"animation.clear_preview_for"> = {
+  id: "animation.clear_preview_for",
+  summary:
+    "Clears the preview if it belongs to this live Entity in the given App Instance Id, or in the current App when no Instance Id is given.",
+  effect: "write",
+  params: schema.object({ entity: schema.integer(), instance: schema.optional(schema.string()) }),
+  result: schema.literal(null),
+  handle({ entity, instance }, app) {
+    editOnly(app);
+    const { world } = app;
+    const p = previews.get(world);
+    if (
+      (instance === undefined || instance === app.instance) &&
+      p?.entity === entity &&
+      livePreview(world, p)
+    )
+      restore(world);
+    return null;
+  },
+};
+
+/** The state of the Scene Instance `e`, or null when it is not one. */
+function ownInstanceState(world: World, e: Entity): PosePreviewState["instance"] {
+  const scene = world.get(e, SceneInstance)?.scene;
+  if (scene === undefined) return null;
+  const unavailable = (reason: string) => ({ entity: e, state: "unavailable" as const, reason });
+  if (scene === 0) return unavailable(`Scene Instance ${e} has no Scene.`);
+  const spawned = world.get(e, SpawnedScene);
+  // A failed reload or a Release keeps the subtree spawned from the Scene.
+  if (spawned?.scene === scene && spawned.spawn !== 0) return { entity: e, state: "ready" };
+  const { ref, state, pending, error } = (world.resource(AssetsResource) as AssetStore).info(scene);
+  if (state === "failed" && !pending) return unavailable(`Scene ${ref} failed: ${error}`);
+  if (state === "released" && !pending) return unavailable(`Scene ${ref} is released.`);
+  if (spawned?.scene === scene && !pending) {
+    return unavailable(`Spawning Scene ${ref} failed; the log says why.`);
+  }
+  return { entity: e, state: "loading" };
+}
+
+function instanceState(world: World, root: Entity): PosePreviewState["instance"] {
+  let state = ownInstanceState(world, root);
+  if (state?.state !== "ready") return state;
+  for (const child of descendants(world, root)) {
+    const nested = ownInstanceState(world, child);
+    if (nested?.state === "unavailable") return { ...nested, entity: root };
+    if (nested?.state === "loading") state = { entity: root, state: "loading" };
+  }
+  return state;
+}
+
+const previewState: Method<"animation.preview_state"> = {
+  id: "animation.preview_state",
+  summary:
+    "Reads the pose preview and the state of the Scene Instance `entity` names; with the cursor of an earlier read, only when either changed. Subscribe to follow them.",
+  effect: "read",
+  params: schema.object({
+    entity: schema.optional(entityRef),
+    since: schema.optional(schema.string()),
+  }),
+  result: schema.object({
+    cursor: schema.string(),
+    updates: schema.array(
+      schema.object({
+        preview: schema.union(
+          schema.object({
+            entity: schema.integer(),
+            clip: schema.string(),
+            time: schema.number(),
+            duration: schema.number(),
+          }),
+          schema.literal(null),
+        ),
+        instance: schema.union(
+          schema.object({
+            entity: schema.integer(),
+            state: schema.enum("loading", "ready", "unavailable"),
+            reason: schema.optional(schema.string()),
+          }),
+          schema.literal(null),
+        ),
+      }),
+    ),
+  }),
+  handle({ entity, since }, app) {
+    const { world } = app;
+    const p = previews.get(world);
+    const preview =
+      p && livePreview(world, p)
+        ? { entity: p.entity, clip: p.clip, time: p.time, duration: p.duration }
+        : null;
+    let root: Entity | undefined;
+    try {
+      if (entity !== undefined) root = resolveEntity(world, entity, "entity");
+    } catch {} // An Entity gone, as when its Scene was replaced, reads as no instance.
+    const state: PosePreviewState = {
+      preview,
+      instance: root === undefined ? null : instanceState(world, root),
+    };
+    const cursor = hash64(JSON.stringify(state));
+    return { cursor, updates: cursor === since ? [] : [state] };
   },
 };
 
@@ -777,8 +887,11 @@ export const AnimationPlugin: Plugin = definePlugin({
       .add(AssetKindKind, AnimationClipKind as AssetKind)
       .add(InspectionMethodKind, preview)
       .add(InspectionMethodKind, clearPreview)
+      .add(InspectionMethodKind, clearPreviewFor)
+      .add(InspectionMethodKind, previewState)
       .add(SystemSetKind, { id: ANIMATION })
       .order(SystemSetKind, ANIMATION, { before: ["icicle.transform"] })
+      .addSystems(First, [endInvalidPreview], { after: [spawnSceneInstances.id] })
       .addSystems(PostUpdate, [bind], { in: [ANIMATION] })
       .addSystems(PostUpdate, [advance], { in: [ANIMATION], after: [bind.id] });
   },

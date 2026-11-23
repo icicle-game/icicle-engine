@@ -193,6 +193,7 @@ export {
   type LogLevel,
   type LogRecord,
   type OpenRpcDocument,
+  type PosePreviewState,
   type ProjectManifest,
   type RpcNotify,
   type ScheduleProfile,
@@ -262,7 +263,7 @@ export {
   worldDetail,
   worldHash,
 } from "./scene.ts";
-export { SceneAssetKind, SceneInstance, SpawnedScene } from "./scene-instance.ts";
+export { SceneAssetKind, SceneInstance, SpawnedScene, sceneInlineAsset } from "./scene-instance.ts";
 export {
   type AmbiguityPolicy,
   Extract,
@@ -319,6 +320,7 @@ export {
   angle2d,
   GlobalTransform,
   globalMatrix,
+  multiplyRotations,
   POSE,
   placeSubtree,
   Transform,
