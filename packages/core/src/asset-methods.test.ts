@@ -1,9 +1,19 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { type AssetKind, AssetKindKind, AssetSourceKind, memoryAssetSource } from "./asset.ts";
+import {
+  type AssetKind,
+  AssetKindKind,
+  AssetSourceKind,
+  asset,
+  memoryAssetSource,
+} from "./asset.ts";
+import { ComponentKind, component } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient, type IcicleError } from "./protocol-client.ts";
+import { SceneId } from "./scene.ts";
+
+const Label = component("game.Label", 1, { text: asset("game.text") });
 
 const text: AssetKind<string> = {
   id: "game.text",
@@ -19,6 +29,7 @@ async function connect(files: Record<string, string>) {
     name: "game",
     build(app) {
       app
+        .add(ComponentKind, Label)
         .add(AssetKindKind, text)
         .add(AssetSourceKind, memoryAssetSource("game.files", files))
         .add(AssetSourceKind, memoryAssetSource("game.builtin", { "white.txt": "w" }, "@game/"));
@@ -386,6 +397,92 @@ test("rpc.discover describes the asset methods", async () => {
         "x-icicle-plugin": "icicle.inspection",
       },
       {
+        "name": "asset.referrers",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "referrers": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "component": {
+                          "type": "string",
+                        },
+                        "entity": {
+                          "type": "integer",
+                        },
+                        "field": {
+                          "type": "string",
+                        },
+                        "sceneId": {
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "entity",
+                        "component",
+                        "field",
+                      ],
+                      "type": "object",
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "field": {
+                          "type": "string",
+                        },
+                        "resource": {
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "resource",
+                        "field",
+                      ],
+                      "type": "object",
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "asset": {
+                          "type": "string",
+                        },
+                      },
+                      "required": [
+                        "asset",
+                      ],
+                      "type": "object",
+                    },
+                  ],
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "referrers",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Lists what refers to a requested Asset: Entity fields, Scene Instance subtrees included, Resource fields, and the Assets whose data loaded it.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.release",
         "paramStructure": "by-name",
         "params": [
@@ -453,6 +550,40 @@ test("rpc.discover describes the asset methods", async () => {
         },
         "summary": "Reads an Asset again; the new data replaces the old under the same Handle at the start of a Step.",
         "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.unreferenced",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "refs": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "refs",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Lists, sorted, the ready Assets nothing refers to, of one Asset Kind if given; releasing them leaves no referrer without its Asset.",
+        "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
       {
@@ -609,6 +740,40 @@ test("asset.release fails with icicle.invalid_params for a reference no Asset ha
     kind: "icicle.invalid_params",
     path: "ref",
   });
+});
+
+test("asset.referrers lists what refers to a requested Asset, and fails for a reference no Asset has", async () => {
+  const { app, client, fail } = await connect({});
+  const a = app.assets.load("game.text:a.txt");
+  const sign = app.world.spawn([SceneId, "sign"], [Label, { text: a }]);
+  const plain = app.world.spawn([Label, { text: a }]);
+
+  expect(await client.call("asset.referrers", { ref: "game.text:./a.txt" })).toEqual({
+    referrers: [
+      { entity: sign, sceneId: "sign", component: "game.Label", field: "text" },
+      { entity: plain, component: "game.Label", field: "text" },
+    ],
+  });
+  expect(await fail("asset.referrers", { ref: "game.text:b.txt" })).toMatchObject({
+    kind: "icicle.unknown_name",
+    candidates: ["game.text:a.txt"],
+  });
+  expect(await fail("asset.referrers", { ref: "game.nope:a.txt" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ref",
+  });
+});
+
+test("asset.unreferenced lists the ready Assets nothing refers to, of one kind if given", async () => {
+  const { app, client } = await connect({ "a.txt": "a", "b.txt": "b" });
+  const [a] = [app.assets.load("game.text:a.txt"), app.assets.load("game.text:b.txt")];
+  app.assets.load("game.text:missing.txt");
+  await app.assets.settled();
+  app.step(0);
+  app.world.spawn([Label, { text: a }]);
+
+  expect(await client.call("asset.unreferenced", {})).toEqual({ refs: ["game.text:b.txt"] });
+  expect(await client.call("asset.unreferenced", { kind: "game.other" })).toEqual({ refs: [] });
 });
 
 test("asset.info tells a reload still in flight from the result it will replace, by generation", async () => {
