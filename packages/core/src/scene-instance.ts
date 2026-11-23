@@ -1,8 +1,8 @@
-import { type AssetKind, AssetsResource, asset } from "./asset.ts";
+import { AssetEvent, type AssetKind, AssetsResource, asset } from "./asset.ts";
 import { type Component, component, type Entity, type Field, u32 } from "./component.ts";
 import { Hierarchy } from "./hierarchy.ts";
 import { loadScene, type Scene } from "./scene.ts";
-import { logger, type System, system, world } from "./system.ts";
+import { logger, readMessages, type System, system, world } from "./system.ts";
 import type { WorldData } from "./world.ts";
 
 /** The Asset Kind `icicle.scene`: Scene JSON. */
@@ -31,13 +31,19 @@ export const SpawnedScene: Component<{ readonly scene: Field<number> }> = compon
   { derived: true },
 );
 
-/** Spawns each Scene Instance's subtree once its Scene is ready, again when it refers to another Scene. */
+/**
+ * Spawns each Scene Instance's subtree once its Scene is ready, and again when it refers to another
+ * Scene or its Scene's data takes effect anew. A failed reload or a Release keeps the subtree.
+ */
 export const spawnSceneInstances: System = system(
   "icicle.spawnSceneInstances",
-  { w: world(), log: logger() },
-  ({ w, log }) => {
+  { w: world(), log: logger(), events: readMessages(AssetEvent) },
+  ({ w, log, events }) => {
     const data = w as WorldData;
     const assets = data.resource(AssetsResource);
+    const renewed = new Set<number>();
+    for (const e of events)
+      if (e.event === "loaded" || e.event === "reloaded") renewed.add(e.asset);
     const instances: Entity[] = [];
     for (const archetype of data.archetypes) {
       if (!archetype.has(SceneInstance)) continue;
@@ -49,7 +55,7 @@ export const spawnSceneInstances: System = system(
       const { scene } = data.get(e, SceneInstance) as { scene: number };
       const spawned = data.get(e, SpawnedScene)?.scene ?? 0;
       const ready = scene !== 0 && assets?.info(scene).state === "ready";
-      if (spawned === scene || (scene !== 0 && !ready)) continue;
+      if ((spawned === scene && !renewed.has(scene)) || (scene !== 0 && !ready)) continue;
       for (const child of [...children(e)]) data.despawn(child);
       data.insert(e, SpawnedScene, { scene });
       if (!ready) continue;
