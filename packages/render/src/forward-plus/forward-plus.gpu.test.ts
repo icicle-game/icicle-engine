@@ -28,8 +28,34 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
 fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
 fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(vec3f(time()), 1.0); }
 `,
+    "./cut.wesl": `
+import acme_cut_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+struct Surface { color: vec3f }
+fn surface(p: Params, i: SurfaceInput) -> Surface { return Surface(vec3f(0.5)); }
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.0); }
+@if(acme_cut_dither) fn coverage(p: Params, i: SurfaceInput) -> f32 { return fract(i.uv0.x * 8.0); }
+@if(!acme_cut_dither) fn coverage(p: Params, i: SurfaceInput) -> f32 { return 1.0; }
+`,
   },
 };
+
+/** Its one switch changes only the alpha-tested coverage, which opaque Materials never run. */
+const cut = defineShadingModel({
+  id: "acme.cut",
+  version: 1,
+  shader: { library: acme, module: "acme::cut" },
+  schema: {},
+  switches: ["dither"],
+  functions: ["coverage"],
+});
+
+const cutMaterial = (dither: boolean, alphaMode: "opaque" | "mask") =>
+  readMaterial({ shadingModel: "acme.cut@1", switches: { dither }, renderState: { alphaMode } }, [
+    cut,
+  ]);
 
 const flat = defineShadingModel({
   id: "acme.flat",
@@ -59,6 +85,34 @@ test.each(["T0", "T1"] as const)(
     expect(s.pixel(pixels, 0, 0)).toEqual([0, 0, 0, 255]);
   },
 );
+
+test("Draw Buckets whose shaders link the same with the same Render State share one GPURenderPipeline", async () => {
+  const s = await scene(navigator.gpu, "T1", [cut]);
+  for (const [x, dither, alphaMode] of [
+    [-2, false, "opaque"],
+    [2, true, "opaque"],
+    [-2, false, "mask"],
+    [2, true, "mask"],
+  ] as const) {
+    s.add(square, s.forwardPlus.materials.add(cutMaterial(dither, alphaMode)), x);
+  }
+  await s.render();
+  const pipeline = (drawBucket: string) =>
+    new Map(s.session.pipelines.entries()).get(`${drawBucket}/T1`)?.pipeline;
+  s.session.device.destroy();
+
+  const opaque = pipeline("icicle.opaque/acme.cut/opaque");
+  expect(opaque).toBeInstanceOf(GPURenderPipeline);
+  expect(pipeline("icicle.opaque/acme.cut+dither/opaque")).toBe(opaque);
+  // The opaque pass draws where the prepass depth is equal, so it runs no alpha test either.
+  expect(pipeline("icicle.opaque/acme.cut/mask")).toBe(opaque);
+  expect(pipeline("icicle.opaque/acme.cut+dither/mask")).toBe(opaque);
+  // The prepass alpha-tests mask Materials, so there the switch changes the code.
+  const prepass = pipeline("icicle.prepass/acme.cut/mask");
+  expect(prepass).toBeInstanceOf(GPURenderPipeline);
+  expect(pipeline("icicle.prepass/acme.cut+dither/mask")).toBeInstanceOf(GPURenderPipeline);
+  expect(pipeline("icicle.prepass/acme.cut+dither/mask")).not.toBe(prepass);
+});
 
 test("the Graph Snapshot's draws follow Draw Buckets, not Meshes", async () => {
   const s = await scene(navigator.gpu, undefined, [flat, pbrShadingModel]);

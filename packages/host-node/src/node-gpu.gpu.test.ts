@@ -36,6 +36,23 @@ test("each adapter has one Node GPU per process, which every Node Host shares", 
   expect(nodeHost().gpu === gpu).toBe(true);
 });
 
+test("unsafe APIs expose the experimental multi-draw and resource table features, on their own Node GPU", async () => {
+  const unsafe = createNodeGpu({ adapter: "software", unsafeApis: true });
+  const features = async (gpu: GPU) => {
+    const adapter = await gpu.requestAdapter();
+    const names = ["multi-draw-indirect", "chromium-experimental-sampling-resource-table"];
+    return names.filter((name) => adapter?.features.has(name));
+  };
+
+  expect(await features(unsafe)).toEqual([
+    "multi-draw-indirect",
+    "chromium-experimental-sampling-resource-table",
+  ]);
+  expect(await features(createNodeGpu({ adapter: "software" }))).toEqual([]);
+  expect(createNodeGpu({ adapter: "software", unsafeApis: true }) === unsafe).toBe(true);
+  expect(nodeHost({ unsafeApis: true }).gpu === unsafe).toBe(true);
+});
+
 test("the Node Host's GPU entry gives the software adapter by default", async () => {
   const adapter = await nodeHost().gpu?.requestAdapter();
   expect(adapter?.info.description).toMatch(/^llvmpipe/);

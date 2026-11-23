@@ -47,6 +47,39 @@ test("a render pipeline is pending until created, then ready, and a key is creat
   session.device.destroy();
 });
 
+test("keys whose shaders link to the same code with the same state share one GPURenderPipeline", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const layout = session.device.createPipelineLayout({ bindGroupLayouts: [] });
+  const state = (format: GPUTextureFormat, on = layout): RenderPipelineState => ({
+    layout: on,
+    vertex: {},
+    fragment: { targets: [{ format }] },
+  });
+  const linked = (): ShaderSource => ({ code: triangle.code, locate: unmapped });
+
+  const a = session.pipelines.render("a", { shader: linked, descriptor: state("rgba8unorm") });
+  const b = session.pipelines.render("b", { shader: linked, descriptor: state("rgba8unorm") });
+  const format = session.pipelines.render("c", { shader: linked, descriptor: state("r8unorm") });
+  const sameShape = session.device.createPipelineLayout({ bindGroupLayouts: [] });
+  const layoutOf = session.pipelines.render("d", {
+    shader: linked,
+    descriptor: state("rgba8unorm", sameShape),
+  });
+  await session.pipelines.ready();
+
+  expect([a, b, format, layoutOf].map((e) => e.status)).toEqual([
+    "ready",
+    "ready",
+    "ready",
+    "ready",
+  ]);
+  expect(b.pipeline).toBe(a.pipeline);
+  expect(format.pipeline).not.toBe(a.pipeline);
+  expect(layoutOf.pipeline).not.toBe(a.pipeline);
+  expect(session.pipelines.entries().map(([key]) => key)).toEqual(["a", "b", "c", "d"]);
+  session.device.destroy();
+});
+
 /** WGSL that is its own source, as module `acme::broken`. */
 function source(code: string): ShaderSource {
   return {

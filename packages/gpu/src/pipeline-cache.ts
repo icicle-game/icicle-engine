@@ -53,7 +53,10 @@ export interface ComputePipelineRequest {
 
 /** Creates pipelines asynchronously, once per key; never blocks a frame. */
 export interface PipelineCache {
-  /** The pipeline for `key`, created from `request` on first use; the key names everything the pipeline depends on. */
+  /**
+   * The pipeline for `key`, created from `request` on first use. Keys whose shaders link to the same
+   * code, with the same fallback and descriptor apart from labels, share one entry and one pipeline.
+   */
   render(key: string, request: RenderPipelineRequest): CachedPipeline<GPURenderPipeline>;
   compute(key: string, request: ComputePipelineRequest): CachedPipeline<GPUComputePipeline>;
   /** Resolves once no pipeline is pending, including ones requested while waiting. */
@@ -76,6 +79,10 @@ const diagnosticsOf = (error: unknown): readonly ShaderDiagnostic[] =>
 export function createPipelineCache(device: GPUDevice): PipelineCache {
   const modules = new Map<string, GPUShaderModule>();
   const renders = new Map<string, CachedPipeline<GPURenderPipeline>>();
+  // Render entries by what the pipeline is built from, so keys that differ only in name share one.
+  const shared = new Map<string, CachedPipeline<GPURenderPipeline>>();
+  const ids = new WeakMap<object, number>();
+  let nextId = 0;
   const computes = new Map<string, CachedPipeline<GPUComputePipeline>>();
   const pending = new Set<Promise<void>>();
 
@@ -133,12 +140,41 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
     return entry;
   }
 
+  /** The descriptor as text without labels; GPU objects such as layouts stand in by identity. */
+  function fingerprint(descriptor: RenderPipelineState): string {
+    return JSON.stringify(descriptor, (name, value) => {
+      if (name === "label") return undefined;
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+      if (Object.getPrototypeOf(value) === Object.prototype) return value;
+      if (!ids.has(value)) ids.set(value, nextId++);
+      return `#${ids.get(value)}`;
+    });
+  }
+
   return {
-    render: (key, { shader, descriptor, fallback }) =>
-      cached(
+    render(key, { shader, descriptor, fallback }) {
+      const existing = renders.get(key);
+      if (existing) return existing;
+      let linked: () => ShaderSource;
+      let identity: string | undefined;
+      try {
+        const source = shader();
+        linked = () => source;
+        identity = [source.code, fallback?.code ?? "", fingerprint(descriptor)].join("\0");
+      } catch (error) {
+        linked = () => {
+          throw error;
+        };
+      }
+      const twin = identity === undefined ? undefined : shared.get(identity);
+      if (twin) {
+        renders.set(key, twin);
+        return twin;
+      }
+      const entry = cached(
         renders,
         key,
-        shader,
+        linked,
         (module) => {
           const { vertex, fragment, ...rest } = descriptor;
           return device.createRenderPipelineAsync({
@@ -148,7 +184,10 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
           });
         },
         fallback,
-      ),
+      );
+      if (identity !== undefined) shared.set(identity, entry);
+      return entry;
+    },
     compute: (key, { shader, descriptor }) =>
       cached(computes, key, shader, (module) =>
         device.createComputePipelineAsync({

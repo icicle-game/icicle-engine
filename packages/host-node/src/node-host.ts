@@ -24,7 +24,7 @@ export type NodeHostOptions = Partial<NodeGpuOptions> &
  * Dawn loads only when a Plugin first reads `gpu`.
  */
 export function nodeHost(options: NodeHostOptions = {}): Host {
-  const { adapter = "software" } = options;
+  const { adapter = "software", unsafeApis = false } = options;
   const threads = options.threads ?? true;
   const root = resolve(options.root ?? ".");
   let spawned = 0;
@@ -45,7 +45,7 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
       await writeWhole(target, encodePng(image));
     },
     get gpu() {
-      return createNodeGpu({ adapter });
+      return createNodeGpu({ adapter, unsafeApis });
     },
     ...(threads && {
       spawnTaskWorker() {
