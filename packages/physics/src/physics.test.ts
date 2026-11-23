@@ -10,6 +10,7 @@ import {
   jsonSchema,
   type Layout,
   loadScene,
+  POSE,
   PostUpdate,
   query,
   read,
@@ -378,4 +379,21 @@ test("Systems ordered after the Transform propagation also run after the interpo
   const systems = app.scheduleReport().schedules.find((s) => s.id === PostUpdate)?.systems ?? [];
   const ids = systems.map((s) => s.id);
   expect(ids.indexOf("acme.read")).toBeGreaterThan(ids.indexOf("icicle.physics.interpolate"));
+});
+
+test("Pose Modifiers run after the Transform propagation and before the interpolation, which then moves their subtrees too", () => {
+  const modifier = system(
+    "acme.ik",
+    { q: query([write(Transform), write(GlobalTransform)]) },
+    () => {},
+  );
+  const game = definePlugin({
+    name: "acme.game",
+    build: (app) => void app.addSystems(PostUpdate, [modifier], { in: [POSE] }),
+  });
+  const app = createApp({ plugins: [TransformPlugin, game, stub], ambiguity: "error" });
+  const systems = app.scheduleReport().schedules.find((s) => s.id === PostUpdate)?.systems ?? [];
+  const ids = systems.map((s) => s.id);
+  expect(ids.indexOf("acme.ik")).toBeGreaterThan(ids.indexOf("icicle.transform.propagate"));
+  expect(ids.indexOf("acme.ik")).toBeLessThan(ids.indexOf("icicle.physics.interpolate"));
 });

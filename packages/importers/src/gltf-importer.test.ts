@@ -11,6 +11,7 @@ import {
   importAsset,
   memoryAssetSource,
   serveInspection,
+  targetId,
 } from "@icicle-engine/core";
 import {
   type BakedMesh,
@@ -659,7 +660,10 @@ test("a GLB imports to a Mesh with a Section per primitive, its Materials, Textu
 });
 
 /** A skinned triangle with a Morph Target and an MToon material, as a VRM 1.0 file has them. */
-async function vrmFile(mtoon: Record<string, unknown> = {}): Promise<Uint8Array> {
+async function vrmFile(
+  mtoon: Record<string, unknown> = {},
+  vrmc: Record<string, unknown> = {},
+): Promise<Uint8Array> {
   const doc = new Document();
   doc.createBuffer();
   const base = doc.createTexture("Base").setImage(png(220)).setMimeType("image/png");
@@ -737,6 +741,7 @@ async function vrmFile(mtoon: Record<string, unknown> = {}): Promise<Uint8Array>
       VRMC_vrm: {
         specVersion: "1.0",
         humanoid: { humanBones: { hips: { node: 1 }, spine: { node: 2 } } },
+        ...vrmc,
       },
       VRMC_springBone: { specVersion: "1.0", springs: [] },
     };
@@ -849,6 +854,51 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
   };
   const off = await run(files, "hero.vrm");
   expect(decodeBakedMesh(off.assets["mesh/Face"]!).outlineNormals).toBeUndefined();
+});
+
+test("on a Scene Instance of a VRM, an agent's Expression weight drives the Morph Target its #vrm binds by node", async () => {
+  const blink = { morphTargetBinds: [{ node: 3, index: 0, weight: 0.8 }] };
+  const files = { "hero.vrm": await vrmFile({}, { expressions: { preset: { blink } } }) };
+  const game = definePlugin({
+    name: "test.vrm",
+    requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const weights = new Array(128).fill(0);
+  weights[10] = 1;
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "hero",
+        components: {
+          "icicle.SceneInstance": { scene: "icicle.scene:hero.vrm#scene" },
+          "icicle.vrm.Model": { vrm: "icicle.vrm:hero.vrm#vrm" },
+          "icicle.vrm.Expressions": { weights },
+        },
+      },
+    ],
+  });
+  await app.assets.settled();
+  app.step(0);
+
+  const { entities } = await client.call("world.query", { with: ["icicle.MorphWeights"] });
+  expect(entities).toMatchObject([
+    {
+      sceneId: "hero/Armature/Body",
+      components: {
+        "icicle.MorphWeights": { weights: [0.8, ...new Array(127).fill(0)] },
+      },
+    },
+  ]);
+  expect(await client.call("asset.info", { ref: "icicle.vrm:hero.vrm#vrm" })).toMatchObject({
+    details: {
+      humanoid: { hips: targetId("Armature/Hips"), spine: targetId("Armature/Hips/Spine") },
+    },
+  });
 });
 
 test("texCoord other than 0, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {

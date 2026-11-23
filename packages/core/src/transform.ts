@@ -12,7 +12,7 @@ import {
   vec4f,
   zeroReadsAs,
 } from "./component.ts";
-import { ChildOf } from "./hierarchy.ts";
+import { ChildOf, type Hierarchy } from "./hierarchy.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { opt, query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
@@ -105,6 +105,26 @@ export function globalMatrix(
   return (parent ? compose(parent, local(t)) : local(t)) as Tuple<number, 12>;
 }
 
+/**
+ * Recomputes the GlobalTransforms of `e` and its descendants from their Transforms, under the
+ * parent's GlobalTransform matrix; for Systems that change Transforms after propagation.
+ */
+export function placeSubtree(
+  e: Entity,
+  nodes: {
+    get(e: Entity): readonly [Readonly<Transform>, { matrix: Tuple<number, 12> }] | undefined;
+  },
+  hierarchy: Hierarchy,
+  parent?: readonly number[],
+): void {
+  const row = nodes.get(e);
+  if (!row) return;
+  row[1].matrix = globalMatrix(row[0], parent);
+  // Children compose with the stored f32 matrix, as propagation does.
+  const matrix = row[1].matrix;
+  for (const child of hierarchy.children(e)) placeSubtree(child, nodes, hierarchy, matrix);
+}
+
 const propagate: System = system(
   "icicle.transform.propagate",
   {
@@ -154,7 +174,13 @@ const propagate: System = system(
   },
 );
 
-/** Transform, GlobalTransform, and the `icicle.transform` System Set in postUpdate that propagates them. */
+/**
+ * The System Set of Pose Modifiers in postUpdate: after propagation, so they see world-space poses.
+ * A Pose Modifier that changes Transforms places the affected subtrees again with `placeSubtree`.
+ */
+export const POSE = "icicle.pose";
+
+/** Transform, GlobalTransform, the `icicle.transform` System Set in postUpdate that propagates them, and `icicle.pose`. */
 export const TransformPlugin: Plugin = definePlugin({
   name: "icicle.transform",
   build(app) {
@@ -162,6 +188,7 @@ export const TransformPlugin: Plugin = definePlugin({
       .add(ComponentKind, GlobalTransform)
       .add(ComponentKind, Transform)
       .add(SystemSetKind, { id: "icicle.transform" })
-      .addSystems(PostUpdate, [propagate], { in: ["icicle.transform"] });
+      .add(SystemSetKind, { id: POSE })
+      .addSystems(PostUpdate, [propagate], { in: ["icicle.transform"], before: [POSE] });
   },
 });

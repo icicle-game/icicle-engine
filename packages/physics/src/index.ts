@@ -20,6 +20,7 @@ import {
   MessageKind,
   message,
   type Plugin,
+  POSE,
   PostUpdate,
   query,
   type Resource,
@@ -392,10 +393,11 @@ export const PhysicsPlugin: Plugin = definePlugin({
         after: ["icicle.physics.step"],
       })
       .addSystems(FixedUpdate, [record], { in: [PhysicsSet], after: ["icicle.physics.writeback"] })
-      // Inside icicle.transform, so whatever reads GlobalTransform after the set sees interpolated poses.
+      // Inside icicle.transform, so whatever reads GlobalTransform after the set sees interpolated poses;
+      // after the Pose Modifiers, so it moves the subtrees they posed along with each body.
       .addSystems(PostUpdate, [interpolate], {
         in: ["icicle.transform"],
-        after: ["icicle.transform.propagate"],
+        after: ["icicle.transform.propagate", POSE],
       });
   },
 });
