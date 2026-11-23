@@ -2,6 +2,7 @@
 import {
   type App,
   type AppMode,
+  type AppOptions,
   addressedDriver,
   addressedInspectionPlugin,
   createApp,
@@ -61,15 +62,14 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
     // Every root by address, so the Parallel Executor's Task Pool Workers can rebuild the App.
     const game = await importPlugin({ module: data.game });
     const { root, assets } = data;
-    let executor = data.executor;
-    if (typeof executor === "object") {
-      try {
-        executor = await importExecutor(executor);
-      } catch (e) {
-        // The address is at fault, not the Game: the page reports this message as it is.
-        scope.postMessage({ badExecutor: (e as Error).message });
-        return;
-      }
+    let executor: AppOptions["executor"];
+    try {
+      executor =
+        typeof data.executor === "object" ? await importExecutor(data.executor) : data.executor;
+    } catch (e) {
+      // The address is at fault, not the Game: the page reports this message as it is.
+      scope.postMessage({ badExecutor: (e as Error).message });
+      return;
     }
     const app = createApp({
       plugins: [
