@@ -141,11 +141,27 @@ async function browse(
   let send = serveInspection(app, { notify });
   /** The calls answered with an error. */
   const failed: string[] = [];
+  /** The method of each call sent, in order. */
+  const sent: string[] = [];
+  /** Methods whose answers wait until the test releases them. */
+  const held = new Map<string, Promise<void>>();
   const client = createInspectionClient(async (message) => {
+    const { method } = JSON.parse(message);
+    sent.push(method);
     const answer = await send(message);
+    await held.get(method);
     if (answer !== undefined && JSON.parse(answer).error) failed.push(answer);
     return answer;
   });
+  /** Holds back the answers to `method` until the returned function is called. */
+  const hold = (method: string) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    held.set(method, promise);
+    return () => {
+      held.delete(method);
+      resolve();
+    };
+  };
   const browser = assetBrowser(client);
   await client.call("rpc.subscribe", { method: "asset.changes" });
   await browser.load();
@@ -161,7 +177,7 @@ async function browse(
     await client.call("rpc.subscribe", { method: "asset.changes" });
     return next;
   };
-  return { app, client, browser, failed, rebuild };
+  return { app, client, browser, failed, sent, hold, rebuild };
 }
 
 /** Runs one Step of `app` once its Asset loads have settled. */
@@ -399,6 +415,34 @@ test("an import still waiting on the old App when it is rebuilt stops waiting, s
   }
   await configuring;
   expect(next.assets.get(a)).toBe("AB!");
+});
+
+test("a closed browser makes no more calls, and closing resolves once the calls it made are answered", async () => {
+  const { browser, sent, hold } = await browse(
+    { "a.txt": "ab", "b.txt": "cd", "c.txt": "ef" },
+    [],
+    [Thumbnails, TextThumbnailer],
+    false,
+  );
+  const release = hold("asset.info");
+  void browser.view("a.txt", true);
+  void browser.view("b.txt", true);
+  await expect.poll(() => sent).toContain("asset.info");
+  let closed = false;
+  const closing = browser.close().then(() => {
+    closed = true;
+  });
+  const before = sent.length;
+  await tick();
+  expect(closed).toBe(false);
+  release();
+  await closing;
+  // Not the queued drawing of b.txt, a load that takes effect, a file coming into view or one leaving it.
+  browser.changed([{ ref: "game.text:a.txt", handle: 1, generation: 1, event: "loaded" }]);
+  await browser.view("c.txt", true);
+  await browser.view("a.txt", false);
+  await tick();
+  expect(sent.slice(before)).toEqual([]);
 });
 
 test("only the files in view request their Assets and show Thumbnails", async () => {

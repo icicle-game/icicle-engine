@@ -61,10 +61,27 @@ export interface AssetBrowser {
   configure(patch: JsonObject): Promise<void>;
   /** Hears the loads that took effect, as asset.changes reads them, and draws again the Thumbnails they change. */
   changed(events: readonly AssetChange[]): void;
+  /** Makes no more calls; resolves once the calls the browser made are answered. */
+  close(): Promise<void>;
 }
 
-/** The Project's source files and their imports, as the App `client` inspects sees them. */
-export function assetBrowser(client: InspectionClient): AssetBrowser {
+/** The Project's source files and their imports, as the App `inspected` sees them. */
+export function assetBrowser(inspected: InspectionClient): AssetBrowser {
+  let closed = false;
+  /** The calls made and not answered yet. */
+  const calls = new Set<Promise<unknown>>();
+  const client: InspectionClient = {
+    call(method, params) {
+      if (closed) return Promise.reject(new Error("The asset browser is closed."));
+      const answer = inspected.call(method, params);
+      calls.add(answer);
+      answer.then(
+        () => calls.delete(answer),
+        () => calls.delete(answer),
+      );
+      return answer;
+    },
+  };
   const paths = signal<readonly string[]>([]);
   const selected = signal<string | undefined>(undefined);
   const importer = signal<ImporterInfo | undefined>(undefined);
@@ -321,6 +338,10 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
           return state === undefined ? a : { ...a, state };
         }),
       };
+    },
+    async close() {
+      closed = true;
+      await Promise.allSettled(calls);
     },
   };
 }

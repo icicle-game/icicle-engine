@@ -6,7 +6,7 @@ import type {
   JsonValue,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
-import { assetPathType } from "./asset-browser.ts";
+import { type AssetBrowser, assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
 import { type EntityTree, entityName, type TreeEntity } from "./entity-tree.ts";
 import { blank, type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
@@ -24,6 +24,7 @@ export interface Session {
   ) => Promise<void>;
   readonly tree: EntityTree;
   readonly inspect: Inspector;
+  readonly assets: AssetBrowser;
   /** `registry.schema` of each Component. */
   readonly schemas: Readonly<Record<string, JsonObject>>;
   /** Every write of the Editor goes through it, so it can be undone. */
