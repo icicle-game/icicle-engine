@@ -80,6 +80,8 @@ export interface VrmExpression {
   readonly morphTargetBinds: readonly { node: number; index: number; weight: number }[];
   /** `material` is the bound Material's reference. */
   readonly materialColorBinds: readonly MaterialColorBind[];
+  /** `material` is the bound Material's reference. */
+  readonly textureTransformBinds: readonly TextureTransformBind[];
 }
 
 /** The Material values a Material color bind can set, as VRM 1.0 names them. */
@@ -97,6 +99,13 @@ export interface MaterialColorBind {
   readonly material: string;
   readonly type: (typeof COLOR_TYPES)[number];
   readonly targetValue: Tuple<number, 4>;
+}
+
+/** Moves the UV scale and offset of a Material's UV-sampled textures toward these by its Expression's weight. */
+export interface TextureTransformBind {
+  readonly material: string;
+  readonly scale: Tuple<number, 2>;
+  readonly offset: Tuple<number, 2>;
 }
 
 /** The data of an `icicle.vrm` Asset: a VRM 1.0 model's definitions, nodes named by Target Id. */
@@ -147,11 +156,6 @@ export const VrmKind: AssetKind<Vrm> = {
     }
     const expressions = names.slice(0, MAX_EXPRESSIONS).map((name): VrmExpression => {
       const e: Raw = preset[name] ?? (PRESETS.includes(name as never) ? {} : custom[name]);
-      if (e.textureTransformBinds?.length > 0) {
-        ctx.warn(
-          `Expression "${name}" has textureTransformBinds, which no Shading Model takes yet; ignored.`,
-        );
-      }
       const override = (v: unknown): Override => (v === "block" || v === "blend" ? v : "none");
       return {
         name,
@@ -184,6 +188,16 @@ export const VrmKind: AssetKind<Vrm> = {
             return [];
           }
           return [{ material, type: b.type, targetValue: b.targetValue ?? [0, 0, 0, 0] }];
+        }),
+        textureTransformBinds: (e.textureTransformBinds ?? []).flatMap((b: Raw) => {
+          const material = typeof b.material === "number" ? materials[b.material] : undefined;
+          if (typeof material !== "string") {
+            ctx.warn(
+              `Expression "${name}" binds a texture transform of material ${b.material}, which is not imported; ignored.`,
+            );
+            return [];
+          }
+          return [{ material, scale: b.scale ?? [1, 1], offset: b.offset ?? [0, 0] }];
         }),
       };
     });

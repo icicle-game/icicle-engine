@@ -331,6 +331,7 @@ export {
   LookAt,
   type MaterialColorBind,
   type RangeMap,
+  type TextureTransformBind,
   type Vrm,
   type VrmExpression,
   VrmKind,
