@@ -170,6 +170,19 @@ export interface WorldData extends World {
   pageBuffers(from: number): ArrayBufferLike[];
   /** Takes the layout of another thread's World over the same Pages, which `pages` lists in order. */
   adopt(layout: WorldLayout, pages: readonly ArrayBufferLike[]): void;
+  /** Copies of ready Assets' data, encoded by their Asset Kind, so every thread can read them. */
+  readonly assetData: AssetDataStore;
+}
+
+/** Ready Assets' data as bytes in the Pages, by Asset Handle. */
+export interface AssetDataStore {
+  /** Copies the bytes into the Pages as the Asset's data of `kind`; without bytes, drops what it had. */
+  set(handle: number, kind: string, bytes?: Uint8Array): void;
+  /**
+   * The Asset's data as `decode` makes it from a copy of the bytes, decoded once per thread for
+   * each `set`; undefined when it has none of `kind`.
+   */
+  get<T>(handle: number, kind: string, decode: (bytes: Uint8Array) => T): T | undefined;
 }
 
 /** The structure of a World over its Pages, as structured-cloneable data. */
@@ -189,6 +202,8 @@ export interface WorldLayout {
   }[];
   /** Where each Message type's log lives, by id; a type that has none is left out. */
   readonly messages: Readonly<Record<string, MessageLogLayout>>;
+  /** Where each Asset's data is in the Pages: [Handle, Page, byte offset, bytes, version, Asset Kind]. */
+  readonly assetData: readonly (readonly [number, number, number, number, number, string])[];
 }
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
@@ -511,6 +526,40 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     },
   );
 
+  type AssetBytes = WorldLayout["assetData"][number];
+  const assetBytes = new Map<number, AssetBytes>();
+  /** Decoded data on this thread, by Handle, with the version it was decoded from. */
+  const decoded = new Map<number, readonly [number, unknown]>();
+  let assetVersion = 0;
+  const assetData: AssetDataStore = {
+    set(handle, kind, bytes) {
+      decoded.delete(handle);
+      const held = assetBytes.get(handle);
+      if (held) {
+        const [, page, offset, length] = held;
+        const { free } = pages[page] as Page;
+        const size = roundUp(16, Math.max(16, length));
+        if (!free.get(size)?.push(offset)) free.set(size, [offset]);
+        assetBytes.delete(handle);
+      }
+      if (!bytes) return;
+      const [page, offset] = allocate(roundUp(16, Math.max(16, bytes.length)));
+      new Uint8Array(page.buffer, offset, bytes.length).set(bytes);
+      assetBytes.set(handle, [handle, page.index, offset, bytes.length, ++assetVersion, kind]);
+    },
+    get<T>(handle: number, kind: string, decode: (bytes: Uint8Array) => T) {
+      const held = assetBytes.get(handle);
+      if (!held || held[5] !== kind) return undefined;
+      const [, page, offset, length, version] = held;
+      const known = decoded.get(handle);
+      if (known?.[0] === version) return known[1] as T;
+      // A copy: the Pages may be shared memory, which decoders like TextDecoder refuse.
+      const data = decode(new Uint8Array((pages[page] as Page).buffer, offset, length).slice());
+      decoded.set(handle, [version, data]);
+      return data;
+    },
+  };
+
   /** Writes the Lifecycle Message for each tracked Component in `infos`. */
   const lifecycle = (kind: typeof added, e: Entity, infos: Iterable<Info>): void => {
     for (const { c } of infos) if (c.track) messages.write(kind(c), { entity: e });
@@ -693,6 +742,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         chunks: a.chunks.map((c) => [c.id, c.page.index, c.offset, c.length] as const),
       })),
       messages: messages.layout(),
+      assetData: [...assetBytes.values()],
     }),
     pageBuffers: (from: number) => pages.slice(from).map((p) => p.buffer),
     adopt(layout: WorldLayout, buffers: readonly ArrayBufferLike[]) {
@@ -733,7 +783,13 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         }
       });
       messages.adopt(layout.messages);
+      assetBytes.clear();
+      for (const held of layout.assetData) assetBytes.set(held[0], held);
+      for (const [handle, [version]] of decoded) {
+        if (assetBytes.get(handle)?.[4] !== version) decoded.delete(handle);
+      }
     },
+    assetData,
   } as WorldData;
   return world;
 }

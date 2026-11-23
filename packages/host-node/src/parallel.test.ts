@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import {
   AnimationTarget,
   type AppOptions,
+  type AssetStore,
   addressedInspectionPlugin,
   ChildOf,
   createApp,
@@ -12,6 +13,7 @@ import {
   type ExecutorFactory,
   type Host,
   importPlugin,
+  PostUpdate,
   query,
   read,
   SpringChain,
@@ -27,6 +29,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { FAIL, SLOW, Voice } from "./fixtures/chatter.ts";
+import { strideClip } from "./fixtures/dancers.ts";
 import { FaultKind, Slowed, SlowFault, TaskFault } from "./fixtures/faults.ts";
 import { Age, Brood, Counted } from "./fixtures/kin.ts";
 import { Meet, MetA, MetB } from "./fixtures/meet.ts";
@@ -142,18 +145,36 @@ async function runKin(options: Omit<AppOptions, "plugins">) {
   }
 }
 
-/** Runs the dancers for 60 Steps once their clips are ready; returns the World Hash and a sampled pose. */
+/**
+ * Runs the dancers for 60 Steps once their clips are ready, reloading the walk as another clip
+ * halfway; returns the World Hash, a sampled pose, and which threads ran each animation System
+ * in the last Step.
+ */
 async function runDancers(options: Omit<AppOptions, "plugins">) {
   const dancers = {
     module: new URL("./fixtures/dancers.ts", import.meta.url).href,
     export: "DancersPlugin",
   };
-  const app = createApp({ plugins: [await importPlugin(dancers)], ...options });
+  const app = createApp({
+    plugins: [await importPlugin(dancers), addressedInspectionPlugin],
+    ...options,
+  });
   await app.start();
   try {
     app.step(1 / 60);
     await app.assets.settled();
-    for (let i = 0; i < 60; i++) app.step(1 / 60);
+    for (let i = 0; i < 30; i++) app.step(1 / 60);
+    await (app.assets as AssetStore).write("walk.clip", strideClip);
+    app.assets.reload("icicle.animationClip:walk.clip");
+    await app.assets.settled();
+    for (let i = 0; i < 30; i++) app.step(1 / 60);
+    const { spans } = await createInspectionClient(serveInspection(app)).call("perf.profile");
+    const threads: Record<string, Set<number | "app">> = {};
+    for (const { system, thread } of spans) {
+      if (!system.startsWith("icicle.animation.")) continue;
+      threads[system] = (threads[system] ?? new Set()).add(thread);
+    }
+    const postUpdate = app.scheduleReport().schedules.find((s) => s.id === PostUpdate);
     const unbound: number[] = [];
     const poses: number[][] = [];
     app.world.query(query([read(AnimationTarget), read(Transform)])).forEach((target, t) => {
@@ -165,6 +186,8 @@ async function runDancers(options: Omit<AppOptions, "plugins">) {
       hash: worldHash(app.world).hash,
       unbound,
       poses,
+      threads,
+      pinned: postUpdate?.systems.filter((s) => s.pinned).map((s) => s.id),
     };
   } finally {
     await app.dispose();
@@ -187,7 +210,7 @@ test("a sliced System reads children through the Hierarchy on Task Pool Workers,
 });
 
 // Two Task Pools, each Worker importing the dancers and rebuilding its Plugins: about 16 s at load 95.
-test("animated targets, bound and sampled in Chunks, reach the same World Hash on 1 thread and on Task Pools of 1 and 3 Workers", {
+test("400 Players driving 1200 targets, a clip reloaded on the way, reach the same World Hash on 1 thread and on Task Pools of 1 and 3 Workers, none of the animation Systems Pinned and apply's Slices on several Workers", {
   timeout: 60_000,
 }, async () => {
   const single = await runDancers({ executor: "single" });
@@ -199,6 +222,9 @@ test("animated targets, bound and sampled in Chunks, reach the same World Hash o
   expect(new Set(single.poses.map((p) => p.join())).size).toBeGreaterThan(100);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+  expect(three.pinned?.filter((id) => id.startsWith("icicle.animation."))).toEqual([]);
+  const apply = three.threads["icicle.animation.apply.icicle.Transform"] ?? new Set();
+  expect([apply.size > 1, apply.has("app")]).toEqual([true, false]);
 });
 
 /** Runs the springs for 90 Steps, moving every model on Step 60; returns the World Hash and the chain statuses. */

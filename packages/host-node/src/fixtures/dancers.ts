@@ -52,6 +52,19 @@ const wave = encodeAnimationClip({
   ],
 });
 
+/** What the walk is reloaded as: longer strides, and the spine turning the other way. */
+export const strideClip: Uint8Array = encodeAnimationClip({
+  channels: [
+    {
+      target: HIPS,
+      path: "translation",
+      times: [0, 0.6, 1.2],
+      values: [0, 0, 0, 3, 1, 0, 0, 0, 5],
+    },
+    { target: SPINE, path: "rotation", times: [0, 1.2], values: [0, 0, 0, 1, 0, 0, -0.6, 0.8] },
+  ],
+});
+
 const seed = system(
   "dancers.seed",
   { assets: res(AssetsResource), cmd: commands() },

@@ -13,7 +13,7 @@ import {
   targetId,
 } from "./animation.ts";
 import { type App, type AppMode, createApp } from "./app.ts";
-import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
+import { AssetSourceKind, type AssetStore, memoryAssetSource } from "./asset.ts";
 import { animatable, ComponentKind, component, type Entity, f32, u32, vec3f } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
@@ -574,4 +574,44 @@ test.each([
     error:
       '"unordered.clip" Channel 1 ("morphWeights") must have finite, strictly increasing keyframe times.',
   });
+});
+
+test("advance and every apply System read clips from the Pages, so none is Pinned", async () => {
+  const app = await started({}, [lamps]);
+  const systems = app.scheduleReport().schedules.find((s) => s.id === PostUpdate)?.systems ?? [];
+  const animation = systems.filter((s) => /^icicle\.animation\.(advance|apply\..+)$/.test(s.id));
+
+  expect(animation.map((s) => s.id)).toEqual([
+    "icicle.animation.advance",
+    "icicle.animation.apply.icicle.Transform",
+    "icicle.animation.apply.icicle.MorphWeights",
+    "icicle.animation.apply.game.Lamp",
+  ]);
+  for (const s of animation) {
+    expect(s).toMatchObject({ pinned: false });
+    expect(s.read).not.toContain("icicle.Assets");
+  }
+});
+
+test("after a clip is reloaded, targets follow its new keyframes; after it is released, nothing drives them", async () => {
+  const slide = (x: number): AnimationClipData => ({
+    channels: [{ target: HIPS, path: "translation", times: [0, 2], values: [0, 0, 0, x, 0, 0] }],
+  });
+  const app = await started({ "walk.clip": slide(2) });
+  const [walk] = (await load(app, "walk.clip")) as [number];
+  const { target } = rig(app, walk);
+  app.step(0);
+  app.step(1);
+  expect(translation(app, target)).toEqual([1, 0, 0]);
+
+  await (app.assets as AssetStore).write("walk.clip", encodeAnimationClip(slide(8)));
+  app.assets.reload("icicle.animationClip:walk.clip");
+  await app.assets.settled();
+  app.step(0);
+  expect(translation(app, target)).toEqual([4, 0, 0]);
+
+  app.assets.release("icicle.animationClip:walk.clip");
+  app.world.insert(target, Transform, { translation: [9, 9, 9] });
+  app.step(0.5);
+  expect(translation(app, target)).toEqual([9, 9, 9]);
 });

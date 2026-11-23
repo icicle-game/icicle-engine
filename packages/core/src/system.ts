@@ -1,3 +1,4 @@
+import type { AssetHandle, AssetKind } from "./asset.ts";
 import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
 import type { JsonValue } from "./component.ts";
 import type { Hierarchy } from "./hierarchy.ts";
@@ -66,6 +67,21 @@ export interface HierarchyParam {
   readonly type: "hierarchy";
 }
 
+/**
+ * Reads the data of one Asset Kind's ready Assets, which the Pages hold a copy of, so any thread
+ * may read it. The copy changes only when loads and releases take effect.
+ */
+export interface AssetDataParam<T = unknown> {
+  readonly type: "assetData";
+  readonly kind: AssetKind<T>;
+}
+
+/** The data of one Asset Kind's ready Assets. */
+export interface AssetData<T> {
+  /** Undefined unless the Asset is ready and of this Asset Kind. */
+  get(handle: AssetHandle): T | undefined;
+}
+
 export type Param =
   | QuerySpec
   | ResParam
@@ -73,7 +89,8 @@ export type Param =
   | CommandsParam
   | MessagesParam
   | LogParam
-  | HierarchyParam;
+  | HierarchyParam
+  | AssetDataParam;
 export type Params = Readonly<Record<string, Param>>;
 
 export const res = <R extends AnyResource>(resource: R): ResParam<R, false> => ({
@@ -89,6 +106,12 @@ export const resMut = <R extends AnyResource>(resource: R): ResParam<R, true> =>
 export const world = (): WorldParam => ({ type: "world" });
 export const logger = (): LogParam => ({ type: "log" });
 export const hierarchy = (): HierarchyParam => ({ type: "hierarchy" });
+export function assetData<T>(kind: AssetKind<T>): AssetDataParam<T> {
+  if (!kind.encode) {
+    throw new Error(`Asset Kind "${kind.id}" has no encode, so the Pages hold none of its data.`);
+  }
+  return { type: "assetData", kind };
+}
 export const commands = (): CommandsParam => ({ type: "commands" });
 export const readMessages = <M extends Message>(message: M): MessagesParam<M, false> => ({
   type: "messages",
@@ -124,7 +147,9 @@ type ParamValue<P> =
               ? Logger
               : P extends HierarchyParam
                 ? Hierarchy
-                : never;
+                : P extends AssetDataParam<infer T>
+                  ? AssetData<T>
+                  : never;
 
 export type ParamValues<P extends Params> = { [K in keyof P]: ParamValue<P[K]> };
 
@@ -200,6 +225,8 @@ export function accessOf(s: System): Access {
       (p.write ? write : read).add(p.message.id);
     } else if (p.type === "hierarchy") {
       read.add("icicle.Hierarchy");
+    } else if (p.type === "assetData") {
+      read.add(`assetData(${p.kind.id})`);
     } else if (p.type === "res") {
       (p.write ? write : read).add(p.resource.id);
       pinned ||= p.resource.object;
@@ -309,6 +336,7 @@ export function bindParams(
       }
     } else if (p.type === "log") logParams.push(name);
     else if (p.type === "hierarchy") values[name] = { children: w.children };
+    else if (p.type === "assetData") values[name] = assetDataOf(w, p.kind);
     else if (p.resource.object) objects.push([name, p.resource]);
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
@@ -375,6 +403,30 @@ export function bindParams(
     },
     commands,
     logs,
+  };
+}
+
+function assetDataOf<T>(w: WorldData, kind: AssetKind<T>): AssetData<T> {
+  return {
+    get: (handle) =>
+      w.assetData.get(handle, kind.id, (bytes) => {
+        const data = kind.decode(bytes, {
+          path: `Asset ${handle}`,
+          load: () => {
+            throw new Error(
+              `Asset Kind "${kind.id}" loads other Assets as it decodes from the Pages.`,
+            );
+          },
+          warn: () => {},
+          registry: w.registry,
+        });
+        if (data instanceof Promise) {
+          throw new Error(
+            `Asset Kind "${kind.id}" decodes asynchronously, so it cannot decode from the Pages.`,
+          );
+        }
+        return data;
+      }),
   };
 }
 

@@ -10,7 +10,8 @@ import {
 import { type Message, message } from "./message.ts";
 import { defineKind, type Kind, type Registry } from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
-import { logger, resMut, type System, system, writeMessages } from "./system.ts";
+import { logger, resMut, type System, system, world, writeMessages } from "./system.ts";
+import type { WorldData } from "./world.ts";
 
 /** Refers to an Asset within one run; 0 refers to none. Persisted as the Asset's reference string. */
 export type AssetHandle = number;
@@ -35,6 +36,11 @@ export interface AssetKind<T = unknown> {
   decode(bytes: Uint8Array, ctx: AssetContext): T | Promise<T>;
   /** What asset.info shows as `details` of a ready Asset's data. */
   describe?(data: T): JsonValue;
+  /**
+   * Bytes that `decode` turns back into equal data, synchronously and loading nothing. With it,
+   * the Pages hold a copy of each ready Asset's data, which `assetData` reads on any thread.
+   */
+  encode?(data: T): Uint8Array;
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
@@ -596,13 +602,29 @@ export const AssetsResource: ObjectResource<AssetStore> = objectResource<AssetSt
   { state: false },
 );
 
-/** Runs first in each Step: releases and finished loads take effect, in request order. */
+/**
+ * Runs first in each Step: releases and finished loads take effect, in request order, and so do
+ * the Pages' copies of the data of Asset Kinds with `encode`. Exclusive, so no System reads those
+ * copies meanwhile and Task Pool Workers learn where the new ones are.
+ */
 export const applyAssetLoads: System = system(
   "icicle.applyAssetLoads",
-  { assets: resMut(AssetsResource), events: writeMessages(AssetEvent), log: logger() },
-  ({ assets, events, log }) => {
+  {
+    assets: resMut(AssetsResource),
+    events: writeMessages(AssetEvent),
+    log: logger(),
+    w: world(),
+  },
+  ({ assets, events, log, w }) => {
+    const { registry, assetData } = w as WorldData;
     for (const e of assets.apply()) {
       events.write(e);
+      const id = assets.info(e.asset).ref.split(":", 1)[0];
+      const kind = registry.entries(AssetKindKind).find((k) => k.enabled && k.id === id)?.value;
+      if (kind?.encode) {
+        const ready = e.event === "loaded" || e.event === "reloaded";
+        assetData.set(e.asset, kind.id, ready ? kind.encode(assets.get(e.asset)) : undefined);
+      }
       if (e.event !== "failed") continue;
       const { ref, importer, error = "" } = assets.info(e.asset);
       const path = ref.slice(ref.indexOf(":") + 1);
