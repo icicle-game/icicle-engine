@@ -405,6 +405,10 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
   functions: ["coverage", "outline_extent", "outline_color"],
   participates: (pass, p) =>
     pass !== "icicle.outline" || (p.outlineWidthMode !== "none" && p.outlineWidthFactor > 0),
+  outlineReach: (p) => ({
+    world: p.outlineWidthMode === "worldCoordinates" ? p.outlineWidthFactor : 0,
+    screen: p.outlineWidthMode === "screenCoordinates" ? p.outlineWidthFactor : 0,
+  }),
 });
 
 /**

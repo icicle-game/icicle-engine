@@ -26,6 +26,7 @@ import {
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
+import type { OutlineReach } from "../materials/shading-model.ts";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
@@ -53,6 +54,8 @@ export interface MeshExtractTarget {
   readonly instances: InstancePool;
   /** Undefined while the Mesh or a Material is not resident; such an Entity gets no slots. */
   resolve(mesh: number, material: number): ResolvedMesh | undefined;
+  /** How far the Hull Outline of the Material in Material Table slot `material` reaches past its Mesh; undefined, or left out, when unknown. */
+  outlineReach?(material: number): OutlineReach | undefined;
 }
 
 export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<MeshExtractTarget>(
