@@ -670,10 +670,10 @@ function readyClip(world: World, ref: string): AnimationClip {
   try {
     const { kind } = parseAssetRef(ref);
     if (kind !== AnimationClipKind.id)
-      throw new Error(`names a ${kind}, not an ${AnimationClipKind.id}`);
+      throw new Error(`its Asset Kind is not ${AnimationClipKind.id}`);
     handle = store.load(ref);
   } catch (e) {
-    throw invalid("clip", (e as Error).message.replace(/\.$/, ""));
+    throw invalid("clip", `is invalid: ${(e as Error).message.replace(/\.$/, "")}`);
   }
   const { state, error } = store.info(handle);
   if (state !== "ready") {
