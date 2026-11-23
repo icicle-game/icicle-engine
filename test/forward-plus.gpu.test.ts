@@ -11,12 +11,7 @@ import {
   Transform,
 } from "@icicle-engine/core";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
-import {
-  compareImages,
-  createNodeGpu,
-  expectGolden,
-  type RgbaImage,
-} from "@icicle-engine/host-node";
+import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { encodeOctahedral } from "@icicle-engine/importers";
 import {
   type CameraView,
@@ -40,8 +35,9 @@ import {
   ToonPlugin,
   unlitShadingModel,
 } from "@icicle-engine/render";
-import { expect, type TestContext, test } from "vitest";
+import { expect, test } from "vitest";
 import { forwardPlusScene, square } from "../packages/render/src/test/forward-plus-scene.ts";
+import { needT2, unsafeGpu } from "./t2-gpu.ts";
 
 type Vec3 = [number, number, number];
 
@@ -400,20 +396,6 @@ test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own no
   expect(compareImages(scaled, baked, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
 });
 
-/** The test adapter with Dawn's unsafe APIs on, which reaches T2 where it has multi-draw and a resource table. */
-const unsafeGpu = createNodeGpu({
-  adapter: process.env.ICICLE_GPU === "hardware" ? "hardware" : "software",
-  unsafeApis: true,
-});
-
-/** Skips the test, saying why, unless the unsafe test adapter reaches T2. */
-async function needT2(context: TestContext): Promise<void> {
-  const probe = await createGpuSession(unsafeGpu);
-  const top = probe.tier;
-  probe.device.destroy();
-  context.skip(top !== "T2", `the adapter reaches only ${top}, so T2 cannot run`);
-}
-
 test("the PBR scene renders the same at T2 as at T1", async (context) => {
   await needT2(context);
 
@@ -493,6 +475,66 @@ test("at T2 adjacent Draw Buckets on one pipeline go out as one multi-draw, stil
   // Each square shows its own level, so the one multi-draw drew both Draw Buckets.
   const [left = 0, right = 0] = t2.sides;
   expect(left).toBeGreaterThan(0);
+  expect(right).toBeGreaterThan(left);
+  expect(t2.pixels).toEqual(t1.pixels);
+});
+
+test("at T2 Draw Buckets on one pipeline go out as one multi-draw even with another Shading Model's Draw Bucket numbered between them", async (context) => {
+  await needT2(context);
+  const opaque = async (tier: CapabilityTier) => {
+    const s = await forwardPlusScene(unsafeGpu, tier, [cut, pbrShadingModel], 16);
+    // 0.8 m squares side by side; the middle one's Material brings its Draw Bucket second.
+    const at = (x: number) => [0.4, 0, 0, x, 0, 0.4, 0, 0, 0, 0, 0.4, 0];
+    const cutMaterial = (level: number, dither: boolean) =>
+      s.forwardPlus.materials.add(
+        readMaterial({ shadingModel: "acme.cut@1", params: { level }, switches: { dither } }, [
+          cut,
+        ]),
+      );
+    s.add(square, cutMaterial(0.25, false), at(-0.8));
+    s.add(
+      square,
+      s.forwardPlus.materials.add(
+        readMaterial({ shadingModel: "icicle.pbr@1" }, [pbrShadingModel]),
+      ),
+      at(0),
+    );
+    s.add(square, cutMaterial(0.75, true), at(0.8));
+    const pixels = await s.render();
+    const pass = s.graph.snapshot().passes.find((p) => p.id === "camera-1/opaque");
+    const ran = s.session.tier;
+    const opaqueBuckets = s.forwardPlus
+      .drawBuckets()
+      .map((b) => b.drawBucket)
+      .filter((key) => key.startsWith("icicle.opaque/"));
+    s.session.device.destroy();
+    // Red of the middle row through each square.
+    const red = (x: number) => pixels[4 * (8 * 16 + x)];
+    return {
+      ran,
+      draws: pass?.draws,
+      drawBuckets: pass?.drawBuckets,
+      opaqueBuckets,
+      pixels,
+      squares: [red(3), red(8), red(13)],
+    };
+  };
+
+  const t2 = await opaque("T2");
+  const t1 = await opaque("T1");
+
+  const opaqueBuckets = [
+    "icicle.opaque/acme.cut/opaque",
+    "icicle.opaque/icicle.pbr/opaque",
+    "icicle.opaque/acme.cut+dither/opaque",
+  ];
+  const drawBuckets = Object.fromEntries(opaqueBuckets.map((key) => [key, 1]));
+  expect(t2).toMatchObject({ ran: "T2", draws: 2, drawBuckets, opaqueBuckets });
+  expect(t1).toMatchObject({ ran: "T1", draws: 3, drawBuckets, opaqueBuckets });
+  // Each square shows its own Material, so the one multi-draw drew both acme.cut Draw Buckets.
+  const [left = 0, middle = 0, right = 0] = t2.squares;
+  expect(left).toBeGreaterThan(0);
+  expect(middle).toBeGreaterThan(0);
   expect(right).toBeGreaterThan(left);
   expect(t2.pixels).toEqual(t1.pixels);
 });

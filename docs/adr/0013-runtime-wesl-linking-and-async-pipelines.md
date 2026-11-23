@@ -4,7 +4,7 @@
 
 链接条件只有五个来源：Capability Tier、Optional Feature、Material Pass、Render State，以及 Shading Model 声明的有限开关。条件名都带命名空间前缀，引擎自己的用 `icicle_`。只改数值、不改代码结构的东西（工作组大小、级联数）用 WGSL `override`，同一个 shader module 可以生成多个 pipeline。各个 Shader Variant 共用同一份已解析的模块注册表（`linkRegistry`），每个模块只解析一次。
 
-GPU pipeline 由 GPU Session 持有的 Pipeline Cache 管理。键由 Shader Variant 的输入（各 Shader Library 的内容 hash、根模块、条件）加 pipeline 描述符（附件格式、深度、剔除面、混合）组成；shader module 另按 WGSL 文本的 hash 缓存。键不同、但链接出的 WGSL 和描述符（标签除外）都相同的 render pipeline 共用一个 `GPURenderPipeline`：Shading Model 的开关或 Render State 不影响某个 Material Pass 的代码时，这些 Draw Bucket 在该 Pass 里落到同一个 pipeline 上，T2 才能把相邻的它们合成一次 multi-draw。pipeline 一律用 `createRenderPipelineAsync` / `createComputePipelineAsync` 创建，而且在 Material 出现时就提交创建请求，不等到第一次绘制。pipeline 还没就绪的 Draw Bucket 在这一帧直接不画，并在 Graph Snapshot 里记为 pending。创建失败的，改用引擎自带的纯色报错 pipeline（只读位置），编译信息通过源码映射对回 WESL 的模块和行号，经检查协议给出。两次 Step 之间可以 await 渲染侧的"全部就绪"；Headless run 截图和黄金图像测试默认先等它。
+GPU pipeline 由 GPU Session 持有的 Pipeline Cache 管理。键由 Shader Variant 的输入（各 Shader Library 的内容 hash、根模块、条件）加 pipeline 描述符（附件格式、深度、剔除面、混合）组成；shader module 另按 WGSL 文本的 hash 缓存。键不同、但链接出的 WGSL 和描述符（标签除外）都相同的 render pipeline 共用一个 `GPURenderPipeline`：Shading Model 的开关或 Render State 不影响某个 Material Pass 的代码时，这些 Draw Bucket 在该 Pass 里落到同一个 pipeline 上。cull 每帧按 pipeline 给 Draw Bucket 排序，把 indirect 参数按这个顺序写，同一 pipeline 的 Draw Bucket 因而相邻，不管编号是否相邻，T2 都能把它们合成一次 multi-draw。pipeline 一律用 `createRenderPipelineAsync` / `createComputePipelineAsync` 创建，而且在 Material 出现时就提交创建请求，不等到第一次绘制。pipeline 还没就绪的 Draw Bucket 在这一帧直接不画，并在 Graph Snapshot 里记为 pending。创建失败的，改用引擎自带的纯色报错 pipeline（只读位置），编译信息通过源码映射对回 WESL 的模块和行号，经检查协议给出。两次 Step 之间可以 await 渲染侧的"全部就绪"；Headless run 截图和黄金图像测试默认先等它。
 
 ## Considered Options
 

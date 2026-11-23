@@ -25,6 +25,7 @@ import {
   unlitShadingModel,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
+import { needT2, unsafeGpu } from "./t2-gpu.ts";
 
 const size = 64;
 
@@ -49,8 +50,9 @@ async function render2d(
   tier: CapabilityTier,
   scene: (scene: Scene) => void,
   models: readonly ShadingModel[] = [],
+  gpu: GPU = navigator.gpu,
 ): Promise<Rendered> {
-  const session = await createGpuSession(navigator.gpu, { tier });
+  const session = await createGpuSession(gpu, { tier });
   const { device } = session;
   const group = { format: "rgba8unorm-srgb", size: 8, layers: 1, usage: "atlas" } as const;
   const pages = new TexturePages(session, { groups: [group], renderTargets: group, bindGroup: 1 });
@@ -207,28 +209,40 @@ const mono = defineShadingModel({
 const monoMaterial = (materials: MaterialTable, ink: [number, number, number]): number =>
   materials.add(readMaterial({ shadingModel: "acme.mono@1", params: { ink } }, [mono]));
 
+/** Sprites of `icicle.unlit` and `acme.mono` alternating in draw order, overlapping each next one. */
+function interleavedScene({ world, materials, checker }: Scene): void {
+  const cyan = monoMaterial(materials, [0, 1, 1]);
+  world.spawn([Sprite, { color: [1, 0, 0, 1], size: [3, 3] }], at(-1, 0, 0));
+  world.spawn([Sprite, { texture: checker, size: [3, 3], material: cyan }], at(0, 0, 1));
+  world.spawn([Sprite, { color: [0, 0, 1, 0.5], size: [2, 2] }], at(1, 0.5, 2));
+  world.spawn(
+    [Sprite, { color: [1, 1, 0, 1], size: [1.5, 1.5], material: cyan }],
+    at(1.5, -1.5, 3),
+  );
+}
+
+const shadingModelsGolden = fileURLToPath(
+  new URL("golden/render-2d-shading-models.png", import.meta.url),
+);
+
 test("Sprites of two Shading Models interleaved in draw order each shade by their own model, one draw per run", async () => {
-  const { image, draws } = await render2d(
-    "T1",
-    ({ world, materials, checker }) => {
-      const cyan = monoMaterial(materials, [0, 1, 1]);
-      world.spawn([Sprite, { color: [1, 0, 0, 1], size: [3, 3] }], at(-1, 0, 0));
-      world.spawn([Sprite, { texture: checker, size: [3, 3], material: cyan }], at(0, 0, 1));
-      world.spawn([Sprite, { color: [0, 0, 1, 0.5], size: [2, 2] }], at(1, 0.5, 2));
-      world.spawn(
-        [Sprite, { color: [1, 1, 0, 1], size: [1.5, 1.5], material: cyan }],
-        at(1.5, -1.5, 3),
-      );
-    },
-    [mono],
-  );
-  const result = await expectGolden(
-    image,
-    fileURLToPath(new URL("golden/render-2d-shading-models.png", import.meta.url)),
-    { ratio: 0.001 },
-  );
+  const { image, draws } = await render2d("T1", interleavedScene, [mono]);
+  const result = await expectGolden(image, shadingModelsGolden, { ratio: 0.001 });
   expect(result.status).toMatch(/^(match|updated)$/);
   expect(draws).toBe(4);
+});
+
+test("at T2 the transparent 2D pass keeps draw order over Draw Buckets that share a pipeline, the same as at T1", async (context) => {
+  await needT2(context);
+
+  const t2 = await render2d("T2", interleavedScene, [mono], unsafeGpu);
+  const t1 = await render2d("T1", interleavedScene, [mono], unsafeGpu);
+
+  expect(t2.draws).toBe(4);
+  expect(compareImages(t2.image, t1.image, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
+  expect((await expectGolden(t2.image, shadingModelsGolden, { ratio: 0.001 })).status).toBe(
+    "match",
+  );
 });
 
 test.each(["T0", "T1"] as const)(
