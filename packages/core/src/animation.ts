@@ -31,7 +31,7 @@ import { query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { NO_ENTITY } from "./scene.ts";
 import { PostUpdate } from "./schedule.ts";
-import { res, type System, SystemSetKind, system, writeMessages } from "./system.ts";
+import { assetData, res, type System, SystemSetKind, system, writeMessages } from "./system.ts";
 import { Time } from "./time.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import type { World } from "./world.ts";
@@ -217,6 +217,18 @@ export const AnimationClipKind: AssetKind<AnimationClip> = {
       ...(header.targetPaths && { targetPaths: header.targetPaths }),
     };
   },
+  encode: ({ duration, channels, targetPaths }) =>
+    encodeAnimationClip({
+      duration,
+      channels: channels.map(({ target, path, interpolation, times, values }) => ({
+        target,
+        path,
+        interpolation,
+        times: Array.from(times),
+        values: Array.from(values),
+      })),
+      ...(targetPaths && { targetPaths }),
+    }),
   describe: ({ duration, channels, targetPaths }) => ({
     duration,
     ...(targetPaths && { targetPaths }),
@@ -401,10 +413,10 @@ const advance: System = system(
   {
     players: query([write(AnimationPlayer)]),
     time: res(Time),
-    assets: res(AssetsResource),
+    clips: assetData(AnimationClipKind),
     finished: writeMessages(AnimationFinished),
   },
-  ({ players, time: { dt }, assets, finished }) => {
+  ({ players, time: { dt }, clips, finished }) => {
     players.forEach((p, player) => {
       const slots = copySlots(p);
       const { clip, time, speed, weight, weightRate, mode } = slots;
@@ -417,7 +429,7 @@ const advance: System = system(
           setSlot(slots, s, EMPTY_SLOT);
           continue;
         }
-        const data = assets.get(h) as AnimationClip | undefined;
+        const data = clips.get(h);
         if (!data) continue;
         const { duration } = data;
         const before = time[s] as number;
@@ -520,9 +532,9 @@ function applySystem(c: Component): System {
     {
       targets: query([read(AnimationTarget), write(c)]),
       players: query([read(AnimationPlayer)]),
-      assets: res(AssetsResource),
+      data: assetData(AnimationClipKind),
     },
-    ({ targets, players, assets }) => {
+    ({ targets, players, data }) => {
       targets.forEach((target, value) => {
         const player = players.get(target.player)?.[0];
         if (!player) return;
@@ -535,8 +547,7 @@ function applySystem(c: Component): System {
         for (let s = 0; s < SLOTS; s++) {
           const h = clips[s] as AssetHandle;
           const w = weight[s] as number;
-          const clip =
-            h === 0 || !(w > 0) ? undefined : (assets.get(h) as AnimationClip | undefined);
+          const clip = h === 0 || !(w > 0) ? undefined : data.get(h);
           if (!clip) continue;
           const { channels } = clip;
           for (let i = firstChannel(channels, id); channels[i]?.target === id; i++) {

@@ -281,6 +281,9 @@ export { type Mismatch, type Schema, type SchemaValue, schema } from "./schema.t
 export { SpringChain, SpringCollider, SpringColliderWorld, SpringJoint } from "./spring-bone.ts";
 export {
   type Access,
+  type AssetData,
+  type AssetDataParam,
+  assetData,
   type CommandsParam,
   commands,
   type EditPolicy,
