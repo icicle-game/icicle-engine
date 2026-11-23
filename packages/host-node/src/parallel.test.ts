@@ -289,7 +289,8 @@ test("a Task Pool Worker that dies after finishing its slices fails only the nex
       };
     },
   };
-  const app = createApp({ plugins: [faults], host, workers: 1 });
+  // Only faults.task goes to the Task Pool, so the Worker's one task in the first Step is its.
+  const app = createApp({ plugins: [faults], host, executor: pooled, workers: 1 });
   await app.start();
   try {
     const fault = app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
@@ -320,7 +321,8 @@ test("a Task Pool Worker terminated without running its exit handlers fails the 
     spawned.push(worker);
     return worker;
   };
-  const app = createApp({ plugins: [faults], host, workers: 1 });
+  // Only faults.task goes to the Task Pool.
+  const app = createApp({ plugins: [faults], host, executor: pooled, workers: 1 });
   await app.start();
   try {
     // Its thread stops some time after this returns, and may finish a Step's task before then:
