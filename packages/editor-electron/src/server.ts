@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
@@ -27,6 +28,17 @@ export function editorPage(): Plugin {
             searchForWorkspaceRoot(fileURLToPath(new URL(".", import.meta.url))),
           ],
         },
+      },
+      // The App Worker and the Game must use the same Registry kinds and Components.
+      resolve: {
+        alias: [
+          {
+            find: /^@icicle-engine\/core$/,
+            replacement: normalizePath(
+              createRequire(import.meta.url).resolve("@icicle-engine/core"),
+            ),
+          },
+        ],
       },
       // Pre-bundles the page's dependencies at start, like the Project's own pages: one found
       // mid-session would re-bundle them all and fail the App Worker importing the Game.

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,32 @@ test("the Project's dev server serves the Editor page cross-origin isolated, wit
     expect(await main.text()).toContain("startEditor");
   } finally {
     await server.close();
+  }
+});
+
+test("the Game and Editor resolve the same Core when the Project has its own copy", async () => {
+  const external = await mkdtemp(join(tmpdir(), "icicle-editor-project-"));
+  try {
+    const core = join(external, "node_modules", "@icicle-engine", "core");
+    const game = join(external, "game.ts");
+    await mkdir(core, { recursive: true });
+    await writeFile(join(core, "package.json"), '{"exports":"./index.ts"}');
+    await writeFile(join(core, "index.ts"), 'export const ComponentKind = "another copy";');
+    await writeFile(game, 'export { ComponentKind } from "@icicle-engine/core";');
+    const server = await serveProject(external);
+    try {
+      const resolver = server.environments.client.pluginContainer;
+      const id = "@icicle-engine/core";
+      const editor = fileURLToPath(new URL("./page/main.ts", import.meta.url));
+      const fromEditor = await resolver.resolveId(id, editor);
+      const fromGame = await resolver.resolveId(id, game);
+      expect(fromEditor).not.toBeNull();
+      expect(fromGame?.id).toBe(fromEditor?.id);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(external, { recursive: true, force: true });
   }
 });
 
