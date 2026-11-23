@@ -31,6 +31,7 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
   expect(info).toEqual({
     code: 0,
     out: {
+      instance: expect.any(String),
       mode: "play",
       seed: 0,
       host: "browser",
