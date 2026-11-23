@@ -33,8 +33,9 @@ export const imageCopyFeature = (pages: () => TexturePages): ViewFeature => ({
 });
 
 /**
- * `views`, each image's last View followed by View `image-<image>`, which copies the image into its
- * render-target page; `images` lists the images by number in the order of their pages.
+ * `views`, each image's first View clearing it to transparent black, as a canvas starts each frame,
+ * and its last View followed by View `image-<image>`, which copies the image into its render-target
+ * page; `images` lists the images by number in the order of their pages.
  */
 export function withImageCopies(
   views: readonly View[],
@@ -43,10 +44,13 @@ export function withImageCopies(
   const pages = [...images];
   return views.flatMap((view, i) => {
     const layer = pages.findIndex(([, texture]) => texture === view.target);
-    const last = layer >= 0 && !views.slice(i + 1).some((v) => v.target === view.target);
-    if (!last) return [view];
+    if (layer < 0) return [view];
+    const onImage = (v: View) => v.target === view.target;
+    const first = !views.slice(0, i).some(onImage);
+    const run: View = first ? { ...view, clear: [0, 0, 0, 0] } : view;
+    if (views.slice(i + 1).some(onImage)) return [run];
     const path = { id: "icicle.image", features: ["icicle.image"], options: { layer } };
-    return [view, { id: `image-${pages[layer]?.[0]}`, path, target: view.target }];
+    return [run, { id: `image-${pages[layer]?.[0]}`, path, target: view.target }];
   });
 }
 

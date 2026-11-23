@@ -73,7 +73,8 @@ interface Scene {
 interface Booted {
   readonly app: App;
   readonly client: InspectionClient;
-  readonly shot: () => Promise<RgbaImage>;
+  /** The window, or with `view`, that View's viewport. */
+  readonly shot: (view?: string) => Promise<RgbaImage>;
   readonly settle: () => Promise<void>;
 }
 
@@ -104,8 +105,8 @@ async function boot(): Promise<Booted> {
   return {
     app,
     client,
-    async shot() {
-      const { path } = await client.call("render.screenshot", {});
+    async shot(view) {
+      const { path } = await client.call("render.screenshot", view === undefined ? {} : { view });
       return written.get(path) as RgbaImage;
     },
     async settle() {
@@ -199,6 +200,76 @@ test("after a device loss the image and the Material sampling it are made again 
   await settle();
   expect(await generation()).toBe(2);
   expect((await expectGolden(await shot(), golden)).status).toBe("match");
+  await app.dispose();
+});
+
+/** Each distinct RGBA pixel of `image`, as `r,g,b,a`. */
+const colors = ({ data }: RgbaImage) =>
+  new Set(
+    Array.from({ length: data.length / 4 }, (_, i) => data.subarray(4 * i, 4 * i + 4).join()),
+  );
+
+test("an image View clears the image each frame, so a translucent clear color leaves nothing of the last frame", async () => {
+  const { app, shot, settle } = await boot();
+  const { world, assets } = app;
+  const camera = world.spawn(
+    ...camera3d({
+      target: "image",
+      image: 7,
+      width: 48,
+      height: 32,
+      clearColor: [0.05, 0.1, 0.4, 0.5],
+    }),
+    [Transform, { translation: [0, 0, 3] }],
+  );
+  const orange = world.spawn(
+    [MeshRenderer, { mesh: assets.load("icicle.mesh:orange.mesh") }],
+    [Transform, { translation: [-1, 0.5, 0], scale: [0.4, 0.4, 0.4] }],
+  );
+  await settle();
+  const before = await shot(`camera-${camera}`);
+  expect(colors(before).size).toBeGreaterThan(1);
+
+  world.insert(orange, Transform, { translation: [away, 0, 0] });
+  app.step(1 / 60);
+  // Every pixel is the clear color, as where the quad never was in the frame before.
+  const corner = before.data.subarray(before.data.length - 4).join();
+  expect([...colors(await shot(`camera-${camera}`))]).toEqual([corner]);
+  await app.dispose();
+});
+
+test("a View onto an image an earlier View rendered this frame overlays it, and keeps nothing of its own last frame", async () => {
+  const { app, shot, settle } = await boot();
+  const { world, assets } = app;
+  const image = { target: "image", image: 7, width: 48, height: 32 } as const;
+  world.spawn(...camera3d({ ...image, clearColor: [0.05, 0.1, 0.4, 0.5] }), [
+    Transform,
+    { translation: [0, 0, 3] },
+  ]);
+  world.spawn(
+    [MeshRenderer, { mesh: assets.load("icicle.mesh:orange.mesh") }],
+    [Transform, { translation: [-1, 0.5, 0], scale: [0.4, 0.4, 0.4] }],
+  );
+  await settle();
+  const second = world.spawn(...camera3d({ ...image, order: 1, clearColor: [0, 0, 0, 0] }), [
+    Transform,
+    { translation: [away, 0, 3] },
+  ]);
+  app.step(1 / 60);
+  // The second View sees nothing yet: the image is the first View's alone.
+  const alone = await shot(`camera-${second}`);
+  expect(colors(alone).size).toBeGreaterThan(1);
+
+  const orange = world.spawn(
+    [MeshRenderer, { mesh: assets.load("icicle.mesh:orange.mesh") }],
+    [Transform, { translation: [away + 1, -0.5, 0], scale: [0.4, 0.4, 0.4] }],
+  );
+  await settle();
+  expect((await shot(`camera-${second}`)).data).not.toEqual(alone.data);
+
+  world.insert(orange, Transform, { translation: [2 * away, 0, 0] });
+  app.step(1 / 60);
+  expect((await shot(`camera-${second}`)).data).toEqual(alone.data);
   await app.dispose();
 });
 
