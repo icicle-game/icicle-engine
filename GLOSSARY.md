@@ -679,7 +679,7 @@ App 为一个 Texture Page Group 或 Geometry Pool 设定的 GPU 字节上限；
 _Avoid_: Memory limit, VRAM quota, Pool size
 
 **Thumbnail**:
-把一个就绪的 Asset 画成的小图，由该 Asset Kind 注册的 Thumbnailer 绘制：Texture 直接缩小，Mesh 和 Material 在 World 之外的固定展示场景里渲染；按 Asset 的代数和尺寸缓存，绘制不改变 World。
+把一个就绪的 Asset 画成的小图，由该 Asset Kind 注册的 Thumbnailer 绘制：Texture 直接缩小，Mesh 和 Material 在 World 之外的固定展示场景里渲染；按尺寸及 Asset 和它依赖的 Asset 的代数缓存，绘制不改变 World。
 _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 
 **Scene Instance**:

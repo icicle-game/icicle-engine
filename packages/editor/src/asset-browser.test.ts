@@ -8,6 +8,9 @@ import {
   AssetSourceKind,
   type AssetStore,
   AssetsResource,
+  asset,
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
   defineKind,
@@ -68,8 +71,8 @@ afterEach(() => {
 });
 
 /**
- * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` Asset's Thumbnail is its
- * text, as `preview.base64`; other Asset Kinds have no Thumbnailer.
+ * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` or `game.list` Asset's
+ * Thumbnail is its text, as `preview.base64`; other Asset Kinds have no Thumbnailer.
  */
 const thumbnail = inspectionMethod({
   id: "render.thumbnail",
@@ -82,7 +85,7 @@ const thumbnail = inspectionMethod({
   }),
   result: schema.raw<unknown>({}),
   handle({ ref }, app) {
-    if (!ref.startsWith("game.text:")) {
+    if (!ref.startsWith("game.text:") && !ref.startsWith("game.list:")) {
       throw new IcicleError("icicle.unknown_name", "No Thumbnailer draws it.", { path: "ref" });
     }
     const handle = (app.world.resource(AssetsResource) as AssetStore).refs().indexOf(ref) + 1;
@@ -300,6 +303,7 @@ test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requ
     [both],
     [Thumbnails, TextThumbnailer],
   );
+  for (const path of browser.paths.value) void browser.view(path, true);
   await expect
     .poll(() => browser.thumbnails.value)
     .toEqual(
@@ -329,6 +333,7 @@ test("a Thumbnail drawn as an Import Setting changes waits for the reload to tak
     await store.settled();
     app.step(0);
   };
+  void browser.view("a.txt", true);
   await expect.poll(() => store.refs()).toEqual(["game.text:a.txt"]);
   await browser.select("a.txt");
   // The load takes effect, the browser hears it, and the Import Setting changes as it draws.
@@ -394,4 +399,112 @@ test("an import still waiting on the old App when it is rebuilt stops waiting, s
   }
   await configuring;
   expect(next.assets.get(a)).toBe("AB!");
+});
+
+test("only the files in view request their Assets and show Thumbnails", async () => {
+  const files = Object.fromEntries(
+    Array.from({ length: 20 }, (_, i) => [`t${String(i).padStart(2, "0")}.txt`, `t${i}`]),
+  );
+  const { app, browser } = await browse(files, [], [Thumbnails, TextThumbnailer]);
+  void browser.view("t03.txt", true);
+  void browser.view("t04.txt", true);
+  await expect
+    .poll(() => browser.thumbnails.value)
+    .toEqual(
+      new Map([
+        ["t03.txt", "data:image/png;base64,T3"],
+        ["t04.txt", "data:image/png;base64,T4"],
+      ]),
+    );
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  expect(store.refs()).toEqual(["game.text:t03.txt", "game.text:t04.txt"]);
+});
+
+const Label = component("game.Label", 1, { text: asset("game.text") });
+const Labels = definePlugin({
+  name: "game.labels",
+  build: (app) => void app.add(ComponentKind, Label),
+});
+
+test("a file leaving view releases the Asset the browser requested for it, unless another client requested it first or something refers to it", async () => {
+  const { app, client, browser } = await browse(
+    { "a.txt": "a", "b.txt": "b", "c.txt": "c" },
+    [],
+    [Thumbnails, TextThumbnailer, Labels],
+  );
+  // An agent requested b.txt.
+  await client.call("asset.load", { ref: "game.text:b.txt" });
+  const paths = ["a.txt", "b.txt", "c.txt"];
+  await Promise.all(paths.map((path) => browser.view(path, true)));
+  expect(browser.thumbnails.value.size).toBe(3);
+  // An Entity refers to c.txt.
+  app.world.spawn([Label, { text: app.assets.load("game.text:c.txt") }]);
+
+  await Promise.all(paths.map((path) => browser.view(path, false)));
+  const info = (path: string) => client.call("asset.info", { ref: `game.text:${path}` });
+  await expect.poll(async () => (await info("a.txt")).state).toBe("released");
+  expect(await info("b.txt")).toMatchObject({ state: "ready", pending: false });
+  expect(await info("c.txt")).toMatchObject({ state: "ready", pending: false });
+});
+
+/** Loads with it the Assets its lines name. */
+const list: AssetKind<string> = {
+  id: "game.list",
+  decode(bytes, ctx) {
+    const text = new TextDecoder().decode(bytes);
+    for (const ref of text.split(" ")) ctx.load(ref);
+    return text;
+  },
+};
+const Lists = definePlugin({
+  name: "game.lists",
+  build: (app) =>
+    void app
+      .add(AssetKindKind, list)
+      .add(ImporterKind, {
+        ...upper,
+        id: "game.lister",
+        extensions: [".list"],
+        produces: ["game.list"],
+        import: async (ctx: { path: string; read(path: string): Promise<Uint8Array> }) => ({
+          "": await ctx.read(ctx.path),
+        }),
+      } as unknown as typeof upper)
+      .add(defineKind<{ id: string }>("icicle.thumbnailer", { verbs: ["add"] }), {
+        id: "game.list",
+      }),
+});
+
+test("a file leaving view also releases what only its Asset loaded, but not the Assets of files still in view", async () => {
+  const { client, browser } = await browse(
+    { "x.list": "game.text:a.txt game.text:b.txt", "a.txt": "a", "b.txt": "b" },
+    [],
+    [Thumbnails, TextThumbnailer, Lists],
+  );
+  await Promise.all([browser.view("x.list", true), browser.view("a.txt", true)]);
+  expect([...browser.thumbnails.value.keys()].sort()).toEqual(["a.txt", "x.list"]);
+
+  await browser.view("x.list", false);
+  const info = (ref: string) => client.call("asset.info", { ref });
+  await expect.poll(async () => (await info("game.list:x.list")).state).toBe("released");
+  expect(await info("game.text:b.txt")).toMatchObject({ state: "released", pending: false });
+  expect(await info("game.text:a.txt")).toMatchObject({ state: "ready", pending: false });
+});
+
+test("after the App is rebuilt, a file leaving view keeps the Asset another client requested of the new App", async () => {
+  const { browser, rebuild } = await browse({ "a.txt": "ab" }, [], [Thumbnails, TextThumbnailer]);
+  await browser.view("a.txt", true);
+  const next = await rebuild();
+  const a = next.assets.load("game.text:a.txt");
+  await browser.load();
+  let left = false;
+  const leaving = browser.view("a.txt", false).then(() => {
+    left = true;
+  });
+  while (!left) {
+    await stepped(next);
+    await tick();
+  }
+  await leaving;
+  expect(next.assets.info(a)).toMatchObject({ state: "ready", pending: false });
 });

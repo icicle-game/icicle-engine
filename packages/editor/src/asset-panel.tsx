@@ -19,7 +19,7 @@ const css = `
 .icicle-editor [data-panel=assets] dl { display: grid; grid-template-columns: 80px 1fr; margin: 4px 0; }
 .icicle-editor [data-panel=assets] dd { margin: 0; word-break: break-all; }
 .icicle-editor [data-panel=assets] dt { color: var(--muted); }
-.icicle-editor [data-panel=assets] [data-thumbnail] { width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; vertical-align: middle; margin-right: 4px; }
+.icicle-editor [data-panel=assets] [data-thumbnail] { display: inline-block; width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; vertical-align: middle; margin-right: 4px; }
 `;
 
 const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
@@ -28,6 +28,17 @@ const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
 export function AssetsPanel({ session }: { session: Session }): JSX.Element {
   const { client, subscribe, report } = session;
   const browser = useMemo(() => assetBrowser(client), [client]);
+  // Only the rows in view draw Thumbnails, so a large Project keeps few Assets resident.
+  const rows = useMemo(
+    () =>
+      new IntersectionObserver((entries) => {
+        for (const { target, isIntersecting } of entries) {
+          void browser.view((target as HTMLElement).dataset.path as string, isIntersecting);
+        }
+      }),
+    [browser],
+  );
+  useEffect(() => () => rows.disconnect(), [rows]);
   useEffect(() => {
     browser.load().catch(report);
     subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
@@ -43,7 +54,13 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
         </li>
       ))}
       {files.map((path) => (
-        <li key={path} data-path={path}>
+        <li
+          key={path}
+          data-path={path}
+          ref={(row) => {
+            if (row) rows.observe(row);
+          }}
+        >
           <button
             type="button"
             draggable
@@ -51,7 +68,12 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
             onClick={() => browser.select(path).catch(report)}
             onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
           >
-            {thumbnails.has(path) && <img data-thumbnail src={thumbnails.get(path)} alt="" />}
+            {thumbnails.has(path) ? (
+              <img data-thumbnail src={thumbnails.get(path)} alt="" />
+            ) : (
+              // Holds the place, so rows keep their height as Thumbnails come and go.
+              <span data-thumbnail />
+            )}
             {path.slice(path.lastIndexOf("/") + 1)}
           </button>
         </li>
