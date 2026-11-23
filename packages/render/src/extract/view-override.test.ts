@@ -16,6 +16,8 @@ import { ViewOverridePlugin } from "./view-override.ts";
 /** Mesh handle 7: a box from (0, -1, 0) to (2, 1, 0.5). */
 const box: GeometryMesh = {
   vertexBase: 0,
+  staticVertexBase: 0,
+  vertexCount: 4,
   bounds: [1, 0, 0.25, 1.5],
   aabb: [0, -1, 0, 2, 1, 0.5],
   sections: [{ firstCluster: 0, clusterCount: 1 }],

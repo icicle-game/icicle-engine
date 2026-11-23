@@ -218,7 +218,7 @@ async function renderIn(
       material: slots[i] as number,
       flags: 0,
       deformVertexBase: mesh.vertexBase,
-      staticVertexBase: mesh.vertexBase,
+      staticVertexBase: mesh.staticVertexBase,
       instanceData: 0,
     });
   });

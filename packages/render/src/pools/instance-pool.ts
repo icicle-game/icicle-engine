@@ -93,6 +93,8 @@ export class InstancePool {
   /**
    * The Material slots, of those in `materials`, of the records whose world bounding sphere is not
    * outside one of `planes` (`frustumPlanes`), as the GPU cull tests them.
+   * shortcut: a deformed instance counts at its bind-pose bounds, since the posed ones live only on
+   * the GPU; read them back if an image sampled only by a posed-in instance goes missing.
    */
   materialsInside(
     planes: readonly number[],

@@ -11,7 +11,8 @@ import {
   Time,
   world,
 } from "@icicle-engine/core";
-import type { ViewFeature } from "@icicle-engine/gpu";
+import type { FrameFeature, ViewFeature } from "@icicle-engine/gpu";
+import { createDeformer } from "../deform/deformer.ts";
 import {
   createForwardPlus,
   type ForwardPlus as ForwardPlusInstance,
@@ -23,6 +24,7 @@ import { MaterialPassKind } from "../materials/material-pass.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset-residency.ts";
+import { Deformer, extractDeform } from "./deform-extract.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { materialThumbnailer, meshThumbnailer } from "./thumbnail-studio.ts";
@@ -46,8 +48,10 @@ const extractTime: System = system("icicle.forwardPlus.time", { world: world() }
 
 /**
  * The default 3D Render Path `icicle.forwardPlus`: its Shading Models, Material Passes and Render
- * Features, and the Thumbnailers of Meshes and Materials, all Registry Entries. At start it makes the ForwardPlus Resource from every registered
- * Shading Model, feeds its Material Table to the asset residency and draws MeshRenderers from it.
+ * Features, the Deformer's once-a-frame `icicle.deform` and `icicle.deform.bounds`, and the
+ * Thumbnailers of Meshes and Materials, all Registry Entries. At start it makes the ForwardPlus
+ * Resource from every registered Shading Model, feeds its Material Table to the asset residency
+ * and draws MeshRenderers from it, deformed ones from their exclusive regions.
  */
 export const ForwardPlusPlugin: Plugin = definePlugin({
   name: "icicle.forwardPlus",
@@ -70,10 +74,18 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
           world.resource(ForwardPlus)?.features.find((f) => f.id === id) as ViewFeature,
       });
     }
+    for (const [i, id] of ["icicle.deform", "icicle.deform.bounds"].entries()) {
+      app.add(RenderFeatureKind, {
+        id,
+        create: ({ world }) => world.resource(Deformer)?.features[i] as FrameFeature,
+      });
+    }
     app
+      .add(ResourceKind, Deformer)
       .order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.opaque"] })
       .order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] })
-      .addSystems(Extract, [extractTime]);
+      .addSystems(Extract, [extractTime])
+      .addSystems(Extract, [extractDeform], { after: ["icicle.meshRenderer.extract"] });
   },
   async start({ world, registry }) {
     await world.resource(Renderer)?.onSession(({ session, pages, textures }) => {
@@ -88,11 +100,13 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
         pages,
         views: world.resource(RenderViews) as RenderViews,
       });
+      const deformer = createDeformer({ session, geometry: residency.geometry, instances });
       world.insertResource(ForwardPlus, forwardPlus);
-      world.insertResource(
-        MeshExtract,
-        meshExtractTarget(session, residency, forwardPlus.materials, instances),
-      );
+      world.insertResource(Deformer, deformer);
+      world.insertResource(MeshExtract, {
+        ...meshExtractTarget(session, residency, forwardPlus.materials, instances),
+        deformer,
+      });
     });
   },
 });

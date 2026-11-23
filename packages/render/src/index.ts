@@ -1,4 +1,11 @@
 export {
+  createDeformer,
+  type DeformerOptions,
+  type DeformFrame,
+  type DeformPose,
+  deformData,
+} from "./deform/deformer.ts";
+export {
   MaterialAssetKind,
   MeshAssetKind,
   RenderAssetsPlugin,
@@ -30,8 +37,10 @@ export {
   type ViewTargets,
 } from "./extract/camera.ts";
 export type { DebugShape } from "./extract/debug-draw.ts";
+export { Deformer } from "./extract/deform-extract.ts";
 export { ForwardPlus, ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
 export {
+  Deformed,
   MeshExtract,
   type MeshExtractTarget,
   MeshRenderer,
@@ -141,6 +150,7 @@ export {
   type GeometryMesh,
   GeometryPool,
   type GeometryPoolStats,
+  type GeometryRegion,
   type GeometryStreamStats,
   geometryLibrary,
   type MeshData,
