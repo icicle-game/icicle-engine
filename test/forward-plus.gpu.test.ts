@@ -11,12 +11,7 @@ import {
   Transform,
 } from "@icicle-engine/core";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
-import {
-  compareImages,
-  createNodeGpu,
-  expectGolden,
-  type RgbaImage,
-} from "@icicle-engine/host-node";
+import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import { encodeOctahedral } from "@icicle-engine/importers";
 import {
   type CameraView,
@@ -40,8 +35,9 @@ import {
   ToonPlugin,
   unlitShadingModel,
 } from "@icicle-engine/render";
-import { expect, type TestContext, test } from "vitest";
+import { expect, test } from "vitest";
 import { forwardPlusScene, square } from "../packages/render/src/test/forward-plus-scene.ts";
+import { needT2, unsafeGpu } from "./t2-gpu.ts";
 
 type Vec3 = [number, number, number];
 
@@ -399,20 +395,6 @@ test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own no
 
   expect(compareImages(scaled, baked, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
 });
-
-/** The test adapter with Dawn's unsafe APIs on, which reaches T2 where it has multi-draw and a resource table. */
-const unsafeGpu = createNodeGpu({
-  adapter: process.env.ICICLE_GPU === "hardware" ? "hardware" : "software",
-  unsafeApis: true,
-});
-
-/** Skips the test, saying why, unless the unsafe test adapter reaches T2. */
-async function needT2(context: TestContext): Promise<void> {
-  const probe = await createGpuSession(unsafeGpu);
-  const top = probe.tier;
-  probe.device.destroy();
-  context.skip(top !== "T2", `the adapter reaches only ${top}, so T2 cannot run`);
-}
 
 test("the PBR scene renders the same at T2 as at T1", async (context) => {
   await needT2(context);
