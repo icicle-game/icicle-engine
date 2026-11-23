@@ -22,6 +22,7 @@ export {
   type AssetReferrer,
   assetReferences,
   assetReferrers,
+  cascadeRelease,
   unreferencedAssets,
 } from "./asset-referrers.ts";
 export { changeFeed } from "./change-feed.ts";

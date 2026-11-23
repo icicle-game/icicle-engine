@@ -1,6 +1,12 @@
 import type { App } from "./app.ts";
-import { type AssetStore, AssetsResource, assetPath, parseAssetRef } from "./asset.ts";
-import { assetReferrers, unreferencedAssets } from "./asset-referrers.ts";
+import {
+  AssetKindKind,
+  type AssetStore,
+  AssetsResource,
+  assetPath,
+  parseAssetRef,
+} from "./asset.ts";
+import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import {
   IcicleError,
@@ -132,7 +138,19 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     effect: "read",
     params: schema.object({ kind: schema.optional(schema.string()) }),
     result: schema.object({ refs: schema.array(schema.string()) }),
-    handle: ({ kind }, app) => ({ refs: unreferencedAssets(app.world, kind) }),
+    handle({ kind }, app) {
+      const kinds = app.registry
+        .entries(AssetKindKind)
+        .filter((e) => e.enabled)
+        .map((e) => e.id);
+      if (kind !== undefined && !kinds.includes(kind)) {
+        throw new IcicleError("icicle.unknown_name", `No Asset Kind is registered as "${kind}".`, {
+          path: "kind",
+          candidates: closest(kind, kinds),
+        });
+      }
+      return { refs: unreferencedAssets(app.world, kind) };
+    },
   } satisfies InspectionMethod<Params<"asset.unreferenced">, Result<"asset.unreferenced">>,
   {
     id: "asset.changes",
@@ -265,11 +283,15 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.release",
     summary:
-      "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release.",
+      "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release. With cascade, also releases each dependency its data loaded, transitively, that nothing but Assets of this release refers to, and lists the releases it queued.",
     effect: "write",
-    params: schema.object({ ref: schema.string() }),
-    result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
-    handle({ ref }, app) {
+    params: schema.object({ ref: schema.string(), cascade: schema.optional(schema.boolean()) }),
+    result: schema.object({
+      handle: schema.integer(),
+      generation: schema.integer(),
+      released: schema.optional(schema.array(schema.string())),
+    }),
+    handle({ ref, cascade }, app) {
       const store = storeOf(app);
       const refs = store.refs();
       const handle = refs.indexOf(param("ref", () => store.canonical(ref))) + 1;
@@ -283,8 +305,12 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
           },
         );
       }
-      store.release(ref);
-      return { handle, generation: store.info(handle).generation };
+      if (!cascade) {
+        store.release(ref);
+        return { handle, generation: store.info(handle).generation };
+      }
+      const released = cascadeRelease(app.world, ref);
+      return { handle, generation: store.info(handle).generation, released };
     },
   } satisfies InspectionMethod<Params<"asset.release">, Result<"asset.release">>,
   {

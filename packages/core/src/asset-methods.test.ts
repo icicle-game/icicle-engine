@@ -24,6 +24,16 @@ const text: AssetKind<string> = {
   },
 };
 
+/** Lists, a line each, the references of the Assets it loads with it. */
+const list: AssetKind<string[]> = {
+  id: "game.list",
+  decode(bytes, ctx) {
+    const refs = new TextDecoder().decode(bytes).split("\n");
+    for (const ref of refs) ctx.load(ref);
+    return refs;
+  },
+};
+
 async function connect(files: Record<string, string>) {
   const game = definePlugin({
     name: "game",
@@ -31,6 +41,7 @@ async function connect(files: Record<string, string>) {
       app
         .add(ComponentKind, Label)
         .add(AssetKindKind, text)
+        .add(AssetKindKind, list)
         .add(AssetSourceKind, memoryAssetSource("game.files", files))
         .add(AssetSourceKind, memoryAssetSource("game.builtin", { "white.txt": "w" }, "@game/"));
     },
@@ -529,6 +540,13 @@ test("rpc.discover describes the asset methods", async () => {
               "type": "string",
             },
           },
+          {
+            "name": "cascade",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+            },
+          },
         ],
         "result": {
           "name": "result",
@@ -541,6 +559,12 @@ test("rpc.discover describes the asset methods", async () => {
               "handle": {
                 "type": "integer",
               },
+              "released": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
             },
             "required": [
               "handle",
@@ -549,7 +573,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release.",
+        "summary": "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release. With cascade, also releases each dependency its data loaded, transitively, that nothing but Assets of this release refers to, and lists the releases it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -763,6 +787,32 @@ test("asset.release drops an Asset's data at the start of a Step, and asset.chan
   });
 });
 
+test("asset.release with cascade also releases the dependencies nothing else refers to, and lists the releases", async () => {
+  const { app, client } = await connect({
+    "m.list": "game.text:a.txt\ngame.text:b.txt",
+    "a.txt": "a",
+    "b.txt": "b",
+  });
+  await client.call("asset.load", { ref: "game.list:m.list" });
+  await app.assets.settled();
+  app.step(0);
+  app.world.spawn([Label, { text: app.assets.load("game.text:b.txt") }]);
+
+  expect(await client.call("asset.release", { ref: "game.list:m.list", cascade: true })).toEqual({
+    handle: 1,
+    generation: 2,
+    released: ["game.list:m.list", "game.text:a.txt"],
+  });
+  app.step(0);
+  expect(await client.call("asset.changes", { since: 3 })).toEqual({
+    events: [
+      { ref: "game.list:m.list", handle: 1, generation: 2, event: "released" },
+      { ref: "game.text:a.txt", handle: 2, generation: 2, event: "released" },
+    ],
+    cursor: 5,
+  });
+});
+
 test("asset.release fails with icicle.invalid_params for a reference no Asset has", async () => {
   const { client, fail } = await connect({ "a.txt": "hi" });
   await client.call("asset.load", { ref: "game.text:a.txt" });
@@ -809,7 +859,17 @@ test("asset.unreferenced lists the ready Assets nothing refers to, of one kind i
   app.world.spawn([Label, { text: a }]);
 
   expect(await client.call("asset.unreferenced", {})).toEqual({ refs: ["game.text:b.txt"] });
-  expect(await client.call("asset.unreferenced", { kind: "game.other" })).toEqual({ refs: [] });
+  expect(await client.call("asset.unreferenced", { kind: "game.list" })).toEqual({ refs: [] });
+});
+
+test("asset.unreferenced fails with icicle.unknown_name for a kind no Asset Kind is registered as", async () => {
+  const { fail } = await connect({});
+  expect(await fail("asset.unreferenced", { kind: "game.txt" })).toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "kind",
+    message: 'No Asset Kind is registered as "game.txt".',
+    candidates: ["game.text"],
+  });
 });
 
 test("asset.info tells a reload still in flight from the result it will replace, by generation", async () => {
