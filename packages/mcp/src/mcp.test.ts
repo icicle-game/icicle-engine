@@ -1,18 +1,22 @@
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type Serving, serve } from "@icicle-engine/host-node";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { afterEach, expect, onTestFinished, test } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+
+// Each icicle-mcp is a child process that loads the engine: seconds apiece on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
 const project = fileURLToPath(new URL("./test/project", import.meta.url));
 
-let client: Client | undefined;
+const clients: Client[] = [];
 afterEach(async () => {
-  await client?.close();
-  client = undefined;
+  await Promise.all(clients.splice(0).map((c) => c.close()));
 });
 
 /** Starts `icicle-mcp <project> ...flags` as an MCP client would, and connects to it. */
@@ -21,10 +25,11 @@ const connect = (era: "2026-07-28" | "legacy", ...flags: string[]): Promise<Clie
 
 /** Starts `icicle-mcp ...args` as an MCP client would, and connects to it. */
 async function start(era: "2026-07-28" | "legacy", args: string[]): Promise<Client> {
-  client = new Client(
+  const client = new Client(
     { name: "test", version: "0.0.0" },
     era === "legacy" ? {} : { versionNegotiation: { mode: { pin: era } } },
   );
+  clients.push(client);
   await client.connect(
     new StdioClientTransport({ command: process.execPath, args: [bin, ...args] }),
   );
@@ -226,6 +231,41 @@ test("--read-only with --url rejects write and control methods before they reach
   }
   expect(textOf(await call("world.query", { with: [] }))).toMatchObject({ total: 0 });
   expect(textOf(await call("app.info"))).toMatchObject({ paused: true });
+});
+
+test("with --url, a call fails with icicle.disconnected once the App is gone", async () => {
+  const served = await servedApp();
+  const url = served.url as string;
+  const mcp = await start("2026-07-28", ["--url", url]);
+  const info = () => mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
+  expect((await info()).isError).toBeFalsy();
+  await served.close();
+  const gone = await info();
+  expect(gone.isError).toBe(true);
+  expect(textOf(gone)).toMatchObject({
+    kind: "icicle.disconnected",
+    message: expect.stringContaining(url),
+  });
+});
+
+test("with --url, a call fails with icicle.disconnected when the connection drops before the answer, or no App answers", async () => {
+  // At /drop, an endpoint that takes the request and closes the connection without an answer;
+  // elsewhere, a web page instead of an App.
+  const other = createServer((request, response) =>
+    request.url === "/drop" ? request.socket.destroy() : response.end("<!doctype html>"),
+  );
+  await new Promise<void>((listening) => other.listen(0, "127.0.0.1", listening));
+  onTestFinished(() => void other.close());
+  const { port } = other.address() as AddressInfo;
+  for (const path of ["/drop", "/"]) {
+    const elsewhere = await start("2026-07-28", ["--url", `http://127.0.0.1:${port}${path}`]);
+    const call = await elsewhere.callTool({
+      name: "icicle_call",
+      arguments: { method: "app.info" },
+    });
+    expect(call.isError).toBe(true);
+    expect(textOf(call)).toMatchObject({ kind: "icicle.disconnected" });
+  }
 });
 
 test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {

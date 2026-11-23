@@ -92,11 +92,25 @@ function readOnlyClient(client: InspectionClient): InspectionClient {
   };
 }
 
-/** The App at `url`, called by HTTP POST. */
+/**
+ * The App at `url`, called by HTTP POST. A call fails with `icicle.disconnected` when nothing
+ * answers there, the connection drops before the answer, or what answers is not an App.
+ */
 function overHttp(url: string): InspectionClient {
+  const hint =
+    "Check that the dev server, the Editor or icicle serve --http still serves the App at this url.";
   return createInspectionClient(async (message) => {
-    const response = await fetch(url, { method: "POST", body: message });
-    return response.text();
+    const response = await fetch(url, { method: "POST", body: message }).catch((e: Error) => {
+      const cause = (e.cause as Error | undefined)?.message ?? e.message;
+      throw new IcicleError("icicle.disconnected", `Lost the App at ${url}: ${cause}`, { hint });
+    });
+    // The Relay answers its own errors, like icicle.timeout, as JSON-RPC with an error status.
+    const text = await response.text();
+    try {
+      if ("jsonrpc" in JSON.parse(text)) return text;
+    } catch {}
+    const answer = `${response.status} ${text.slice(0, 200)}`;
+    throw new IcicleError("icicle.disconnected", `No App answers at ${url}: ${answer}`, { hint });
   });
 }
 
