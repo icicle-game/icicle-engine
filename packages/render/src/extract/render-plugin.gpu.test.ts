@@ -14,7 +14,7 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import type { RenderFeature } from "@icicle-engine/gpu";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { camera3d } from "./camera.ts";
 import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
@@ -370,6 +370,41 @@ test("render.set_window_size resizes the window from the next frame: viewports, 
   expect(view?.projection[0]).toBeCloseTo(2.4142136, 5);
   expect(view?.projection[5]).toBeCloseTo(2.4142136, 5);
   expect(await client.call("render.screenshot", {})).toMatchObject({ width: 3, height: 3 });
+  await app.dispose();
+});
+
+test("render.set_enabled false stops rendering: Steps submit no GPU work, icicle.render.frames stays, screenshots and picks say why; true renders again from the next Step", async () => {
+  const { app, written, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  const frames = async () =>
+    (await client.call("perf.read", { names: ["icicle.render.frames"] })).counters[
+      "icicle.render.frames"
+    ];
+  app.step(1 / 60);
+  app.step(1 / 60);
+  expect(await frames()).toBe(2);
+  const queue = app.world.resource(Renderer)?.session.device.queue as GPUQueue;
+  const submit = vi.spyOn(queue, "submit");
+
+  expect(await client.call("render.set_enabled", { enabled: false })).toEqual({});
+  app.step(1 / 60);
+  app.step(1 / 60);
+
+  expect(submit).not.toHaveBeenCalled();
+  expect(await frames()).toBe(2);
+  const disabled = { kind: "icicle.bad_state", message: "Rendering is disabled." };
+  await expect(client.call("render.screenshot", {})).rejects.toMatchObject(disabled);
+  await expect(client.call("render.pick", { x: 0, y: 0 })).rejects.toMatchObject(disabled);
+  expect(submit).not.toHaveBeenCalled();
+
+  expect(await client.call("render.set_enabled", { enabled: true })).toEqual({});
+  app.step(1 / 60);
+  expect(await frames()).toBe(3);
+  const frame = app.world.resource(Time).frame;
+  const shot = await client.call("render.screenshot", { path: "out/again.png" });
+  expect(shot).toMatchObject({ frame, likelyBlank: false });
+  const lit = [Math.round((frame / 10) * 255), 128, 0, 255];
+  expect([...(written.get("out/again.png")?.data ?? [])].slice(0, 4)).toEqual(lit);
   await app.dispose();
 });
 

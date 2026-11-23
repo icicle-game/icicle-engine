@@ -4,17 +4,44 @@ import {
   type AppMode,
   createApp,
   createInspectionClient,
+  definePlugin,
   type Host,
   type HostApp,
   hostMethods,
+  InspectionMethodKind,
   InspectionPlugin,
+  inspectionMethod,
   type Send,
+  schema,
   serveHost,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
 import { appSessions } from "./app-sessions.ts";
+
+/** Whether each App renders, as `render.set_enabled` last left it. */
+const rendering = new WeakMap<App, boolean>();
+
+/** Stands in for RenderPlugin's `render.set_enabled`. */
+const RenderSwitch = definePlugin({
+  name: "icicle.test_render_switch",
+  build: (app) =>
+    void app.add(
+      InspectionMethodKind,
+      inspectionMethod({
+        id: "render.set_enabled",
+        summary: "Stops or restarts rendering.",
+        effect: "control",
+        params: schema.object({ enabled: schema.boolean() }),
+        result: schema.object({}),
+        handle: ({ enabled }, app) => {
+          rendering.set(app, enabled);
+          return {};
+        },
+      }),
+    ),
+});
 
 /** A Host with a Project whose start Scene holds the Entity `crate`, like the Page Bridge's. */
 async function fakeHost() {
@@ -34,7 +61,11 @@ async function fakeHost() {
   let broken = false;
   const build = async (mode: AppMode) => {
     if (broken) throw new Error("broken build");
-    const app = createApp({ plugins: [InspectionPlugin, TransformPlugin], host, mode });
+    const app = createApp({
+      plugins: [InspectionPlugin, TransformPlugin, RenderSwitch],
+      host,
+      mode,
+    });
     await app.start();
     return app;
   };
@@ -137,6 +168,11 @@ async function fakeHost() {
       broken = now;
     },
     stick: (appId: string) => void stuck.add(appId),
+    /** Whether `appId` renders; true unless `render.set_enabled` said otherwise. */
+    renders: (appId: string) => {
+      const built = apps.get(appId);
+      return built ? (rendering.get(built.app) ?? true) : undefined;
+    },
   };
 }
 
@@ -244,4 +280,20 @@ test("when a rebuild fails, the Session stays on the old build and the App's las
   expect(sessions.session.value).toBe(first);
   await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
   await expect.poll(() => names(sessions)).toContain("lamp");
+});
+
+test("the hidden Edit App stops rendering during Play, also on a rebuild then, and renders again on Stop", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  expect(host.renders("edit")).toBe(true);
+
+  await sessions.play();
+  await expect.poll(() => host.renders("edit")).toBe(false);
+  expect(host.renders("play")).toBe(true);
+  await host.agent().call("host.rebuild_app", { appId: "edit" });
+  await expect.poll(() => host.renders("edit")).toBe(false);
+
+  await sessions.stop();
+  await expect.poll(() => host.renders("edit")).toBe(true);
 });

@@ -671,6 +671,13 @@ const hostApps = async () => (await relayCall("/__icicle/rpc", "host.apps")) as 
 const editApp = async () => (await hostApps()).find((a) => a.appId === "edit") as HostApp;
 const frameOfPlay = async () =>
   ((await relayCall(playRpc, "world.hash")) as { frame: number }).frame;
+/** How many frames the Edit App has rendered. */
+const framesOfEdit = async () =>
+  (
+    (await relayCall(editRpc, "perf.read", { names: ["icicle.render.frames"] })) as {
+      counters: Record<string, number>;
+    }
+  ).counters["icicle.render.frames"];
 /** The window's View as an agent reads it: where the editor camera, if any, looks from. */
 const windowView = async () =>
   (
@@ -694,7 +701,7 @@ const untilStopped = () =>
     .poll(async () => (await hostApps()).map((a) => a.appId), { interval: 20 })
     .toEqual(["edit"]);
 
-test("Run plays the Edit World in a Play App where a rigid body falls; after Stop the Edit App's World Hash is as before", async () => {
+test("Run plays the Edit World in a Play App where a rigid body falls while the hidden Edit App renders nothing; after Stop the Edit App renders again, its World Hash as before", async () => {
   await relayCall(editRpc, "world.spawn_entity", {
     components: {
       "icicle.Transform": { translation: [0, 3, 0] },
@@ -706,9 +713,11 @@ test("Run plays the Edit World in a Play App where a rigid body falls; after Sto
   const before = await relayCall(editRpc, "world.hash");
 
   await toolbarButton("Run").click();
-  // On SwiftShader the Play App starts in 2–5 s, and the GPU process, drawing it and the hidden
-  // Edit App, gives it 8–17 frames a second.
+  // On SwiftShader the Play App starts in 2–5 s.
+  await expect.poll(frameOfPlay, { timeout: 20_000 }).toBeGreaterThanOrEqual(30);
+  const rendered = await framesOfEdit();
   await expect.poll(frameOfPlay, { timeout: 20_000 }).toBeGreaterThanOrEqual(60);
+  expect(await framesOfEdit()).toBe(rendered);
   const { components } = (await relayCall(playRpc, "world.get_components", { entity: "box" })) as {
     components: Record<string, { translation: number[] }>;
   };
@@ -719,6 +728,7 @@ test("Run plays the Edit World in a Play App where a rigid body falls; after Sto
 
   await toolbarButton("Stop").click();
   await untilStopped();
+  await expect.poll(framesOfEdit).toBeGreaterThan(rendered as number);
   expect(await relayCall(editRpc, "world.hash")).toEqual(before);
 });
 
