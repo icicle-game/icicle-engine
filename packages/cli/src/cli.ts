@@ -171,6 +171,7 @@ async function run(args: string[], io: Io): Promise<number> {
       golden: { type: "string" },
       tolerance: { type: "string" },
       "expect-hash": { type: "string" },
+      "hash-every": { type: "string" },
       save: { type: "string" },
       executor: { type: "string" },
       threads: { type: "string" },
@@ -180,6 +181,8 @@ async function run(args: string[], io: Io): Promise<number> {
     },
   });
   const gpu = oneOf("gpu", values.gpu, ["lavapipe", "hardware"]);
+  const hashEvery = integer("hash-every", values["hash-every"]);
+  if (hashEvery === 0) throw usage("--hash-every must be at least 1.");
   const options = defined<RunOptions>({
     ...appInputs(values, positionals),
     scene: values.scene,
@@ -193,6 +196,7 @@ async function run(args: string[], io: Io): Promise<number> {
     golden: values.golden,
     tolerance: values.tolerance === undefined ? undefined : tolerance(values.tolerance),
     expectHash: values["expect-hash"],
+    hashEvery,
     save: values.save,
     ...executorFlags(values),
     gpu: gpu && (gpu === "lavapipe" ? "software" : "hardware"),

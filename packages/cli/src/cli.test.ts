@@ -132,6 +132,19 @@ test("an end Scene saved after Entities were spawned and despawned loads back in
   expect(JSON.parse(stdout).worldHash).toBe(worldHash);
 });
 
+test("--hash-every N lists the World Hash of every N-th frame in the Run Result, which has none without it", async () => {
+  const run = async (...args: string[]) =>
+    JSON.parse((await icicle("run", game, "--out", dir, ...args)).stdout);
+  expect(await run("--frames", "4")).not.toHaveProperty("hashes");
+  const { exitCode, hashes, worldHash } = await run("--frames", "4", "--hash-every", "2");
+  expect(exitCode).toBe(0);
+  expect(hashes.map((h: { frame: number }) => h.frame)).toEqual([0, 2, 4]);
+  expect(new Set(hashes.map((h: { hash: string }) => h.hash)).size).toBe(3);
+  expect(hashes[1].hash).toBe((await run("--frames", "2")).worldHash);
+  expect(hashes[2].hash).toBe(worldHash);
+  expect(await run("--hash-every", "0")).toMatchObject({ exitCode: 2 });
+});
+
 test("--log writes the JSONL log to a file and --report copies the Run Result to one", async () => {
   const log = join(dir, "run.jsonl");
   const report = join(dir, "result.json");

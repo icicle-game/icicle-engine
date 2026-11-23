@@ -76,6 +76,8 @@ export interface RunOptions {
   readonly tolerance?: Tolerance;
   /** The World Hash the run must end with. */
   readonly expectHash?: string;
+  /** Records the World Hash of every N-th frame, from frame 0, in the Run Result's `hashes`. */
+  readonly hashEvery?: number;
   /** Where to write the end Scene. */
   readonly save?: string;
   /** Receives each log record as one JSON line; stderr by default. */
@@ -98,6 +100,8 @@ export interface RunResult {
   readonly frames: number;
   /** Null when the run stopped on an error before its end. */
   readonly worldHash: string | null;
+  /** With `hashEvery`: the World Hash of each N-th frame, after that frame's Run Script calls. */
+  readonly hashes?: readonly { frame: number; hash: string }[];
   readonly uncovered: readonly string[];
   /** Successful shots: what `render.screenshot` returned, and the Golden Image comparison. */
   readonly shots: readonly (Record<string, unknown> & { golden?: GoldenResult })[];
@@ -295,6 +299,12 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     }
   };
   let end: { hash: string; uncovered: readonly string[] } | undefined;
+  const hashes: { frame: number; hash: string }[] = [];
+  const every = options.hashEvery;
+  const record = () => {
+    if (every && frame % every === 0)
+      hashes.push({ frame, hash: worldHash((app as App).world).hash });
+  };
   let perf: RunResult["perf"] = null;
   try {
     const script = options.script
@@ -318,6 +328,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     // Copies the log out after every Step, so it streams and never overflows.
     const stepping: App = Object.assign(Object.create(app), {
       step(dt: number) {
+        record();
         (app as App).step(dt);
         frame++;
         flushLog();
@@ -345,6 +356,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
         ));
       shots.push(golden ? { ...result, golden } : result);
     }
+    record();
     end = worldHash(app.world);
     if (options.expectHash !== undefined) {
       const ok = end.hash === options.expectHash;
@@ -378,6 +390,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     dt,
     frames: frame,
     worldHash: end?.hash ?? null,
+    ...(every !== undefined && { hashes }),
     uncovered: end?.uncovered ?? [],
     shots,
     expects,
