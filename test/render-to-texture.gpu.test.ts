@@ -19,6 +19,7 @@ import {
   camera2d,
   camera3d,
   encodeBakedMesh,
+  ForwardPlus,
   MeshRenderer,
   Renderer,
   RenderPlugins,
@@ -42,6 +43,17 @@ const files: Record<string, Uint8Array> = {
   "monitor.material.json": json({
     shadingModel: "icicle.unlit@1",
     params: { baseColorTexture: "icicle.image:7" },
+  }),
+  "ground.mesh": encodeBakedMesh(quad("icicle.material:ground.material.json")),
+  "ground.material.json": json({
+    shadingModel: "icicle.pbr@1",
+    params: { metallicFactor: 0 },
+  }),
+  "caster.mesh": encodeBakedMesh(quad("icicle.material:caster.material.json")),
+  "caster.material.json": json({
+    shadingModel: "icicle.unlit@1",
+    params: { baseColorTexture: "icicle.image:7" },
+    renderState: { alphaMode: "mask" },
   }),
 };
 
@@ -257,4 +269,64 @@ test("a Sprite, and a Sprite whose 2D Material does, sample the image another Vi
   expect(passes[copies]).toMatchObject({ culled: null });
   expect([copies >= 0, copies < samples]).toEqual([true, true]);
   await app.dispose();
+});
+
+/**
+ * A window looking down at a ground lit from up and to the left, and an alpha-masked quad up and to
+ * the left of what the window sees whose shadow falls in it: its Material samples image 7, where an
+ * orange quad shows up on nothing in the last frame. With `hidden`, a quad under the ground samples
+ * the image too.
+ */
+async function shadowScene(hidden: boolean) {
+  const booted = await boot();
+  const { world, assets } = booted.app;
+  const far = 1000;
+  const forwardPlus = world.resource(ForwardPlus) as ForwardPlus;
+  forwardPlus.lighting = { ...forwardPlus.lighting, sunDirection: [-1, 0, 1] };
+  world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
+    Transform,
+    { translation: [0, 0, 3] },
+  ]);
+  world.spawn(
+    ...camera3d({ target: "image", image: 7, width: 48, height: 32, clearColor: [0, 0, 0, 0] }),
+    [Transform, { translation: [far, 0, 3] }],
+  );
+  const orange = world.spawn(
+    [MeshRenderer, { mesh: assets.load("icicle.mesh:orange.mesh") }],
+    [Transform, { translation: [far + 100, 0, 0] }],
+  );
+  world.spawn(
+    [MeshRenderer, { mesh: assets.load("icicle.mesh:ground.mesh") }],
+    [Transform, { scale: [3, 3, 3] }],
+  );
+  world.spawn(
+    [MeshRenderer, { mesh: assets.load("icicle.mesh:caster.mesh") }],
+    [Transform, { translation: [-2, 0, 1.5], scale: [0.6, 0.6, 0.6] }],
+  );
+  if (hidden) {
+    world.spawn(
+      [MeshRenderer, { mesh: assets.load("icicle.mesh:monitor.mesh") }],
+      [Transform, { translation: [0, 0, -1] }],
+    );
+  }
+  await booted.settle();
+  // The quad comes into the image, and the shadow must show it in the same frame.
+  world.insert(orange, Transform, { translation: [far - 1, 0.5, 0], scale: [0.4, 0.4, 0.4] });
+  booted.app.step(1 / 60);
+  return booted;
+}
+
+test("an alpha-masked shadow caster outside the camera frustum casts the image of the same frame", async () => {
+  const goldenShadow = fileURLToPath(
+    new URL("golden/render-to-texture-shadow.png", import.meta.url),
+  );
+  const alone = await shadowScene(false);
+  expect((await expectGolden(await alone.shot(), goldenShadow)).status).toMatch(
+    /^(match|updated)$/,
+  );
+  await alone.app.dispose();
+  // A quad that samples the image from inside the frustum, under the ground, changes nothing.
+  const seen = await shadowScene(true);
+  expect((await expectGolden(await seen.shot(), goldenShadow)).status).toBe("match");
+  await seen.app.dispose();
 });
