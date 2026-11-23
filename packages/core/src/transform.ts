@@ -117,61 +117,68 @@ export function placeSubtree(
   hierarchy: Hierarchy,
   parent?: readonly number[],
 ): void {
-  const row = nodes.get(e);
-  if (!row) return;
-  row[1].matrix = globalMatrix(row[0], parent);
-  // Children compose with the stored f32 matrix, as propagation does.
-  const matrix = row[1].matrix;
-  for (const child of hierarchy.children(e)) placeSubtree(child, nodes, hierarchy, matrix);
+  const stack = [{ entity: e, parent }];
+  while (stack.length > 0) {
+    const next = stack.pop() as (typeof stack)[number];
+    const row = nodes.get(next.entity);
+    if (!row) continue;
+    row[1].matrix = globalMatrix(row[0], next.parent);
+    // Children compose with the stored f32 matrix, as propagation does.
+    const matrix = row[1].matrix;
+    for (const entity of hierarchy.children(next.entity)) stack.push({ entity, parent: matrix });
+  }
 }
 
 const propagate: System = system(
   "icicle.transform.propagate",
   {
+    candidates: query([opt(ChildOf)], { with: [Transform, GlobalTransform] }),
     // Only `get` reaches this write Query, so only the Chunks of placed Entities count as changed.
     transforms: query([read(Transform), write(GlobalTransform)]),
-    nodes: query([read(GlobalTransform), opt(ChildOf)], { with: [Transform] }),
-    moved: query([read(Transform)], { changed: [Transform] }),
-    reparented: query([read(ChildOf)], { with: [Transform], changed: [ChildOf] }),
+    nodes: query([read(GlobalTransform)], { with: [Transform] }),
+    moved: query([], { changed: [Transform] }),
+    reparented: query([], { changed: [ChildOf] }),
     // An Entity that lost its Transform keeps its GlobalTransform, freshly copied on the move.
-    orphaning: query([read(GlobalTransform)], { without: [Transform], changed: [GlobalTransform] }),
+    orphaning: query([], { without: [Transform], changed: [GlobalTransform] }),
     hierarchy: hierarchy(),
   },
-  ({ transforms, nodes, moved, reparented, orphaning, hierarchy }) => {
-    // Children compose with the parent's stored f32 matrix, so a subtree recomputed later agrees.
-    const place = (e: Entity, parent?: readonly number[]): void => {
-      const row = transforms.get(e);
-      if (!row) return;
-      const [t, g] = row;
-      g.matrix = globalMatrix(t, parent);
-      const matrix = g.matrix;
-      for (const child of hierarchy.children(e)) place(child, matrix);
-    };
-    // The parent when it has a Transform; otherwise e is a root.
-    const parentOf = (e: Entity): Entity | undefined => {
-      const parent = nodes.get(e)?.[1]?.parent;
-      return parent !== undefined && nodes.get(parent) ? parent : undefined;
-    };
-    const dirty = new Set<Entity>();
-    for (const q of [moved, reparented]) {
-      for (const chunk of q.chunks()) {
-        for (let i = 0; i < chunk.length; i++) dirty.add(chunk.entities[i] as Entity);
+  ({ candidates, transforms, nodes, moved, reparented, orphaning, hierarchy }) => {
+    if ([moved, reparented, orphaning].every((q) => q.chunks()[Symbol.iterator]().next().done))
+      return;
+
+    // Each Slice owns the disjoint subtrees rooted in its Chunk. Rows written outside it can share
+    // a GlobalTransform column, but all Slices stamp that column with the same tick.
+    const stack: { entity: Entity; parent?: readonly number[]; dirty: boolean }[] = [];
+    candidates.forEach((childOf, root) => {
+      const parent = childOf?.parent;
+      if (parent !== undefined && nodes.get(parent)) return;
+      stack.push({ entity: root, dirty: parent !== undefined && !!orphaning.get(parent) });
+      while (stack.length > 0) {
+        const next = stack.pop() as (typeof stack)[number];
+        const dirty =
+          next.dirty ||
+          moved.get(next.entity) !== undefined ||
+          reparented.get(next.entity) !== undefined;
+        const children = hierarchy.children(next.entity);
+        let matrix: readonly number[];
+        if (dirty) {
+          const row = transforms.get(next.entity);
+          if (!row) continue;
+          const [t, g] = row;
+          g.matrix = globalMatrix(t, next.parent);
+          // Compose children with stored f32 values, just as when only the children are dirty.
+          matrix = g.matrix;
+        } else {
+          if (children.length === 0) continue;
+          const row = nodes.get(next.entity);
+          if (!row) continue;
+          matrix = row[0].matrix;
+        }
+        for (const entity of children) stack.push({ entity, parent: matrix, dirty });
       }
-    }
-    for (const chunk of orphaning.chunks()) {
-      for (let i = 0; i < chunk.length; i++) {
-        for (const child of hierarchy.children(chunk.entities[i] as Entity)) dirty.add(child);
-      }
-    }
-    // Place each subtree once, from its topmost dirty Entity.
-    for (const e of dirty) {
-      const parent = parentOf(e);
-      let a = parent;
-      while (a !== undefined && !dirty.has(a)) a = parentOf(a);
-      if (a === undefined)
-        place(e, parent === undefined ? undefined : nodes.get(parent)?.[0].matrix);
-    }
+    });
   },
+  { parallel: "candidates", slicePartitions: 8 },
 );
 
 /**

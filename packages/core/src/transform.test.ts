@@ -77,6 +77,58 @@ test("a child of an Entity without a Transform is placed as a root", async () =>
   expect(rows(app, e)).toEqual([1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3]);
 });
 
+test("GlobalTransforms reach the end of a 100,000-Entity Hierarchy", async () => {
+  const app = await started();
+  const { world } = app;
+  const root = world.spawn([Transform, { translation: [1, 0, 0] }]);
+  let tail = root;
+  for (let depth = 1; depth < 100_000; depth++) {
+    tail = world.spawn([Transform, { translation: [1, 0, 0] }], [ChildOf, { parent: tail }]);
+  }
+
+  app.step(0);
+  expect(rows(app, tail)?.[3]).toBe(100_000);
+
+  world.insert(root, Transform, { translation: [2, 0, 0] });
+  app.step(0);
+  expect(rows(app, tail)?.[3]).toBe(100_001);
+});
+
+test("many Transform roots in one Chunk give propagation more than one Slice", async () => {
+  let slices = 0;
+  const app = createApp({
+    plugins: [TransformPlugin],
+    executor: (ctx) => ({
+      ...ctx.single(),
+      run(schedule) {
+        const run = ctx.begin(schedule);
+        for (const system of run.systems) {
+          const count = system.start();
+          if (system.id === "icicle.transform.propagate") slices = count;
+          system.runSlices(0, count);
+          system.finish();
+        }
+        run.end();
+      },
+    }),
+  });
+  await app.start();
+  const roots = Array.from({ length: 100 }, () =>
+    app.world.spawn([Transform, { translation: [1, 0, 0] }]),
+  );
+
+  app.step(0);
+
+  expect(slices).toBeGreaterThanOrEqual(3);
+  expect(
+    app
+      .scheduleReport()
+      .schedules.flatMap((schedule) => schedule.systems)
+      .find((system) => system.id === "icicle.transform.propagate"),
+  ).toMatchObject({ slicePartitions: 8, pinned: false });
+  expect(roots.map((root) => rows(app, root)?.[3])).toEqual(roots.map(() => 1));
+});
+
 test("Systems after the icicle.transform Set in postUpdate see this Step's GlobalTransforms", async () => {
   const seen: number[][] = [];
   const late = definePlugin({

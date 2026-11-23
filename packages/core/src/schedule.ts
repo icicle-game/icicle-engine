@@ -210,6 +210,9 @@ export function buildSchedules(
         ...access,
         edit,
         ...(entry.value.parallel !== undefined && { parallel: entry.value.parallel }),
+        ...(entry.value.slicePartitions !== undefined && {
+          slicePartitions: entry.value.slicePartitions,
+        }),
       })),
       conflicts: pairs,
       ambiguities: ambiguous,
@@ -220,10 +223,23 @@ export function buildSchedules(
 }
 
 /** Why a sliced System cannot be sliced; undefined when it can, or is not sliced. */
-function slicingProblem({ id, params, parallel }: System): string | undefined {
+function slicingProblem({ id, params, parallel, slicePartitions }: System): string | undefined {
+  if (
+    slicePartitions !== undefined &&
+    (parallel === undefined || !Number.isSafeInteger(slicePartitions) || slicePartitions < 1)
+  ) {
+    return `System "${id}" must specify a sliced Query and a positive integer for its partition count.`;
+  }
   if (parallel === undefined) return undefined;
   if (!(params[parallel] && "terms" in params[parallel])) {
     return `System "${id}" is sliced by "${parallel}", which is not one of its Query parameters.`;
+  }
+  if (
+    slicePartitions &&
+    slicePartitions > 1 &&
+    params[parallel].terms.some((t) => t.component.object)
+  ) {
+    return `System "${id}" partitions a Query that accesses an Object Component.`;
   }
   const rule =
     "slices may run at once, so it may write only through its Queries, Commands and Messages";

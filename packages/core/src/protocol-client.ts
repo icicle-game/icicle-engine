@@ -541,6 +541,8 @@ export interface ScheduleReport {
       readonly edit: "run" | "skip";
       /** The Query parameter a sliced System is sliced by. */
       readonly parallel?: string;
+      /** Maximum number of row ranges per Chunk for the sliced Query, one when omitted. */
+      readonly slicePartitions?: number;
     }[];
     /** Pairs of enabled Systems whose Access conflicts; they run one after the other in linear order. */
     readonly conflicts: readonly (readonly [string, string])[];
