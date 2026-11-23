@@ -1,14 +1,20 @@
 import {
   type AppOptions,
   createApp,
+  type ExecutorFactory,
   type Host,
   importPlugin,
+  query,
+  read,
+  type SystemRun,
   serveTaskWorker,
+  type TaskPoolRunner,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { FaultKind, TaskFault } from "./fixtures/faults.ts";
 import { Crossings } from "./fixtures/swarm.ts";
+import { Where } from "./fixtures/where.ts";
 import { nodeHost } from "./node-host.ts";
 
 const swarm = {
@@ -139,6 +145,147 @@ test("a Task Pool Worker that dies after finishing its slices fails only the nex
     app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
     expect(() => app.step(1 / 60)).toThrow(
       'System "faults.task" failed: Task Pool Worker 1 died: it exited after its task',
+    );
+  } finally {
+    await app.dispose();
+  }
+});
+
+/** A third-party Executor written from scratch: back to front as conflicts allow, each sliced, unpinned System Run on the App's Task Pool. */
+const pooled: ExecutorFactory = (ctx) => {
+  const pool = ctx.taskPool();
+  return {
+    kind: "test.pooled",
+    run(schedule) {
+      const s = ctx.begin(schedule);
+      const done = new Set<number>();
+      while (done.size < s.systems.length) {
+        for (let i = s.systems.length - 1; i >= 0; i--) {
+          const r = s.systems[i] as SystemRun;
+          if (done.has(i) || !r.after.every((j) => done.has(j))) continue;
+          if (r.sliced && !r.access.pinned) {
+            r.start();
+            pool.run(r);
+            r.finish();
+          } else r.run();
+          done.add(i);
+        }
+      }
+      s.end();
+    },
+    start: async () => {},
+    dispose() {},
+  };
+};
+
+const where = {
+  module: new URL("./fixtures/where.ts", import.meta.url).href,
+  export: "WherePlugin",
+};
+
+/** Steps an App of `where` with `executor` over 6 Chunks of Entities. */
+async function whereApp(options: Omit<AppOptions, "plugins">) {
+  const app = createApp({ plugins: [await importPlugin(where)], host: nodeHost(), ...options });
+  await app.start();
+  for (let i = 0; i < 6 * 256; i++) app.world.spawn([Where, { thread: 0 }]);
+  return app;
+}
+
+// Four Task Pools, each Worker importing its Plugins, take a few seconds on a two-core runner.
+test("a third-party Executor giving sliced System Runs to the App's Task Pool reaches the Single-Thread Executor's World Hash on 1 and 3 Workers, its Slices running on the Workers", {
+  timeout: 30_000,
+}, async () => {
+  const single = await runSwarm({ executor: "single" });
+  const one = await runSwarm({ host: nodeHost(), executor: pooled, workers: 1 });
+  const three = await runSwarm({ host: nodeHost(), executor: pooled, workers: 3 });
+  expect([one.executor, three.executor]).toEqual(["test.pooled", "test.pooled"]);
+  expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+
+  const threads = async (workers: number) => {
+    const app = await whereApp({ executor: pooled, workers });
+    try {
+      app.step(1 / 60);
+      const seen = new Set<number>();
+      app.world.query(query([read(Where)])).forEach((w) => void seen.add(w.thread));
+      return seen;
+    } finally {
+      await app.dispose();
+    }
+  };
+  const [onOne, onThree] = [await threads(1), await threads(3)];
+  // The main thread is 0.
+  expect([onOne.size, onOne.has(0)]).toEqual([1, false]);
+  expect([onThree.size, onThree.has(0)]).toEqual([3, false]);
+});
+
+test("giving the Task Pool a Pinned, unsliced, unstarted or partly run System Run fails the Step, naming the Executor and the System", {
+  timeout: 10_000,
+}, async () => {
+  let misuse: [string, (r: SystemRun, pool: TaskPoolRunner) => void] = ["", () => {}];
+  const app = await whereApp({
+    executor: (ctx) => {
+      const pool = ctx.taskPool();
+      return {
+        kind: "test.misuse",
+        run(schedule) {
+          const s = ctx.begin(schedule);
+          for (const r of s.systems) {
+            if (r.id === misuse[0]) misuse[1](r, pool);
+            else r.run();
+          }
+          s.end();
+        },
+        start: async () => {},
+        dispose() {},
+      };
+    },
+    workers: 1,
+  });
+  const step = (id: string, how: (r: SystemRun, pool: TaskPoolRunner) => void) => {
+    misuse = [id, how];
+    return () => app.step(1 / 60);
+  };
+  try {
+    const startThenPool = (r: SystemRun, pool: TaskPoolRunner) => {
+      r.start();
+      pool.run(r);
+    };
+    expect(step("where.pinned", startThenPool)).toThrow(
+      'Executor "test.misuse" gave Pinned System "where.pinned" to the Task Pool; it runs only on the App Thread.',
+    );
+    expect(step("where.whole", startThenPool)).toThrow(
+      'Executor "test.misuse" gave System "where.whole", which is not sliced, to the Task Pool.',
+    );
+    expect(step("where.record", (r, pool) => pool.run(r))).toThrow(
+      'Executor "test.misuse" gave System "where.record" to the Task Pool outside its start() and finish().',
+    );
+    expect(
+      step("where.record", (r, pool) => {
+        r.start();
+        r.runSlices(0, 1);
+        pool.run(r);
+      }),
+    ).toThrow(
+      'Executor "test.misuse" gave System "where.record" to the Task Pool after 1 of its Slices ran; the Task Pool runs all of them.',
+    );
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a Task Pool Worker whose thread exits during a third-party Executor's System Run fails the Step, naming the System and the Worker", {
+  timeout: 10_000,
+}, async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "FaultsPlugin",
+  });
+  const app = createApp({ plugins: [faults], host: nodeHost(), executor: pooled, workers: 1 });
+  await app.start();
+  try {
+    app.world.spawn([TaskFault, { kind: FaultKind.exit }]);
+    expect(() => app.step(1 / 60)).toThrow(
+      'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
     );
   } finally {
     await app.dispose();

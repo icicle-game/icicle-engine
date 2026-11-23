@@ -10,9 +10,9 @@ import { ComponentKind, type JsonObject } from "./component.ts";
 import {
   builtInExecutor,
   createScheduleRuns,
-  type Executor,
   type ExecutorContext,
   type ExecutorFactory,
+  type TaskPoolRunner,
 } from "./executor.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf, Hierarchy } from "./hierarchy.ts";
@@ -33,7 +33,12 @@ import {
   type TaskWorker,
 } from "./plugin.ts";
 import type { ExecutorChoice, RegistryReport } from "./protocol-client.ts";
-import { AppBuildError, createRegistryBuilder, type Registry } from "./registry.ts";
+import {
+  AppBuildError,
+  type BuildIssue,
+  createRegistryBuilder,
+  type Registry,
+} from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene.ts";
 import {
@@ -56,7 +61,7 @@ import {
   Update,
 } from "./schedule.ts";
 import { resourceCursor, SystemKind } from "./system.ts";
-import { createTaskPool } from "./task-pool.ts";
+import { createTaskPool, type TaskPool } from "./task-pool.ts";
 import { FixedTime, Rng, Time } from "./time.ts";
 import { createWorld, type World, type WorldData } from "./world.ts";
 
@@ -72,7 +77,7 @@ export interface AppOptions {
    * A factory gives a third-party Executor instead.
    */
   readonly executor?: "auto" | "single" | "parallel" | ExecutorFactory;
-  /** Task Pool Workers of the Parallel Executor; max(1, coreBudget − 2) by default. */
+  /** Workers of the App's Task Pool, when its Executor takes one; max(1, coreBudget − 2) by default. */
   readonly workers?: number;
   /** Plugins to leave out, unless a remaining Plugin requires them. */
   readonly without?: readonly string[];
@@ -202,7 +207,9 @@ export function createApp(options: AppOptions): App {
   const choice = custom ? undefined : chooseExecutor(options, host);
   const { resolution, registry, schedules, report } = assemble(options.plugins, options);
   const parallel = choice?.kind === "parallel";
-  const world = createWorld(registry, { shared: parallel }) as WorldData;
+  // A third-party Executor may take the Task Pool, which needs the World in shared memory.
+  const shared = parallel || (!!custom && parallelIssues("taskPool", options, host).length === 0);
+  const world = createWorld(registry, { shared }) as WorldData;
 
   const appConfig = (resolution.plugins[0] as ResolvedPlugin).config as AppConfig;
   world.insertResource(FixedTime, { step: appConfig.fixedStep, maxSteps: appConfig.maxFixedSteps });
@@ -221,24 +228,41 @@ export function createApp(options: AppOptions): App {
     ms: () => systemMs,
     kind: () => executor.kind,
   });
-  const executorContext: ExecutorContext = {
-    world,
-    begin: runs.begin,
-    single: () => builtInExecutor(executorContext),
-  };
-  const third = custom?.(executorContext);
-
-  const registryReport = makeRegistryReport(
-    registry,
-    resolution.plugins,
-    resolution.backends,
-    choice ?? { kind: (third as Executor).kind, reason: "The App options give it." },
-  );
   const workers = options.workers ?? Math.max(1, host.coreBudget - 2);
   if (!(Number.isInteger(workers) && workers >= 1)) {
     throw new RangeError(`workers must be a whole number >= 1, not ${workers}.`);
   }
-  const pool = parallel
+  let pool: TaskPool | undefined;
+  let poolRunner: TaskPoolRunner | undefined;
+  let built = false;
+  const executorContext: ExecutorContext = {
+    world,
+    begin: runs.begin,
+    single: () => builtInExecutor(executorContext),
+    taskPool() {
+      if (poolRunner) return poolRunner;
+      // The Registry Report, which Task Pool Workers check, gives the Workers, so the pool is fixed at build.
+      if (built) {
+        throw new Error(
+          `Executor "${executor.kind}" took the App's Task Pool after the App was built; take it while the Executor factory runs.`,
+        );
+      }
+      const issues = parallelIssues("taskPool", options, host);
+      if (issues.length > 0) throw new AppBuildError(issues);
+      poolRunner = runs.pool(() => pool as TaskPool, workers);
+      return poolRunner;
+    },
+  };
+  const executor =
+    custom?.(executorContext) ??
+    builtInExecutor(executorContext, parallel ? executorContext.taskPool() : undefined);
+  built = true;
+
+  const registryReport = makeRegistryReport(registry, resolution.plugins, resolution.backends, {
+    ...(choice ?? { kind: executor.kind, reason: "The App options give it." }),
+    ...(poolRunner && { workers }),
+  });
+  pool = poolRunner
     ? createTaskPool(host.spawnTaskWorker?.bind(host) as () => TaskWorker, workers, {
         roots: options.plugins.map((r) => {
           if (typeof r === "string") return r;
@@ -255,7 +279,6 @@ export function createApp(options: AppOptions): App {
         scheduleHash: report.hash,
       })
     : undefined;
-  const executor = third ?? builtInExecutor(executorContext, pool && runs.pool(pool));
   let scheduleMs: Record<string, number> = {};
   const run = (id: string): void => runs.run(executor, id);
 
@@ -355,6 +378,18 @@ export function createApp(options: AppOptions): App {
 function chooseExecutor(options: AppOptions, host: Host): ExecutorChoice {
   const asked = options.executor ?? "auto";
   if (asked === "single") return { kind: "single", reason: "The App options ask for it." };
+  const issues = parallelIssues("parallel", options, host);
+  if (asked === "parallel" && issues.length > 0) throw new AppBuildError(issues);
+  const problem = issues[0]?.message;
+  if (problem) return { kind: "single", reason: problem };
+  return {
+    kind: "parallel",
+    reason: "The Host can share memory and start threads, and every root Plugin is addressed.",
+  };
+}
+
+/** Why a Task Pool cannot run on `host` with these root Plugins; `id` names what asked for it. */
+function parallelIssues(id: string, options: AppOptions, host: Host): BuildIssue[] {
   const hostProblem = !host.sharedMemory
     ? "The Host cannot share memory between threads."
     : !host.canBlock
@@ -367,44 +402,36 @@ function chooseExecutor(options: AppOptions, host: Host): ExecutorChoice {
   const rootProblem =
     looseName &&
     `Root Plugin "${looseName}" is not given by address, so Task Pool Workers cannot rebuild the App.`;
-  if (asked === "parallel" && (hostProblem || rootProblem)) {
-    const issue = (code: string, message: string, plugins: string[], hint: string) => ({
-      code,
-      kind: "executor",
-      id: "parallel",
-      plugins,
-      message,
-      hint,
-    });
-    throw new AppBuildError([
-      ...(hostProblem
-        ? [
-            issue(
-              "executor/unsupported-host",
-              hostProblem,
-              [],
-              "Use the Single-Thread Executor on this Host.",
-            ),
-          ]
-        : []),
-      ...(rootProblem
-        ? [
-            issue(
-              "executor/not-rebuildable",
-              rootProblem,
-              [looseName],
-              "Give each root Plugin as await importPlugin({ module, export, config }), or use the Single-Thread Executor.",
-            ),
-          ]
-        : []),
-    ]);
-  }
-  const problem = hostProblem ?? rootProblem;
-  if (problem) return { kind: "single", reason: problem };
-  return {
-    kind: "parallel",
-    reason: "The Host can share memory and start threads, and every root Plugin is addressed.",
-  };
+  const issue = (code: string, message: string, plugins: string[], hint: string) => ({
+    code,
+    kind: "executor",
+    id,
+    plugins,
+    message,
+    hint,
+  });
+  return [
+    ...(hostProblem
+      ? [
+          issue(
+            "executor/unsupported-host",
+            hostProblem,
+            [],
+            "Use the Single-Thread Executor on this Host.",
+          ),
+        ]
+      : []),
+    ...(rootProblem
+      ? [
+          issue(
+            "executor/not-rebuildable",
+            rootProblem,
+            [looseName],
+            "Give each root Plugin as await importPlugin({ module, export, config }), or use the Single-Thread Executor.",
+          ),
+        ]
+      : []),
+  ];
 }
 
 /** The Registry Report of a built App; a Task Pool Worker rebuilds it to check it got the same Registry. */

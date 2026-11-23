@@ -433,6 +433,8 @@ export interface ExecutorChoice {
   /** `single`, `parallel`, or the kind of a third-party Executor. */
   readonly kind: string;
   readonly reason: string;
+  /** Task Pool Workers; only when the App has a Task Pool. */
+  readonly workers?: number;
 }
 
 export interface ScheduleReport {

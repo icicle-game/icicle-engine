@@ -80,6 +80,7 @@ export type {
   ExecutorFactory,
   ScheduleRun,
   SystemRun,
+  TaskPoolRunner,
 } from "./executor.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {
