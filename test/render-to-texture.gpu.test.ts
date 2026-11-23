@@ -16,11 +16,13 @@ import {
 import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import {
   type BakedMesh,
+  camera2d,
   camera3d,
   encodeBakedMesh,
   MeshRenderer,
   Renderer,
   RenderPlugins,
+  Sprite,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { square } from "../packages/render/src/test/forward-plus-scene.ts";
@@ -56,11 +58,15 @@ interface Scene {
   readonly settle: () => Promise<void>;
 }
 
-/**
- * A 48×32 image of an orange quad on blue, and a window seeing a quad whose Material samples that
- * image.
- */
-async function start(): Promise<Scene> {
+interface Booted {
+  readonly app: App;
+  readonly client: InspectionClient;
+  readonly shot: () => Promise<RgbaImage>;
+  readonly settle: () => Promise<void>;
+}
+
+/** An App with the default render Plugins and `files`, rendering a 96×64 window. */
+async function boot(): Promise<Booted> {
   const written = new Map<string, RgbaImage>();
   const host: Host = {
     sharedMemory: false,
@@ -83,7 +89,31 @@ async function start(): Promise<Scene> {
   });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
-  const { world, assets } = app;
+  return {
+    app,
+    client,
+    async shot() {
+      const { path } = await client.call("render.screenshot", {});
+      return written.get(path) as RgbaImage;
+    },
+    async settle() {
+      for (let i = 0; i < 2; i++) {
+        await app.assets.settled();
+        app.step(1 / 60);
+      }
+      await client.call("render.ready");
+      app.step(1 / 60);
+    },
+  };
+}
+
+/**
+ * A 48×32 image of an orange quad on blue, and a window seeing a quad whose Material samples that
+ * image.
+ */
+async function start(): Promise<Scene> {
+  const booted = await boot();
+  const { world, assets } = booted.app;
   const windowCamera = world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
     Transform,
     { translation: [0, 0, 3] },
@@ -103,24 +133,7 @@ async function start(): Promise<Scene> {
     [MeshRenderer, { mesh: assets.load("icicle.mesh:orange.mesh") }],
     [Transform, { translation: [away - 1, 0.5, 0], scale: [0.4, 0.4, 0.4] }],
   );
-  return {
-    app,
-    client,
-    imageCamera,
-    windowCamera,
-    async shot() {
-      const { path } = await client.call("render.screenshot", {});
-      return written.get(path) as RgbaImage;
-    },
-    async settle() {
-      for (let i = 0; i < 2; i++) {
-        await app.assets.settled();
-        app.step(1 / 60);
-      }
-      await client.call("render.ready");
-      app.step(1 / 60);
-    },
-  };
+  return { ...booted, imageCamera, windowCamera };
 }
 
 const golden = fileURLToPath(new URL("golden/render-to-texture.png", import.meta.url));
@@ -194,5 +207,54 @@ test("a View sampling the image it renders to, or one a later View renders to, f
   expect(() => app.step(1 / 60)).toThrow(
     `View "camera-${imageCamera}" samples image 7 (Texture Handle ${handle}), which it renders to.`,
   );
+  await app.dispose();
+});
+
+test("a Sprite, and a Sprite whose 2D Material does, sample the image another View renders to in the same frame", async () => {
+  const { app, client, shot, settle } = await boot();
+  const { world, assets } = app;
+  // 100 pixels per meter: the window sees 0.96×0.64 m, the image 0.48×0.32 m.
+  const windowCamera = world.spawn(...camera2d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
+    Transform,
+    {},
+  ]);
+  world.spawn(
+    ...camera2d({
+      target: "image",
+      image: 7,
+      width: 48,
+      height: 32,
+      clearColor: [0.1, 0.2, 0.8, 1],
+    }),
+    [Transform, { translation: [away, 0, 0] }],
+  );
+  world.spawn(
+    [Sprite, { color: [1, 0.4, 0, 1], size: [0.16, 0.16] }],
+    [Transform, { translation: [away - 0.12, 0.06, 0] }],
+  );
+  world.spawn(
+    [Sprite, { source: "image", image: 7, size: [0.36, 0.24] }],
+    [Transform, { translation: [-0.22, 0, 0] }],
+  );
+  world.spawn(
+    [
+      Sprite,
+      { material: assets.load("icicle.material:monitor.material.json"), size: [0.36, 0.24] },
+    ],
+    [Transform, { translation: [0.22, 0, 0] }],
+  );
+  await settle();
+
+  const golden2d = fileURLToPath(new URL("golden/render-to-texture-2d.png", import.meta.url));
+  expect((await expectGolden(await shot(), golden2d)).status).toMatch(/^(match|updated)$/);
+  const { passes } = await client.call("render.graph_snapshot");
+  const copies = passes.findIndex((p) => p.id === "image-7/copy");
+  const samples = passes.findIndex(
+    (p) =>
+      p.id === `camera-${windowCamera}/sprites` &&
+      p.accesses.some((a) => a.resource === "image-7/pages" && a.usage === "sampled"),
+  );
+  expect(passes[copies]).toMatchObject({ culled: null });
+  expect([copies >= 0, copies < samples]).toEqual([true, true]);
   await app.dispose();
 });

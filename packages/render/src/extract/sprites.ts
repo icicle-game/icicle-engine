@@ -8,6 +8,7 @@ import {
   definePlugin,
   type Entity,
   Extract,
+  enumOf,
   type Field,
   type Fields,
   GlobalTransform,
@@ -56,10 +57,14 @@ export const Sorting: Component<{ readonly layer: Field<number>; readonly order:
  * A rectangle drawn with a Texture's region. `rect` is the UV rectangle `[x, y, width, height]`
  * within that region; `color` tints it; `size` is in meters, zero meaning the Texture's own size;
  * `anchor` is the pivot within the rectangle, `[0.5, 0.5]` being its center. `flags` bit 0 flips
- * it horizontally and bit 1 vertically. `material` 0 is the default `icicle.unlit`.
+ * it horizontally and bit 1 vertically. `material` 0 is the default `icicle.unlit`. With `source`
+ * `image` it samples the image Cameras render as image number `image` instead of `texture`, and
+ * needs a `size` of its own.
  */
 export const Sprite: Component<{
+  readonly source: Field<"texture" | "image">;
   readonly texture: Field<number>;
+  readonly image: Field<number>;
   readonly rect: Field<Tuple<number, 4>>;
   readonly color: Field<Tuple<number, 4>>;
   readonly size: Field<Tuple<number, 2>>;
@@ -70,7 +75,9 @@ export const Sprite: Component<{
   "icicle.Sprite",
   1,
   {
+    source: enumOf("texture", "image"),
     texture: asset("icicle.texture"),
+    image: u32,
     rect: zeroReadsAs(vec4f, [0, 0, 1, 1]),
     color: zeroReadsAs(vec4f, [1, 1, 1, 1]),
     size: vec2f,
@@ -158,6 +165,8 @@ export interface SpritePool {
   readonly sorted: SortedSprites;
   /** The Texture Handle a Sprite's texture Asset samples through; the Asset Handle itself by default. */
   textureHandle: (texture: number) => number;
+  /** The Texture Handle of an image Cameras render to, by image number; white (0) by default. */
+  imageHandle: (image: number) => number;
   /** The Material Table slot of a Sprite's Material Asset; the Asset Handle itself by default. */
   materialSlot: (material: number) => number;
   /** The Draw Bucket of a Material Table slot, which decides where segments cut. */
@@ -182,6 +191,7 @@ export function spriteSize(
 class Pool implements SpritePool {
   readonly sorted: SortedSprites = new SortedSprites();
   textureHandle: (texture: number) => number = (texture) => texture;
+  imageHandle: (image: number) => number = () => 0;
   materialSlot: (material: number) => number = (material) => material;
   drawBucket: (material: number) => number = () => 0;
   textureSize: (texture: number) => readonly [number, number] = () => [0, 0];
@@ -241,7 +251,10 @@ class Pool implements SpritePool {
     const resolved: Record<string, unknown> = {
       transform,
       size: spriteSize(sprite, this.textureSize),
-      texture: this.textureHandle(sprite.texture),
+      texture:
+        sprite.source === "image"
+          ? this.imageHandle(sprite.image)
+          : this.textureHandle(sprite.texture),
       material,
     };
     for (const [name, field] of Object.entries(spriteRecord)) {

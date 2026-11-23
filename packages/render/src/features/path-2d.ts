@@ -1,4 +1,6 @@
+import { layoutOf } from "@icicle-engine/core";
 import type {
+  Access,
   CachedPipeline,
   GpuSession,
   GraphBuffer,
@@ -7,7 +9,8 @@ import type {
   ViewContext,
 } from "@icicle-engine/gpu";
 import { type CameraView, clipFromWorld } from "../extract/camera.ts";
-import type { SpritePool } from "../extract/sprites.ts";
+import { imageReads } from "../extract/image-targets.ts";
+import { type SpritePool, spriteRecord } from "../extract/sprites.ts";
 import { icicleLibrary, unlitShadingModel } from "../forward-plus/shading-models.ts";
 import { readMaterial } from "../materials/material.ts";
 import type { MaterialPass } from "../materials/material-pass.ts";
@@ -304,7 +307,11 @@ export interface Path2dOptions {
   readonly session: GpuSession;
   /** Its hooks are pointed at the path: Draw Buckets at its Material Table, Texture sizes at `textures`. */
   readonly pool: SpritePool;
-  readonly views: { readonly views: readonly CameraView[] };
+  /** The frame's Views, each feature finding its View here by id, and the images they render to. */
+  readonly views: {
+    readonly views: readonly CameraView[];
+    readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
+  };
   /** Built with `bindGroup: 1`. */
   readonly pages: TexturePages;
   readonly textures: TextureTable;
@@ -317,6 +324,46 @@ export interface Path2d {
   readonly materials: MaterialTable;
   /** Every feature of `icicle.2d` except `icicle.tonemap`, which Render Paths share. */
   readonly features: readonly RenderFeature[];
+}
+
+const { size: recordBytes, offsets: recordOffsets } = layoutOf(spriteRecord);
+const [recordWords, sizeWord, anchorWord, textureWord, materialWord] = [
+  recordBytes,
+  ...["size", "anchor", "texture", "material"].map((name) => recordOffsets[name] as number),
+].map((bytes) => bytes / 4) as [number, number, number, number, number];
+
+/**
+ * Whether the Sprite whose record starts at word `at` is not wholly beyond one clip plane, as
+ * `icicle.sprite.cull` tests it.
+ */
+function spriteInView(f32: Float32Array, at: number, clip: Float32Array): boolean {
+  const m = (i: number) => f32[at + i] as number;
+  const [width, height, ax, ay] = [m(sizeWord), m(sizeWord + 1), m(anchorWord), m(anchorWord + 1)];
+  const below = [true, true, true];
+  const above = [true, true, true];
+  for (const [cx, cy] of [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [1, 1],
+  ] as const) {
+    const [lx, ly] = [(cx - ax) * width, (cy - ay) * height];
+    const world = [0, 4, 8].map((r) => m(r) * lx + m(r + 1) * ly + m(r + 3));
+    const [x, y, z, w] = [0, 1, 2, 3].map(
+      (i) =>
+        (clip[i] as number) * (world[0] as number) +
+        (clip[4 + i] as number) * (world[1] as number) +
+        (clip[8 + i] as number) * (world[2] as number) +
+        (clip[12 + i] as number),
+    ) as [number, number, number, number];
+    [x < -w, y < -w, z < 0].forEach((b, i) => {
+      below[i] &&= b;
+    });
+    [x > w, y > w, z > w].forEach((b, i) => {
+      above[i] &&= b;
+    });
+  }
+  return !below.some(Boolean) && !above.some(Boolean);
 }
 
 /** Byte offset of the segment bases in `icicle.spriteDraws`, after the indirect draws. */
@@ -351,6 +398,7 @@ export function createPath2d({
   materials.add(readMaterial({ shadingModel: "icicle.unlit@1" }, [unlitShadingModel]));
   pool.drawBucket = (material) => materials.drawBucketOf(material, 0) ?? -1;
   pool.textureSize = (texture) => textures.sizeOf(pool.textureHandle(texture));
+  pool.imageHandle = (image) => textures.handleOf(`icicle.image:${image}`);
 
   const libraries = new ShaderLibraries();
   for (const library of [
@@ -471,6 +519,30 @@ export function createPath2d({
       entries: buffers.map((resource, binding) => ({ binding, resource })),
     });
 
+  /** The images the Sprites inside `view` sample, through their texture or their Material. */
+  function sampledImages(view: CameraView): number[] {
+    const images = views.targets?.images;
+    if (!images?.size) return [];
+    const byHandle = new Map(
+      [...images.keys()].map((image) => [textures.handleOf(`icicle.image:${image}`), image]),
+    );
+    const { records } = pool;
+    const f32 = new Float32Array(records.buffer, records.byteOffset, records.length);
+    const clip = clipFromWorld(view);
+    const found = new Set<number>();
+    for (const slot of pool.sorted.slots) {
+      const at = slot * recordWords;
+      const own = byHandle.get(records[at + textureWord] as number);
+      const sampled = [
+        ...(own === undefined ? [] : [own]),
+        ...(materials.images.get(records[at + materialWord] as number) ?? []),
+      ];
+      if (sampled.every((image) => found.has(image)) || !spriteInView(f32, at, clip)) continue;
+      for (const image of sampled) found.add(image);
+    }
+    return [...found];
+  }
+
   const features: RenderFeature[] = [
     {
       id: "icicle.spritePool",
@@ -584,7 +656,10 @@ export function createPath2d({
               [materialBuffer, "storage"],
               [draws, "indirect"],
               ...(tier === "T0" ? [[draws, "uniform"] as const] : []),
-            ],
+              ...imageReads(graph, context.id, sampledImages(view), views, (ref) =>
+                textures.handleOf(ref),
+              ),
+            ] as Access[],
           },
           (pass, resources) => {
             if (culling.some((c) => !c.pipeline)) return;
