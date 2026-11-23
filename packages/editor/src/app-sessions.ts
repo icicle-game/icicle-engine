@@ -162,6 +162,8 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
         inspect.apply(changes).catch(report);
         if (appId === "edit") scene.changed().catch(report);
       });
+      // A change to this build before the subscription is in no feed; the World Hash shows it.
+      if (appId === "edit") await scene.changed();
       await tree.load();
       if (selected !== undefined) await inspect.select(selected);
       if (feeds.get(appId) !== feed) return;

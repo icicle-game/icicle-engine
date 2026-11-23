@@ -63,6 +63,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+// Two runs, one with Task Pool Workers that each load the Game: about 1.6 s of CPU time.
 test("a Game module runs on a Task Pool of the given size to the World Hash it reaches on one thread, and the Run Result names the Executor and its threads", async () => {
   const swarm = fileURLToPath(new URL("./test/game-swarm.ts", import.meta.url));
   const single = await run({ game: swarm, frames: 20, executor: "single" });
@@ -74,7 +75,7 @@ test("a Game module runs on a Task Pool of the given size to the World Hash it r
     executor: "parallel",
     threads: 2,
   });
-});
+}, 30_000);
 
 test("runs N frames from a Scene and reports the Run Result, with the log as JSONL", async () => {
   await writeFile(join(dir, "main.scene.json"), JSON.stringify(scene));

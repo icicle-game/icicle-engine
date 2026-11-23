@@ -19,8 +19,12 @@ async function shown(): Promise<Set<string>> {
 
 /** Waits until the page shows the Game's frame: the left half orange, the right half the clear color. */
 async function drawn(): Promise<void> {
-  await expect.poll(async () => (await shown()).size, { timeout: 10_000 }).toBe(2);
-  expect([...(await shown())]).toContainEqual(expect.stringMatching(/^255,12[78],0$/));
+  // One screenshot per look: on a loaded machine each takes up to 3 s of CPU-starved compositing.
+  const frame = async () => {
+    const colors = [...(await shown())];
+    return { colors: colors.length, orange: colors.some((c) => /^255,12[78],0$/.test(c)) };
+  };
+  await expect.poll(frame, { timeout: 30_000 }).toEqual({ colors: 2, orange: true });
 }
 
 test("host.dispose_app blanks and frees the page's canvas: each later host.create_app draws to it again, also after a rebuild", async () => {

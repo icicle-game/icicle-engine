@@ -60,6 +60,10 @@ const config: ViteUserConfig = defineConfig({
         test: {
           name: "browser",
           include: ["packages/*/src/**/*.browser.test.ts", "test/**/*.browser.test.ts"],
+          // Tests build Apps in Workers from cold dev servers, and the page, the servers and the
+          // runner share the CPU: one that takes 2 s on an idle machine takes 20 s at load 100+.
+          testTimeout: 60_000,
+          hookTimeout: 60_000,
           browser: {
             enabled: true,
             headless: true,
