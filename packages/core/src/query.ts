@@ -135,8 +135,8 @@ interface Match {
   readonly writes: readonly number[];
 }
 
-/** One Chunk of a matched Archetype: the unit a sliced System runs on. */
-export type Slice = readonly [ArchetypeData, ChunkData];
+/** A row range within one Chunk of a matched Archetype. */
+export type Slice = readonly [ArchetypeData, ChunkData, from: number, to: number];
 
 /** A bound Query as the Executor drives it. */
 export interface QueryData<T extends readonly Term[] = readonly Term[]> extends Query<T> {
@@ -146,8 +146,8 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   readonly lastRun: number | undefined;
   /** Starts a run at the World tick whose previous run was `lastRun`, as another thread's copy decided. */
   resume(lastRun: number | undefined): void;
-  /** Every Chunk of the matched Archetypes in iteration order, `changed` aside. */
-  slices(): Slice[];
+  /** Every matched row range in iteration order, `changed` aside. */
+  slices(partitions?: number): Slice[];
   /** Limits `forEach`, `chunks` and `get` to one slice; undefined lifts the limit. */
   only: Slice | undefined;
 }
@@ -221,16 +221,18 @@ export function bindQuery<T extends readonly Term[]>(
     return out;
   };
 
-  function* chunks(): Generator<[ChunkData, Match]> {
+  function* chunks(): Generator<[ChunkData, Match, from: number, to: number]> {
     begin();
     if (q.only) {
-      const [archetype, chunk] = q.only;
+      const [archetype, chunk, from, to] = q.only;
       const match = archetypes().get(archetype);
-      if (match && reach(chunk, match)) yield [chunk, match];
+      if (match && reach(chunk, match)) yield [chunk, match, from, to];
       return;
     }
     for (const [archetype, match] of archetypes()) {
-      for (const chunk of archetype.chunks) if (reach(chunk, match)) yield [chunk, match];
+      for (const chunk of archetype.chunks) {
+        if (reach(chunk, match)) yield [chunk, match, 0, chunk.length];
+      }
     }
   }
 
@@ -244,14 +246,49 @@ export function bindQuery<T extends readonly Term[]>(
       tick = world.tick;
       lastRun = previous;
     },
-    slices: () => [...archetypes().keys()].flatMap((a) => a.chunks.map((c): Slice => [a, c])),
+    slices(partitions = 1) {
+      const slices: Slice[] = [];
+      // Traverse the Chunks between ranges, spreading a Chunk's rows across Task Pool tasks.
+      for (let part = 0; part < partitions; part++) {
+        for (const archetype of archetypes().keys()) {
+          for (const chunk of archetype.chunks) {
+            const from = Math.floor((part * chunk.length) / partitions);
+            const to = Math.floor(((part + 1) * chunk.length) / partitions);
+            if (to > from || partitions === 1) slices.push([archetype, chunk, from, to]);
+          }
+        }
+      }
+      return slices;
+    },
     only: undefined,
     *chunks() {
-      for (const [chunk] of chunks()) yield chunk;
+      for (const [chunk, , from, to] of chunks()) {
+        if (from === 0 && to === chunk.length) {
+          yield chunk;
+          continue;
+        }
+        yield {
+          length: to - from,
+          entities: chunk.entities.subarray(from, to),
+          column(c) {
+            const column = chunk.column(c);
+            if (!column) return undefined;
+            const start = from * column.stride;
+            const end = to * column.stride;
+            return {
+              ...column,
+              f32: column.f32.subarray(start, end),
+              u32: column.u32.subarray(start, end),
+              i32: column.i32.subarray(start, end),
+            };
+          },
+          objects: (c) => chunk.objects(c)?.slice(from, to),
+        };
+      }
     },
     forEach(fn) {
-      for (const [chunk, match] of chunks()) {
-        for (let row = 0; row < chunk.length; row++) {
+      for (const [chunk, match, from, to] of chunks()) {
+        for (let row = from; row < to; row++) {
           values(args, chunk, match, row, false)[terms.length] = chunk.entities[row];
           (fn as (...row: unknown[]) => void)(...args);
         }
@@ -261,7 +298,7 @@ export function bindQuery<T extends readonly Term[]>(
       if (!world.alive(e)) return undefined;
       begin();
       const [archetype, chunk, row] = world.locate(e);
-      if (q.only && q.only[1] !== chunk) return undefined;
+      if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return undefined;
       const match = archetypes().get(archetype);
       if (!match || !reach(chunk, match)) return undefined;
       return values([], chunk, match, row, true) as TermValues<T>;

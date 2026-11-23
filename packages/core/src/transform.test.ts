@@ -94,6 +94,35 @@ test("GlobalTransforms reach the end of a 100,000-Entity Hierarchy", async () =>
   expect(rows(app, tail)?.[3]).toBe(100_001);
 });
 
+test("many Transform roots in one Chunk give propagation more than one Slice", async () => {
+  let slices = 0;
+  const app = createApp({
+    plugins: [TransformPlugin],
+    executor: (ctx) => ({
+      ...ctx.single(),
+      run(schedule) {
+        const run = ctx.begin(schedule);
+        for (const system of run.systems) {
+          const count = system.start();
+          if (system.id === "icicle.transform.propagate") slices = count;
+          system.runSlices(0, count);
+          system.finish();
+        }
+        run.end();
+      },
+    }),
+  });
+  await app.start();
+  const roots = Array.from({ length: 100 }, () =>
+    app.world.spawn([Transform, { translation: [1, 0, 0] }]),
+  );
+
+  app.step(0);
+
+  expect(slices).toBeGreaterThanOrEqual(3);
+  expect(roots.map((root) => rows(app, root)?.[3])).toEqual(roots.map(() => 1));
+});
+
 test("Systems after the icicle.transform Set in postUpdate see this Step's GlobalTransforms", async () => {
   const seen: number[][] = [];
   const late = definePlugin({

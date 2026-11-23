@@ -162,8 +162,10 @@ export interface System<P extends Params = Params> {
   readonly pinned: boolean;
   /** Whether it runs in Edit Mode; unset, its Schedule decides. */
   readonly edit?: EditPolicy;
-  /** The Query parameter it is sliced by: `run` runs once per Chunk of that Query. */
+  /** The Query parameter it is sliced by: `run` sees one Slice of that Query. */
   readonly parallel?: string;
+  /** How many row ranges per Chunk to give its sliced Query, one by default. */
+  readonly slicePartitions?: number;
 }
 
 /** `skip` makes a System a Simulation System: it does not run in Edit Mode. */
@@ -173,11 +175,12 @@ export interface SystemOptions {
   readonly pinned?: boolean;
   readonly edit?: EditPolicy;
   /**
-   * A Query parameter to slice the System by: `run` runs once per Chunk of that Query and sees
-   * only that Chunk through it. Slices may run at once on the Task Pool, so a sliced System
-   * writes only through that Query, Commands and Messages.
+   * A Query parameter to slice the System by: `run` sees only its Slice through it. Slices may run
+   * at once on the Task Pool, so writes must stay within the rows each Slice owns.
    */
   readonly parallel?: string;
+  /** Split each Chunk of `parallel` into up to this many row ranges. */
+  readonly slicePartitions?: number;
 }
 
 export function system<const P extends Params>(
@@ -193,6 +196,7 @@ export function system<const P extends Params>(
     pinned: options.pinned ?? false,
     ...(options.edit && { edit: options.edit }),
     ...(options.parallel && { parallel: options.parallel }),
+    ...(options.slicePartitions !== undefined && { slicePartitions: options.slicePartitions }),
   };
 }
 
@@ -343,7 +347,7 @@ export function bindParams(
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
   const slices = (): Slice[] => {
     commands.length = logs.length = 0;
-    return sliced ? sliced.slices() : [];
+    return sliced ? sliced.slices(s.slicePartitions) : [];
   };
   return {
     begin() {

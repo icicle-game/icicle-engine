@@ -174,7 +174,7 @@ const propagate: System = system(
       }
     });
   },
-  { parallel: "candidates" },
+  { parallel: "candidates", slicePartitions: 8 },
 );
 
 /**
