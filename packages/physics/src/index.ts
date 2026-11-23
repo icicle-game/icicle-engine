@@ -325,10 +325,18 @@ const interpolate = system(
       const row = globals.get(e);
       if (!row) return;
       row[1].matrix = matrix;
-      const m = row[1].matrix;
-      for (const child of hierarchy.children(e)) {
-        const t = globals.get(child)?.[0];
-        if (t) place(child, globalMatrix(t, m));
+      const from = row[1].matrix;
+      const stack = hierarchy.children(e).map((entity) => ({ entity, parent: from }));
+      while (stack.length > 0) {
+        const { entity, parent } = stack.pop() as (typeof stack)[number];
+        const child = globals.get(entity);
+        if (!child) continue;
+        const [transform, global] = child;
+        global.matrix = globalMatrix(transform, parent);
+        const stored = global.matrix;
+        for (const entity of hierarchy.children(entity)) {
+          stack.push({ entity, parent: stored });
+        }
       }
     };
     bodies.forEach((t, p, g, e) => {

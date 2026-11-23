@@ -140,12 +140,18 @@ const propagate: System = system(
   ({ transforms, nodes, moved, reparented, orphaning, hierarchy }) => {
     // Children compose with the parent's stored f32 matrix, so a subtree recomputed later agrees.
     const place = (e: Entity, parent?: readonly number[]): void => {
-      const row = transforms.get(e);
-      if (!row) return;
-      const [t, g] = row;
-      g.matrix = globalMatrix(t, parent);
-      const matrix = g.matrix;
-      for (const child of hierarchy.children(e)) place(child, matrix);
+      const stack = [{ entity: e, parent }];
+      while (stack.length > 0) {
+        const next = stack.pop() as (typeof stack)[number];
+        const row = transforms.get(next.entity);
+        if (!row) continue;
+        const [t, g] = row;
+        g.matrix = globalMatrix(t, next.parent);
+        const matrix = g.matrix;
+        for (const child of hierarchy.children(next.entity)) {
+          stack.push({ entity: child, parent: matrix });
+        }
+      }
     };
     // The parent when it has a Transform; otherwise e is a root.
     const parentOf = (e: Entity): Entity | undefined => {

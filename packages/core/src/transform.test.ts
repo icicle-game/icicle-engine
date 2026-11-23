@@ -77,6 +77,23 @@ test("a child of an Entity without a Transform is placed as a root", async () =>
   expect(rows(app, e)).toEqual([1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3]);
 });
 
+test("GlobalTransforms reach the end of a 100,000-Entity Hierarchy", async () => {
+  const app = await started();
+  const { world } = app;
+  const root = world.spawn([Transform, { translation: [1, 0, 0] }]);
+  let tail = root;
+  for (let depth = 1; depth < 100_000; depth++) {
+    tail = world.spawn([Transform, { translation: [1, 0, 0] }], [ChildOf, { parent: tail }]);
+  }
+
+  app.step(0);
+  expect(rows(app, tail)?.[3]).toBe(100_000);
+
+  world.insert(root, Transform, { translation: [2, 0, 0] });
+  app.step(0);
+  expect(rows(app, tail)?.[3]).toBe(100_001);
+});
+
 test("Systems after the icicle.transform Set in postUpdate see this Step's GlobalTransforms", async () => {
   const seen: number[][] = [];
   const late = definePlugin({
