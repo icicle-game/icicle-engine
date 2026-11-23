@@ -11,7 +11,6 @@ import {
   type Entry,
   Extract,
   IcicleError,
-  type InspectionMethod,
   InspectionMethodKind,
   inspectionMethod,
   type Kind,
@@ -79,10 +78,10 @@ export interface AssetPlacement {
 /** What an asset residency holds on the GPU, against its Residency Budgets. */
 export interface ResidencyReport {
   /** Each asset Texture Page Group, by Texture Table group index. */
-  readonly groups: readonly TexturePageGroupStats[];
+  readonly groups: TexturePageGroupStats[];
   readonly geometry: GeometryPoolStats;
   /** Each Mesh and Texture a load or release took effect for, sorted by reference. */
-  readonly assets: readonly AssetPlacement[];
+  readonly assets: AssetPlacement[];
 }
 
 /**
@@ -177,7 +176,7 @@ class Residency implements AssetResidency {
 
   report(): ResidencyReport {
     const assets = [...this.#placements.values()].sort((a, b) => (a.ref < b.ref ? -1 : 1));
-    return { groups: this.#options.pages.stats(), geometry: this.geometry.stats(), assets };
+    return { groups: [...this.#options.pages.stats()], geometry: this.geometry.stats(), assets };
   }
 
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined {
@@ -232,7 +231,10 @@ class Residency implements AssetResidency {
             this.#placements.set(asset, { ref, placement: "refused", reason });
             break;
           }
-          const where = { group: pages.stats()[entry.group]?.key, layer: entry.layer };
+          const where = {
+            group: (pages.stats()[entry.group] as TexturePageGroupStats).key,
+            layer: entry.layer,
+          };
           if (placed !== baked) {
             const [size, from] = [placed.width, baked.width];
             log?.warn(
@@ -432,75 +434,75 @@ const streamSchema = schema.object({
   largestFree: schema.integer(),
 });
 
-const residencyMethod: InspectionMethod<{ ref?: string | undefined }, ResidencyReport> =
-  inspectionMethod({
-    id: "render.residency",
-    summary:
-      "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing. Each Mesh and Texture whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
-    effect: "read",
-    params: schema.object({ ref: schema.optional(schema.string()) }),
-    result: schema.object({
-      groups: schema.array(
-        schema.object({
-          key: schema.string(),
-          layers: schema.object({ used: schema.integer(), capacity: schema.integer() }),
-          bytes: bytesSchema,
-          holeArea: schema.optional(schema.integer()),
-        }),
-      ),
-      geometry: schema.object({
+const residencyMethod = inspectionMethod({
+  id: "render.residency",
+  summary:
+    "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing. Each Mesh and Texture whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
+  effect: "read",
+  params: schema.object({ ref: schema.optional(schema.string()) }),
+  result: schema.object({
+    groups: schema.array(
+      schema.object({
+        key: schema.string(),
+        layers: schema.object({ used: schema.integer(), capacity: schema.integer() }),
         bytes: bytesSchema,
-        streams: schema.object({
-          vertices: streamSchema,
-          clusters: streamSchema,
-          slots: streamSchema,
-          triangleWords: streamSchema,
-        }),
+        holeArea: schema.optional(schema.integer()),
       }),
-      assets: schema.array(
-        schema.object({
-          ref: schema.string(),
-          placement: schema.enum("resident", "downgraded", "refused", "placeholder"),
-          group: schema.optional(schema.string()),
-          layer: schema.optional(schema.integer()),
-          size: schema.optional(schema.integer()),
-          from: schema.optional(schema.integer()),
-          reason: schema.optional(schema.string()),
-        }),
-      ),
+    ),
+    geometry: schema.object({
+      bytes: bytesSchema,
+      streams: schema.object({
+        vertices: streamSchema,
+        clusters: streamSchema,
+        slots: streamSchema,
+        triangleWords: streamSchema,
+      }),
     }),
-    handle({ ref }, app) {
-      liveRenderer(app);
-      const report = app.world.resource(AssetResidency)?.report?.();
-      if (!report) {
-        throw new IcicleError(
-          "icicle.bad_state",
-          "The asset residency does not report what it holds.",
-          {
-            hint: "The Plugin replacing icicle.assetResidency gives its residency a report(), as createAssetResidency's has.",
-          },
-        );
-      }
-      if (ref === undefined) return report;
-      const assets = app.world.resource(AssetsResource) as AssetStore;
-      let canonical = ref;
-      try {
-        canonical = assets.canonical(ref);
-      } catch {}
-      const placed = report.assets.filter((a) => a.ref === canonical);
-      if (placed.length === 0) {
-        throw new IcicleError("icicle.unknown_name", `No Mesh or Texture "${ref}" took effect.`, {
-          path: "ref",
-          candidates: closest(
-            ref,
-            report.assets.map((a) => a.ref),
-          ),
-          hint: "render.residency without ref lists every Mesh and Texture whose load took effect.",
-        });
-      }
-      return { ...report, assets: placed };
-    },
-  });
+    assets: schema.array(
+      schema.object({
+        ref: schema.string(),
+        placement: schema.enum("resident", "downgraded", "refused", "placeholder"),
+        group: schema.optional(schema.string()),
+        layer: schema.optional(schema.integer()),
+        size: schema.optional(schema.integer()),
+        from: schema.optional(schema.integer()),
+        reason: schema.optional(schema.string()),
+      }),
+    ),
+  }),
+  handle({ ref }, app) {
+    liveRenderer(app);
+    const report = app.world.resource(AssetResidency)?.report?.();
+    if (!report) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        "The asset residency does not report what it holds.",
+        {
+          hint: "The Plugin replacing icicle.assetResidency gives its residency a report(), as createAssetResidency's has.",
+        },
+      );
+    }
+    if (ref === undefined) return report;
+    const assets = app.world.resource(AssetsResource) as AssetStore;
+    // A reference that is not even valid is just one no Asset has.
+    let canonical = ref;
+    try {
+      canonical = assets.canonical(ref);
+    } catch {}
+    const placed = report.assets.filter((a) => a.ref === canonical);
+    if (placed.length === 0) {
+      throw new IcicleError("icicle.unknown_name", `No Mesh or Texture "${ref}" took effect.`, {
+        path: "ref",
+        candidates: closest(
+          ref,
+          report.assets.map((a) => a.ref),
+        ),
+        hint: "render.residency without ref lists every Mesh and Texture whose load took effect.",
+      });
+    }
+    return { ...report, assets: placed };
+  },
+});
 
 /**
  * `budgets`: the Residency Budget in bytes of each Texture Page Group, by its key like

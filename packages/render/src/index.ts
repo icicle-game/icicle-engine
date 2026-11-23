@@ -5,6 +5,7 @@ export {
   TextureAssetKind,
 } from "./extract/asset-kinds.ts";
 export {
+  type AssetPlacement,
   AssetResidency,
   type AssetResidencyConfig,
   type AssetResidencyFactory,
@@ -13,6 +14,7 @@ export {
   AssetResidencyPlugin,
   createAssetResidency,
   meshExtractTarget,
+  type ResidencyReport,
   type ResidentMesh,
 } from "./extract/asset-residency.ts";
 export {
@@ -131,6 +133,8 @@ export {
 export {
   type GeometryMesh,
   GeometryPool,
+  type GeometryPoolStats,
+  type GeometryStreamStats,
   geometryLibrary,
   type MeshData,
 } from "./pools/geometry-pool.ts";
