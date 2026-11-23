@@ -231,6 +231,19 @@ test("after a rebuild the Session follows the new build: the Selection stays on 
   await expect.poll(() => heard.length).toBe(1);
 });
 
+test("a change made to a rebuilt Edit App before the Editor follows it still leaves the Scene unsaved", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.session.value).toBeDefined();
+  const first = sessions.session.value;
+
+  await host.agent().call("host.rebuild_app", { appId: "edit" });
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await expect.poll(() => sessions.session.value).not.toBe(first);
+  expect(first?.scene.unsaved.value).toBe(true);
+});
+
 test("when the Play App answers nothing for 2 s the Editor says so, and Stop still disposes it", async () => {
   const host = await fakeHost();
   const problems: string[] = [];
