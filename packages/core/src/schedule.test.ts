@@ -229,6 +229,36 @@ test("conflicting Systems ordered only by registration order are reported as amb
   ]);
 });
 
+test("a changed filter reads its Component, so a writer and a changed-only reader conflict", async () => {
+  const nop = () => {};
+  const app = await run((app) => {
+    app
+      .add(ComponentKind, Position)
+      .add(ComponentKind, Velocity)
+      .addSystems(Update, [
+        system("game.push", { q: query([write(Velocity)]) }, nop),
+        system("game.watch", { q: query([read(Position)], { changed: [Velocity] }) }, nop),
+      ])
+      .addSystems(
+        Update,
+        [system("game.react", { q: query([read(Position)], { changed: [Velocity] }) }, nop)],
+        {
+          after: ["game.push"],
+        },
+      );
+  });
+  const update = app.scheduleReport().schedules.find((s) => s.id === Update);
+  expect(systemsOf(app, Update).find((s) => s.id === "game.watch")?.read).toEqual([
+    "game.Position",
+    "game.Velocity",
+  ]);
+  expect(update?.conflicts).toEqual([
+    ["game.push", "game.watch"],
+    ["game.push", "game.react"],
+  ]);
+  expect(update?.ambiguities).toEqual([["game.push", "game.watch"]]);
+});
+
 test("ambiguity can be configured to fail the build", () => {
   let error: unknown;
   try {

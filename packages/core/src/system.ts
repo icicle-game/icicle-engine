@@ -173,6 +173,8 @@ export function accessOf(s: System): Access {
         (access === "write" ? write : read).add(component.id);
         pinned ||= component.object;
       }
+      // A changed filter reads the Chunk's change ticks, which writers of that Component set.
+      for (const c of (p as QuerySpec).filters.changed ?? []) read.add(c.id);
     } else if (p.type === "world") {
       exclusive = pinned = true;
     } else if (p.type === "messages") {
