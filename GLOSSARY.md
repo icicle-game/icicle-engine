@@ -595,7 +595,7 @@ _Avoid_: GUID, UID, Asset ID, URL
 _Avoid_: Asset ID, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
 
 **Asset Source**:
-由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入和变更通知。
+由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入和变更通知。它区分"文件不存在"与"读取失败"：不存在等于没有这个文件，读取失败是错误。
 _Avoid_: File system, VFS, Storage, Loader
 
 **Importer**:
