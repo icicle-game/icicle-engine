@@ -65,6 +65,23 @@ test("a replacement that would break existing Materials is rejected with every r
   );
 });
 
+test("a replacement keeps every params migration, so older Material JSON still loads", () => {
+  const migrated = defineShadingModel<Fields>({ ...hair, version: 2, migrate: { 1: (p) => p } });
+  const replace = (replacement: ShadingModel) => () => {
+    const builder = createRegistryBuilder({ requires: { game: ["acme.hair"] } });
+    builder.add("acme.hair", ShadingModelKind, migrated);
+    builder.replace("game", ShadingModelKind, "acme.hair", replacement);
+    return builder.build();
+  };
+
+  expect(replace(defineShadingModel<Fields>({ ...migrated, migrate: {} }))).toThrow(
+    "it lacks the params migration from version 1",
+  );
+  expect(
+    replace(defineShadingModel<Fields>({ ...migrated, migrate: { 1: () => ({}) } })),
+  ).not.toThrow();
+});
+
 test("a Shading Model's version must be a positive integer", () => {
   const builder = createRegistryBuilder();
   builder.add("acme.hair", ShadingModelKind, defineShadingModel({ ...hair, version: 0 }));

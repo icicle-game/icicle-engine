@@ -1,4 +1,11 @@
-import { defineKind, type Fields, type Kind, type Layout, layoutOf } from "@icicle-engine/core";
+import {
+  defineKind,
+  type Fields,
+  type Kind,
+  type Layout,
+  layoutOf,
+  type Migration,
+} from "@icicle-engine/core";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import {
   baseOf,
@@ -19,6 +26,8 @@ export interface ShadingModelOptions<S extends Fields> {
   readonly id: string;
   /** Raised, with a params migration, whenever the Material Schema changes its layout. */
   readonly version: number;
+  /** Turns the params of Material JSON at a version into those of the next, keyed by the older version. */
+  readonly migrate?: Readonly<Record<number, Migration>>;
   /** The module defining `surface`, `direct`, `indirect`, `resolve` and any optional shading functions. */
   readonly shader: { readonly library: ShaderLibrary; readonly module: string };
   readonly schema: S;
@@ -36,6 +45,7 @@ export interface ShadingModelOptions<S extends Fields> {
 }
 
 export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOptions<S> {
+  readonly migrate: Readonly<Record<number, Migration>>;
   readonly switches: readonly string[];
   readonly functions: readonly string[];
   /** Where each param sits in the Material's record of the Material Table. */
@@ -50,7 +60,7 @@ const maxSwitchCombinations = 8;
 export function defineShadingModel<const S extends Fields>(
   options: ShadingModelOptions<S>,
 ): ShadingModel<S> {
-  const { id, schema, switches = [], functions = [] } = options;
+  const { id, schema, switches = [], functions = [], migrate = {} } = options;
   const byWgslName = new Map<string, string>();
   for (const [name, field] of Object.entries(schema)) {
     if (!wgslTypeOf(field)) {
@@ -72,7 +82,8 @@ export function defineShadingModel<const S extends Fields>(
     );
   }
   const layout = layoutOf(schema);
-  return { ...options, switches, functions, layout, params: paramsLibrary(id, schema, layout) };
+  const params = paramsLibrary(id, schema, layout);
+  return { ...options, switches, functions, migrate, layout, params };
 }
 
 /** Why `next` cannot shade the Materials written for `old`, or nothing when it can. */
@@ -97,6 +108,10 @@ function replacementProblem(old: ShadingModel, next: ShadingModel): string | und
   }
   for (const name of old.functions) {
     if (!next.functions.includes(name)) problems.push(`it lacks shading function "${name}"`);
+  }
+  for (const from of Object.keys(old.migrate)) {
+    if (!next.migrate[Number(from)])
+      problems.push(`it lacks the params migration from version ${from}`);
   }
   return problems.length > 0 ? problems.join("; ") : undefined;
 }

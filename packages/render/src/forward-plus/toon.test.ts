@@ -86,6 +86,8 @@ const extensions: Record<string, JsonObject> = {
   vertexColorMode: { default: "ignore", enum: ["ignore", "multiplyBase", "toonControl"] },
   faceShadowTexture: { default: null },
   faceShadowSoftnessFactor: { default: 0, minimum: 0 },
+  uvScale: { default: [1, 1] },
+  uvOffset: { default: [0, 0] },
 };
 
 test("icicle.toon's Material Schema is MToon 1.0 field for field, plus the engine's extensions", () => {
@@ -118,6 +120,8 @@ test("the JSON Schema marks every param icicle.toon does not evaluate yet", () =
     "outlineWidthFactor",
     "outlineColorFactor",
     "outlineLightingMixFactor",
+    "uvScale",
+    "uvOffset",
   ];
   const schema = params();
 
@@ -163,7 +167,7 @@ test("with the toon Plugin a toon Material loads, warning once about the params 
   expect(app.assets.info(hair)).toMatchObject({
     state: "ready",
     warnings: [
-      "icicle.toon@1 does not evaluate params.matcapTexture, params.rimLightingMixFactor yet; they are kept but change nothing.",
+      "icicle.toon@2 does not evaluate params.matcapTexture, params.rimLightingMixFactor yet; they are kept but change nothing.",
     ],
   });
 });

@@ -1,4 +1,4 @@
-import { enumOf, f32, u32, vec3f, vec4f } from "@icicle-engine/core";
+import { enumOf, f32, u32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
 import { param, texture } from "../materials/material-schema.ts";
 import { defineShadingModel, type ShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
@@ -328,10 +328,22 @@ const texCoord = param(u32, {
   doc: "The UV set the texture reads: 0 or 1.",
 });
 
+/** Every texture the Shading Model reads by UV reads at `uv * uvScale + uvOffset`, on either UV set. */
+const uvTransform = {
+  uvScale: param(vec2f, { default: [1, 1], doc: "Scales the UV of every UV-read texture." }),
+  uvOffset: param(vec2f, {
+    default: [0, 0],
+    doc: "Added to the UV of every UV-read texture after uvScale.",
+  }),
+};
+/** Version 2 added uvScale and uvOffset, whose defaults leave version 1 Materials as they were. */
+const migrateFrom1 = { 1: (params: object) => params };
+
 /** glTF metallic-roughness: params named as in glTF, with glTF's defaults. */
 export const pbrShadingModel: ShadingModel = defineShadingModel({
   id: "icicle.pbr",
-  version: 1,
+  version: 2,
+  migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::pbr" },
   schema: {
     baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
@@ -350,6 +362,7 @@ export const pbrShadingModel: ShadingModel = defineShadingModel({
     emissiveFactor: param(vec3f, { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
     emissiveTexture: texture,
     emissiveTextureTexCoord: texCoord,
+    ...uvTransform,
   },
   functions: ["coverage"],
 });
@@ -357,12 +370,14 @@ export const pbrShadingModel: ShadingModel = defineShadingModel({
 /** Base color only, untouched by light. */
 export const unlitShadingModel: ShadingModel = defineShadingModel({
   id: "icicle.unlit",
-  version: 1,
+  version: 2,
+  migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::unlit" },
   schema: {
     baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
     baseColorTextureTexCoord: texCoord,
+    ...uvTransform,
   },
   functions: ["coverage"],
 });
@@ -376,7 +391,8 @@ const color = { min: 0, max: 1, doc: "Linear RGB." };
  */
 export const toonShadingModel: ShadingModel = defineShadingModel({
   id: "icicle.toon",
-  version: 1,
+  version: 2,
+  migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::toon" },
   schema: {
     baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
@@ -432,6 +448,7 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
     }),
     faceShadowTexture: param(texture, { doc: "A Face Shadow Map.", ...later }),
     faceShadowSoftnessFactor: param(f32, { default: 0, min: 0, ...later }),
+    ...uvTransform,
   },
   functions: ["coverage", "outline_extent", "outline_color"],
   participates: (pass, p) =>
