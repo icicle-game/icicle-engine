@@ -86,7 +86,7 @@ export interface App {
   readonly mode: AppMode;
   /** What the Host provides; a single-threaded Host without a GPU or files by default. */
   readonly host: Host;
-  /** Threads the Executor runs Systems on: the Parallel Executor's Task Pool Workers, else 1. */
+  /** Threads the Executor runs Systems on: the Task Pool Workers, or 1 when the App has no Task Pool. */
   readonly threads: number;
   readonly registry: Registry;
   /** Read and change it directly between Steps. */
