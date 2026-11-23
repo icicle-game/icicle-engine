@@ -118,7 +118,10 @@ export interface TaskPoolRunner {
    * completed: they may finish(). With `wait`, blocks until there is one, unless no task is out.
    */
   completed(wait: boolean): SystemRun[];
-  /** Submits all of it, a sliced one as one task per Worker, then blocks until it completed and hands it back. */
+  /**
+   * Submits all of it, a sliced one as one task per Worker, then blocks until it completed and
+   * hands it back.
+   */
   run(r: SystemRun): void;
 }
 
