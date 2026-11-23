@@ -1186,6 +1186,266 @@ test("when the changed Game throws, the old Edit App runs on and the viewport sh
   expect(await editApp()).toMatchObject({ generation: generation + 1 });
 });
 
+describe("the Pose Preview", () => {
+  const model = "models/dancer.glb";
+  const sway = `icicle.animationClip:${model}#animation/Sway`;
+  const hop = `icicle.animationClip:${model}#animation/Hop`;
+  const inspector = () => page.locator("[data-panel=inspector]");
+  const clipPicker = () => inspector().getByRole("combobox", { name: "Animation Clip" });
+  const timeline = () => inspector().getByRole("slider", { name: "Animation time" });
+  const shownTime = () => inspector().locator("output").textContent();
+  /** The dancer's Spine rotation, as an agent reads it. */
+  const spine = async () =>
+    (await componentsOf("dancer/Rig/Hips/Spine"))["icicle.Transform"]?.rotation;
+  /** The id of the View the test's Camera renders to an image, the only one that does. */
+  let view: string;
+  /** The dancer as the test's Camera sees it, as a base64 PNG. */
+  const shot = async () =>
+    (
+      (await relayCall(editRpc, "render.screenshot", {
+        view,
+        path: ".icicle/out/dancer.png",
+        inline: "preview",
+      })) as { preview: { base64: string } }
+    ).preview.base64;
+  let rest: unknown;
+  /** What `read` gives once it gives something, trying again every 100 ms. */
+  async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
+    for (;;) {
+      const value = await read().catch(() => undefined);
+      if (value !== undefined) return value;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /** Picks Sway in the inspector and sets the timeline to its first lean. */
+  async function poseSway(): Promise<void> {
+    await clipPicker().selectOption(sway);
+    await expect.poll(() => timeline().isEnabled()).toBe(true);
+    await timeline().fill("0.5");
+    await expect.poll(spine).not.toEqual(rest);
+  }
+
+  beforeAll(async () => {
+    await mkdir(`${project}/assets/models`, { recursive: true });
+    await writeFile(
+      `${project}/assets/${model}`,
+      await readFile(
+        new URL("../../../examples/showcase/assets/models/dancer.glb", import.meta.url),
+      ),
+    );
+    await relayCall(editRpc, "world.apply", {
+      ops: [
+        {
+          op: "spawn",
+          sceneId: "dancer",
+          components: {
+            "icicle.SceneInstance": { scene: `icicle.scene:${model}#scene` },
+            "icicle.Transform": {},
+          },
+        },
+        {
+          op: "spawn",
+          sceneId: "dancer-camera",
+          components: {
+            "icicle.Camera": {
+              path: "icicle.forwardPlus",
+              target: "image",
+              image: 9,
+              clearColor: [0.42, 0.6, 0.85, 1],
+            },
+            "icicle.Projection": { kind: "perspective" },
+            "icicle.Transform": { translation: [0, 0.8, 3.2] },
+          },
+        },
+      ],
+    });
+    // Hooks cannot poll with expect; the subtree spawns in a later Edit Step.
+    rest = await until(spine);
+    await relayCall(editRpc, "render.ready");
+    view = await until(async () => {
+      const { views } = (await relayCall(editRpc, "render.view_info")) as {
+        views: { id: string; target: string }[];
+      };
+      return views.find((v) => v.target === "image")?.id;
+    });
+  });
+
+  afterAll(async () => {
+    await relayCall(editRpc, "world.apply", {
+      ops: [
+        { op: "despawn", entity: "dancer" },
+        { op: "despawn", entity: "dancer-camera" },
+      ],
+    }).catch(() => undefined);
+    await rm(`${project}/assets/${model}`, { force: true });
+  });
+
+  test("an imported character's Clip, picked in the inspector, poses it and its picture at each time set; a rapid drag ends on the last time; the World Hash, Save and Undo are untouched", async () => {
+    await select("dancer");
+    // An edit of the Editor's own before the preview, for Undo to take back.
+    const before = await worldHash();
+    const unedited = await shot();
+    const z = inspected("icicle.Transform").getByLabel("translation[2]");
+    await z.fill("-0.5");
+    await z.press("Enter");
+    await expect.poll(worldHash).not.toBe(before);
+    const edited = await worldHash();
+    // A screenshot is of the last frame drawn, which may be from before the last change.
+    await expect.poll(shot).not.toBe(unedited);
+    const atRest = await shot();
+    const unsavedBefore = await unsaved();
+
+    await expect
+      .poll(() => clipPicker().locator("option").allTextContents())
+      .toEqual(["Pick a Clip…", "animation/Sway", "animation/Hop"]);
+    expect(await timeline().isDisabled()).toBe(true);
+    await clipPicker().selectOption(sway);
+    await expect.poll(() => timeline().isEnabled()).toBe(true);
+    await expect.poll(shownTime).toBe("0.00 s / 2.00 s");
+
+    // The keyboard moves the native slider: Home and End, a tenth of the Clip, a hundredth.
+    await timeline().focus();
+    await page.keyboard.press("End");
+    await expect.poll(shownTime).toBe("2.00 s / 2.00 s");
+    await page.keyboard.press("Home");
+    await expect.poll(shownTime).toBe("0.00 s / 2.00 s");
+    await page.keyboard.press("PageUp");
+    await expect.poll(shownTime).toBe("0.20 s / 2.00 s");
+    const leaning = await spine();
+    expect(leaning).not.toEqual(rest);
+    await expect.poll(shot).not.toBe(atRest);
+    const shotLeaning = await shot();
+    await page.keyboard.press("PageUp");
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(shownTime).toBe("0.42 s / 2.00 s");
+    expect(await spine()).not.toEqual(leaning);
+    await expect.poll(shot).not.toBe(shotLeaning);
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("PageDown");
+    await expect.poll(shownTime).toBe("0.20 s / 2.00 s");
+    expect(await spine()).toEqual(leaning);
+    await expect.poll(shot).toBe(shotLeaning);
+
+    // A drag across the slider, one move per frame and no waiting on the App.
+    const box = await timeline().boundingBox();
+    if (!box) throw new Error("The timeline is not shown.");
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + 2, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 30; i++) {
+      await page.mouse.move(box.x + 2 + ((box.width - 4) * ((i * 7) % 31)) / 31, y);
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    await page.mouse.up();
+    const last = Number(await timeline().inputValue());
+    await expect.poll(shownTime).toBe(`${last.toFixed(2)} s / 2.00 s`);
+    const dragged = await spine();
+    // An agent's own preview at the last time gives the same pose.
+    await relayCall(editRpc, "animation.preview", { entity: "dancer", clip: sway, time: last });
+    expect(await spine()).toEqual(dragged);
+
+    expect(await worldHash()).toBe(edited);
+    expect(await unsaved()).toBe(unsavedBefore);
+    await toolbarButton("Undo").click();
+    await expect.poll(worldHash).toBe(before);
+    expect(await spine()).toEqual(dragged);
+    await toolbarButton("Redo").click();
+    await expect.poll(worldHash).toBe(edited);
+
+    // Another Clip of the same character.
+    await clipPicker().selectOption(hop);
+    await expect.poll(shownTime).toMatch(/^0\.00 s \/ /);
+    await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
+    await expect.poll(spine).toEqual(rest);
+    await expect.poll(shot).toBe(atRest);
+    expect(await clipPicker().inputValue()).toBe("");
+  });
+
+  test("a Scene Instance with no Clips says so, and its inspector still edits it", async () => {
+    await relayCall(editRpc, "world.spawn_entity", {
+      components: {
+        "icicle.SceneInstance": { scene: "icicle.scene:models/tri.glb#scene" },
+        "icicle.Transform": {},
+      },
+      sceneId: "still",
+    });
+    onTestFinished(async () => {
+      await relayCall(editRpc, "world.despawn_entity", { entity: "still" });
+    });
+    await expect.poll(() => treeRow("still").count()).toBe(1);
+    await select("still");
+    await expect
+      .poll(() => clipPicker().locator("option").allTextContents())
+      .toEqual(["No Animation Clips"]);
+    expect(await clipPicker().isDisabled()).toBe(true);
+    const x = inspected("icicle.Transform").getByLabel("translation[0]");
+    await x.fill("3");
+    await x.press("Enter");
+    await expect
+      .poll(async () => (await componentsOf("still"))["icicle.Transform"]?.translation)
+      .toEqual([3, 0, 0]);
+  });
+
+  test("the preview ends when the Selection changes, another Scene opens, Run starts or the Edit App is rebuilt", async () => {
+    await select("dancer");
+    await poseSway();
+    await select("camera");
+    await expect.poll(spine).toEqual(rest);
+
+    // Saved with the dancer and opened again: the Selection follows its Scene Id.
+    await editor.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
+    }, `${project}/${saved}`);
+    await select("dancer");
+    await toolbarButton("Save As…").click();
+    await expect.poll(unsaved).toBe("false");
+    await poseSway();
+    const dancerBefore = (await relayCall(editRpc, "world.get_components", {
+      entity: "dancer",
+    })) as {
+      entity: number;
+    };
+    await toolbarButton("Open…").click();
+    await expect
+      .poll(
+        async () =>
+          (
+            (await relayCall(editRpc, "world.get_components", { entity: "dancer" })) as {
+              entity: number;
+            }
+          ).entity,
+      )
+      .not.toBe(dancerBefore.entity);
+    await expect.poll(spine).toEqual(rest);
+    await expect.poll(() => clipPicker().inputValue()).toBe("");
+    expect(await page.locator("[data-panel=inspector] h2").textContent()).toBe(
+      "Inspector · dancer",
+    );
+
+    await poseSway();
+    await toolbarButton("Run").click();
+    await expect.poll(spine).toEqual(rest);
+    // The Play App's inspector has no Pose Preview: it is Edit Mode's.
+    await expect.poll(() => inspector().locator("[data-pose-preview]").count()).toBe(0);
+    await toolbarButton("Stop").click();
+    await untilStopped();
+    await expect.poll(() => clipPicker().inputValue()).toBe("");
+
+    await poseSway();
+    const { generation } = await editApp();
+    await writeVersion("export const version = 4;\n");
+    await expect.poll(async () => (await editApp()).generation).toBe(generation + 1);
+    await expect.poll(spine).toEqual(rest);
+    await expect.poll(() => clipPicker().inputValue()).toBe("");
+    // The new build poses too.
+    await poseSway();
+    await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
+    await expect.poll(spine).toEqual(rest);
+  });
+});
+
 // Last: it reloads the page.
 test("after its renderer crashes, the window reloads and the Editor recovers the World it had", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {

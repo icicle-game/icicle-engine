@@ -10,6 +10,7 @@ import { assetBrowser } from "./asset-browser.ts";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import type { Session } from "./panels.tsx";
+import { posePreview } from "./pose-preview.ts";
 import { recoveryPath, sceneFile } from "./scene-file.ts";
 import { undoStack } from "./undo-stack.ts";
 
@@ -213,6 +214,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
         schemas,
         undo,
         scene,
+        preview: appId === "edit" ? posePreview(client) : undefined,
         report,
       });
     } catch (e) {
