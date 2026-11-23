@@ -9,9 +9,11 @@ import {
   type JsonObject,
 } from "@icicle-engine/core/protocol-client";
 import {
+  type AppInputs,
   openProject,
   type RunOptions,
   runHeadless,
+  type ServeOptions,
   serve,
   toRunError,
 } from "@icicle-engine/host-node";
@@ -23,6 +25,8 @@ export interface McpOptions {
   readonly project: string;
   /** Rejects write and control methods, in icicle_call and in icicle_run's Run Script. */
   readonly readOnly?: boolean;
+  /** How the App this server starts, and each icicle_run's, is built: its mode, Scene, seed and so on. */
+  readonly app?: Omit<AppInputs, "game">;
 }
 
 type Effect = "read" | "write" | "control";
@@ -38,15 +42,15 @@ const hints = (effect: Effect) => ({
  * Starts the Project's App, paused, and serves MCP on stdio with four tools that reach it only
  * through the Inspection Protocol.
  */
-export async function serveMcp({ project, readOnly = false }: McpOptions): Promise<void> {
+export async function serveMcp({ project, readOnly = false, app = {} }: McpOptions): Promise<void> {
   // Host IO, like a screenshot's path, is relative to the Project, else to the working directory.
   const root = (await openProject(project))?.root ?? process.cwd();
-  const client = await serveInProcess(project, readOnly);
-  serveStdio(() => tools(client, { project, root, readOnly }));
+  const client = await serveInProcess({ ...app, game: project, readOnly });
+  serveStdio(() => tools(client, { project, root, readOnly, app }));
 }
 
 /** Serves the App's Inspection Protocol over an in-process pipe, so nothing else can reach it. */
-async function serveInProcess(project: string, readOnly: boolean): Promise<InspectionClient> {
+async function serveInProcess(options: ServeOptions): Promise<InspectionClient> {
   const input = new PassThrough();
   // The App answers one line at a time, in order; lines without an id are notifications.
   const waiting: ((response: string) => void)[] = [];
@@ -55,7 +59,7 @@ async function serveInProcess(project: string, readOnly: boolean): Promise<Inspe
       if ("id" in JSON.parse(line)) waiting.shift()?.(line);
     },
   };
-  await serve({ game: project, readOnly, input, output });
+  await serve({ ...options, input, output });
   return createInspectionClient(
     (message) =>
       new Promise((answer) => {
@@ -82,7 +86,12 @@ const guarded =
 
 function tools(
   client: InspectionClient,
-  { project, root, readOnly }: { project: string; root: string; readOnly: boolean },
+  {
+    project,
+    root,
+    readOnly,
+    app,
+  }: { project: string; root: string; readOnly: boolean; app: Omit<AppInputs, "game"> },
 ): McpServer {
   const server = new McpServer({ name: "icicle-engine", version: "0.0.0" });
 
@@ -210,6 +219,7 @@ function tools(
           );
       }
       const options: RunOptions = {
+        ...app,
         game: project,
         script: loaded,
         ...(frames !== undefined && { frames }),

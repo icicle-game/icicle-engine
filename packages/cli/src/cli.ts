@@ -11,6 +11,7 @@ import {
   serveInspection,
 } from "@icicle-engine/core";
 import {
+  type AppInputs,
   diffRuns,
   exitCodeOf,
   loadGame,
@@ -236,20 +237,50 @@ function withHttpDefault(args: string[]): string[] {
   );
 }
 
+/** The flags `icicle serve` builds its App from; `icicle-mcp` takes them too. */
+export const serveAppFlags = {
+  mode: { type: "string" },
+  without: { type: "string", multiple: true },
+  config: { type: "string", multiple: true },
+  scene: { type: "string" },
+  assets: { type: "string" },
+  seed: { type: "string" },
+  executor: { type: "string" },
+  threads: { type: "string" },
+} as const;
+
+/** The App inputs of `serveAppFlags` for the Game or Project `game`; throws `icicle.invalid_input` on a bad flag. */
+export function serveAppInputs(
+  values: {
+    mode?: string;
+    without?: string[];
+    config?: string[];
+    scene?: string;
+    assets?: string;
+    seed?: string;
+    executor?: string;
+    threads?: string;
+  },
+  game: string,
+): AppInputs {
+  return defined<AppInputs>({
+    ...appInputs(values, [game]),
+    scene: values.scene,
+    assets: values.assets,
+    seed: integer("seed", values.seed),
+    ...executorFlags(values),
+  });
+}
+
 async function serveCommand(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseArgs({
     args: withHttpDefault(args),
     allowPositionals: true,
     options: {
-      ...appFlags,
-      scene: { type: "string" },
-      assets: { type: "string" },
-      seed: { type: "string" },
+      ...serveAppFlags,
       stdio: { type: "boolean" },
       http: { type: "string" },
       "read-only": { type: "boolean" },
-      executor: { type: "string" },
-      threads: { type: "string" },
     },
   });
   if (values.stdio && values.http !== undefined) throw usage("Pick one of --stdio and --http.");
@@ -258,13 +289,9 @@ async function serveCommand(args: string[], io: Io): Promise<number> {
     throw usage(`--http takes [host:]port, not "${values.http}".`);
   const serving = await serve(
     defined<ServeOptions>({
-      ...appInputs(values, positionals),
-      scene: values.scene,
-      assets: values.assets,
-      seed: integer("seed", values.seed),
+      ...serveAppInputs(values, gameOf(positionals)),
       http: port === undefined ? undefined : { port: Number(port) },
       readOnly: values["read-only"],
-      ...executorFlags(values),
       input: undefined,
       output: undefined,
     }),

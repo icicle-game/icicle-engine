@@ -29,7 +29,12 @@ test("a client's endpoint answers Host Methods itself and passes every other met
     appId: "edit",
   });
   expect(await client.call("host.apps")).toContainEqual(expect.objectContaining({ appId: "edit" }));
-  expect(await client.call("app.info")).toEqual({ mode: "play", seed: 0, executor: "single", threads: 1 });
+  expect(await client.call("app.info")).toEqual({
+    mode: "play",
+    seed: 0,
+    executor: "single",
+    threads: 1,
+  });
 });
 
 test("rpc.discover lists the Host Methods among the App's", async () => {

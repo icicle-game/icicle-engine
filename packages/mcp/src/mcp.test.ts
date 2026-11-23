@@ -184,3 +184,29 @@ test("--read-only rejects write and control methods, in calls and in Run Scripts
   const read = await run("world.hash", {});
   expect(read.structuredContent).toMatchObject({ ok: true, frames: 1 });
 });
+
+test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {
+  const scene = join(project, "probe.scene.json");
+  const mcp = await connect("2026-07-28", "--mode", "edit", "--seed", "9", "--scene", scene);
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  expect(textOf(await call("app.info"))).toMatchObject({ mode: "edit", seed: 9 });
+  expect(textOf(await call("world.get_components", { entity: "from-scene" }))).toMatchObject({
+    components: { "game.Counter": { n: 3 } },
+  });
+
+  const steps = [
+    { frame: 0, call: "app.info", expect: { mode: "edit", seed: 9 } },
+    { frame: 0, call: "world.get_components", params: { entity: "from-scene" } },
+  ];
+  const run = await mcp.callTool({
+    name: "icicle_run",
+    arguments: { script: { format: "icicle.run@1", steps } },
+  });
+  expect(run.structuredContent).toMatchObject({
+    ok: true,
+    seed: 9,
+    expects: [{ index: 0, ok: true }],
+    errors: [],
+  });
+});

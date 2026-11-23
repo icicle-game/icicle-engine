@@ -10,6 +10,7 @@
     ".": "./src/mcp.ts"
   },
   "dependencies": {
+    "@icicle-engine/cli": "workspace:^",
     "@icicle-engine/core": "workspace:^",
     "@icicle-engine/host-node": "workspace:^",
     "@modelcontextprotocol/server": "catalog:"
