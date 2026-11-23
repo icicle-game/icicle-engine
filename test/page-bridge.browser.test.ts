@@ -32,6 +32,7 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
   await mount(gameA, { appId: "edit", inspect: true, mode: "edit" });
   expect(await createInspectionClient(connect("edit")).call("app.info")).toEqual({
     mode: "edit",
+    seed: 0,
     host: "browser",
     executor: "parallel",
     threads: Math.max(1, navigator.hardwareConcurrency - 2),
@@ -40,6 +41,7 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
   await mount(gameA, { appId: "play", inspect: true });
   expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({
     mode: "play",
+    seed: 0,
     host: "browser",
     executor: "parallel",
     threads: Math.max(1, navigator.hardwareConcurrency - 2),
