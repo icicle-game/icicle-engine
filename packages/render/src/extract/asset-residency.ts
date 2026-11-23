@@ -114,10 +114,10 @@ class Residency implements AssetResidency {
   apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void {
     const { assets, pages, textures } = this.#options;
     for (const { asset, event } of events) {
-      // shortcut: a released Asset keeps its GPU storage and placement; return them when Release must free memory.
-      if (event === "released") continue;
       const { ref } = assets.info(asset);
-      const failed = event === "failed";
+      // A released Asset gives its GPU storage back and, like one that failed, is drawn as not loaded.
+      const released = event === "released";
+      const failed = released || event === "failed";
       const data = assets.get(asset);
       switch (ref.slice(0, ref.indexOf(":"))) {
         case "icicle.texture": {
@@ -125,7 +125,7 @@ class Residency implements AssetResidency {
           if (old) pages.remove(old);
           this.#textures.delete(asset);
           if (failed) {
-            textures.place(ref, pages.magenta);
+            textures.place(ref, released ? pages.white : pages.magenta);
             break;
           }
           const entry = pages.add(data as BakedTexture);
