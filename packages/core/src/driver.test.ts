@@ -6,7 +6,7 @@ import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { worldHash } from "./scene.ts";
 import { Update } from "./schedule.ts";
-import { system } from "./system.ts";
+import { logger, system } from "./system.ts";
 import { Time } from "./time.ts";
 
 /** A started App on a real-time Driver whose animation frames the test fires by hand. */
@@ -147,4 +147,26 @@ test("a Step that throws pauses the Driver, logs the error and gives onPausedCha
     msg: "The Driver paused: a Step failed: boom",
   });
   expect(changes).toEqual([[true, "The Driver paused: a Step failed: boom"]]);
+});
+
+test("records Systems wrote in the Schedule Run whose System threw still reach the log, before the Driver's error", async () => {
+  const failing = definePlugin({
+    name: "failing",
+    build: (app) =>
+      void app.addSystems(Update, [
+        system("failing.calm", { log: logger() }, ({ log }) => log.info("calm")),
+        system("failing.boom", { log: logger() }, ({ log }) => {
+          log.warn("about to throw");
+          throw new Error("boom");
+        }),
+        system("failing.after", { log: logger() }, ({ log }) => log.info("never")),
+      ]),
+  });
+  const { app, frame } = await driven({}, failing);
+  frame(0);
+  expect(app.log.read().records.map((r) => [r.source, r.msg])).toEqual([
+    ["failing.calm", "calm"],
+    ["failing.boom", "about to throw"],
+    ["host", "The Driver paused: a Step failed: boom"],
+  ]);
 });

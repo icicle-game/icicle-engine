@@ -25,6 +25,6 @@ Task Pool 不再一次只跑一个 System Run：派发单位改成**任务**，�
 - 一个 Worker 在任务中死亡时，App Thread 要等其余在途任务结束或死亡后才让 Step 失败，不让任何 Worker 在 Step 失败之后还写 Page。
 - 不切片、非 Pinned 的 System 也会在 Worker 上运行，它写的 POD Resource 直接写进 Page，它的 Commands 和 Message 写入照样经结果缓冲区回传。
 - Task Pool 每个任务都要知道 World 的 layout。layout 只在 Sync Point 改变，所以按结构版本下发：版本没变的任务不再带 layout。
-- `logger()` 是剩下的一项让 System 被迫 Pinned 的参数。日志也按（位置，切片序号，记录序号）在 System Run 结束时发出之后，它可以同样解除 Pinned。
+- `logger()` 不再让 System Pinned：System Run 写的日志先缓冲，Worker 上写的经结果缓冲区回传，到 Schedule Run 结束（或 Step 失败）时按（位置，切片序号，记录序号）写进 App 的日志，帧号在写入时盖上。所以 `log.read` 的顺序与 Executor、Worker 数和完成先后无关；Step 失败时，已经写下的记录（包括失败的 Worker 任务里抛错之前写的）排在 Host 的错误记录之前。代价是日志在 Schedule Run 结束前读不到。
 - Hierarchy 的读者可以切片，Transform 传播于是能按根切片、用显式栈遍历，深层级不再有爆栈风险。Entity 表每个 index 从 16 字节变成 32 字节。
 - 并发是否生效靠 **Step Profile** 观察：最近一次 Step 里每个 System Run 在哪个线程、何时开始和结束，以及每个 Schedule 的并发度与关键路径。它取决于机器与负载，不参与 World Hash；Worker 的时间戳按各自线程的时间原点换算到同一时钟上。

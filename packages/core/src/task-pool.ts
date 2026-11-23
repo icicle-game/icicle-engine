@@ -9,7 +9,7 @@ import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
 import type { Message } from "./message.ts";
 import type { PluginAddress, TaskWorker } from "./plugin.ts";
 import type { StepProfileSpan } from "./protocol-client.ts";
-import type { BoundParams, System, Window } from "./system.ts";
+import type { BoundParams, LogRecords, System, Window } from "./system.ts";
 import type { WorldData, WorldLayout } from "./world.ts";
 
 /** What a Task Pool Worker gets first: how to rebuild the App, and the hashes the rebuild must match. */
@@ -61,11 +61,18 @@ export type EncodedRecord =
   | readonly ["remove", Entity, string]
   | readonly ["despawn", Entity];
 
-/** What one slice recorded: each Commands buffer's records, Message writes in order, and the Message readers it iterated. */
+/** What one slice recorded: each Commands buffer's records, Message writes in order, the Message readers it iterated, and its log records. */
 export interface SliceResult {
   readonly commands: readonly (readonly EncodedRecord[])[];
   readonly messages: readonly (readonly [string, unknown])[];
   readonly read: readonly string[];
+  readonly logs: LogRecords;
+}
+
+/** What a task that failed returns: why, and the log records of the Slices it ran, by Slice. */
+export interface TaskFailure {
+  readonly error: string;
+  readonly logs: readonly LogRecords[];
 }
 
 /** Result header: status word, length word, then two Float64 timestamps when profiling. */
@@ -120,11 +127,12 @@ export function encodeRecord(record: CommandRecord): EncodedRecord {
   return record;
 }
 
-/** What one Slice recorded, back on the App Thread: its Commands, Message writes in order, and the Message readers it iterated. */
+/** What one Slice recorded, back on the App Thread: its Commands, Message writes in order, the Message readers it iterated, and its log records. */
 export interface TaskSlice {
   readonly commands: readonly CommandBuffer[];
   readonly messages: readonly (readonly [Message, unknown])[];
   readonly read: readonly string[];
+  readonly logs: LogRecords;
 }
 
 /** Slices [from, to) of a System Run, or the whole of an unsliced one, for one Worker. */
@@ -140,6 +148,8 @@ export interface Task {
   readonly structure: number;
   /** Takes what each Slice recorded, in Slice order; one entry for an unsliced System. */
   done(slices: readonly TaskSlice[], timing?: TaskTiming): void;
+  /** Takes the log records of the Slices a failed task ran, in Slice order, the one that threw last. */
+  failed(logs: readonly LogRecords[]): void;
 }
 
 export type TaskTiming = Pick<StepProfileSpan, "startMs" | "endMs"> & { thread: number };
@@ -257,6 +267,7 @@ export function createTaskPool(
       }),
       messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),
       read: slice.read,
+      logs: slice.logs,
     }));
   };
 
@@ -280,10 +291,13 @@ export function createTaskPool(
       // TextDecoder does not take views of shared memory.
       const text = decoder.decode(new Uint8Array(w.result, RESULT_HEADER_BYTES, length).slice());
       if (status !== OK) {
+        const { error, logs } = JSON.parse(text, numberReviver) as TaskFailure;
         failure ??= new Error(
-          `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${text}`,
+          `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${error}`,
         );
-      } else if (!failure) {
+        task.failed(logs);
+      } else {
+        // Even once a task failed, so the log keeps what its Slices wrote.
         const startMs = w.clock?.[0];
         const timing =
           startMs === undefined || Number.isNaN(startMs)
@@ -309,8 +323,9 @@ export function createTaskPool(
       ) {
         Atomics.wait(control, 0, seen);
       }
-      w.task = undefined;
     }
+    // Every task out has ended: hand on their log records; none is queued to dispatch.
+    harvest();
     failure = undefined;
   };
 

@@ -357,7 +357,19 @@ class Schedule implements ScheduleRun {
     this.world.tick = (this.base + this.systems.length + 1) >>> 0;
     if (this.world.tick % CLAMP_EVERY === 0) clampTicks(this.world);
     this.sync();
+    this.flushLogs();
     this.ended++;
+  }
+  /** Writes the log records buffered so far by position, Slice, record, and forgets them. */
+  flushLogs(): void {
+    for (const { id, params, results } of this.systems) {
+      // Results not handed back are what Workers delivered before the Step failed; flatMap skips
+      // the Slices they did not.
+      for (const records of [...params.logs, ...results.flatMap((r) => [r.logs])]) {
+        for (const [level, msg, data] of records) this.options.log.write(level, id, msg, data);
+      }
+      params.logs.length = 0;
+    }
   }
   recordCriticalPath(recording: ScheduleRecording): void {
     let last: Run | undefined;
@@ -386,7 +398,7 @@ export function createScheduleRuns(
   schedules: readonly FrozenSchedule[],
   options: ScheduleRunOptions,
 ): ScheduleRuns {
-  const { edit, log } = options;
+  const { edit } = options;
   const shape = { structure: 0 };
   const runs = new Map(
     schedules.map((s) => {
@@ -394,7 +406,7 @@ export function createScheduleRuns(
       s.systems.forEach(({ entry, access, enabled, edit: policy }, position) => {
         if (!enabled || (edit && policy !== "run")) return;
         const after = run.systems.flatMap((r, i) => (conflicts(r.access, access) ? [i] : []));
-        const params = bindParams(entry.value, world, log);
+        const params = bindParams(entry.value, world);
         run.systems.push(new Run(run, entry.value, params, position, access, after));
       });
       return [s.id, run] as const;
@@ -429,6 +441,7 @@ export function createScheduleRuns(
       } catch (e) {
         // No Worker may still write the Pages once the Step failed.
         settle();
+        run.flushLogs();
         throw e;
       } finally {
         run.recording = undefined;
@@ -451,8 +464,9 @@ export function createScheduleRuns(
       const handBack = (found: Run[]): Run[] => {
         for (const r of found) {
           // In Slice order, whichever Worker finished first.
-          for (const { commands, messages, read } of r.results) {
+          for (const { commands, messages, read, logs } of r.results) {
             r.params.commands.push(...commands);
+            r.params.logs.push(logs);
             r.params.iteratedElsewhere(read);
             for (const [m, value] of messages) world.messages.write(m, value);
           }
@@ -522,6 +536,11 @@ export function createScheduleRuns(
             });
             run.out--;
             if (timing) run.recordSpan(timing.thread, timing.startMs, timing.endMs);
+          },
+          failed(logs) {
+            logs.forEach((records, i) => {
+              run.results[from + i] = { commands: [], messages: [], read: [], logs: records };
+            });
           },
         });
       };
