@@ -22,6 +22,8 @@ export interface MeshData {
   readonly outlineNormals?: Uint32Array;
   /** Per vertex: UV as two f32, then vertex color as unorm8x4. */
   readonly attributes: Uint32Array;
+  /** What a Deformer reads to pose the Mesh, such as its Skin and Morph Targets; absent when it has none. */
+  readonly deform?: Uint32Array | undefined;
 }
 
 /** Where a Mesh lives in the Geometry Pool. */
@@ -30,6 +32,9 @@ export interface GeometryMesh {
   readonly vertexBase: number;
   /** Index of the Mesh's vertex 0 in the streams that never change: UV and vertex color. */
   readonly staticVertexBase: number;
+  readonly vertexCount: number;
+  /** Where the Mesh's `deform` words start in their stream; absent when it has none. */
+  readonly deform?: number;
   /** Local bounding sphere: center xyz, radius. */
   readonly bounds: readonly number[];
   /** Local axis-aligned bounding box: min xyz, max xyz. */
@@ -47,7 +52,13 @@ export interface GeometryRegion {
  * What Meshes take room in, counted in vertices of the streams a Deformer may rewrite, vertices of
  * the static streams, Clusters, Cluster vertex slots and words of Cluster triangles.
  */
-type Counter = "vertices" | "staticVertices" | "clusters" | "slots" | "triangleWords";
+type Counter =
+  | "vertices"
+  | "staticVertices"
+  | "clusters"
+  | "slots"
+  | "triangleWords"
+  | "deformWords";
 
 /** How much of one of the Geometry Pool's streams is in use and made, and its largest free run. */
 export interface GeometryStreamStats {
@@ -69,6 +80,7 @@ const counters: readonly Counter[] = [
   "clusters",
   "slots",
   "triangleWords",
+  "deformWords",
 ];
 interface Range {
   at: number;
@@ -85,10 +97,11 @@ const streams: readonly { readonly counter: Counter; readonly words: number }[] 
   { counter: "clusters", words: 8 }, // Cluster bounds
   { counter: "slots", words: 1 }, // Cluster vertices
   { counter: "triangleWords", words: 1 }, // Cluster triangles, four bytes a word
+  { counter: "deformWords", words: 1 }, // what Deformers read
 ];
 /** Words a vertex of an exclusive region takes. */
 const regionWords = 11;
-const headerWords = 8;
+const headerWords = streams.length;
 /** The pool's size in words with room for `capacity` of each counter. */
 const wordsFor = (capacity: Record<Counter, number>): number =>
   streams.reduce((words, s) => words + s.words * capacity[s.counter], headerWords);
@@ -99,6 +112,7 @@ const zero = (): Record<Counter, number> => ({
   clusters: 0,
   slots: 0,
   triangleWords: 0,
+  deformWords: 0,
 });
 const firstCapacity: Record<Counter, number> = {
   vertices: 4096,
@@ -106,6 +120,7 @@ const firstCapacity: Record<Counter, number> = {
   clusters: 256,
   slots: 4096,
   triangleWords: 4096,
+  deformWords: 0,
 };
 
 /**
@@ -215,6 +230,7 @@ export class GeometryPool {
     clusters: [],
     slots: [],
     triangleWords: [],
+    deformWords: [],
   };
   readonly #ranges = new WeakMap<
     GeometryMesh | GeometryRegion,
@@ -298,6 +314,7 @@ export class GeometryPool {
       clusters: mesh.clusters.length / 4,
       slots: mesh.clusterVertices.length,
       triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
+      deformWords: mesh.deform?.length ?? 0,
     };
     const at = this.#take(need);
 
@@ -318,6 +335,7 @@ export class GeometryPool {
       mesh.clusterBounds,
       mesh.clusterVertices,
       triangles,
+      mesh.deform,
     ];
     data.forEach((stream, i) => {
       const { counter, words } = streams[i] as (typeof streams)[number];
@@ -330,6 +348,8 @@ export class GeometryPool {
     const resident: GeometryMesh = {
       vertexBase: at.vertices,
       staticVertexBase: at.staticVertices,
+      vertexCount,
+      ...(mesh.deform && { deform: at.deformWords }),
       aabb: b.slice(0, 6),
       bounds: [
         ...min.map((v, i) => (v + (max[i] as number)) / 2),
