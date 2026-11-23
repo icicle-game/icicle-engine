@@ -26,6 +26,13 @@ import { definePlugin, type Plugin } from "./plugin.ts";
 import type { JsonObject } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
+import {
+  SpringChain,
+  SpringCollider,
+  SpringColliderWorld,
+  SpringJoint,
+  springBoneSystems,
+} from "./spring-bone.ts";
 import { hierarchy, res, type System, system } from "./system.ts";
 import { GlobalTransform, POSE, placeSubtree, Transform } from "./transform.ts";
 import type { World } from "./world.ts";
@@ -321,6 +328,7 @@ function yawPitch(yaw: number, pitch: number): Tuple<number, 4> {
 }
 
 const LOOK_UP = PRESETS.indexOf("lookUp");
+const [prepareSprings, springBone] = springBoneSystems;
 
 const lookAtSystem: System = system(
   "icicle.vrm.lookAt",
@@ -410,7 +418,13 @@ export const VrmPlugin: Plugin = definePlugin({
       .add(ComponentKind, VrmModel)
       .add(ComponentKind, Expressions)
       .add(ComponentKind, LookAt)
+      .add(ComponentKind, SpringJoint)
+      .add(ComponentKind, SpringChain)
+      .add(ComponentKind, SpringColliderWorld)
+      .add(ComponentKind, SpringCollider)
       .addSystems(PostUpdate, [lookAtSystem], { in: [POSE] })
+      .addSystems(PostUpdate, [prepareSprings], { in: [POSE], after: [lookAtSystem.id] })
+      .addSystems(PostUpdate, [springBone], { in: [POSE], after: [prepareSprings.id] })
       // After Look At, which writes the look Expressions; Clips, whose bound Morph Targets it overrides, run earlier still.
       .addSystems(PostUpdate, [expressionsSystem], { after: [POSE] });
   },

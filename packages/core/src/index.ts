@@ -278,6 +278,7 @@ export {
   Update,
 } from "./schedule.ts";
 export { type Mismatch, type Schema, type SchemaValue, schema } from "./schema.ts";
+export { SpringChain, SpringCollider, SpringColliderWorld, SpringJoint } from "./spring-bone.ts";
 export {
   type Access,
   type CommandsParam,
