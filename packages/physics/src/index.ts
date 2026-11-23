@@ -14,7 +14,7 @@ import {
   f32,
   GlobalTransform,
   globalMatrix,
-  Hierarchy,
+  hierarchy,
   InspectionMethodKind,
   type Message,
   MessageKind,
@@ -313,7 +313,7 @@ const interpolate = system(
   "icicle.physics.interpolate",
   {
     fixed: res(FixedTime),
-    hierarchy: res(Hierarchy),
+    hierarchy: hierarchy(),
     bodies: query([read(Transform), read(StepPoses), read(GlobalTransform)]),
     // Only `get` reaches this write Query, so only the Chunks of redrawn Entities count as changed.
     globals: query([read(Transform), write(GlobalTransform)]),

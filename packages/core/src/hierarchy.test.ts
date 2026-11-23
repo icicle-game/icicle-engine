@@ -1,11 +1,13 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { ComponentKind, component, type Entity, f32 } from "./component.ts";
-import { ChildOf, Hierarchy } from "./hierarchy.ts";
-import { removed } from "./message.ts";
+import { ChildOf } from "./hierarchy.ts";
+import { added, removed } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
+import { query, write } from "./query.ts";
 import { Update } from "./schedule.ts";
-import { commands, readMessages, type System, system } from "./system.ts";
+import { commands, hierarchy, readMessages, type System, system, world } from "./system.ts";
+import { Transform, TransformPlugin } from "./transform.ts";
 
 const Health = component("game.Health", 1, { hp: f32 }, { track: true });
 
@@ -21,8 +23,7 @@ function worldWith(...systems: System[]) {
 
 test("the Hierarchy lists each parent's children in the order they were attached", () => {
   const { world } = worldWith();
-  const hierarchy = world.resource(Hierarchy);
-  const children = (e: Entity) => hierarchy?.children(e);
+  const { children } = world;
   const p = world.spawn();
   const q = world.spawn();
   const [a, b, c] = [1, 2, 3].map(() => world.spawn([ChildOf, { parent: p }])) as Entity[];
@@ -60,7 +61,7 @@ test("despawning a parent despawns its descendants, with their Lifecycle Message
   expect([root, child, grandchild, sibling].map(world.alive)).toEqual([false, false, false, false]);
   expect(world.alive(other)).toBe(true);
   expect(seen).toEqual([root, child, sibling, grandchild]);
-  expect(world.resource(Hierarchy)?.children(root)).toEqual([]);
+  expect(world.children(root)).toEqual([]);
 });
 
 test("attaching to a parent that is gone despawns the child; attaching to a descendant throws", () => {
@@ -74,5 +75,94 @@ test("attaching to a parent that is gone despawns the child; attaching to a desc
     `Entity ${root} cannot be a child of ${child}, which is itself or its descendant.`,
   );
   expect(() => world.insert(root, ChildOf, { parent: root })).toThrow();
-  expect(world.resource(Hierarchy)?.children(child)).toEqual([]);
+  expect(world.children(child)).toEqual([]);
+});
+
+test("attaching, reparenting, despawning a middle child and despawning a subtree keep children in attach order and write Lifecycle Messages breadth first", async () => {
+  const seen: string[] = [];
+  const app = worldWith(
+    system(
+      "game.log",
+      { added: readMessages(added(Health)), removed: readMessages(removed(Health)) },
+      ({ added, removed }) => {
+        for (const { entity } of added) seen.push(`+${entity}`);
+        for (const { entity } of removed) seen.push(`-${entity}`);
+      },
+    ),
+  );
+  const { world } = app;
+  const { children } = world;
+  const p = world.spawn([Health]);
+  const q = world.spawn([Health]);
+  const [a, b, c, d] = [0, 1, 2, 3].map(() => world.spawn([Health], [ChildOf, { parent: p }])) as [
+    Entity,
+    Entity,
+    Entity,
+    Entity,
+  ];
+  const [a1, a2] = [0, 1].map(() => world.spawn([Health], [ChildOf, { parent: a }])) as [
+    Entity,
+    Entity,
+  ];
+  world.insert(b, ChildOf, { parent: q });
+  world.despawn(c);
+  expect(children(p)).toEqual([a, d]);
+  expect(children(q)).toEqual([b]);
+  world.insert(b, ChildOf, { parent: p });
+  const e = world.spawn([Health], [ChildOf, { parent: p }]);
+  world.insert(d, ChildOf, { parent: a });
+  expect(children(p)).toEqual([a, b, e]);
+  expect(children(a)).toEqual([a1, a2, d]);
+  world.despawn(p);
+  expect([p, a, b, e, a1, a2, d].some(world.alive)).toBe(false);
+  // Freed indices come back without the links of the Entities that held them.
+  const [r, s, t] = [0, 1, 2].map(() => world.spawn([Health])) as [Entity, Entity, Entity];
+  expect([children(r), children(s), children(t)]).toEqual([[], [], []]);
+  world.insert(s, ChildOf, { parent: r });
+  world.insert(t, ChildOf, { parent: r });
+  expect(children(r)).toEqual([s, t]);
+  expect(children(q)).toEqual([]);
+  await app.start();
+  app.step(0);
+  expect(seen).toEqual([
+    ...[p, q, a, b, c, d, a1, a2, e, r, s, t].map((x) => `+${x}`),
+    ...[c, p, a, b, e, a1, a2, d].map((x) => `-${x}`),
+  ]);
+});
+
+test("a System reading the Hierarchy is not Pinned, reads icicle.Hierarchy, and conflicts with an Exclusive System but not with a Transform writer", async () => {
+  const found: Entity[][] = [];
+  let parent: Entity = -1;
+  const app = createApp({
+    plugins: [
+      TransformPlugin,
+      definePlugin({
+        name: "game",
+        build(app) {
+          app.addSystems(Update, [
+            system("game.walk", { h: hierarchy() }, ({ h }) => {
+              found.push([...h.children(parent)]);
+            }),
+            system("game.move", { q: query([write(Transform)]) }, () => {}),
+            system("game.edit", { w: world() }, () => {}),
+          ]);
+        },
+      }),
+    ],
+  });
+  parent = app.world.spawn();
+  const children = [0, 1].map(() => app.world.spawn([ChildOf, { parent }]));
+  await app.start();
+  app.step(0);
+  expect(found).toEqual([children]);
+  const update = app.scheduleReport().schedules.find((s) => s.id === Update);
+  expect(update?.systems.find((s) => s.id === "game.walk")).toMatchObject({
+    read: ["icicle.Hierarchy"],
+    write: [],
+    pinned: false,
+  });
+  expect(update?.conflicts).toEqual([
+    ["game.walk", "game.edit"],
+    ["game.move", "game.edit"],
+  ]);
 });

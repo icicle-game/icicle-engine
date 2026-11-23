@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
 import { ComponentKind, component, type Entity, f32 } from "./component.ts";
-import { ChildOf, Hierarchy } from "./hierarchy.ts";
+import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
@@ -74,7 +74,7 @@ async function spawnedCrate() {
 }
 
 const childrenOf = (app: { world: unknown }, parent: Entity): readonly Entity[] =>
-  (app.world as WorldData).resource(Hierarchy)?.children(parent) ?? [];
+  (app.world as WorldData).children(parent);
 
 test("a Scene Instance spawns its Scene under it once the Scene loads, outside the World Hash and saved Scenes", async () => {
   const app = await crateApp();

@@ -15,7 +15,7 @@ import {
   type TaskPoolRunner,
 } from "./executor.ts";
 import { hash64 } from "./hash.ts";
-import { ChildOf, Hierarchy } from "./hierarchy.ts";
+import { ChildOf } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
 import { MessageKind } from "./message.ts";
 import {
@@ -141,7 +141,7 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
       if (previous) app.order(ScheduleKind, id, { after: [previous] });
     });
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
-    app.add(ComponentKind, ChildOf).add(ResourceKind, Hierarchy).add(ComponentKind, SceneId);
+    app.add(ComponentKind, ChildOf).add(ComponentKind, SceneId);
     app.add(ResourceKind, AssetsResource).add(MessageKind, AssetEvent);
     app.add(AssetKindKind, SceneAssetKind);
     app.add(ComponentKind, SceneInstance).add(ComponentKind, SpawnedScene);

@@ -92,7 +92,7 @@ export {
   type SystemRun,
   type TaskPoolRunner,
 } from "./executor.ts";
-export { ChildOf, Hierarchy } from "./hierarchy.ts";
+export { ChildOf, type Hierarchy } from "./hierarchy.ts";
 export {
   type HostHandlers,
   type HostMethod,
@@ -261,6 +261,8 @@ export {
   type CommandsParam,
   commands,
   type EditPolicy,
+  type HierarchyParam,
+  hierarchy,
   type Logger,
   type LogParam,
   logger,

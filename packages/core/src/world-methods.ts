@@ -7,7 +7,6 @@ import {
   type Fields,
   type JsonValue,
 } from "./component.ts";
-import { Hierarchy } from "./hierarchy.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import { MessageKind } from "./message.ts";
 import {
@@ -308,7 +307,7 @@ function applyOps(
         const e = target(op.entity, join(path, "entity"));
         // Breadth first, like despawn itself, so each parent respawns before its children.
         const doomed = [e];
-        const { children } = w.resource(Hierarchy) as Hierarchy;
+        const { children } = w;
         for (const d of doomed) {
           // A Scene Instance spawns its subtree again, so the inverse leaves the subtree out.
           if (!w.locate(d)[0].components.some((c) => c.sceneInstance)) doomed.push(...children(d));
