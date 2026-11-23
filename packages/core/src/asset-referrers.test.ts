@@ -11,12 +11,10 @@ import {
 } from "./asset.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
 import { array, ComponentKind, component, f32 } from "./component.ts";
-import { Hierarchy } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { ResourceKind, resource } from "./resource.ts";
 import { SceneId } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
-import type { WorldData } from "./world.ts";
 
 const text: AssetKind<string> = {
   id: "game.text",
@@ -82,7 +80,7 @@ test("Entities in a Scene Instance's subtree refer to Assets too", async () => {
   const instance = app.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await app.assets.settled();
   app.step(0);
-  const [board] = (app.world as WorldData).resource(Hierarchy)?.children(instance) ?? [];
+  const [board] = app.world.children(instance);
 
   expect(assetReferrers(app.world, scene)).toEqual([
     { entity: instance, sceneId: "left", component: "icicle.SceneInstance", field: "scene" },

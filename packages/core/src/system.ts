@@ -1,5 +1,6 @@
 import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
 import type { JsonValue } from "./component.ts";
+import type { Hierarchy } from "./hierarchy.ts";
 import type { Log } from "./log.ts";
 import type { Message, MessageStore, MessageValue } from "./message.ts";
 import type { LogLevel } from "./protocol-client.ts";
@@ -57,7 +58,19 @@ export type Logger = {
   readonly [L in LogLevel]: (msg: string, data?: JsonValue) => void;
 };
 
-export type Param = QuerySpec | ResParam | WorldParam | CommandsParam | MessagesParam | LogParam;
+/** Reads the Hierarchy, which changes only at Sync Points, so any thread may read it. */
+export interface HierarchyParam {
+  readonly type: "hierarchy";
+}
+
+export type Param =
+  | QuerySpec
+  | ResParam
+  | WorldParam
+  | CommandsParam
+  | MessagesParam
+  | LogParam
+  | HierarchyParam;
 export type Params = Readonly<Record<string, Param>>;
 
 export const res = <R extends AnyResource>(resource: R): ResParam<R, false> => ({
@@ -72,6 +85,7 @@ export const resMut = <R extends AnyResource>(resource: R): ResParam<R, true> =>
 });
 export const world = (): WorldParam => ({ type: "world" });
 export const logger = (): LogParam => ({ type: "log" });
+export const hierarchy = (): HierarchyParam => ({ type: "hierarchy" });
 export const commands = (): CommandsParam => ({ type: "commands" });
 export const readMessages = <M extends Message>(message: M): MessagesParam<M, false> => ({
   type: "messages",
@@ -105,7 +119,9 @@ type ParamValue<P> =
               : MessageReader<M>
             : P extends LogParam
               ? Logger
-              : never;
+              : P extends HierarchyParam
+                ? Hierarchy
+                : never;
 
 export type ParamValues<P extends Params> = { [K in keyof P]: ParamValue<P[K]> };
 
@@ -183,6 +199,8 @@ export function accessOf(s: System): Access {
       pinned ||= !p.write;
     } else if (p.type === "log") {
       pinned = true;
+    } else if (p.type === "hierarchy") {
+      read.add("icicle.Hierarchy");
     } else if (p.type === "res") {
       (p.write ? write : read).add(p.resource.id);
       pinned ||= p.resource.object;
@@ -272,7 +290,8 @@ export function bindParams(
         warn: write("warn"),
         error: write("error"),
       };
-    } else if (p.resource.object) objects.push([name, p.resource]);
+    } else if (p.type === "hierarchy") values[name] = { children: w.children };
+    else if (p.resource.object) objects.push([name, p.resource]);
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);

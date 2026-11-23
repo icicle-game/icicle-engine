@@ -1,5 +1,4 @@
 import { type Component, component, type Entity, entity, type Field } from "./component.ts";
-import { type ObjectResource, objectResource } from "./resource.ts";
 
 /**
  * Makes its Entity a child of `parent`. Change it with insert and remove, not a write Query:
@@ -13,13 +12,6 @@ export const ChildOf: Component<{ readonly parent: Field<Entity> }> = component(
 
 /** The children of each parent, kept up to date on every structural change. */
 export interface Hierarchy {
-  /** In the order they were attached. */
+  /** In the order they were attached; none for an Entity that is not alive. */
   children(parent: Entity): readonly Entity[];
 }
-
-// shortcut: an Object Resource, so its readers are Pinned; move the index into a Page for the Task Pool.
-export const Hierarchy: ObjectResource<Hierarchy> = objectResource<Hierarchy>(
-  "icicle.Hierarchy",
-  1,
-  { state: false },
-);

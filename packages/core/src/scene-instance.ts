@@ -1,6 +1,5 @@
 import { AssetEvent, type AssetKind, AssetsResource, asset } from "./asset.ts";
 import { type Component, component, type Entity, type Field, u32 } from "./component.ts";
-import { Hierarchy } from "./hierarchy.ts";
 import { loadScene, type Scene } from "./scene.ts";
 import { logger, readMessages, type System, system, world } from "./system.ts";
 import type { WorldData } from "./world.ts";
@@ -50,7 +49,7 @@ export const spawnSceneInstances: System = system(
       for (const chunk of archetype.chunks)
         instances.push(...chunk.entities.subarray(0, chunk.length));
     }
-    const { children } = data.resource(Hierarchy) as Hierarchy;
+    const { children } = data;
     for (const e of instances) {
       const { scene } = data.get(e, SceneInstance) as { scene: number };
       const spawned = data.get(e, SpawnedScene)?.scene ?? 0;

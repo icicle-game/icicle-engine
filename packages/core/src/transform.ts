@@ -11,11 +11,11 @@ import {
   vec4f,
   zeroReadsAs,
 } from "./component.ts";
-import { ChildOf, Hierarchy } from "./hierarchy.ts";
+import { ChildOf } from "./hierarchy.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { opt, query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
-import { res, type System, SystemSetKind, system } from "./system.ts";
+import { hierarchy, type System, SystemSetKind, system } from "./system.ts";
 
 /** World-space affine transform, derived from the Transforms along the Hierarchy. */
 export const GlobalTransform: Component<{ readonly matrix: Field<Tuple<number, 12>> }> = component(
@@ -114,7 +114,7 @@ const propagate: System = system(
     reparented: query([read(ChildOf)], { with: [Transform], changed: [ChildOf] }),
     // An Entity that lost its Transform keeps its GlobalTransform, freshly copied on the move.
     orphaning: query([read(GlobalTransform)], { without: [Transform], changed: [GlobalTransform] }),
-    hierarchy: res(Hierarchy),
+    hierarchy: hierarchy(),
   },
   ({ transforms, nodes, moved, reparented, orphaning, hierarchy }) => {
     // Children compose with the parent's stored f32 matrix, so a subtree recomputed later agrees.

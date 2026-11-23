@@ -7,7 +7,6 @@ import {
   createInspectionClient,
   definePlugin,
   type Entity,
-  Hierarchy,
   InspectionPlugin,
   importAsset,
   type MaterialMapper,
@@ -117,7 +116,7 @@ test("a glTF's #scene spawns under a Scene Instance, its MeshRenderers referring
   await app.assets.settled();
   app.step(0);
 
-  const [body] = app.world.resource(Hierarchy)?.children(tri) ?? [];
+  const [body] = app.world.children(tri);
   expect(app.world.get(body as Entity, Transform)?.translation).toEqual([1, 0, 0]);
   const renderer = app.world.get(body as Entity, MeshRenderer);
   expect(app.assets.info(renderer?.mesh as number)).toMatchObject({

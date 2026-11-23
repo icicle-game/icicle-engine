@@ -7,7 +7,7 @@ import {
   type ObjectComponent,
   type Words,
 } from "./component.ts";
-import { ChildOf, Hierarchy } from "./hierarchy.ts";
+import { ChildOf } from "./hierarchy.ts";
 import { added, createMessageStore, MessageKind, type MessageStore, removed } from "./message.ts";
 import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
@@ -78,6 +78,8 @@ export interface World {
   despawn(e: Entity): void;
   /** False once despawned, even after its index is reused; the other methods throw for such an Entity. */
   alive(e: Entity): boolean;
+  /** Its children in the order they were attached; none for an Entity that is not alive. */
+  children(e: Entity): readonly Entity[];
   get<C extends Component>(e: Entity, c: C): ComponentValue<C> | undefined;
   get<T>(e: Entity, c: ObjectComponent<T>): T | undefined;
   /** Iteration order: Archetype creation, then Chunk allocation, then row. */
@@ -182,8 +184,15 @@ export interface WorldLayout {
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
 const INDEX = 2 ** 32;
-/** Location table words per Entity index: generation, Archetype, Chunk, row. */
-const LOC = 4;
+/**
+ * Location table words per Entity index: generation, Archetype, Chunk, row, then the Hierarchy's
+ * links as index + 1, 0 for none: first child, last child, previous sibling, next sibling.
+ */
+const LOC = 8;
+const FIRST = 4;
+const LAST = 5;
+const PREV = 6;
+const NEXT = 7;
 
 export function createWorld(registry: Registry, options: WorldOptions = {}): World {
   const rows = options.chunkRows ?? 256;
@@ -485,11 +494,22 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     for (const { c } of infos) if (c.track) messages.write(kind(c), { entity: e });
   };
 
-  /** Children by parent, in attach order. */
-  const childrenOf = new Map<Entity, Entity[]>();
-  const hierarchy: Hierarchy = { children: (parent) => childrenOf.get(parent) ?? [] };
-  const heldHierarchy = resources.get(Hierarchy);
-  if (heldHierarchy) (heldHierarchy as { object: unknown }).object = hierarchy;
+  const children = (parent: Entity): Entity[] => {
+    if (!alive(parent)) return [];
+    const found: Entity[] = [];
+    const [words, at] = loc(parent % INDEX);
+    for (let link = words[at + FIRST] as number; link !== 0; ) {
+      const [child, c] = loc(link - 1);
+      found.push(link - 1 + (child[c] as number) * INDEX);
+      link = child[c + NEXT] as number;
+    }
+    return found;
+  };
+  /** Sets one link word of the Entity index whose link is `link`. */
+  const relink = (link: number, word: number, to: number): void => {
+    const [words, at] = loc(link - 1);
+    words[at + word] = to;
+  };
   const parentOf = (e: Entity): Entity | undefined => {
     const row = locate(e);
     return row[0].slots.has(ChildOf)
@@ -498,20 +518,34 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   };
   const detach = (e: Entity): void => {
     const parent = parentOf(e);
-    const siblings = parent === undefined ? undefined : childrenOf.get(parent);
-    if (!siblings) return;
-    siblings.splice(siblings.indexOf(e), 1);
-    if (siblings.length === 0) childrenOf.delete(parent as Entity);
+    if (parent === undefined || !alive(parent)) return;
+    const [words, at] = loc(e % INDEX);
+    const prev = words[at + PREV] as number;
+    const next = words[at + NEXT] as number;
+    if (prev === 0) relink((parent % INDEX) + 1, FIRST, next);
+    else relink(prev, NEXT, next);
+    if (next === 0) relink((parent % INDEX) + 1, LAST, prev);
+    else relink(next, PREV, prev);
+    words[at + PREV] = 0;
+    words[at + NEXT] = 0;
   };
   /** Attaches `e` to the parent its ChildOf names, or despawns it when that parent is gone. */
   const attach = (e: Entity): void => {
     const parent = parentOf(e) as Entity;
-    if (!alive(parent)) world.despawn(e);
-    else if (!childrenOf.get(parent)?.push(e)) childrenOf.set(parent, [e]);
+    if (!alive(parent)) {
+      world.despawn(e);
+      return;
+    }
+    const link = (e % INDEX) + 1;
+    const [up, p] = loc(parent % INDEX);
+    const last = up[p + LAST] as number;
+    relink(link, PREV, last);
+    if (last === 0) up[p + FIRST] = link;
+    else relink(last, NEXT, link);
+    up[p + LAST] = link;
   };
   /** Frees one Entity's row and index, leaving its children alone. */
   const destroy = (e: Entity): void => {
-    childrenOf.delete(e);
     const row = locate(e);
     lifecycle(removed, e, row[0].infos);
     world.observe?.("despawn", e, row[0].components);
@@ -520,6 +554,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const [words, at] = loc(index);
     const generation = (words[at] as number) + 1;
     words[at] = generation;
+    words.fill(0, at + FIRST, at + LOC);
     // A generation past 21 bits would leave the safe integers, so the index retires.
     if (generation < 2 ** 21) free.push(index);
   };
@@ -618,12 +653,11 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       detach(e);
       // Breadth first: the Entity, its children, then theirs.
       const doomed = [e];
-      for (let i = 0; i < doomed.length; i++) {
-        doomed.push(...(childrenOf.get(doomed[i] as Entity) ?? []));
-      }
+      for (let i = 0; i < doomed.length; i++) doomed.push(...children(doomed[i] as Entity));
       for (const d of doomed) destroy(d);
     },
     alive,
+    children,
     locate,
     get: (e: Entity, c: AnyComponent) => read(locate(e), c),
     // shortcut: the whole structure is listed each time; send changes only if dispatch cost shows.

@@ -380,7 +380,7 @@ test("registry.schema gives the JSON Schema of each Component, Resource and Mess
     properties: { state: { type: "integer", default: 0 } },
     "x-icicle": { version: 1, object: false, state: true },
   });
-  expect(resources["icicle.Hierarchy"]).toMatchObject({ "x-icicle": { state: false } });
+  expect(resources["icicle.Assets"]).toMatchObject({ "x-icicle": { state: false } });
   expect(messages["game.Hit"]).toMatchObject({
     title: "game.Hit",
     properties: { damage: { type: "integer", default: 0 } },
