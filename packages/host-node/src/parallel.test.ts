@@ -725,7 +725,7 @@ test("a Task Pool Worker whose thread exits during one of two tasks out fails th
 }, async () => {
   const faults = await importPlugin({
     module: new URL("./fixtures/faults.ts", import.meta.url).href,
-    export: "FaultsPlugin",
+    export: "SlowFaultsPlugin",
   });
   const app = createApp({
     plugins: [faults],
@@ -737,8 +737,7 @@ test("a Task Pool Worker whose thread exits during one of two tasks out fails th
   try {
     app.world.spawn([TaskFault, { kind: FaultKind.exit }]);
     app.world.spawn([SlowFault]);
-    // In linear order faults.app takes Worker 1 and faults.slow Worker 2; faults.task waits for
-    // Worker 1, so it starts after faults.slow did.
+    // faults.app is Pinned; in linear order faults.task takes Worker 1 and faults.slow Worker 2.
     expect(() => app.step(1 / 60)).toThrow(
       'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
     );

@@ -8,7 +8,7 @@ import {
 import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
 import type { Message } from "./message.ts";
 import type { PluginAddress, TaskWorker } from "./plugin.ts";
-import type { StepProfileSpan } from "./protocol-client.ts";
+import type { JsonValue, StepProfileSpan } from "./protocol-client.ts";
 import type { BoundParams, LogRecords, System, Window } from "./system.ts";
 import type { WorldData, WorldLayout } from "./world.ts";
 
@@ -114,11 +114,12 @@ export function taskWorkerDied(lifeline: TaskWorkerLifeline, reason: string): vo
 
 export function encodeRecord(record: CommandRecord): EncodedRecord {
   const pair = ([c, value]: Pair): EncodedPair => {
-    if (c.object) {
+    if (c.object && !c.serialize) {
       throw new Error(
         `Object Component "${c.id}" cannot pass through Commands on the Task Pool; declare the System pinned.`,
       );
     }
+    if (c.object) return [c.id, c.serialize?.save(value)];
     return value === undefined ? [c.id] : [c.id, value];
   };
   if (record[0] === "spawn") return ["spawn", record[1].map(pair)];
@@ -248,7 +249,10 @@ export function createTaskPool(
       if ("type" in p && p.type === "messages" && p.write) messages.set(p.message.id, p.message);
     }
     const component = (id: string) => components?.get(id) as AnyComponent;
-    const pair = ([id, value]: EncodedPair): Pair => [component(id), value];
+    const pair = ([id, value]: EncodedPair): Pair => {
+      const c = component(id);
+      return [c, c.object ? c.serialize?.load(value as JsonValue) : value];
+    };
     return (JSON.parse(text, numberReviver) as SliceResult[]).map((slice) => ({
       commands: slice.commands.map((records) => {
         const buffer = createCommandBuffer();

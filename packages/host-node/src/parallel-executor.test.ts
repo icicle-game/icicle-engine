@@ -9,6 +9,7 @@ import {
   importPlugin,
   query,
   read,
+  SceneId,
   type SystemRun,
   serveInspection,
   Update,
@@ -16,6 +17,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { FAN_ENTITIES, Watched } from "./fixtures/fan.ts";
+import { Named } from "./fixtures/where.ts";
 import { nodeHost } from "./node-host.ts";
 
 const fan = { module: new URL("./fixtures/fan.ts", import.meta.url).href, export: "FanPlugin" };
@@ -191,4 +193,25 @@ test("a third-party Executor picking legal orders and threads at random reaches 
     seeds.push(await hash({ host: nodeHost(), executor: randomly(seed), workers: 2 }));
   }
   expect(seeds).toEqual(Array(20).fill(single));
+});
+
+test("an unsliced System on a Task Pool Worker spawns an Entity with a SceneId, an Object Component that has a Serializer, through Commands", {
+  timeout: 10_000,
+}, async () => {
+  const where = {
+    module: new URL("./fixtures/where.ts", import.meta.url).href,
+    export: "WherePlugin",
+  };
+  const app = createApp({ plugins: [await importPlugin(where)], host: nodeHost(), workers: 1 });
+  await app.start();
+  try {
+    app.step(1 / 60);
+    const [e] = app.world.archetypes.find((a) => a.has(SceneId))?.chunks[0]?.entities ?? [];
+    expect([
+      app.world.resource(Named).thread === 0,
+      e !== undefined && app.world.get(e, SceneId),
+    ]).toEqual([false, "named"]);
+  } finally {
+    await app.dispose();
+  }
 });
