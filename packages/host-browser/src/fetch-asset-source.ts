@@ -1,16 +1,20 @@
-import type { AssetSource } from "@icicle-engine/core";
+import { type AssetSource, NotFoundError } from "@icicle-engine/core";
 
-/** The bytes of the file at `url`, named `path` in errors; a missing file fails the read. */
+/**
+ * The bytes of the file at `url`, named `path` in errors; a missing file fails the read with a
+ * NotFoundError.
+ */
 export async function fetchFile(url: URL, path: string, init?: RequestInit): Promise<Uint8Array> {
   const response = await fetch(url, init);
   if (!response.ok) {
-    throw new Error(
+    const Failure = response.status === 404 ? NotFoundError : Error;
+    throw new Failure(
       `"${path}" could not be fetched: ${response.status} ${response.statusText}`.trimEnd(),
     );
   }
   // A server with an SPA fallback, like Vite's, answers a missing file with its page.
   if (!/\.html?$/.test(path) && response.headers.get("content-type")?.startsWith("text/html")) {
-    throw new Error(`"${path}" could not be fetched: the server sent an HTML page`);
+    throw new NotFoundError(`"${path}" could not be fetched: the server sent an HTML page`);
   }
   return new Uint8Array(await response.arrayBuffer());
 }
