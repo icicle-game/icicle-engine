@@ -99,17 +99,28 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
   /** The Asset Kinds a Thumbnailer draws, as the Registry Report lists them. */
   let drawable: ReadonlySet<string> = new Set();
 
+  /** The last change of Import Settings with its imports, or Thumbnail drawing; each after the one before. */
+  let queue: Promise<unknown> = Promise.resolve();
+  const queued = <T>(work: () => Promise<T>): Promise<T> => {
+    const mine = queue.catch(() => undefined).then(work);
+    queue = mine;
+    return mine;
+  };
+
   /** Requests the Asset, and once it is ready, its Thumbnail as a data URL; undefined if it fails. */
   async function draw(ref: string): Promise<string | undefined> {
     const { generation } = await client.call("asset.load", { ref });
-    if ((await client.call("asset.info", { ref })).pending) await applies(ref, generation);
-    if ((await client.call("asset.info", { ref })).state !== "ready") return undefined;
-    const { preview } = (await client.call("render.thumbnail", {
-      ref,
-      size: 64,
-      inline: "preview",
-    })) as { preview: { base64: string } };
-    return `data:image/png;base64,${preview.base64}`;
+    // Queued, so no reload of the browser's own falls between the check of readiness and the draw.
+    return queued(async () => {
+      if ((await client.call("asset.info", { ref })).pending) await applies(ref, generation);
+      if ((await client.call("asset.info", { ref })).state !== "ready") return undefined;
+      const { preview } = (await client.call("render.thumbnail", {
+        ref,
+        size: 64,
+        inline: "preview",
+      })) as { preview: { base64: string } };
+      return `data:image/png;base64,${preview.base64}`;
+    });
   }
 
   /** Shows the Thumbnail of the file's first Asset of a kind a Thumbnailer draws. */
@@ -129,9 +140,6 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     shown.set(ref, path);
     show(path, await draw(ref));
   }
-
-  /** The last change of Import Settings, with the imports after it. */
-  let writes: Promise<unknown> = Promise.resolve();
 
   return {
     paths,
@@ -165,23 +173,19 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
       const path = selected.value;
       if (path === undefined || importer.value === undefined) return;
       // One change at a time, so each reads the import of the one before.
-      const mine = writes
-        .catch(() => undefined)
-        .then(async () => {
-          await client.call("asset.configure", { path, patch });
-          const requested = (file.value?.assets ?? []).filter(
-            (a) => a.state !== undefined && a.state !== "released",
-          );
-          await Promise.all(
-            requested.map(async (a) => {
-              const ref = `${a.kind}:${a.path}`;
-              await applies(ref, (await client.call("asset.reload", { ref })).generation);
-            }),
-          );
-          await read(path);
-        });
-      writes = mine;
-      await mine;
+      await queued(async () => {
+        await client.call("asset.configure", { path, patch });
+        const requested = (file.value?.assets ?? []).filter(
+          (a) => a.state !== undefined && a.state !== "released",
+        );
+        await Promise.all(
+          requested.map(async (a) => {
+            const ref = `${a.kind}:${a.path}`;
+            await applies(ref, (await client.call("asset.reload", { ref })).generation);
+          }),
+        );
+        await read(path);
+      });
     },
     changed(events) {
       for (const e of events) applied.set(e.ref, Math.max(applied.get(e.ref) ?? 0, e.generation));
