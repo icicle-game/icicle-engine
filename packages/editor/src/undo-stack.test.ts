@@ -1,8 +1,14 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
+  AssetSourceKind,
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
+  definePlugin,
+  f32,
   InspectionPlugin,
+  memoryAssetSource,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
@@ -99,4 +105,50 @@ test("a spawn undone and redone comes back under its Scene Id", async () => {
   await expect(agent.call("world.get_components", { entity: "lamp" })).rejects.toThrow();
   await history.redo();
   expect((await agent.call("world.get_components", { entity: "lamp" })).sceneId).toBe("lamp");
+});
+
+test("after a reload spawns a Scene Instance's subtree again, undo and redo act on the new Entity of the same Scene Id", async () => {
+  const crate = (hp: number) =>
+    new TextEncoder().encode(
+      JSON.stringify({
+        format: "icicle.scene@1",
+        components: { "game.Health": 1 },
+        entities: [{ id: "Crate", components: { "game.Health": { hp } } }],
+      }),
+    );
+  const files = memoryAssetSource("game.files", { "crate.scene.json": crate(5) });
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, component("game.Health", 1, { hp: f32 }));
+      app.add(AssetSourceKind, files);
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.spawn_entity", {
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    sceneId: "left",
+  });
+  await app.assets.settled();
+  app.step(0);
+  const read = () => client.call("world.get_components", { entity: "left/Crate" });
+  const history = undoStack(client);
+  await history.apply([
+    { op: "mutate", entity: "left/Crate", components: { "game.Health": { hp: 7 } } },
+  ]);
+  const before = (await read()).entity;
+
+  // The edit goes into the Scene file, which then takes effect anew.
+  await files.write?.("crate.scene.json", crate(7));
+  await client.call("asset.reload", { ref: "icicle.scene:crate.scene.json" });
+  await app.assets.settled();
+  app.step(0);
+  expect((await read()).entity).not.toBe(before);
+
+  await history.undo();
+  expect((await read()).components["game.Health"]).toEqual({ hp: 5 });
+  await history.redo();
+  expect((await read()).components["game.Health"]).toEqual({ hp: 7 });
 });
