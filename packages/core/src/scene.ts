@@ -1,5 +1,5 @@
 import type { App } from "./app.ts";
-import { type AssetHandle, type AssetStore, AssetsResource } from "./asset.ts";
+import { type AssetHandle, AssetKindKind, type AssetStore, AssetsResource } from "./asset.ts";
 import {
   type AnyComponent,
   type Component,
@@ -14,7 +14,7 @@ import {
   objectComponent,
   type Words,
 } from "./component.ts";
-import { createHasher } from "./hash.ts";
+import { createHasher, hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import type { HostFiles } from "./plugin.ts";
@@ -34,16 +34,20 @@ import type { World, WorldData } from "./world.ts";
 export const NO_ENTITY: number = Number.MAX_SAFE_INTEGER;
 
 /**
- * Applies `leaf` to every scalar of a field's value. The World Hash, saving and loading each
- * translate values that only hold within one run, such as Entities, here, keyed by field type.
+ * Applies `leaf` to every scalar of a field's value, with its index path like `[1][0]`. The World
+ * Hash, saving and loading each translate values that only hold within one run, such as Entities,
+ * here, keyed by field type.
  */
 export const mapLeaves = (
   field: Field<unknown>,
   value: unknown,
-  leaf: (field: Field<unknown>, value: unknown) => unknown,
+  leaf: (field: Field<unknown>, value: unknown, at: string) => unknown,
+  at = "",
 ): unknown => {
   const { of } = field;
-  return of ? (value as unknown[]).map((v) => mapLeaves(of, v, leaf)) : leaf(field, value);
+  return of
+    ? (value as unknown[]).map((v, i) => mapLeaves(of, v, leaf, `${at}[${i}]`))
+    : leaf(field, value, at);
 };
 
 const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : 1);
@@ -149,12 +153,14 @@ function wordWriter(w: WorldData) {
         writer.text(JSON.stringify(v === undefined ? null : x.serialize?.save(v)));
         return;
       }
-      // An Asset counts by its reference string, so the hash does not depend on Handle allocation order.
+      // An Asset counts by its reference string, so the hash does not depend on Handle allocation
+      // order; an anonymous one by its inline JSON, so neither does it depend on the name.
       const refs: string[] = [];
       const leaf = (f: Field<unknown>, held: unknown) => {
         if (isEntity(f)) return ref(held as Entity);
         if (f.asset === undefined) return held;
-        refs.push(refOf(w, held as AssetHandle) ?? "");
+        const inline = held === 0 ? undefined : assetsOf(w).inline(held as AssetHandle);
+        refs.push(inline ? JSON.stringify(inline) : (refOf(w, held as AssetHandle) ?? ""));
         return 0;
       };
       const at = reserve(x.layout.size / 4);
@@ -413,20 +419,24 @@ export const shortestF32 = (x: number): number => {
 };
 
 /**
- * A POD field's value as JSON: `ref` writes each Entity, an Asset is its reference string or
- * null, and an f32 is the shortest decimal that reads back as it.
+ * A POD field's value as JSON: `ref` writes each Entity, `asset` each Asset Handle other than 0,
+ * by default as its reference string, 0 is null, and an f32 is the shortest decimal that reads
+ * back as it.
  */
 export const fieldJson = (
   w: WorldData,
   field: Field<unknown>,
   value: unknown,
   ref: (e: Entity) => JsonValue,
+  asset: (handle: AssetHandle, at: string) => JsonValue = (h) => refOf(w, h),
 ): JsonValue =>
-  mapLeaves(field, value, (f, leaf) =>
+  mapLeaves(field, value, (f, leaf, at) =>
     isEntity(f)
       ? ref(leaf as Entity)
       : f.asset !== undefined
-        ? refOf(w, leaf as AssetHandle)
+        ? leaf === 0
+          ? null
+          : asset(leaf as AssetHandle, at)
         : f.json.type === "number"
           ? shortestF32(leaf as number)
           : leaf,
@@ -457,8 +467,18 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
     if (rank === undefined) return null;
     return w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : `~${rank}`;
   };
-  /** The JSON of a value, without the fields that hold their default. */
-  const json = (x: AnyComponent | AnyResource, v: unknown): JsonValue => {
+  const assets = () => assetsOf(w);
+  /** An Asset's reference string, or an anonymous one's inline JSON. */
+  const assetJson = (handle: AssetHandle, at: string): JsonValue => {
+    const ref = refOf(w, handle) as string;
+    if (!ref.includes(":#")) return ref;
+    return (
+      assets().inline(handle) ??
+      fail(at, `refers to the anonymous Asset "${ref}", which a Scene cannot hold inline`)
+    );
+  };
+  /** The JSON of a value at `path`, without the fields that hold their default. */
+  const json = (x: AnyComponent | AnyResource, v: unknown, path: string): JsonValue => {
     if (x.object) return x.serialize?.save(v) ?? null;
     const out: Record<string, JsonValue> = {};
     for (const [name, field] of Object.entries(x.fields)) {
@@ -466,19 +486,19 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
       const words = zeroWords(field.size);
       field.write(words, 0, value);
       if (!refersToEntities(field) && words.u32.every((word) => word === 0)) continue;
-      out[name] = fieldJson(w, field, value, idOf);
+      out[name] = fieldJson(w, field, value, idOf, (h, at) => assetJson(h, `${path}.${name}${at}`));
     }
     return out;
   };
 
   const used = new Set<AnyComponent>();
-  const saved = entities.map((e): SceneEntity => {
+  const saved = entities.map((e, i): SceneEntity => {
     const [archetype] = w.locate(e);
     const own = components.filter((c) => archetype.has(c) && c !== SceneId);
     const required = new Set(own.flatMap((c) => [...requiredBy(c)]));
     const values: Record<string, JsonValue> = {};
     for (const c of own) {
-      const value = json(c, w.get(e, c as never));
+      const value = json(c, w.get(e, c as never), `entities[${i}].components.${c.id}`);
       const allDefault = !c.object && Object.keys(value as object).length === 0;
       if (allDefault && required.has(c)) continue;
       values[c.id] = value;
@@ -495,7 +515,9 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
     components: versions(components.filter((c) => used.has(c))),
     ...(present.length > 0 && {
       resourceVersions: versions(present),
-      resources: Object.fromEntries(present.map((r) => [r.id, json(r, w.resource(r as never))])),
+      resources: Object.fromEntries(
+        present.map((r) => [r.id, json(r, w.resource(r as never), `resources.${r.id}`)]),
+      ),
     }),
     entities: saved,
   };
@@ -536,24 +558,25 @@ const utf8 = new TextEncoder();
 /**
  * Checks the JSON of a value with these fields and returns the value to write; fields it leaves
  * out stay out. `entityOf` turns each Entity leaf into the Entity to write; `assetOf`, when
- * given, turns each Asset leaf, a reference string of the field's Asset Kind or null, into the
- * value to write. Throws SceneError.
+ * given, turns each Asset leaf, a reference string of the field's Asset Kind, null, or an object
+ * holding an anonymous Asset of that kind inline, into the value to write. Throws SceneError.
  */
 export function decodeFields(
   fields: Fields,
   json: unknown,
   path: string,
   entityOf: (v: unknown, path: string) => unknown,
-  assetOf?: (ref: string | null, path: string) => unknown,
+  assetOf?: (ref: string | JsonObject | null, path: string, kind: string) => unknown,
 ): Record<string, unknown> {
   const leaf = (f: Field<unknown>, v: unknown, at: string): unknown => {
     const { json } = f;
     if (isEntity(f)) return entityOf(v, at);
     if (f.asset !== undefined && assetOf) {
-      if (v !== null && (typeof v !== "string" || v.slice(0, v.indexOf(":")) !== f.asset)) {
+      const ref = typeof v === "string" && v.slice(0, v.indexOf(":")) === f.asset;
+      if (v !== null && !ref && !isObject(v)) {
         return fail(at, `must be a "${f.asset}" reference, not ${JSON.stringify(v)}`);
       }
-      return assetOf(v, at);
+      return assetOf(v as string | JsonObject | null, at, f.asset);
     }
     if (Array.isArray(json.enum)) {
       const values = json.enum.map(String);
@@ -619,6 +642,45 @@ export function sceneIds(world: World): Map<string, Entity> {
     }
   }
   return ids;
+}
+
+/** An anonymous Asset a Scene holds inline: its data and the reference to create it under. */
+interface Inline {
+  readonly ref: string;
+  readonly data: unknown;
+  readonly loads: readonly string[];
+}
+
+/**
+ * Decodes the inline JSON of an anonymous Asset of `kind`, loading nothing yet. Its name comes
+ * from its content, so equal content loads as one Asset.
+ */
+function inlineAsset(w: WorldData, kind: string, json: JsonObject, at: string): Inline {
+  const { registry } = w;
+  const found = registry.entries(AssetKindKind).find((e) => e.enabled && e.id === kind)?.value;
+  if (!found?.inline) return fail(at, `cannot hold a "${kind}" Asset inline`);
+  const assets = assetsOf(w);
+  const loads: string[] = [];
+  let data: unknown;
+  try {
+    data = found.decode(utf8.encode(JSON.stringify(json)), {
+      path: "#inline",
+      load: (ref) => {
+        loads.push(assets.canonical(ref));
+        return 0;
+      },
+      warn: () => {},
+      registry,
+    });
+  } catch (e) {
+    return fail(at, (e as Error).message);
+  }
+  if (data instanceof Promise) {
+    data.catch(() => {});
+    return fail(at, `cannot hold a "${kind}" Asset inline, as its decode is asynchronous`);
+  }
+  const name = hash64(JSON.stringify(found.inline(data, registry)));
+  return { ref: `${kind}:#inline/${name}`, data, loads };
 }
 
 /**
@@ -703,9 +765,11 @@ export function loadScene(
         v === null
           ? -1
           : (positions.get(v as string) ?? fail(at, "must be the id of an Entity in the file")),
-      // An Asset stays its canonical reference string until the whole Scene has been checked.
-      (ref, at) => {
+      // An Asset stays its canonical reference string, or the anonymous Asset to create, until
+      // the whole Scene has been checked.
+      (ref, at, kind) => {
         if (ref === null) return null;
+        if (typeof ref !== "string") return inlineAsset(w, kind, ref, at);
         try {
           return assetsOf(w).canonical(ref);
         } catch (e) {
@@ -752,7 +816,10 @@ export function loadScene(
             mapLeaves((c as Component).fields[name] as Field<unknown>, v, (f, x) => {
               if (isEntity(f)) return x === -1 ? NO_ENTITY : spawned[x as number];
               if (f.asset === undefined) return x;
-              return x === null ? 0 : assetsOf(w).load(x as string);
+              if (x === null) return 0;
+              if (typeof x === "string") return assetsOf(w).load(x);
+              const { ref, data, loads } = x as Inline;
+              return assetsOf(w).create(ref, data, loads);
             }),
           ]),
         );
@@ -771,15 +838,28 @@ export function loadScene(
   return spawned;
 }
 
-/** A field's JSON Schema as a Scene file holds it: Entities are Scene Ids, `~<n>` or null. */
-const sceneField = (field: Field<unknown>): JsonValue => {
+/**
+ * A field's JSON Schema as a Scene file holds it: Entities are Scene Ids, `~<n>` or null, and an
+ * Asset of a kind in `inline` may be an object.
+ */
+const sceneField = (field: Field<unknown>, inline: ReadonlySet<string>): JsonValue => {
   if (isEntity(field)) return { type: ["string", "null"] };
-  return field.of ? { ...field.json, items: sceneField(field.of) } : field.json;
+  if (field.of) return { ...field.json, items: sceneField(field.of, inline) };
+  if (field.asset !== undefined && inline.has(field.asset)) {
+    return { anyOf: [field.json, { type: "object" }] };
+  }
+  return field.json;
 };
 
 /** JSON Schema 2020-12 of this App's Scene files, with every value at its current version. */
 export function sceneSchema(registry: Registry): JsonObject {
   const { components, resources } = coverage(registry);
+  const inline = new Set(
+    registry
+      .entries(AssetKindKind)
+      .filter((e) => e.enabled && e.value.inline)
+      .map((e) => e.id),
+  );
   const saved = components.filter((c) => c !== SceneId);
   const table = (
     xs: readonly (AnyComponent | AnyResource)[],
@@ -798,7 +878,7 @@ export function sceneSchema(registry: Registry): JsonObject {
       : {
           type: "object",
           properties: Object.fromEntries(
-            Object.entries(x.fields).map(([name, field]) => [name, sceneField(field)]),
+            Object.entries(x.fields).map(([name, field]) => [name, sceneField(field, inline)]),
           ),
           additionalProperties: false,
         };
@@ -875,7 +955,15 @@ export const sceneMethods: readonly InspectionMethod<never, unknown>[] = [
       uncovered: schema.array(schema.string()),
     }),
     async handle({ path }, app) {
-      const saved = saveScene(app.world);
+      let saved: ReturnType<typeof saveScene>;
+      try {
+        saved = saveScene(app.world);
+      } catch (e) {
+        if (!(e instanceof SceneError)) throw e;
+        throw new IcicleError("icicle.bad_state", `The World cannot be saved: ${e.message}.`, {
+          path: e.path,
+        });
+      }
       if (path === undefined) return saved;
       const text = `${JSON.stringify(saved.scene, null, 2)}\n`;
       await filesOf(app).write(path, new TextEncoder().encode(text));

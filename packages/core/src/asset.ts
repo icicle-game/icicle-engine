@@ -1,4 +1,4 @@
-import { enumOf, type Field, type JsonValue, u32 } from "./component.ts";
+import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
 import {
   claimedImporters,
   type Importer,
@@ -41,6 +41,12 @@ export interface AssetKind<T = unknown> {
    * the Pages hold a copy of each ready Asset's data, which `assetData` reads on any thread.
    */
   encode?(data: T): Uint8Array;
+  /**
+   * An anonymous Asset's data as a JSON object whose UTF-8 text `decode` reads back to equal data.
+   * Scenes hold such an Asset inline as it, and the World Hash counts it by it; without `inline`, a
+   * Scene cannot hold an anonymous Asset of this kind.
+   */
+  inline?(data: T, registry: Registry): JsonObject;
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
@@ -189,8 +195,9 @@ export interface Assets {
   /**
    * Holds `data` as the anonymous Asset `"<Asset Kind>:#<name>"`, which no source file backs; like
    * a load it takes effect at the start of a Step, and created again its new data replaces the old.
+   * It loads `loads`, the Assets its data depends on, as a decode loads its dependencies.
    */
-  create(ref: string, data: unknown): AssetHandle;
+  create(ref: string, data: unknown, loads?: readonly string[]): AssetHandle;
   /**
    * Drops the data at the start of a Step, in request order with loads; the Handle still refers to
    * the reference, and loading it again reuses the Handle.
@@ -241,6 +248,12 @@ export interface AssetStore extends Assets {
   replace(handle: AssetHandle, data: unknown): void;
   /** Reads and decodes the Asset's source again, leaving the Asset as it is, as a new GPU device needs data an upload dropped. */
   reread(handle: AssetHandle): Promise<unknown>;
+  /**
+   * An anonymous Asset's latest data, from `create` or `replace` and before it takes effect too, as
+   * its kind's inline JSON; undefined for an Asset with a source file, once released, or when its
+   * kind has no `inline`.
+   */
+  inline(handle: AssetHandle): JsonObject | undefined;
   /** Applies releases and finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: AssetEventKind }[];
   /** The loads and releases that took effect from the `since` cursor on, and the cursor after them. */
@@ -273,6 +286,8 @@ interface Entry {
   /** Raised by every new request, so an older request's result is ignored. */
   generation: number;
   pending: boolean;
+  /** An anonymous Asset's latest data, given by `create` or `replace`, until a release takes effect. */
+  held: { data: unknown } | undefined;
   /** While a release is pending: it, and what a load undoing it restores. */
   releasing: { request: Request; generation: number; pending: boolean } | undefined;
 }
@@ -362,7 +377,11 @@ export function createAssets(registry: Registry): AssetStore {
       },
     ];
   };
-  const request = (entry: Entry, reload: boolean, held?: { data: unknown }): void => {
+  const request = (
+    entry: Entry,
+    reload: boolean,
+    held?: { data: unknown; loads: readonly string[] },
+  ): void => {
     entry.generation++;
     entry.pending = true;
     entry.releasing = undefined;
@@ -380,6 +399,7 @@ export function createAssets(registry: Registry): AssetStore {
       warn: (message) => void warnings.push(message),
       registry,
     };
+    for (const ref of held?.loads ?? []) ctx.load(ref);
     const done: Promise<void> = (async () => {
       try {
         const [bytes, imported] = held ? [undefined, {}] : await baked(entry);
@@ -417,6 +437,7 @@ export function createAssets(registry: Registry): AssetStore {
       loads: [],
       generation: 0,
       pending: false,
+      held: undefined,
       releasing: undefined,
     };
     entries.push(entry);
@@ -445,14 +466,15 @@ export function createAssets(registry: Registry): AssetStore {
       request(entry, entry.state === "ready" || entry.state === "failed");
       return entry.handle;
     },
-    create(ref, data) {
+    create(ref, data, loads = []) {
       if (!parse(ref).path.startsWith("#")) {
         throw new RangeError(
           `"${ref}" names a source file; an anonymous Asset is "<Asset Kind>:#<name>".`,
         );
       }
       const [entry] = bind(ref, true);
-      request(entry, entry.state === "ready" || entry.state === "failed", { data });
+      entry.held = { data };
+      request(entry, entry.state === "ready" || entry.state === "failed", { data, loads });
       return entry.handle;
     },
     release(ref) {
@@ -490,7 +512,13 @@ export function createAssets(registry: Registry): AssetStore {
     get: (handle) => entryOf(handle).data,
     dependsOn: (handle) => entryOf(handle).loads,
     replace(handle, data) {
-      entryOf(handle).data = data;
+      const entry = entryOf(handle);
+      entry.data = data;
+      if (entry.held) entry.held = { data };
+    },
+    inline(handle) {
+      const { held, kind } = entryOf(handle);
+      return held && kind.inline?.(held.data, registry);
     },
     async reread(handle) {
       const entry = entryOf(handle);
@@ -555,6 +583,7 @@ export function createAssets(registry: Registry): AssetStore {
             error: undefined,
             imported: {},
             loads: [],
+            held: undefined,
             releasing: undefined,
           });
           events.push({ asset: entry.handle, event: "released" });

@@ -114,8 +114,11 @@ function decodeJson(
       json,
       path,
       (v, at) => (v === null ? NO_ENTITY : typeof v === "number" ? v : target(v as EntityRef, at)),
-      (ref, at) => {
+      (ref, at, kind) => {
         if (ref === null) return 0;
+        if (typeof ref !== "string") {
+          throw new SceneError(at, `must be a "${kind}" reference, not ${JSON.stringify(ref)}`);
+        }
         try {
           return assetsOf(w).load(ref);
         } catch (e) {

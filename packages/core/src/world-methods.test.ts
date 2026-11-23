@@ -459,13 +459,20 @@ test("asset fields travel as reference strings, which load the Asset", async () 
   const { components } = await client.call("world.get_components", { entity });
   expect(components["game.Label"]).toEqual({ text: "game.text:a.txt" });
 
-  const bad = (text: string) =>
+  const bad = (text: unknown) =>
     client
-      .call("world.spawn_entity", { components: { "game.Label": { text } } })
+      .call("world.spawn_entity", { components: { "game.Label": { text } } } as never)
       .catch((e: IcicleError) => e);
   expect(await bad("game.mesh:a.glb")).toMatchObject({
     kind: "icicle.invalid_params",
     path: "components.game.Label.text",
+  });
+  // Only Scenes hold an anonymous Asset inline.
+  expect(await bad({ text: "hi" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Label.text",
+    message:
+      'Invalid params: "components.game.Label.text" must be a "game.text" reference, not {"text":"hi"}.',
   });
   expect(await bad("game.text:../a.txt")).toMatchObject({
     kind: "icicle.invalid_params",
