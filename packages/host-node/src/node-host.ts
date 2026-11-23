@@ -1,12 +1,11 @@
 import { mkdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
-import { MessageChannel, Worker } from "node:worker_threads";
-import type { Host } from "@icicle-engine/core";
+import { MessageChannel, type MessagePort, type ResourceLimits, Worker } from "node:worker_threads";
+import type { Host, TaskWorkerLifeline } from "@icicle-engine/core";
 import { nodeFiles, writeWhole } from "./file-asset-source.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { encodePng } from "./png.ts";
-import type { ParentRequest } from "./task-parent.ts";
 
 /**
  * The GPU adapter, capabilities to report other than Node's own, to run the App as a more
@@ -18,7 +17,47 @@ export type NodeHostOptions = Partial<NodeGpuOptions> &
     readonly root?: string;
     /** Hears each error a Task Pool Worker does not catch, prefixed with its name, `Task Pool Worker <n>`. */
     readonly onUncaught?: (message: string) => void;
+    /** Bounds each Task Pool Worker's JS engine; one that reaches them dies, failing the Step that waits for it. */
+    readonly taskWorkerLimits?: ResourceLimits;
   };
+
+/** What the App Thread asks of the Task Pool Workers' parent, `task-parent.js`. */
+type ParentRequest =
+  | {
+      readonly type: "spawn";
+      readonly n: number;
+      /** The Worker's end of its channel to the App Thread. */
+      readonly port: MessagePort;
+      readonly lifeline: TaskWorkerLifeline;
+      readonly resourceLimits?: ResourceLimits;
+    }
+  | { readonly type: "terminate"; readonly n: number };
+
+/** The thread that starts every Node Host's Task Pool Workers; a new one replaces it if it ends. */
+let parent: Worker | undefined;
+/** How to fail each running Task Pool Worker, by its number across all Node Hosts. */
+const failures = new Map<number, (message: string) => void>();
+let parented = 0;
+const startParent = () => {
+  const started = new Worker(new URL("./task-parent.js", import.meta.url));
+  started.on("message", ({ n, message }) => failures.get(n)?.(message));
+  started.on("error", (e) => {
+    for (const fail of failures.values()) fail(e.message);
+  });
+  started.on("exit", () => {
+    if (parent === started) parent = undefined;
+  });
+  // It idles between Apps, so it must not keep the process alive; after the listeners, which
+  // would keep it alive again. The Workers' ports keep the process alive while they start.
+  started.unref();
+  return started;
+};
+// Started with the module, so that an App's start does not wait for this thread to start too.
+try {
+  parent = startParent();
+} catch {
+  // Workers may be forbidden, e.g. by Node's permission model; only a Task Pool needs them.
+}
 
 /**
  * What the Node Host can do: shared memory, blocking, and Task Pool Workers on `worker_threads`.
@@ -29,20 +68,6 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
   const threads = options.threads ?? true;
   const root = resolve(options.root ?? ".");
   let spawned = 0;
-  /** The thread that starts this Host's Task Pool Workers, while any is running. */
-  let parent: Worker | undefined;
-  /** How to fail each running Worker, by its number. */
-  const failures = new Map<number, (message: string) => void>();
-  const startParent = () => {
-    const started = new Worker(new URL("./task-parent.ts", import.meta.url));
-    // The Workers' ports keep the process alive while they start.
-    started.unref();
-    started.on("message", ({ n, message }) => failures.get(n)?.(message));
-    started.on("error", (e) => {
-      for (const fail of failures.values()) fail(e.message);
-    });
-    return started;
-  };
   return {
     name: "node",
     sharedMemory: options.sharedMemory ?? true,
@@ -65,12 +90,13 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     ...(threads && {
       spawnTaskWorker(lifeline) {
         const n = ++spawned;
+        const id = ++parented;
         const name = `Task Pool Worker ${n}`;
         const listeners: ((message: unknown) => void)[] = [];
         const deliver = (m: unknown) => {
           for (const l of listeners) l(m);
         };
-        failures.set(n, (message) => deliver({ type: "error", message }));
+        failures.set(id, (message) => deliver({ type: "error", message }));
         parent ??= startParent();
         const mine = parent;
         const { port1: port, port2 } = new MessageChannel();
@@ -80,18 +106,22 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
           if (m.type === "uncaught") options.onUncaught?.(`${name}: ${m.message}`);
           deliver(m);
         });
-        const spawn: ParentRequest = { type: "spawn", n, port: port2, lifeline };
+        const spawn: ParentRequest = {
+          type: "spawn",
+          n: id,
+          port: port2,
+          lifeline,
+          ...(options.taskWorkerLimits && { resourceLimits: options.taskWorkerLimits }),
+        };
         mine.postMessage(spawn, [port2]);
         return {
           postMessage: (message) => port.postMessage(message),
           onMessage: (listener) => listeners.push(listener),
           terminate() {
             port.unref();
-            failures.delete(n);
-            const terminate: ParentRequest = { type: "terminate", n };
+            failures.delete(id);
+            const terminate: ParentRequest = { type: "terminate", n: id };
             mine.postMessage(terminate);
-            // It ends once its last Worker has; a later Worker gets a new one.
-            if (failures.size === 0 && parent === mine) parent = undefined;
           },
         };
       },

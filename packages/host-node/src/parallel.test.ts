@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   type AppOptions,
   createApp,
@@ -80,6 +83,18 @@ test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 
   expect(single.crossings).toBeGreaterThan(0);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+});
+
+test("a process that runs an App on a Task Pool exits by itself once the App is disposed", {
+  timeout: 20_000,
+}, async () => {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [fileURLToPath(new URL("./fixtures/one-step.ts", import.meta.url))],
+    // Killed, it fails the test.
+    { timeout: 15_000 },
+  );
+  expect(stdout).toBe("1\n");
 });
 
 test("a sliced System that throws something other than an Error on a Task Pool Worker fails the Step, naming the System and the Worker, instead of blocking it", {
@@ -175,6 +190,26 @@ test("a Task Pool Worker terminated without running its exit handlers fails the 
     app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
     expect(() => app.step(1 / 60)).toThrow(
       'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
+    );
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a Task Pool Worker that runs out of memory fails the Step that waits for it, naming the System and the Worker, instead of blocking it", {
+  timeout: 10_000,
+}, async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "FaultsPlugin",
+  });
+  const host = nodeHost({ taskWorkerLimits: { maxOldGenerationSizeMb: 32 } });
+  const app = createApp({ plugins: [faults], host, workers: 1 });
+  await app.start();
+  try {
+    app.world.spawn([TaskFault, { kind: FaultKind.outOfMemory }]);
+    expect(() => app.step(1 / 60)).toThrow(
+      'System "faults.task" failed: Task Pool Worker 1 died: Worker terminated due to reaching memory limit: JS heap out of memory',
     );
   } finally {
     await app.dispose();
