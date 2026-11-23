@@ -3,7 +3,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   type AppOptions,
+  ChildOf,
   createApp,
+  type Entity,
   type ExecutorFactory,
   type Host,
   importPlugin,
@@ -17,6 +19,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { FaultKind, TaskFault } from "./fixtures/faults.ts";
+import { Age, Brood, Counted } from "./fixtures/kin.ts";
 import { Crossings } from "./fixtures/swarm.ts";
 import { Where } from "./fixtures/where.ts";
 import { nodeHost } from "./node-host.ts";
@@ -84,6 +87,56 @@ test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 
   expect(single.crossings).toBeGreaterThan(0);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+});
+
+/** Steps 6 Chunks of parents with 0 to 3 children each, then again after reparenting some children. */
+async function runKin(options: Omit<AppOptions, "plugins">) {
+  const kin = { module: new URL("./fixtures/kin.ts", import.meta.url).href, export: "KinPlugin" };
+  const app = createApp({ plugins: [await importPlugin(kin)], ...options });
+  await app.start();
+  try {
+    const { world } = app;
+    const parents = Array.from({ length: 6 * 256 }, () => world.spawn([Brood], [Counted]));
+    const last = parents.map((parent, i) => {
+      let child: Entity | undefined;
+      for (let k = 1; k <= i % 4; k++)
+        child = world.spawn([Age, { years: k }], [ChildOf, { parent }]);
+      return child;
+    });
+    app.step(1 / 60);
+    // The last child of each parent of 3 moves to the next parent, which had none.
+    parents.forEach((_, i) => {
+      const next = parents[i + 1];
+      if (i % 4 === 3 && next !== undefined)
+        world.insert(last[i] as Entity, ChildOf, { parent: next });
+    });
+    app.step(1 / 60);
+    const threads = new Set<number>();
+    world.query(query([read(Counted)])).forEach((c) => void threads.add(c.thread));
+    return {
+      executor: app.registryReport().executor.kind,
+      hash: worldHash(world).hash,
+      years: parents.slice(0, 9).map((p) => world.get(p, Brood)?.years),
+      threads,
+    };
+  } finally {
+    await app.dispose();
+  }
+}
+
+test("a sliced System reads children through the Hierarchy on Task Pool Workers, reaching the single-thread World Hash on 1 and 3 Workers", {
+  timeout: 30_000,
+}, async () => {
+  const single = await runKin({ executor: "single" });
+  const one = await runKin({ host: nodeHost(), executor: "parallel", workers: 1 });
+  const three = await runKin({ host: nodeHost(), executor: "parallel", workers: 3 });
+  expect(single.years).toEqual([0, 1, 3, 3, 3, 1, 3, 3, 3]);
+  expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
+  expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+  // The main thread is 0.
+  expect([...single.threads]).toEqual([0]);
+  expect([one.threads.size, one.threads.has(0)]).toEqual([1, false]);
+  expect([three.threads.size, three.threads.has(0)]).toEqual([3, false]);
 });
 
 test("a process that runs an App on a Task Pool exits by itself once the App is disposed", {
