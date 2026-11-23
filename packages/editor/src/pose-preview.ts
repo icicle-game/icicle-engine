@@ -87,7 +87,7 @@ export function posePreview(client: InspectionClient): PosePreview {
       const clearing = clear();
       const mine = asked;
       await clearing;
-      if (mine !== asked || scene === undefined) return;
+      if (scene === undefined) return;
       const { assets } = await client.call("asset.file", { path: sourceOf(scene) });
       if (mine !== asked) return;
       clips.value = assets.filter((a) => a.kind === CLIP_KIND).map((a) => `${a.kind}:${a.path}`);

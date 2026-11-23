@@ -253,3 +253,16 @@ test("an App without the Pose Preview methods shows why it cannot pose, and clea
   await preview.target(undefined);
   expect(preview.status.value).toBe("");
 });
+
+test("a Clip picked while another is loading is the one posed", async () => {
+  const { client } = await heroApp();
+  const preview = posePreview(client);
+  await preview.target("hero", "icicle.scene:hero.rig#scene");
+
+  const first = preview.pick(WALK);
+  await preview.pick(RUN);
+  await first;
+  expect([preview.clip.value, preview.time.value, preview.status.value]).toEqual([RUN, 0, ""]);
+  await preview.scrub(1);
+  expect((await hips(client)).translation).toEqual([2, 1, 0]);
+});
