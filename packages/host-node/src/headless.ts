@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -33,7 +33,7 @@ import {
   worldDetail,
   worldHash,
 } from "@icicle-engine/core";
-import { assetDirectory } from "./file-asset-source.ts";
+import { assetDirectory, writeWhole } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import type { NodeGpuOptions } from "./node-gpu.ts";
 import { nodeHost } from "./node-host.ts";
@@ -398,7 +398,8 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     }
     if (options.save) {
       await mkdir(dirname(options.save), { recursive: true });
-      await writeFile(options.save, `${JSON.stringify(saveScene(app.world).scene, null, 2)}\n`);
+      const text = `${JSON.stringify(saveScene(app.world).scene, null, 2)}\n`;
+      await writeWhole(options.save, new TextEncoder().encode(text));
     }
   } catch (e) {
     errors.push(toRunError(e));

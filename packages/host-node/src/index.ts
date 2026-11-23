@@ -1,4 +1,4 @@
-export { fileAssetSource } from "./file-asset-source.ts";
+export { fileAssetSource, writeWhole } from "./file-asset-source.ts";
 export {
   type Comparison,
   compareImages,

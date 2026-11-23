@@ -99,3 +99,18 @@ test("a custom comparer decides the match", async () => {
   });
   expect(result.status).toBe("match");
 });
+
+test("a Golden Image or actual image rewritten while it is read is always read whole", async () => {
+  const image = { width: 64, height: 64, data: new Uint8Array(64 * 64 * 4).fill(7) };
+  const golden = join(dir, "start.png");
+  const readsWhileRewritten = async (path: string) => {
+    await expectGolden(image, golden);
+    const writes = Array.from({ length: 20 }, () => expectGolden(image, golden));
+    const reads = Array.from({ length: 200 }, async () => decodePng(await readFile(path)));
+    const [, read] = await Promise.all([Promise.all(writes), Promise.all(reads)]);
+    for (const r of read) expect(r).toEqual(image);
+  };
+  await readsWhileRewritten(join(dir, "start.actual.png"));
+  vi.stubEnv("ICICLE_UPDATE_GOLDEN", "1");
+  await readsWhileRewritten(golden);
+});

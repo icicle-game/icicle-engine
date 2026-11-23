@@ -181,6 +181,22 @@ test("--log writes the JSONL log to a file and --report copies the Run Result to
   expect(JSON.parse(await readFile(report, "utf8"))).toEqual(JSON.parse(stdout));
 });
 
+test("a Run Result reported again while it is read is always read whole", async () => {
+  const report = join(dir, "result.json");
+  await icicle("run", game, "--report", report);
+  let done = false;
+  const runs = Promise.all(
+    Array.from({ length: 20 }, () => icicle("run", game, "--report", report)),
+  ).finally(() => {
+    done = true;
+  });
+  const reader = async () => {
+    while (!done) JSON.parse(await readFile(report, "utf8"));
+  };
+  await Promise.all(Array.from({ length: 8 }, reader));
+  await runs;
+});
+
 test("--assets serves a directory as an Asset Source", async () => {
   const assets = join(dir, "assets");
   await mkdir(join(assets, "ui"), { recursive: true });
