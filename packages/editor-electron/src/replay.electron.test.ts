@@ -331,8 +331,16 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
   for (const [index, { appId, method, params, failed: before }] of calls.entries()) {
     // Over HTTP an agent pulls the Change Feed instead: a subscription pushes, and writes nothing.
     if (method === "rpc.subscribe") continue;
-    const { error } = await post(`/__icicle/rpc${appId ? `/${appId}` : ""}`, method, params);
+    const path = `/__icicle/rpc${appId ? `/${appId}` : ""}`;
+    const { error } = await post(path, method, params);
     if (error && !before) failed.push({ index, appId, method, params, error });
+    // The Editor waits for asset.changes to report the Asset ready before reading it; an agent
+    // waits for asset.info to say its request took effect, at a Step the replay cannot time.
+    if (!error && (method === "asset.load" || method === "asset.reload")) {
+      const pending = async () =>
+        ((await relayCall(path, "asset.info", params as object)) as { pending: boolean }).pending;
+      await expect.poll(pending).toBe(false);
+    }
   }
   expect(failed).toEqual([]);
   expect(await worldHash()).toBe(edited);
