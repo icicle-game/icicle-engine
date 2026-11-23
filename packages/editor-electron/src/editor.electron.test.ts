@@ -684,10 +684,11 @@ test("the asset browser shows a file's Thumbnail as agents get it from render.th
     await writeFile(file, original);
     await relayCall(edit, "asset.reload", { ref });
   });
+  // Waits until the Thumbnail is shown; the test's timeout, or a poll's, ends the wait.
   const shown = () =>
     page
       .locator('[data-panel=assets] li[data-path="sprites/crate.png"] img[data-thumbnail]')
-      .getAttribute("src", { timeout: 10_000 });
+      .getAttribute("src", { timeout: 0 });
   const drawn = async () => {
     const thumbnail = await relayCall(edit, "render.thumbnail", {
       ref,
