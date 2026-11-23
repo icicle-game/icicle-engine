@@ -107,6 +107,10 @@ export interface RunResult {
   readonly logCounts: Readonly<Record<LogLevel, number>>;
   /** `perf.read` at the end; null when the App never started. */
   readonly perf: InspectionMethods["perf.read"]["result"] | null;
+  /** The Executor the App ran on, as `app.info` names it; null when the App never started. */
+  readonly executor: string | null;
+  /** The threads that Executor ran Systems on; null when the App never started. */
+  readonly threads: number | null;
 }
 
 const inputKinds = [
@@ -380,5 +384,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     errors,
     logCounts,
     perf,
+    executor: app?.registryReport().executor.kind ?? null,
+    threads: app?.threads ?? null,
   };
 }

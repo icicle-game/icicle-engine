@@ -84,10 +84,16 @@ test("app.info reports whether the Driver has paused the App, and each change re
   expect(await client.call("app.info")).toEqual({
     mode: "play",
     executor: "single",
+    threads: 1,
     paused: false,
   });
   await client.call("app.pause");
-  expect(await client.call("app.info")).toEqual({ mode: "play", executor: "single", paused: true });
+  expect(await client.call("app.info")).toEqual({
+    mode: "play",
+    executor: "single",
+    threads: 1,
+    paused: true,
+  });
   await client.call("app.resume");
   expect(changes).toEqual([true, false]);
 });
@@ -98,6 +104,7 @@ test("an App no Driver drives has no paused in app.info", async () => {
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
     mode: "play",
     executor: "single",
+    threads: 1,
   });
 });
 

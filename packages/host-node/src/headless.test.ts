@@ -63,11 +63,17 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("a Game module runs on a Task Pool of the given size to the World Hash it reaches on one thread", async () => {
+test("a Game module runs on a Task Pool of the given size to the World Hash it reaches on one thread, and the Run Result names the Executor and its threads", async () => {
   const swarm = fileURLToPath(new URL("./test/game-swarm.ts", import.meta.url));
   const single = await run({ game: swarm, frames: 20, executor: "single" });
+  expect(single).toMatchObject({ ok: true, executor: "single", threads: 1 });
   const parallel = await run({ game: swarm, frames: 20, executor: "parallel", workers: 2 });
-  expect(parallel).toMatchObject({ ok: true, worldHash: single.worldHash });
+  expect(parallel).toMatchObject({
+    ok: true,
+    worldHash: single.worldHash,
+    executor: "parallel",
+    threads: 2,
+  });
 });
 
 test("runs N frames from a Scene and reports the Run Result, with the log as JSONL", async () => {
@@ -177,6 +183,8 @@ test("a missing Game module exits 2; a Game module loads by path", async () => {
   expect(await run({ game: join(dir, "nope.js") })).toMatchObject({
     exitCode: 2,
     errors: [{ kind: "icicle.invalid_input" }],
+    executor: null,
+    threads: null,
   });
   await writeFile(join(dir, "game.mjs"), 'export default { name: "acme.game", build() {} };');
   expect(await run({ game: join(dir, "game.mjs") })).toMatchObject({

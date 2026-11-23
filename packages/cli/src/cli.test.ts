@@ -362,14 +362,18 @@ test("serve --executor parallel steps to the World Hash of serve --executor sing
   expect(await stepped("--executor", "single")).toEqual(["single", hash]);
 });
 
-test("--threads above 1 without --executor runs the Parallel Executor, and app.info says so", async () => {
+test("--threads above 1 without --executor runs the Parallel Executor on that many Task Pool Workers, and app.info says so", async () => {
   const executor = async (...flags: string[]) => {
     const info = await icicle("rpc", "--url", await served(...flags), "app.info");
-    return JSON.parse(info.stdout).executor;
+    const { executor, threads } = JSON.parse(info.stdout);
+    return { executor, threads };
   };
-  expect(await executor("--threads", "2")).toBe("parallel");
-  expect(await executor("--threads", "1")).toBe("single");
-  expect(await executor("--threads", "2", "--executor", "single")).toBe("single");
+  expect(await executor("--threads", "2")).toEqual({ executor: "parallel", threads: 2 });
+  expect(await executor("--threads", "1")).toEqual({ executor: "single", threads: 1 });
+  expect(await executor("--threads", "2", "--executor", "single")).toEqual({
+    executor: "single",
+    threads: 1,
+  });
 });
 
 test("a read-only serve refuses control methods", async () => {

@@ -34,6 +34,7 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
     mode: "edit",
     host: "browser",
     executor: "parallel",
+    threads: Math.max(1, navigator.hardwareConcurrency - 2),
     paused: false,
   });
   await mount(gameA, { appId: "play", inspect: true });
@@ -41,6 +42,7 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
     mode: "play",
     host: "browser",
     executor: "parallel",
+    threads: Math.max(1, navigator.hardwareConcurrency - 2),
     paused: false,
   });
 });
@@ -74,12 +76,13 @@ test("on a cross-origin isolated page a mounted App picks the Parallel Executor,
     await mount(swarm, { appId, inspect: true, paused: true, workers });
     const client = createInspectionClient(connect(appId));
     const { executor } = await client.call("registry.report");
+    const { threads } = await client.call("app.info");
     const { worldHash } = await client.call("app.step", { frames: 30, hash: true });
-    return { executor: executor.kind, worldHash };
+    return { executor: executor.kind, threads, worldHash };
   };
   const one = await stepped(1);
-  expect(one.executor).toBe("parallel");
-  expect(await stepped(3)).toEqual(one);
+  expect(one).toMatchObject({ executor: "parallel", threads: 1 });
+  expect(await stepped(3)).toEqual({ ...one, threads: 3 });
 });
 
 test("an App mounted without inspect has no Inspection Protocol to connect to", async () => {
