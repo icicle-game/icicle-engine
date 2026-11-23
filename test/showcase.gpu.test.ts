@@ -135,13 +135,18 @@ test("6. a served Edit App spawns a probe, renders, picks it and undoes it back 
   const before = await rpc("world.hash");
 
   // Halfway along the Camera's line of sight to (0, 0.8, 0), so it covers the middle pixel.
+  const mesh = "icicle.mesh:models/props.glb#mesh/Box";
   const probe = await rpc("world.spawn_entity", {
     sceneId: "probe",
     components: {
-      "icicle.MeshRenderer": { mesh: "icicle.mesh:models/props.glb#mesh/Box" },
+      "icicle.MeshRenderer": { mesh },
       "icicle.Transform": { translation: [0, 1.76, 3], scale: [0.5, 0.5, 0.5] },
     },
   });
+  // A load takes effect in a Step, and app.step does not wait for it: step until the mesh is there.
+  while ((await rpc("asset.info", { ref: mesh })).state !== "ready") {
+    await rpc("app.step", { frames: 1 });
+  }
   await rpc("app.step", { frames: 10 });
   const shot = await rpc("render.screenshot", { name: "probe" });
   expect(shot).toMatchObject({ path: ".icicle/out/probe.png", likelyBlank: false });
