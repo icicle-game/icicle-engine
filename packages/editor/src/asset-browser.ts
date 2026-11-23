@@ -208,6 +208,18 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
     );
   }
 
+  /** Draws again the files in view whose Assets loaded `ref`, directly or through other Assets. */
+  async function redrawReferrers(ref: string, seen = new Set([ref])): Promise<void> {
+    const { referrers } = await client.call("asset.referrers", { ref });
+    for (const referrer of referrers) {
+      if (!("asset" in referrer) || seen.has(referrer.asset)) continue;
+      seen.add(referrer.asset);
+      const path = shown.get(referrer.asset);
+      if (path !== undefined && visible.has(path)) redraw(path, referrer.asset, false);
+      await redrawReferrers(referrer.asset, seen);
+    }
+  }
+
   /** Shows the Thumbnail of the file's first Asset of a kind a Thumbnailer draws. */
   async function drawFile(path: string): Promise<void> {
     const claims = importers
@@ -313,10 +325,13 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
       for (const check of [...waiting]) check();
       retryDraws();
       for (const { ref, event } of events) {
+        const ready = event === "loaded" || event === "reloaded";
+        // A Thumbnail draws the Assets its Asset loaded, so it changes as they load or reload.
+        if (ready) redrawReferrers(ref).catch(() => undefined);
         const path = shown.get(ref);
         if (path === undefined) continue;
         // A released or failed Asset shows none; drawing it would request it again.
-        if (event === "loaded" || event === "reloaded") redraw(path, ref);
+        if (ready) redraw(path, ref);
         else {
           pendingDraws.delete(path);
           show(path, undefined);

@@ -71,8 +71,9 @@ afterEach(() => {
 });
 
 /**
- * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` or `game.list` Asset's
- * Thumbnail is its text, as `preview.base64`; other Asset Kinds have no Thumbnailer.
+ * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` Asset's Thumbnail is its
+ * text, as `preview.base64`, and a `game.list` Asset's that of the Assets it names, joined by
+ * spaces, with `_` for each not ready; other Asset Kinds have no Thumbnailer.
  */
 const thumbnail = inspectionMethod({
   id: "render.thumbnail",
@@ -94,7 +95,14 @@ const thumbnail = inspectionMethod({
       throw new IcicleError("icicle.bad_state", "Not ready.");
     }
     const { generation } = app.assets.info(handle);
-    const base64 = app.assets.get(handle) as string;
+    const refs = (app.world.resource(AssetsResource) as AssetStore).refs();
+    const drawn = (ref: string): string => {
+      const handle = refs.indexOf(ref) + 1;
+      if (handle === 0 || app.assets.info(handle).state !== "ready") return "_";
+      const data = app.assets.get(handle) as string;
+      return ref.startsWith("game.list:") ? data.split(" ").map(drawn).join(" ") : data;
+    };
+    const base64 = drawn(ref);
     return { ref, generation, preview: { width: 1, height: 1, base64 } };
   },
 });
@@ -136,8 +144,20 @@ async function browse(
     drive(app, (step) => setTimeout(() => step(performance.now()), 1));
     stops.push(() => stopDriver(app));
   }
+  /** The asset.changes notifications held back, as if still on their way; none while undefined. */
+  let late: string[] | undefined;
   // The Editor's one connection: asset.changes notifications reach the browser, as in the panel.
-  const notify = (message: string) => browser.changed(JSON.parse(message).params.result.events);
+  const notify = (message: string) =>
+    late ? late.push(message) : browser.changed(JSON.parse(message).params.result.events);
+  /** Holds back the asset.changes notifications until the returned function delivers them. */
+  const delay = () => {
+    late = [];
+    return () => {
+      const held = late ?? [];
+      late = undefined;
+      for (const message of held) notify(message);
+    };
+  };
   let send = serveInspection(app, { notify });
   /** The calls answered with an error. */
   const failed: string[] = [];
@@ -177,7 +197,7 @@ async function browse(
     await client.call("rpc.subscribe", { method: "asset.changes" });
     return next;
   };
-  return { app, client, browser, failed, sent, hold, rebuild };
+  return { app, client, browser, failed, sent, hold, delay, rebuild };
 }
 
 /** Runs one Step of `app` once its Asset loads have settled. */
@@ -533,6 +553,72 @@ test("a file leaving view also releases what only its Asset loaded, but not the 
   await expect.poll(async () => (await info("game.list:x.list")).state).toBe("released");
   expect(await info("game.text:b.txt")).toMatchObject({ state: "released", pending: false });
   expect(await info("game.text:a.txt")).toMatchObject({ state: "ready", pending: false });
+});
+
+test("a file that left view hears its Asset reload without requesting it again, so its release takes effect", async () => {
+  const { app, client, browser, sent, delay } = await browse(
+    { "a.txt": "ab" },
+    [],
+    [Thumbnails, TextThumbnailer],
+    false,
+  );
+  const viewing = browser.view("a.txt", true);
+  while (!browser.thumbnails.value.has("a.txt")) {
+    await stepped(app);
+    await tick();
+  }
+  await viewing;
+  // The reload takes effect, and the browser hears it only after the row left view.
+  const deliver = delay();
+  await client.call("asset.reload", { ref: "game.text:a.txt" });
+  await stepped(app);
+  await browser.view("a.txt", false);
+  const left = sent.length;
+  deliver();
+  for (let i = 0; i < 5; i++) await tick();
+  await stepped(app);
+  expect(sent.slice(left)).not.toContain("asset.load");
+  expect(app.assets.info(1)).toMatchObject({ state: "released", pending: false });
+});
+
+test("a file in view whose Asset loaded a reloaded Asset, directly or through others, shows its Thumbnail drawn again", async () => {
+  const { app, client, browser } = await browse(
+    { "y.list": "game.list:x.list", "x.list": "game.text:a.txt", "a.txt": "a" },
+    [],
+    [Thumbnails, TextThumbnailer, Lists],
+  );
+  await browser.view("y.list", true);
+  await expect.poll(() => browser.thumbnails.value.get("y.list")).toBe("data:image/png;base64,A");
+  await (app.world.resource(AssetsResource) as AssetStore).write(
+    "a.txt",
+    new TextEncoder().encode("b"),
+  );
+  await client.call("asset.reload", { ref: "game.text:a.txt" });
+  await expect.poll(() => browser.thumbnails.value.get("y.list")).toBe("data:image/png;base64,B");
+});
+
+test("a file in view whose Asset loaded another shows its Thumbnail drawn again once that one loads", async () => {
+  const decoded = Promise.withResolvers<void>();
+  const Slow = definePlugin({
+    name: "game.slow",
+    build: (app) =>
+      void app.replace(AssetKindKind, text.id, {
+        ...text,
+        decode: async (bytes, ctx) => {
+          await decoded.promise;
+          return text.decode(bytes, ctx);
+        },
+      }),
+  });
+  const { browser } = await browse(
+    { "x.list": "game.text:a.txt", "a.txt": "a" },
+    [],
+    [Thumbnails, TextThumbnailer, Lists, Slow],
+  );
+  await browser.view("x.list", true);
+  expect(browser.thumbnails.value.get("x.list")).toBe("data:image/png;base64,_");
+  decoded.resolve();
+  await expect.poll(() => browser.thumbnails.value.get("x.list")).toBe("data:image/png;base64,A");
 });
 
 test("after the App is rebuilt, a file leaving view keeps the Asset another client requested of the new App", async () => {
