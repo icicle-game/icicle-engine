@@ -74,7 +74,7 @@ async function page() {
  */
 async function pageWithApps(apps: string[], host = false) {
   const p = await page();
-  p.send("icicle:apps", { apps, host });
+  p.send("icicle:apps", { apps: apps.map((appId) => ({ appId, instance: appId })), host });
   await expect.poll(() => listedApps()).toEqual(expect.arrayContaining(apps));
   void (async () => {
     for (;;) {
@@ -283,7 +283,7 @@ test("a read-only Relay asks the page for a read-only connection to the App", as
 test("a request the App does not answer in time fails with icicle.timeout", async () => {
   await serve({ timeout: 50 });
   const p = await page();
-  p.send("icicle:apps", { apps: ["stuck"] });
+  p.send("icicle:apps", { apps: [{ appId: "stuck", instance: "stuck" }] });
   await expect.poll(() => listedApps()).toEqual(["stuck"]);
   const response = await rpc("/__icicle/rpc/stuck");
   expect(response.status).toBe(504);

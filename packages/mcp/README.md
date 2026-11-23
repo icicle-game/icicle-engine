@@ -19,7 +19,7 @@ node packages/mcp/src/bin.ts --url <端点 | auto | auto/<appId>> [projectDir | 
 
 | App 在哪里 | 端点 |
 |---|---|
-| 浏览器页面（dev server 用了 `@icicle-engine/vite` 的 `icicle()` 插件，页面 `mount(game, { inspect: true })`） | `http://127.0.0.1:5173/__icicle/rpc/<appId>`；`GET /__icicle/apps` 列出 appId；不写 appId 时发给最近注册的 App |
+| 浏览器页面（dev server 用了 `@icicle-engine/vite` 的 `icicle()` 插件，页面 `mount(game, { inspect: true })`） | `http://127.0.0.1:5173/__icicle/rpc/<appId>`；`GET /__icicle/apps` 列出 appId 和各自的 Instance Id（`{appId, instance}`，与 `app.info.instance`、`host.apps` 一致）；不写 appId 时发给最近注册的 App |
 | Editor | 启动时打印的 `Editor page: http://127.0.0.1:<port>/__icicle/editor/` 同一个端口上的 `/__icicle/rpc/edit` 或 `/__icicle/rpc/play` |
 | `icicle serve <game> --http` | 它在 stderr 打印的 `url`（默认 `http://127.0.0.1:15710/__icicle/rpc`）；也有 `/__icicle/rpc/main` 和 `GET /__icicle/apps` |
 | 以上任何一个，只要它服务的是 Project | `auto`（最近注册的 App）或 `auto/<appId>`，从 Project 的 Endpoint File 读 |

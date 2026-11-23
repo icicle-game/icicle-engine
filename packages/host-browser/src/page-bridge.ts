@@ -104,9 +104,14 @@ interface RelayRequest {
   readonly readOnly?: boolean;
 }
 
-/** Tells the Relay which Apps on this page it may route to, and whether the page is a Project's Host. */
+/**
+ * Tells the Relay which Apps on this page it may route to, with their Instance Ids, and whether the
+ * page is a Project's Host.
+ */
 function announce(): void {
-  const open = [...apps].filter(([, app]) => app.inspect).map(([appId]) => appId);
+  const open = [...apps]
+    .filter(([, app]) => app.inspect)
+    .map(([appId, { instance }]) => ({ appId, instance }));
   hot?.send("icicle:apps", { apps: open, host: project !== undefined });
 }
 

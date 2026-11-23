@@ -5,6 +5,7 @@ import { runProjectPage } from "./test/project-commands.ts";
 import {
   closeRelayPage,
   openRelayPage,
+  relayApps,
   relayCall,
   relayMcp,
   relayPageWrite,
@@ -75,6 +76,7 @@ const config: ViteUserConfig = defineConfig({
             commands: {
               openRelayPage,
               relayCall,
+              relayApps,
               relayMcp,
               relayPageWrite,
               relayWriteFile,

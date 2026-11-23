@@ -8,9 +8,11 @@ declare module "vitest/browser" {
   interface BrowserCommands {
     openRelayPage(apps: string[], options?: IcicleOptions, root?: RelayRoot): Promise<string>;
     relayCall(url: string, message: object): Promise<{ status: number; body: RpcResponse }>;
+    relayApps(base: string): Promise<{ appId: string; instance?: string }[]>;
     relayMcp(
       url: string,
       calls: { name: string; arguments: Record<string, unknown> }[],
+      flags?: string[],
     ): Promise<McpResult[]>;
     relayPageWrite(path: string, text: string): Promise<string>;
     takeRelayFile(path: string, bytes: number): Promise<number[]>;
@@ -52,6 +54,41 @@ test("an agent outside the browser calls rpc.discover on an App in the page thro
 test("the Relay routes by appId to the right one of the page's two Apps", async () => {
   expect((await call("/__icicle/rpc/a", "fixture.name")).body.result).toBe("a");
   expect((await call("/__icicle/rpc/b", "fixture.name")).body.result).toBe("b");
+});
+
+test("GET /__icicle/apps lists each App's Instance Id as app.info and host.apps give it, and the new one after a rebuild", async () => {
+  const listed = async () => (await commands.relayApps(base)).find((a) => a.appId === "b");
+  const info = async () => (await call("/__icicle/rpc/b", "app.info")).body.result;
+  const host = async () =>
+    ((await call("/__icicle/rpc/b", "host.apps")).body.result as { appId: string }[]).find(
+      (a) => a.appId === "b",
+    );
+  const { instance } = (await info()) as { instance: string };
+  expect(await listed()).toEqual({ appId: "b", instance });
+  expect(await host()).toMatchObject({ instance });
+
+  await commands.relayCall(`${base}/__icicle/rpc/b`, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "host.rebuild_app",
+    params: { appId: "b" },
+  });
+  const rebuilt = (await info()) as { instance: string };
+  expect(rebuilt.instance).not.toBe(instance);
+  expect(await listed()).toEqual({ appId: "b", instance: rebuilt.instance });
+  expect(await host()).toMatchObject({ instance: rebuilt.instance });
+});
+
+test("icicle-mcp --read-only on the Relay's url without an appId calls the latest App, with its check batched along", async () => {
+  const latest = (await commands.relayApps(base)).at(-1);
+  const [info] = await commands.relayMcp(
+    `${base}/__icicle/rpc`,
+    [{ name: "icicle_call", arguments: { method: "app.info" } }],
+    ["--read-only"],
+  );
+  expect(info?.isError).toBeFalsy();
+  const text = info?.content.find((c) => c.type === "text")?.text ?? "null";
+  expect(JSON.parse(text)).toMatchObject({ instance: latest?.instance });
 });
 
 test("the page writes a file under the Project root through the Relay", async () => {
