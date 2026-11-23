@@ -3,11 +3,14 @@ import {
   type AssetHandle,
   type AssetStore,
   AssetsResource,
+  type Component,
   defineKind,
   definePlugin,
   type Entry,
   Extract,
+  type Field,
   type Kind,
+  logger,
   type ObjectResource,
   objectResource,
   type Plugin,
@@ -15,6 +18,7 @@ import {
   readMessages,
   type System,
   system,
+  type World,
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
@@ -53,7 +57,10 @@ export interface AssetResidency {
    * Returns a Material's slot there, undefined while it has none.
    */
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined;
-  /** Makes resident the Assets that took effect this Step, in request order. */
+  /**
+   * Makes resident the Assets that took effect this Step, in request order; a released one gives
+   * back what it held.
+   */
   apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void;
 }
 
@@ -73,8 +80,8 @@ export interface AssetResidencyOptions {
 
 /**
  * The engine's asset residency. A reload replaces what was there under the same handles; a Texture
- * that fails samples as magenta. Uploading replaces a Mesh's or Texture's data in the Assets with
- * where it now lives, dropping the CPU copy.
+ * that fails samples as magenta, and one released as white again. Uploading replaces a Mesh's or
+ * Texture's data in the Assets with where it now lives, dropping the CPU copy.
  */
 export function createAssetResidency(options: AssetResidencyOptions): AssetResidency {
   return new Residency(options);
@@ -114,10 +121,10 @@ class Residency implements AssetResidency {
   apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void {
     const { assets, pages, textures } = this.#options;
     for (const { asset, event } of events) {
-      // shortcut: a released Asset keeps its GPU storage and placement; return them when Release must free memory.
-      if (event === "released") continue;
       const { ref } = assets.info(asset);
-      const failed = event === "failed";
+      // A released Asset gives its GPU storage back and, like one that failed, is drawn as not loaded.
+      const released = event === "released";
+      const failed = released || event === "failed";
       const data = assets.get(asset);
       switch (ref.slice(0, ref.indexOf(":"))) {
         case "icicle.texture": {
@@ -125,7 +132,7 @@ class Residency implements AssetResidency {
           if (old) pages.remove(old);
           this.#textures.delete(asset);
           if (failed) {
-            textures.place(ref, pages.magenta);
+            textures.place(ref, released ? pages.white : pages.magenta);
             break;
           }
           const entry = pages.add(data as BakedTexture);
@@ -228,12 +235,53 @@ export const AssetResidencyKind: Kind<AssetResidencyFactory> = defineKind<AssetR
   { verbs: ["add", "replace"] },
 );
 
+/** How many Entities hold each of `assets` in a Component field. */
+function referrers(world: World, assets: ReadonlySet<AssetHandle>): Map<AssetHandle, number> {
+  const counts = new Map<AssetHandle, number>();
+  const held = (f: Field<unknown>, v: unknown, found: Set<AssetHandle>): void => {
+    if (f.of) for (const item of v as unknown[]) held(f.of, item, found);
+    else if (f.asset !== undefined && assets.has(v as AssetHandle)) found.add(v as AssetHandle);
+  };
+  const refers = (f: Field<unknown>): boolean => f.asset !== undefined || (!!f.of && refers(f.of));
+  for (const archetype of world.archetypes) {
+    const components = archetype.components.filter(
+      (c): c is Component => !c.object && Object.values(c.fields).some(refers),
+    );
+    if (components.length === 0) continue;
+    for (const chunk of archetype.chunks) {
+      for (const entity of chunk.entities.subarray(0, chunk.length)) {
+        const found = new Set<AssetHandle>();
+        for (const c of components) {
+          const value = world.get(entity, c) as Record<string, unknown>;
+          for (const [name, f] of Object.entries(c.fields)) held(f, value[name], found);
+        }
+        for (const a of found) counts.set(a, (counts.get(a) ?? 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
+
 const applyAssets: System = system(
   "icicle.assetResidency",
-  { world: world(), loaded: readMessages(AssetEvent) },
-  ({ world, loaded }) => {
+  { world: world(), loaded: readMessages(AssetEvent), log: logger() },
+  ({ world, loaded, log }) => {
     const events = [...loaded];
-    if (events.length > 0) world.resource(AssetResidency)?.apply(events);
+    if (events.length === 0) return;
+    // Releasing an Asset something still refers to is allowed; the log says so, to find the mistake.
+    const released = new Set(events.filter((e) => e.event === "released").map((e) => e.asset));
+    if (released.size > 0) {
+      const assets = world.resource(AssetsResource) as AssetStore;
+      const counts = referrers(world, released);
+      for (const asset of released) {
+        const count = counts.get(asset);
+        if (count === undefined) continue;
+        const { ref } = assets.info(asset);
+        const who = count === 1 ? "1 Entity refers" : `${count} Entities refer`;
+        log.warn(`${ref} was released while ${who} to it.`, { ref, referrers: count });
+      }
+    }
+    world.resource(AssetResidency)?.apply(events);
   },
 );
 
@@ -283,7 +331,8 @@ async function restore(assets: AssetStore, residency: AssetResidency): Promise<v
 /**
  * The AssetResidency Resource every Render Path draws from, made at start by the entry
  * `icicle.assetResidency`, and the Extract System `icicle.assetResidency` that applies each Step's
- * Asset loads to it; Systems that read it order themselves after that one.
+ * Asset loads and releases to it, logging a warning for each Asset released while Entities refer
+ * to it; Systems that read it order themselves after that one.
  */
 export const AssetResidencyPlugin: Plugin = definePlugin({
   name: "icicle.assetResidency",

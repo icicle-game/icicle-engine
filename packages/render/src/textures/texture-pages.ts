@@ -1,7 +1,7 @@
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import type { BakedTexture, TextureUsage } from "./baked-texture.ts";
-import { samplerKinds, type TextureTableEntry } from "./texture-table.ts";
+import { samplerKinds, type TextureTableEntry, type UvRect } from "./texture-table.ts";
 
 /** A Texture Page Group: a `texture_2d_array` of square pages sharing one format. */
 export interface TexturePageGroup {
@@ -49,6 +49,16 @@ interface Pages {
   /** `atlas`: each layer's shelves, and where the next shelf starts in each layer. */
   readonly shelves: Shelf[];
   readonly tops: number[];
+  readonly holes: AtlasRegion[];
+}
+
+/** A region of an atlas page, in pixels. */
+export interface AtlasRegion {
+  readonly layer: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 const firstPageBinding = 1 + samplerKinds.length;
@@ -108,6 +118,7 @@ export class TexturePages {
       used: 0,
       shelves: [],
       tops: [],
+      holes: [],
     }));
     this.#renderTargets = page("renderTargets", renderTargets, GPUTextureUsage.RENDER_ATTACHMENT);
     this.#emptyPage = page("empty", { ...renderTargets, size: 1, layers: 1 }, 0);
@@ -170,11 +181,30 @@ export class TexturePages {
     return { ...entry, size };
   }
 
-  /** Frees a `wrap` Texture's page for reuse. */
-  remove({ group, layer }: TextureTableEntry): void {
+  /** Frees a `wrap` Texture's page for reuse; an `atlas` image's region becomes a hole of its page. */
+  remove({ group, layer, sampler, rect }: TextureTableEntry): void {
     const pages = this.#pages[group];
-    // shortcut: atlas regions are never reused; repack atlas pages once games load and unload many images.
-    if (pages && (pages.config.usage ?? "wrap") === "wrap") pages.free.push(layer);
+    if (!pages) return;
+    if ((pages.config.usage ?? "wrap") === "wrap") {
+      pages.free.push(layer);
+      return;
+    }
+    // shortcut: holes are only recorded, never reused; repack the group's pages before it grows.
+    const { size } = pages.config;
+    const border = sampler.startsWith("nearest") ? 1 : 2;
+    const { x, y, width, height } = rect as UvRect;
+    pages.holes.push({
+      layer,
+      x: x * size - border,
+      y: y * size - border,
+      width: width * size + 2 * border,
+      height: height * size + 2 * border,
+    });
+  }
+
+  /** The regions of an `atlas` group's pages that removed images left, in pixels with their borders. */
+  holes(group: number): readonly AtlasRegion[] {
+    return this.#pages[group]?.holes ?? [];
   }
 
   /**

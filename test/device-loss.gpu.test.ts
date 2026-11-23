@@ -236,3 +236,31 @@ test("after the GPU device is lost the App keeps stepping, rebuilds the render s
   await app.dispose();
   await control.app.dispose();
 });
+
+test("after the GPU device is lost, an Asset released before stays released: the new device's residency leaves it out", async () => {
+  const lossy = await start();
+  const { app, client } = lossy;
+  await settle(lossy);
+  const checker = app.assets.load("icicle.texture:checker.png");
+  const textured = await lossy.shot();
+  app.assets.release("icicle.texture:checker.png");
+  await settle(lossy);
+  // The Sprite now samples white.
+  const before = await lossy.shot();
+  expect(Buffer.from(before.data).equals(Buffer.from(textured.data))).toBe(false);
+
+  const lost = app.world.resource(Renderer) as Renderer;
+  lost.session.device.destroy();
+  await lost.session.device.lost;
+  for (let i = 0; i < 200 && (await generation(client)) !== 2; i++) {
+    lossy.step();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(await generation(client)).toBe(2);
+  await settle(lossy);
+
+  expect(app.assets.info(checker).state).toBe("released");
+  const after = await lossy.shot();
+  expect(Buffer.from(after.data).equals(Buffer.from(before.data))).toBe(true);
+  await app.dispose();
+});

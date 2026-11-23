@@ -19,6 +19,7 @@ import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { readInstances } from "../test/decode.ts";
 import { encodeBakedTexture } from "../textures/baked-texture.ts";
+import type { TextureTableEntry } from "../textures/texture-table.ts";
 import {
   AssetResidency,
   AssetResidencyKind,
@@ -187,6 +188,41 @@ test("the Steps after resident Assets are released still run", async () => {
   app.step(0);
   app.step(0);
   expect(states()).toEqual(["released", "released", "released"]);
+  await app.dispose();
+});
+
+test("a Texture loaded after a whole-page one of its Size Tier is released takes the freed page, and the group does not grow", async () => {
+  const page = (color: readonly number[]) =>
+    encodeBakedTexture({
+      colorSpace: "srgb",
+      usage: "wrap",
+      sampler: "linear-repeat",
+      sourceSize: [256, 256],
+      pixelsPerUnit: 100,
+      anchor: [0.5, 0.5],
+      width: 256,
+      height: 256,
+      levels: Array.from({ length: 9 }, (_, i) =>
+        new Uint8Array(4 * (256 >> i) ** 2).map((_, j) => color[j % 4] as number),
+      ),
+    });
+  files["grass.tex"] = page([40, 160, 40, 255]);
+  files["sand.tex"] = page([220, 200, 120, 255]);
+  const app = await start([AssetResidencyPlugin]);
+  const { pages } = app.world.resource(Renderer) as Renderer;
+  const grass = app.assets.load("icicle.texture:grass.tex");
+  await app.assets.settled();
+  app.step(0);
+  const placed = app.assets.get(grass) as TextureTableEntry;
+  const group = pages.groups[placed.group] as GPUTexture;
+
+  app.assets.release("icicle.texture:grass.tex");
+  const sand = app.assets.load("icicle.texture:sand.tex");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(sand)).toMatchObject({ group: placed.group, layer: placed.layer });
+  expect(pages.groups[placed.group]).toBe(group);
+  expect(group.depthOrArrayLayers).toBe(1);
   await app.dispose();
 });
 
