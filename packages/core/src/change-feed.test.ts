@@ -44,7 +44,7 @@ test("the Change Feed gives the structural and value changes since a cursor, and
   const first = await client.call("world.changes", { since: start.cursor });
   expect(first.structural).toEqual([
     { kind: "spawn", entity: a.entity, components: ["game.Health"] },
-    { kind: "spawn", entity: e, components: ["icicle.SceneId", "game.Mood"] },
+    { kind: "spawn", entity: e, sceneId: "b", components: ["icicle.SceneId", "game.Mood"] },
     { kind: "insert", entity: e, components: ["game.Health"] },
   ]);
   expect(first.cursor).toBe(b.cursor);
@@ -94,6 +94,30 @@ test("spawning and despawning an Entity without Components shows in the Change F
     components: ["game.Mood"],
   });
   expect(moods.structural).toEqual([]);
+});
+
+test("spawns and despawns in the Change Feed name the Entity's Scene Id, so an Entity spawned again under it pairs with the one gone", async () => {
+  const { client } = await connect();
+  const start = await client.call("world.changes", {});
+  const old = await client.call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await client.call("world.insert_components", {
+    entity: "lamp",
+    components: { "game.Health": {} },
+  });
+  await client.call("world.despawn_entity", { entity: "lamp" });
+  const fresh = await client.call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  const { structural } = await client.call("world.changes", { since: start.cursor });
+  expect(structural).toEqual([
+    { kind: "spawn", entity: old.entity, sceneId: "lamp", components: ["icicle.SceneId"] },
+    { kind: "insert", entity: old.entity, components: ["game.Health"] },
+    {
+      kind: "despawn",
+      entity: old.entity,
+      sceneId: "lamp",
+      components: ["icicle.SceneId", "game.Health"],
+    },
+    { kind: "spawn", entity: fresh.entity, sceneId: "lamp", components: ["icicle.SceneId"] },
+  ]);
 });
 
 test("a cursor from elsewhere fails with icicle.invalid_params", async () => {

@@ -1,5 +1,6 @@
 import type { AnyComponent, Entity } from "./component.ts";
 import { type Changes, IcicleError } from "./protocol-client.ts";
+import { SceneId } from "./scene.ts";
 import type { StructuralChange, World, WorldData } from "./world.ts";
 
 /** The World's changes by cursor: structural ones as recorded, value ones by Chunk change ticks. */
@@ -28,6 +29,7 @@ interface Record {
   readonly kind: StructuralChange;
   readonly entity: Entity;
   readonly components: readonly AnyComponent[];
+  readonly sceneId?: string;
 }
 
 function createChangeFeed(w: WorldData): ChangeFeed {
@@ -35,7 +37,17 @@ function createChangeFeed(w: WorldData): ChangeFeed {
   /** How many records were dropped from the front; cursors count every record ever made. */
   let dropped = 0;
   w.observe = (kind, entity, components) => {
-    records.push({ kind, entity, components: [...components] });
+    // A spawn or despawn names the Scene Id, so a reader pairs an Entity spawned again with the one gone.
+    const sceneId =
+      (kind === "spawn" || kind === "despawn") && components.includes(SceneId)
+        ? (w.get(entity, SceneId) as string)
+        : undefined;
+    records.push({
+      kind,
+      entity,
+      components: [...components],
+      ...(sceneId !== undefined && { sceneId }),
+    });
     if (records.length === 2 * CAPACITY) {
       records.splice(0, CAPACITY);
       dropped += CAPACITY;
@@ -66,7 +78,14 @@ function createChangeFeed(w: WorldData): ChangeFeed {
         const ids = r.components.filter(wanted).map((c) => c.id);
         // Unfiltered, an Entity spawned or despawned without Components still shows.
         return ids.length > 0 || !components
-          ? [{ kind: r.kind, entity: r.entity, components: ids }]
+          ? [
+              {
+                kind: r.kind,
+                entity: r.entity,
+                ...(r.sceneId !== undefined && { sceneId: r.sceneId }),
+                components: ids,
+              },
+            ]
           : [];
       });
       const changed = [];
