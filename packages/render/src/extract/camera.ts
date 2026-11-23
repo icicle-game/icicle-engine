@@ -60,6 +60,8 @@ export const Camera: Component<{
   readonly order: Field<number>;
   readonly target: Field<"window" | "image">;
   readonly image: Field<number>;
+  readonly width: Field<number>;
+  readonly height: Field<number>;
   readonly viewport: Field<Tuple<number, 4>>;
   readonly clear: Field<"color" | "none">;
   readonly clearColor: Field<Tuple<number, 4>>;
@@ -72,8 +74,11 @@ export const Camera: Component<{
     /** Views on one target run in ascending order. */
     order: i32,
     target: enumOf("window", "image"),
-    /** With an `image` target: the Texture Handle of the image it renders to. */
+    /** With an `image` target: the number of the image it renders to, which Materials sample as `icicle.image:<image>`. */
     image: u32,
+    /** With an `image` target: the image's size in pixels; zero takes the window's. */
+    width: u32,
+    height: u32,
     /** x, y, width and height as fractions of the target, from its top-left corner. */
     viewport: zeroReadsAs(vec4f, [0, 0, 1, 1]),
     /** `none` keeps what earlier Views drew, so the View overlays them. */

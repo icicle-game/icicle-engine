@@ -16,7 +16,7 @@ import {
 import type { RenderFeature } from "@icicle-engine/gpu";
 import { expect, test, vi } from "vitest";
 import { InstancePool } from "../pools/instance-pool.ts";
-import { camera3d } from "./camera.ts";
+import { Camera, camera3d } from "./camera.ts";
 import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { SpritePool } from "./sprites.ts";
@@ -208,6 +208,49 @@ test("a Camera renders to an image the size of the window, and render.screenshot
   const row = [...lit, ...lit, ...dark, ...dark];
   expect([...(written.get(image.path)?.data ?? [])]).toEqual([...row, ...row]);
   expect(window).toMatchObject({ view: "window", likelyBlank: true, meanColor: dark });
+  await app.dispose();
+});
+
+test("a Camera renders to an image of its width and height, which render.view_info reports; new sizes remake the image", async () => {
+  const { app, client } = await start();
+  const image = { path: "acme.path", target: "image", image: 7 } as const;
+  const onImage = app.world.spawn(...camera3d({ ...image, width: 6, height: 4 }));
+  const sized = async () =>
+    (await client.call("render.view_info", {})).views.map((v) => [v.size, v.viewport]);
+  const shot = () => client.call("render.screenshot", { view: `camera-${onImage}` });
+  app.step(1 / 60);
+  expect(await sized()).toEqual([[[6, 4], [0, 0, 6, 4]]]);
+  expect(await shot()).toMatchObject({ width: 6, height: 4 });
+
+  app.world.insert(onImage, Camera, { ...image, width: 3, height: 5 });
+  app.step(1 / 60);
+  expect(await sized()).toEqual([[[3, 5], [0, 0, 3, 5]]]);
+  expect(await shot()).toMatchObject({ width: 3, height: 5 });
+
+  // Zero takes the window's size, and follows it.
+  app.world.insert(onImage, Camera, image);
+  await client.call("render.set_window_size", { width: 5, height: 3 });
+  app.step(1 / 60);
+  expect(await sized()).toEqual([[[5, 3], [0, 0, 5, 3]]]);
+  expect(await shot()).toMatchObject({ width: 5, height: 3 });
+  await app.dispose();
+});
+
+test("a Step fails naming the Cameras when two give one image different sizes, or one gives a size past the device's largest texture", async () => {
+  const { app } = await start();
+  const { world } = app;
+  const max = world.resource(Renderer)?.session.device.limits.maxTextureDimension2D as number;
+  const image = { path: "acme.path", target: "image", image: 7 } as const;
+  const a = world.spawn(...camera3d({ ...image, width: 6, height: 4 }));
+  const b = world.spawn(...camera3d({ ...image, width: 6, height: 2 }));
+  expect(() => app.step(1 / 60)).toThrow(
+    `Cameras ${a} and ${b} give image 7 different sizes: 6×4 and 6×2.`,
+  );
+  world.despawn(b);
+  world.insert(a, Camera, { ...image, width: max + 1, height: 4 });
+  expect(() => app.step(1 / 60)).toThrow(
+    `Camera ${a} gives image 7 a size of ${max + 1}×4, past the device's largest texture of ${max}.`,
+  );
   await app.dispose();
 });
 

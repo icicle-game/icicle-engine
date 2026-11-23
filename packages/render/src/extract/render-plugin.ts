@@ -110,8 +110,8 @@ export interface Renderer {
   readonly paths: Map<string, RenderPath>;
   /** The texture the window Views render to in the coming frame. */
   window(): GPUTexture;
-  /** The texture Views onto the image with Texture Handle `handle` render to. */
-  image(handle: number): GPUTexture;
+  /** The texture Views onto image `image` render to, made again when its size changes. */
+  image(image: number, width: number, height: number): GPUTexture;
   /** The window size `render.set_window_size` asked for, until the next frame takes it. */
   resize: WindowSize | undefined;
   /** The last rendered Step's Views as RenderViews holds them, onto the window texture `target`. */
@@ -186,11 +186,30 @@ const cameras = query([read(Camera)]);
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
   if (!renderer || !views || renderer.rebuilding || !renderer.enabled) return;
-  const images = new Map<number, GPUTexture>();
-  world.query(cameras).forEach(({ target, image }) => {
-    if (target === "image") images.set(image, renderer.image(image));
+  const window = renderer.window();
+  const max = renderer.session.device.limits.maxTextureDimension2D;
+  const sizes = new Map<number, { camera: Entity; width: number; height: number }>();
+  world.query(cameras).forEach(({ target, image, width: w, height: h }, camera) => {
+    if (target !== "image") return;
+    const [width, height] = [w || window.width, h || window.height];
+    const other = sizes.get(image);
+    if (other && (other.width !== width || other.height !== height)) {
+      throw new Error(
+        `Cameras ${other.camera} and ${camera} give image ${image} different sizes: ${other.width}×${other.height} and ${width}×${height}.`,
+      );
+    }
+    if (width > max || height > max) {
+      throw new Error(
+        `Camera ${camera} gives image ${image} a size of ${width}×${height}, past the device's largest texture of ${max}.`,
+      );
+    }
+    sizes.set(image, { camera, width, height });
   });
-  views.targets = { window: renderer.window(), images, paths: [...renderer.paths.values()] };
+  const images = new Map<number, GPUTexture>();
+  for (const [image, { width, height }] of sizes) {
+    images.set(image, renderer.image(image, width, height));
+  }
+  views.targets = { window, images, paths: [...renderer.paths.values()] };
 });
 
 const renderFrame = system(
@@ -787,13 +806,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         bindGroup: 1,
       });
       presented?.configure({ device: session.device, format: "rgba8unorm", usage });
-      const texture = () =>
-        session.createTexture({
-          label: "window",
-          size: [size.width, size.height],
-          format: "rgba8unorm",
-          usage,
-        });
+      const texture = (label = "window", { width, height } = size) =>
+        session.createTexture({ label, size: [width, height], format: "rgba8unorm", usage });
       let own = presented ? undefined : texture();
       const images = new Map<number, GPUTexture>();
       const opened: Renderer = {
@@ -827,10 +841,14 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           }
           return own ?? (presented as GPUCanvasContext).getCurrentTexture();
         },
-        image(handle) {
-          // shortcut: an image is made the window's size and never sampled; give images their own size once Materials sample them.
-          if (!images.has(handle)) images.set(handle, texture());
-          return images.get(handle) as GPUTexture;
+        image(image, width, height) {
+          let made = images.get(image);
+          if (made?.width !== width || made.height !== height) {
+            made?.destroy();
+            made = texture(`icicle.image:${image}`, { width, height });
+            images.set(image, made);
+          }
+          return made;
         },
         resize: undefined,
         // A View Override changes RenderViews between Steps, and a capture must render that.
