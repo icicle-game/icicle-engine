@@ -24,6 +24,7 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
+import { Voice } from "./fixtures/chatter.ts";
 import { FaultKind, Slowed, SlowFault, TaskFault } from "./fixtures/faults.ts";
 import { Age, Brood, Counted } from "./fixtures/kin.ts";
 import { Meet, MetA, MetB } from "./fixtures/meet.ts";
@@ -802,5 +803,127 @@ test("a Task Pool Worker gets the World's layout with its first task after the s
     expect(sent).toEqual({ tasks: 13, layouts: 2 });
   } finally {
     await app.dispose();
+  }
+});
+
+/**
+ * A third-party Executor that, seeded, starts a random System Run among those whose conflicting
+ * predecessors finished, or waits for the Task Pool. A Pinned one runs here; an unsliced one runs
+ * here or goes to the Task Pool at random; a sliced one goes to the Task Pool in random pieces given
+ * in random order.
+ */
+const shuffled =
+  (seed: number): ExecutorFactory =>
+  (ctx) => {
+    const pool = ctx.taskPool();
+    let state = seed;
+    // mulberry32
+    const random = () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+    const pick = <T>(from: readonly T[]): T => from[Math.floor(random() * from.length)] as T;
+    return {
+      kind: "test.shuffled",
+      run(schedule) {
+        const s = ctx.begin(schedule);
+        const started = new Set<SystemRun>();
+        const finished = new Set<SystemRun>();
+        let out = 0;
+        while (finished.size < s.systems.length) {
+          const ready = s.systems.filter(
+            (r) => !started.has(r) && r.after.every((i) => finished.has(s.systems[i] as SystemRun)),
+          );
+          if (ready.length === 0 || (out > 0 && random() < 0.5)) {
+            for (const r of pool.completed(true)) {
+              r.finish();
+              finished.add(r);
+              out--;
+            }
+            continue;
+          }
+          const r = pick(ready);
+          started.add(r);
+          const slices = r.start();
+          if (r.access.pinned || (!r.sliced && random() < 0.5)) {
+            r.runSlices(0, slices);
+            r.finish();
+            finished.add(r);
+            continue;
+          }
+          out++;
+          if (!r.sliced) pool.submit(r);
+          const cuts = [0, slices];
+          for (let k = 0; k < 3; k++) cuts.push(Math.floor(random() * (slices + 1)));
+          cuts.sort((a, b) => a - b);
+          const pieces = cuts.slice(1).map((to, k) => [cuts[k] as number, to] as const);
+          while (r.sliced && pieces.length > 0) {
+            const [from, to] = pieces.splice(Math.floor(random() * pieces.length), 1)[0] as [
+              number,
+              number,
+            ];
+            pool.submit(r, from, to);
+          }
+        }
+        s.end();
+      },
+      start: async () => {},
+      dispose() {},
+    };
+  };
+
+const chatter = {
+  module: new URL("./fixtures/chatter.ts", import.meta.url).href,
+  export: "ChatterPlugin",
+};
+
+/** Steps an App of the chatter, its sliced System over 6 Chunks, and reads back the log. */
+async function chatterLog(options: Omit<AppOptions, "plugins">, voices: number[] = []) {
+  const app = createApp({ plugins: [await importPlugin(chatter)], ...options });
+  await app.start();
+  try {
+    for (let i = 0; i < 6 * 256; i++) app.world.spawn([Voice, { n: i }]);
+    for (const n of voices) app.world.spawn([Voice, { n }]);
+    let error: string | undefined;
+    try {
+      for (let i = 0; i < 4; i++) app.step(1 / 60);
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    return { records: app.log.read().records, error };
+  } finally {
+    await app.dispose();
+  }
+}
+
+// Three Task Pools, each Worker importing the chatter.
+test("records of non-conflicting Systems, sliced ones on Task Pool Workers included, read back in the Single-Thread Executor's order under a random legal order, with their System as source and their frame", {
+  timeout: 30_000,
+}, async () => {
+  const single = await chatterLog({ executor: "single" });
+  const voices = (frame: number) =>
+    [0, 1, 2, 3, 4, 5].map((k) => ({
+      frame,
+      level: "debug",
+      source: "chatter.voices",
+      msg: "voices",
+      data: { first: 256 * k, count: 256 },
+    }));
+  const say = (frame: number, id: string) => [
+    { frame, level: "info", source: id, msg: `${id} first` },
+    { frame, level: "warn", source: id, msg: `${id} second`, data: { by: id } },
+  ];
+  expect(single.records).toEqual(
+    [0, 1, 2, 3].flatMap((f) => [...say(f, "chatter.a"), ...voices(f), ...say(f, "chatter.b")]),
+  );
+  for (const [seed, workers] of [
+    [1, 1],
+    [2, 3],
+    [3, 3],
+  ] as const) {
+    const shuffledLog = await chatterLog({ host: nodeHost(), executor: shuffled(seed), workers });
+    expect(shuffledLog.records).toEqual(single.records);
   }
 });

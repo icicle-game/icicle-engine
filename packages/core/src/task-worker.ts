@@ -1,5 +1,4 @@
 import { assemble, makeRegistryReport } from "./app.ts";
-import { createLog } from "./log.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
@@ -105,7 +104,6 @@ async function rebuild(
   };
 }
 
-const noLog = createLog(() => 0);
 const encoder = new TextEncoder();
 
 function run(s: Served, m: RunMessage): void {
@@ -127,7 +125,7 @@ function run(s: Served, m: RunMessage): void {
         write: (msg: { id: string }, value: unknown) =>
           written.push([msg.id, { ...(value as object) }]),
       };
-      bound = { params: bindParams(system, s.world, noLog, sink), written };
+      bound = { params: bindParams(system, s.world, sink), written };
       s.bound.set(key, bound);
     }
     const { params, written } = bound;
@@ -141,6 +139,7 @@ function run(s: Served, m: RunMessage): void {
         commands: params.commands.slice(before).map((b) => b.records.map(encodeRecord)),
         messages: [...written],
         read: params.iterated(),
+        logs: params.logs.at(-1) ?? [],
       });
     };
     const { clock } = s;

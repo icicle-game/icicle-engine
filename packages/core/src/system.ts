@@ -1,7 +1,6 @@
 import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
 import type { JsonValue } from "./component.ts";
 import type { Hierarchy } from "./hierarchy.ts";
-import type { Log } from "./log.ts";
 import type { Message, MessageStore, MessageValue } from "./message.ts";
 import type { LogLevel } from "./protocol-client.ts";
 import {
@@ -48,7 +47,11 @@ export interface MessageWriter<M extends Message> {
   write(value: Partial<MessageValue<M>>): void;
 }
 
-/** Writes log records with the System's registered name as their source. */
+/**
+ * Writes log records with the System's registered name as their source. They reach the App's log
+ * when the Schedule Run ends or the Step fails, in linear order, then Slice order, then the order
+ * written, whichever thread wrote them first.
+ */
 export interface LogParam {
   readonly type: "log";
 }
@@ -195,8 +198,6 @@ export function accessOf(s: System): Access {
       exclusive = pinned = true;
     } else if (p.type === "messages") {
       (p.write ? write : read).add(p.message.id);
-    } else if (p.type === "log") {
-      pinned = true;
     } else if (p.type === "hierarchy") {
       read.add("icicle.Hierarchy");
     } else if (p.type === "res") {
@@ -257,7 +258,12 @@ export interface BoundParams {
   values(slice?: Slice): ParamValues<Params>;
   /** The run's Commands in replay order; the Sync Point empties them. */
   readonly commands: CommandBuffer[];
+  /** The run's log records, one list for each `values` call, in order. */
+  readonly logs: LogRecords[];
 }
+
+/** Log records of one Slice, or of an unsliced System Run, in the order written. */
+export type LogRecords = (readonly [LogLevel, string, JsonValue?])[];
 
 /** The sequence numbers [from, to) of the Messages a reader sees in a run. */
 export type Window = readonly [number, number];
@@ -266,7 +272,6 @@ export type Window = readonly [number, number];
 export function bindParams(
   s: System,
   w: WorldData,
-  log: Log,
   messages: Pick<MessageStore, "write"> = w.messages,
 ): BoundParams {
   const values: Record<string, unknown> = {};
@@ -274,6 +279,8 @@ export function bindParams(
   const queries: [string, QueryData][] = [];
   const commandParams: string[] = [];
   const commands: CommandBuffer[] = [];
+  const logs: LogRecords[] = [];
+  const logParams: string[] = [];
   /** Each Message reader's cursor, the window its run reads, and whether it was iterated. */
   const readers = new Map<
     string,
@@ -300,22 +307,14 @@ export function bindParams(
           },
         };
       }
-    } else if (p.type === "log") {
-      const write = (level: LogLevel) => (msg: string, data?: JsonValue) =>
-        log.write(level, s.id, msg, data);
-      values[name] = {
-        debug: write("debug"),
-        info: write("info"),
-        warn: write("warn"),
-        error: write("error"),
-      };
-    } else if (p.type === "hierarchy") values[name] = { children: w.children };
+    } else if (p.type === "log") logParams.push(name);
+    else if (p.type === "hierarchy") values[name] = { children: w.children };
     else if (p.resource.object) objects.push([name, p.resource]);
     else values[name] = resourceCursor(w, p.resource, p.write);
   }
   const sliced = s.parallel === undefined ? undefined : (values[s.parallel] as QueryData);
   const slices = (): Slice[] => {
-    commands.length = 0;
+    commands.length = logs.length = 0;
     return sliced ? sliced.slices() : [];
   };
   return {
@@ -359,9 +358,23 @@ export function bindParams(
         commands.push(buffer);
         values[name] = buffer;
       }
+      if (logParams.length > 0) {
+        const records: LogRecords = [];
+        logs.push(records);
+        const write = (level: LogLevel) => (msg: string, data?: JsonValue) =>
+          void records.push(data === undefined ? [level, msg] : [level, msg, data]);
+        const logger: Logger = {
+          debug: write("debug"),
+          info: write("info"),
+          warn: write("warn"),
+          error: write("error"),
+        };
+        for (const name of logParams) values[name] = logger;
+      }
       return values as ParamValues<Params>;
     },
     commands,
+    logs,
   };
 }
 
