@@ -75,7 +75,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.changes",
     summary:
-      "Reads, from a cursor, each load that took effect: the Asset, the generation of the request, and whether it loaded, failed or reloaded.",
+      "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released.",
     effect: "read",
     params: schema.object({ since: schema.optional(schema.integer()) }),
     result: schema.object({
@@ -84,7 +84,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
           ref: schema.string(),
           handle: schema.integer(),
           generation: schema.integer(),
-          event: schema.enum("loaded", "failed", "reloaded"),
+          event: schema.enum("loaded", "failed", "reloaded", "released"),
           error: schema.optional(schema.string()),
         }),
       ),
@@ -200,6 +200,31 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       return { handle, generation: app.assets.info(handle).generation };
     },
   } satisfies InspectionMethod<Params<"asset.reload">, Result<"asset.reload">>,
+  {
+    id: "asset.release",
+    summary:
+      "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release.",
+    effect: "write",
+    params: schema.object({ ref: schema.string() }),
+    result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
+    handle({ ref }, app) {
+      const store = storeOf(app);
+      const refs = store.refs();
+      const handle = refs.indexOf(param("ref", () => store.canonical(ref))) + 1;
+      if (handle === 0) {
+        throw new IcicleError(
+          "icicle.invalid_params",
+          'Invalid params: "ref" names no requested Asset.',
+          {
+            path: "ref",
+            candidates: closest(ref, refs),
+          },
+        );
+      }
+      store.release(ref);
+      return { handle, generation: store.info(handle).generation };
+    },
+  } satisfies InspectionMethod<Params<"asset.release">, Result<"asset.release">>,
   {
     id: "asset.write",
     summary:
