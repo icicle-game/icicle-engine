@@ -187,3 +187,15 @@ test("a Release keeps the subtree, and loading the Scene again spawns it from th
     { id: "left/Plank", health: undefined, translation: undefined },
   ]);
 });
+
+test("a Release undone by a load before the next Step keeps the subtree without reading the Scene again", async () => {
+  const { app, instance, edit } = await spawnedCrate();
+  const spawned = subtree(app, instance);
+  await edit(editedCrate);
+  app.assets.release("icicle.scene:crate.scene.json");
+  app.assets.load("icicle.scene:crate.scene.json");
+  await app.assets.settled();
+  app.step(0);
+  app.step(0);
+  expect(subtree(app, instance)).toEqual(spawned);
+});
