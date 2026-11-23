@@ -17,6 +17,7 @@ import {
   logger,
   type ObjectResource,
   objectResource,
+  PerfCounterKind,
   type Plugin,
   query,
   Render,
@@ -87,6 +88,10 @@ export interface Renderer {
   readonly session: GpuSession;
   /** From a device loss until every Session Setup has run on the new GPU Session; no frame renders meanwhile. */
   rebuilding: boolean;
+  /** Whether Steps render a frame, as `render.set_enabled` last left it; true at first. */
+  enabled: boolean;
+  /** How many frames Steps have rendered, as the perf counter `icicle.render.frames` reads. */
+  frames: number;
   /**
    * Adds a Session Setup: runs `setup` with this Renderer, and after each device loss with the new
    * one before it renders a frame, in the order setups were added. Render-side state made from the
@@ -180,7 +185,7 @@ const cameras = query([read(Camera)]);
 /** Hands the View list this frame's window texture, the Cameras' images and the Render Paths as they are now. */
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
-  if (!renderer || !views || renderer.rebuilding) return;
+  if (!renderer || !views || renderer.rebuilding || !renderer.enabled) return;
   const images = new Map<number, GPUTexture>();
   world.query(cameras).forEach(({ target, image }) => {
     if (target === "image") images.set(image, renderer.image(image));
@@ -195,9 +200,10 @@ const renderFrame = system(
     const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
     if (!(renderer && views)) return;
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
-    if (renderer.rebuilding) return;
+    if (renderer.rebuilding || !renderer.enabled) return;
     renderer.target = views.targets.window;
     renderer.graph.render(views.views);
+    renderer.frames++;
     renderer.snapshot = undefined;
   },
 );
@@ -218,8 +224,13 @@ const lost = () =>
   );
 
 /** The window texture of the last Step's frame. */
-function lastTarget({ target, rebuilding }: Renderer): GPUTexture {
+function lastTarget({ target, rebuilding, enabled }: Renderer): GPUTexture {
   if (rebuilding) throw lost();
+  if (!enabled) {
+    throw new IcicleError("icicle.bad_state", "Rendering is disabled.", {
+      hint: 'Call render.set_enabled {"enabled": true}, then app.step.',
+    });
+  }
   if (!target) {
     throw new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
       hint: "Call app.step first.",
@@ -593,6 +604,19 @@ const setWindowSize: InspectionMethod<WindowSize, Record<never, never>> = inspec
   },
 });
 
+const setEnabled: InspectionMethod<{ enabled: boolean }, Record<never, never>> = inspectionMethod({
+  id: "render.set_enabled",
+  summary:
+    "Stops or restarts rendering. While disabled, Steps run as before but render no frame and submit no GPU work, and render.screenshot, render.pick and render.graph_snapshot fail with icicle.bad_state; enabled again, the next Step renders. The World is unchanged.",
+  effect: "control",
+  params: schema.object({ enabled: schema.boolean() }),
+  result: schema.object({}),
+  handle({ enabled }, app) {
+    rendererOf(app).enabled = enabled;
+    return {};
+  },
+});
+
 const ready: InspectionMethod<Record<never, never>, Record<never, never>> = inspectionMethod({
   id: "render.ready",
   summary: "Resolves once every pipeline requested so far has compiled or failed.",
@@ -711,6 +735,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           compositeFeature(session, world.resource(RenderViews) as RenderViews),
       })
       .add(InspectionMethodKind, setWindowSize)
+      .add(InspectionMethodKind, setEnabled)
+      .add(PerfCounterKind, {
+        id: "icicle.render.frames",
+        read: (app) => app.world.resource(Renderer)?.frames ?? 0,
+      })
       .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
       .addSystems(Render, [renderFrame]);
   },
@@ -771,6 +800,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         host,
         session,
         rebuilding: false,
+        enabled: true,
+        frames: 0,
         onSession: async (setup) => {
           setups.push(setup);
           await setup(renderer);
@@ -827,9 +858,9 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           try {
             const next = await createGpuSession(gpu, { generation: session.generation + 1 });
             if (disposed.has(world)) return next.device.destroy();
-            const resize = renderer.resize;
+            const { resize, enabled, frames } = renderer;
             renderer = open(next);
-            renderer.resize = resize;
+            Object.assign(renderer, { resize, enabled, frames });
             renderer.rebuilding = true;
             world.insertResource(Renderer, renderer);
             for (const setup of setups) await setup(renderer);
@@ -873,6 +904,7 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.get_path": { params: { id: string }; result: PathParams };
     "render.set_path": { params: PathParams; result: PathParams };
     "render.set_window_size": { params: WindowSize; result: Record<never, never> };
+    "render.set_enabled": { params: { enabled: boolean }; result: Record<never, never> };
     "render.debug_draw": {
       params: { layer: string; shapes: DebugShape[] | null };
       result: Record<never, never>;
