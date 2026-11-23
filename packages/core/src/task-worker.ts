@@ -4,7 +4,6 @@ import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import { type BoundParams, bindParams } from "./system.ts";
 import {
-  DEATH_BYTES,
   encodeRecord,
   FAILED,
   type InitMessage,
@@ -13,6 +12,7 @@ import {
   RESULT_BYTES,
   type RunMessage,
   type SliceResult,
+  taskWorkerDied,
 } from "./task-pool.ts";
 import { createWorld, type WorldData } from "./world.ts";
 
@@ -51,12 +51,10 @@ export function serveTaskWorker(port: TaskPort): (reason: string) => void {
     if (!served || served.dead) return;
     served.dead = true;
     // Not the result buffer: the App Thread may still be reading the last task's result.
-    // Browsers' encodeInto refuses shared memory.
-    const bytes = encoder.encode(reason || "unknown").subarray(0, DEATH_BYTES);
-    new Uint8Array(served.death, 4).set(bytes);
-    Atomics.store(new Int32Array(served.death, 0, 1), 0, bytes.length);
-    Atomics.sub(served.control, 0, 1);
-    Atomics.notify(served.control, 0);
+    taskWorkerDied(
+      { control: served.control.buffer as SharedArrayBuffer, death: served.death },
+      reason,
+    );
   };
 }
 

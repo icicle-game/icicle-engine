@@ -15,14 +15,18 @@ export interface TaskPoolInit {
   readonly scheduleHash: string;
 }
 
-export interface InitMessage extends TaskPoolInit {
-  readonly type: "init";
+/** Where a Task Pool Worker's death is written: by its own thread as it ends, or by one that saw it end. */
+export interface TaskWorkerLifeline {
   /** One Int32: Workers still running the current task. */
   readonly control: SharedArrayBuffer;
+  /** Why the Worker's thread ended: a length word, then UTF-8. */
+  readonly death: SharedArrayBuffer;
+}
+
+export interface InitMessage extends TaskPoolInit, TaskWorkerLifeline {
+  readonly type: "init";
   /** Where the Worker writes each task's result. */
   readonly result: SharedArrayBuffer;
-  /** Where the Worker writes why its thread ended: a length word, then UTF-8. */
-  readonly death: SharedArrayBuffer;
 }
 
 /** Runs slices [from, to) of the System at `position` in the Schedule. */
@@ -70,6 +74,24 @@ const numberReviver = (_key: string, v: unknown): unknown =>
     ? Number((v as { "#": string })["#"])
     : v;
 
+const encoder = new TextEncoder();
+
+/**
+ * Records why a Task Pool Worker's thread ended and wakes the App Thread waiting for it; only the
+ * first reason counts. Any thread may call it: the dying Worker or one that saw it end.
+ */
+export function taskWorkerDied(lifeline: TaskWorkerLifeline, reason: string): void {
+  const length = new Int32Array(lifeline.death, 0, 1);
+  if (Atomics.load(length, 0) !== 0) return;
+  // Browsers' encodeInto refuses shared memory.
+  const bytes = encoder.encode(reason || "unknown").subarray(0, DEATH_BYTES);
+  new Uint8Array(lifeline.death, 4).set(bytes);
+  Atomics.store(length, 0, bytes.length);
+  const control = new Int32Array(lifeline.control);
+  Atomics.sub(control, 0, 1);
+  Atomics.notify(control, 0);
+}
+
 export function encodeRecord(record: CommandRecord): EncodedRecord {
   const pair = ([c, value]: Pair): EncodedPair => {
     if (c.object) {
@@ -105,15 +127,15 @@ export interface TaskPool {
 
 /** Starts `size` Workers with `spawn`; each rebuilds the App from `init`. */
 export function createTaskPool(
-  spawn: () => TaskWorker,
+  spawn: (lifeline: TaskWorkerLifeline) => TaskWorker,
   size: number,
   init: TaskPoolInit,
 ): TaskPool {
   const control = new Int32Array(new SharedArrayBuffer(4));
   const workers = Array.from({ length: size }, (_, i) => {
-    const worker = spawn();
     const result = new SharedArrayBuffer(8 + RESULT_BYTES);
     const death = new SharedArrayBuffer(4 + DEATH_BYTES);
+    const worker = spawn({ control: control.buffer, death });
     const ready = new Promise<void>((resolve, reject) => {
       worker.onMessage((message) => {
         const m = message as { type: string; message?: string };
@@ -160,9 +182,8 @@ export function createTaskPool(
         w.worker.postMessage(message);
       });
       // A Worker changes the count and wakes this wait once it delivered its result or wrote why it
-      // died, so the healthy path needs no timeout.
-      // shortcut: a thread killed without running its exit hooks (out of memory) still blocks this
-      // forever; add a timed wait and a liveness probe if a Host ever reports such deaths.
+      // died; for a thread killed before it could write, the Host's thread that saw it end writes.
+      // So the healthy path needs no timeout.
       for (
         let left = Atomics.load(control, 0);
         workers.some(busy);

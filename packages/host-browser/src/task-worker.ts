@@ -4,8 +4,16 @@ import { describe } from "./errors.ts";
 
 // A dedicated worker's global scope talks to the App Worker like a MessagePort.
 const scope = globalThis as unknown as MessagePort;
+// Held for as long as this thread lives, and before the App Worker hears from it: once it is
+// free, the Host's watch knows this thread ended, however it ended.
+const held = new Promise<void>((locked) =>
+  navigator.locks.request(self.name, () => {
+    locked();
+    return new Promise(() => {});
+  }),
+);
 const died = serveTaskWorker({
-  postMessage: (message) => scope.postMessage(message),
+  postMessage: (message) => void held.then(() => scope.postMessage(message)),
   onMessage: (listener) => scope.addEventListener("message", ({ data }) => listener(data)),
 });
 // A closed Worker takes no more tasks, and nothing tells the App Worker, so it says so first.

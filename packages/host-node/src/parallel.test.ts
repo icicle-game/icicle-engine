@@ -9,6 +9,7 @@ import {
   type SystemRun,
   serveTaskWorker,
   type TaskPoolRunner,
+  type TaskWorker,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -145,6 +146,35 @@ test("a Task Pool Worker that dies after finishing its slices fails only the nex
     app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
     expect(() => app.step(1 / 60)).toThrow(
       'System "faults.task" failed: Task Pool Worker 1 died: it exited after its task',
+    );
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a Task Pool Worker terminated without running its exit handlers fails the Step that waits for it, naming the System and the Worker, instead of blocking it", {
+  timeout: 10_000,
+}, async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "FaultsPlugin",
+  });
+  const host = nodeHost();
+  const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+  const spawned: TaskWorker[] = [];
+  host.spawnTaskWorker = (lifeline) => {
+    const worker = spawn(lifeline);
+    spawned.push(worker);
+    return worker;
+  };
+  const app = createApp({ plugins: [faults], host, workers: 1 });
+  await app.start();
+  try {
+    // Its thread stops some time after this returns, most likely while the Step waits for it.
+    spawned[0]?.terminate();
+    app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
+    expect(() => app.step(1 / 60)).toThrow(
+      'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
     );
   } finally {
     await app.dispose();

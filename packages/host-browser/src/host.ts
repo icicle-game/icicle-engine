@@ -1,4 +1,4 @@
-import type { Host, HostFiles, TaskWorker } from "@icicle-engine/core";
+import type { Host, HostFiles, TaskWorker, TaskWorkerLifeline } from "@icicle-engine/core";
 import { located } from "./errors.ts";
 
 /**
@@ -21,21 +21,43 @@ export function browserHost(
   const presentationTarget = canvas?.getContext("webgpu");
   const threads = typeof scope.Worker === "function";
   let spawned = 0;
+  /** Hears each Task Pool Worker's thread end; it ends with the App Worker. */
+  let watch: Worker | undefined;
   /** A Task Pool Worker nested in the App Worker; it needs no animation frames. */
-  const spawnTaskWorker = (): TaskWorker => {
-    const worker = new Worker(new URL("./task-worker.ts", import.meta.url), { type: "module" });
+  const spawnTaskWorker = (lifeline: TaskWorkerLifeline): TaskWorker => {
+    // Started now, it loads while the Task Pool Workers rebuild the App.
+    watch ??= new Worker(new URL("./task-watch.ts", import.meta.url), { type: "module" });
+    const watching = watch;
+    // The Web Lock it holds while its thread lives.
+    const lock = `icicle.task-worker.${crypto.randomUUID()}`;
+    const worker = new Worker(new URL("./task-worker.ts", import.meta.url), {
+      type: "module",
+      name: lock,
+    });
     const name = `Task Pool Worker ${++spawned}`;
     worker.addEventListener("error", (e) => {
       e.preventDefault();
       onUncaught?.(`${name}: ${located(e, "an error")}`);
     });
+    // It holds its lock before it says anything, and the App hears it only once the watch waits
+    // for that lock: a Worker started while the App Thread blocks would not start until it stops.
+    let watched: Promise<void> | undefined;
+    const listeners: ((message: unknown) => void)[] = [];
     worker.addEventListener("message", ({ data }) => {
       if (data.type === "uncaught") onUncaught?.(`${name}: ${data.message}`);
+      watched ??= new Promise((resolve) => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => resolve();
+        watching.postMessage({ lock, lifeline, port: port2 }, [port2]);
+      });
+      void watched.then(() => {
+        for (const l of listeners) l(data);
+      });
     });
     return {
       postMessage: (message) => worker.postMessage(message),
       onMessage(listener) {
-        worker.addEventListener("message", ({ data }) => listener(data));
+        listeners.push(listener);
         worker.addEventListener("error", (e) =>
           listener({ type: "error", message: e.message || "its module failed to load" }),
         );

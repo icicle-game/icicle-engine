@@ -1,11 +1,12 @@
 import { mkdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
-import { Worker } from "node:worker_threads";
+import { MessageChannel, Worker } from "node:worker_threads";
 import type { Host } from "@icicle-engine/core";
 import { nodeFiles, writeWhole } from "./file-asset-source.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { encodePng } from "./png.ts";
+import type { ParentRequest } from "./task-parent.ts";
 
 /**
  * The GPU adapter, capabilities to report other than Node's own, to run the App as a more
@@ -28,6 +29,20 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
   const threads = options.threads ?? true;
   const root = resolve(options.root ?? ".");
   let spawned = 0;
+  /** The thread that starts this Host's Task Pool Workers, while any is running. */
+  let parent: Worker | undefined;
+  /** How to fail each running Worker, by its number. */
+  const failures = new Map<number, (message: string) => void>();
+  const startParent = () => {
+    const started = new Worker(new URL("./task-parent.ts", import.meta.url));
+    // The Workers' ports keep the process alive while they start.
+    started.unref();
+    started.on("message", ({ n, message }) => failures.get(n)?.(message));
+    started.on("error", (e) => {
+      for (const fail of failures.values()) fail(e.message);
+    });
+    return started;
+  };
   return {
     name: "node",
     sharedMemory: options.sharedMemory ?? true,
@@ -48,23 +63,36 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
       return createNodeGpu({ adapter, unsafeApis });
     },
     ...(threads && {
-      spawnTaskWorker() {
-        const worker = new Worker(new URL("./task-worker.ts", import.meta.url));
-        const name = `Task Pool Worker ${++spawned}`;
-        // Alive until it reports in; after that an App that is never disposed must not keep the process alive.
-        worker.once("message", () => worker.unref());
+      spawnTaskWorker(lifeline) {
+        const n = ++spawned;
+        const name = `Task Pool Worker ${n}`;
         const listeners: ((message: unknown) => void)[] = [];
-        worker.on("message", (m) => {
-          if (m.type === "uncaught") options.onUncaught?.(`${name}: ${m.message}`);
+        const deliver = (m: unknown) => {
           for (const l of listeners) l(m);
+        };
+        failures.set(n, (message) => deliver({ type: "error", message }));
+        parent ??= startParent();
+        const mine = parent;
+        const { port1: port, port2 } = new MessageChannel();
+        // Alive until it reports in; after that an App that is never disposed must not keep the process alive.
+        port.once("message", () => port.unref());
+        port.on("message", (m) => {
+          if (m.type === "uncaught") options.onUncaught?.(`${name}: ${m.message}`);
+          deliver(m);
         });
-        worker.on("error", (e) => {
-          for (const l of listeners) l({ type: "error", message: e.message });
-        });
+        const spawn: ParentRequest = { type: "spawn", n, port: port2, lifeline };
+        mine.postMessage(spawn, [port2]);
         return {
-          postMessage: (message) => worker.postMessage(message),
+          postMessage: (message) => port.postMessage(message),
           onMessage: (listener) => listeners.push(listener),
-          terminate: () => void worker.terminate(),
+          terminate() {
+            port.unref();
+            failures.delete(n);
+            const terminate: ParentRequest = { type: "terminate", n };
+            mine.postMessage(terminate);
+            // It ends once its last Worker has; a later Worker gets a new one.
+            if (failures.size === 0 && parent === mine) parent = undefined;
+          },
         };
       },
     }),

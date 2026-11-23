@@ -61,7 +61,7 @@ import {
   Update,
 } from "./schedule.ts";
 import { resourceCursor, SystemKind } from "./system.ts";
-import { createTaskPool, type TaskPool } from "./task-pool.ts";
+import { createTaskPool, type TaskPool, type TaskWorkerLifeline } from "./task-pool.ts";
 import { FixedTime, Rng, Time } from "./time.ts";
 import { createWorld, type World, type WorldData } from "./world.ts";
 
@@ -263,21 +263,25 @@ export function createApp(options: AppOptions): App {
     ...(poolRunner && { workers }),
   });
   pool = poolRunner
-    ? createTaskPool(host.spawnTaskWorker?.bind(host) as () => TaskWorker, workers, {
-        roots: options.plugins.map((r) => {
-          if (typeof r === "string") return r;
-          const { plugin, ...address } = r as AddressedPlugin;
-          return address;
-        }),
-        options: {
-          ...(options.without && { without: options.without }),
-          ...(options.configure && { configure: options.configure }),
-          ...(options.ambiguity && { ambiguity: options.ambiguity }),
+    ? createTaskPool(
+        host.spawnTaskWorker?.bind(host) as (l: TaskWorkerLifeline) => TaskWorker,
+        workers,
+        {
+          roots: options.plugins.map((r) => {
+            if (typeof r === "string") return r;
+            const { plugin, ...address } = r as AddressedPlugin;
+            return address;
+          }),
+          options: {
+            ...(options.without && { without: options.without }),
+            ...(options.configure && { configure: options.configure }),
+            ...(options.ambiguity && { ambiguity: options.ambiguity }),
+          },
+          executor: registryReport.executor,
+          registryHash: registryReport.hash,
+          scheduleHash: report.hash,
         },
-        executor: registryReport.executor,
-        registryHash: registryReport.hash,
-        scheduleHash: report.hash,
-      })
+      )
     : undefined;
   let scheduleMs: Record<string, number> = {};
   const run = (id: string): void => runs.run(executor, id);
