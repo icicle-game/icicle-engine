@@ -44,8 +44,9 @@ export interface AppSessions {
   /** Plays the Edit World as it is now in a new Play App. */
   play(): Promise<void>;
   /**
-   * Disposes the Play App, even one stuck in a Step; the Edit App is as it was. Its asset browser
-   * makes no more calls, and the App answers those it made first unless it answers nothing for 2 s.
+   * Disposes the Play App, even one stuck in a Step, within 2 s; the Edit App is as it was. Its
+   * asset browser makes no more calls, and the App answers those it made first unless it answers
+   * nothing for 1.5 s.
    */
   stop(): Promise<void>;
   /** Pauses the Play App's Driver, resumes it, or steps the paused App once. */
@@ -60,19 +61,27 @@ const notResponding = 2000;
 const after = <T>(ms: number, value: T) =>
   new Promise<T>((resolve) => setTimeout(resolve, ms, value));
 
+/**
+ * How long Stop waits on an `app.info` a Play App leaves unanswered before disposing it: with the
+ * 100 ms before it, 1.5 s, which leaves the rest of the 2 s for the dispose and the Editor's update.
+ */
+const unansweredOnStop = 1400;
+
 /** Waits for `done` as long as the App answers: one `app.info` it leaves unanswered means it is stuck. */
 async function whileAnswering(client: InspectionClient, done: Promise<void>): Promise<void> {
   let finished = false;
   void done.then(() => {
     finished = true;
   });
-  while (!finished) {
+  for (;;) {
+    // With no call in flight `done` wins at once, and the App is asked nothing.
+    await Promise.race([done, after(100, undefined)]);
+    if (finished) return;
     const answered = client.call("app.info", {}).then(
       () => true,
       () => true,
     );
-    if (!(await Promise.race([answered, after(notResponding, false)]))) return;
-    await Promise.race([done, after(100, undefined)]);
+    if (!(await Promise.race([answered, after(unansweredOnStop, false)]))) return;
   }
 }
 

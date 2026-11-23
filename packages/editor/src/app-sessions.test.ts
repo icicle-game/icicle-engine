@@ -307,7 +307,7 @@ test("Stop lets the Play App answer the calls its asset browser made before disp
   expect(calls.slice(disposed).filter((c) => c.appId === "play")).toEqual([]);
 });
 
-test("Stop disposes a Play App that gets stuck while its asset browser waits for an answer, once it answers nothing for 2 s", async () => {
+test("Stop disposes a Play App that gets stuck while its asset browser waits for an answer within 1.5 s, leaving the rest of 2 s for the dispose and the Editor's update", async () => {
   const host = await fakeHost();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
   await sessions.open();
@@ -319,14 +319,36 @@ test("Stop disposes a Play App that gets stuck while its asset browser waits for
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const stopping = sessions.stop();
-    await vi.advanceTimersByTimeAsync(1_999);
+    await vi.advanceTimersByTimeAsync(1_499);
     expect(await apps()).toEqual(["edit", "play"]);
     await vi.advanceTimersByTimeAsync(1);
+    expect(await apps()).toEqual(["edit"]);
     await stopping;
   } finally {
     vi.useRealTimers();
   }
   expect(await apps()).toEqual(["edit"]);
+});
+
+test("Stop disposes a stuck Play App at once, asking it nothing, when its asset browser has no call to wait for", async () => {
+  const host = await fakeHost();
+  const calls: LoggedCall[] = [];
+  const sessions = appSessions(logCalls(host.connect, calls), (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await sessions.play();
+  await expect.poll(() => sessions.session.value).toBeDefined();
+  host.stick("play");
+  const before = calls.length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const stopping = sessions.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
+    await stopping;
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(calls.slice(before).filter((c) => c.appId === "play")).toEqual([]);
 });
 
 test("when the Edit App is rebuilt during Play, the Play App runs on and is marked as running the earlier code until it stops", async () => {
