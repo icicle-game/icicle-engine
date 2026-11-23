@@ -420,3 +420,77 @@ test("asset.file finds an import for each file an Importer claims, of the one ki
     });
   }
 });
+
+/** Appends its `marks` to a text file. */
+const marked: Importer<{ marks: string[] }> = {
+  id: "game.marked",
+  version: 1,
+  extensions: [".marked"],
+  produces: ["game.text"],
+  settings: schema.object({ marks: schema.array(schema.string()) }),
+  defaults: { marks: ["a", "b"] },
+  import: async (ctx) => ({
+    "": utf8(utf8Text(await ctx.read(ctx.path)) + ctx.settings.marks.join("")),
+  }),
+};
+
+async function configuring(files: Record<string, string>) {
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "game",
+        build(app) {
+          app.add(AssetSourceKind, memoryAssetSource("game.files", files));
+          app.add(AssetKindKind, text).add(ImporterKind, upper).add(ImporterKind, marked);
+        },
+      }),
+    ],
+  });
+  await app.start();
+  return createInspectionClient(serveInspection(app));
+}
+
+test("asset.configure changes the Import Settings in effect by a JSON Merge Patch, an array item by item", async () => {
+  const client = await configuring({ "x.marked": "x", "a.txt": "ab" });
+  expect(
+    await client.call("asset.configure", { path: "x.marked", patch: { marks: { "1": "B" } } }),
+  ).toEqual({ settings: { marks: ["a", "B"] } });
+  const file = await client.call("asset.file", { path: "x.marked" });
+  expect(file.settings).toEqual({ marks: ["a", "B"] });
+  expect(file.error).toBeUndefined();
+  // null deletes a setting, so the Importer's default takes its place.
+  await client.call("asset.configure", { path: "a.txt", patch: { suffix: "!" } });
+  expect(await client.call("asset.configure", { path: "a.txt", patch: { suffix: null } })).toEqual({
+    settings: { suffix: "" },
+  });
+  expect((await client.call("asset.file", { path: "a.txt" })).settings).toEqual({ suffix: "" });
+});
+
+test("asset.configure calls made together each keep the items they change", async () => {
+  const client = await configuring({ "x.marked": "x" });
+  await Promise.all([
+    client.call("asset.configure", { path: "x.marked", patch: { marks: { "0": "A" } } }),
+    client.call("asset.configure", { path: "x.marked", patch: { marks: { "1": "B" } } }),
+  ]);
+  expect((await client.call("asset.file", { path: "x.marked" })).settings).toEqual({
+    marks: ["A", "B"],
+  });
+});
+
+test("asset.configure fails for a file no Importer claims, and for an item the array lacks", async () => {
+  const client = await configuring({ "x.marked": "x", "notes.md": "" });
+  const fail = (params: object) => client.call("asset.configure", params as never).catch((e) => e);
+  expect(await fail({ path: "notes.md", patch: {} })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "path",
+  });
+  expect(await fail({ path: "x.marked", patch: { marks: { "2": "c" } } })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "patch.marks[2]",
+  });
+  expect(await fail({ path: "x.marked", patch: [] })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "patch",
+  });
+});

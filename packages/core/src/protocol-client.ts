@@ -286,6 +286,15 @@ export interface InspectionMethods {
     params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };
     result: null;
   };
+  "asset.configure": {
+    /**
+     * A source file's Asset Path, and a JSON Merge Patch of its Import Settings in effect: null
+     * deletes a setting, and an object patches an array item by item, keyed by index.
+     */
+    params: { path: string; patch: JsonObject };
+    /** The Import Settings in effect after the change. */
+    result: { settings: JsonValue };
+  };
 }
 
 /**

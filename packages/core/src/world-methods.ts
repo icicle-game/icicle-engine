@@ -166,7 +166,7 @@ function sameValue(field: Field<unknown>, a: unknown, b: unknown): boolean {
  * Applies a JSON Merge Patch: objects merge key by key, null deletes, anything else replaces. An
  * object patching an array patches the items its keys index, so writes to different items commute.
  */
-function mergePatch(target: JsonValue, patch: JsonValue, path: string): JsonValue {
+export function mergePatch(target: JsonValue, patch: JsonValue, path: string): JsonValue {
   if (!isObject(patch)) return patch;
   if (Array.isArray(target)) {
     const items = [...target];
