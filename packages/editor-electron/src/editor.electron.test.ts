@@ -667,6 +667,39 @@ test("an image dragged from the asset browser onto a Sprite's texture is the ref
     .toBe("icicle.texture:sprites/crate.png");
 });
 
+test("the asset browser shows a file's Thumbnail as agents get it from render.thumbnail, and the new one after its Asset reloads", async () => {
+  const edit = "/__icicle/rpc/edit";
+  const file = `${project}/assets/sprites/crate.png`;
+  const ref = "icicle.texture:sprites/crate.png";
+  const original = await readFile(file);
+  onTestFinished(async () => {
+    await writeFile(file, original);
+    await relayCall(edit, "asset.reload", { ref });
+  });
+  const shown = () =>
+    page
+      .locator('[data-panel=assets] li[data-path="sprites/crate.png"] img[data-thumbnail]')
+      .getAttribute("src", { timeout: 10_000 });
+  const drawn = async () => {
+    const thumbnail = await relayCall(edit, "render.thumbnail", {
+      ref,
+      size: 64,
+      inline: "preview",
+    });
+    return `data:image/png;base64,${(thumbnail as { preview: { base64: string } }).preview.base64}`;
+  };
+  const before = await shown();
+  expect(before).toBe(await drawn());
+
+  // A green 4×4 image in place of the crate, which an agent reloads.
+  const green =
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFUlEQVR4nGNkOMHwnwEJMDGgAcICAHSkAc9F1b7+AAAAAElFTkSuQmCC";
+  await writeFile(file, Buffer.from(green, "base64"));
+  await relayCall(edit, "asset.reload", { ref });
+  await expect.poll(shown).not.toBe(before);
+  expect(await shown()).toBe(await drawn());
+});
+
 test("an Import Setting changed in the asset browser is what asset.info reports", async () => {
   onTestFinished(() => rm(`${project}/assets/sprites/crate.png.import.json`, { force: true }));
   await assetRow("sprites/crate.png").click();
