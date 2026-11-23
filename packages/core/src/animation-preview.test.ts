@@ -193,3 +193,73 @@ test("after the Scene reloads under a preview, clearing it leaves the instance's
   expect(await client.call("animation.clear_preview", {})).toBeNull();
   expect(await pose(client, "a")).toEqual({ translation: [0, 3, 0], weights: [0, 0] });
 });
+
+/** Puppets previewed at the end of the walk, with a clip that drives nothing they have and one that fails. */
+async function previewed() {
+  const stray: AnimationClipData = {
+    channels: [{ target: targetId("Tail"), path: "translation", times: [0], values: [0, 0, 1] }],
+  };
+  const setup = await puppets("edit", { "stray.clip": encodeAnimationClip(stray) });
+  const { app, client } = setup;
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "c",
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:missing.scene.json" } },
+      },
+    ],
+  });
+  for (const ref of ["stray.clip", "missing.clip"]) {
+    await client.call("asset.load", { ref: `icicle.animationClip:${ref}` });
+  }
+  await app.assets.settled();
+  app.step(0);
+  await client.call("animation.preview", { entity: "a", clip: CLIP, time: 2 });
+  return setup;
+}
+
+const END = { translation: [2, 1, 0], weights: [0, 1] };
+const REST = { translation: [0, 1, 0], weights: [0, 0] };
+
+test.each([
+  ["a dead Entity", { entity: 2 ** 40, clip: CLIP, time: 1 }, "icicle.no_entity", "entity"],
+  ["an unknown Scene Id", { entity: "z", clip: CLIP, time: 1 }, "icicle.no_entity", "entity"],
+  ["no Scene Instance", { entity: "a/Hips", clip: CLIP, time: 1 }, "icicle.invalid_params", "entity"],
+  ["an unspawned Scene", { entity: "c", clip: CLIP, time: 1 }, "icicle.bad_state", "entity"],
+  ["a bad reference", { entity: "a", clip: "walk", time: 1 }, "icicle.invalid_params", "clip"],
+  [
+    "another Asset Kind",
+    { entity: "a", clip: "icicle.scene:puppet.scene.json", time: 1 },
+    "icicle.invalid_params",
+    "clip",
+  ],
+  [
+    "a loading clip",
+    { entity: "a", clip: "icicle.animationClip:later.clip", time: 1 },
+    "icicle.bad_state",
+    "clip",
+  ],
+  [
+    "a failed clip",
+    { entity: "a", clip: "icicle.animationClip:missing.clip", time: 1 },
+    "icicle.bad_state",
+    "clip",
+  ],
+  [
+    "a clip that drives nothing in the subtree",
+    { entity: "a", clip: "icicle.animationClip:stray.clip", time: 0 },
+    "icicle.invalid_params",
+    "clip",
+  ],
+])("animation.preview with %s fails and keeps the last preview", async (_, params, kind, path) => {
+  const { client } = await previewed();
+
+  await expect(client.call("animation.preview", params as never)).rejects.toMatchObject({
+    kind,
+    path,
+  });
+  expect(await pose(client, "a")).toEqual(END);
+  await client.call("animation.clear_preview", {});
+  expect(await pose(client, "a")).toEqual(REST);
+});

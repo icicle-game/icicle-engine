@@ -6,6 +6,7 @@ import {
   type AssetStore,
   AssetsResource,
   asset,
+  parseAssetRef,
 } from "./asset.ts";
 import {
   animatable,
@@ -28,10 +29,11 @@ import { ChildOf } from "./hierarchy.ts";
 import { type InspectionMethod, InspectionMethodKind } from "./inspection-method.ts";
 import { type Message, MessageKind, message } from "./message.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
-import type { InspectionMethods } from "./protocol-client.ts";
+import { IcicleError, type InspectionMethods } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { NO_ENTITY } from "./scene.ts";
+import { SceneInstance, SpawnedScene } from "./scene-instance.ts";
 import { PostUpdate } from "./schedule.ts";
 import { schema } from "./schema.ts";
 import { assetData, res, type System, SystemSetKind, system, writeMessages } from "./system.ts";
@@ -635,19 +637,50 @@ const previews = new WeakMap<World, readonly Written[]>();
 
 /** Ends the World's pose preview, putting back each item that still holds what it wrote. */
 function restore(world: World): void {
-  const values = new Map<string, [Entity, Component, Record<string, unknown[]>]>();
+  type Value = Record<string, unknown[]> | undefined;
+  const values = new Map<string, [Entity, Component, Value]>();
   for (const w of previews.get(world) ?? []) {
+    // A despawned Entity's number never comes back, so a respawned subtree is left alone.
+    if (!world.alive(w.entity)) continue;
     const key = `${w.entity}:${w.component.id}`;
-    let found = values.get(key);
-    if (!found && world.alive(w.entity)) {
-      const value = world.get(w.entity, w.component) as Record<string, unknown[]> | undefined;
-      if (value) values.set(key, (found = [w.entity, w.component, value]));
+    if (!values.has(key)) {
+      values.set(key, [w.entity, w.component, world.get(w.entity, w.component) as Value]);
     }
-    const items = found?.[2][w.field];
+    const items = values.get(key)?.[2]?.[w.field];
     if (items && items[w.index] === w.after) items[w.index] = w.before;
   }
-  for (const [e, c, value] of values.values()) world.insert(e, c, value);
+  for (const [e, c, value] of values.values()) if (value) world.insert(e, c, value);
   previews.delete(world);
+}
+
+const invalid = (path: string, message: string): IcicleError =>
+  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
+
+/** The data of the Animation Clip `ref` names, requesting it if no one has; it must be ready. */
+function readyClip(world: World, ref: string): AnimationClip {
+  const store = world.resource(AssetsResource) as AssetStore;
+  let handle: AssetHandle;
+  try {
+    const { kind } = parseAssetRef(ref);
+    if (kind !== AnimationClipKind.id)
+      throw new Error(`names a ${kind}, not an ${AnimationClipKind.id}`);
+    handle = store.load(ref);
+  } catch (e) {
+    throw invalid("clip", (e as Error).message.replace(/\.$/, ""));
+  }
+  const { state, error } = store.info(handle);
+  if (state !== "ready") {
+    throw new IcicleError(
+      "icicle.bad_state",
+      `Animation Clip "${ref}" is ${state}${error === undefined ? "" : `: ${error}`}.`,
+      {
+        path: "clip",
+        details: { state },
+        ...(state === "loading" && { hint: "Step the App until it is ready, then call again." }),
+      },
+    );
+  }
+  return store.get(handle) as AnimationClip;
 }
 
 const preview: Method<"animation.preview"> = {
@@ -660,27 +693,45 @@ const preview: Method<"animation.preview"> = {
   handle(params, app) {
     const { world } = app;
     const root = resolveEntity(world, params.entity, "entity");
-    const store = world.resource(AssetsResource) as AssetStore;
-    const clip = store.get(store.load(params.clip)) as AnimationClip;
+    const instance = world.get(root, SceneInstance);
+    if (!instance) throw invalid("entity", `is Entity ${root}, which is not a Scene Instance`);
+    if (instance.scene === 0 || world.get(root, SpawnedScene)?.scene !== instance.scene) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        `Scene Instance ${root} has not spawned its Scene.`,
+        { path: "entity", hint: "Step the App until its Scene is ready, then call again." },
+      );
+    }
+    const clip = readyClip(world, params.clip);
     const time = Math.fround(Math.min(Math.max(params.time, 0), clip.duration));
+    const posed: [Entity, Component, number][] = [];
+    for (const entity of descendants(world, root)) {
+      const id = world.get(entity, AnimationTarget)?.id;
+      if (id === undefined) continue;
+      for (const c of [Transform, MorphWeights] as Component[]) {
+        const drives = clip.channels.some((ch) => ch.target === id && ch.component === c.id);
+        if (drives && world.get(entity, c)) posed.push([entity, c, id]);
+      }
+    }
+    if (posed.length === 0) {
+      throw invalid(
+        "clip",
+        `drives no Transform or MorphWeights of an Animation Target under Scene Instance ${root}`,
+      );
+    }
     restore(world);
     const written: Written[] = [];
-    for (const entity of descendants(world, root)) {
-      const target = world.get(entity, AnimationTarget);
-      if (!target) continue;
-      for (const component of [Transform, MorphWeights] as Component[]) {
-        const value = world.get(entity, component) as Record<string, unknown[]> | undefined;
-        if (!value) continue;
-        const was = structuredClone(value);
-        blend(component, target.id, [clip], [time], [1], value);
-        world.insert(entity, component, value);
-        const stored = world.get(entity, component) as Record<string, unknown[]>;
-        for (const [field, items] of Object.entries(stored)) {
-          items.forEach((after, index) => {
-            const before = was[field]?.[index];
-            if (after !== before) written.push({ entity, component, field, index, before, after });
-          });
-        }
+    for (const [entity, component, id] of posed) {
+      const value = world.get(entity, component) as Record<string, unknown[]>;
+      const was = structuredClone(value);
+      blend(component, id, [clip], [time], [1], value);
+      world.insert(entity, component, value);
+      const stored = world.get(entity, component) as Record<string, unknown[]>;
+      for (const [field, items] of Object.entries(stored)) {
+        items.forEach((after, index) => {
+          const before = was[field]?.[index];
+          if (after !== before) written.push({ entity, component, field, index, before, after });
+        });
       }
     }
     previews.set(world, written);
