@@ -633,20 +633,68 @@ export interface ProjectManifest {
   readonly settings?: JsonObject;
 }
 
-/** Sends one JSON-RPC message and resolves to the response, or to nothing for notifications. */
-export type Send = (message: string) => Promise<string | undefined>;
+/** The Endpoint File's path in the Project root. */
+export const endpointFile = ".icicle/endpoint.json";
+
+/** What the Endpoint File holds: where a server running the Project's Apps serves them. */
+export interface EndpointFile {
+  readonly format: "icicle.endpoint@1";
+  /** The Inspection Protocol endpoint without an appId; `<url>/<appId>` reaches one App. */
+  readonly url: string;
+  /** The appIds it serves, the latest last. */
+  readonly apps: readonly string[];
+}
+
+/**
+ * Sends one JSON-RPC message and resolves to the response, or to nothing for notifications. A
+ * transport that can cancel a request stops it once `signal` aborts.
+ */
+export type Send = (message: string, signal?: AbortSignal) => Promise<string | undefined>;
+
+export interface InspectionClientOptions {
+  /**
+   * Milliseconds to wait for each answer before the call fails with `icicle.timeout`, for every
+   * method or by method name; Infinity waits for ever. 60 s by default: twice the Relay's own wait,
+   * so its more telling timeout comes first, yet an App stuck in a Step fails a call within a
+   * minute instead of the five an HTTP client may wait. Give a call that may rightly take long,
+   * like `render.ready` on a CPU adapter, more by name.
+   */
+  readonly timeout?: number | ((method: string) => number);
+}
 
 export interface InspectionClient {
   /** Calls one Inspection Method; rejects with an IcicleError when the App answers with an error. */
   call<M extends string>(method: M, params?: Params<M>): Promise<Result<M>>;
 }
 
-export function createInspectionClient(send: Send): InspectionClient {
+export function createInspectionClient(
+  send: Send,
+  { timeout = 60_000 }: InspectionClientOptions = {},
+): InspectionClient {
   let next = 0;
   return {
     async call(method, params) {
       const id = ++next;
-      const response = await send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+      const ms = typeof timeout === "number" ? timeout : timeout(method);
+      const abort = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, reject) => {
+        if (ms === Infinity) return;
+        const fail = () => {
+          reject(
+            new IcicleError("icicle.timeout", `No answer to ${method} within ${ms} ms.`, {
+              hint: "The App may be stuck in a Step; give a call that rightly takes long a longer timeout.",
+            }),
+          );
+          abort.abort();
+        };
+        // setTimeout fires at once past 2^31 - 1 ms.
+        timer = setTimeout(fail, Math.min(ms, 2 ** 31 - 1));
+      });
+      const message = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+      const response = await Promise.race([send(message, abort.signal), late]).finally(() =>
+        clearTimeout(timer),
+      );
       const { result, error } = JSON.parse(response as string);
       if (error)
         throw new IcicleError(error.data?.kind, error.message, { ...error.data, code: error.code });
