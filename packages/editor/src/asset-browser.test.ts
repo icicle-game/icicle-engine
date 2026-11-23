@@ -1,16 +1,23 @@
 // The test stands in for the Host: it builds an App, steps it in real time and serves it to the
 // Editor's client.
 import {
+  type AnyPlugin,
   type AssetKind,
   AssetKindKind,
   AssetSourceKind,
+  type AssetStore,
+  AssetsResource,
   createApp,
   createInspectionClient,
+  defineKind,
   definePlugin,
   drive,
+  IcicleError,
   type Importer,
   ImporterKind,
+  InspectionMethodKind,
   InspectionPlugin,
+  inspectionMethod,
   memoryAssetSource,
   schema,
   serveInspection,
@@ -59,7 +66,54 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-async function browse(files: Record<string, string>, ...importers: (typeof upper)[]) {
+/**
+ * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` Asset's Thumbnail is its
+ * text, as `preview.base64`; other Asset Kinds have no Thumbnailer.
+ */
+const thumbnail = inspectionMethod({
+  id: "render.thumbnail",
+  summary: "Draws a ready Asset as a Thumbnail.",
+  effect: "read",
+  params: schema.object({
+    ref: schema.string(),
+    size: schema.optional(schema.integer()),
+    inline: schema.optional(schema.literal("preview")),
+  }),
+  result: schema.raw<unknown>({}),
+  handle({ ref }, app) {
+    if (!ref.startsWith("game.text:")) {
+      throw new IcicleError("icicle.unknown_name", "No Thumbnailer draws it.", { path: "ref" });
+    }
+    const handle = (app.world.resource(AssetsResource) as AssetStore).refs().indexOf(ref) + 1;
+    const ready = handle > 0 && app.assets.info(handle).state === "ready";
+    if (!ready || app.assets.info(handle).pending) {
+      throw new IcicleError("icicle.bad_state", "Not ready.");
+    }
+    const { generation } = app.assets.info(handle);
+    const base64 = app.assets.get(handle) as string;
+    return { ref, generation, preview: { width: 1, height: 1, base64 } };
+  },
+});
+
+const Thumbnails = definePlugin({
+  name: "icicle.test_thumbnails",
+  build: (app) => void app.add(InspectionMethodKind, thumbnail),
+});
+
+/** A Thumbnailer of `game.text` Assets, as the Registry Report lists it. */
+const TextThumbnailer = definePlugin({
+  name: "game.thumbnailer",
+  build: (app) =>
+    void app.add(defineKind<{ id: string }>("icicle.thumbnailer", { verbs: ["add"] }), {
+      id: "game.text",
+    }),
+});
+
+async function browse(
+  files: Record<string, string>,
+  importers: (typeof upper)[] = [],
+  plugins: AnyPlugin[] = [],
+) {
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -70,7 +124,7 @@ async function browse(files: Record<string, string>, ...importers: (typeof upper
       for (const i of importers) app.add(ImporterKind, i);
     },
   });
-  const app = createApp({ plugins: [InspectionPlugin, game] });
+  const app = createApp({ plugins: [InspectionPlugin, game, ...plugins] });
   await app.start();
   drive(app, (step) => setTimeout(() => step(performance.now()), 1));
   stops.push(() => stopDriver(app));
@@ -152,7 +206,7 @@ const marked = {
 } as unknown as typeof upper;
 
 test("changes to items of an array setting keep the other items, even those an agent changed unseen", async () => {
-  const { client, browser } = await browse({ "x.marked": "x" }, marked);
+  const { client, browser } = await browse({ "x.marked": "x" }, [marked]);
   await browser.select("x.marked");
   await client.call("asset.configure", { path: "x.marked", patch: { marks: { 1: "B" } } });
   await Promise.all([
@@ -191,7 +245,7 @@ test("a file that imports to several kinds lists each of its Assets with its kin
     kindOf: (name: string) => (name === "count" ? "game.count" : "game.text"),
     import: async () => ({ "": new Uint8Array(), count: new Uint8Array() }),
   };
-  const { browser } = await browse({ "main.scene.json": "{}", "a.both": "ab" }, both);
+  const { browser } = await browse({ "main.scene.json": "{}", "a.both": "ab" }, [both]);
   await browser.select("a.both");
   expect(browser.importer.value?.id).toBe("game.both");
   expect(browser.file.value?.assets).toEqual([
@@ -201,4 +255,35 @@ test("a file that imports to several kinds lists each of its Assets with its kin
   await browser.select("main.scene.json");
   expect(browser.importer.value).toBeUndefined();
   expect(browser.file.value).toEqual({ path: "main.scene.json", assets: [] });
+});
+
+test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requesting it first, and again after it reloads", async () => {
+  const both = {
+    ...upper,
+    id: "game.both",
+    extensions: [".both"],
+    produces: ["game.count", "game.text"],
+    kindOf: (name: string) => (name === "" ? "game.count" : "game.text"),
+    import: async () => ({ "": new Uint8Array(), words: new TextEncoder().encode("BOTH") }),
+  };
+  const { app, client, browser } = await browse(
+    { "a.txt": "ab", "b.both": "", "main.scene.json": "{}" },
+    [both],
+    [Thumbnails, TextThumbnailer],
+  );
+  await expect
+    .poll(() => browser.thumbnails.value)
+    .toEqual(
+      new Map([
+        ["a.txt", "data:image/png;base64,AB"],
+        ["b.both", "data:image/png;base64,BOTH"],
+      ]),
+    );
+  // An Asset an agent reloads after its source changed shows the new data.
+  await (app.world.resource(AssetsResource) as AssetStore).write(
+    "a.txt",
+    new TextEncoder().encode("cd"),
+  );
+  await client.call("asset.reload", { ref: "game.text:a.txt" });
+  await expect.poll(() => browser.thumbnails.value.get("a.txt")).toBe("data:image/png;base64,CD");
 });
