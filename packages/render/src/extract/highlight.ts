@@ -10,7 +10,7 @@ import {
 } from "@icicle-engine/core";
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
 import { type CameraView, clipFromWorld } from "./camera.ts";
-import { MeshExtract } from "./mesh-renderer.ts";
+import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
 import { RenderViews } from "./views.ts";
@@ -88,15 +88,32 @@ function quad(m: readonly number[], sprite: Sprite, [w, h]: readonly number[]): 
   });
 }
 
+/** The corners of the world-space box around local box `aabb` (min xyz, max xyz) under `m`, grown by `grow` meters. */
+function box(m: readonly number[], aabb: readonly number[], grow: number): number[][] {
+  const center: number[] = [];
+  const half: number[] = [];
+  for (let r = 0; r < 3; r++) {
+    const row = [0, 1, 2].map((k) => m[4 * r + k] as number);
+    const local = [0, 1, 2].map((k) => ((aabb[k] as number) + (aabb[k + 3] as number)) / 2);
+    const extent = [0, 1, 2].map((k) => ((aabb[k + 3] as number) - (aabb[k] as number)) / 2);
+    center.push(row.reduce((sum, v, k) => sum + v * (local[k] as number), m[4 * r + 3] as number));
+    half.push(row.reduce((sum, v, k) => sum + Math.abs(v) * (extent[k] as number), grow));
+  }
+  return [0, 1, 2, 3, 4, 5, 6, 7].map((c) =>
+    [0, 1, 2].map((k) => (center[k] as number) + ((c >> k) & 1 ? 1 : -1) * (half[k] as number)),
+  );
+}
+
 /**
  * The scissor rect, in target pixels, the outline around `corners` can show in: their screen box
- * grown by its 2 texels, within the viewport. All of the viewport without corners, or when one is
- * behind the camera. Shading only there keeps the pass cheap on a CPU adapter, where its cost grows
- * with every pixel shaded.
+ * grown by `screen` screen heights and the outline's 2 texels, within the viewport. All of the
+ * viewport without corners, or when one is nearer than the near plane. Shading only there keeps
+ * the pass cheap on a CPU adapter, where its cost grows with every pixel shaded.
  */
 function reach(
   view: CameraView,
   corners: number[][] | undefined,
+  screen: number,
 ): [number, number, number, number] {
   const [vx, vy, vw, vh] = view.viewport;
   const whole: [number, number, number, number] = [vx, vy, vw, vh];
@@ -110,7 +127,8 @@ function reach(
       (clip[8 + r] as number) * z +
       (clip[12 + r] as number);
     const w = row(3);
-    if (!(w > 0)) return whole;
+    // Depth is reversed: past the near plane toward the camera, z exceeds w.
+    if (!(w > 0) || row(2) > w) return whole;
     const [px, py] = [vx + ((row(0) / w + 1) * vw) / 2, vy + ((1 - row(1) / w) * vh) / 2];
     [left, top, right, bottom] = [
       Math.min(left, px),
@@ -120,10 +138,11 @@ function reach(
     ];
   }
   // 2 texels of outline, and 1 more for rounding.
-  const x0 = Math.max(vx, Math.floor(left) - 3);
-  const y0 = Math.max(vy, Math.floor(top) - 3);
-  const x1 = Math.min(vx + vw, Math.ceil(right) + 3);
-  const y1 = Math.min(vy + vh, Math.ceil(bottom) + 3);
+  const margin = Math.ceil(screen * vh) + 3;
+  const x0 = Math.max(vx, Math.floor(left) - margin);
+  const y0 = Math.max(vy, Math.floor(top) - margin);
+  const x1 = Math.min(vx + vw, Math.ceil(right) + margin);
+  const y1 = Math.min(vy + vh, Math.ceil(bottom) + margin);
   return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
 }
 
@@ -146,18 +165,33 @@ export function highlight(check: (app: App) => unknown): {
       after: ["icicle.tonemap"],
       before: ["icicle.debug_draw"],
       setup(graph, context) {
-        const instances = optional(world, MeshExtract)?.instances;
+        const meshes = optional(world, MeshExtract);
         const sprites = optional(world, SpritePool);
         const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
         if (!view) return;
         const ids: number[] = [];
-        /** World-space corners of the highlighted Sprites' quads; undefined once a Mesh is highlighted. */
+        /**
+         * World-space corners of what the highlighted Entities draw, Hull Outlines in meters included;
+         * undefined once one may draw anywhere.
+         */
         let corners: number[][] | undefined = [];
+        /** The farthest a highlighted Hull Outline reaches in screen heights. */
+        let screen = 0;
         for (const e of entities) {
-          const slots = instances?.slotsOf(e);
+          const slots = meshes?.instances.slotsOf(e);
           if (slots) for (let s = 1; s <= slots.count; s++) ids.push(slots.first + s);
-          // A Mesh's Hull Outline may reach past its bounds, so its outline is looked for everywhere.
-          if (slots && slots.count > 0) corners = undefined;
+          if (meshes && slots && slots.count > 0) {
+            const m = world.get(e, GlobalTransform)?.matrix;
+            const renderer = world.get(e, MeshRenderer);
+            const resolved = renderer && meshes.resolve(renderer.mesh, renderer.material);
+            const reaches = resolved?.materials.map((s) => meshes.outlineReach?.(s));
+            if (!(m && resolved && reaches) || reaches.some((r) => !r)) corners = undefined;
+            else {
+              const grow = Math.max(0, ...reaches.map((r) => r?.world ?? 0));
+              screen = Math.max(screen, ...reaches.map((r) => r?.screen ?? 0));
+              corners?.push(...box(m, resolved.mesh.aabb, grow));
+            }
+          }
           const sprite = sprites?.slotOf(e);
           if (sprite === undefined) continue;
           ids.push((spriteBit | (sprite + 1)) >>> 0);
@@ -167,7 +201,7 @@ export function highlight(check: (app: App) => unknown): {
           else corners?.push(...quad(m, drawn, spriteSize(drawn, sprites.textureSize)));
         }
         if (ids.length === 0) return;
-        const scissor = reach(view, corners);
+        const scissor = reach(view, corners, screen);
         if (scissor[2] <= 0 || scissor[3] <= 0) return;
         let sceneId: GraphTexture;
         try {
