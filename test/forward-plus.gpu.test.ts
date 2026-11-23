@@ -4,19 +4,26 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  f32,
   InspectionPlugin,
   memoryAssetSource,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
-import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
+import {
+  compareImages,
+  createNodeGpu,
+  expectGolden,
+  type RgbaImage,
+} from "@icicle-engine/host-node";
 import { encodeOctahedral } from "@icicle-engine/importers";
 import {
   type CameraView,
   camera3d,
   compositeFeature,
   createForwardPlus,
+  defineShadingModel,
   encodeBakedMesh,
   ForwardPlus,
   GeometryPool,
@@ -33,7 +40,8 @@ import {
   ToonPlugin,
   unlitShadingModel,
 } from "@icicle-engine/render";
-import { expect, test } from "vitest";
+import { expect, type TestContext, test } from "vitest";
+import { forwardPlusScene, square } from "../packages/render/src/test/forward-plus-scene.ts";
 
 type Vec3 = [number, number, number];
 
@@ -211,8 +219,9 @@ const height = 96;
 async function renderScene(
   tier: CapabilityTier,
   squashed: "scaled" | "baked" = "scaled",
+  gpu: GPU = navigator.gpu,
 ): Promise<RgbaImage> {
-  const session = await createGpuSession(navigator.gpu, { tier });
+  const session = await createGpuSession(gpu, { tier });
   const { device } = session;
   const geometry = new GeometryPool(session);
   const instances = new InstancePool();
@@ -391,16 +400,101 @@ test("a non-uniformly scaled sphere is lit as the ellipsoid Mesh with its own no
   expect(compareImages(scaled, baked, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
 });
 
-test("the PBR scene renders the same at T2 as at T1", async (context) => {
-  const probe = await createGpuSession(navigator.gpu);
+/** The test adapter with Dawn's unsafe APIs on, which reaches T2 where it has multi-draw and a resource table. */
+const unsafeGpu = createNodeGpu({
+  adapter: process.env.ICICLE_GPU === "hardware" ? "hardware" : "software",
+  unsafeApis: true,
+});
+
+/** Skips the test, saying why, unless the unsafe test adapter reaches T2. */
+async function needT2(context: TestContext): Promise<void> {
+  const probe = await createGpuSession(unsafeGpu);
   const top = probe.tier;
   probe.device.destroy();
   context.skip(top !== "T2", `the adapter reaches only ${top}, so T2 cannot run`);
+}
 
-  const t2 = await renderScene("T2");
-  const t1 = await renderScene("T1");
+test("the PBR scene renders the same at T2 as at T1", async (context) => {
+  await needT2(context);
+
+  const t2 = await renderScene("T2", "scaled", unsafeGpu);
+  const t1 = await renderScene("T1", "scaled", unsafeGpu);
 
   expect(compareImages(t2, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
+  expect((await expectGolden(t2, golden)).status).toBe("match");
+});
+
+const cutLibrary = {
+  name: "acme",
+  edition: "2026_pre",
+  modules: {
+    "./cut.wesl": `
+import acme_cut_params::Params;
+import icicle::shading::{SurfaceInput, LightSample};
+struct Surface { color: vec3f }
+fn surface(p: Params, i: SurfaceInput) -> Surface { return Surface(vec3f(p.level)); }
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.0); }
+@if(acme_cut_dither) fn coverage(p: Params, i: SurfaceInput) -> f32 { return fract(i.uv0.x * 8.0); }
+@if(!acme_cut_dither) fn coverage(p: Params, i: SurfaceInput) -> f32 { return 1.0; }
+`,
+  },
+};
+
+/** Its one switch changes only the alpha-tested coverage, so its opaque Materials share one pipeline. */
+const cut = defineShadingModel({
+  id: "acme.cut",
+  version: 1,
+  shader: { library: cutLibrary, module: "acme::cut" },
+  schema: { level: f32 },
+  switches: ["dither"],
+  functions: ["coverage"],
+});
+
+test("at T2 adjacent Draw Buckets on one pipeline go out as one multi-draw, still counted per Draw Bucket", async (context) => {
+  await needT2(context);
+  const opaque = async (tier: CapabilityTier) => {
+    const s = await forwardPlusScene(unsafeGpu, tier, [cut], 16);
+    for (const [x, level, dither] of [
+      [-1, 0.25, false],
+      [1, 0.75, true],
+    ] as const) {
+      const material = readMaterial(
+        { shadingModel: "acme.cut@1", params: { level }, switches: { dither } },
+        [cut],
+      );
+      s.add(square, s.forwardPlus.materials.add(material), x);
+    }
+    const pixels = await s.render();
+    const pass = s.graph.snapshot().passes.find((p) => p.id === "camera-1/opaque");
+    const ran = s.session.tier;
+    s.session.device.destroy();
+    // Red of the middle row, left and right of center: one square each.
+    const red = (x: number) => pixels[4 * (8 * 16 + x)];
+    return {
+      ran,
+      draws: pass?.draws,
+      drawBuckets: pass?.drawBuckets,
+      pixels,
+      sides: [red(2), red(13)],
+    };
+  };
+
+  const t2 = await opaque("T2");
+  const t1 = await opaque("T1");
+
+  const drawBuckets = {
+    "icicle.opaque/acme.cut/opaque": 1,
+    "icicle.opaque/acme.cut+dither/opaque": 1,
+  };
+  expect(t2).toMatchObject({ ran: "T2", draws: 1, drawBuckets });
+  expect(t1).toMatchObject({ ran: "T1", draws: 2, drawBuckets });
+  // Each square shows its own level, so the one multi-draw drew both Draw Buckets.
+  const [left = 0, right = 0] = t2.sides;
+  expect(left).toBeGreaterThan(0);
+  expect(right).toBeGreaterThan(left);
+  expect(t2.pixels).toEqual(t1.pixels);
 });
 
 /** The adapter features that lift a GPU Session above each tier. */
@@ -582,4 +676,14 @@ test("the Destination 3D scene renders as its Golden Image, the same at T1 and f
   expect([t1Tier, t0Tier]).toEqual(["T1", "T0"]);
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
   expect((await expectGolden(t1, golden)).status).toMatch(/^(match|updated)$/);
+});
+
+test("the Destination 3D scene renders as its Golden Image at T2", async (context) => {
+  await needT2(context);
+
+  const [t2, tier] = await destinationScene(unsafeGpu);
+  const golden = fileURLToPath(new URL("golden/destination-3d.png", import.meta.url));
+
+  expect(tier).toBe("T2");
+  expect((await expectGolden(t2, golden)).status).toBe("match");
 });
