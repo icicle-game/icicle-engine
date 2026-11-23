@@ -130,9 +130,9 @@ function tools(
     "icicle_screenshot",
     {
       description:
-        "Screenshots the last completed Step with render.screenshot: returns the PNG, a link to its file, and its pixel statistics.",
+        "Screenshots the last completed Step with render.screenshot: returns a preview at most 256 pixels a side, a link to the full PNG file, and its pixel statistics.",
       annotations: hints("read"),
-      inputSchema: fromJsonSchema<{ name?: string; path?: string }>({
+      inputSchema: fromJsonSchema<{ name?: string; path?: string; view?: string }>({
         type: "object",
         properties: {
           name: { type: "string", description: "frame-<frame> by default." },
@@ -141,17 +141,22 @@ function tools(
             description:
               "The PNG file, relative to the Project; .icicle/out/<name>.png by default.",
           },
+          view: {
+            type: "string",
+            description: "A View id from render.view_info; the whole window by default.",
+          },
         },
       }),
     },
     guarded(async (params) => {
-      const shot = (await client.call("render.screenshot", params as never)) as {
-        path: string;
-      };
+      const { preview, ...shot } = (await client.call("render.screenshot", {
+        ...params,
+        inline: "preview",
+      } as never)) as { path: string; preview: { base64: string } };
       const file = resolve(root, shot.path);
       return {
         content: [
-          { type: "image", mimeType: "image/png", data: (await readFile(file)).toString("base64") },
+          { type: "image", mimeType: "image/png", data: preview.base64 },
           {
             type: "resource_link",
             uri: pathToFileURL(file).href,

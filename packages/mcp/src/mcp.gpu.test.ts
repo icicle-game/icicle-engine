@@ -52,10 +52,14 @@ test("over MCP, the showcase spawns a probe, renders it, and picks it", async ()
   const file = join(showcase, ".icicle/out/mcp-probe.png");
   expect(shot.structuredContent).toMatchObject({ likelyBlank: false });
   expect(shot.content).toEqual([
-    { type: "image", mimeType: "image/png", data: (await readFile(file)).toString("base64") },
+    { type: "image", mimeType: "image/png", data: expect.any(String) },
     expect.objectContaining({ type: "resource_link", uri: pathToFileURL(file).href }),
     { type: "text", text: expect.any(String) },
   ]);
+  // The image is the preview, scaled down; the linked file is the full frame.
+  const [image] = shot.content as { data: string }[];
+  const preview = decodePng(Buffer.from(image?.data ?? "", "base64"));
+  expect([preview.width, preview.height]).toEqual([256, 144]);
   const { width, height } = decodePng(await readFile(file));
   expect([width, height]).toEqual([320, 180]);
   expect(await call("render.pick", { x: 160, y: 90 })).toMatchObject({ sceneId: "probe" });

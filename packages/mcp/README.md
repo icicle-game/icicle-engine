@@ -14,7 +14,7 @@ node packages/mcp/src/bin.ts <projectDir | game.ts> [--read-only]
 |---|---|---|
 | `icicle_discover` | 不带参数时列出所有 Inspection Method（名字、摘要、效果类别）；带 `method` 时返回该方法的参数和结果 JSON Schema | `readOnlyHint: true` |
 | `icicle_call` | `{method, params?}` 调用一个方法，返回结果 JSON；写操作当场生效，`app.step` 推进 | 只读模式下 `readOnlyHint: true`，否则 `destructiveHint: true` |
-| `icicle_screenshot` | 调 `render.screenshot`，返回 PNG 的 image 内容、指向 PNG 文件的 `resource_link` 和像素统计 | `readOnlyHint: true` |
+| `icicle_screenshot` | `{name?, path?, view?}` 调 `render.screenshot {inline: "preview"}`，返回预览图（长边不超过 256）作为 image 内容、指向完整 PNG 文件的 `resource_link` 和像素统计 | `readOnlyHint: true` |
 | `icicle_run` | 在一个新的 Headless App 里执行 Run Script（对象，或相对 Project 的文件路径），返回 Run Result；不影响正在运行的 App | 同 `icicle_call` |
 
 效果类别到注解的映射：`read` → `readOnlyHint: true`；`control` → `readOnlyHint: false, destructiveHint: false`；`write` → `readOnlyHint: false, destructiveHint: true`。每个工具取它能触及的最宽的类别。

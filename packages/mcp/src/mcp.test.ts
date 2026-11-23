@@ -46,7 +46,11 @@ test.each(["2026-07-28", "legacy"] as const)(
       },
       icicle_screenshot: {
         type: "object",
-        properties: { name: { type: "string" }, path: { type: "string" } },
+        properties: {
+          name: { type: "string" },
+          path: { type: "string" },
+          view: { type: "string" },
+        },
       },
       icicle_run: {
         type: "object",
@@ -103,13 +107,13 @@ test("icicle_call spawns an Entity that a Step then counts", async () => {
   expect(textOf(read).components).toMatchObject({ "game.Counter": { n: 7 } });
 });
 
-test("icicle_screenshot returns the PNG as an image and a resource_link to its file", async () => {
+test("icicle_screenshot returns the preview as an image and a resource_link to the PNG file", async () => {
   const mcp = await connect("2026-07-28");
   const result = await mcp.callTool({ name: "icicle_screenshot", arguments: { name: "probe" } });
   const file = join(project, ".icicle/out/probe.png");
   const png = await readFile(file);
   expect(result.content).toEqual([
-    { type: "image", mimeType: "image/png", data: png.toString("base64") },
+    { type: "image", mimeType: "image/png", data: "cHJldmlldw==" },
     {
       type: "resource_link",
       uri: pathToFileURL(file).href,
@@ -120,6 +124,9 @@ test("icicle_screenshot returns the PNG as an image and a resource_link to its f
   ]);
   expect(png.subarray(1, 4).toString()).toBe("PNG");
   expect(result.structuredContent).toMatchObject({ name: "probe", width: 2, height: 2 });
+  // The preview travels once, as the image.
+  expect(result.structuredContent).not.toHaveProperty("preview");
+  expect(textOf(result)).toEqual(result.structuredContent);
 });
 
 test("icicle_run runs a Run Script file in a fresh App and returns the Run Result", async () => {
