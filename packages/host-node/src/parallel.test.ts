@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  AnimationTarget,
   type AppOptions,
   ChildOf,
   createApp,
@@ -15,6 +16,7 @@ import {
   serveTaskWorker,
   type TaskPoolRunner,
   type TaskWorker,
+  Transform,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -124,6 +126,35 @@ async function runKin(options: Omit<AppOptions, "plugins">) {
   }
 }
 
+/** Runs the dancers for 60 Steps once their clips are ready; returns the World Hash and a sampled pose. */
+async function runDancers(options: Omit<AppOptions, "plugins">) {
+  const dancers = {
+    module: new URL("./fixtures/dancers.ts", import.meta.url).href,
+    export: "DancersPlugin",
+  };
+  const app = createApp({ plugins: [await importPlugin(dancers)], ...options });
+  await app.start();
+  try {
+    app.step(1 / 60);
+    await app.assets.settled();
+    for (let i = 0; i < 60; i++) app.step(1 / 60);
+    const unbound: number[] = [];
+    const poses: number[][] = [];
+    app.world.query(query([read(AnimationTarget), read(Transform)])).forEach((target, t) => {
+      if (!app.world.alive(target.player)) unbound.push(target.id);
+      poses.push([...t.translation, ...t.rotation]);
+    });
+    return {
+      executor: app.registryReport().executor.kind,
+      hash: worldHash(app.world).hash,
+      unbound,
+      poses,
+    };
+  } finally {
+    await app.dispose();
+  }
+}
+
 test("a sliced System reads children through the Hierarchy on Task Pool Workers, reaching the single-thread World Hash on 1 and 3 Workers", {
   timeout: 30_000,
 }, async () => {
@@ -137,6 +168,21 @@ test("a sliced System reads children through the Hierarchy on Task Pool Workers,
   expect([...single.threads]).toEqual([0]);
   expect([one.threads.size, one.threads.has(0)]).toEqual([1, false]);
   expect([three.threads.size, three.threads.has(0)]).toEqual([3, false]);
+});
+
+// Two Task Pools, each Worker importing the dancers and rebuilding its Plugins: about 16 s at load 95.
+test("animated targets, bound and sampled in Chunks, reach the same World Hash on 1 thread and on Task Pools of 1 and 3 Workers", {
+  timeout: 60_000,
+}, async () => {
+  const single = await runDancers({ executor: "single" });
+  const one = await runDancers({ host: nodeHost(), executor: "parallel", workers: 1 });
+  const three = await runDancers({ host: nodeHost(), executor: "parallel", workers: 3 });
+  // Every target found its Player, and the clips moved them.
+  expect(single.unbound).toEqual([]);
+  expect(single.poses).toHaveLength(800);
+  expect(new Set(single.poses.map((p) => p.join())).size).toBeGreaterThan(100);
+  expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
+  expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
 });
 
 test("a process that runs an App on a Task Pool exits by itself once the App is disposed", {

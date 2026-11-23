@@ -1,3 +1,21 @@
+export {
+  type AnimationClip,
+  type AnimationClipData,
+  AnimationClipKind,
+  AnimationFinished,
+  AnimationPlayer,
+  AnimationPlugin,
+  AnimationTarget,
+  animation,
+  type Channel,
+  type ChannelData,
+  encodeAnimationClip,
+  type Interpolation,
+  Joint,
+  MorphWeights,
+  Skeleton,
+  targetId,
+} from "./animation.ts";
 export { type App, type AppMode, type AppOptions, createApp, type RegistryReport } from "./app.ts";
 export {
   type AssetChange,

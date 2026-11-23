@@ -168,13 +168,16 @@ export function assemble(
   const resolution = resolvePlugins([AppPlugin, ...plugins], options);
   const builder = createRegistryBuilder({ requires: resolution.graph });
   const placements = new Map<string, Placement>();
-  for (const { plugin, config } of resolution.plugins) {
+  const added = new Map<unknown, unknown[]>();
+  const builders = resolution.plugins.map(({ plugin }) => {
     const name = plugin.name;
     const app: AppBuilder = {
       add(kind, value) {
         builder.add(name, kind, value);
+        added.set(kind, [...(added.get(kind) ?? []), value]);
         return app;
       },
+      added: (kind) => (added.get(kind) ?? []) as never,
       replace(kind, id, value) {
         builder.replace(name, kind, id, value);
         return app;
@@ -196,7 +199,13 @@ export function assemble(
         return app;
       },
     };
-    plugin.build(app, config);
+    return app;
+  });
+  for (const [i, { plugin, config }] of resolution.plugins.entries()) {
+    plugin.build(builders[i] as AppBuilder, config);
+  }
+  for (const [i, { plugin, config }] of resolution.plugins.entries()) {
+    plugin.finish?.(builders[i] as AppBuilder, config);
   }
   const registry = builder.build();
   const built = buildSchedules(registry, placements, options.ambiguity ?? "warn");

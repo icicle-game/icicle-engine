@@ -5,9 +5,9 @@ import {
   type Component,
   ComponentKind,
   type Entity,
-  entity,
   type Field,
   type Fields,
+  isEntity,
   type JsonObject,
   type JsonValue,
   type ObjectComponent,
@@ -152,7 +152,7 @@ function wordWriter(w: WorldData) {
       // An Asset counts by its reference string, so the hash does not depend on Handle allocation order.
       const refs: string[] = [];
       const leaf = (f: Field<unknown>, held: unknown) => {
-        if (f === entity) return ref(held as Entity);
+        if (isEntity(f)) return ref(held as Entity);
         if (f.asset === undefined) return held;
         refs.push(refOf(w, held as AssetHandle) ?? "");
         return 0;
@@ -423,7 +423,7 @@ export const fieldJson = (
   ref: (e: Entity) => JsonValue,
 ): JsonValue =>
   mapLeaves(field, value, (f, leaf) =>
-    f === entity
+    isEntity(f)
       ? ref(leaf as Entity)
       : f.asset !== undefined
         ? refOf(w, leaf as AssetHandle)
@@ -433,7 +433,7 @@ export const fieldJson = (
   ) as JsonValue;
 
 const refersToEntities = (field: Field<unknown>): boolean =>
-  field === entity || (field.of !== undefined && refersToEntities(field.of));
+  isEntity(field) || (field.of !== undefined && refersToEntities(field.of));
 
 /** Every Component that inserting `c` adds, directly or not. */
 const requiredBy = (c: AnyComponent, into = new Set<AnyComponent>()): Set<AnyComponent> => {
@@ -548,7 +548,7 @@ export function decodeFields(
 ): Record<string, unknown> {
   const leaf = (f: Field<unknown>, v: unknown, at: string): unknown => {
     const { json } = f;
-    if (f === entity) return entityOf(v, at);
+    if (isEntity(f)) return entityOf(v, at);
     if (f.asset !== undefined && assetOf) {
       if (v !== null && (typeof v !== "string" || v.slice(0, v.indexOf(":")) !== f.asset)) {
         return fail(at, `must be a "${f.asset}" reference, not ${JSON.stringify(v)}`);
@@ -750,7 +750,7 @@ export function loadScene(
           Object.entries(value as Record<string, unknown>).map(([name, v]) => [
             name,
             mapLeaves((c as Component).fields[name] as Field<unknown>, v, (f, x) => {
-              if (f === entity) return x === -1 ? NO_ENTITY : spawned[x as number];
+              if (isEntity(f)) return x === -1 ? NO_ENTITY : spawned[x as number];
               if (f.asset === undefined) return x;
               return x === null ? 0 : assetsOf(w).load(x as string);
             }),
@@ -773,7 +773,7 @@ export function loadScene(
 
 /** A field's JSON Schema as a Scene file holds it: Entities are Scene Ids, `~<n>` or null. */
 const sceneField = (field: Field<unknown>): JsonValue => {
-  if (field === entity) return { type: ["string", "null"] };
+  if (isEntity(field)) return { type: ["string", "null"] };
   return field.of ? { ...field.json, items: sceneField(field.of) } : field.json;
 };
 

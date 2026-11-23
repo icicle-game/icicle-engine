@@ -24,6 +24,8 @@ export interface Field<V> {
   readonly of?: Field<unknown>;
   /** The Asset Kind an `asset(kind)` field refers to. */
   readonly asset?: string;
+  /** Set by `animatable`: Animation Clips may drive it. */
+  readonly animatable?: "value" | "rotation";
   /** Type-only: the JS value of this field. */
   readonly value?: V;
 }
@@ -137,7 +139,12 @@ const fixed = <V>(
   write: (words, at, value) => {
     for (let i = 0; i < n; i++) item.write(words, at + word(i), (value as readonly unknown[])[i]);
   },
-  read: (words, at) => Array.from({ length: n }, (_, i) => item.read(words, at + word(i))) as V,
+  read: (words, at) => {
+    // A plain loop: Array.from with a map function costs several times as much on this hot path.
+    const value: unknown[] = [];
+    for (let i = 0; i < n; i++) value.push(item.read(words, at + word(i)));
+    return value as V;
+  },
 });
 const vec = <V>(item: Field<number>, n: number): Field<V> =>
   fixed(item, n, n === 2 ? 8 : 16, n * 4, (i) => i);
@@ -201,6 +208,10 @@ export const entity: Field<Entity> = {
   },
   read: (words, at) => (words.u32[at] as number) + (words.u32[at + 1] as number) * 2 ** 32,
 };
+
+/** Whether the field holds an Entity: `entity`, or a field made from it such as by `zeroReadsAs`. */
+export const isEntity = (f: Field<unknown>): boolean =>
+  (f.json["x-icicle"] as JsonObject | undefined)?.entity === true;
 
 /** A fixed-length array; each element is padded to its alignment. */
 export function array<V, const N extends number>(of: Field<V>, length: N): Field<Tuple<V, N>> {
@@ -283,9 +294,17 @@ export function zeroReadsAs<V>(base: Field<V>, fallback: NoInfer<V>): Field<V> {
   };
 }
 
-/** `base`, marked in its JSON Schema as a field Animation Clips may drive. */
-export function animatable<V>(base: Field<V>): Field<V> {
-  return { ...base, json: { ...base.json, "x-icicle": { animatable: true } } };
+/**
+ * `base`, marked in its JSON Schema as a field Animation Clips may drive. A `rotation` is a unit
+ * quaternion `[x, y, z, w]`, which Channels slerp and blends renormalize.
+ */
+export function animatable<V>(base: Field<V>, as: "value" | "rotation" = "value"): Field<V> {
+  const meta = { ...(base.json["x-icicle"] as JsonObject), animatable: true };
+  return {
+    ...base,
+    animatable: as,
+    json: { ...base.json, "x-icicle": as === "rotation" ? { ...meta, rotation: true } : meta },
+  };
 }
 
 /** Lays the fields out in order as one WGSL host-shareable struct. */

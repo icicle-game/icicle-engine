@@ -1,4 +1,4 @@
-import { type AnyComponent, type Entity, entity } from "./component.ts";
+import { type AnyComponent, type Entity, isEntity } from "./component.ts";
 import type { Init, World } from "./world.ts";
 
 /**
@@ -53,7 +53,7 @@ function resolve([c, value]: Pair, real: (e: Entity) => Entity): Pair {
   const fields = value as Record<string, unknown>;
   for (const [name, field] of Object.entries(c.fields)) {
     // shortcut: only plain `entity` fields are resolved, not arrays of them; resolve those when a Component needs it.
-    if (field === entity && typeof fields[name] === "number") fields[name] = real(fields[name]);
+    if (isEntity(field) && typeof fields[name] === "number") fields[name] = real(fields[name]);
   }
   return [c, value];
 }

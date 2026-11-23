@@ -320,6 +320,7 @@ test("rpc.discover describes the asset methods", async () => {
                 },
                 "type": "array",
               },
+              "details": {},
               "error": {
                 "type": "string",
               },
