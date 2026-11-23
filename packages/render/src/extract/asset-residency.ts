@@ -5,10 +5,15 @@ import {
   type AssetStore,
   AssetsResource,
   assetReferences,
+  closest,
   defineKind,
   definePlugin,
   type Entry,
   Extract,
+  IcicleError,
+  type InspectionMethod,
+  InspectionMethodKind,
+  inspectionMethod,
   type Kind,
   type Logger,
   logger,
@@ -27,23 +32,57 @@ import type { GpuSession } from "@icicle-engine/gpu";
 import type { Material } from "../materials/material.ts";
 import type { MaterialTable } from "../materials/material-table.ts";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
-import { type GeometryMesh, GeometryPool } from "../pools/geometry-pool.ts";
+import { type GeometryMesh, GeometryPool, type GeometryPoolStats } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
 import {
   defaultTexturePageGroups,
+  type TexturePageGroupStats,
   type TexturePages,
   texturePageGroupKey,
 } from "../textures/texture-pages.ts";
 import type { TextureTable, TextureTableEntry } from "../textures/texture-table.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 import type { MeshExtractTarget, ResolvedMesh } from "./mesh-renderer.ts";
-import { Renderer, type RenderFeatureContext, RenderPlugin } from "./render-plugin.ts";
+import {
+  liveRenderer,
+  Renderer,
+  type RenderFeatureContext,
+  RenderPlugin,
+} from "./render-plugin.ts";
 
 /** A Mesh as it is resident in the Geometry Pool, and each Section's default Material. */
 export interface ResidentMesh {
   readonly mesh: GeometryMesh;
   readonly materials: readonly AssetHandle[];
+}
+
+/** Where a Mesh or Texture is resident, as `render.residency` lists it. */
+export interface AssetPlacement {
+  readonly ref: string;
+  /**
+   * `downgraded`: a Texture resident a Size Tier or more down; `refused`: no room for it;
+   * `placeholder`: it failed or was released, so its Texture samples as magenta or white and its
+   * Mesh draws nothing.
+   */
+  readonly placement: "resident" | "downgraded" | "refused" | "placeholder";
+  /** A resident Texture's Texture Page Group, by its `texturePageGroupKey`, and page there. */
+  readonly group?: string;
+  readonly layer?: number;
+  /** A downgraded Texture's edge length, and its own. */
+  readonly size?: number;
+  readonly from?: number;
+  /** Why it is downgraded or refused. */
+  readonly reason?: string;
+}
+
+/** What an asset residency holds on the GPU, against its Residency Budgets. */
+export interface ResidencyReport {
+  /** Each asset Texture Page Group, by Texture Table group index. */
+  readonly groups: readonly TexturePageGroupStats[];
+  readonly geometry: GeometryPoolStats;
+  /** Each Mesh and Texture a load or release took effect for, sorted by reference. */
+  readonly assets: readonly AssetPlacement[];
 }
 
 /**
@@ -72,6 +111,8 @@ export interface AssetResidency {
     events: readonly { readonly asset: AssetHandle; readonly event: string }[],
     log?: Logger,
   ): void;
+  /** What it holds, for `render.residency`; without it, that method fails with `icicle.bad_state`. */
+  report?(): ResidencyReport;
 }
 
 export const AssetResidency: ObjectResource<AssetResidency> = objectResource<AssetResidency>(
@@ -108,6 +149,7 @@ class Residency implements AssetResidency {
   readonly #materials = new Map<AssetHandle, Material>();
   /** Each Material Table's slots by Material. */
   readonly #tables = new Map<MaterialTable, Map<AssetHandle, number>>();
+  readonly #placements = new Map<AssetHandle, AssetPlacement>();
 
   constructor(options: AssetResidencyOptions) {
     this.#options = options;
@@ -131,6 +173,11 @@ class Residency implements AssetResidency {
   textureHandle(texture: AssetHandle): number {
     const { assets, textures } = this.#options;
     return texture === 0 ? 0 : textures.handleOf(assets.info(texture).ref);
+  }
+
+  report(): ResidencyReport {
+    const assets = [...this.#placements.values()].sort((a, b) => (a.ref < b.ref ? -1 : 1));
+    return { groups: this.#options.pages.stats(), geometry: this.geometry.stats(), assets };
   }
 
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined {
@@ -158,6 +205,7 @@ class Residency implements AssetResidency {
           this.#textures.delete(asset);
           if (failed) {
             textures.place(ref, released ? pages.white : pages.magenta);
+            this.#placements.set(asset, { ref, placement: "placeholder" });
             break;
           }
           const baked = data as BakedTexture;
@@ -181,15 +229,19 @@ class Residency implements AssetResidency {
             // The Asset stays ready; only the GPU has no room for it.
             textures.place(ref, pages.magenta);
             log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+            this.#placements.set(asset, { ref, placement: "refused", reason });
             break;
           }
+          const where = { group: pages.stats()[entry.group]?.key, layer: entry.layer };
           if (placed !== baked) {
             const [size, from] = [placed.width, baked.width];
             log?.warn(
               `${ref} is resident at ${size}×${size} instead of ${from}×${from}: ${reason}`,
               { ref, size, from, reason },
             );
-          }
+            const placement = "downgraded";
+            this.#placements.set(asset, { ref, placement, ...where, size, from, reason });
+          } else this.#placements.set(asset, { ref, placement: "resident", ...where });
           textures.place(ref, entry);
           this.#textures.set(asset, entry);
           assets.replace(asset, entry);
@@ -199,7 +251,10 @@ class Residency implements AssetResidency {
           const old = this.#meshes.get(asset);
           if (old) this.geometry.release(old.mesh);
           this.#meshes.delete(asset);
-          if (failed) break;
+          if (failed) {
+            this.#placements.set(asset, { ref, placement: "placeholder" });
+            break;
+          }
           const baked = data as BakedMesh;
           let mesh: GeometryMesh;
           try {
@@ -209,8 +264,10 @@ class Residency implements AssetResidency {
             // The Asset stays ready; only the GPU has no room for it, so its Entities draw nothing.
             const reason = error.message;
             log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+            this.#placements.set(asset, { ref, placement: "refused", reason });
             break;
           }
+          this.#placements.set(asset, { ref, placement: "resident" });
           // Already requested by the Mesh's decode, so these only look the Handles up.
           const defaults = baked.sections.map((s) => assets.load(s.material));
           this.#meshes.set(asset, { mesh, materials: defaults });
@@ -364,6 +421,87 @@ async function restore(assets: AssetStore, residency: AssetResidency): Promise<v
   residency.apply(events);
 }
 
+const bytesSchema = schema.object({
+  used: schema.integer(),
+  capacity: schema.integer(),
+  budget: schema.optional(schema.integer()),
+});
+const streamSchema = schema.object({
+  used: schema.integer(),
+  capacity: schema.integer(),
+  largestFree: schema.integer(),
+});
+
+const residencyMethod: InspectionMethod<{ ref?: string | undefined }, ResidencyReport> =
+  inspectionMethod({
+    id: "render.residency",
+    summary:
+      "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing. Each Mesh and Texture whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
+    effect: "read",
+    params: schema.object({ ref: schema.optional(schema.string()) }),
+    result: schema.object({
+      groups: schema.array(
+        schema.object({
+          key: schema.string(),
+          layers: schema.object({ used: schema.integer(), capacity: schema.integer() }),
+          bytes: bytesSchema,
+          holeArea: schema.optional(schema.integer()),
+        }),
+      ),
+      geometry: schema.object({
+        bytes: bytesSchema,
+        streams: schema.object({
+          vertices: streamSchema,
+          clusters: streamSchema,
+          slots: streamSchema,
+          triangleWords: streamSchema,
+        }),
+      }),
+      assets: schema.array(
+        schema.object({
+          ref: schema.string(),
+          placement: schema.enum("resident", "downgraded", "refused", "placeholder"),
+          group: schema.optional(schema.string()),
+          layer: schema.optional(schema.integer()),
+          size: schema.optional(schema.integer()),
+          from: schema.optional(schema.integer()),
+          reason: schema.optional(schema.string()),
+        }),
+      ),
+    }),
+    handle({ ref }, app) {
+      liveRenderer(app);
+      const report = app.world.resource(AssetResidency)?.report?.();
+      if (!report) {
+        throw new IcicleError(
+          "icicle.bad_state",
+          "The asset residency does not report what it holds.",
+          {
+            hint: "The Plugin replacing icicle.assetResidency gives its residency a report(), as createAssetResidency's has.",
+          },
+        );
+      }
+      if (ref === undefined) return report;
+      const assets = app.world.resource(AssetsResource) as AssetStore;
+      let canonical = ref;
+      try {
+        canonical = assets.canonical(ref);
+      } catch {}
+      const placed = report.assets.filter((a) => a.ref === canonical);
+      if (placed.length === 0) {
+        throw new IcicleError("icicle.unknown_name", `No Mesh or Texture "${ref}" took effect.`, {
+          path: "ref",
+          candidates: closest(
+            ref,
+            report.assets.map((a) => a.ref),
+          ),
+          hint: "render.residency without ref lists every Mesh and Texture whose load took effect.",
+        });
+      }
+      return { ...report, assets: placed };
+    },
+  });
+
 /**
  * `budgets`: the Residency Budget in bytes of each Texture Page Group, by its key like
  * `wrap/rgba8unorm-srgb/2048`, and of the Geometry Pool, `geometry`; none by default.
@@ -427,6 +565,7 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
             });
           },
         })
+        .add(InspectionMethodKind, residencyMethod)
         .addSystems(Extract, [applyAssets]);
     },
     async start({ world, registry }) {
@@ -444,3 +583,9 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
       });
     },
   });
+
+declare module "@icicle-engine/core/protocol-client" {
+  interface InspectionMethods {
+    "render.residency": { params: { ref?: string }; result: ResidencyReport };
+  }
+}

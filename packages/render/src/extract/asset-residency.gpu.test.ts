@@ -3,14 +3,17 @@ import {
   type AssetStore,
   AssetsResource,
   createApp,
+  createInspectionClient,
   definePlugin,
   type Host,
+  InspectionPlugin,
   type JsonObject,
   memoryAssetSource,
   type PluginRef,
   ResourceKind,
   resource,
   SystemKind,
+  serveInspection,
   system,
   Transform,
   Update,
@@ -400,6 +403,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
     key: "atlas/rgba8unorm-srgb/2048",
     layers: { used: 1, capacity: 1 },
     bytes: { used: 16777216, capacity: 16777216 },
+    holeArea: 0,
   });
   expect([app.assets.info(texture).state, app.assets.info(mesh).state]).toEqual(["ready", "ready"]);
   const reasons = [
@@ -433,6 +437,137 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   expect(worldHash(app.world).hash).toBe(worldHash(loose.app.world).hash);
   await app.dispose();
   await loose.app.dispose();
+});
+
+/** A whole-page linear white Texture of `size` with its first `levels` mip levels. */
+const whiteTile = (size: number, levels: number): Uint8Array =>
+  encodeBakedTexture({
+    colorSpace: "linear",
+    usage: "wrap",
+    sampler: "nearest-clamp",
+    sourceSize: [size, size],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width: size,
+    height: size,
+    levels: Array.from({ length: levels }, (_, i) =>
+      new Uint8Array(4 * (size >> i) ** 2).fill(255),
+    ),
+  });
+
+test("render.residency reports each page group's and stream's use against its budget, and where each Mesh and Texture is resident, down a Size Tier, refused or a placeholder", async () => {
+  files["tier.tex"] = whiteTile(512, 2);
+  files["tile.tex"] = whiteTile(256, 1);
+  files["big.mesh"] = encodeBakedMesh(big);
+  // No linear 512 page, one linear 256 page with every mip level, and room for the crate but not the big Mesh.
+  const app = await start([InspectionPlugin, AssetResidencyPlugin], [flat], {
+    "wrap/rgba8unorm/512": 0,
+    "wrap/rgba8unorm/256": 349524,
+    geometry: 300000,
+  });
+  const client = createInspectionClient(serveInspection(app));
+  for (const ref of ["tier.tex", "tile.tex"]) app.assets.load(`icicle.texture:${ref}`);
+  for (const ref of ["crate.mesh", "big.mesh"]) app.assets.load(`icicle.mesh:${ref}`);
+  await app.assets.settled();
+  app.step(0);
+  await app.assets.settled();
+  app.step(0);
+  await app.assets.settled();
+  app.step(0);
+
+  const empty = { layers: { used: 0, capacity: 0 }, bytes: { used: 0, capacity: 0 } };
+  const onePage = { used: 1, capacity: 1 };
+  const groups = (linear256: object, holeArea: number) => [
+    { key: "wrap/rgba8unorm-srgb/256", ...empty },
+    { key: "wrap/rgba8unorm/256", ...linear256 },
+    { key: "wrap/rgba8unorm-srgb/512", ...empty },
+    {
+      key: "wrap/rgba8unorm/512",
+      layers: { used: 0, capacity: 0 },
+      bytes: { used: 0, capacity: 0, budget: 0 },
+    },
+    { key: "wrap/rgba8unorm-srgb/1024", ...empty },
+    { key: "wrap/rgba8unorm/1024", ...empty },
+    { key: "wrap/rgba8unorm-srgb/2048", ...empty },
+    { key: "wrap/rgba8unorm/2048", ...empty },
+    // The placeholders and the red Material's texture: one page of 4 × 2048² bytes.
+    {
+      key: "atlas/rgba8unorm-srgb/2048",
+      layers: onePage,
+      bytes: { used: 16777216, capacity: 16777216 },
+      holeArea,
+    },
+  ];
+  // The crate's 3 vertices, 3 Clusters, 3 slots and 1 triangle word, past the 8-word header.
+  const geometry = {
+    bytes: { used: 360, capacity: 274464, budget: 300000 },
+    streams: {
+      vertices: { used: 3, capacity: 4096, largestFree: 4093 },
+      clusters: { used: 3, capacity: 256, largestFree: 253 },
+      slots: { used: 3, capacity: 4096, largestFree: 4093 },
+      triangleWords: { used: 1, capacity: 4096, largestFree: 4095 },
+    },
+  };
+  // One 256 page with every mip level: 4 × (256² + 128² + … + 1²) bytes; one 512 page is 1398100.
+  const tierUsed = {
+    layers: onePage,
+    bytes: { used: 349524, capacity: 349524, budget: 349524 },
+  };
+  expect(await client.call("render.residency", {})).toEqual({
+    groups: groups(tierUsed, 0),
+    geometry,
+    assets: [
+      {
+        ref: "icicle.mesh:big.mesh",
+        placement: "refused",
+        reason: "The Geometry Pool needs 325256 bytes, more than its Residency Budget of 300000.",
+      },
+      { ref: "icicle.mesh:crate.mesh", placement: "resident" },
+      // The blue Material's texture failed to load, so it samples as magenta.
+      { ref: "icicle.texture:gone.png", placement: "placeholder" },
+      {
+        ref: "icicle.texture:rust.tex",
+        placement: "resident",
+        group: "atlas/rgba8unorm-srgb/2048",
+        layer: 0,
+      },
+      {
+        ref: "icicle.texture:tier.tex",
+        placement: "downgraded",
+        group: "wrap/rgba8unorm/256",
+        layer: 0,
+        size: 256,
+        from: 512,
+        reason:
+          "Texture Page Group wrap/rgba8unorm/512 needs 1398100 bytes, more than its Residency Budget of 0.",
+      },
+      {
+        ref: "icicle.texture:tile.tex",
+        placement: "refused",
+        reason:
+          "Texture Page Group wrap/rgba8unorm/256 needs 699048 bytes, more than its Residency Budget of 349524.",
+      },
+    ],
+  });
+
+  app.assets.release("icicle.texture:tier.tex");
+  app.assets.release("icicle.texture:rust.tex");
+  app.step(0);
+  // The 1-pixel image with its 1-pixel border left a 3×3 hole in the atlas.
+  const tierFree = { ...tierUsed, bytes: { ...tierUsed.bytes, used: 0 } };
+  expect(await client.call("render.residency", { ref: "icicle.texture:tier.tex" })).toEqual({
+    groups: groups({ ...tierFree, layers: { used: 0, capacity: 1 } }, 9),
+    geometry,
+    assets: [{ ref: "icicle.texture:tier.tex", placement: "placeholder" }],
+  });
+  await expect(
+    client.call("render.residency", { ref: "icicle.texture:tiel.tex" }),
+  ).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "ref",
+    candidates: ["icicle.texture:tier.tex", "icicle.texture:tile.tex", "icicle.texture:rust.tex"],
+  });
+  await app.dispose();
 });
 
 test("a Texture past the device's layer limit is not resident and samples as magenta, rather than throwing out of the Step", async () => {
