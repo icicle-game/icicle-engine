@@ -25,6 +25,9 @@ export function browserHost(
   let watch: Worker | undefined;
   /** A Task Pool Worker nested in the App Worker; it needs no animation frames. */
   const spawnTaskWorker = (lifeline: TaskWorkerLifeline): TaskWorker => {
+    // Started now, it loads while the Task Pool Workers rebuild the App.
+    watch ??= new Worker(new URL("./task-watch.ts", import.meta.url), { type: "module" });
+    const watching = watch;
     // The Web Lock it holds while its thread lives.
     const lock = `icicle.task-worker.${crypto.randomUUID()}`;
     const worker = new Worker(new URL("./task-worker.ts", import.meta.url), {
@@ -43,10 +46,9 @@ export function browserHost(
     worker.addEventListener("message", ({ data }) => {
       if (data.type === "uncaught") onUncaught?.(`${name}: ${data.message}`);
       watched ??= new Promise((resolve) => {
-        watch ??= new Worker(new URL("./task-watch.ts", import.meta.url), { type: "module" });
         const { port1, port2 } = new MessageChannel();
         port1.onmessage = () => resolve();
-        watch.postMessage({ lock, lifeline, port: port2 }, [port2]);
+        watching.postMessage({ lock, lifeline, port: port2 }, [port2]);
       });
       void watched.then(() => {
         for (const l of listeners) l(data);
