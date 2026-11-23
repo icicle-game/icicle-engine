@@ -781,8 +781,9 @@ test("a Task Pool Worker gets the World's layout with its first task after the s
     for (let i = 0; i < 6 * 256; i++) app.world.spawn([Where, { thread: 0 }]);
     app.step(1 / 60);
     app.step(1 / 60);
-    // 6 Chunks: 6 tasks a Step, and one layout a Step, since every Schedule Run may follow changes.
-    expect(sent).toEqual({ tasks: 12, layouts: 2 });
+    // A task a Chunk: 6, then 7 once where.last moved Entity 0 to an Archetype of its own. One
+    // layout a Step, since every Schedule Run may follow changes.
+    expect(sent).toEqual({ tasks: 13, layouts: 2 });
   } finally {
     await app.dispose();
   }
