@@ -204,6 +204,10 @@ export const entity: Field<Entity> = {
   read: (words, at) => (words.u32[at] as number) + (words.u32[at + 1] as number) * 2 ** 32,
 };
 
+/** Whether the field holds an Entity: `entity`, or a field made from it such as by `zeroReadsAs`. */
+export const isEntity = (f: Field<unknown>): boolean =>
+  (f.json["x-icicle"] as JsonObject | undefined)?.entity === true;
+
 /** A fixed-length array; each element is padded to its alignment. */
 export function array<V, const N extends number>(of: Field<V>, length: N): Field<Tuple<V, N>> {
   const step = roundUp(of.align, of.size) / 4;

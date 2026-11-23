@@ -10,11 +10,12 @@ import {
   MorphWeights,
   targetId,
 } from "./animation.ts";
-import { type App, createApp } from "./app.ts";
+import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
 import { animatable, ComponentKind, component, type Entity, f32, u32, vec3f } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
+import { SceneId, saveScene, worldHash } from "./scene.ts";
 import { Last, PostUpdate } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
 import { Transform } from "./transform.ts";
@@ -25,6 +26,7 @@ const HIPS = targetId("Hips");
 async function started(
   clips: Readonly<Record<string, AnimationClipData>>,
   plugins: readonly AnyPlugin[] = [],
+  mode: AppMode = "play",
 ): Promise<App> {
   const files = Object.fromEntries(
     Object.entries(clips).map(([name, clip]) => [name, encodeAnimationClip(clip)]),
@@ -35,7 +37,7 @@ async function started(
       app.add(AssetSourceKind, memoryAssetSource("game.clips", files));
     },
   });
-  const app = createApp({ plugins: [AnimationPlugin, game, ...plugins] });
+  const app = createApp({ plugins: [AnimationPlugin, game, ...plugins], mode });
   await app.start();
   return app;
 }
@@ -101,6 +103,74 @@ const expectClose = (actual: readonly number[] | undefined, expected: readonly n
     expect(actual?.[i]).toBeCloseTo(v, 6);
   });
 };
+
+test("a target with no player binds to the nearest Animation Player up its Hierarchy, Entity 0 being no exception, and keeps one written by hand", async () => {
+  const at = (x: number): AnimationClipData => ({
+    channels: [{ target: HIPS, path: "translation", times: [0], values: [x, 0, 0] }],
+  });
+  const app = await started({ "one.clip": at(1), "nine.clip": at(9) });
+  const [one, nine] = (await load(app, "one.clip", "nine.clip")) as [number, number];
+  const playing = (clip: number) =>
+    app.world.spawn([AnimationPlayer, { clip: [clip, 0, 0, 0], weight: [1, 0, 0, 0] }]);
+  const other = playing(nine);
+  const root = playing(one);
+  const mid = app.world.spawn([Transform], [ChildOf, { parent: root }]);
+  const hips = app.world.spawn(
+    [Transform],
+    [AnimationTarget, { id: HIPS }],
+    [ChildOf, { parent: mid }],
+  );
+  const byHand = app.world.spawn(
+    [Transform],
+    [AnimationTarget, { id: HIPS, player: other }],
+    [ChildOf, { parent: mid }],
+  );
+
+  app.step(0);
+  expect(other).toBe(0);
+  expect(app.world.get(hips, AnimationTarget)?.player).toBe(root);
+  expect(translation(app, hips)).toEqual([1, 0, 0]);
+  expect(translation(app, byHand)).toEqual([9, 0, 0]);
+});
+
+test("in Edit Mode, 100 Steps leave a playing Player and its targets as they were, so the World Hash holds", async () => {
+  const clip: AnimationClipData = {
+    channels: [
+      { target: HIPS, path: "translation", times: [0, 1], values: [0, 0, 0, 1, 0, 0] },
+      { target: HIPS, path: "morphWeights", times: [0, 1], values: [0, 1] },
+    ],
+  };
+  const app = await started({ "walk.clip": clip }, [], "edit");
+  const [walk] = (await load(app, "walk.clip")) as [number];
+  const { player, target } = rig(app, walk);
+  app.world.insert(player, AnimationPlayer, {
+    clip: [walk, walk, 0, 0],
+    time: [0.5, 0, 0, 0],
+    weight: [1, 0.5, 0, 0],
+    weightRate: [0, -1, 0, 0],
+  });
+  app.world.insert(target, MorphWeights);
+  app.step(1 / 60);
+  const before = worldHash(app.world).hash;
+
+  for (let i = 0; i < 100; i++) app.step(1 / 60);
+  expect(worldHash(app.world).hash).toBe(before);
+  expect(translation(app, target)).toEqual([0, 0, 0]);
+});
+
+test("a Scene saves a target's player as a reference to the Player's Entity, and no player as null", async () => {
+  const app = await started({});
+  const player = app.world.spawn([AnimationPlayer], [SceneId, "hero"]);
+  app.world.spawn([AnimationTarget, { id: HIPS, player }]);
+  app.world.spawn([AnimationTarget, { id: HIPS }]);
+
+  const { scene } = saveScene(app.world);
+  expect(scene.entities.map((e) => e.components["icicle.AnimationTarget"])).toEqual([
+    undefined,
+    { player: "hero", id: HIPS },
+    { player: null, id: HIPS },
+  ]);
+});
 
 test("a linear rotation Channel turns along the shorter arc at constant angular speed, even when a keyframe is in the other hemisphere", async () => {
   const app = await started({
