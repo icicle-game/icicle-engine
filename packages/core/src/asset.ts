@@ -56,11 +56,16 @@ export const AssetSourceKind: Kind<AssetSource> = defineKind<AssetSource>("icicl
     prefix === "" || prefix.endsWith("/") ? undefined : `its prefix "${prefix}" must end with "/"`,
 });
 
-/** Written at the start of a Step for each load that took effect, in request order. */
+export type AssetEventKind = "loaded" | "failed" | "reloaded" | "released";
+
+/** Written at the start of a Step for each load or release that took effect, in request order. */
 export const AssetEvent: Message<{
   readonly asset: Field<AssetHandle>;
-  readonly event: Field<"loaded" | "failed" | "reloaded">;
-}> = message("icicle.AssetEvent", { asset: u32, event: enumOf("loaded", "failed", "reloaded") });
+  readonly event: Field<AssetEventKind>;
+}> = message("icicle.AssetEvent", {
+  asset: u32,
+  event: enumOf("loaded", "failed", "reloaded", "released"),
+});
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -157,7 +162,10 @@ export interface Assets {
   load(ref: string): AssetHandle;
   /** Reads the Asset again; the new data replaces the old in place at the start of a Step, under the same Handle. */
   reload(ref: string): AssetHandle;
-  /** Drops the data; the Handle still refers to the reference, and loading it again reuses the Handle. */
+  /**
+   * Drops the data at the start of a Step, in request order with loads; the Handle still refers to
+   * the reference, and loading it again reuses the Handle.
+   */
   release(ref: string): void;
   /** Resolves once every requested load, and every load those requested, has finished. */
   settled(): Promise<void>;
@@ -197,18 +205,18 @@ export interface AssetStore extends Assets {
   replace(handle: AssetHandle, data: unknown): void;
   /** Reads and decodes the Asset's source again, leaving the Asset as it is, as a new GPU device needs data an upload dropped. */
   reread(handle: AssetHandle): Promise<unknown>;
-  /** Applies finished loads in request order and returns their events. */
-  apply(): { asset: AssetHandle; event: "loaded" | "failed" | "reloaded" }[];
-  /** The loads that took effect from the `since` cursor on, and the cursor after them. */
+  /** Applies releases and finished loads in request order and returns their events. */
+  apply(): { asset: AssetHandle; event: AssetEventKind }[];
+  /** The loads and releases that took effect from the `since` cursor on, and the cursor after them. */
   changes(since: number): { events: AssetChange[]; cursor: number };
 }
 
-/** A load that took effect: the request of `generation` made the Asset `ref` loaded, failed or reloaded. */
+/** A request that took effect: the request of `generation` made the Asset `ref` loaded, failed, reloaded or released. */
 export interface AssetChange {
   readonly ref: string;
   readonly handle: AssetHandle;
   readonly generation: number;
-  readonly event: "loaded" | "failed" | "reloaded";
+  readonly event: AssetEventKind;
   readonly error?: string;
 }
 
@@ -227,12 +235,15 @@ interface Entry {
   /** Raised by every new request, so an older request's result is ignored. */
   generation: number;
   pending: boolean;
+  /** While a release is pending: it, and what a load undoing it restores. */
+  releasing: { request: Request; generation: number; pending: boolean } | undefined;
 }
 
 interface Request {
   readonly entry: Entry;
   readonly generation: number;
   readonly reload: boolean;
+  readonly release?: true;
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
@@ -306,6 +317,7 @@ export function createAssets(registry: Registry): AssetStore {
   const request = (entry: Entry, reload: boolean): void => {
     entry.generation++;
     entry.pending = true;
+    entry.releasing = undefined;
     if (entry.state === "released") entry.state = "loading";
     const r: Request = { entry, generation: entry.generation, reload };
     requests.push(r);
@@ -349,6 +361,7 @@ export function createAssets(registry: Registry): AssetStore {
       imported: {},
       generation: 0,
       pending: false,
+      releasing: undefined,
     };
     entries.push(entry);
     byRef.set(canonical, entry);
@@ -363,7 +376,12 @@ export function createAssets(registry: Registry): AssetStore {
   const store: AssetStore = {
     load(ref) {
       const [entry, fresh] = bind(ref);
-      if (fresh || entry.state === "released") request(entry, false);
+      if (entry.releasing) {
+        // Undoes the pending release: the Asset stays as it was, its request included.
+        const { request: r, generation, pending } = entry.releasing;
+        requests.splice(requests.indexOf(r), 1);
+        Object.assign(entry, { generation, pending, releasing: undefined });
+      } else if (fresh || entry.state === "released") request(entry, false);
       return entry.handle;
     },
     reload(ref) {
@@ -373,12 +391,15 @@ export function createAssets(registry: Registry): AssetStore {
     },
     release(ref) {
       const entry = byRef.get(parse(ref).ref);
-      if (!entry) return;
-      entry.generation++;
-      entry.pending = false;
-      entry.state = "released";
-      entry.data = entry.error = undefined;
-      entry.imported = {};
+      if (!entry || entry.releasing || (entry.state === "released" && !entry.pending)) return;
+      const { generation, pending } = entry;
+      const r: Request = { entry, generation: generation + 1, reload: false, release: true };
+      Object.assign(entry, {
+        generation: r.generation,
+        pending: true,
+        releasing: { request: r, generation, pending },
+      });
+      requests.push(r);
     },
     async settled() {
       while (inflight.size > 0) await Promise.all(inflight);
@@ -446,12 +467,21 @@ export function createAssets(registry: Registry): AssetStore {
         const { entry, outcome } = r;
         // A newer request, or a release, supersedes this one.
         if (r.generation !== entry.generation) continue;
-        if (!outcome) {
+        if (!outcome && !r.release) {
           requests[kept++] = r;
           continue;
         }
         entry.pending = false;
-        if ("error" in outcome) {
+        if (r.release) {
+          Object.assign(entry, {
+            state: "released",
+            data: undefined,
+            error: undefined,
+            imported: {},
+            releasing: undefined,
+          });
+          events.push({ asset: entry.handle, event: "released" });
+        } else if (outcome && "error" in outcome) {
           Object.assign(entry, {
             state: "failed",
             data: undefined,
@@ -459,7 +489,7 @@ export function createAssets(registry: Registry): AssetStore {
             imported: outcome.imported,
           });
           events.push({ asset: entry.handle, event: "failed" });
-        } else {
+        } else if (outcome) {
           const { data, imported } = outcome;
           Object.assign(entry, { state: "ready", data, error: undefined, imported });
           events.push({ asset: entry.handle, event: r.reload ? "reloaded" : "loaded" });
@@ -488,7 +518,7 @@ export const AssetsResource: ObjectResource<AssetStore> = objectResource<AssetSt
   { state: false },
 );
 
-/** Runs first in each Step: finished loads take effect, in request order. */
+/** Runs first in each Step: releases and finished loads take effect, in request order. */
 export const applyAssetLoads: System = system(
   "icicle.applyAssetLoads",
   { assets: resMut(AssetsResource), events: writeMessages(AssetEvent), log: logger() },
