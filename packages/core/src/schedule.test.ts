@@ -128,7 +128,7 @@ test("a System gets an Object Resource itself, and fails clearly when it was nev
   expect(volumes).toEqual([0.5]);
 });
 
-test("Pinned is inferred from Object Components, Object Resources, the World, Message readers, loggers and the Extract Schedule", () => {
+test("Pinned is inferred from Object Components, Object Resources, the World, loggers and the Extract Schedule; Message readers are not Pinned", () => {
   const nop = () => {};
   const Hit = message("game.Hit", { damage: f32 });
   const built = createApp({
@@ -169,7 +169,7 @@ test("Pinned is inferred from Object Components, Object Resources, the World, Me
     ["game.declared", true, false],
     ["game.spawner", true, true],
     ["game.hit", false, false],
-    ["game.hurt", true, false],
+    ["game.hurt", false, false],
     ["game.say", true, false],
     ["game.extract", true, false],
   ]);

@@ -47,73 +47,159 @@ export const added = (c: AnyComponent): LifecycleMessage => lifecycleOf(c)[0];
 /** Written when replay removes the tracked Component from an Entity, including by despawn. */
 export const removed = (c: AnyComponent): LifecycleMessage => lifecycleOf(c)[1];
 
-/** Every Message type's buffer. */
-export interface MessageStore {
-  /** Buffers the value; omitted fields are zero. */
-  write(m: Message, value: unknown): void;
-  /** A reader with its own cursor: each call returns the values written since its previous call that have not expired. */
-  reader(m: Message): () => readonly unknown[];
-  /** Expires what was written before the previous Step ended. */
-  endStep(): void;
+/** Where one Message type's log lives in the Pages. */
+export interface MessageLogLayout {
+  /** Sequence number of the first Segment's first value. */
+  readonly base: number;
+  /** Each Segment as [Page, byte offset], in sequence order. */
+  readonly segments: readonly (readonly [number, number])[];
 }
 
-interface Buffer {
+/** Page memory that Message logs take Segments from and return them to. */
+export interface SegmentSource {
+  /** Bytes at a 16-byte aligned offset, as [Page, byte offset]. */
+  allocate(bytes: number): readonly [number, number];
+  release(page: number, offset: number, bytes: number): void;
+  buffer(page: number): ArrayBufferLike;
+}
+
+/** Every Message type's log; each value has a sequence number, counting writes of its type. */
+export interface MessageStore {
+  /** Appends the value; omitted fields are zero. */
+  write(m: Message, value: unknown): void;
+  /** Sequence numbers [first, end) of the values that have not expired. */
+  live(m: Message): readonly [number, number];
+  /** Decodes the values with sequence numbers [from, to), oldest first, each into a new object. */
+  read(m: Message, from: number, to: number): IterableIterator<unknown>;
+  /** Expires what was written before the previous Step ended, returning whole Segments. */
+  endStep(): void;
+  /** Where each Message type's log lives, by id. */
+  layout(): Readonly<Record<string, MessageLogLayout>>;
+  /** Takes the logs of another thread's store over the same Pages. */
+  adopt(layout: Readonly<Record<string, MessageLogLayout>>): void;
+}
+
+/** Bytes of a log Segment, unless one value needs more. */
+const SEGMENT_BYTES = 2 ** 14;
+
+interface Log {
   readonly m: Message;
-  readonly scratch: Words;
-  values: unknown[];
-  /** Sequence number of `values[0]`. */
+  /** Words per value. */
+  readonly stride: number;
+  /** Each field with its word offset in a value. */
+  readonly fields: readonly (readonly [string, Field<unknown>, number])[];
+  /** Values per Segment. */
+  readonly per: number;
+  readonly bytes: number;
+  segments: { readonly at: readonly [number, number]; readonly words: Words }[];
+  /** Sequence number of the first Segment's first value. */
+  base: number;
   first: number;
   /** Sequence number of the first value written after the previous Step ended. */
   mark: number;
+  end: number;
 }
 
-// shortcut: values are JS objects on the App Thread; Task Pool Systems need POD Messages in Pages.
-export function createMessageStore(messages: Iterable<Message>): MessageStore {
-  const buffers = new Map<Message, Buffer>();
+/** Message logs whose values are words in Segments of Pages, so every thread can read them. */
+export function createMessageStore(
+  messages: Iterable<Message>,
+  source: SegmentSource,
+): MessageStore {
+  const logs = new Map<Message, Log>();
   for (const m of messages) {
-    const bytes = new ArrayBuffer(Math.max(4, m.layout.size));
-    const scratch = {
-      f32: new Float32Array(bytes),
-      u32: new Uint32Array(bytes),
-      i32: new Int32Array(bytes),
-    };
-    buffers.set(m, { m, scratch, values: [], first: 0, mark: 0 });
+    const stride = Math.max(1, m.layout.size / 4);
+    const per = Math.max(1, Math.floor(SEGMENT_BYTES / (stride * 4)));
+    const fields = Object.entries(m.fields).map(
+      ([name, field]) => [name, field, (m.layout.offsets[name] as number) / 4] as const,
+    );
+    const bytes = Math.ceil((per * stride * 4) / 16) * 16;
+    logs.set(m, {
+      m,
+      stride,
+      fields,
+      per,
+      bytes,
+      segments: [],
+      base: 0,
+      first: 0,
+      mark: 0,
+      end: 0,
+    });
   }
-  const bufferOf = (m: Message): Buffer => {
-    const found = buffers.get(m);
+  const byId = new Map([...logs.values()].map((log) => [log.m.id, log]));
+  const logOf = (m: Message): Log => {
+    const found = logs.get(m);
     if (!found) throw new Error(`Message "${m.id}" is not registered.`);
     return found;
   };
+  const segment = (log: Log, at: readonly [number, number]) => {
+    const buffer = source.buffer(at[0]);
+    const words = log.per * log.stride;
+    return {
+      at,
+      words: {
+        f32: new Float32Array(buffer, at[1], words),
+        u32: new Uint32Array(buffer, at[1], words),
+        i32: new Int32Array(buffer, at[1], words),
+      },
+    };
+  };
   return {
     write(m, value) {
-      const { scratch, values } = bufferOf(m);
-      // A round trip through the schema's words gives the value the storage would hold.
-      scratch.u32.fill(0);
-      const at = (name: string) => (m.layout.offsets[name] as number) / 4;
-      for (const [name, field] of Object.entries(m.fields)) {
+      const log = logOf(m);
+      const i = log.end - log.base;
+      if (i === log.segments.length * log.per)
+        log.segments.push(segment(log, source.allocate(log.bytes)));
+      const { words } = log.segments[Math.floor(i / log.per)] as Log["segments"][number];
+      const at = (i % log.per) * log.stride;
+      words.u32.fill(0, at, at + log.stride);
+      for (const [name, field, offset] of log.fields) {
         const v = (value as Record<string, unknown>)[name];
-        if (v !== undefined) field.write(scratch, at(name), v);
+        if (v !== undefined) field.write(words, at + offset, v);
       }
-      const stored: Record<string, unknown> = {};
-      for (const [name, field] of Object.entries(m.fields))
-        stored[name] = field.read(scratch, at(name));
-      values.push(stored);
+      log.end++;
     },
-    reader(m) {
-      const buffer = bufferOf(m);
-      let cursor = 0;
-      return () => {
-        const { values, first } = buffer;
-        const unread = values.slice(Math.max(0, cursor - first));
-        cursor = first + values.length;
-        return unread;
-      };
+    live(m) {
+      const { first, end } = logOf(m);
+      return [first, end];
+    },
+    *read(m, from, to) {
+      const log = logOf(m);
+      for (let s = from; s < to; s++) {
+        const i = s - log.base;
+        const { words } = log.segments[Math.floor(i / log.per)] as Log["segments"][number];
+        const at = (i % log.per) * log.stride;
+        const value: Record<string, unknown> = {};
+        for (const [name, field, offset] of log.fields)
+          value[name] = field.read(words, at + offset);
+        yield value;
+      }
     },
     endStep() {
-      for (const buffer of buffers.values()) {
-        buffer.values.splice(0, buffer.mark - buffer.first);
-        buffer.first = buffer.mark;
-        buffer.mark = buffer.first + buffer.values.length;
+      for (const log of logs.values()) {
+        log.first = log.mark;
+        log.mark = log.end;
+        while (log.segments.length > 0 && log.base + log.per <= log.first) {
+          const [page, offset] = (log.segments.shift() as Log["segments"][number]).at;
+          source.release(page, offset, log.bytes);
+          log.base += log.per;
+        }
+      }
+    },
+    layout() {
+      const layout: Record<string, MessageLogLayout> = {};
+      for (const log of logs.values()) {
+        if (log.segments.length > 0)
+          layout[log.m.id] = { base: log.base, segments: log.segments.map((s) => s.at) };
+      }
+      return layout;
+    },
+    adopt(layout) {
+      for (const log of byId.values()) {
+        const { base = 0, segments = [] } = layout[log.m.id] ?? {};
+        const known = new Map(log.segments.map((s) => [`${s.at[0]},${s.at[1]}`, s]));
+        log.base = base;
+        log.segments = segments.map((at) => known.get(`${at[0]},${at[1]}`) ?? segment(log, at));
       }
     },
   };

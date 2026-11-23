@@ -17,6 +17,7 @@ import {
   type TaskPoolRunner,
   type TaskWorker,
   Transform,
+  Update,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -41,11 +42,19 @@ async function runSwarm(options: Omit<AppOptions, "plugins">) {
       (n, a) => n + a.chunks.reduce((m, c) => m + c.length, 0),
       0,
     );
+    let crossings = 0;
+    app.world.query(query([read(Crossings)])).forEach((c) => {
+      crossings += c.count;
+    });
+    const update = app.scheduleReport().schedules.find((s) => s.id === Update);
+    const at = update?.systems.findIndex((s) => s.id === "swarm.count") as number;
     return {
       executor: app.registryReport().executor.kind,
       hash: worldHash(app.world).hash,
       entities,
-      crossings: app.world.resource(Crossings).count,
+      crossings,
+      /** Where `swarm.count` is in the Schedule, and whether it is Pinned. */
+      count: { at: `${Update}#${at}`, pinned: update?.systems[at]?.pinned },
     };
   } finally {
     await app.dispose();
@@ -84,7 +93,7 @@ test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 
   const single = await runSwarm({ executor: "single" });
   const one = await runSwarm({ host: nodeHost(), executor: "parallel", workers: 1 });
   const three = await runSwarm({ host: nodeHost(), executor: "parallel", workers: 3 });
-  // Slices spawned markers through Commands and wrote Messages that a Pinned System counted.
+  // Slices spawned markers through Commands and wrote Messages that a sliced reader counted.
   expect(single.entities).toBeGreaterThan(2000);
   expect(single.crossings).toBeGreaterThan(0);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
@@ -183,6 +192,32 @@ test("animated targets, bound and sampled in Chunks, reach the same World Hash o
   expect(new Set(single.poses.map((p) => p.join())).size).toBeGreaterThan(100);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+});
+
+test("the swarm's sliced Message reader is not Pinned, and its Slices on the Workers read the Messages the App Thread wrote", {
+  timeout: 30_000,
+}, async () => {
+  const host = nodeHost();
+  const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+  const ran = new Set<string>();
+  host.spawnTaskWorker = (lifeline) => {
+    const worker = spawn(lifeline);
+    return {
+      postMessage(message) {
+        const m = message as { type: string; schedule?: string; position?: number };
+        if (m.type === "run") ran.add(`${m.schedule}#${m.position}`);
+        worker.postMessage(message);
+      },
+      onMessage: (listener) => worker.onMessage(listener),
+      terminate: () => worker.terminate(),
+    };
+  };
+  const single = await runSwarm({ executor: "single" });
+  const three = await runSwarm({ host, executor: "parallel", workers: 3 });
+  expect(three.count.pinned).toBe(false);
+  expect(ran.has(three.count.at)).toBe(true);
+  expect(single.crossings).toBeGreaterThan(0);
+  expect(three.crossings).toBe(single.crossings);
 });
 
 test("a process that runs an App on a Task Pool exits by itself once the App is disposed", {
