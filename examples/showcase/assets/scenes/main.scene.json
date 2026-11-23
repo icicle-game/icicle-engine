@@ -1,11 +1,13 @@
 {
   "format": "icicle.scene@1",
   "components": {
+    "icicle.AnimationPlayer": 1,
     "icicle.Camera": 1,
     "icicle.Collider": 1,
     "icicle.MeshRenderer": 1,
     "icicle.Projection": 1,
     "icicle.RigidBody": 1,
+    "icicle.SceneInstance": 1,
     "icicle.Sprite": 1,
     "icicle.Transform": 1,
     "showcase.Spin": 1
@@ -175,6 +177,21 @@
         },
         "icicle.Transform": {
           "translation": [-1.35, 0.65, 0]
+        }
+      }
+    },
+    {
+      "id": "dancer",
+      "components": {
+        "icicle.SceneInstance": {
+          "scene": "icicle.scene:models/dancer.glb#scene"
+        },
+        "icicle.AnimationPlayer": {
+          "clip": ["icicle.animationClip:models/dancer.glb#animation/Sway", null, null, null],
+          "weight": [1, 0, 0, 0]
+        },
+        "icicle.Transform": {
+          "translation": [1.25, 0, 1.5]
         }
       }
     }

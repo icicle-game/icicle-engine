@@ -38,8 +38,9 @@ const spin = system(
 );
 
 /**
- * The showcase: PBR props and a toon mascot from glTF files, Jolt boxes that fall and stack, a
- * 2D badge over the 3D View, and a sun whose shadows fall across them.
+ * The showcase: PBR props, a toon mascot and a skinned toon dancer playing its Sway Clip, from
+ * glTF files; Jolt boxes that fall and stack, a 2D badge over the 3D View, and a sun whose shadows
+ * fall across them.
  */
 const game: Plugin = definePlugin({
   name: "showcase",

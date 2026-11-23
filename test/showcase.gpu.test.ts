@@ -105,6 +105,27 @@ test("5. the saved end Scene loads back to the same World Hash", async () => {
   expect(out.worldHash).toBe(worldHash);
 }, 60_000);
 
+test("9. world.apply switches the dancer's Player slot; its pose, shots and World Hash agree on 1 and 4 Task Pool threads", async () => {
+  const dance = (threads: string) =>
+    icicle(
+      ...["run", project, "--seed", "7", "--script", `${project}/dance.run.json`],
+      ...["--shot", "30:dance-sway", "--shot", "45:dance-hop", "--golden", `${project}/__golden__`],
+      ...["--executor", "parallel", "--threads", threads, "--hash-every", "15"],
+    );
+  const [one, four] = await Promise.all([dance("1"), dance("4")]);
+  expect(one.out.errors).toEqual([]);
+  expect(one.out.expects).toEqual([0, 1, 3, 4].map((index) => ({ index, ok: true })));
+  expect(one.code).toBe(0);
+  expect(one.out.shots.map((s: { name: string }) => s.name)).toEqual(["dance-sway", "dance-hop"]);
+  for (const shot of one.out.shots) {
+    expect(shot).not.toHaveProperty("failedPipelines");
+    expect(shot.golden.status).toMatch(/^(match|updated)$/);
+  }
+  expect(one.out.hashes.map((h: { frame: number }) => h.frame)).toEqual([0, 15, 30, 45]);
+  expect([four.code, four.out.threads, four.out.hashes]).toEqual([0, 4, one.out.hashes]);
+  for (const shot of four.out.shots) expect(shot.golden.status).toBe("match");
+}, 60_000);
+
 /** Starts `icicle serve` over HTTP and resolves to its endpoint. */
 async function serve(...flags: string[]): Promise<string> {
   serving?.kill();

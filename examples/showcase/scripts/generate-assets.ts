@@ -1,12 +1,14 @@
 /**
  * Writes the showcase's binary assets: `models/props.glb` (a unit box and a sphere with PBR
- * materials), `models/mascot.glb` (a two-sphere figure with VRM MToon materials) and
- * `textures/badge.png`. Every byte comes from this script, so the files are ours to redistribute.
+ * materials), `models/mascot.glb` (a two-sphere figure with VRM MToon materials),
+ * `models/dancer.glb` (a toon figure skinned to two Joints, with a Morph Target and two Animation
+ * Clips) and `textures/badge.png`. Every byte comes from this script, so the files are ours to
+ * redistribute.
  *
  * Run from anywhere: `node examples/showcase/scripts/generate-assets.ts`.
  */
 import { writeFile } from "node:fs/promises";
-import { Document, Format, type Material, type Mesh, WebIO } from "@gltf-transform/core";
+import { Document, Format, type Material, type Mesh, type Node, WebIO } from "@gltf-transform/core";
 import { encode } from "fast-png";
 
 const assets = new URL("../assets/", import.meta.url);
@@ -46,6 +48,11 @@ function box(doc: Document, material: Material): Mesh {
 
 /** A UV sphere of `radius` around `center`. */
 function sphere(radius: number, center: readonly number[], material: Material) {
+  return ellipsoid([radius, radius, radius], center, material);
+}
+
+/** A UV ellipsoid with semi-axes `radii` around `center`. */
+function ellipsoid(radii: readonly number[], center: readonly number[], material: Material) {
   const positions: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
@@ -55,8 +62,10 @@ function sphere(radius: number, center: readonly number[], material: Material) {
     for (let s = 0; s <= segments; s++) {
       const theta = (s / segments) * 2 * Math.PI;
       const n = [Math.sin(phi) * Math.cos(theta), Math.cos(phi), -Math.sin(phi) * Math.sin(theta)];
-      normals.push(...n);
-      positions.push(...n.map((c, i) => (center[i] as number) + radius * c));
+      const normal = n.map((c, i) => c / (radii[i] as number));
+      const length = Math.hypot(...normal);
+      normals.push(...normal.map((c) => c / length));
+      positions.push(...n.map((c, i) => (center[i] as number) + (radii[i] as number) * c));
     }
   }
   for (let r = 0; r < rings; r++) {
@@ -154,6 +163,123 @@ async function mascot(): Promise<Uint8Array> {
   });
 }
 
+/**
+ * A toon figure, body and head, skinned to Hips and Spine Joints: the body bends at the waist and
+ * the head follows the Spine. Its Morph Target "Squash" flattens the head onto its base. Clip
+ * "Sway" leans the Spine 25° each way and squashes the head at each lean; Clip "Hop" lifts the
+ * Hips 0.35 m, landing squashed.
+ */
+async function dancer(): Promise<Uint8Array> {
+  const doc = new Document();
+  const buffer = doc.createBuffer();
+  const accessor = (type: "SCALAR" | "VEC3" | "VEC4" | "MAT4", array: Float32Array | Uint16Array) =>
+    doc
+      .createAccessor()
+      .setType(type)
+      .setArray(array as Float32Array<ArrayBuffer>)
+      .setBuffer(buffer);
+  const [hipsAt, spineAt, headAt] = [0.5, 0.8, 1.28];
+  const hips = doc.createNode("Hips").setTranslation([0, hipsAt, 0]);
+  const spine = doc.createNode("Spine").setTranslation([0, spineAt - hipsAt, 0]);
+  const skin = doc
+    .createSkin()
+    .addJoint(hips)
+    .addJoint(spine)
+    .setInverseBindMatrices(
+      // Each Joint's bind pose is a translation up Y; its inverse moves back down.
+      accessor(
+        "MAT4",
+        new Float32Array(
+          [hipsAt, spineAt].flatMap((y) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -y, 0, 1]),
+        ),
+      ),
+    );
+  const figure = doc.createMesh("Dancer").setWeights([0]);
+  const parts = [
+    ellipsoid(
+      [0.26, 0.52, 0.26],
+      [0, 0.52, 0],
+      doc.createMaterial("Suit").setBaseColorFactor([0.7, 0.55, 0.95, 1]),
+    ),
+    sphere(0.27, [0, headAt, 0], doc.createMaterial("Face").setBaseColorFactor([1, 0.8, 0.66, 1])),
+  ];
+  for (const [p, { positions, normals, indices, material }] of parts.entries()) {
+    const ys = positions.filter((_, i) => i % 3 === 1);
+    // The Spine's share: none below the waist, all of the head, a blend between.
+    const spineShare = ys.map((y) => (p === 1 ? 1 : Math.min(Math.max((y - 0.65) / 0.3, 0), 1)));
+    const squash = positions.map((c, i) =>
+      p === 0 ? 0 : i % 3 === 1 ? -0.35 * (c - headAt + 0.27) : 0.3 * c,
+    );
+    figure.addPrimitive(
+      doc
+        .createPrimitive()
+        .setAttribute("POSITION", accessor("VEC3", new Float32Array(positions)))
+        .setAttribute("NORMAL", accessor("VEC3", new Float32Array(normals)))
+        .setAttribute("JOINTS_0", accessor("VEC4", new Uint16Array(ys.flatMap(() => [0, 1, 0, 0]))))
+        .setAttribute(
+          "WEIGHTS_0",
+          accessor("VEC4", new Float32Array(spineShare.flatMap((s) => [1 - s, s, 0, 0]))),
+        )
+        .setIndices(accessor("SCALAR", new Uint16Array(indices)))
+        .setMaterial(material)
+        .addTarget(
+          doc
+            .createPrimitiveTarget("Squash")
+            .setAttribute("POSITION", accessor("VEC3", new Float32Array(squash))),
+        ),
+    );
+  }
+  const body = doc.createNode("Body").setMesh(figure).setSkin(skin);
+  doc
+    .createScene("Dancer")
+    .addChild(doc.createNode("Rig").addChild(hips.addChild(spine)).addChild(body));
+
+  const lean = (degrees: number) => [
+    0,
+    0,
+    Math.sin((degrees * Math.PI) / 360),
+    Math.cos((degrees * Math.PI) / 360),
+  ];
+  const clip = (
+    name: string,
+    channels: [Node, "translation" | "rotation" | "weights", number[], number[]][],
+  ) => {
+    const animation = doc.createAnimation(name);
+    for (const [node, path, times, values] of channels) {
+      const type = path === "weights" ? "SCALAR" : path === "rotation" ? "VEC4" : "VEC3";
+      const sampler = doc
+        .createAnimationSampler()
+        .setInput(accessor("SCALAR", new Float32Array(times)))
+        .setOutput(accessor(type, new Float32Array(values)));
+      animation
+        .addSampler(sampler)
+        .addChannel(
+          doc.createAnimationChannel().setTargetNode(node).setTargetPath(path).setSampler(sampler),
+        );
+    }
+  };
+  const beats = [0, 0.5, 1, 1.5, 2];
+  clip("Sway", [
+    [hips, "translation", [0], [0, hipsAt, 0]],
+    [spine, "rotation", beats, [0, 25, 0, -25, 0].flatMap(lean)],
+    [body, "weights", beats, [0, 1, 0, 1, 0]],
+  ]);
+  clip("Hop", [
+    [hips, "translation", [0, 0.25, 0.5], [0, hipsAt, 0, 0, hipsAt + 0.35, 0, 0, hipsAt, 0]],
+    [spine, "rotation", [0], lean(0)],
+    [body, "weights", [0, 0.25, 0.5], [1, 0, 1]],
+  ]);
+  return glb(doc, (json) => {
+    json.extensionsUsed = ["VRMC_materials_mtoon"];
+    json.materials[0].extensions = {
+      VRMC_materials_mtoon: mtoon([0.3, 0.2, 0.6], [0.12, 0.06, 0.22]),
+    };
+    json.materials[1].extensions = {
+      VRMC_materials_mtoon: mtoon([0.8, 0.45, 0.45], [0.25, 0.1, 0.08]),
+    };
+  });
+}
+
 /** `doc` as GLB bytes after `patch` edits its JSON, which can add extensions glTF-Transform does not know. */
 // biome-ignore lint/suspicious/noExplicitAny: raw glTF JSON is untyped.
 async function glb(doc: Document, patch: (json: any) => void): Promise<Uint8Array> {
@@ -205,4 +331,5 @@ function badge(): Uint8Array {
 
 await writeFile(new URL("models/props.glb", assets), await props());
 await writeFile(new URL("models/mascot.glb", assets), await mascot());
+await writeFile(new URL("models/dancer.glb", assets), await dancer());
 await writeFile(new URL("textures/badge.png", assets), badge());

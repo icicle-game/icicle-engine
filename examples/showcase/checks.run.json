@@ -29,6 +29,8 @@
       "expect": {
         "views": [{ "path": "icicle.forwardPlus" }, { "path": "icicle.2d" }],
         "passes": [
+          { "id": "frame/deform", "culled": null, "dispatches": 1 },
+          { "id": "frame/bounds", "culled": null, "dispatches": 1 },
           { "id": "camera-0/cull", "culled": null },
           { "id": "camera-0/shadow", "culled": null, "draws": { "$lte": 2 } },
           { "id": "camera-0/prepass", "culled": null, "draws": { "$lte": 2 } },
@@ -64,7 +66,7 @@
       "frame": 120,
       "call": "perf.read",
       "params": { "names": ["icicle.render.instances", "icicle.render.sprites"] },
-      "expect": { "counters": { "icicle.render.instances": 7, "icicle.render.sprites": 1 } }
+      "expect": { "counters": { "icicle.render.instances": 8, "icicle.render.sprites": 1 } }
     }
   ]
 }
