@@ -203,9 +203,14 @@ test("after the GPU device is lost the App keeps stepping, rebuilds the render s
     kind: "icicle.bad_state",
     message: "The GPU device was lost; the render side is rebuilding on a new one.",
   };
-  await expect(client.call("render.screenshot", {})).rejects.toMatchObject(rebuilding);
-  await expect(client.call("render.pick", { x: 1, y: 1 })).rejects.toMatchObject(rebuilding);
-  await expect(client.call("render.graph_snapshot")).rejects.toMatchObject(rebuilding);
+  // Sent together, so the new device cannot be ready before any of them is answered.
+  const calls = [
+    client.call("render.screenshot", {}),
+    client.call("render.pick", { x: 1, y: 1 }),
+    client.call("render.graph_snapshot"),
+    client.call("render.residency", {}),
+  ];
+  for (const call of calls) await expect(call).rejects.toMatchObject(rebuilding);
   for (let i = 0; i < 200 && (await generation(client)) !== 2; i++) {
     lossy.step();
     await new Promise((resolve) => setTimeout(resolve, 5));

@@ -814,7 +814,7 @@ test("a third-party Plugin replaces the asset residency that forward+ and 2D bot
       });
     },
   });
-  const app = await start([Acme]);
+  const app = await start([InspectionPlugin, Acme]);
   app.assets.load("icicle.material:red.material.json");
   await app.assets.settled();
   app.step(0);
@@ -825,5 +825,11 @@ test("a third-party Plugin replaces the asset residency that forward+ and 2D bot
   // The red Material and its texture.
   expect(applied).toBe(2);
   expect(forwardPlus.materials.drawBuckets).toContain("icicle.opaque/acme.flat/opaque");
+  // It gives no report, so render.residency says so rather than reporting what is not its own.
+  const client = createInspectionClient(serveInspection(app));
+  await expect(client.call("render.residency", {})).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+    message: "The asset residency does not report what it holds.",
+  });
   await app.dispose();
 });
