@@ -2,6 +2,7 @@
 import {
   type AnimationClipData,
   AnimationPlugin,
+  AssetKindKind,
   AssetSourceKind,
   createApp,
   createInspectionClient,
@@ -12,6 +13,7 @@ import {
   ImporterKind,
   InspectionPlugin,
   memoryAssetSource,
+  SceneAssetKind,
   schema,
   serveInspection,
   targetId,
@@ -68,6 +70,7 @@ const BROKEN = "icicle.animationClip:hero.rig#animation/Broken";
 async function heroApp(plugins = [AnimationPlugin]) {
   const source = memoryAssetSource("game.files", {
     "hero.rig": "rig",
+    "slow.rig": "rig",
     "plain.scene.json": JSON.stringify(rig),
   });
   const game = definePlugin({
@@ -142,6 +145,43 @@ test("a picked Clip shows it is loading until it is ready, then poses its start,
   await preview.scrub(1);
   expect(preview.time.value).toBe(1);
   expect((await hips(client)).translation).toEqual([2, 1, 0]);
+});
+
+test("a Clip already ready waits for the selected Scene to load before posing it", async () => {
+  const release = Promise.withResolvers<void>();
+  const SlowScene = definePlugin({
+    name: "game.slowScene",
+    build(app) {
+      app.replace(AssetKindKind, SceneAssetKind.id, {
+        ...SceneAssetKind,
+        async decode(bytes, ctx) {
+          if (ctx.path === "slow.rig#scene") await release.promise;
+          return SceneAssetKind.decode(bytes, ctx);
+        },
+      });
+    },
+  });
+  const { client } = await heroApp([AnimationPlugin, SlowScene]);
+  const scene = "icicle.scene:slow.rig#scene";
+  const clip = "icicle.animationClip:slow.rig#animation/Walk";
+  await client.call("world.apply", {
+    ops: [{ op: "spawn", sceneId: "slow", components: { "icicle.SceneInstance": { scene } } }],
+  });
+  const preview = posePreview(client);
+  await preview.target("slow", scene);
+
+  const picking = preview.pick(clip);
+  try {
+    await expect.poll(() => preview.status.value).toBe("Waiting for the Scene…");
+    expect(await client.call("asset.info", { ref: clip })).toMatchObject({ state: "ready" });
+    expect(await client.call("asset.info", { ref: scene })).toMatchObject({ state: "loading" });
+  } finally {
+    release.resolve();
+    await picking;
+  }
+
+  expect(preview.status.value).toBe("");
+  expect(preview.time.value).toBe(0);
 });
 
 test("of rapid scrubs, the pose and the time shown are the last one asked for, even when an earlier reply comes later", async () => {

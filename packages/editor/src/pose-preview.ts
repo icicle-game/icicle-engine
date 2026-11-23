@@ -41,10 +41,28 @@ export function posePreview(client: InspectionClient): PosePreview {
   const time = signal<number | undefined>(undefined);
   const status = signal("");
   let entity: EntityRef | undefined;
+  /** The Scene reference of the targeted Scene Instance. */
+  let selectedScene: string | undefined;
   /** Counts the requests; only the last one's reply is shown. */
   let asked = 0;
   /** Whether a pose was asked for since the last clear. */
   let posed = false;
+
+  /** Waits while the Asset loads; false once it failed or a later request came. */
+  async function waitForAsset(ref: string, mine: number, name: "Clip" | "Scene"): Promise<boolean> {
+    let info = await client.call("asset.info", { ref });
+    while (info.state === "loading" && mine === asked) {
+      status.value = name === "Clip" ? "Loading the Clip…" : "Waiting for the Scene…";
+      await after(16);
+      info = await client.call("asset.info", { ref });
+    }
+    if (mine !== asked) return false;
+    if (info.state === "failed") {
+      status.value = `The ${name} failed to load: ${info.error}`;
+      return false;
+    }
+    return true;
+  }
 
   async function scrub(at: number): Promise<void> {
     const ref = clip.value;
@@ -83,6 +101,7 @@ export function posePreview(client: InspectionClient): PosePreview {
     status,
     async target(target, scene) {
       entity = target;
+      selectedScene = scene;
       clips.value = [];
       const clearing = clear();
       const mine = asked;
@@ -97,19 +116,16 @@ export function posePreview(client: InspectionClient): PosePreview {
       clip.value = ref;
       duration.value = time.value = undefined;
       status.value = "Loading the Clip…";
-      await client.call("asset.load", { ref });
-      // The load takes effect at an Edit Step.
-      let info = await client.call("asset.info", { ref });
-      while (info.state === "loading" && mine === asked) {
-        await after(16);
-        info = await client.call("asset.info", { ref });
+      const scene = selectedScene;
+      try {
+        await client.call("asset.load", { ref });
+        // The Clip and the Scene Instance can become ready on different Edit Steps.
+        if (!(await waitForAsset(ref, mine, "Clip"))) return;
+        if (scene !== undefined && !(await waitForAsset(scene, mine, "Scene"))) return;
+        await scrub(0);
+      } catch (error) {
+        if (mine === asked) status.value = (error as Error).message;
       }
-      if (mine !== asked) return;
-      if (info.state === "failed") {
-        status.value = `The Clip failed to load: ${info.error}`;
-        return;
-      }
-      await scrub(0);
     },
     scrub,
     clear,
