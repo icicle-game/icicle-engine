@@ -8,7 +8,7 @@ import type { EditorCamera } from "./editor-camera.ts";
 import { InspectorPanel, type Session, TreePanel } from "./panels.tsx";
 import { RunControls } from "./run-controls.tsx";
 import { type PickScene, SceneBar } from "./scene-bar.tsx";
-import { controlViewport } from "./viewport.ts";
+import { controlViewport, type GizmoAxes } from "./viewport.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
 export type { PickScene } from "./scene-bar.tsx";
@@ -84,6 +84,7 @@ export function startEditor(
     problem.value = e.message;
   };
   const recovering = signal(false);
+  const axes = signal<GizmoAxes>("world");
   const apps = appSessions(connect, report);
   render(
     <Editor
@@ -91,6 +92,7 @@ export function startEditor(
       status={status}
       problem={problem}
       report={report}
+      axes={axes}
       toolbar={(s) => <SceneBar session={s} pickScene={pickScene} recovering={recovering} />}
     />,
     root,
@@ -123,7 +125,7 @@ export function startEditor(
     const canvas = root.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
     if (!edit || !canvas) return;
     const carried = camera();
-    camera = untracked(() => controlViewport(edit, canvas, carried));
+    camera = untracked(() => controlViewport(edit, canvas, axes, carried));
   });
   return {
     canvas(appId) {
@@ -146,12 +148,14 @@ function Editor({
   status,
   problem,
   report,
+  axes,
   toolbar,
 }: {
   apps: AppSessions;
   status: Signal<string>;
   problem: Signal<string>;
   report: (error: Error) => void;
+  axes: Signal<GizmoAxes>;
   toolbar: (session: Session) => JSX.Element;
 }) {
   const session = apps.session;
@@ -161,6 +165,16 @@ function Editor({
       <style>{css}</style>
       <div data-panel="toolbar" style={{ gridArea: "toolbar" }}>
         {session.value && toolbar(session.value)}
+        <select
+          aria-label="Gizmo axes"
+          value={axes.value}
+          onChange={(e) => {
+            axes.value = e.currentTarget.value as GizmoAxes;
+          }}
+        >
+          <option value="world">World axes</option>
+          <option value="local">Local axes</option>
+        </select>
         <RunControls apps={apps} report={report} />
       </div>
       <section data-panel="tree" style={{ gridArea: "tree" }}>
