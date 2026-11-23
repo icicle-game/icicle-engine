@@ -4,6 +4,8 @@ import {
   type AssetKind,
   AssetKindKind,
   AssetSourceKind,
+  type AssetStore,
+  AssetsResource,
   asset,
   memoryAssetSource,
 } from "./asset.ts";
@@ -169,7 +171,8 @@ test("a cascade release also releases the dependencies only the released Assets 
   ]);
   expect(cascadeRelease(app.world, "game.list:m.list")).toEqual([]);
   app.step(0);
-  const state = (ref: string) => app.assets.info(app.assets.refs().indexOf(ref) + 1).state;
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  const state = (ref: string) => store.info(store.refs().indexOf(ref) + 1).state;
   expect(["m.list", "n.list", "other.list"].map((f) => state(`game.list:${f}`))).toEqual([
     "released",
     "released",
