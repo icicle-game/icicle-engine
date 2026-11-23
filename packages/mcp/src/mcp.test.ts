@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { type Serving, serve } from "@icicle-engine/host-node";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, onTestFinished, test } from "vitest";
 
 const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
 const project = fileURLToPath(new URL("./test/project", import.meta.url));
@@ -15,13 +16,17 @@ afterEach(async () => {
 });
 
 /** Starts `icicle-mcp <project> ...flags` as an MCP client would, and connects to it. */
-async function connect(era: "2026-07-28" | "legacy", ...flags: string[]): Promise<Client> {
+const connect = (era: "2026-07-28" | "legacy", ...flags: string[]): Promise<Client> =>
+  start(era, [project, ...flags]);
+
+/** Starts `icicle-mcp ...args` as an MCP client would, and connects to it. */
+async function start(era: "2026-07-28" | "legacy", args: string[]): Promise<Client> {
   client = new Client(
     { name: "test", version: "0.0.0" },
     era === "legacy" ? {} : { versionNegotiation: { mode: { pin: era } } },
   );
   await client.connect(
-    new StdioClientTransport({ command: process.execPath, args: [bin, project, ...flags] }),
+    new StdioClientTransport({ command: process.execPath, args: [bin, ...args] }),
   );
   return client;
 }
@@ -183,6 +188,44 @@ test("--read-only rejects write and control methods, in calls and in Run Scripts
   expect(textOf(write)).toMatchObject({ kind: "icicle.forbidden" });
   const read = await run("world.hash", {});
   expect(read.structuredContent).toMatchObject({ ok: true, frames: 1 });
+});
+
+/** An App served over local HTTP, as `icicle serve --http` serves it, closed after the test. */
+async function servedApp(): Promise<Serving> {
+  const serving = await serve({ game: project, http: { port: 0 } });
+  onTestFinished(() => serving.close());
+  return serving;
+}
+
+test("--url connects to a running App: icicle_call writes and reads it, and no Project means no icicle_run", async () => {
+  const { url } = await servedApp();
+  const mcp = await start("2026-07-28", ["--url", url as string]);
+  expect((await mcp.listTools()).tools.map((t) => t.name)).toEqual([
+    "icicle_discover",
+    "icicle_call",
+    "icicle_screenshot",
+  ]);
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  await call("world.spawn_entity", { sceneId: "remote", components: { "game.Counter": { n: 1 } } });
+  await call("app.step", { frames: 1 });
+  expect(textOf(await call("world.get_components", { entity: "remote" }))).toMatchObject({
+    components: { "game.Counter": { n: 2 } },
+  });
+});
+
+test("--read-only with --url rejects write and control methods before they reach the App", async () => {
+  const { url } = await servedApp();
+  const mcp = await start("2026-07-28", ["--url", url as string, "--read-only"]);
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  for (const method of ["world.spawn_entity", "app.step"]) {
+    const refused = await call(method, { components: {} });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toMatchObject({ kind: "icicle.forbidden" });
+  }
+  expect(textOf(await call("world.query", { with: [] }))).toMatchObject({ total: 0 });
+  expect(textOf(await call("app.info"))).toMatchObject({ paused: true });
 });
 
 test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {
