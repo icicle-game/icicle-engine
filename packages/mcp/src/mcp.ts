@@ -8,6 +8,7 @@ import {
   type InspectionClient,
   type InspectionClientOptions,
   type JsonObject,
+  type Send,
 } from "@icicle-engine/core/protocol-client";
 import {
   type AppInputs,
@@ -73,7 +74,7 @@ export async function serveMcp({
   let client: InspectionClient;
   if (url !== undefined) {
     const target = () => endpointUrl(url, root);
-    client = overHttp(readOnly ? pinned(target, options) : target, options);
+    client = createInspectionClient(readOnly ? pinned(target) : overHttp(target), options);
   } else if (project !== undefined)
     client = await serveInProcess({ ...app, game: project, readOnly }, options);
   else throw new IcicleError("icicle.invalid_input", "Name the Project, or a running App's url.");
@@ -125,15 +126,12 @@ const lost = (url: string, e: Error) =>
   );
 
 /**
- * The App at the url `target` gives each call, called by HTTP POST. A call fails with
+ * Sends each message to the App at the url `target` gives it, by HTTP POST. A message fails with
  * `icicle.disconnected` when nothing answers there, the connection drops before the answer, or
  * what answers is not an App.
  */
-function overHttp(
-  target: () => Promise<string>,
-  options: InspectionClientOptions,
-): InspectionClient {
-  return createInspectionClient(async (message, signal) => {
+function overHttp(target: () => Promise<string>): Send {
+  return async (message, signal) => {
     const url = await target();
     const response = await fetch(url, {
       method: "POST",
@@ -145,25 +143,24 @@ function overHttp(
     // The Relay answers its own errors, like icicle.timeout, as JSON-RPC with an error status.
     const text = await response.text();
     try {
-      if ("jsonrpc" in JSON.parse(text)) return text;
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed) || "jsonrpc" in parsed) return text;
     } catch {}
     const answer = `${response.status} ${text.slice(0, 200)}`;
     throw new IcicleError("icicle.disconnected", `No App answers at ${url}: ${answer}`, { hint });
-  }, options);
+  };
 }
 
 /**
- * `target`, but a Relay url without an appId becomes the url of the App it reaches at the first
- * call that finds one, the latest App the Relay lists, and stays that. Once that App's Instance Id
- * changes, as a rebuild changes it, every call fails with `icicle.disconnected`.
+ * Sends to `target`, but a Relay url without an appId becomes the url of the App it reaches at the
+ * first message that finds one, the latest App the Relay lists, and stays that. Each message goes
+ * in one batch with an app.info; once the Instance Id that gives differs from the first message's,
+ * as a rebuild changes it, the message fails with `icicle.disconnected` instead of being answered
+ * by the new build.
  */
-function pinned(
-  target: () => Promise<string>,
-  options: InspectionClientOptions,
-): () => Promise<string> {
-  let pin: Promise<{ url: string; appId?: string; instance?: string }> | undefined;
-  const instanceAt = async (url: string) =>
-    (await overHttp(async () => url, options).call("app.info")).instance;
+function pinned(target: () => Promise<string>): Send {
+  let pin: Promise<{ url: string; appId?: string }> | undefined;
+  let instance: string | undefined;
   const find = async () => {
     const url = await target();
     if (!url.endsWith("/__icicle/rpc")) return { url };
@@ -176,22 +173,33 @@ function pinned(
     const appId = apps.at(-1)?.appId;
     if (appId === undefined)
       throw new IcicleError("icicle.disconnected", `No App is open at ${url}.`, { hint });
-    return { url: `${url}/${appId}`, appId, instance: await instanceAt(`${url}/${appId}`) };
+    return { url: `${url}/${appId}`, appId };
   };
-  return async () => {
+  return async (message, signal) => {
     pin ??= find().catch((e) => {
       pin = undefined;
       throw e;
     });
-    const { url, appId, instance } = await pin;
-    if (appId !== undefined && (await instanceAt(url)) !== instance) {
+    const { url, appId } = await pin;
+    const send = overHttp(async () => url);
+    if (appId === undefined) return send(message, signal);
+    // app.info after the message: a build never comes back, so when app.info reached the App kept
+    // to, the message did too, even where the Host answers a batch one request at a time.
+    const check = JSON.stringify({ jsonrpc: "2.0", id: "icicle.pin", method: "app.info" });
+    const response = JSON.parse((await send(`[${message},${check}]`, signal)) as string);
+    // The Relay answers its own errors, like an App that is gone, for the batch as a whole.
+    if (!Array.isArray(response)) return JSON.stringify(response);
+    type Answer = { id?: unknown; result?: { instance?: string } };
+    const info = response.find((r: Answer) => r.id === "icicle.pin") as Answer | undefined;
+    instance ??= info?.result?.instance;
+    if (info?.result?.instance !== instance) {
       throw new IcicleError(
         "icicle.disconnected",
         `The App "${appId}" this read-only server keeps to was rebuilt or opened again, and it calls no other build.`,
         { hint: "Restart the MCP server to keep to the latest App, or name one in --url." },
       );
     }
-    return url;
+    return JSON.stringify(response.find((r: Answer) => r.id !== "icicle.pin"));
   };
 }
 
