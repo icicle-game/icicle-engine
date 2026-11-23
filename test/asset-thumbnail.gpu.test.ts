@@ -140,3 +140,16 @@ test("a resident Texture's Thumbnail is read from its source, since residency dr
   });
   await app.dispose();
 });
+
+test("Thumbnails asked for at once are each drawn as if alone", async () => {
+  const { app, client, written } = await start();
+  const [mesh, material] = await Promise.all([
+    client.call("render.thumbnail", { ref: "icicle.mesh:orange.mesh", size: 64 }),
+    client.call("render.thumbnail", { ref: "icicle.material:teal.material.json", size: 64 }),
+  ]);
+  const meshImage = written.get(mesh.path) as RgbaImage;
+  expect((await expectGolden(meshImage, golden("thumbnail-mesh"))).status).toBe("match");
+  const materialImage = written.get(material.path) as RgbaImage;
+  expect((await expectGolden(materialImage, golden("thumbnail-material"))).status).toBe("match");
+  await app.dispose();
+});

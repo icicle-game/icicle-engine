@@ -83,6 +83,8 @@ interface Studio {
   readonly path: CameraView["path"];
   readonly slotOf: (material: AssetHandle) => number | undefined;
   readonly sphere: GeometryMesh;
+  /** The last render, which the next one waits for: they share the Instance Pool and the View. */
+  queue: Promise<unknown>;
 }
 
 /** Each GPU Session's Studio, by the residency made on it. */
@@ -117,6 +119,7 @@ function studioOf(app: App, renderer: Renderer, residency: AssetResidency): Stud
     path: { ...forwardPlus.path, id: "icicle.thumbnail", features },
     slotOf: residency.addMaterialTable(forwardPlus.materials),
     sphere: residency.geometry.add(uvSphere(16, 32)),
+    queue: Promise.resolve(),
   };
   studios.set(residency, studio);
   return studio;
@@ -151,7 +154,7 @@ function distanceToFit(aabb: readonly number[]): number {
 /**
  * Renders `mesh` with the Materials in Studio Material Table `slots`, seen by a fixed camera that
  * fits its bounding box in view, under forward+'s default light, into a `size`-pixel square on a
- * transparent background.
+ * transparent background; renders of one GPU Session run one after another.
  */
 async function render(
   app: App,
@@ -179,7 +182,20 @@ async function render(
     });
   }
   const studio = studioOf(app, renderer, residency);
-  const { mesh, slots, round } = pick(studio, residency);
+  const rendered = studio.queue.then(() =>
+    renderIn(studio, renderer, pick(studio, residency), size),
+  );
+  studio.queue = rendered.catch(() => undefined);
+  return rendered;
+}
+
+/** Renders the picked Mesh in the Studio, then gives its Instance Pool slots and target back. */
+async function renderIn(
+  studio: Studio,
+  renderer: Renderer,
+  { mesh, slots, round }: { mesh: GeometryMesh; slots: number[]; round?: true },
+  size: number,
+): Promise<Rgba> {
   const { session } = renderer;
   const target = session.createTexture({
     label: "thumbnail",
