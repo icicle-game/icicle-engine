@@ -73,6 +73,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
         game: project ? project.manifest.game : game,
         executor: app.registryReport().executor.kind,
         generation: 0,
+        instance: app.instance,
         status: paused ? "paused" : "running",
         ...(lastError && { lastError }),
       },

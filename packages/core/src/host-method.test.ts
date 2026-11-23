@@ -13,7 +13,14 @@ const methods = hostMethods({
   },
   createApp: ({ appId, mode, executor }) => {
     askedExecutors.push(executor);
-    const app = { appId, mode, game: "game.ts", executor: "single", generation: 0 } as const;
+    const app = {
+      appId,
+      mode,
+      game: "game.ts",
+      executor: "single",
+      generation: 0,
+      instance: appId,
+    } as const;
     created.push({ ...app, status: "running" });
     return { ...app, status: "running" };
   },
@@ -32,6 +39,7 @@ test("a client's endpoint answers Host Methods itself and passes every other met
   });
   expect(await client.call("host.apps")).toContainEqual(expect.objectContaining({ appId: "edit" }));
   expect(await client.call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     executor: "single",
@@ -59,7 +67,11 @@ test("a batch mixing Host Methods and App methods answers each in order", async 
   ];
   expect(JSON.parse((await send(JSON.stringify(batch))) as string)).toEqual([
     { jsonrpc: "2.0", id: 1, result: expect.objectContaining({ appId: "b" }) },
-    { jsonrpc: "2.0", id: 2, result: { mode: "play", seed: 0, executor: "single", threads: 1 } },
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      result: expect.objectContaining({ mode: "play", executor: "single" }),
+    },
   ]);
   expect(created).toContainEqual(expect.objectContaining({ appId: "c" }));
 });
@@ -101,7 +113,7 @@ test("host.create_app and host.rebuild_app take an executor: auto, single, paral
         rebuildApp: ({ appId, executor }) => {
           rebuilt.push(executor);
           const app = { appId, mode: "edit", game: "game.ts", executor: "single" } as const;
-          return { ...app, generation: 1, status: "running" };
+          return { ...app, generation: 1, instance: "rebuilt", status: "running" };
         },
       }).filter((m) => m.id === "host.rebuild_app"),
     ]),

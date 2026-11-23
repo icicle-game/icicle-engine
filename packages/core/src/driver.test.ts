@@ -82,6 +82,7 @@ test("app.info reports whether the Driver has paused the App, and each change re
   const changes: boolean[] = [];
   const { client } = await driven({ onPausedChange: (paused) => changes.push(paused) });
   expect(await client.call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     executor: "single",
@@ -90,6 +91,7 @@ test("app.info reports whether the Driver has paused the App, and each change re
   });
   await client.call("app.pause");
   expect(await client.call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     executor: "single",
@@ -104,6 +106,7 @@ test("an App no Driver drives has no paused in app.info", async () => {
   const app = createApp({ plugins: [InspectionPlugin] });
   await app.start();
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     executor: "single",

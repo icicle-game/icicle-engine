@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createApp } from "./app.ts";
+import { type App, createApp } from "./app.ts";
 import { ComponentKind, component, enumOf, f32, u32, vec3f } from "./component.ts";
 import {
   InspectionMethodKind,
@@ -125,12 +125,14 @@ test("rpc.discover describes every method as OpenRPC, sorted by name whatever th
 test("app.info reports whether the App was built in Edit Mode or Play Mode", async () => {
   const app = createApp({ plugins: [InspectionPlugin], mode: "edit" });
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "edit",
     seed: 0,
     executor: "single",
     threads: 1,
   });
   expect(await connect().client.call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     executor: "single",
@@ -144,6 +146,17 @@ test("app.info reports the seed the App was built with", async () => {
     seed: 9,
   });
   expect(await connect().client.call("app.info")).toMatchObject({ seed: 0 });
+});
+
+test("app.info gives the App's Instance Id, which an App built again from the same options does not share", async () => {
+  const info = (app: App) => createInspectionClient(serveInspection(app)).call("app.info");
+  const first = createApp({ plugins: [InspectionPlugin] });
+  const again = createApp({ plugins: [InspectionPlugin] });
+  const { instance } = await info(first);
+  expect(instance).toMatch(/^[0-9a-f]{16}$/);
+  expect(instance).toBe(first.instance);
+  expect((await info(first)).instance).toBe(instance);
+  expect((await info(again)).instance).not.toBe(instance);
 });
 
 test("app.info names the Executor the App runs on, as built", async () => {
@@ -173,6 +186,7 @@ test("app.info reports the threads Systems run on: the Task Pool Workers of the 
   });
   const parallel = createApp({ plugins: [inspection], host: threaded, workers: 3 });
   expect(await createInspectionClient(serveInspection(parallel)).call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     executor: "parallel",
@@ -180,6 +194,7 @@ test("app.info reports the threads Systems run on: the Task Pool Workers of the 
   });
   await parallel.dispose();
   expect(await connect().client.call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     executor: "single",
@@ -191,6 +206,7 @@ test("app.info names the Host the App runs on", async () => {
   const host = { sharedMemory: false, threads: false, canBlock: false, coreBudget: 1 };
   const app = createApp({ plugins: [InspectionPlugin], host: { ...host, name: "browser" } });
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     host: "browser",
