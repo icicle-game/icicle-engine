@@ -8,6 +8,12 @@ import {
   wgslTypeOf,
 } from "./material-schema.ts";
 
+/** How far a Hull Outline reaches past its Mesh: `world` in meters, then `screen` in screen heights. */
+export interface OutlineReach {
+  readonly world: number;
+  readonly screen: number;
+}
+
 export interface ShadingModelOptions<S extends Fields> {
   /** `<namespace>.<name>`, e.g. `icicle.pbr`. */
   readonly id: string;
@@ -22,6 +28,11 @@ export interface ShadingModelOptions<S extends Fields> {
   readonly functions?: readonly string[];
   /** Whether a Material with these params takes part in a Material Pass; all do when left out. */
   participates?(pass: string, params: MaterialParams<S>): boolean;
+  /**
+   * The most `outline_extent` gives any vertex of a Material with these params, per space. Without
+   * it, the Hull Outline of a Shading Model with `outline_extent` may reach anywhere on screen.
+   */
+  outlineReach?(params: MaterialParams<S>): OutlineReach;
 }
 
 export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOptions<S> {

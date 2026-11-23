@@ -212,6 +212,7 @@ export function meshExtractTarget(
       if (slots.some((slot) => slot === undefined)) return undefined;
       return { mesh: resident.mesh, materials: slots as number[] };
     },
+    outlineReach: (slot) => table.outlineReach(slot),
   };
 }
 

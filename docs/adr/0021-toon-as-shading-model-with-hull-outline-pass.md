@@ -27,4 +27,5 @@
 - 每个 Material Pass 可以声明自己要求的可选 Shading Model 函数和参加谓词，Material Table 头部按谓词的结果记录这个 Material 在这个 Pass 里落入哪个 Draw Bucket，不参加的记为空。
 - Hull Outline 会写 `icicle.sceneDepth`，所以这张图的含义是"不透明几何加描边之后的深度"。Screen-space Line 要跳过已经有 Hull Outline 的实例，否则会出双线。描边像素在 `icicle.sceneId` 里属于被描边的实体，点在描边上能拾取到角色。
 - 剔除不为描边放大包围球。实例整个在视锥外、只有外壳伸进画面边缘时，那几个像素的描边会缺失，这个代价可以接受。
+- Shading Model 可以在 TS 里给出 `outlineReach`，即 `outline_extent` 在米和屏幕高度两种度量下各自的上界。Highlight 用它加上 Mesh 的 AABB，把描边 pass 限定在屏幕上的一块范围里。实现了 `outline_extent` 却没给 `outlineReach` 的 Shading Model，它的 Hull Outline 视为可能伸到屏幕上任何地方。
 - 半透明的 toon 等 `icicle.transparent` 落地后再做：`transparentWithZWrite` 成为 Render State 的 `depthWrite` 取值；`renderQueueOffsetNumber` 是 Material 头部里的一个数值，作为排序的第一键，不进 Draw Bucket 键。

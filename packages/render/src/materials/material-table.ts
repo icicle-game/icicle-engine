@@ -4,7 +4,7 @@ import { uploadWords } from "../storage-words.ts";
 import type { Material } from "./material.ts";
 import { drawBucket, type MaterialPass } from "./material-pass.ts";
 import { baseOf, texture } from "./material-schema.ts";
-import type { ShadingModel } from "./shading-model.ts";
+import type { OutlineReach, ShadingModel } from "./shading-model.ts";
 
 export interface MaterialTableOptions {
   readonly models: Iterable<ShadingModel>;
@@ -98,6 +98,19 @@ export class MaterialTable {
   takesPart(material: Material): boolean {
     const model = this.#models.get(material.shadingModel);
     return !!model && this.#passes.some((pass) => drawBucket(pass, model, material) !== undefined);
+  }
+
+  /**
+   * How far the Hull Outline of the Material in `slot` reaches past its Mesh: nowhere when no
+   * Material Pass requiring `outline_extent` draws it; undefined when that reach is unknown.
+   */
+  outlineReach(slot: number): OutlineReach | undefined {
+    const entry = this.#slots[slot];
+    if (!entry) return undefined;
+    const outlined = this.#passes.some(
+      (pass, i) => pass.requires?.includes("outline_extent") && entry.buckets[i] !== noDrawBucket,
+    );
+    return outlined ? entry.model.outlineReach?.(entry.material.params) : { world: 0, screen: 0 };
   }
 
   /** Stores a Material and returns its slot, which stays the same until `remove`. */

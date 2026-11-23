@@ -116,6 +116,7 @@ export {
 } from "./materials/material-table.ts";
 export {
   defineShadingModel,
+  type OutlineReach,
   type ShadingModel,
   ShadingModelKind,
   type ShadingModelOptions,

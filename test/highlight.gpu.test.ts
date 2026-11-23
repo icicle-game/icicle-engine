@@ -18,11 +18,16 @@ import { ImportersPlugin } from "@icicle-engine/importers";
 import {
   camera2d,
   camera3d,
+  MeshRenderer,
   RenderFeatureKind,
   RenderPlugin,
   RenderPlugins,
+  type ShadingModel,
+  ShadingModelKind,
   Sorting,
   Sprite,
+  ToonPlugin,
+  toonShadingModel,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { cubeGlb } from "./cube-glb.ts";
@@ -208,4 +213,122 @@ test("a Plugin that disables icicle.highlight through the Registry turns the out
   expect(changed(plain, await shot())).toEqual([]);
   expect((await features()).has("icicle.highlight")).toBe(false);
   await app.dispose();
+});
+
+const toon = (mode: string, width: number) =>
+  JSON.stringify({
+    shadingModel: "icicle.toon@1",
+    params: {
+      baseColorFactor: [0.3, 0.6, 0.9, 1],
+      outlineWidthMode: mode,
+      outlineWidthFactor: width,
+      outlineColorFactor: [0.1, 0.05, 0.02],
+    },
+  });
+
+/**
+ * A 160x96 View of cubes from 3 m, `icicle.toon` swapped for `model` when given: a small toon cube
+ * top left, toon cubes Hull Outlined in meters and in screen heights, a PBR cube half past the
+ * right edge, and a PBR bar reaching from behind the camera into view at the bottom.
+ */
+async function cubes(model?: ShadingModel) {
+  const images = new Map<string, RgbaImage>();
+  const files = {
+    "cube.glb": await cubeGlb(),
+    "meters.material.json": toon("worldCoordinates", 0.2),
+    "heights.material.json": toon("screenCoordinates", 0.06),
+  };
+  const Scene = definePlugin({
+    name: "acme",
+    requires: [RenderPlugins, ToonPlugin],
+    build(app) {
+      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
+      if (model) app.replace(ShadingModelKind, "icicle.toon", model);
+    },
+  });
+  const app = createApp({
+    plugins: [InspectionPlugin, ImportersPlugin, Scene],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      writeImage: async (path, image) => void images.set(path, image),
+    },
+    configure: { "icicle.render": { width: 160, height: 96 } },
+  });
+  await app.start();
+  const { world, assets } = app;
+  type Vec3 = [number, number, number];
+  const cube = (material: string | undefined, translation: Vec3, scale: Vec3) =>
+    world.spawn(
+      [
+        MeshRenderer,
+        {
+          mesh: assets.load("icicle.mesh:cube.glb#mesh/Cube"),
+          material: material ? assets.load(`icicle.material:${material}.material.json`) : 0,
+        },
+      ],
+      [Transform, { translation, scale }],
+    );
+  const cubes = {
+    corner: cube("meters", [-1.7, 0.95, 0], [0.2, 0.2, 0.2]),
+    meters: cube("meters", [-0.7, -0.3, 0], [0.5, 0.5, 0.5]),
+    heights: cube("heights", [0.5, 0.45, 0], [0.4, 0.4, 0.4]),
+    offscreen: cube(undefined, [2.1, -0.5, 0], [0.6, 0.6, 0.6]),
+    behind: cube(undefined, [0.9, -1, 1.5], [0.1, 0.1, 5]),
+  };
+  world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
+    Transform,
+    { translation: [0, 0, 3] },
+  ]);
+  await assets.settled();
+  app.step(1 / 60);
+  const client = createInspectionClient(serveInspection(app));
+  const shot = async () => {
+    const { path } = await client.call("render.screenshot", {});
+    return images.get(path) as RgbaImage;
+  };
+  const plain = await shot();
+  /** The pixels the Highlight of `entities` changes. */
+  const outline = async (entities: number[]) => {
+    await client.call("render.set_highlight", { entities, color: [1, 0, 1, 1] });
+    return changed(plain, await shot());
+  };
+  return { app, cubes, outline };
+}
+
+test("a Mesh highlighted alone, Hull Outlined, past the viewport's edge or reaching behind the camera, is outlined just as over the whole viewport", async () => {
+  const bounded = await cubes();
+  // Without outlineReach a toon Hull Outline may reach anywhere, so highlighting the corner cube
+  // looks for the outline over the whole viewport.
+  const { outlineReach: _, ...unbounded } = toonShadingModel;
+  const anywhere = await cubes(unbounded);
+  const { corner } = anywhere.cubes;
+  const cornerOnly = new Set(await anywhere.outline([corner]));
+  expect(cornerOnly.size).toBeGreaterThan(10);
+  for (const name of ["meters", "heights", "offscreen", "behind"] as const) {
+    const alone = await bounded.outline([bounded.cubes[name]]);
+    const whole = await anywhere.outline([anywhere.cubes[name], corner]);
+    expect(alone.length, name).toBeGreaterThan(10);
+    expect(alone, name).toEqual(whole.filter((i) => !cornerOnly.has(i)));
+  }
+  await bounded.app.dispose();
+  await anywhere.app.dispose();
+});
+
+test("the Highlight of a Mesh looks for its outline only as far as its Shading Model's outlineReach says the Hull Outline reaches", async () => {
+  const declared = await cubes();
+  const understated = await cubes({
+    ...toonShadingModel,
+    outlineReach: () => ({ world: 0, screen: 0 }),
+  });
+  const full = await declared.outline([declared.cubes.meters]);
+  const cut = await understated.outline([understated.cubes.meters]);
+  // Cut short at the cube's own bounds: the outline around the outer edge of the hull is missing.
+  expect(cut.length).toBeLessThan(full.length);
+  expect(cut.filter((i) => !full.includes(i))).toEqual([]);
+  await declared.app.dispose();
+  await understated.app.dispose();
 });
