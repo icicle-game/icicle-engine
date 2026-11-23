@@ -260,6 +260,27 @@ export interface InspectionMethods {
     /** `generation` is the release's, which asset.changes reports once it takes effect. */
     result: { handle: number; generation: number };
   };
+  "asset.referrers": {
+    /** A requested Asset's reference string. */
+    params: { ref: string };
+    /**
+     * Entities in ascending order, each field holding the Asset, array items and Scene Instance
+     * subtrees included; then Resource fields; then the Assets whose data loaded it.
+     */
+    result: {
+      referrers: (
+        | { entity: number; sceneId?: string | undefined; component: string; field: string }
+        | { resource: string; field: string }
+        | { asset: string }
+      )[];
+    };
+  };
+  "asset.unreferenced": {
+    /** An Asset Kind; every kind by default. */
+    params: { kind?: string | undefined };
+    /** The reference strings of the ready Assets nothing refers to, sorted. */
+    result: { refs: string[] };
+  };
   "asset.write": {
     /** A file's Asset Path, and its contents: JSON, written indented, or base64 bytes. */
     params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };

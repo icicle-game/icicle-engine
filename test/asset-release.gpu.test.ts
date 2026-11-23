@@ -163,7 +163,7 @@ test("a Mesh loaded after another is released reuses its Geometry Pool ranges, a
   await app.dispose();
 });
 
-test("a Texture released while a Material and a Sprite still sample it samples as white, with a warn log counting the Entities that refer to it", async () => {
+test("a Texture released while a Material and a Sprite still sample it samples as white, with a warn log counting its referrers", async () => {
   const { app, shot, settle } = await start();
   const { world, assets } = app;
   const red = assets.load("icicle.texture:red.tex");
@@ -209,8 +209,8 @@ test("a Texture released while a Material and a Sprite still sample it samples a
   expect(warnings.map((r) => [r.source, r.msg, r.data])).toEqual([
     [
       "icicle.assetResidency",
-      "icicle.texture:red.tex was released while 1 Entity refers to it.",
-      { ref: "icicle.texture:red.tex", referrers: 1 },
+      "icicle.texture:red.tex was released while it still has 2 referrers.",
+      { ref: "icicle.texture:red.tex", referrers: 2 },
     ],
   ]);
   await app.dispose();

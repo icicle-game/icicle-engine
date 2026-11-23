@@ -18,6 +18,12 @@ export {
   memoryAssetSource,
   parseAssetRef,
 } from "./asset.ts";
+export {
+  type AssetReferrer,
+  assetReferences,
+  assetReferrers,
+  unreferencedAssets,
+} from "./asset-referrers.ts";
 export { changeFeed } from "./change-feed.ts";
 export type { Commands } from "./commands.ts";
 export {

@@ -1,5 +1,6 @@
 import type { App } from "./app.ts";
 import { type AssetStore, AssetsResource, assetPath, parseAssetRef } from "./asset.ts";
+import { assetReferrers, unreferencedAssets } from "./asset-referrers.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import { IcicleError, type InspectionMethods, type JsonValue } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
@@ -31,6 +32,20 @@ function filePath(given: string): string {
   return path;
 }
 
+/** The Handle of a requested Asset, failing with icicle.unknown_name for a reference none has. */
+function requested(app: App, ref: string): number {
+  const store = storeOf(app);
+  const refs = store.refs();
+  const handle = refs.indexOf(param("ref", () => store.canonical(ref))) + 1;
+  if (handle === 0) {
+    throw new IcicleError("icicle.unknown_name", `No Asset "${ref}" has been requested.`, {
+      candidates: closest(ref, refs),
+      hint: "Loading it, or setting an asset field to it, requests it.",
+    });
+  }
+  return handle;
+}
+
 export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.list",
@@ -60,18 +75,41 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       warnings: schema.optional(schema.array(schema.string())),
     }),
     handle({ ref }, app) {
-      const store = storeOf(app);
-      const refs = store.refs();
-      const handle = refs.indexOf(param("ref", () => store.canonical(ref))) + 1;
-      if (handle === 0) {
-        throw new IcicleError("icicle.unknown_name", `No Asset "${ref}" has been requested.`, {
-          candidates: closest(ref, refs),
-          hint: "Loading it, or setting an asset field to it, requests it.",
-        });
-      }
-      return { handle, ...store.info(handle) };
+      const handle = requested(app, ref);
+      return { handle, ...storeOf(app).info(handle) };
     },
   } satisfies InspectionMethod<Params<"asset.info">, Result<"asset.info">>,
+  {
+    id: "asset.referrers",
+    summary:
+      "Lists what refers to a requested Asset: Entity fields, Scene Instance subtrees included, Resource fields, and the Assets whose data loaded it.",
+    effect: "read",
+    params: schema.object({ ref: schema.string() }),
+    result: schema.object({
+      referrers: schema.array(
+        schema.union(
+          schema.object({
+            entity: schema.integer(),
+            sceneId: schema.optional(schema.string()),
+            component: schema.string(),
+            field: schema.string(),
+          }),
+          schema.object({ resource: schema.string(), field: schema.string() }),
+          schema.object({ asset: schema.string() }),
+        ),
+      ),
+    }),
+    handle: ({ ref }, app) => ({ referrers: assetReferrers(app.world, requested(app, ref)) }),
+  } satisfies InspectionMethod<Params<"asset.referrers">, Result<"asset.referrers">>,
+  {
+    id: "asset.unreferenced",
+    summary:
+      "Lists, sorted, the ready Assets nothing refers to, of one Asset Kind if given; releasing them leaves no referrer without its Asset.",
+    effect: "read",
+    params: schema.object({ kind: schema.optional(schema.string()) }),
+    result: schema.object({ refs: schema.array(schema.string()) }),
+    handle: ({ kind }, app) => ({ refs: unreferencedAssets(app.world, kind) }),
+  } satisfies InspectionMethod<Params<"asset.unreferenced">, Result<"asset.unreferenced">>,
   {
     id: "asset.changes",
     summary:
