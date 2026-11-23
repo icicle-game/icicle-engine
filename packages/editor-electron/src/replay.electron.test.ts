@@ -266,7 +266,7 @@ async function editorSession(): Promise<void> {
 
   // Run, Pause, Step, Resume, Stop.
   await toolbarButton("Run").click();
-  await expect.poll(playApp, { timeout: 10_000 }).toMatchObject({ status: "running" });
+  await expect.poll(playApp).toMatchObject({ status: "running" });
   await toolbarButton("Pause").click();
   await expect.poll(playApp).toMatchObject({ status: "paused" });
   const frameOfPlay = async () =>
@@ -281,7 +281,8 @@ async function editorSession(): Promise<void> {
 }
 
 test("every call the Editor made, replayed through the Relay to a fresh Edit App, gives the same World Hash", async () => {
-  await expect.poll(() => treeRow("camera").count(), { timeout: 30_000 }).toBe(1);
+  // The Editor starts here, as long as the hooks may take to: Electron, then its first App Worker.
+  await expect.poll(() => treeRow("camera").count(), { timeout: 60_000 }).toBe(1);
   await expect.poll(announced).toContain("edit");
   const start = await worldHash();
   await editorSession();

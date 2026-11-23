@@ -31,12 +31,11 @@ async function relayCall(path: string, method: string, params: object = {}): Pro
   return result;
 }
 
-/** Waits until the page has announced the App `appId` to the Relay. */
+/** Waits, for as long as the hook may take, until the page has announced the App `appId` to the Relay. */
 async function untilAnnounced(appId: string): Promise<void> {
-  for (let tries = 0; ; tries++) {
+  for (;;) {
     const listed = (await (await fetch(`${base}/__icicle/apps`)).json()) as { appId: string }[];
     if (listed.some((l) => l.appId === appId)) return;
-    if (tries === 300) throw new Error(`The Editor never announced "${appId}".`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
@@ -113,7 +112,7 @@ const leftQuarter = async () => {
 
 test("the viewport shows the frame the Edit App presents", async () => {
   // The compositor may show the canvas a few frames after the App first presents to it.
-  await expect.poll(leftQuarter, { timeout: 10_000 }).toEqual([255, 0, 255]);
+  await expect.poll(leftQuarter).toEqual([255, 0, 255]);
 });
 
 /** An Entity's Components as an agent reads them through the Relay. */
@@ -457,10 +456,7 @@ describe("the viewport", () => {
       .poll(() => page.locator("[data-panel=inspector] h2").textContent())
       .toBe("Inspector · tile");
 
-    // Each try reads a screenshot back, which takes up to 0.8 s on SwiftShader.
-    await expect
-      .poll(async () => (await outline()).length, { timeout: 10_000 })
-      .toBeGreaterThan(100);
+    await expect.poll(async () => (await outline()).length).toBeGreaterThan(100);
     // Every outline pixel is just outside the Sprite's edge.
     const [left = 0, top = 0] = land(view, [1, 1, 0]).pixel;
     const [right = 0, bottom = 0] = land(view, [3, -1, 0]).pixel;
@@ -635,8 +631,8 @@ describe("the viewport", () => {
     });
     await expect.poll(async () => (await sizes()).panel).not.toEqual(before.panel);
     const { panel } = await sizes();
-    // The resize waits for the panel to settle, then takes a Step, which is slow on a CPU adapter.
-    await expect.poll(async () => (await sizes()).window, { timeout: 20_000 }).toEqual(panel);
+    // The resize waits for the panel to settle, then takes a Step.
+    await expect.poll(async () => (await sizes()).window).toEqual(panel);
   });
 });
 
@@ -789,8 +785,8 @@ test("array Import Settings gain, change and lose items in the form; edits of di
     "slices[1].rect[2]": "2",
     "slices[1].rect[3]": "4",
   });
-  // Each change is imported again before the next is written, so they take a while.
-  await expect.poll(written, { timeout: 10_000 }).toEqual({
+  // Each change is imported again before the next is written.
+  await expect.poll(written).toEqual({
     colorSpace: "srgb",
     pixelsPerUnit: 100,
     anchor: [0.5, 0.5],
@@ -801,16 +797,14 @@ test("array Import Settings gain, change and lose items in the form; edits of di
     ],
   });
   // The browser shows the import of the new settings.
-  await expect
-    .poll(() => fileAsset("sprites/crate.png#frame/right").count(), { timeout: 10_000 })
-    .toBe(1);
+  await expect.poll(() => fileAsset("sprites/crate.png#frame/right").count()).toBe(1);
 
   await button("Remove slices[0]").click();
   await expect
-    .poll(async () => (await written()).slices, { timeout: 10_000 })
+    .poll(async () => (await written()).slices)
     .toEqual([{ name: "right", rect: [2, 0, 2, 4] }]);
   await button("Remove nineSlice").click();
-  await expect.poll(async () => "nineSlice" in (await written()), { timeout: 10_000 }).toBe(false);
+  await expect.poll(async () => "nineSlice" in (await written())).toBe(false);
 });
 
 test("a glTF shows its Import Settings and Assets; one dragged onto a field loads, and a setting changed imports it again", async () => {
@@ -907,10 +901,9 @@ test("Run plays the Edit World in a Play App where a rigid body falls while the 
   const before = await relayCall(editRpc, "world.hash");
 
   await toolbarButton("Run").click();
-  // On SwiftShader the Play App starts in 2–5 s.
-  await expect.poll(frameOfPlay, { timeout: 20_000 }).toBeGreaterThanOrEqual(30);
+  await expect.poll(frameOfPlay).toBeGreaterThanOrEqual(30);
   const rendered = await framesOfEdit();
-  await expect.poll(frameOfPlay, { timeout: 20_000 }).toBeGreaterThanOrEqual(60);
+  await expect.poll(frameOfPlay).toBeGreaterThanOrEqual(60);
   expect(await framesOfEdit()).toBe(rendered);
   const { components } = (await relayCall(playRpc, "world.get_components", { entity: "box" })) as {
     components: Record<string, { translation: number[] }>;
@@ -952,7 +945,7 @@ test("Stop ends a Play App stuck in a Step within 2 s", async () => {
       ),
       new Promise((resolve) => setTimeout(resolve, 1_000, true)),
     ]);
-  await expect.poll(unanswered, { timeout: 15_000 }).toBe(true);
+  await expect.poll(unanswered).toBe(true);
   const start = Date.now();
   await toolbarButton("Stop").click();
   await untilStopped();
@@ -973,9 +966,7 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   const { generation } = await editApp();
 
   await writeVersion("export const version = 2;\n");
-  await expect
-    .poll(async () => (await editApp()).generation, { timeout: 10_000 })
-    .toBe(generation + 1);
+  await expect.poll(async () => (await editApp()).generation).toBe(generation + 1);
   expect(await relayCall(editRpc, "fixture.version")).toBe(2);
   expect(await relayCall(editRpc, "world.hash")).toEqual(before);
   // The Editor shows the new build's Change Feed, and the Selection is the same Scene Id there.
@@ -988,7 +979,7 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   expect(await inspected("icicle.Transform").count()).toBe(1);
   // The Editor sends its render-side state to the new build.
   await expect.poll(windowView).toEqual(camera);
-  await expect.poll(presenting, { timeout: 10_000 }).toBe(true);
+  await expect.poll(presenting).toBe(true);
 });
 
 test("when the changed Game throws, the old Edit App runs on and the viewport shows the error", async () => {
@@ -996,13 +987,13 @@ test("when the changed Game throws, the old Edit App runs on and the viewport sh
   const error = page.locator("[data-panel=viewport] [role=alert]");
 
   await writeVersion('export const version = 0;\nthrow new Error("broken build");\n');
-  await expect.poll(() => error.textContent(), { timeout: 10_000 }).toContain("broken build");
+  await expect.poll(() => error.textContent()).toContain("broken build");
   expect(await editApp()).toMatchObject({ generation, status: "running" });
   expect(await relayCall(editRpc, "fixture.version")).toBe(2);
   expect(await presenting()).toBe(true);
 
   await writeVersion("export const version = 3;\n");
-  await expect.poll(() => error.count(), { timeout: 10_000 }).toBe(0);
+  await expect.poll(() => error.count()).toBe(0);
   expect(await editApp()).toMatchObject({ generation: generation + 1 });
 });
 
@@ -1015,11 +1006,8 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
   const before = await worldHash();
   // The Scene saved last was the file saved as, so its recovery Scene is named after that file.
   await expect
-    .poll(
-      () => readFile(`${project}/.icicle/editor/recovery/saved.scene.json`, "utf8").catch(() => ""),
-      {
-        timeout: 10_000,
-      },
+    .poll(() =>
+      readFile(`${project}/.icicle/editor/recovery/saved.scene.json`, "utf8").catch(() => ""),
     )
     .toContain("survivor");
 
@@ -1036,9 +1024,7 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
       script,
     );
   await expect
-    .poll(() => inPage(`document.querySelector("[data-panel=status]")?.textContent`), {
-      timeout: 10_000,
-    })
+    .poll(() => inPage(`document.querySelector("[data-panel=status]")?.textContent`))
     .toContain("edit · running");
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));
