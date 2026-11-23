@@ -1,5 +1,6 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
   type AppOptions,
@@ -57,11 +58,23 @@ function integer(flag: string, text: string | undefined): number | undefined {
   return Number(text);
 }
 
-/** `--executor` and `--threads`; more than one thread asks for the Parallel Executor unless `--executor` says otherwise. */
+/**
+ * `--executor` and `--threads`; more than one thread asks for the Parallel Executor unless
+ * `--executor` says otherwise. `<module>#<export>` names a third-party ExecutorFactory, the module
+ * by its path from the working directory.
+ */
 function executorFlags(values: { executor?: string; threads?: string }) {
   const workers = integer("threads", values.threads);
   if (workers === 0) throw usage("--threads must be at least 1.");
-  const executor = oneOf("executor", values.executor, ["auto", "single", "parallel"]);
+  const given = values.executor;
+  const [, path, name] = /^(.+)#([^#]+)$/.exec(given ?? "") ?? [];
+  const builtIn = given === "auto" || given === "single" || given === "parallel";
+  if (given !== undefined && !builtIn && !(path && name))
+    throw usage(`--executor must be auto, single, parallel or <module>#<export>, not "${given}".`);
+  const executor: AppInputs["executor"] =
+    path && name
+      ? { module: pathToFileURL(resolve(path)).href, export: name }
+      : (given as "auto" | "single" | "parallel" | undefined);
   return {
     executor: executor ?? (workers !== undefined && workers > 1 ? "parallel" : undefined),
     workers,
