@@ -32,6 +32,7 @@ function fakeSession() {
   const log: string[] = [];
   const created: FakeTexture[] = [];
   const createdBuffers: { label: string; size: number; usage: number }[] = [];
+  const renderPasses: GPURenderPassDescriptor[] = [];
   const passEncoder = (label: string) => ({
     draw: () => log.push(`draw in ${label}`),
     dispatchWorkgroups: () => log.push(`dispatch in ${label}`),
@@ -47,6 +48,7 @@ function fakeSession() {
   };
   const encoder = {
     beginRenderPass(d: GPURenderPassDescriptor) {
+      renderPasses.push(d);
       const attachments = [...d.colorAttachments, d.depthStencilAttachment]
         .filter((a) => a != null)
         .map(attachment);
@@ -81,7 +83,7 @@ function fakeSession() {
       return buffer;
     },
   } as unknown as GpuSession;
-  return { session, log, created, createdBuffers };
+  return { session, log, created, createdBuffers, renderPasses };
 }
 
 function fakeTexture(
@@ -541,6 +543,24 @@ test("the structure hash ignores which GPU objects are imported and changes with
   graph.render([view(["test.scene", "acme.overlay"])]);
   expect(graph.snapshot().hash).not.toBe(first);
   expect(first).toMatch(/^[0-9a-f]{8}$/);
+});
+
+test("a View with a clear value clears its target in its first pass; its later passes and later Views load it", () => {
+  const { session, log, renderPasses } = fakeSession();
+  const graph = createRenderGraph(session, {
+    features: [drawing("test.under"), drawing("test.over")],
+  });
+  const target = canvas();
+  graph.render([
+    { ...view(["test.under", "test.over"], target), id: "a", clear: [0, 0, 0, 0] },
+    { ...view(["test.under"], target), id: "b" },
+  ]);
+  expect(log.filter((l) => l.startsWith("render"))).toEqual([
+    "render a/test.under [canvas clear/store]",
+    "render a/test.over [canvas load/store]",
+    "render b/test.under [canvas load/store]",
+  ]);
+  expect([...(renderPasses[0]?.colorAttachments ?? [])][0]?.clearValue).toEqual([0, 0, 0, 0]);
 });
 
 test("the Graph Snapshot lists the Views a View tied with in order, and only when it tied", () => {
