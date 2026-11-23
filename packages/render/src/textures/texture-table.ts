@@ -42,8 +42,8 @@ const wholePage: UvRect = { x: 0, y: 0, width: 1, height: 1 };
  */
 export class TextureTable {
   readonly #handles = new Map<string, number>();
-  readonly #unplaced: TextureTableEntry | undefined;
-  readonly #sizes: (readonly [number, number] | undefined)[] = [];
+  #unplaced: TextureTableEntry | undefined;
+  readonly #entries: (TextureTableEntry | undefined)[] = [];
   // Rows of handle 0, which means no texture.
   #words = new Uint32Array(4 * rows);
   #dirty = true;
@@ -70,18 +70,28 @@ export class TextureTable {
   }
 
   /** Points the texture's handle at where its pixels now live. */
-  place(ref: string, { group, layer, sampler, rect = wholePage, size }: TextureTableEntry): void {
+  place(ref: string, entry: TextureTableEntry): void {
+    const { group, layer, sampler, rect = wholePage } = entry;
     const handle = this.handleOf(ref);
     const at = 4 * rows * handle;
     this.#words.set([group, layer, samplerKinds.indexOf(sampler), 0], at);
     new Float32Array(this.#words.buffer).set([rect.x, rect.y, rect.width, rect.height], at + 4);
-    this.#sizes[handle] = size;
+    this.#entries[handle] = entry;
     this.#dirty = true;
+  }
+
+  /** Points every handle placed at a key of `moves`, and textures not placed yet, at its value. */
+  move(moves: ReadonlyMap<TextureTableEntry, TextureTableEntry>): void {
+    if (this.#unplaced) this.#unplaced = moves.get(this.#unplaced) ?? this.#unplaced;
+    for (const [ref, handle] of this.#handles) {
+      const to = moves.get(this.#entries[handle] as TextureTableEntry);
+      if (to) this.place(ref, to);
+    }
   }
 
   /** The size in meters of the texture a handle points at; zero when it has none. */
   sizeOf(handle: number): readonly [number, number] {
-    return this.#sizes[handle] ?? [0, 0];
+    return this.#entries[handle]?.size ?? [0, 0];
   }
 
   /** Writes changed entries to the GPU; the returned buffer replaces the previous one when it grows. */

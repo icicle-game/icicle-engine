@@ -26,7 +26,7 @@ import { MaterialTable } from "../materials/material-table.ts";
 import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
-import { readInstances } from "../test/decode.ts";
+import { readInstances, readWords } from "../test/decode.ts";
 import { sampleAll } from "../test/sample-textures.ts";
 import { encodeBakedTexture } from "../textures/baked-texture.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
@@ -48,7 +48,7 @@ import {
 import { Path2d } from "./path-2d-plugin.ts";
 import { Renderer } from "./render-plugin.ts";
 import { RenderPlugins } from "./render-plugins.ts";
-import { SpritePool } from "./sprites.ts";
+import { Sprite, SpritePool } from "./sprites.ts";
 
 const host: Host = {
   sharedMemory: false,
@@ -487,6 +487,111 @@ test("a Texture past the device's layer limit is not resident and samples as mag
     [255, 255, 255, 255],
     [255, 0, 255, 255],
   ]);
+  await app.dispose();
+});
+
+/** A 1022×509 atlas image whose pixels tell where they are and which image they belong to. */
+function patterned(id: number): Uint8Array {
+  const [width, height] = [1022, 509];
+  const pixels = new Uint8Array(4 * width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      pixels.set([x % 251, y % 251, 20 + 25 * id, 255], 4 * (y * width + x));
+    }
+  }
+  return encodeBakedTexture({
+    colorSpace: "srgb",
+    usage: "atlas",
+    sampler: "nearest-clamp",
+    sourceSize: [width, height],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width,
+    height,
+    levels: [pixels],
+  });
+}
+
+test("an atlas page whose released images left room takes as many of their size by repacking, without growing, and every Texture Handle and Sprite samples the same pixels", async () => {
+  // With 1-pixel borders, 8 images of 1024×511 fill the 2048 page below the white placeholder's 3-pixel shelf.
+  const refs = Array.from({ length: 8 }, (_, i) => {
+    files[`a${i}.tex`] = patterned(i);
+    return `icicle.texture:a${i}.tex`;
+  });
+  // Each image of the second batch repeats the pixels of one released.
+  const released = [0, 2, 4, 6];
+  const kept = [1, 3, 5, 7];
+  const later = released.map((i) => {
+    files[`b${i}.tex`] = patterned(i);
+    return `icicle.texture:b${i}.tex`;
+  });
+  const unready = "icicle.texture:unready.tex";
+  const app = await start([RenderPlugins]);
+  const { session, pages, textures } = app.world.resource(Renderer) as Renderer;
+  const handles = refs.map((ref) => app.assets.load(ref));
+  // Zero-sized, so their records hold their textures' sizes too.
+  for (const i of kept) {
+    app.world.spawn([Sprite, { texture: handles[i] as number }], [Transform, {}]);
+  }
+  await app.assets.settled();
+  app.step(0);
+  const atlas = 8;
+  expect(pages.stats()[atlas]?.layers).toEqual({ used: 1, capacity: 1 });
+
+  // Texel centers of each image's top-left border, top-left and bottom-right corners, bottom-right border, and middle.
+  const [w, h] = [1022, 509];
+  const uvs = [
+    [-0.5 / w, -0.5 / h],
+    [0.5 / w, 0.5 / h],
+    [1 - 0.5 / w, 1 - 0.5 / h],
+    [1 + 0.5 / w, 1 + 0.5 / h],
+    [0.5, 0.5],
+  ] as const;
+  const sample = (of: readonly string[]) =>
+    sampleAll(
+      session,
+      pages,
+      textures,
+      of.flatMap((ref) => uvs.map(([u, v]) => [textures.handleOf(ref), u, v] as const)),
+      1,
+    );
+  const pool = app.world.resource(SpritePool) as SpritePool;
+  const records = () => readWords(session, pool.upload(session).records, pool.records.length);
+  const textureHandles = () => [...refs, unready].map((ref) => textures.handleOf(ref));
+  const handlesBefore = textureHandles();
+  const before = await sample([...refs, unready]);
+  const recordsBefore = await records();
+
+  for (const i of released) app.assets.release(refs[i] as string);
+  app.step(0);
+  for (const ref of later) app.assets.load(ref);
+  await app.assets.settled();
+  app.step(0);
+
+  expect(pages.stats()[atlas]?.layers).toEqual({ used: 1, capacity: 1 });
+  expect(pages.groups[atlas]?.depthOrArrayLayers).toBe(1);
+  expect(pages.holes(atlas)).toEqual([]);
+  const keptRefs = kept.map((i) => refs[i] as string);
+  const after = await sample([...keptRefs, ...later, unready, "icicle.texture:newer.tex"]);
+  const of = (samples: number[][], image: number) => samples.slice(5 * image, 5 * image + 5);
+  expect(after.slice(0, 45)).toEqual([...kept, ...released, 8].flatMap((i) => of(before, i)));
+  for (let i = 0; i < 8; i++) {
+    const [border, corner, far, farBorder] = of(after, i);
+    expect([border, farBorder]).toEqual([corner, far]);
+  }
+  // Textures not loaded yet sample as the white placeholder wherever it moved, whether asked for before the repack or after.
+  const white = uvs.map(() => [255, 255, 255, 255]);
+  expect([of(after, 8), of(after, 9)]).toEqual([white, white]);
+  expect(textureHandles()).toEqual(handlesBefore);
+  expect(await records()).toEqual(recordsBefore);
+
+  // Tallest first, then in the order they were added: the first kept image now starts the page.
+  const first = handles[1] as number;
+  expect(app.assets.get(first)).toMatchObject({ layer: 0, rect: { x: 1 / 2048, y: 1 / 2048 } });
+  app.assets.release(keptRefs[0] as string);
+  app.step(0);
+  expect(pages.holes(atlas)).toEqual([{ layer: 0, x: 0, y: 0, width: 1024, height: 511 }]);
+  expect((await sample([keptRefs[0] as string]))[4]).toEqual([255, 255, 255, 255]);
   await app.dispose();
 });
 

@@ -236,7 +236,7 @@ test("a page group grows only as far as its Residency Budget holds, then throws 
   session.device.destroy();
 });
 
-test("removing an atlas image records its region with its border as a hole of its page, which later images do not take yet", async () => {
+test("removing an atlas image records its region with its border as a hole of its page, which a full page reclaims by repacking its images before it grows", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pages = new TexturePages(session, {
     groups: [{ format: "rgba8unorm", size: 8, layers: 1, usage: "atlas" }],
@@ -246,12 +246,19 @@ test("removing an atlas image records its region with its border as a hole of it
   const image = () => baked("atlas", "nearest-clamp", [4, 2], () => [9, 9, 9, 255]);
   // Each takes 6×4 with its 1-pixel border: one shelf at the top of the page, one below it.
   const top = pages.add(image());
-  pages.add(image());
+  const bottom = pages.add(image());
   expect(pages.holes(0)).toEqual([]);
 
   pages.remove(top);
   expect(pages.holes(0)).toEqual([{ layer: 0, x: 0, y: 0, width: 6, height: 4 }]);
-  // The page is full, so the next image opens a second layer rather than taking the hole.
-  expect(pages.add(image()).layer).toBe(1);
+  const repacks: Map<unknown, unknown>[] = [];
+  pages.onRepack = (moves) => repacks.push(new Map(moves));
+  // The page is full, so its images repack before it grows: the bottom one moves to the top.
+  const next = pages.add(image());
+  const moved = { ...bottom, rect: { ...bottom.rect, y: 1 / 8 } };
+  expect(repacks).toEqual([new Map([[bottom, moved]])]);
+  expect(next).toMatchObject({ layer: 0, rect: { x: 1 / 8, y: 5 / 8 } });
+  expect(pages.holes(0)).toEqual([]);
+  expect(pages.groups[0]?.depthOrArrayLayers).toBe(1);
   session.device.destroy();
 });
