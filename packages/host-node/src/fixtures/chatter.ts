@@ -13,9 +13,13 @@ import {
   u32,
 } from "@icicle-engine/core";
 
-/** Each Slice of `chatter.voices` logs its first `n` and its count; an Entity with `n` = `FAIL` makes it log that and throw. */
+/**
+ * Each Slice of `chatter.voices` logs its first `n` and its count; an Entity with `n` = `FAIL`
+ * makes it log that and throw, one with `n` = `SLOW` makes it sleep 300 ms first.
+ */
 export const Voice: Component<{ n: Field<number> }> = component("chatter.Voice", 1, { n: u32 });
 export const FAIL = 1_000_000;
+export const SLOW = 2_000_000;
 
 const say = (id: string) =>
   system(id, { log: logger() }, ({ log }) => {
@@ -34,6 +38,7 @@ const voices = system(
         log.error("failing");
         throw new Error(`voice ${v.n} failed`);
       }
+      if (v.n === SLOW) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
       first ??= v.n;
       count++;
     });

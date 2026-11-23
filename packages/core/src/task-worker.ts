@@ -2,7 +2,7 @@ import { assemble, makeRegistryReport } from "./app.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
-import { type BoundParams, bindParams } from "./system.ts";
+import { type BoundParams, bindParams, type LogRecords } from "./system.ts";
 import {
   encodeRecord,
   FAILED,
@@ -13,6 +13,7 @@ import {
   RESULT_HEADER_BYTES,
   type RunMessage,
   type SliceResult,
+  type TaskFailure,
   taskWorkerDied,
 } from "./task-pool.ts";
 import { createWorld, type WorldData } from "./world.ts";
@@ -106,9 +107,20 @@ async function rebuild(
 
 const encoder = new TextEncoder();
 
+/** A failed task's result; log data JSON cannot encode drops the records rather than the result. */
+function failed(error: string, logs: readonly LogRecords[]): string {
+  try {
+    return JSON.stringify({ error, logs } satisfies TaskFailure, numberReplacer);
+  } catch {
+    return JSON.stringify({ error, logs: [] } satisfies TaskFailure);
+  }
+}
+
 function run(s: Served, m: RunMessage): void {
   let status = OK;
   let text: string;
+  /** This task's log records by Slice, the one that threw included. */
+  let logs: readonly LogRecords[] = [];
   try {
     if (m.layout) {
       s.pages.push(...(m.pages ?? []));
@@ -130,6 +142,7 @@ function run(s: Served, m: RunMessage): void {
     }
     const { params, written } = bound;
     const slices = params.resume(m.lastRuns, m.windows);
+    logs = params.logs;
     const out: SliceResult[] = [];
     const runOne = (slice?: Slice) => {
       const before = params.commands.length;
@@ -151,14 +164,17 @@ function run(s: Served, m: RunMessage): void {
   } catch (e) {
     status = FAILED;
     // Anything thrown, not only an Error: a throw from here would leave the App Thread waiting forever.
-    text = e instanceof Error ? e.message : String(e);
+    text = failed(e instanceof Error ? e.message : String(e), logs);
   }
   let bytes = encoder.encode(text);
   if (bytes.length > RESULT_BYTES) {
     status = FAILED;
     // shortcut: one task's Commands and Messages must fit the fixed result buffer; grow it on demand if Games outgrow it.
     bytes = encoder.encode(
-      `its slices recorded ${bytes.length} bytes, over the ${RESULT_BYTES} a Worker can return.`,
+      failed(
+        `its slices recorded ${bytes.length} bytes, over the ${RESULT_BYTES} a Worker can return.`,
+        [],
+      ),
     );
   }
   // A Worker that died during the task has already counted itself done.

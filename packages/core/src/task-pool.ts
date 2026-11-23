@@ -69,6 +69,12 @@ export interface SliceResult {
   readonly logs: LogRecords;
 }
 
+/** What a task that failed returns: why, and the log records of the Slices it ran, by Slice. */
+export interface TaskFailure {
+  readonly error: string;
+  readonly logs: readonly LogRecords[];
+}
+
 /** Result header: status word, length word, then two Float64 timestamps when profiling. */
 export const RESULT_HEADER_BYTES = 24;
 /** Bytes available for the encoded Slice results. */
@@ -142,6 +148,8 @@ export interface Task {
   readonly structure: number;
   /** Takes what each Slice recorded, in Slice order; one entry for an unsliced System. */
   done(slices: readonly TaskSlice[], timing?: TaskTiming): void;
+  /** Takes the log records of the Slices a failed task ran, in Slice order, the one that threw last. */
+  failed(logs: readonly LogRecords[]): void;
 }
 
 export type TaskTiming = Pick<StepProfileSpan, "startMs" | "endMs"> & { thread: number };
@@ -283,10 +291,13 @@ export function createTaskPool(
       // TextDecoder does not take views of shared memory.
       const text = decoder.decode(new Uint8Array(w.result, RESULT_HEADER_BYTES, length).slice());
       if (status !== OK) {
+        const { error, logs } = JSON.parse(text, numberReviver) as TaskFailure;
         failure ??= new Error(
-          `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${text}`,
+          `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${error}`,
         );
-      } else if (!failure) {
+        task.failed(logs);
+      } else {
+        // Even once a task failed, so the log keeps what its Slices wrote.
         const startMs = w.clock?.[0];
         const timing =
           startMs === undefined || Number.isNaN(startMs)
@@ -312,8 +323,9 @@ export function createTaskPool(
       ) {
         Atomics.wait(control, 0, seen);
       }
-      w.task = undefined;
     }
+    // Every task out has ended: hand on their log records; none is queued to dispatch.
+    harvest();
     failure = undefined;
   };
 

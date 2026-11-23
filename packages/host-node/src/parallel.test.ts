@@ -24,7 +24,7 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { Voice } from "./fixtures/chatter.ts";
+import { FAIL, SLOW, Voice } from "./fixtures/chatter.ts";
 import { FaultKind, Slowed, SlowFault, TaskFault } from "./fixtures/faults.ts";
 import { Age, Brood, Counted } from "./fixtures/kin.ts";
 import { Meet, MetA, MetB } from "./fixtures/meet.ts";
@@ -879,13 +879,14 @@ const chatter = {
   export: "ChatterPlugin",
 };
 
-/** Steps an App of the chatter, its sliced System over 6 Chunks, and reads back the log. */
-async function chatterLog(options: Omit<AppOptions, "plugins">, voices: number[] = []) {
+const voices = Array.from({ length: 6 * 256 }, (_, i) => i);
+
+/** Steps an App of the chatter, its sliced System over a Chunk for each 256 `voices`, and reads back the log. */
+async function chatterLog(options: Omit<AppOptions, "plugins">, spawn = voices) {
   const app = createApp({ plugins: [await importPlugin(chatter)], ...options });
   await app.start();
   try {
-    for (let i = 0; i < 6 * 256; i++) app.world.spawn([Voice, { n: i }]);
-    for (const n of voices) app.world.spawn([Voice, { n }]);
+    for (const n of spawn) app.world.spawn([Voice, { n }]);
     let error: string | undefined;
     try {
       for (let i = 0; i < 4; i++) app.step(1 / 60);
@@ -903,7 +904,7 @@ test("records of non-conflicting Systems, sliced ones on Task Pool Workers inclu
   timeout: 30_000,
 }, async () => {
   const single = await chatterLog({ executor: "single" });
-  const voices = (frame: number) =>
+  const sliced = (frame: number) =>
     [0, 1, 2, 3, 4, 5].map((k) => ({
       frame,
       level: "debug",
@@ -916,7 +917,7 @@ test("records of non-conflicting Systems, sliced ones on Task Pool Workers inclu
     { frame, level: "warn", source: id, msg: `${id} second`, data: { by: id } },
   ];
   expect(single.records).toEqual(
-    [0, 1, 2, 3].flatMap((f) => [...say(f, "chatter.a"), ...voices(f), ...say(f, "chatter.b")]),
+    [0, 1, 2, 3].flatMap((f) => [...say(f, "chatter.a"), ...sliced(f), ...say(f, "chatter.b")]),
   );
   for (const [seed, workers] of [
     [1, 1],
@@ -926,4 +927,36 @@ test("records of non-conflicting Systems, sliced ones on Task Pool Workers inclu
     const shuffledLog = await chatterLog({ host: nodeHost(), executor: shuffled(seed), workers });
     expect(shuffledLog.records).toEqual(single.records);
   }
+});
+
+test("when a sliced System throws on a Task Pool Worker, the records its Slices and the other Systems wrote in that Schedule Run still reach the log, by position, Slice and record", {
+  timeout: 30_000,
+}, async () => {
+  // The first Slice sleeps; a seventh Chunk of its own holds the Entity that makes it throw.
+  const spawn = [SLOW, ...voices.slice(1), FAIL];
+  const single = await chatterLog({ executor: "single" }, spawn);
+  const failing = { frame: 0, level: "error", source: "chatter.voices", msg: "failing" };
+  expect([single.error, single.records.length, single.records.at(-1)]).toEqual([
+    `voice ${FAIL} failed`,
+    2 + 6 + 1,
+    failing,
+  ]);
+  // test.pooled runs chatter.b first, then chatter.voices as two tasks out at once, Slices [0, 3)
+  // and [3, 7): the second throws in its last Slice while the first, asleep, ends only after
+  // that. chatter.a never runs.
+  const onPool = await chatterLog({ host: nodeHost(), executor: pooled, workers: 2 }, spawn);
+  expect(onPool.error).toMatch(
+    new RegExp(`^System "chatter.voices" failed on Task Pool Worker \\d: voice ${FAIL} failed$`),
+  );
+  expect(onPool.records).toEqual([
+    ...single.records.filter((r) => r.source === "chatter.voices"),
+    { frame: 0, level: "info", source: "chatter.b", msg: "chatter.b first" },
+    {
+      frame: 0,
+      level: "warn",
+      source: "chatter.b",
+      msg: "chatter.b second",
+      data: { by: "chatter.b" },
+    },
+  ]);
 });

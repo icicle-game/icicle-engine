@@ -537,6 +537,11 @@ export function createScheduleRuns(
             run.out--;
             if (timing) run.recordSpan(timing.thread, timing.startMs, timing.endMs);
           },
+          failed(logs) {
+            logs.forEach((records, i) => {
+              run.results[from + i] = { commands: [], messages: [], read: [], logs: records };
+            });
+          },
         });
       };
       return {
