@@ -168,9 +168,7 @@ test("a Task Pool Worker that dies after finishing its slices fails only the nex
   }
 });
 
-test("a Task Pool Worker terminated without running its exit handlers fails the Step that waits for it, naming the System and the Worker, instead of blocking it", {
-  timeout: 10_000,
-}, async () => {
+test("a Task Pool Worker terminated without running its exit handlers fails the Step that waits for it, naming the System and the Worker, instead of blocking it", async () => {
   const faults = await importPlugin({
     module: new URL("./fixtures/faults.ts", import.meta.url).href,
     export: "FaultsPlugin",
@@ -186,10 +184,16 @@ test("a Task Pool Worker terminated without running its exit handlers fails the 
   const app = createApp({ plugins: [faults], host, workers: 1 });
   await app.start();
   try {
-    // Its thread stops some time after this returns, most likely while the Step waits for it.
+    // Its thread stops some time after this returns, and may finish a Step's task before then:
+    // Steps go on until one waits for it.
     spawned[0]?.terminate();
-    app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
-    expect(() => app.step(1 / 60)).toThrow(
+    const stepUntilItFails = () => {
+      for (;;) {
+        app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
+        app.step(1 / 60);
+      }
+    };
+    expect(stepUntilItFails).toThrow(
       'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
     );
   } finally {
