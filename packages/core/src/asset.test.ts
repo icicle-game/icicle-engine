@@ -10,6 +10,7 @@ import {
   AssetsResource,
   asset,
   memoryAssetSource,
+  NotFoundError,
 } from "./asset.ts";
 import { array, ComponentKind, component, jsonSchema } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
@@ -283,6 +284,13 @@ test("finished loads take effect in request order, whatever order their reads fi
   await assets.settled();
   app.step(0);
   expect(events).toEqual(["loaded 1", "loaded 2", "loaded 3"]);
+});
+
+test("a memory Asset Source rejects a read of a file it does not hold with a NotFoundError", async () => {
+  const source = memoryAssetSource("game.files", { "a.txt": "a" });
+  const read = source.read("b.txt").catch((e: unknown) => e);
+  expect(await read).toBeInstanceOf(NotFoundError);
+  expect(await read).toMatchObject({ name: "NotFoundError", message: 'No file "b.txt".' });
 });
 
 test("a failed load reports why, at the start of a Step", async () => {

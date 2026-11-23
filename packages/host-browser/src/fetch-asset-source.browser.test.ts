@@ -1,4 +1,10 @@
-import { AssetKindKind, AssetSourceKind, createApp, definePlugin } from "@icicle-engine/core";
+import {
+  AssetKindKind,
+  AssetSourceKind,
+  createApp,
+  definePlugin,
+  NotFoundError,
+} from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
 import { fetchAssetSource } from "./fetch-asset-source.ts";
 
@@ -41,4 +47,28 @@ test("a file the server does not have fails to read, with its status", async () 
   await expect(source.read("missing.png")).rejects.toThrow(
     '"missing.png" could not be fetched: 404',
   );
+});
+
+test("a missing file, or an HTML page in its place, fails to read with a NotFoundError; a server error does not", async () => {
+  const source = fetchAssetSource("game.files", fixtures);
+  expect(await source.read("missing.png").catch((e) => e)).toBeInstanceOf(NotFoundError);
+  const answer = (response: Response) => vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
+  const page = answer(
+    new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
+  );
+  try {
+    expect(await source.read("a.png.import.json").catch((e) => e)).toBeInstanceOf(NotFoundError);
+  } finally {
+    page.mockRestore();
+  }
+  const broken = answer(new Response("", { status: 500, statusText: "Internal Server Error" }));
+  try {
+    const failed = await source.read("a.png.import.json").catch((e) => e);
+    expect(failed).toMatchObject({
+      message: '"a.png.import.json" could not be fetched: 500 Internal Server Error',
+    });
+    expect(failed).not.toBeInstanceOf(NotFoundError);
+  } finally {
+    broken.mockRestore();
+  }
 });

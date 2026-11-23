@@ -1,6 +1,7 @@
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NotFoundError } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { fileAssetSource } from "./file-asset-source.ts";
 import { nodeHost } from "./node-host.ts";
@@ -17,6 +18,18 @@ test("reads and writes files under its root", async () => {
   await source.write?.("dir/b.bin", new Uint8Array([1, 2, 3]));
   expect([...(await readFile(join(root, "dir/b.bin")))]).toEqual([1, 2, 3]);
   expect([...(await source.read("dir/b.bin"))]).toEqual([1, 2, 3]);
+});
+
+test("a missing file fails to read with a NotFoundError; one that cannot be read fails otherwise", async () => {
+  const root = await tempRoot();
+  await mkdir(join(root, "dir"));
+  const source = fileAssetSource("game.files", root);
+  const missing = await source.read("dir/missing.png").catch((e: unknown) => e);
+  expect(missing).toBeInstanceOf(NotFoundError);
+  expect(missing).toMatchObject({ message: 'No file "dir/missing.png".' });
+  const unreadable = await source.read("dir").catch((e: unknown) => e);
+  expect(unreadable).toMatchObject({ code: "EISDIR" });
+  expect(unreadable).not.toBeInstanceOf(NotFoundError);
 });
 
 test("writes of one file at once leave one of them whole, never a mix, and no other file", async () => {

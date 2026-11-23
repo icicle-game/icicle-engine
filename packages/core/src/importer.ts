@@ -125,10 +125,12 @@ export async function importSettings<S>(
 ): Promise<S> {
   const sidecar = `${path}.import.json`;
   let given: Record<string, unknown> = {};
-  // shortcut: a sidecar that cannot be read counts as absent, since Asset Sources share no "not found" error.
   const json = await read(sidecar).then(
     (bytes) => new TextDecoder().decode(bytes),
-    () => undefined,
+    (e) => {
+      if ((e as Error | undefined)?.name === "NotFoundError") return undefined;
+      throw new Error(`"${sidecar}" could not be read: ${e instanceof Error ? e.message : e}`);
+    },
   );
   if (json !== undefined) {
     try {

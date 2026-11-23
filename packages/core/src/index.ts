@@ -16,6 +16,7 @@ export {
   asset,
   assetPath,
   memoryAssetSource,
+  NotFoundError,
   parseAssetRef,
 } from "./asset.ts";
 export {

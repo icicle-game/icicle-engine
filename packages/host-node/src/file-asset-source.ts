@@ -7,6 +7,7 @@ import {
   AssetSourceKind,
   definePlugin,
   type HostFiles,
+  NotFoundError,
   type Plugin,
 } from "@icicle-engine/core";
 
@@ -54,7 +55,12 @@ export function fileAssetSource(id: string, root: string): AssetSource {
   return {
     id,
     prefix: "",
-    read: async (path) => new Uint8Array(await readFile(inside(path))),
+    read: async (path) =>
+      new Uint8Array(
+        await readFile(inside(path)).catch((e: NodeJS.ErrnoException) => {
+          throw e.code === "ENOENT" ? new NotFoundError(`No file "${path}".`, { cause: e }) : e;
+        }),
+      ),
     write: async (path, bytes) => {
       const file = inside(path);
       await mkdir(dirname(file), { recursive: true });
