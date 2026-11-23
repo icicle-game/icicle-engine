@@ -9,9 +9,11 @@ import {
   type JsonObject,
 } from "@icicle-engine/core/protocol-client";
 import {
+  type AppInputs,
   openProject,
   type RunOptions,
   runHeadless,
+  type ServeOptions,
   serve,
   toRunError,
 } from "@icicle-engine/host-node";
@@ -19,10 +21,21 @@ import { type CallToolResult, fromJsonSchema, McpServer } from "@modelcontextpro
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 
 export interface McpOptions {
-  /** The Project directory, or the path of a Game module. */
-  readonly project: string;
+  /**
+   * The Project directory, or the path of a Game module: the App to start. With `url`, what
+   * screenshot links resolve against and icicle_run runs; without one, there is no icicle_run.
+   */
+  readonly project?: string;
+  /**
+   * A running App's Inspection Protocol endpoint instead of starting one: the Relay's
+   * `http://127.0.0.1:5173/__icicle/rpc/<appId>` for a page's or the Editor's App, or the URL
+   * `icicle serve --http` prints.
+   */
+  readonly url?: string;
   /** Rejects write and control methods, in icicle_call and in icicle_run's Run Script. */
   readonly readOnly?: boolean;
+  /** How the App this server starts, and each icicle_run's, is built: its mode, Scene, seed and so on. */
+  readonly app?: Omit<AppInputs, "game">;
 }
 
 type Effect = "read" | "write" | "control";
@@ -35,18 +48,74 @@ const hints = (effect: Effect) => ({
 });
 
 /**
- * Starts the Project's App, paused, and serves MCP on stdio with four tools that reach it only
- * through the Inspection Protocol.
+ * Starts the Project's App, paused, or connects to the running App at `url`, and serves MCP on
+ * stdio with tools that reach it only through the Inspection Protocol.
  */
-export async function serveMcp({ project, readOnly = false }: McpOptions): Promise<void> {
+export async function serveMcp({
+  project,
+  url,
+  readOnly = false,
+  app = {},
+}: McpOptions): Promise<void> {
   // Host IO, like a screenshot's path, is relative to the Project, else to the working directory.
-  const root = (await openProject(project))?.root ?? process.cwd();
-  const client = await serveInProcess(project, readOnly);
-  serveStdio(() => tools(client, { project, root, readOnly }));
+  const root = (project !== undefined && (await openProject(project))?.root) || process.cwd();
+  let client: InspectionClient;
+  if (url !== undefined) client = overHttp(url);
+  else if (project !== undefined)
+    client = await serveInProcess({ ...app, game: project, readOnly });
+  else throw new IcicleError("icicle.invalid_input", "Name the Project, or a running App's url.");
+  if (readOnly) client = readOnlyClient(client);
+  serveStdio(() => tools(client, { project, root, readOnly, app }));
+}
+
+/** Each method's effect, by name, as the App's rpc.discover gives it. */
+async function effects(client: InspectionClient): Promise<Map<string, Effect>> {
+  const { methods } = await client.call("rpc.discover");
+  return new Map(methods.map((m) => [m.name, m["x-icicle-effect"]]));
+}
+
+/**
+ * Refuses write and control methods before they reach the App, whatever the endpoint allows. A
+ * method the App lacks goes through, so the App's error names the close matches.
+ */
+function readOnlyClient(client: InspectionClient): InspectionClient {
+  return {
+    async call(method, params) {
+      const effect = (await effects(client)).get(method) ?? "read";
+      if (effect !== "read")
+        throw new IcicleError(
+          "icicle.forbidden",
+          `The server is read-only, and ${method} is a ${effect} method.`,
+        );
+      return client.call(method, params);
+    },
+  };
+}
+
+/**
+ * The App at `url`, called by HTTP POST. A call fails with `icicle.disconnected` when nothing
+ * answers there, the connection drops before the answer, or what answers is not an App.
+ */
+function overHttp(url: string): InspectionClient {
+  const hint =
+    "Check that the dev server, the Editor or icicle serve --http still serves the App at this url.";
+  return createInspectionClient(async (message) => {
+    const response = await fetch(url, { method: "POST", body: message }).catch((e: Error) => {
+      const cause = (e.cause as Error | undefined)?.message ?? e.message;
+      throw new IcicleError("icicle.disconnected", `Lost the App at ${url}: ${cause}`, { hint });
+    });
+    // The Relay answers its own errors, like icicle.timeout, as JSON-RPC with an error status.
+    const text = await response.text();
+    try {
+      if ("jsonrpc" in JSON.parse(text)) return text;
+    } catch {}
+    const answer = `${response.status} ${text.slice(0, 200)}`;
+    throw new IcicleError("icicle.disconnected", `No App answers at ${url}: ${answer}`, { hint });
+  });
 }
 
 /** Serves the App's Inspection Protocol over an in-process pipe, so nothing else can reach it. */
-async function serveInProcess(project: string, readOnly: boolean): Promise<InspectionClient> {
+async function serveInProcess(options: ServeOptions): Promise<InspectionClient> {
   const input = new PassThrough();
   // The App answers one line at a time, in order; lines without an id are notifications.
   const waiting: ((response: string) => void)[] = [];
@@ -55,7 +124,7 @@ async function serveInProcess(project: string, readOnly: boolean): Promise<Inspe
       if ("id" in JSON.parse(line)) waiting.shift()?.(line);
     },
   };
-  await serve({ game: project, readOnly, input, output });
+  await serve({ ...options, input, output });
   return createInspectionClient(
     (message) =>
       new Promise((answer) => {
@@ -82,7 +151,17 @@ const guarded =
 
 function tools(
   client: InspectionClient,
-  { project, root, readOnly }: { project: string; root: string; readOnly: boolean },
+  {
+    project,
+    root,
+    readOnly,
+    app,
+  }: {
+    project: string | undefined;
+    root: string;
+    readOnly: boolean;
+    app: Omit<AppInputs, "game">;
+  },
 ): McpServer {
   const server = new McpServer({ name: "icicle-engine", version: "0.0.0" });
 
@@ -170,6 +249,7 @@ function tools(
     }),
   );
 
+  if (project === undefined) return server;
   server.registerTool(
     "icicle_run",
     {
@@ -200,8 +280,7 @@ function tools(
           ? JSON.parse(await readFile(resolve(root, script), "utf8"))
           : script;
       if (readOnly) {
-        const { methods } = await client.call("rpc.discover");
-        const known = new Map(methods.map((m) => [m.name, m["x-icicle-effect"]]));
+        const known = await effects(client);
         const step = loaded.steps?.find((s) => (known.get(s.call) ?? "read") !== "read");
         if (step)
           throw new IcicleError(
@@ -210,6 +289,7 @@ function tools(
           );
       }
       const options: RunOptions = {
+        ...app,
         game: project,
         script: loaded,
         ...(frames !== undefined && { frames }),

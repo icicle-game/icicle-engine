@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type IcicleOptions, icicle } from "@icicle-engine/vite";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type { Page } from "playwright";
 import { createServer, type ViteDevServer } from "vite";
 import type { BrowserCommand } from "vitest/node";
@@ -51,6 +53,28 @@ export const relayCall: BrowserCommand<[url: string, message: object]> = async (
 ) => {
   const response = await fetch(url, { method: "POST", body: JSON.stringify(message) });
   return { status: response.status, body: await response.json() };
+};
+
+/**
+ * Starts `icicle-mcp --url <url>` in the relay page's root, as an MCP client would, calls the
+ * tools in order, and returns their results.
+ */
+export const relayMcp: BrowserCommand<
+  [url: string, calls: { name: string; arguments: Record<string, unknown> }[]]
+> = async (_, url, calls) => {
+  const client = new Client({ name: "relay-test", version: "0.0.0" });
+  const bin = fileURLToPath(new URL("../packages/mcp/src/bin.ts", import.meta.url));
+  const cwd = dirOf("relay-page");
+  await client.connect(
+    new StdioClientTransport({ command: process.execPath, args: [bin, "--url", url], cwd }),
+  );
+  try {
+    const results = [];
+    for (const call of calls) results.push(await client.callTool(call));
+    return results;
+  } finally {
+    await client.close();
+  }
 };
 
 /** Has the page write `text` to `path` under the Project root, and returns what landed on disk. */

@@ -1,0 +1,5 @@
+{
+  "format": "icicle.scene@1",
+  "components": { "game.Counter": 1 },
+  "entities": [{ "id": "from-scene", "components": { "game.Counter": { "n": 3 } } }]
+}

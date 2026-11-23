@@ -126,14 +126,24 @@ test("app.info reports whether the App was built in Edit Mode or Play Mode", asy
   const app = createApp({ plugins: [InspectionPlugin], mode: "edit" });
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
     mode: "edit",
+    seed: 0,
     executor: "single",
     threads: 1,
   });
   expect(await connect().client.call("app.info")).toEqual({
     mode: "play",
+    seed: 0,
     executor: "single",
     threads: 1,
   });
+});
+
+test("app.info reports the seed the App was built with", async () => {
+  const app = createApp({ plugins: [InspectionPlugin], configure: { "icicle.app": { seed: 9 } } });
+  expect(await createInspectionClient(serveInspection(app)).call("app.info")).toMatchObject({
+    seed: 9,
+  });
+  expect(await connect().client.call("app.info")).toMatchObject({ seed: 0 });
 });
 
 test("app.info names the Executor the App runs on, as built", async () => {
@@ -164,12 +174,14 @@ test("app.info reports the threads Systems run on: the Task Pool Workers of the 
   const parallel = createApp({ plugins: [inspection], host: threaded, workers: 3 });
   expect(await createInspectionClient(serveInspection(parallel)).call("app.info")).toEqual({
     mode: "play",
+    seed: 0,
     executor: "parallel",
     threads: 3,
   });
   await parallel.dispose();
   expect(await connect().client.call("app.info")).toEqual({
     mode: "play",
+    seed: 0,
     executor: "single",
     threads: 1,
   });
@@ -180,6 +192,7 @@ test("app.info names the Host the App runs on", async () => {
   const app = createApp({ plugins: [InspectionPlugin], host: { ...host, name: "browser" } });
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
     mode: "play",
+    seed: 0,
     host: "browser",
     executor: "single",
     threads: 1,

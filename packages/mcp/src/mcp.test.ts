@@ -1,27 +1,37 @@
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { type Serving, serve } from "@icicle-engine/host-node";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+
+// Each icicle-mcp is a child process that loads the engine: seconds apiece on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
 
 const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
 const project = fileURLToPath(new URL("./test/project", import.meta.url));
 
-let client: Client | undefined;
+const clients: Client[] = [];
 afterEach(async () => {
-  await client?.close();
-  client = undefined;
+  await Promise.all(clients.splice(0).map((c) => c.close()));
 });
 
 /** Starts `icicle-mcp <project> ...flags` as an MCP client would, and connects to it. */
-async function connect(era: "2026-07-28" | "legacy", ...flags: string[]): Promise<Client> {
-  client = new Client(
+const connect = (era: "2026-07-28" | "legacy", ...flags: string[]): Promise<Client> =>
+  start(era, [project, ...flags]);
+
+/** Starts `icicle-mcp ...args` as an MCP client would, and connects to it. */
+async function start(era: "2026-07-28" | "legacy", args: string[]): Promise<Client> {
+  const client = new Client(
     { name: "test", version: "0.0.0" },
     era === "legacy" ? {} : { versionNegotiation: { mode: { pin: era } } },
   );
+  clients.push(client);
   await client.connect(
-    new StdioClientTransport({ command: process.execPath, args: [bin, project, ...flags] }),
+    new StdioClientTransport({ command: process.execPath, args: [bin, ...args] }),
   );
   return client;
 }
@@ -183,4 +193,103 @@ test("--read-only rejects write and control methods, in calls and in Run Scripts
   expect(textOf(write)).toMatchObject({ kind: "icicle.forbidden" });
   const read = await run("world.hash", {});
   expect(read.structuredContent).toMatchObject({ ok: true, frames: 1 });
+});
+
+/** An App served over local HTTP, as `icicle serve --http` serves it, closed after the test. */
+async function servedApp(): Promise<Serving> {
+  const serving = await serve({ game: project, http: { port: 0 } });
+  onTestFinished(() => serving.close());
+  return serving;
+}
+
+test("--url connects to a running App: icicle_call writes and reads it, and no Project means no icicle_run", async () => {
+  const { url } = await servedApp();
+  const mcp = await start("2026-07-28", ["--url", url as string]);
+  expect((await mcp.listTools()).tools.map((t) => t.name)).toEqual([
+    "icicle_discover",
+    "icicle_call",
+    "icicle_screenshot",
+  ]);
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  await call("world.spawn_entity", { sceneId: "remote", components: { "game.Counter": { n: 1 } } });
+  await call("app.step", { frames: 1 });
+  expect(textOf(await call("world.get_components", { entity: "remote" }))).toMatchObject({
+    components: { "game.Counter": { n: 2 } },
+  });
+});
+
+test("--read-only with --url rejects write and control methods before they reach the App", async () => {
+  const { url } = await servedApp();
+  const mcp = await start("2026-07-28", ["--url", url as string, "--read-only"]);
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  for (const method of ["world.spawn_entity", "app.step"]) {
+    const refused = await call(method, { components: {} });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toMatchObject({ kind: "icicle.forbidden" });
+  }
+  expect(textOf(await call("world.query", { with: [] }))).toMatchObject({ total: 0 });
+  expect(textOf(await call("app.info"))).toMatchObject({ paused: true });
+});
+
+test("with --url, a call fails with icicle.disconnected once the App is gone", async () => {
+  const served = await servedApp();
+  const url = served.url as string;
+  const mcp = await start("2026-07-28", ["--url", url]);
+  const info = () => mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
+  expect((await info()).isError).toBeFalsy();
+  await served.close();
+  const gone = await info();
+  expect(gone.isError).toBe(true);
+  expect(textOf(gone)).toMatchObject({
+    kind: "icicle.disconnected",
+    message: expect.stringContaining(url),
+  });
+});
+
+test("with --url, a call fails with icicle.disconnected when the connection drops before the answer, or no App answers", async () => {
+  // At /drop, an endpoint that takes the request and closes the connection without an answer;
+  // elsewhere, a web page instead of an App.
+  const other = createServer((request, response) =>
+    request.url === "/drop" ? request.socket.destroy() : response.end("<!doctype html>"),
+  );
+  await new Promise<void>((listening) => other.listen(0, "127.0.0.1", listening));
+  onTestFinished(() => void other.close());
+  const { port } = other.address() as AddressInfo;
+  for (const path of ["/drop", "/"]) {
+    const elsewhere = await start("2026-07-28", ["--url", `http://127.0.0.1:${port}${path}`]);
+    const call = await elsewhere.callTool({
+      name: "icicle_call",
+      arguments: { method: "app.info" },
+    });
+    expect(call.isError).toBe(true);
+    expect(textOf(call)).toMatchObject({ kind: "icicle.disconnected" });
+  }
+});
+
+test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {
+  const scene = join(project, "probe.scene.json");
+  const mcp = await connect("2026-07-28", "--mode", "edit", "--seed", "9", "--scene", scene);
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  expect(textOf(await call("app.info"))).toMatchObject({ mode: "edit", seed: 9 });
+  expect(textOf(await call("world.get_components", { entity: "from-scene" }))).toMatchObject({
+    components: { "game.Counter": { n: 3 } },
+  });
+
+  const steps = [
+    { frame: 0, call: "app.info", expect: { mode: "edit", seed: 9 } },
+    { frame: 0, call: "world.get_components", params: { entity: "from-scene" } },
+  ];
+  const run = await mcp.callTool({
+    name: "icicle_run",
+    arguments: { script: { format: "icicle.run@1", steps } },
+  });
+  expect(run.structuredContent).toMatchObject({
+    ok: true,
+    seed: 9,
+    expects: [{ index: 0, ok: true }],
+    errors: [],
+  });
 });

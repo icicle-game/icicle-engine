@@ -21,6 +21,7 @@ export interface InspectionMethods {
     /** `paused` only when a Driver drives the App. */
     result: {
       mode: "edit" | "play";
+      seed: number;
       host?: string;
       executor: string;
       threads: number;

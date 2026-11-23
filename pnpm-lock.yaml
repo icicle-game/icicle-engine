@@ -280,6 +280,9 @@ importers:
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:packages/vite
+      '@modelcontextprotocol/client':
+        specifier: 'catalog:'
+        version: 2.4.0
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
@@ -485,6 +488,9 @@ importers:
 
   packages/mcp:
     dependencies:
+      '@icicle-engine/cli':
+        specifier: workspace:^
+        version: link:../cli
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:../core

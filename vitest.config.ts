@@ -6,6 +6,7 @@ import {
   closeRelayPage,
   openRelayPage,
   relayCall,
+  relayMcp,
   relayPageWrite,
   relayWriteFile,
   takeRelayFile,
@@ -67,6 +68,7 @@ const config: ViteUserConfig = defineConfig({
             commands: {
               openRelayPage,
               relayCall,
+              relayMcp,
               relayPageWrite,
               relayWriteFile,
               takeRelayFile,

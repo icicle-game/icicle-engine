@@ -14,7 +14,7 @@ const allowedEdges: Record<string, readonly string[]> = {
   "host-browser": ["core"],
   "host-node": ["core"],
   cli: ["core", "host-node"],
-  mcp: ["core", "host-node"],
+  mcp: ["cli", "core", "host-node"],
   vite: ["core"],
   editor: ["core"],
   "editor-electron": ["core", "host-browser", "vite", "editor"],

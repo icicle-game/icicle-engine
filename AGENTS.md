@@ -19,7 +19,7 @@ pnpm 12.21.0 is required (`engines.pnpm` makes older pnpm fail). Get it with `co
 - TDD loop: `pnpm test` (unit + gpu-node, no browser). One file: `pnpm vitest run <file>`. Watch: `pnpm vitest --project unit`. Rerun failures: `pnpm vitest run --last-failed`.
 - `pnpm typecheck` (incremental `tsc -b`), `pnpm check --reporter=concise` (Biome), `pnpm fix` (apply Biome fixes and formatting).
 - Before committing: `pnpm verify` (check + typecheck + test + test:browser).
-- MCP server for a Project: `node packages/mcp/src/bin.ts <projectDir> [--read-only]` (stdio); hooking it into Claude Code and other clients is in `packages/mcp/README.md`.
+- MCP server for a Project: `node packages/mcp/src/bin.ts <projectDir> [--read-only] [icicle serve's App flags]` (stdio), or for a running App (page, Editor, `icicle serve --http`): `node packages/mcp/src/bin.ts --url <endpoint> [projectDir]`; hooking it into Claude Code and other clients is in `packages/mcp/README.md`.
 
 Test layers, chosen by file suffix:
 
