@@ -1,12 +1,31 @@
 # @icicle-engine/mcp
 
-把一个 Project 的 App 通过 MCP（stdio，支持 2026-07-28 版规范，也兼容 2025 版的 `initialize` 握手）交给 MCP 客户端。它只是 Inspection Protocol 的客户端：App 以暂停状态启动，所有操作都走协议方法。
+把一个 App 通过 MCP（stdio，支持 2026-07-28 版规范，也兼容 2025 版的 `initialize` 握手）交给 MCP 客户端。它只是 Inspection Protocol 的客户端，所有操作都走协议方法。有两种接入方式：
 
 ```
-node packages/mcp/src/bin.ts <projectDir | game.ts> [--read-only]
+node packages/mcp/src/bin.ts <projectDir | game.ts> [--read-only] [App 参数]
+node packages/mcp/src/bin.ts --url <端点> [projectDir | game.ts] [--read-only] [App 参数]
 ```
 
-仓库内也可以用 `pnpm exec icicle-mcp <projectDir>`。
+仓库内也可以用 `pnpm exec icicle-mcp …`。
+
+### 自己启动 Headless App
+
+给 Project 目录（或 Game 模块）时，进程内启动一个暂停的 Headless App（与 `icicle serve` 相同，但不开端口）。App 参数与 `icicle serve` 完全相同，原样透传：`--mode edit|play`、`--scene f`、`--seed N`、`--assets dir`、`--without p`（可重复）、`--config <plugin>=<JSON>`（可重复）、`--executor auto|single|parallel`、`--threads N`。`app.info` 会报告 mode、seed、executor、threads。`icicle_run` 新开的 App 用同样的参数构建（`icicle_run` 的 `seed` 参数优先）。路径相对 MCP 服务器的工作目录。
+
+### 连接运行中的 App（`--url`）
+
+`--url` 指向一个已经在运行的 App 的 Inspection Protocol 端点，服务器不再自己启动 App：
+
+| App 在哪里 | 端点 |
+|---|---|
+| 浏览器页面（dev server 用了 `@icicle-engine/vite` 的 `icicle()` 插件，页面 `mount(game, { inspect: true })`） | `http://127.0.0.1:5173/__icicle/rpc/<appId>`；`GET /__icicle/apps` 列出 appId；不写 appId 时发给最近注册的 App |
+| Editor | 启动时打印的 `Editor page: http://127.0.0.1:<port>/__icicle/editor/` 同一个端口上的 `/__icicle/rpc/edit` 或 `/__icicle/rpc/play` |
+| `icicle serve <game> --http` | 它在 stderr 打印的 `url`（默认 `http://127.0.0.1:15710/__icicle/rpc`） |
+
+- 可以再给 Project 目录：截图的 `resource_link` 按它解析（不给时按工作目录，所以也可以把服务器的工作目录设成 Project 根目录），并且有 `icicle_run`（在新的 Headless App 里跑，App 参数用于它）。不给 Project 时只有前三个工具。
+- `--read-only` 同样生效：每次 `icicle_call` 前按 `rpc.discover` 查效果类别，write/control 方法在发出前就返回 `icicle.forbidden`，不依赖端点自己是否只读。要在端点一侧也拦住，dev server 用 `icicle({ readOnly: true })`，`icicle serve` 加 `--read-only`。
+- 连接断开时工具不会挂起：连不上、请求中途断开、或该地址答的不是 JSON-RPC（比如漏了 `/__icicle/rpc`），都返回 `icicle.disconnected`，消息里带 URL。App 回来后直接重试即可，不用重启 MCP 服务器。App 迟迟不答时，Relay 自己会在 30 秒后返回 `icicle.timeout`。
 
 ## 工具
 
@@ -27,6 +46,12 @@ Claude Code（`--` 之后原样作为服务器命令；路径用绝对路径，�
 
 ```
 claude mcp add --transport stdio icicle -- node /abs/path/icicle-engine/packages/mcp/src/bin.ts /abs/path/icicle-engine/examples/showcase
+```
+
+连接正在运行的浏览器页面或 Editor 里的 App：
+
+```
+claude mcp add --transport stdio icicle-page -- node /abs/path/icicle-engine/packages/mcp/src/bin.ts --url http://127.0.0.1:5173/__icicle/rpc/main /abs/path/to/project
 ```
 
 加 `--scope project` 会写进仓库根的 `.mcp.json`。也可以手写这个文件（下面的相对路径以仓库根为准），其他客户端的 stdio 配置同理：
