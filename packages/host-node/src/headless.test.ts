@@ -111,6 +111,23 @@ test("the saved end Scene loads back to the same World Hash", async () => {
   expect((await run({ scene: save, frames: 0 })).worldHash).toBe(first.worldHash);
 });
 
+test("runs saving their end Scenes to one file at once leave one of them whole, never a mix", async () => {
+  const save = join(dir, "end.scene.json");
+  const many: Scene = {
+    ...scene,
+    entities: Array.from({ length: 2000 }, (_, i) => ({
+      id: `e${i}`,
+      components: { "game.Counter": { n: i } },
+    })),
+  };
+  for (let i = 0; i < 4; i++) {
+    const runs = await Promise.all([run({ scene: many, save }), run({ scene, save })]);
+    for (const r of runs) expect(r.errors).toEqual([]);
+    const saved = JSON.parse(await readFile(save, "utf8"));
+    expect([1, 2000]).toContain(saved.entities.length);
+  }
+});
+
 test("a failed Run Script expect exits 1, and frames default to the script's last frame", async () => {
   const result = await run({
     scene,
