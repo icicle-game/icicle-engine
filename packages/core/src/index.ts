@@ -315,10 +315,25 @@ export {
   angle2d,
   GlobalTransform,
   globalMatrix,
+  POSE,
+  placeSubtree,
   Transform,
   TransformPlugin,
   transform2d,
 } from "./transform.ts";
+export {
+  Expressions,
+  evaluateExpressions,
+  LookAt,
+  type RangeMap,
+  type Vrm,
+  type VrmExpression,
+  VrmKind,
+  type VrmLookAt,
+  VrmModel,
+  VrmPlugin,
+  vrm,
+} from "./vrm.ts";
 export {
   type Archetype,
   type Chunk,

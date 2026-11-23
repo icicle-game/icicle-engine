@@ -1,5 +1,4 @@
 import {
-  AnimationPlugin,
   AssetEvent,
   added,
   asset,
@@ -26,6 +25,7 @@ import {
   system,
   Transform,
   tag,
+  VrmPlugin,
   type World,
   world,
 } from "@icicle-engine/core";
@@ -183,7 +183,8 @@ const extractMeshRenderers: System = system(
 /** MeshRenderer and the Extract System that keeps the Instance Pool in step with it. */
 export const MeshRendererPlugin: Plugin = definePlugin({
   name: "icicle.meshRenderer",
-  requires: [AnimationPlugin, RenderAssetsPlugin],
+  // VRM brings Animation, so imported VRM models' Expressions and Look At work on the 3D path.
+  requires: [VrmPlugin, RenderAssetsPlugin],
   build(app) {
     app
       .add(ComponentKind, MeshRenderer)
