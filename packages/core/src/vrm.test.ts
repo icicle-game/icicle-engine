@@ -16,6 +16,7 @@ import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { worldHash } from "./scene.ts";
+import { SpringChain, SpringCollider } from "./spring-bone.ts";
 import { GlobalTransform, Transform } from "./transform.ts";
 import { Expressions, LookAt, type Vrm, VrmModel, VrmPlugin, vrm } from "./vrm.ts";
 
@@ -407,6 +408,76 @@ test("the Spring Bone definitions name nodes by Target Id, and unknown nodes by 
       ],
     },
   });
+});
+
+test("collider groups past the 32nd are warned about and left out of the Spring Bone masks", async () => {
+  const colliderGroups = Array.from({ length: 35 }, () => ({ colliders: [] as number[] }));
+  colliderGroups[1]!.colliders.push(0);
+  colliderGroups[34]!.colliders.push(0);
+  const app = await started({
+    "hair.vrm": vrmJson({}, ["Head", "Head/Hair"], {
+      VRMC_springBone: {
+        specVersion: "1.0",
+        colliders: [{ node: 0, shape: { sphere: { radius: 0.1 } } }],
+        colliderGroups,
+        springs: [{ joints: [{ node: 0 }, { node: 1 }], colliderGroups: [1, 34] }],
+      },
+    }),
+  });
+  const h = app.assets.load("icicle.vrm:hair.vrm");
+  const root = app.world.spawn([VrmModel, { vrm: h }]);
+  const head = app.world.spawn(
+    [AnimationTarget, { id: targetId("Head") }],
+    [Transform],
+    [ChildOf, { parent: root }],
+  );
+  app.world.spawn(
+    [AnimationTarget, { id: targetId("Head/Hair") }],
+    [Transform, { translation: [0, 0, 0.1] }],
+    [ChildOf, { parent: head }],
+  );
+  await app.assets.settled();
+  app.step(0);
+
+  expect(app.assets.info(h).warnings).toEqual([
+    "35 Spring Bone collider groups; springs collide with the first 32 only.",
+  ]);
+  expect(app.world.get(head, SpringChain)?.colliderGroups).toBe(0b10);
+  const groups = app.world.children(head).map((e) => app.world.get(e, SpringCollider)?.groups);
+  expect(groups).toContain(0b10);
+});
+
+test("a VRM whose springs share a Joint gets its later chain disabled, logged once over many Steps", async () => {
+  const app = await started({
+    "hair.vrm": vrmJson({}, ["Head", "Head/Hair", "Head/Hair/Tip"], {
+      VRMC_springBone: {
+        specVersion: "1.0",
+        springs: [
+          { joints: [{ node: 0 }, { node: 1 }, { node: 2 }] },
+          { joints: [{ node: 1 }, { node: 2 }] },
+        ],
+      },
+    }),
+  });
+  const root = app.world.spawn([VrmModel, { vrm: app.assets.load("icicle.vrm:hair.vrm") }]);
+  const nodes: Entity[] = [];
+  for (const path of ["Head", "Head/Hair", "Head/Hair/Tip"]) {
+    const node = app.world.spawn(
+      [AnimationTarget, { id: targetId(path) }],
+      [Transform, { translation: [0, 0, 0.1] }],
+      [ChildOf, { parent: nodes.at(-1) ?? root }],
+    );
+    nodes.push(node);
+  }
+  const [head, hair] = nodes;
+  await app.assets.settled();
+  for (let i = 0; i < 10; i++) app.step(1 / 60);
+
+  expect([head, hair].map((e) => app.world.get(e!, SpringChain)?.status)).toEqual([
+    "active",
+    "duplicate",
+  ]);
+  expect(app.log.read({ level: "warn" }).records).toHaveLength(1);
 });
 
 test("Material color binds name their Material by reference; unknown ones and texture transform binds are left out with a warning", async () => {

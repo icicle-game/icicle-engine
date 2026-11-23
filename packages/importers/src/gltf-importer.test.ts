@@ -978,6 +978,154 @@ test("a normal-mapped quad whose second triangle mirrors its UVs splits the vert
   expect(mesh.positions.length / 3).toBe(6);
 });
 
+/** A head with a strand of hair sticking out forward, two colliders on the head, and its springs. */
+async function hairFile(springBone: object): Promise<Uint8Array> {
+  const doc = new Document();
+  const head = doc.createNode("Head").setTranslation([0, 1.5, 0]);
+  const hair = doc.createNode("Hair").setTranslation([0, 0, 0.1]);
+  head.addChild(hair.addChild(doc.createNode("Tip").setTranslation([0, 0, 0.2])));
+  doc.createScene().addChild(head);
+  return glb(doc, (json) => {
+    json.extensionsUsed = ["VRMC_vrm", "VRMC_springBone"];
+    json.extensions = {
+      VRMC_vrm: { specVersion: "1.0", humanoid: { humanBones: { head: { node: 0 } } } },
+      VRMC_springBone: { specVersion: "1.0", ...springBone },
+    };
+  });
+}
+
+const hairSprings = {
+  colliders: [
+    { node: 0, shape: { sphere: { offset: [0, 0.3, 0], radius: 0.05 } } },
+    { node: 0, shape: { capsule: { offset: [0, 0, -0.1], radius: 0.02, tail: [0, 0, -0.3] } } },
+  ],
+  colliderGroups: [{ colliders: [0] }, { colliders: [0, 1] }],
+  springs: [
+    {
+      joints: [{ node: 1, gravityPower: 2, hitRadius: 0.01 }, { node: 2 }],
+      colliderGroups: [1],
+      center: 0,
+    },
+  ],
+};
+
+async function hairApp(files: Record<string, Uint8Array>, mode: "edit" | "play" = "play") {
+  const game = definePlugin({
+    name: "test.hair",
+    requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+  });
+  const app = createApp({ plugins: [game], mode });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "hero",
+        components: {
+          "icicle.SceneInstance": { scene: "icicle.scene:hero.vrm#scene" },
+          "icicle.vrm.Model": { vrm: "icicle.vrm:hero.vrm#vrm" },
+        },
+      },
+    ],
+  });
+  await app.assets.settled();
+  return { app, client };
+}
+
+test("on a Scene Instance of a VRM, its springs become Spring Bone chains, Joints and colliders an agent can query", async () => {
+  const { app, client } = await hairApp({ "hero.vrm": await hairFile(hairSprings) });
+  // Later Steps add nothing more.
+  for (let i = 0; i < 3; i++) app.step(0);
+
+  const found = async (component: string) =>
+    (await client.call("world.query", { with: [component] })).entities;
+  const all = [
+    ...(await found("icicle.SceneInstance")),
+    ...(await found("icicle.AnimationTarget")),
+  ];
+  const idOf = (sceneId: string) => all.find((e: any) => e.sceneId === sceneId)?.entity;
+  expect(await found("icicle.vrm.SpringChain")).toMatchObject([
+    {
+      sceneId: "hero/Head/Hair",
+      components: {
+        "icicle.vrm.SpringChain": {
+          root: idOf("hero/Head/Hair"),
+          model: idOf("hero"),
+          space: "center",
+          center: idOf("hero/Head"),
+          colliderGroups: 0b10,
+          status: "active",
+        },
+      },
+    },
+  ]);
+  expect(await found("icicle.vrm.SpringJoint")).toMatchObject([
+    {
+      sceneId: "hero/Head/Hair",
+      components: {
+        "icicle.vrm.SpringJoint": {
+          next: idOf("hero/Head/Hair/Tip"),
+          stiffness: 1,
+          gravityPower: 2,
+          gravityDir: [0, -1, 0],
+          dragForce: 0.5,
+          hitRadius: 0.01,
+        },
+      },
+    },
+  ]);
+  const colliders = await found("icicle.vrm.SpringCollider");
+  expect(colliders.map((c: any) => c.components["icicle.vrm.SpringCollider"])).toEqual([
+    {
+      model: idOf("hero"),
+      groups: 0b11,
+      shape: "sphere",
+      offset: [0, 0.3, 0],
+      tail: [0, 0, 0],
+      radius: 0.05,
+    },
+    {
+      model: idOf("hero"),
+      groups: 0b10,
+      shape: "capsule",
+      offset: [0, 0, -0.1],
+      tail: [0, 0, -0.3],
+      radius: 0.02,
+    },
+  ]);
+});
+
+/** The world-space position of the hair's tip, as an agent reads it. */
+async function tipOf(client: ReturnType<typeof createInspectionClient>) {
+  const { entities } = await client.call("world.query", { with: ["icicle.GlobalTransform"] });
+  const tip: any = entities.find((e: any) => e.sceneId === "hero/Head/Hair/Tip");
+  const m = tip.components["icicle.GlobalTransform"].matrix;
+  return [m[3], m[7], m[11]];
+}
+
+test("in Play Mode, Steps let an imported VRM's hair hang down", async () => {
+  const { app, client } = await hairApp({ "hero.vrm": await hairFile(hairSprings) });
+  app.step(0);
+  expect(await tipOf(client)).toEqual([0, 1.5, expect.closeTo(0.3, 6)]);
+
+  for (let i = 0; i < 240; i++) app.step(1 / 60);
+  // At rest the pull back toward +Z (stiffness 1) and gravity (2) balance along the strand.
+  const [, y, z] = await tipOf(client);
+  expect(y).toBeCloseTo(1.5 - (0.2 * 2) / Math.sqrt(5), 3);
+  expect(z).toBeCloseTo(0.1 + 0.2 / Math.sqrt(5), 3);
+});
+
+test("in Edit Mode, an imported VRM gets no Spring Bone Components and its hair holds still", async () => {
+  const { app, client } = await hairApp({ "hero.vrm": await hairFile(hairSprings) }, "edit");
+  for (let i = 0; i < 60; i++) app.step(1 / 60);
+
+  for (const c of ["icicle.vrm.SpringChain", "icicle.vrm.SpringJoint", "icicle.vrm.SpringCollider"])
+    expect((await client.call("world.query", { with: [c] })).entities).toEqual([]);
+  expect(await tipOf(client)).toEqual([0, 1.5, expect.closeTo(0.3, 6)]);
+});
+
 test("texCoord past 1, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {
   const file = await glb(quadAndTriangle(), (json) => {
     const red = json.materials[0];
