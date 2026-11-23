@@ -14,6 +14,8 @@ import {
   importPlugin,
   query,
   read,
+  SpringChain,
+  SpringCollider,
   type SystemRun,
   serveInspection,
   serveTaskWorker,
@@ -195,6 +197,47 @@ test("animated targets, bound and sampled in Chunks, reach the same World Hash o
   expect(single.unbound).toEqual([]);
   expect(single.poses).toHaveLength(800);
   expect(new Set(single.poses.map((p) => p.join())).size).toBeGreaterThan(100);
+  expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
+  expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+});
+
+/** Runs the springs for 90 Steps, moving every model on Step 60; returns the World Hash and the chain statuses. */
+async function runSprings(options: Omit<AppOptions, "plugins">) {
+  const springs = {
+    module: new URL("./fixtures/springs.ts", import.meta.url).href,
+    export: "SpringsPlugin",
+  };
+  const app = createApp({ plugins: [await importPlugin(springs)], ...options });
+  await app.start();
+  try {
+    for (let i = 0; i < 90; i++) {
+      if (i === 60) {
+        app.world.query(query([read(SpringCollider)])).forEach(({ model }) => {
+          const [x, y, z] = app.world.get(model, Transform)?.translation ?? [0, 0, 0];
+          app.world.insert(model, Transform, { translation: [x, y + 0.5, z + 1] });
+        });
+      }
+      app.step(1 / 60);
+    }
+    const statuses = new Set<string>();
+    app.world.query(query([read(SpringChain)])).forEach((c) => void statuses.add(c.status));
+    return {
+      executor: app.registryReport().executor.kind,
+      hash: worldHash(app.world).hash,
+      statuses,
+    };
+  } finally {
+    await app.dispose();
+  }
+}
+
+test("Spring Bone chains, simulated a Chunk per Slice, reach the same World Hash on 1 thread and on Task Pools of 1 and 3 Workers", {
+  timeout: 60_000,
+}, async () => {
+  const single = await runSprings({ executor: "single" });
+  const one = await runSprings({ host: nodeHost(), executor: "parallel", workers: 1 });
+  const three = await runSprings({ host: nodeHost(), executor: "parallel", workers: 3 });
+  expect([...single.statuses]).toEqual(["active"]);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
 });
