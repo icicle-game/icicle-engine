@@ -25,7 +25,8 @@ import { ChildOf } from "./hierarchy.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import type { JsonObject } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
-import { PostUpdate } from "./schedule.ts";
+import { spawnSceneInstances } from "./scene-instance.ts";
+import { First, PostUpdate } from "./schedule.ts";
 import {
   SpringChain,
   SpringCollider,
@@ -33,7 +34,7 @@ import {
   SpringJoint,
   springBoneSystems,
 } from "./spring-bone.ts";
-import { hierarchy, res, type System, system } from "./system.ts";
+import { commands, hierarchy, res, type System, system } from "./system.ts";
 import { GlobalTransform, POSE, placeSubtree, Transform } from "./transform.ts";
 import type { World } from "./world.ts";
 
@@ -207,6 +208,12 @@ export const VrmKind: AssetKind<Vrm> = {
       rangeMapVerticalUp: range(l.rangeMapVerticalUp),
     };
     const sb: Raw = raw.VRMC_springBone;
+    const groupCount = sb?.colliderGroups?.length ?? 0;
+    if (groupCount > 32) {
+      ctx.warn(
+        `${groupCount} Spring Bone collider groups; springs collide with the first 32 only.`,
+      );
+    }
     const springBone = sb && {
       ...sb,
       colliders: (sb.colliders ?? []).map((c: Raw) => ({ ...c, node: target(c.node) ?? null })),
@@ -368,6 +375,87 @@ function yawPitch(yaw: number, pitch: number): Tuple<number, 4> {
   return [cy * sp, sy * cp, -sy * sp, cy * cp];
 }
 
+/** The bits of collider groups `groups`; a group past the 32nd has no bit. */
+const groupBits = (groups: readonly number[]) =>
+  groups.reduce((m, g) => (g >= 0 && g < 32 ? (m | (1 << g)) >>> 0 : m), 0);
+
+/**
+ * Gives each VRM root's subtree the Spring Bone Components its `springBone` defines, where they
+ * are missing: a chain on each spring's first Joint, a Joint on each but the last, which is only
+ * its Head's tail, and a child Entity per collider.
+ */
+const spawnSprings: System = system(
+  "icicle.vrm.springBone.spawn",
+  {
+    roots: query([read(VrmModel)]),
+    targets: query([read(AnimationTarget)]),
+    joints: query([read(SpringJoint)]),
+    chains: query([read(SpringChain)]),
+    colliders: query([read(SpringCollider)]),
+    hierarchy: hierarchy(),
+    assets: res(AssetsResource),
+    commands: commands(),
+  },
+  ({ roots, targets, joints, chains, colliders, hierarchy, assets, commands }) => {
+    roots.forEach((model, root) => {
+      const sb: Raw = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Vrm)?.springBone;
+      if (!sb) return;
+      const at = targetsUnder(root, hierarchy.children, (e) => targets.get(e)?.[0].id);
+      const node = (id: unknown) => (typeof id === "number" ? at.get(id) : undefined);
+      const groups = (sb.colliderGroups ?? []).map((g: Raw) => g.colliders ?? []);
+      // Commands apply later, so every collider of a node spawns in the same run.
+      sb.colliders?.forEach((c: Raw, i: number) => {
+        const e = node(c.node);
+        if (e === undefined || hierarchy.children(e).some((x) => colliders.get(x))) return;
+        const capsule = c.shape?.capsule;
+        const shape = capsule ?? c.shape?.sphere ?? {};
+        const ofCollider = groups.flatMap((g: number[], k: number) => (g.includes(i) ? [k] : []));
+        commands.spawn(
+          [
+            SpringCollider,
+            {
+              model: root,
+              groups: groupBits(ofCollider),
+              shape: capsule ? "capsule" : "sphere",
+              offset: shape.offset ?? [0, 0, 0],
+              tail: capsule?.tail ?? [0, 0, 0],
+              radius: shape.radius ?? 0,
+            },
+          ],
+          [Transform],
+          [ChildOf, { parent: e }],
+        );
+      });
+      for (const s of sb.springs ?? []) {
+        const list: Raw[] = s.joints ?? [];
+        const nodes = list.map((j) => node(j.node));
+        list.forEach((j, k) => {
+          const [e, next] = [nodes[k], nodes[k + 1]];
+          if (e === undefined || next === undefined || joints.get(e)) return;
+          commands.insert(e, SpringJoint, {
+            next,
+            stiffness: j.stiffness ?? 1,
+            gravityPower: j.gravityPower ?? 0,
+            gravityDir: j.gravityDir ?? [0, -1, 0],
+            dragForce: j.dragForce ?? 0.5,
+            hitRadius: j.hitRadius ?? 0,
+          });
+        });
+        const first = nodes[0];
+        if (first === undefined || chains.get(first)) continue;
+        const center = node(s.center);
+        commands.insert(first, SpringChain, {
+          root: first,
+          model: root,
+          colliderGroups: groupBits(s.colliderGroups ?? []),
+          ...(center !== undefined && { space: "center", center }),
+        });
+      }
+    });
+  },
+  { edit: "skip" },
+);
+
 const LOOK_UP = PRESETS.indexOf("lookUp");
 const [prepareSprings, springBone] = springBoneSystems;
 
@@ -463,6 +551,7 @@ export const VrmPlugin: Plugin = definePlugin({
       .add(ComponentKind, SpringChain)
       .add(ComponentKind, SpringColliderWorld)
       .add(ComponentKind, SpringCollider)
+      .addSystems(First, [spawnSprings], { after: [spawnSceneInstances.id] })
       .addSystems(PostUpdate, [lookAtSystem], { in: [POSE] })
       .addSystems(PostUpdate, [prepareSprings], { in: [POSE], after: [lookAtSystem.id] })
       .addSystems(PostUpdate, [springBone], { in: [POSE], after: [prepareSprings.id] })
