@@ -859,7 +859,17 @@ test("asset.unreferenced lists the ready Assets nothing refers to, of one kind i
   app.world.spawn([Label, { text: a }]);
 
   expect(await client.call("asset.unreferenced", {})).toEqual({ refs: ["game.text:b.txt"] });
-  expect(await client.call("asset.unreferenced", { kind: "game.other" })).toEqual({ refs: [] });
+  expect(await client.call("asset.unreferenced", { kind: "game.list" })).toEqual({ refs: [] });
+});
+
+test("asset.unreferenced fails with icicle.unknown_name for a kind no Asset Kind is registered as", async () => {
+  const { fail } = await connect({});
+  expect(await fail("asset.unreferenced", { kind: "game.txt" })).toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "kind",
+    message: 'No Asset Kind is registered as "game.txt".',
+    candidates: ["game.text"],
+  });
 });
 
 test("asset.info tells a reload still in flight from the result it will replace, by generation", async () => {

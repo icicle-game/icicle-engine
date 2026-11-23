@@ -1,5 +1,11 @@
 import type { App } from "./app.ts";
-import { type AssetStore, AssetsResource, assetPath, parseAssetRef } from "./asset.ts";
+import {
+  AssetKindKind,
+  type AssetStore,
+  AssetsResource,
+  assetPath,
+  parseAssetRef,
+} from "./asset.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import {
@@ -132,7 +138,19 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     effect: "read",
     params: schema.object({ kind: schema.optional(schema.string()) }),
     result: schema.object({ refs: schema.array(schema.string()) }),
-    handle: ({ kind }, app) => ({ refs: unreferencedAssets(app.world, kind) }),
+    handle({ kind }, app) {
+      const kinds = app.registry
+        .entries(AssetKindKind)
+        .filter((e) => e.enabled)
+        .map((e) => e.id);
+      if (kind !== undefined && !kinds.includes(kind)) {
+        throw new IcicleError("icicle.unknown_name", `No Asset Kind is registered as "${kind}".`, {
+          path: "kind",
+          candidates: closest(kind, kinds),
+        });
+      }
+      return { refs: unreferencedAssets(app.world, kind) };
+    },
   } satisfies InspectionMethod<Params<"asset.unreferenced">, Result<"asset.unreferenced">>,
   {
     id: "asset.changes",

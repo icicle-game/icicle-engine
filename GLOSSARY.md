@@ -654,6 +654,10 @@ _Avoid_: Descriptor table, Resource table（那是 T2 的 bindless 表）, Textu
 显式放弃一个 Asset 的数据；与加载一样在下一次 Step 开头生效，Asset Handle 保留，仍引用它的地方表现为尚未加载。
 _Avoid_: Unload, Free, Dispose, Garbage collection
 
+**Cascade Release**:
+调用方显式要求的一次 Release：连带 Release 这个 Asset 解码时加载的依赖（逐层向下），但只限除了这次一起释放的 Asset 之外没有任何引用者的那些。
+_Avoid_: Garbage collection, Auto-unload, Recursive release
+
 **Asset Residency**:
 渲染侧为生效的 Asset 在 GPU 上占据的存储，例如 Geometry Pool 区段、Texture Page 或其中的区域、Material Table 记录；它只追随 Asset 的状态变化，从不反过来改变 Asset 的状态。
 _Avoid_: Upload, GPU cache, Streaming

@@ -289,7 +289,7 @@ export interface InspectionMethods {
     };
   };
   "asset.unreferenced": {
-    /** An Asset Kind; every kind by default. */
+    /** A registered Asset Kind, failing with icicle.unknown_name otherwise; every kind by default. */
     params: { kind?: string | undefined };
     /** The reference strings of the ready Assets nothing refers to, sorted. */
     result: { refs: string[] };
