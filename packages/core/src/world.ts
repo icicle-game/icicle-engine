@@ -8,7 +8,14 @@ import {
   type Words,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { added, createMessageStore, MessageKind, type MessageStore, removed } from "./message.ts";
+import {
+  added,
+  createMessageStore,
+  MessageKind,
+  type MessageLogLayout,
+  type MessageStore,
+  removed,
+} from "./message.ts";
 import { bindQuery, type Query, type QuerySpec, type Term } from "./query.ts";
 import { AppBuildError, type BuildIssue, type Registry } from "./registry.ts";
 import {
@@ -180,6 +187,8 @@ export interface WorldLayout {
     readonly components: readonly number[];
     readonly chunks: readonly (readonly [number, number, number, number])[];
   }[];
+  /** Where each Message type's log lives, by id; a type that has none is left out. */
+  readonly messages: Readonly<Record<string, MessageLogLayout>>;
 }
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
@@ -484,10 +493,23 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     return held;
   };
 
-  const messages = createMessageStore([
-    ...registry.entries(MessageKind).map((e) => e.value),
-    ...entries.filter((e) => e.value.track).flatMap((e) => [added(e.value), removed(e.value)]),
-  ]);
+  const messages = createMessageStore(
+    [
+      ...registry.entries(MessageKind).map((e) => e.value),
+      ...entries.filter((e) => e.value.track).flatMap((e) => [added(e.value), removed(e.value)]),
+    ],
+    {
+      allocate(bytes) {
+        const [page, offset] = allocate(bytes);
+        return [page.index, offset];
+      },
+      release(page, offset, bytes) {
+        const { free } = pages[page] as Page;
+        if (!free.get(bytes)?.push(offset)) free.set(bytes, [offset]);
+      },
+      buffer: (page) => (pages[page] as Page).buffer,
+    },
+  );
 
   /** Writes the Lifecycle Message for each tracked Component in `infos`. */
   const lifecycle = (kind: typeof added, e: Entity, infos: Iterable<Info>): void => {
@@ -670,6 +692,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
         components: a.infos.map((i) => i.dense),
         chunks: a.chunks.map((c) => [c.id, c.page.index, c.offset, c.length] as const),
       })),
+      messages: messages.layout(),
     }),
     pageBuffers: (from: number) => pages.slice(from).map((p) => p.buffer),
     adopt(layout: WorldLayout, buffers: readonly ArrayBufferLike[]) {
@@ -709,6 +732,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
           archetype.chunks.push(chunk);
         }
       });
+      messages.adopt(layout.messages);
     },
   } as WorldData;
   return world;

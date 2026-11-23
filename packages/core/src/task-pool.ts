@@ -3,7 +3,7 @@ import { type CommandRecord, createCommandBuffer, type Pair } from "./commands.t
 import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
 import type { Message } from "./message.ts";
 import type { PluginAddress, TaskWorker } from "./plugin.ts";
-import type { BoundParams, System } from "./system.ts";
+import type { BoundParams, System, Window } from "./system.ts";
 import type { WorldData, WorldLayout } from "./world.ts";
 
 /** What a Task Pool Worker gets first: how to rebuild the App, and the hashes the rebuild must match. */
@@ -39,6 +39,8 @@ export interface RunMessage {
   readonly position: number;
   readonly tick: number;
   readonly lastRuns: Readonly<Record<string, number | undefined>>;
+  /** Each Message reader's window by parameter name. */
+  readonly windows: Readonly<Record<string, Window>>;
   readonly from: number;
   readonly to: number;
 }
@@ -51,10 +53,11 @@ export type EncodedRecord =
   | readonly ["remove", Entity, string]
   | readonly ["despawn", Entity];
 
-/** What one slice recorded: each Commands buffer's records, and Message writes in order. */
+/** What one slice recorded: each Commands buffer's records, Message writes in order, and the Message readers it iterated. */
 export interface SliceResult {
   readonly commands: readonly (readonly EncodedRecord[])[];
   readonly messages: readonly (readonly [string, unknown])[];
+  readonly read: readonly string[];
 }
 
 /** Bytes of each Worker's result buffer, after a status word and a length word. */
@@ -164,6 +167,7 @@ export function createTaskPool(
       components ??= new Map(world.registry.entries(ComponentKind).map((e) => [e.id, e.value]));
       const layout = world.layout();
       const lastRuns = params.lastRuns();
+      const windows = params.windows();
       Atomics.store(control, 0, size);
       workers.forEach((w, i) => {
         const message: RunMessage = {
@@ -174,6 +178,7 @@ export function createTaskPool(
           position,
           tick: world.tick,
           lastRuns,
+          windows,
           from: Math.floor((i * count) / size),
           to: Math.floor(((i + 1) * count) / size),
         };
@@ -228,6 +233,7 @@ export function createTaskPool(
             }
             params.commands.push(buffer);
           }
+          params.iteratedElsewhere(slice.read);
           for (const [id, value] of slice.messages) {
             world.messages.write(messages.get(id) as Message, value);
           }

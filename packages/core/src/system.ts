@@ -195,8 +195,6 @@ export function accessOf(s: System): Access {
       exclusive = pinned = true;
     } else if (p.type === "messages") {
       (p.write ? write : read).add(p.message.id);
-      // shortcut: Message values live on the App Thread, so readers are Pinned; move them into Pages to lift this.
-      pinned ||= !p.write;
     } else if (p.type === "log") {
       pinned = true;
     } else if (p.type === "hierarchy") {
@@ -239,15 +237,30 @@ export interface BoundParams {
    * Returns a sliced System's slices; none for any other System.
    */
   begin(): Slice[];
-  /** Starts a run as another thread's copy decided: each Query's previous run by parameter name. */
-  resume(lastRuns: Readonly<Record<string, number | undefined>>): Slice[];
+  /**
+   * Starts a run as another thread's copy decided: each Query's previous run and each Message
+   * reader's window, by parameter name.
+   */
+  resume(
+    lastRuns: Readonly<Record<string, number | undefined>>,
+    windows: Readonly<Record<string, Window>>,
+  ): Slice[];
   /** Each Query's previous run by parameter name, once the run has begun. */
   lastRuns(): Record<string, number | undefined>;
+  /** Each Message reader's window by parameter name, fixed when the run began. */
+  windows(): Record<string, Window>;
+  /** The Message readers, by parameter name, iterated since `values` was last called. */
+  iterated(): string[];
+  /** Moves on the cursors of Message readers that another thread's copy iterated in this run. */
+  iteratedElsewhere(names: readonly string[]): void;
   /** The values for the run, or for one slice of it; each slice records into Commands of its own. */
   values(slice?: Slice): ParamValues<Params>;
   /** The run's Commands in replay order; the Sync Point empties them. */
   readonly commands: CommandBuffer[];
 }
+
+/** The sequence numbers [from, to) of the Messages a reader sees in a run. */
+export type Window = readonly [number, number];
 
 /** Binds a System's parameters to a World once; Message writes go to `messages`. */
 export function bindParams(
@@ -261,6 +274,11 @@ export function bindParams(
   const queries: [string, QueryData][] = [];
   const commandParams: string[] = [];
   const commands: CommandBuffer[] = [];
+  /** Each Message reader's cursor, the window its run reads, and whether it was iterated. */
+  const readers = new Map<
+    string,
+    { m: Message; cursor: number; from: number; to: number; read: boolean }
+  >();
   for (const [name, p] of Object.entries(s.params)) {
     if ("terms" in p) {
       const q = w.query(p) as QueryData;
@@ -278,8 +296,15 @@ export function bindParams(
       const { message: m } = p;
       if (p.write) values[name] = { write: (value: unknown) => messages.write(m, value) };
       else {
-        const unread = w.messages.reader(m);
-        values[name] = { [Symbol.iterator]: () => unread()[Symbol.iterator]() };
+        const reader = { m, cursor: w.messages.live(m)[0], from: 0, to: 0, read: false };
+        readers.set(name, reader);
+        values[name] = {
+          [Symbol.iterator]: () => {
+            reader.read = true;
+            reader.cursor = reader.to;
+            return w.messages.read(m, reader.from, reader.to);
+          },
+        };
       }
     } else if (p.type === "log") {
       const write = (level: LogLevel) => (msg: string, data?: JsonValue) =>
@@ -303,14 +328,29 @@ export function bindParams(
   return {
     begin() {
       for (const [, q] of queries) q.begin();
+      for (const r of readers.values()) {
+        const [first, end] = w.messages.live(r.m);
+        r.from = Math.max(r.cursor, first);
+        r.to = end;
+      }
       return slices();
     },
-    resume(lastRuns) {
+    resume(lastRuns, windows) {
       for (const [name, q] of queries) q.resume(lastRuns[name]);
+      for (const [name, r] of readers) [r.from, r.to] = windows[name] as Window;
       return slices();
     },
     lastRuns: () => Object.fromEntries(queries.map(([name, q]) => [name, q.lastRun])),
+    windows: () => Object.fromEntries([...readers].map(([name, r]) => [name, [r.from, r.to]])),
+    iterated: () => [...readers].filter(([, r]) => r.read).map(([name]) => name),
+    iteratedElsewhere(names) {
+      for (const name of names) {
+        const r = readers.get(name);
+        if (r) r.cursor = r.to;
+      }
+    },
     values(slice) {
+      for (const r of readers.values()) r.read = false;
       for (const [name, r] of objects) {
         const value = w.resource(r);
         if (value === undefined) {

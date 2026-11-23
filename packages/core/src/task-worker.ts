@@ -111,7 +111,7 @@ function run(s: Served, m: RunMessage): void {
       s.bound.set(key, bound);
     }
     const { params, written } = bound;
-    const slices = params.resume(m.lastRuns);
+    const slices = params.resume(m.lastRuns, m.windows);
     const out: SliceResult[] = [];
     for (let i = m.from; i < m.to; i++) {
       const before = params.commands.length;
@@ -120,6 +120,7 @@ function run(s: Served, m: RunMessage): void {
       out.push({
         commands: params.commands.slice(before).map((b) => b.records.map(encodeRecord)),
         messages: [...written],
+        read: params.iterated(),
       });
     }
     text = JSON.stringify(out, numberReplacer);
