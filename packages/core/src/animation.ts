@@ -29,6 +29,7 @@ import { type Message, MessageKind, message } from "./message.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
+import { NO_ENTITY } from "./scene.ts";
 import { PostUpdate } from "./schedule.ts";
 import { res, type System, SystemSetKind, system, writeMessages } from "./system.ts";
 import { Time } from "./time.ts";
@@ -184,6 +185,7 @@ export const AnimationClipKind: AssetKind<AnimationClip> = {
       const times = floats.subarray(at, at + c.keys);
       const values = floats.subarray(at + c.keys, at + c.keys + c.values);
       at += c.keys + c.values;
+      if (at > floats.length) throw new Error(`The clip ends before Channel "${c.path}" does.`);
       const width = c.values / c.keys / (c.interpolation === "cubicSpline" ? 3 : 1);
       return {
         target: c.target,
@@ -207,9 +209,6 @@ export const AnimationClipKind: AssetKind<AnimationClip> = {
     })),
   }),
 };
-
-/** The number of Entities that are no Entity: never alive. */
-const NO_ENTITY = Number.MAX_SAFE_INTEGER;
 
 /** Gives a group of Joints their indices; their pose goes to the GPU as one. */
 export const Skeleton: Component<Record<never, never>> = tag("icicle.Skeleton");
@@ -415,10 +414,15 @@ function sample(ch: Channel, t: number, out: number[]): void {
   const last = times.length - 1;
   const cubic = ch.interpolation === "cubicSpline";
   // A cubicSpline keyframe holds in-tangent, value, out-tangent; `part` picks one of them.
-  const at = (k: number, part: number) => ((cubic ? 3 * k + part : k) * stride) as number;
+  const at = (k: number, part: number) => (cubic ? 3 * k + part : k) * stride;
   const value = (k: number, e: number) => values[at(k, 1) + e] as number;
-  let k = 0;
-  while (k < last && (times[k + 1] as number) <= t) k++;
+  // The last keyframe at or before t, or the first, by binary search.
+  let [k, hi] = [0, last];
+  while (k < hi) {
+    const mid = (k + hi + 1) >>> 1;
+    if ((times[mid] as number) <= t) k = mid;
+    else hi = mid - 1;
+  }
   if (k === last || t <= (times[0] as number) || ch.interpolation === "step") {
     for (let e = 0; e < stride; e++) out[e] = value(k, e);
     return;

@@ -19,21 +19,25 @@ import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
+import { query, write } from "./query.ts";
 import { SceneId, saveScene, worldHash } from "./scene.ts";
 import { Last, PostUpdate } from "./schedule.ts";
-import { readMessages, system } from "./system.ts";
+import { readMessages, SystemKind, system } from "./system.ts";
 import { Transform } from "./transform.ts";
 
 const HIPS = targetId("Hips");
 
 /** An App whose Asset Source holds each clip under its name, as `icicle.animationClip:<name>`. */
 async function started(
-  clips: Readonly<Record<string, AnimationClipData>>,
+  clips: Readonly<Record<string, AnimationClipData | Uint8Array>>,
   plugins: readonly AnyPlugin[] = [],
   mode: AppMode = "play",
 ): Promise<App> {
   const files = Object.fromEntries(
-    Object.entries(clips).map(([name, clip]) => [name, encodeAnimationClip(clip)]),
+    Object.entries(clips).map(([name, c]) => [
+      name,
+      c instanceof Uint8Array ? c : encodeAnimationClip(c),
+    ]),
   );
   const game = definePlugin({
     name: "game",
@@ -449,6 +453,37 @@ test("any Plugin's Component with animatable fields gets an apply System in icic
   );
 });
 
+test("a Plugin replaces a generated apply System by name, like any other System", async () => {
+  const pinned = definePlugin({
+    name: "pinned",
+    requires: [AnimationPlugin],
+    build(app) {
+      app.replace(
+        SystemKind,
+        "icicle.animation.apply.icicle.Transform",
+        system(
+          "pinned.apply",
+          { q: query([write(Transform)], { with: [AnimationTarget] }) },
+          ({ q }) =>
+            q.forEach((t) => {
+              t.translation = [5, 5, 5];
+            }),
+        ),
+      );
+    },
+  });
+  const app = await started({}, [pinned]);
+  const { target } = rig(app, 0);
+
+  app.step(0);
+  expect(translation(app, target)).toEqual([5, 5, 5]);
+  const apply = app
+    .scheduleReport()
+    .schedules.find((s) => s.id === PostUpdate)
+    ?.systems.find((s) => s.id === "icicle.animation.apply.icicle.Transform");
+  expect(apply).toMatchObject({ overriddenBy: "pinned", sets: ["icicle.animation"] });
+});
+
 test("Property Paths drive a whole field, one item of it, a scalar, Morph Target weights, and integer fields by step", async () => {
   const app = await started(
     {
@@ -487,7 +522,7 @@ test("Property Paths drive a whole field, one item of it, a scalar, Morph Target
   ]);
 });
 
-test("a clip with a Channel its Property Path cannot drive fails to load, and the error names the path and why", async () => {
+test("a clip that is cut short, or has a Channel its Property Path cannot drive, fails to load, and the error names the path and why", async () => {
   const one = (path: string, values: number[], interpolation?: "linear"): AnimationClipData => ({
     channels: [
       { target: HIPS, path, times: [0, 1], values, ...(interpolation && { interpolation }) },
@@ -501,6 +536,7 @@ test("a clip with a Channel its Property Path cannot drive fails to load, and th
     "e.clip": one("game.Lamp.level", [0, 1], "linear"),
     "f.clip": one("rotation", [0, 0, 0, 1, 0, 0]),
     "g.clip": one("power", [0, 1]),
+    "h.clip": encodeAnimationClip(one("game.Lamp.power", [0, 1])).slice(0, -4),
   };
   const app = await started(bad, [lamps]);
   const handles = await load(app, ...Object.keys(bad));
@@ -514,5 +550,6 @@ test("a clip with a Channel its Property Path cannot drive fails to load, and th
     'Property Path "game.Lamp.level" drives integers, which only step interpolation can.',
     'Property Path "rotation" drives a rotation, which takes 4 numbers per keyframe, not 3.',
     'Property Path "power" is not "<Component>.<field>" with an optional "[index]".',
+    'The clip ends before Channel "game.Lamp.power" does.',
   ]);
 });
