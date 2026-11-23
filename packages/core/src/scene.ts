@@ -23,6 +23,7 @@ import {
   type InspectionMethods,
   type Scene,
   type SceneEntity,
+  type WorldDetail,
 } from "./protocol-client.ts";
 import { closest, type Registry } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
@@ -292,13 +293,8 @@ function canonicalOrder(
   return { order, position: cls };
 }
 
-/**
- * A canonical hash of the World's state. It depends only on content, never on how Entities were
- * allocated: Entities count in an order of their content, and each Entity leaf by the position
- * of the Entity it refers to.
- */
-export function worldHash(world: World): WorldHash {
-  const w = world as WorldData;
+/** The covered Entities with their words and Entity leaves, and the canonical order of them. */
+function canonical(w: WorldData) {
   const { components, resources, uncovered } = coverage(w.registry);
   const entities = covered(w);
   const index = new Map(entities.map((e, i) => [e, i]));
@@ -324,7 +320,18 @@ export function worldHash(world: World): WorldHash {
   });
   const { order, position } = canonicalOrder(records, targets);
   const rank = (t: number) => (t < 0 ? NO_ENTITY : (position[t] as number));
+  return { components, resources, uncovered, entities, index, out, records, targets, order, rank };
+}
 
+/**
+ * A canonical hash of the World's state. It depends only on content, never on how Entities were
+ * allocated: Entities count in an order of their content, and each Entity leaf by the position
+ * of the Entity it refers to.
+ */
+export function worldHash(world: World): WorldHash {
+  const w = world as WorldData;
+  const { components, resources, uncovered, entities, index, out, records, targets, order, rank } =
+    canonical(w);
   const h = createHasher();
   const hash = (u32: Uint32Array) =>
     h.bytes(new Uint8Array(u32.buffer, u32.byteOffset, u32.byteLength));
@@ -351,6 +358,38 @@ export function worldHash(world: World): WorldHash {
   }
   hash(out.since(from));
   return { hash: h.digest(), uncovered };
+}
+
+/** What the World Hash covers, item by item: Entities in its canonical order, then Resources. */
+export function worldDetail(world: World): WorldDetail {
+  const w = world as WorldData;
+  const { components, resources, entities, records, targets, order, rank } = canonical(w);
+  const ids = new Map<Entity, string>();
+  order.forEach((i, k) => {
+    const e = entities[i] as Entity;
+    ids.set(e, w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : `~${k}`);
+  });
+  const idOf = (e: Entity): JsonValue => ids.get(e) ?? null;
+  const json = (x: AnyComponent | AnyResource, v: unknown): JsonValue => {
+    if (x.object) return v === undefined ? null : (x.serialize?.save(v) ?? null);
+    const fields = Object.entries(x.fields);
+    const value = v as Record<string, unknown>;
+    return Object.fromEntries(fields.map(([n, f]) => [n, fieldJson(w, f, value[n], idOf)]));
+  };
+  return {
+    entities: order.map((i) => {
+      const e = entities[i] as Entity;
+      const h = createHasher();
+      for (const u32 of [records[i] as Uint32Array, Uint32Array.from(targets[i] as number[], rank)])
+        h.bytes(new Uint8Array(u32.buffer, u32.byteOffset, u32.byteLength));
+      const [archetype] = w.locate(e);
+      const own = components.filter((c) => c !== SceneId && archetype.has(c));
+      const values = own.map((c) => [c.id, json(c, w.get(e, c as never))]);
+      const id = ids.get(e) as string;
+      return { id, entity: e, hash: h.digest(), components: Object.fromEntries(values) };
+    }),
+    resources: Object.fromEntries(resources.map((r) => [r.id, json(r, w.resource(r as never))])),
+  };
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   createApp,
   createInspectionClient,
   type Difference,
+  diffWorlds,
   IcicleError,
   type InspectionMethods,
   type JsonObject,
@@ -28,6 +29,8 @@ import {
   saveScene,
   serveInspection,
   Time,
+  type WorldDifference,
+  worldDetail,
   worldHash,
 } from "@icicle-engine/core";
 import { assetDirectory } from "./file-asset-source.ts";
@@ -76,6 +79,8 @@ export interface RunOptions {
   readonly tolerance?: Tolerance;
   /** The World Hash the run must end with. */
   readonly expectHash?: string;
+  /** Records the World Hash of every N-th frame, from frame 0, in the Run Result's `hashes`. */
+  readonly hashEvery?: number;
   /** Where to write the end Scene. */
   readonly save?: string;
   /** Receives each log record as one JSON line; stderr by default. */
@@ -98,6 +103,10 @@ export interface RunResult {
   readonly frames: number;
   /** Null when the run stopped on an error before its end. */
   readonly worldHash: string | null;
+  /** With `hashEvery`: the World Hash of each N-th frame, after that frame's Run Script calls. */
+  readonly hashes?: readonly { frame: number; hash: string }[];
+  /** With `hashEvery`: what replays the run, paths made absolute, for `diffRuns`. */
+  readonly inputs?: RunInputs;
   readonly uncovered: readonly string[];
   /** Successful shots: what `render.screenshot` returned, and the Golden Image comparison. */
   readonly shots: readonly (Record<string, unknown> & { golden?: GoldenResult })[];
@@ -111,6 +120,34 @@ export interface RunResult {
   readonly executor: string | null;
   /** The threads that Executor ran Systems on; null when the App never started. */
   readonly threads: number | null;
+}
+
+/** The options that decide a run's World, and so replay it. */
+export type RunInputs = AppInputs & Pick<RunOptions, "script">;
+const replayed = [
+  "game",
+  "scene",
+  "seed",
+  "executor",
+  "workers",
+  "gpu",
+  "mode",
+  "without",
+  "configure",
+  "assets",
+  "root",
+  "script",
+] as const;
+const paths: readonly string[] = ["game", "scene", "assets", "root", "script"];
+
+function inputsOf(options: RunOptions): RunInputs {
+  const given = replayed.filter((key) => options[key] !== undefined);
+  return Object.fromEntries(
+    given.map((key) => {
+      const value = options[key];
+      return [key, paths.includes(key) && typeof value === "string" ? resolve(value) : value];
+    }),
+  ) as RunInputs;
 }
 
 const inputKinds = [
@@ -295,6 +332,12 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     }
   };
   let end: { hash: string; uncovered: readonly string[] } | undefined;
+  const hashes: { frame: number; hash: string }[] = [];
+  const every = options.hashEvery;
+  const record = () => {
+    if (every && frame % every === 0)
+      hashes.push({ frame, hash: worldHash((app as App).world).hash });
+  };
   let perf: RunResult["perf"] = null;
   try {
     const script = options.script
@@ -318,6 +361,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     // Copies the log out after every Step, so it streams and never overflows.
     const stepping: App = Object.assign(Object.create(app), {
       step(dt: number) {
+        record();
         (app as App).step(dt);
         frame++;
         flushLog();
@@ -345,6 +389,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
         ));
       shots.push(golden ? { ...result, golden } : result);
     }
+    record();
     end = worldHash(app.world);
     if (options.expectHash !== undefined) {
       const ok = end.hash === options.expectHash;
@@ -378,6 +423,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     dt,
     frames: frame,
     worldHash: end?.hash ?? null,
+    ...(every !== undefined && { hashes, inputs: inputsOf(options) }),
     uncovered: end?.uncovered ?? [],
     shots,
     expects,
@@ -387,4 +433,79 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     executor: app?.registryReport().executor.kind ?? null,
     threads: app?.threads ?? null,
   };
+}
+
+/** Where two runs first part. */
+export interface RunDivergence {
+  /** The first frame whose World Hash differs between the runs; null when none does. */
+  readonly frame: number | null;
+  /** What differs at that frame; null when replaying both runs here does not diverge. */
+  readonly differences: readonly WorldDifference[] | null;
+}
+
+/**
+ * Compares two runs made with `hashEvery`. Their hashes give the first recorded frame that
+ * differs; both runs are then replayed side by side in this process, hashed every frame after
+ * the last that matched, and their Worlds compared at the first frame that differs.
+ */
+export async function diffRuns(
+  a: RunResult | string,
+  b: RunResult | string,
+): Promise<RunDivergence> {
+  const runs = [await readJson(a, "Run Result"), await readJson(b, "Run Result")];
+  const [ha, hb] = runs.map((run, i) => {
+    if (!run.hashes || !run.inputs) {
+      const which = i === 0 ? "first" : "second";
+      throw new IcicleError(
+        "icicle.invalid_input",
+        `The ${which} Run Result has no hashes; make it with --hash-every.`,
+      );
+    }
+    const end = run.worldHash === null ? [] : [{ frame: run.frames, hash: run.worldHash }];
+    return new Map([...run.hashes, ...end].map((h) => [h.frame, h.hash]));
+  }) as [Map<number, string>, Map<number, string>];
+  let matched = -1;
+  let parted: number | undefined;
+  for (const frame of [...ha.keys()].filter((f) => hb.has(f)).sort((x, y) => x - y)) {
+    if (ha.get(frame) !== hb.get(frame)) {
+      parted = frame;
+      break;
+    }
+    matched = frame;
+  }
+  if (parted === undefined) return { frame: null, differences: [] };
+
+  const apps: App[] = [];
+  try {
+    for (const run of runs) apps.push(await startApp(run.inputs as RunInputs));
+    const sides = await Promise.all(
+      runs.map(async (run, i) => {
+        const { script } = run.inputs as RunInputs;
+        return {
+          app: apps[i] as App,
+          dt: run.dt,
+          send: serveInspection(apps[i] as App),
+          steps: script ? (await readJson(script, "Run Script")).steps : [],
+        };
+      }),
+    );
+    const start = (apps[0] as App).world.resource(Time).frame;
+    for (let frame = start; frame <= parted; frame++) {
+      for (const { app, dt, send, steps } of sides) {
+        if (frame > start) {
+          await app.assets.settled();
+          app.step(dt);
+        }
+        for (const { frame: at, call, params } of steps)
+          if (at === frame)
+            await send(JSON.stringify({ jsonrpc: "2.0", id: 0, method: call, params }));
+      }
+      const [x, y] = apps.map((app) => app.world) as [App["world"], App["world"]];
+      if (frame > matched && worldHash(x).hash !== worldHash(y).hash)
+        return { frame, differences: diffWorlds(worldDetail(x), worldDetail(y)) };
+    }
+    return { frame: parted, differences: null };
+  } finally {
+    await Promise.all(apps.map((app) => app.dispose()));
+  }
 }

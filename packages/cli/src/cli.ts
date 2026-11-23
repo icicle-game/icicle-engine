@@ -11,6 +11,7 @@ import {
   serveInspection,
 } from "@icicle-engine/core";
 import {
+  diffRuns,
   exitCodeOf,
   loadGame,
   projectInputs,
@@ -37,7 +38,8 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "schema") return await schema(rest, io);
     if (command === "serve") return await serveCommand(rest, io);
     if (command === "rpc") return await rpc(rest, io);
-    throw usage(`Unknown command "${command}"; use run, serve, rpc or schema.`);
+    if (command === "diff") return await diff(rest, io);
+    throw usage(`Unknown command "${command}"; use run, serve, rpc, schema or diff.`);
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
     const error = toRunError(parseFailed ? usage((e as Error).message) : e);
@@ -171,6 +173,7 @@ async function run(args: string[], io: Io): Promise<number> {
       golden: { type: "string" },
       tolerance: { type: "string" },
       "expect-hash": { type: "string" },
+      "hash-every": { type: "string" },
       save: { type: "string" },
       executor: { type: "string" },
       threads: { type: "string" },
@@ -180,6 +183,8 @@ async function run(args: string[], io: Io): Promise<number> {
     },
   });
   const gpu = oneOf("gpu", values.gpu, ["lavapipe", "hardware"]);
+  const hashEvery = integer("hash-every", values["hash-every"]);
+  if (hashEvery === 0) throw usage("--hash-every must be at least 1.");
   const options = defined<RunOptions>({
     ...appInputs(values, positionals),
     scene: values.scene,
@@ -193,6 +198,7 @@ async function run(args: string[], io: Io): Promise<number> {
     golden: values.golden,
     tolerance: values.tolerance === undefined ? undefined : tolerance(values.tolerance),
     expectHash: values["expect-hash"],
+    hashEvery,
     save: values.save,
     ...executorFlags(values),
     gpu: gpu && (gpu === "lavapipe" ? "software" : "hardware"),
@@ -209,6 +215,18 @@ async function run(args: string[], io: Io): Promise<number> {
   }
   io.stdout.write(json);
   return result.exitCode;
+}
+
+/** Exits 1 when the two runs diverge, naming the first frame that differs and what differs there. */
+async function diff(args: string[], io: Io): Promise<number> {
+  const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
+  const [a, b, ...extra] = positionals;
+  if (a === undefined || b === undefined || extra.length > 0)
+    throw usage("Name two Run Results made with --hash-every, as in `icicle diff a.json b.json`.");
+  const result = await diffRuns(a, b);
+  const exitCode = result.frame === null ? 0 : 1;
+  io.stdout.write(`${JSON.stringify({ ok: exitCode === 0, exitCode, ...result })}\n`);
+  return exitCode;
 }
 
 /** `--http` alone serves on the default port; it may name `[host:]port`. */

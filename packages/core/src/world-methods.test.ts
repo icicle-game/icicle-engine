@@ -14,7 +14,13 @@ import {
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { MessageKind, message } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
-import { createInspectionClient, type IcicleError, type JsonValue } from "./protocol-client.ts";
+import {
+  createInspectionClient,
+  diffWorlds,
+  type IcicleError,
+  type JsonValue,
+  type WorldDetail,
+} from "./protocol-client.ts";
 import { Update } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
 
@@ -508,4 +514,63 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   await client.call("world.apply", { ops: inverse });
   app.step(0);
   expect(await crates()).toBe(1);
+});
+
+test("world.hash with detail lists each Entity by Scene Id or canonical rank, whatever order Entities were allocated in", async () => {
+  const a = connect();
+  await a.client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "game.Health": { hp: 1 } } },
+      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~0" } } },
+      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 5 } } },
+    ],
+  });
+  const b = connect();
+  const junk = await b.client.call("world.spawn_entity", { components: { "game.Mood": {} } });
+  await b.client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 5 } } },
+      { op: "spawn", components: { "game.Health": { hp: 1 } } },
+      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~1" } } },
+    ],
+  });
+  await b.client.call("world.despawn_entity", { entity: junk.entity });
+
+  const da = await a.client.call("world.hash", { detail: true });
+  const db = await b.client.call("world.hash", { detail: true });
+  const withoutNumbers = (d: typeof da) => d.entities?.map(({ entity: _, ...rest }) => rest);
+  expect(withoutNumbers(db)).toEqual(withoutNumbers(da));
+  const entities = da.entities ?? [];
+  const hp = (n: number) =>
+    entities.find((e) => (e.components["game.Health"] as { hp: number }).hp === n);
+  expect(hp(5)).toMatchObject({ id: "player", components: { "game.Health": { hp: 5, max: 0 } } });
+  expect(hp(1)?.id).toMatch(/^~\d+$/);
+  expect(hp(2)?.components["game.Target"]).toEqual({ of: hp(1)?.id });
+  expect(new Set(entities.map((e) => e.hash)).size).toBe(3);
+  expect(da.resources).toHaveProperty("icicle.Rng");
+});
+
+test("diffWorlds names each Entity, Component, field and Resource that differs between two World details", async () => {
+  const [a, b] = [connect(), connect()];
+  for (const [{ client }, hp, state] of [
+    [a, 3, 5],
+    [b, 4, 7],
+  ] as const) {
+    await client.call("world.spawn_entity", {
+      sceneId: "player",
+      components: { "game.Health": { hp, max: 9 } },
+    });
+    await client.call("world.insert_resources", { resources: { "icicle.Rng": { state } } });
+  }
+  await b.client.call("world.spawn_entity", { components: { "game.Mood": {} } });
+
+  const detail = (x: typeof a) =>
+    x.client.call("world.hash", { detail: true }) as Promise<WorldDetail>;
+  const [da, db] = [await detail(a), await detail(b)];
+  expect(diffWorlds(da, db)).toEqual([
+    { entity: "player", component: "game.Health", field: "hp", a: 3, b: 4 },
+    { entity: "~0", b: { "game.Mood": { mood: "calm" } } },
+    { resource: "icicle.Rng", field: "state", a: 5, b: 7 },
+  ]);
+  expect(diffWorlds(da, da)).toEqual([]);
 });
