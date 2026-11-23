@@ -268,6 +268,91 @@ test("with --url, a call fails with icicle.disconnected when the connection drop
   }
 });
 
+test("--url auto finds the App serving the Project by its Endpoint File, at every call, so a restarted server is found again", async () => {
+  const first = await servedApp();
+  const mcp = await start("2026-07-28", ["--url", "auto", project]);
+  const spawn = () =>
+    mcp.callTool({
+      name: "icicle_call",
+      arguments: { method: "world.spawn_entity", params: { components: {} } },
+    });
+  expect(textOf(await spawn())).toMatchObject({ entity: expect.any(Number) });
+  await first.close();
+  await servedApp();
+  // The new App's World is empty: the spawn reached it, not the closed one.
+  expect((await spawn()).isError).toBeFalsy();
+  const counted = await mcp.callTool({
+    name: "icicle_call",
+    arguments: { method: "world.query", params: { with: [] } },
+  });
+  expect(textOf(counted)).toMatchObject({ total: 1 });
+});
+
+/** A local HTTP server that takes requests and never answers them, closed after the test. */
+async function stuckEndpoint(): Promise<string> {
+  const stuck = createServer(() => {});
+  await new Promise<void>((listening) => stuck.listen(0, "127.0.0.1", listening));
+  onTestFinished(() => {
+    stuck.closeAllConnections();
+    stuck.close();
+  });
+  return `http://127.0.0.1:${(stuck.address() as AddressInfo).port}/__icicle/rpc`;
+}
+
+test("--timeout fails a call the App does not answer in time with icicle.timeout", async () => {
+  const mcp = await start("2026-07-28", ["--url", await stuckEndpoint(), "--timeout", "100"]);
+  const call = await mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
+  expect(call.isError).toBe(true);
+  expect(textOf(call)).toMatchObject({ kind: "icicle.timeout" });
+});
+
+/**
+ * A Relay whose Apps are `apps`, the latest last: each answers app.info with its appId. Like the
+ * Relay, a request without an appId goes to the latest App.
+ */
+async function fakeRelay(apps: string[]): Promise<string> {
+  const relay = createServer(async (request, response) => {
+    const path = request.url ?? "";
+    if (path === "/__icicle/apps")
+      return void response.end(JSON.stringify(apps.map((appId) => ({ appId }))));
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const appId = /^\/__icicle\/rpc(?:\/(.+))?$/.exec(path)?.[1] ?? apps.at(-1);
+    const { id, method } = JSON.parse(body);
+    if (appId === undefined || !apps.includes(appId)) {
+      response.statusCode = 404;
+      const error = {
+        code: -32001,
+        message: `No App "${appId}".`,
+        data: { kind: "icicle.unknown_name" },
+      };
+      return void response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error }));
+    }
+    const methods = [{ name: "app.info", "x-icicle-effect": "read" }];
+    const result = method === "rpc.discover" ? { methods } : { appId };
+    response.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+  });
+  await new Promise<void>((listening) => relay.listen(0, "127.0.0.1", listening));
+  onTestFinished(() => void relay.close());
+  return `http://127.0.0.1:${(relay.address() as AddressInfo).port}/__icicle/rpc`;
+}
+
+test("--read-only keeps calling the App the Relay's url reached at the first call, and fails once that App is gone instead of calling another", async () => {
+  const apps = ["edit"];
+  const mcp = await start("2026-07-28", ["--url", await fakeRelay(apps), "--read-only"]);
+  const info = () => mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
+  expect(textOf(await info())).toEqual({ appId: "edit" });
+  apps.push("play");
+  expect(textOf(await info())).toEqual({ appId: "edit" });
+  apps.splice(0, 1);
+  const gone = await info();
+  expect(gone.isError).toBe(true);
+  expect(textOf(gone)).toMatchObject({
+    kind: "icicle.disconnected",
+    message: expect.stringContaining('"edit"'),
+  });
+});
+
 test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {
   const scene = join(project, "probe.scene.json");
   const mcp = await connect("2026-07-28", "--mode", "edit", "--seed", "9", "--scene", scene);

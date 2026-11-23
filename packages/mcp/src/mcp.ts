@@ -6,10 +6,12 @@ import {
   createInspectionClient,
   IcicleError,
   type InspectionClient,
+  type InspectionClientOptions,
   type JsonObject,
 } from "@icicle-engine/core/protocol-client";
 import {
   type AppInputs,
+  endpointUrl,
   openProject,
   type RunOptions,
   runHeadless,
@@ -29,11 +31,17 @@ export interface McpOptions {
   /**
    * A running App's Inspection Protocol endpoint instead of starting one: the Relay's
    * `http://127.0.0.1:5173/__icicle/rpc/<appId>` for a page's or the Editor's App, or the URL
-   * `icicle serve --http` prints.
+   * `icicle serve --http` prints. `auto` or `auto/<appId>` takes it from the Project's Endpoint
+   * File at every call.
    */
   readonly url?: string;
-  /** Rejects write and control methods, in icicle_call and in icicle_run's Run Script. */
+  /**
+   * Rejects write and control methods, in icicle_call and in icicle_run's Run Script. A Relay url
+   * without an appId keeps to the App it reached at the first call.
+   */
   readonly readOnly?: boolean;
+  /** Milliseconds to wait for each answer from the App before failing with `icicle.timeout`. */
+  readonly timeout?: number;
   /** How the App this server starts, and each icicle_run's, is built: its mode, Scene, seed and so on. */
   readonly app?: Omit<AppInputs, "game">;
 }
@@ -55,14 +63,18 @@ export async function serveMcp({
   project,
   url,
   readOnly = false,
+  timeout,
   app = {},
 }: McpOptions): Promise<void> {
   // Host IO, like a screenshot's path, is relative to the Project, else to the working directory.
   const root = (project !== undefined && (await openProject(project))?.root) || process.cwd();
+  const options = timeout === undefined ? {} : { timeout };
   let client: InspectionClient;
-  if (url !== undefined) client = overHttp(url);
-  else if (project !== undefined)
-    client = await serveInProcess({ ...app, game: project, readOnly });
+  if (url !== undefined) {
+    const target = () => endpointUrl(url, root);
+    client = overHttp(readOnly ? pinned(target) : target, options);
+  } else if (project !== undefined)
+    client = await serveInProcess({ ...app, game: project, readOnly }, options);
   else throw new IcicleError("icicle.invalid_input", "Name the Project, or a running App's url.");
   if (readOnly) client = readOnlyClient(client);
   serveStdio(() => tools(client, { project, root, readOnly, app }));
@@ -81,7 +93,16 @@ async function effects(client: InspectionClient): Promise<Map<string, Effect>> {
 function readOnlyClient(client: InspectionClient): InspectionClient {
   return {
     async call(method, params) {
-      const effect = (await effects(client)).get(method) ?? "read";
+      const known = await effects(client).catch((e) => {
+        // rpc.discover names nothing, so this is the Relay: the App pinned to is gone.
+        if (!(e instanceof IcicleError && e.kind === "icicle.unknown_name")) throw e;
+        throw new IcicleError(
+          "icicle.disconnected",
+          `The App this read-only server keeps to is gone, and it calls no other: ${e.message}`,
+          { hint: "Restart the MCP server to keep to the latest App, or name one in --url." },
+        );
+      });
+      const effect = known.get(method) ?? "read";
       if (effect !== "read")
         throw new IcicleError(
           "icicle.forbidden",
@@ -92,17 +113,33 @@ function readOnlyClient(client: InspectionClient): InspectionClient {
   };
 }
 
+const hint =
+  "Check that the dev server, the Editor or icicle serve --http still serves the App at this url.";
+
+const lost = (url: string, e: Error) =>
+  new IcicleError(
+    "icicle.disconnected",
+    `Lost the App at ${url}: ${(e.cause as Error | undefined)?.message ?? e.message}`,
+    { hint },
+  );
+
 /**
- * The App at `url`, called by HTTP POST. A call fails with `icicle.disconnected` when nothing
- * answers there, the connection drops before the answer, or what answers is not an App.
+ * The App at the url `target` gives each call, called by HTTP POST. A call fails with
+ * `icicle.disconnected` when nothing answers there, the connection drops before the answer, or
+ * what answers is not an App.
  */
-function overHttp(url: string): InspectionClient {
-  const hint =
-    "Check that the dev server, the Editor or icicle serve --http still serves the App at this url.";
-  return createInspectionClient(async (message) => {
-    const response = await fetch(url, { method: "POST", body: message }).catch((e: Error) => {
-      const cause = (e.cause as Error | undefined)?.message ?? e.message;
-      throw new IcicleError("icicle.disconnected", `Lost the App at ${url}: ${cause}`, { hint });
+function overHttp(
+  target: () => Promise<string>,
+  options: InspectionClientOptions,
+): InspectionClient {
+  return createInspectionClient(async (message, signal) => {
+    const url = await target();
+    const response = await fetch(url, {
+      method: "POST",
+      body: message,
+      signal: signal ?? null,
+    }).catch((e: Error) => {
+      throw lost(url, e);
     });
     // The Relay answers its own errors, like icicle.timeout, as JSON-RPC with an error status.
     const text = await response.text();
@@ -111,11 +148,41 @@ function overHttp(url: string): InspectionClient {
     } catch {}
     const answer = `${response.status} ${text.slice(0, 200)}`;
     throw new IcicleError("icicle.disconnected", `No App answers at ${url}: ${answer}`, { hint });
-  });
+  }, options);
+}
+
+/**
+ * `target`, but a Relay url without an appId becomes the url of the App it reaches at the first
+ * call that finds one, the latest App the Relay lists, and stays that.
+ */
+function pinned(target: () => Promise<string>): () => Promise<string> {
+  let pin: Promise<string> | undefined;
+  const find = async () => {
+    const url = await target();
+    if (!url.endsWith("/__icicle/rpc")) return url;
+    const listing = url.replace(/rpc$/, "apps");
+    const apps = (await fetch(listing)
+      .then((r) => r.json())
+      .catch((e: Error) => {
+        throw lost(listing, e);
+      })) as { appId: string }[];
+    const appId = apps.at(-1)?.appId;
+    if (appId === undefined)
+      throw new IcicleError("icicle.disconnected", `No App is open at ${url}.`, { hint });
+    return `${url}/${appId}`;
+  };
+  return () =>
+    (pin ??= find().catch((e) => {
+      pin = undefined;
+      throw e;
+    }));
 }
 
 /** Serves the App's Inspection Protocol over an in-process pipe, so nothing else can reach it. */
-async function serveInProcess(options: ServeOptions): Promise<InspectionClient> {
+async function serveInProcess(
+  options: ServeOptions,
+  client: InspectionClientOptions,
+): Promise<InspectionClient> {
   const input = new PassThrough();
   // The App answers one line at a time, in order; lines without an id are notifications.
   const waiting: ((response: string) => void)[] = [];
@@ -131,6 +198,7 @@ async function serveInProcess(options: ServeOptions): Promise<InspectionClient> 
         waiting.push(answer);
         input.write(`${message}\n`);
       }),
+    client,
   );
 }
 
