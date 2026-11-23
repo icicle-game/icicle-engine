@@ -111,7 +111,7 @@ class Residency implements AssetResidency {
 
   constructor(options: AssetResidencyOptions) {
     this.#options = options;
-    this.geometry = new GeometryPool(options.session);
+    this.geometry = new GeometryPool(options.session, { budget: options.budgets?.geometry });
     if (options.budgets) options.pages.budgets = options.budgets;
   }
 
@@ -192,7 +192,16 @@ class Residency implements AssetResidency {
           this.#meshes.delete(asset);
           if (failed) break;
           const baked = data as BakedMesh;
-          const mesh = this.geometry.add(baked);
+          let mesh: GeometryMesh;
+          try {
+            mesh = this.geometry.add(baked);
+          } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+            // The Asset stays ready; only the GPU has no room for it, so its Entities draw nothing.
+            const reason = error.message;
+            log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+            break;
+          }
           // Already requested by the Mesh's decode, so these only look the Handles up.
           const defaults = baked.sections.map((s) => assets.load(s.material));
           this.#meshes.set(asset, { mesh, materials: defaults });

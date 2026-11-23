@@ -8,9 +8,16 @@ import {
   type JsonObject,
   memoryAssetSource,
   type PluginRef,
+  ResourceKind,
+  resource,
   SystemKind,
+  system,
   Transform,
+  Update,
+  u32,
   vec3f,
+  world,
+  worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { param, texture } from "../materials/material-schema.ts";
@@ -291,7 +298,7 @@ test("a whole-page Texture its Size Tier's Residency Budget has no room for is r
   expect(pages.groups[6]?.depthOrArrayLayers).toBe(1);
   expect([app.assets.info(near).state, app.assets.info(far).state]).toEqual(["ready", "ready"]);
   const warnings = app.log.read({ since: cursor, level: "warn" }).records;
-  const reason = `Texture Page Group wrap/rgba8unorm-srgb/2048 needs ${2 * onePage} bytes for 2 layers, more than its Residency Budget of ${onePage}.`;
+  const reason = `Texture Page Group wrap/rgba8unorm-srgb/2048 needs ${2 * onePage} bytes, more than its Residency Budget of ${onePage}.`;
   expect(warnings.map((r) => [r.source, r.msg, r.data])).toEqual([
     [
       "icicle.assetResidency",
@@ -300,6 +307,82 @@ test("a whole-page Texture its Size Tier's Residency Budget has no room for is r
     ],
   ]);
   await app.dispose();
+});
+
+/** One triangle among 5000 vertices: more than the Geometry Pool starts with room for. */
+const big: BakedMesh = {
+  ...crate,
+  sections: [{ material: "icicle.material:red.material.json", firstCluster: 0, clusterCount: 1 }],
+  clusters: new Uint32Array([0, 0, 3, 1]),
+  clusterBounds: new Float32Array(8),
+  positions: new Float32Array(3 * 5000),
+  normals: new Float32Array(7 * 5000),
+  attributes: new Uint32Array(3 * 5000),
+};
+
+/** How many requested Assets are ready, written into the World each Step. */
+const Ready = resource("acme.Ready", 1, { count: u32 });
+const countReady = system("acme.countReady", { world: world() }, ({ world }) => {
+  const assets = world.resource(AssetsResource) as AssetStore;
+  const count = assets.refs().filter((_, i) => assets.info(i + 1).state === "ready").length;
+  world.insertResource(Ready, { count });
+});
+const CountReady = definePlugin({
+  name: "acme.countReady",
+  build: (app) => void app.add(ResourceKind, Ready).addSystems(Update, [countReady]),
+});
+
+test("an Asset its Residency Budget has no room for is not resident: its Texture samples as magenta, its Mesh draws nothing, and the Asset and World are as without budgets", async () => {
+  files["small.tex"] = levelColored(256);
+  files["big.mesh"] = encodeBakedMesh(big);
+  const run = async (budgets: JsonObject) => {
+    const app = await start([AssetResidencyPlugin, CountReady], [flat], budgets);
+    const { cursor } = app.log.read();
+    const handles = ["icicle.texture:small.tex", "icicle.mesh:big.mesh"].map((ref) =>
+      app.assets.load(ref),
+    );
+    await app.assets.settled();
+    app.step(0);
+    app.step(0);
+    const warnings = app.log.read({ since: cursor, level: "warn" }).records;
+    return { app, handles, warnings };
+  };
+  const tight = await run({ "wrap/rgba8unorm-srgb/256": 0, geometry: 300000 });
+  const { app, handles } = tight;
+  const { session, pages, textures } = app.world.resource(Renderer) as Renderer;
+  const [texture, mesh] = handles as [number, number];
+
+  expect(
+    await sampleAll(
+      session,
+      pages,
+      textures,
+      [[textures.handleOf("icicle.texture:small.tex"), 0.5, 0.5]],
+      1,
+    ),
+  ).toEqual([[255, 0, 255, 255]]);
+  expect((app.world.resource(AssetResidency) as AssetResidency).mesh(mesh)).toBeUndefined();
+  expect([app.assets.info(texture).state, app.assets.info(mesh).state]).toEqual(["ready", "ready"]);
+  const reasons = [
+    // One 256 page with every mip level.
+    "Texture Page Group wrap/rgba8unorm-srgb/256 needs 349524 bytes, more than its Residency Budget of 0.",
+    // Room for exactly the 5000 vertices, past what the pool started with.
+    "The Geometry Pool needs 325088 bytes, more than its Residency Budget of 300000.",
+  ];
+  expect(tight.warnings.map((r) => [r.source, r.msg, r.data])).toEqual(
+    ["icicle.texture:small.tex", "icicle.mesh:big.mesh"].map((ref, i) => [
+      "icicle.assetResidency",
+      `${ref} is not resident: ${reasons[i]}`,
+      { ref, reason: reasons[i] },
+    ]),
+  );
+
+  const loose = await run({});
+  expect((loose.app.world.resource(AssetResidency) as AssetResidency).mesh(mesh)).toBeDefined();
+  expect(loose.warnings).toEqual([]);
+  expect(worldHash(app.world).hash).toBe(worldHash(loose.app.world).hash);
+  await app.dispose();
+  await loose.app.dispose();
 });
 
 test("a Material Asset is written into the forward+ and 2D Material Tables whose Material Passes its Shading Model takes part in", async () => {

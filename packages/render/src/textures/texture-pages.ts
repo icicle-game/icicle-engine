@@ -353,7 +353,7 @@ export class TexturePages {
       capacity = Math.min(capacity, Math.floor(budget / perLayer));
       if (capacity < layers) {
         throw new RangeError(
-          `Texture Page Group ${key} needs ${layers * perLayer} bytes for ${layers} layers, more than its Residency Budget of ${budget}.`,
+          `Texture Page Group ${key} needs ${layers * perLayer} bytes, more than its Residency Budget of ${budget}.`,
         );
       }
     }
