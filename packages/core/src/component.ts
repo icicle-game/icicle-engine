@@ -139,7 +139,12 @@ const fixed = <V>(
   write: (words, at, value) => {
     for (let i = 0; i < n; i++) item.write(words, at + word(i), (value as readonly unknown[])[i]);
   },
-  read: (words, at) => Array.from({ length: n }, (_, i) => item.read(words, at + word(i))) as V,
+  read: (words, at) => {
+    // A plain loop: Array.from with a map function costs several times as much on this hot path.
+    const value: unknown[] = [];
+    for (let i = 0; i < n; i++) value.push(item.read(words, at + word(i)));
+    return value as V;
+  },
 });
 const vec = <V>(item: Field<number>, n: number): Field<V> =>
   fixed(item, n, n === 2 ? 8 : 16, n * 4, (i) => i);

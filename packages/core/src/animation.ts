@@ -468,6 +468,17 @@ function normalize(q: number[]): void {
   for (let e = 0; e < q.length; e++) q[e] = (q[e] as number) / n;
 }
 
+/** The index of the first Channel for Target Id `id` or after it, by binary search. */
+function firstChannel(channels: readonly Channel[], id: number): number {
+  let [lo, hi] = [0, channels.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((channels[mid] as Channel).target < id) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** The System that writes the sampled, blended Channels into one Component's fields. */
 function applySystem(c: Component): System {
   return system(
@@ -481,18 +492,23 @@ function applySystem(c: Component): System {
       targets.forEach((target, value) => {
         const player = players.get(target.player)?.[0];
         if (!player) return;
+        // Each read of an array field copies it, so read each once.
+        const { clip: clips, weight, time } = player;
+        const { id } = target;
         // Per field: each element's weighted sum and total weight.
         const blends = new Map<string, { sum: number[]; total: number[]; ch: Channel }>();
         const out: number[] = [];
         for (let s = 0; s < SLOTS; s++) {
-          const h = player.clip[s] as AssetHandle;
-          const w = player.weight[s] as number;
+          const h = clips[s] as AssetHandle;
+          const w = weight[s] as number;
           const clip =
             h === 0 || !(w > 0) ? undefined : (assets.get(h) as AnimationClip | undefined);
           if (!clip) continue;
-          for (const ch of clip.channels) {
-            if (ch.target !== target.id || ch.component !== c.id) continue;
-            sample(ch, player.time[s] as number, out);
+          const { channels } = clip;
+          for (let i = firstChannel(channels, id); channels[i]?.target === id; i++) {
+            const ch = channels[i] as Channel;
+            if (ch.component !== c.id) continue;
+            sample(ch, time[s] as number, out);
             let blend = blends.get(ch.field);
             if (!blend) {
               blend = { sum: [], total: [], ch };
