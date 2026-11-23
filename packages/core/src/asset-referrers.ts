@@ -34,10 +34,18 @@ function* held(x: AnyComponent | AnyResource, value: unknown) {
 }
 
 /**
- * Calls `found` for every Handle each referrer holds: Entities ascending, each by Component id,
- * then Resources by id, then the ready Assets whose data loaded it by reference.
+ * The referrers of every Asset something refers to, read from the whole World in one pass. Each
+ * Asset's list: Entities ascending, each by Component id, then Resources by id, then the ready
+ * Assets whose data loaded it, by reference.
  */
-function scan(w: WorldData, found: (handle: AssetHandle, referrer: AssetReferrer) => void): void {
+export function assetReferences(world: World): Map<AssetHandle, AssetReferrer[]> {
+  const w = world as WorldData;
+  const references = new Map<AssetHandle, AssetReferrer[]>();
+  const found = (h: AssetHandle, referrer: AssetReferrer) => {
+    const list = references.get(h);
+    if (list) list.push(referrer);
+    else references.set(h, [referrer]);
+  };
   const holds = (c: AnyComponent) => !c.object && Object.values(c.fields).some(holdsAsset);
   const entities = w.archetypes
     .filter((a) => a.components.some(holds))
@@ -69,21 +77,17 @@ function scan(w: WorldData, found: (handle: AssetHandle, referrer: AssetReferrer
   for (const [ref, handle] of byRef.sort(([a], [b]) => (a < b ? -1 : 1))) {
     for (const h of assets.dependsOn(handle)) found(h, { asset: ref });
   }
+  return references;
 }
 
-/** What refers to the Asset: Entities ascending, then Resources, then Assets. Each call reads the whole World. */
-export function assetReferrers(world: World, handle: AssetHandle): AssetReferrer[] {
-  const referrers: AssetReferrer[] = [];
-  scan(world as WorldData, (h, referrer) => h === handle && referrers.push(referrer));
-  return referrers;
-}
+/** What refers to the Asset, as `assetReferences` lists it. Each call reads the whole World. */
+export const assetReferrers = (world: World, handle: AssetHandle): AssetReferrer[] =>
+  assetReferences(world).get(handle) ?? [];
 
 /** The references of the ready Assets nothing refers to, of `kind` if given, sorted. */
 export function unreferencedAssets(world: World, kind?: string): string[] {
-  const w = world as WorldData;
-  const referred = new Set<AssetHandle>();
-  scan(w, (h) => referred.add(h));
-  const assets = assetsOf(w);
+  const referred = assetReferences(world);
+  const assets = assetsOf(world as WorldData);
   return assets
     .refs()
     .filter((_, i) => !referred.has(i + 1) && assets.info(i + 1).state === "ready")
