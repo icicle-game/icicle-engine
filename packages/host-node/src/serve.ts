@@ -88,7 +88,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
   if (options.http) {
     const send = serveHost(host, serveInspection(app, { readOnly }), { readOnly });
     let unlist = async () => {};
-    const serving = await serveHttp(send, options.http.port ?? 15710, async () => {
+    const serving = await serveHttp(send, options.http.port ?? 15710, app.instance, async () => {
       await unlist();
       await dispose();
     });
@@ -122,7 +122,12 @@ export async function serve(options: ServeOptions): Promise<Serving> {
   };
 }
 
-async function serveHttp(send: Send, port: number, dispose: () => Promise<void>): Promise<Serving> {
+async function serveHttp(
+  send: Send,
+  port: number,
+  instance: string,
+  dispose: () => Promise<void>,
+): Promise<Serving> {
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
     // The Relay's endpoint shape, with the one App `main`.
@@ -133,7 +138,7 @@ async function serveHttp(send: Send, port: number, dispose: () => Promise<void>)
     if (apps) {
       if (req.method !== "GET") return reply(res, 405, "Use GET.");
       res.setHeader("Content-Type", "application/json");
-      return void res.end(JSON.stringify([{ appId: "main" }]));
+      return void res.end(JSON.stringify([{ appId: "main", instance }]));
     }
     if (req.method !== "POST") return reply(res, 405, "POST a JSON-RPC message.");
     let body = "";
