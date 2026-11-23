@@ -3,8 +3,8 @@ node_modules/
 dist/
 *.tsbuildinfo
 .vitest/
-__golden__/*.actual.png
-__golden__/*.diff.png
+**/__golden__/*.actual.png
+**/__golden__/*.diff.png
 .icicle/
 test/golden/*.actual.png
 test/golden/*.diff.png

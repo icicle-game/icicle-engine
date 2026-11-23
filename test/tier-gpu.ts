@@ -1,5 +1,5 @@
 /** The adapter features that lift a GPU Session above each tier. */
-const above = {
+const above: Record<"T0" | "T1", readonly string[]> = {
   T0: [
     "indirect-first-instance",
     "multi-draw-indirect",

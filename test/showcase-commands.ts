@@ -60,7 +60,7 @@ export const driveShowcaseDev: BrowserCommand<[]> = async (ctx) => {
           "icicle.render.instances": number;
         }
       )["icicle.render.instances"];
-    for (let tries = 0; tries < 120 && (await instances()) < 7; tries++) {
+    for (let tries = 0; tries < 120 && (await instances()) < 8; tries++) {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     const info = await rpc(url, "app.info");
@@ -116,7 +116,7 @@ export const runShowcaseBuild: BrowserCommand<[]> = async (ctx) => {
     // The page's status line reports the App's own counts once its Assets are resident.
     await page
       .waitForFunction(
-        () => /7 instances/.test(document.querySelector("#status")?.textContent ?? ""),
+        () => /8 instances/.test(document.querySelector("#status")?.textContent ?? ""),
         undefined,
         {
           timeout: 90_000,
