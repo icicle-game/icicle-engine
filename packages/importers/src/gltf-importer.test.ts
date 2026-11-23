@@ -921,6 +921,22 @@ test("texCoord other than 0, KHR_texture_transform, blending and non-triangle pr
   expect(decodeBakedMesh(result.assets["mesh/Panel"]!).sections).toHaveLength(1);
 });
 
+test("two Material Mappers declaring a material's extension fail the import, naming both", async () => {
+  const file = await glb(quadAndTriangle(), (json) => {
+    json.materials[1].extensions = { KHR_materials_unlit: {} };
+  });
+  const rival = { ...gltfUnlitMapper, id: "game.unlit" };
+  const read = memoryAssetSource("t", { "panel.glb": file }).read;
+  await expect(importAsset(gltfImporter, "panel.glb", read, [...mappers, rival])).rejects.toThrow(
+    'Material Mappers "icicle.gltf.unlit" and "game.unlit" both take KHR_materials_unlit materials; disable or replace one.',
+  );
+  // The materials no Mapper claims conflict the same way.
+  const fallback = { ...gltfPbrMapper, id: "game.pbr" };
+  await expect(importAsset(gltfImporter, "panel.glb", read, [...mappers, fallback])).rejects.toThrow(
+    'Material Mappers "icicle.gltf.pbr" and "game.pbr" both take materials without a claimed extension; disable or replace one.',
+  );
+});
+
 test("glTF JSON reads its external buffers and images through the Asset Source", async () => {
   const { json: gltf, resources } = await new WebIO().writeJSON(quadAndTriangle(), {
     basename: "panel",

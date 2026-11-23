@@ -469,8 +469,15 @@ export const gltfImporter: Importer<GltfSettings> = {
         .sort(
           (a, b) => Number(a.startsWith("KHR_")) - Number(b.startsWith("KHR_")) || (a < b ? -1 : 1),
         );
-      const mapper = ctx.materialMappers.find((x) => x.extension === (claimed[0] ?? ""));
+      const extension = claimed[0] ?? "";
+      const [mapper, rival] = ctx.materialMappers.filter((x) => x.extension === extension);
       if (!mapper) throw new Error(`No Material Mapper takes ${name}.`);
+      if (rival) {
+        const what = extension ? `${extension} materials` : "materials without a claimed extension";
+        throw new Error(
+          `Material Mappers "${mapper.id}" and "${rival.id}" both take ${what}; disable or replace one.`,
+        );
+      }
       const mapCtx: MaterialMapContext = {
         warn: where,
         texture(source, colorSpace) {
