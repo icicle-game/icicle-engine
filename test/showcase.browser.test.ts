@@ -32,6 +32,7 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
     code: 0,
     out: {
       mode: "play",
+      seed: 0,
       host: "browser",
       executor: "parallel",
       threads: expect.any(Number),
