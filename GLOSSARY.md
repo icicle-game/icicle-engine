@@ -79,7 +79,7 @@ _Avoid_: Main thread（浏览器页面主线程是另一回事）, Coordinator, 
 _Avoid_: Scheduler, Runner, Dispatcher, Job system
 
 **Task Pool**:
-App 为它的 Executor 预先启动的一组 Worker，只在 Page 里的组件数据上运行 System 的 Slice，从不改变 World 的结构。
+App 为它的 Executor 预先启动的一组 Worker，只在 Page 里的数据上运行任务（切片 System 的一段 Slice，或整个不切片的 System Run），从不改变 World 的结构；不同 System Run 的任务可以同时在不同 Worker 上运行。
 _Avoid_: Worker pool, Thread pool, Job system
 
 **Pinned System**:
@@ -137,7 +137,7 @@ _Avoid_: Block, Page, Batch
 _Avoid_: Singleton, Global, Service
 
 **Message**:
-System 之间按类型缓冲传递的数据。从写入那一刻起到下一次 Step 结束前，读者都可以读到。
+System 之间按类型缓冲传递的数据。从写入那一刻起到下一次 Step 结束前，读者都可以读到；读者在一次 System Run 里看到的是开始时定下的一段：它上次读过之后写入、尚未过期的 Message。
 _Avoid_: Event, Signal
 
 **Lifecycle Message**:
@@ -195,6 +195,10 @@ _Avoid_: Group, Label, Tag（Tag 是 Component）
 **Schedule Report**:
 App 构建后导出的调度记录，可以序列化：每个 Schedule 的线性顺序、Access、冲突、仅靠注册顺序定序的 ambiguity，以及结构 hash。
 _Avoid_: Schedule graph, Schedule dump, Plan
+
+**Step Profile**:
+最近一次 Step 里每个 System Run 在哪个线程上、何时开始和结束的记录，以及由此得出的每个 Schedule 的并发度和关键路径；取决于机器与负载，不参与 World Hash。
+_Avoid_: Trace（Trace 指空间查询）, Timeline, Flame graph
 
 **World Hash**:
 对 World 中属于状态的部分所做的规范化 hash；只取决于内容，与 Entity 的编号和分配历史无关，也不包含派生数据。

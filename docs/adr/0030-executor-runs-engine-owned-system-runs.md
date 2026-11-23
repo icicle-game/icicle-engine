@@ -16,4 +16,4 @@
 - Query 的 `changed` 过滤所用的 Component 算作读访问。不然两个 Access 不冲突的 System 换个先后，读者就会永远错过写者在本次 Schedule Run 里的写入。冲突对、ambiguity 和 Schedule hash 会因此变化。
 - 重建 App 后，变更检测和 Message 都从头开始（World 经 Scene 带过去，ADR-0012）。所以比较两种 Executor 的 hash 时，两边都要从同一次重建开始跑，不能拿「先跑 single 再重建成 parallel」去比一直跑 single 的结果。
 - 第三方 Executor 要用 Task Pool，就必须满足 Parallel Executor 的条件：Host 能共享内存、能阻塞、能起线程，并且根 Plugin 都可寻址。不满足时在构建期报 `executor/unsupported-host` 或 `executor/not-rebuildable`。
-- System 之间的并发（同时跑两个不冲突的 System Run）在这组原语里可以表达（System Run 给出冲突的前驱），但 Task Pool 一次只跑一个 System Run 的切片，所以真正的重叠要等下一阶段。
+- System 之间的并发（同时跑两个不冲突的 System Run）在这组原语里可以表达（System Run 给出冲突的前驱），当时 Task Pool 一次只跑一个 System Run 的切片；ADR-0032 把派发单位改成任务，补上非阻塞的 `submit` / `completed`，System 之间才真正重叠。
