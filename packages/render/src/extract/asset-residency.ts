@@ -175,8 +175,16 @@ class Residency implements AssetResidency {
   }
 
   report(): ResidencyReport {
-    const assets = [...this.#placements.values()].sort((a, b) => (a.ref < b.ref ? -1 : 1));
-    return { groups: [...this.#options.pages.stats()], geometry: this.geometry.stats(), assets };
+    const groups = [...this.#options.pages.stats()];
+    // Where a Texture is comes from its entry, which a repack moves.
+    const assets = [...this.#placements].map(([asset, { ref, placement, ...why }]) => {
+      const entry = this.#textures.get(asset);
+      if (!entry) return { ref, placement, ...why };
+      const group = (groups[entry.group] as TexturePageGroupStats).key;
+      return { ref, placement, group, layer: entry.layer, ...why };
+    });
+    assets.sort((a, b) => (a.ref < b.ref ? -1 : 1));
+    return { groups, geometry: this.geometry.stats(), assets };
   }
 
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined {
@@ -231,19 +239,14 @@ class Residency implements AssetResidency {
             this.#placements.set(asset, { ref, placement: "refused", reason });
             break;
           }
-          const where = {
-            group: (pages.stats()[entry.group] as TexturePageGroupStats).key,
-            layer: entry.layer,
-          };
           if (placed !== baked) {
             const [size, from] = [placed.width, baked.width];
             log?.warn(
               `${ref} is resident at ${size}×${size} instead of ${from}×${from}: ${reason}`,
               { ref, size, from, reason },
             );
-            const placement = "downgraded";
-            this.#placements.set(asset, { ref, placement, ...where, size, from, reason });
-          } else this.#placements.set(asset, { ref, placement: "resident", ...where });
+            this.#placements.set(asset, { ref, placement: "downgraded", size, from, reason });
+          } else this.#placements.set(asset, { ref, placement: "resident" });
           textures.place(ref, entry);
           this.#textures.set(asset, entry);
           assets.replace(asset, entry);
