@@ -140,6 +140,7 @@ export {
   type Changes,
   type ComponentValues,
   createInspectionClient,
+  diffWorlds,
   type EntityInfo,
   type EntityRef,
   type ExecutorChoice,
@@ -155,6 +156,8 @@ export {
   type ProjectManifest,
   type RpcNotify,
   type Send,
+  type WorldDetail,
+  type WorldDifference,
   type WorldOp,
 } from "./protocol-client.ts";
 export {
@@ -213,6 +216,7 @@ export {
   sceneSchema,
   shortestF32,
   type WorldHash,
+  worldDetail,
   worldHash,
 } from "./scene.ts";
 export { SceneAssetKind, SceneInstance, SpawnedScene } from "./scene-instance.ts";

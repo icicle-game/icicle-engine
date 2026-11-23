@@ -76,8 +76,9 @@ export interface InspectionMethods {
     };
   };
   "world.hash": {
-    params: Record<never, never>;
-    result: { frame: number; hash: string; uncovered: readonly string[] };
+    /** `detail` adds each Entity and Resource, so two Worlds can be compared item by item. */
+    params: { detail?: boolean | undefined };
+    result: { frame: number; hash: string; uncovered: readonly string[] } & Partial<WorldDetail>;
   };
   "world.query": {
     params: {
@@ -273,6 +274,63 @@ export interface EntityInfo {
 
 /** Values by registered name; `entity` fields are Entity numbers, and on input also EntityRefs. */
 export type ComponentValues = Readonly<Record<string, JsonValue>>;
+
+/**
+ * What the World Hash covers, item by item. Entities come in the World Hash's canonical order,
+ * which depends only on content, so two Worlds compare by `id` however their Entities were
+ * allocated. Values are as in a Scene, every field included, `entity` fields written as ids.
+ */
+export interface WorldDetail {
+  readonly entities: readonly {
+    /** The Scene Id, or `~<k>` for the k-th Entity in canonical order. */
+    readonly id: string;
+    readonly entity: number;
+    /** The Entity's share of the World Hash: its values and the ranks of what it refers to. */
+    readonly hash: string;
+    readonly components: ComponentValues;
+  }[];
+  readonly resources: ComponentValues;
+}
+
+/** One way two World details differ; `a` or `b` is absent where that World lacks the item. */
+export interface WorldDifference {
+  /** The Entity's id: its Scene Id, or `~<k>` by canonical rank. */
+  readonly entity?: string;
+  readonly component?: string;
+  readonly resource?: string;
+  readonly field?: string;
+  readonly a?: JsonValue;
+  readonly b?: JsonValue;
+}
+
+const isRecord = (v: unknown): v is Record<string, JsonValue> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Where two World details differ, down to the field: Entities by id (Scene Ids sort before
+ * `~<k>`), then Resources.
+ */
+export function diffWorlds(a: WorldDetail, b: WorldDetail): WorldDifference[] {
+  const out: WorldDifference[] = [];
+  const walk = (at: WorldDifference, levels: readonly string[], x: unknown, y: unknown) => {
+    if (JSON.stringify(x) === JSON.stringify(y)) return;
+    const [level, ...rest] = levels;
+    if (level === undefined || !isRecord(x) || !isRecord(y)) {
+      out.push({
+        ...at,
+        ...(x !== undefined && { a: x as JsonValue }),
+        ...(y !== undefined && { b: y as JsonValue }),
+      });
+      return;
+    }
+    for (const key of [...new Set([...Object.keys(x), ...Object.keys(y)])].sort())
+      walk({ ...at, [level]: key }, rest, x[key], y[key]);
+  };
+  const byId = (d: WorldDetail) => Object.fromEntries(d.entities.map((e) => [e.id, e.components]));
+  walk({}, ["entity", "component", "field"], byId(a), byId(b));
+  walk({}, ["resource", "field"], a.resources, b.resources);
+  return out;
+}
 
 /**
  * One write of `world.apply`. With `expect`, the op fails with `icicle.conflict` unless each named

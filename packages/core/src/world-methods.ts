@@ -31,6 +31,7 @@ import {
   SceneId,
   sceneIdPattern,
   sceneIds,
+  worldDetail,
   worldHash,
 } from "./scene.ts";
 import { type Schema, schema } from "./schema.ts";
@@ -500,13 +501,28 @@ const worldHashMethod: InspectionMethod<Params<"world.hash">, Result<"world.hash
   id: "world.hash",
   summary: "Hashes the World's state; Entities count by rank, so a Scene round trip keeps it.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.object({ detail: schema.optional(schema.boolean()) }),
   result: schema.object({
     frame: schema.integer(),
     hash: schema.string(),
     uncovered: names,
+    entities: schema.optional(
+      schema.array(
+        schema.object({
+          id: schema.string(),
+          entity: schema.integer(),
+          hash: schema.string(),
+          components: values,
+        }),
+      ),
+    ),
+    resources: schema.optional(values),
+  }) as never,
+  handle: ({ detail }, app) => ({
+    frame: app.world.resource(Time).frame,
+    ...worldHash(app.world),
+    ...(detail && worldDetail(app.world)),
   }),
-  handle: (_, app) => ({ frame: app.world.resource(Time).frame, ...worldHash(app.world) }),
 };
 
 const worldApply: InspectionMethod<Params<"world.apply">, Result<"world.apply">> = {
