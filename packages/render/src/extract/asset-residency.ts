@@ -57,7 +57,10 @@ export interface AssetResidency {
    * Returns a Material's slot there, undefined while it has none.
    */
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined;
-  /** Makes resident the Assets that took effect this Step, in request order. */
+  /**
+   * Makes resident the Assets that took effect this Step, in request order; a released one gives
+   * back what it held.
+   */
   apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void;
 }
 
@@ -77,8 +80,8 @@ export interface AssetResidencyOptions {
 
 /**
  * The engine's asset residency. A reload replaces what was there under the same handles; a Texture
- * that fails samples as magenta. Uploading replaces a Mesh's or Texture's data in the Assets with
- * where it now lives, dropping the CPU copy.
+ * that fails samples as magenta, and one released as white again. Uploading replaces a Mesh's or
+ * Texture's data in the Assets with where it now lives, dropping the CPU copy.
  */
 export function createAssetResidency(options: AssetResidencyOptions): AssetResidency {
   return new Residency(options);
@@ -328,7 +331,8 @@ async function restore(assets: AssetStore, residency: AssetResidency): Promise<v
 /**
  * The AssetResidency Resource every Render Path draws from, made at start by the entry
  * `icicle.assetResidency`, and the Extract System `icicle.assetResidency` that applies each Step's
- * Asset loads to it; Systems that read it order themselves after that one.
+ * Asset loads and releases to it, logging a warning for each Asset released while Entities refer
+ * to it; Systems that read it order themselves after that one.
  */
 export const AssetResidencyPlugin: Plugin = definePlugin({
   name: "icicle.assetResidency",
