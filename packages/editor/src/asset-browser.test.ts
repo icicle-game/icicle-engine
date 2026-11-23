@@ -2,6 +2,7 @@
 // Editor's client.
 import {
   type AnyPlugin,
+  type App,
   type AssetKind,
   AssetKindKind,
   AssetSourceKind,
@@ -133,9 +134,8 @@ async function browse(
     stops.push(() => stopDriver(app));
   }
   // The Editor's one connection: asset.changes notifications reach the browser, as in the panel.
-  const send = serveInspection(app, {
-    notify: (message) => browser.changed(JSON.parse(message).params.result.events),
-  });
+  const notify = (message: string) => browser.changed(JSON.parse(message).params.result.events);
+  let send = serveInspection(app, { notify });
   /** The calls answered with an error. */
   const failed: string[] = [];
   const client = createInspectionClient(async (message) => {
@@ -146,8 +146,28 @@ async function browse(
   const browser = assetBrowser(client);
   await client.call("rpc.subscribe", { method: "asset.changes" });
   await browser.load();
-  return { app, client, browser, failed };
+  /**
+   * Swaps in a new App of the same Game for the client, as host.rebuild_app does, and stops the
+   * old one's Driver; the test runs the new App's Steps.
+   */
+  const rebuild = async () => {
+    for (const stop of stops.splice(0)) stop();
+    const next = createApp({ plugins: [InspectionPlugin, game, ...plugins] });
+    await next.start();
+    send = serveInspection(next, { notify });
+    await client.call("rpc.subscribe", { method: "asset.changes" });
+    return next;
+  };
+  return { app, client, browser, failed, rebuild };
 }
+
+/** Runs one Step of `app` once its Asset loads have settled. */
+async function stepped(app: App): Promise<void> {
+  await (app.world.resource(AssetsResource) as AssetStore).settled();
+  app.step(0);
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
 
 test("the asset browser lists the source files, not their Import Settings files", async () => {
   const { browser } = await browse({
@@ -324,4 +344,54 @@ test("a Thumbnail drawn as an Import Setting changes waits for the reload to tak
   await configuring;
   await expect.poll(() => browser.thumbnails.value.get("a.txt")).toBe("data:image/png;base64,AB!");
   expect(failed).toEqual([]);
+});
+
+test("after the App is rebuilt, an import waits for the new App's request to take effect, not the old App's generations", async () => {
+  const { app, browser, rebuild } = await browse({ "a.txt": "ab" });
+  app.assets.load("game.text:a.txt");
+  await browser.select("a.txt");
+  // The old App counts several requests of the Asset.
+  for (const suffix of ["1", "2", "3"]) await browser.configure({ suffix });
+  const next = await rebuild();
+  const a = next.assets.load("game.text:a.txt");
+  await stepped(next);
+  await browser.load();
+  let configured = false;
+  const configuring = browser.configure({ suffix: "!" }).then(() => {
+    configured = true;
+  });
+  for (let i = 0; i < 20; i++) await tick();
+  expect(configured).toBe(false);
+  while (!configured) {
+    await stepped(next);
+    await tick();
+  }
+  await configuring;
+  expect(next.assets.get(a)).toBe("AB!");
+});
+
+test("an import still waiting on the old App when it is rebuilt stops waiting, so later changes go on", async () => {
+  const { app, browser, rebuild } = await browse({ "a.txt": "ab" }, [], [], false);
+  app.assets.load("game.text:a.txt");
+  await stepped(app);
+  await browser.select("a.txt");
+  await expect.poll(() => browser.file.value?.assets).toMatchObject([{ state: "ready" }]);
+  // The old App never steps again, so this reload never takes effect there.
+  const stranded = browser.configure({ suffix: "?" });
+  for (let i = 0; i < 5; i++) await tick();
+  const next = await rebuild();
+  const a = next.assets.load("game.text:a.txt");
+  await stepped(next);
+  await browser.load();
+  await stranded;
+  let configured = false;
+  const configuring = browser.configure({ suffix: "!" }).then(() => {
+    configured = true;
+  });
+  while (!configured) {
+    await stepped(next);
+    await tick();
+  }
+  await configuring;
+  expect(next.assets.get(a)).toBe("AB!");
 });
