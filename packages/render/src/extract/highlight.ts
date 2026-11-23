@@ -88,20 +88,22 @@ function quad(m: readonly number[], sprite: Sprite, [w, h]: readonly number[]): 
   });
 }
 
-/** The corners of the world-space box around local box `aabb` (min xyz, max xyz) under `m`, grown by `grow` meters. */
+/**
+ * Points whose hull holds local box `aabb` (min xyz, max xyz) under `m` grown by `grow` meters in
+ * every direction: each corner, moved by `grow` along each world axis both ways.
+ */
 function box(m: readonly number[], aabb: readonly number[], grow: number): number[][] {
-  const center: number[] = [];
-  const half: number[] = [];
-  for (let r = 0; r < 3; r++) {
-    const row = [0, 1, 2].map((k) => m[4 * r + k] as number);
-    const local = [0, 1, 2].map((k) => ((aabb[k] as number) + (aabb[k + 3] as number)) / 2);
-    const extent = [0, 1, 2].map((k) => ((aabb[k + 3] as number) - (aabb[k] as number)) / 2);
-    center.push(row.reduce((sum, v, k) => sum + v * (local[k] as number), m[4 * r + 3] as number));
-    half.push(row.reduce((sum, v, k) => sum + Math.abs(v) * (extent[k] as number), grow));
-  }
-  return [0, 1, 2, 3, 4, 5, 6, 7].map((c) =>
-    [0, 1, 2].map((k) => (center[k] as number) + ((c >> k) & 1 ? 1 : -1) * (half[k] as number)),
-  );
+  return Array.from({ length: 64 }, (_, c) => {
+    const [x, y, z] = [0, 1, 2].map((k) => aabb[(c >> k) & 1 ? k + 3 : k] as number);
+    return [0, 1, 2].map(
+      (r) =>
+        (m[4 * r] as number) * (x as number) +
+        (m[4 * r + 1] as number) * (y as number) +
+        (m[4 * r + 2] as number) * (z as number) +
+        (m[4 * r + 3] as number) +
+        ((c >> (3 + r)) & 1 ? grow : -grow),
+    );
+  });
 }
 
 /**
