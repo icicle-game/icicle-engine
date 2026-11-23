@@ -1,9 +1,15 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
+  AssetSourceKind,
   type Changes,
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
+  definePlugin,
+  f32,
   InspectionPlugin,
+  memoryAssetSource,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
@@ -105,4 +111,55 @@ test("the Selection changes only when another Entity is selected, not when the s
 
   expect(inspect.components.value["icicle.Transform"]).toMatchObject({ translation: [1, 0, 0] });
   expect(selections).toEqual([undefined, { entity, sceneId: "crate" }]);
+});
+
+test("a Scene Instance's subtree spawned again by a reload keeps the Selection on the Entity of the same Scene Id", async () => {
+  const crate = (hp: number) =>
+    new TextEncoder().encode(
+      JSON.stringify({
+        format: "icicle.scene@1",
+        components: { "game.Health": 1 },
+        entities: [{ id: "Crate", components: { "game.Health": { hp } } }],
+      }),
+    );
+  const files = memoryAssetSource("game.files", { "crate.scene.json": crate(5) });
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, component("game.Health", 1, { hp: f32 }));
+      app.add(AssetSourceKind, files);
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const updates: Promise<void>[] = [];
+  const client = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(inspect.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  const inspect = inspector(client);
+  await client.call("rpc.subscribe", { method: "world.changes" });
+  await client.call("world.spawn_entity", {
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    sceneId: "left",
+  });
+  await app.assets.settled();
+  app.step(0);
+  await Promise.all(updates.splice(0));
+  await inspect.select("left/Crate");
+  const before = inspect.selected.value?.entity;
+
+  await files.write?.("crate.scene.json", crate(9));
+  await client.call("asset.reload", { ref: "icicle.scene:crate.scene.json" });
+  await app.assets.settled();
+  app.step(0);
+  await Promise.all(updates.splice(0));
+
+  const { entity } = await client.call("world.get_components", { entity: "left/Crate" });
+  expect(entity).not.toBe(before);
+  expect(inspect.selected.value).toEqual({ entity, sceneId: "left/Crate" });
+  expect(inspect.components.value["game.Health"]).toEqual({ hp: 9 });
 });
