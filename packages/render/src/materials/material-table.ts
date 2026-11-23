@@ -67,6 +67,7 @@ export class MaterialTable {
   readonly #passes: readonly MaterialPass[];
   readonly #textures: MaterialTableOptions["textures"];
   readonly #slots: (Slot | undefined)[] = [];
+  readonly #images = new Map<number, readonly number[]>();
   readonly #free: number[] = [];
   readonly #bucketNumbers = new Map<string, number>();
   #dirty = true;
@@ -81,6 +82,11 @@ export class MaterialTable {
     for (const model of models) this.#models.set(model.id, model);
     this.#passes = passes;
     this.#textures = textures;
+  }
+
+  /** The images each slot's Material samples, by slot; slots sampling none are left out. */
+  get images(): ReadonlyMap<number, readonly number[]> {
+    return this.#images;
   }
 
   /** Text keys of the Draw Buckets; a header refers to one by its index here. */
@@ -116,7 +122,7 @@ export class MaterialTable {
   /** Stores a Material and returns its slot, which stays the same until `remove`. */
   add(material: Material): number {
     const slot = this.#free.pop() ?? this.#slots.length;
-    this.#slots[slot] = this.#slot(material);
+    this.set(slot, material);
     this.#dirty = true;
     return slot;
   }
@@ -124,11 +130,17 @@ export class MaterialTable {
   /** Replaces the Material in a slot; only that record changes. */
   set(slot: number, material: Material): void {
     this.#slots[slot] = this.#slot(material);
+    const images = Object.values(material.params).flatMap((v) =>
+      typeof v === "string" && v.startsWith("icicle.image:") ? [Number(v.slice(13))] : [],
+    );
+    if (images.length > 0) this.#images.set(slot, images);
+    else this.#images.delete(slot);
     this.#dirty = true;
   }
 
   remove(slot: number): void {
     this.#slots[slot] = undefined;
+    this.#images.delete(slot);
     this.#free.push(slot);
     this.#dirty = true;
   }

@@ -37,7 +37,7 @@ export function layerBytes({ usage = "wrap", size }: TexturePageGroup): number {
 export interface TexturePagesOptions {
   /** The asset Texture Page Groups, by Texture Table group index; `defaultTexturePageGroups` when left out. */
   readonly groups?: readonly TexturePageGroup[];
-  /** The group image Views render into; its Texture Table group index follows the asset groups. */
+  /** The group images are copied into, which grows to fit them; its Texture Table group index follows the asset groups. */
   readonly renderTargets: TexturePageGroup;
   /** The `@group` the sampling library binds the Texture Table, samplers and pages at. */
   readonly bindGroup: number;
@@ -103,8 +103,8 @@ const solid = (color: readonly number[]): BakedTexture => ({
 /**
  * The Texture Page Groups on the GPU and the shader library that samples them through the Texture
  * Table. `add` places a Texture's pixels; a full group grows into twice the layers, moving its
- * pages, so Texture Table entries stay valid. Image Views render into a group of their own, so a
- * pass can render into one of its pages while sampling every asset page.
+ * pages, so Texture Table entries stay valid. The images Views render to have a group of their
+ * own, which `placeImages` sizes to fit them.
  */
 export class TexturePages {
   /** Texture Table group index of the render-target group. */
@@ -117,7 +117,7 @@ export class TexturePages {
   readonly #session: GpuSession;
   readonly #samplers: GPUSampler[];
   readonly #pages: Pages[];
-  readonly #renderTargets: GPUTexture;
+  #renderTargets: GPUTexture;
   // Stands in for a group with no Texture yet, and for the render-target group in a pass that renders into it.
   readonly #emptyPage: GPUTexture;
   #white: TextureTableEntry | undefined;
@@ -156,7 +156,11 @@ export class TexturePages {
       holes: [],
       images: [],
     }));
-    this.#renderTargets = page("renderTargets", renderTargets, GPUTextureUsage.RENDER_ATTACHMENT);
+    this.#renderTargets = page(
+      "renderTargets",
+      renderTargets,
+      GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
+    );
     this.#emptyPage = page("empty", { ...renderTargets, size: 1, layers: 1 }, 0);
     this.renderTargetGroup = groups.length;
     this.#samplers = samplerKinds.map((kind) => {
@@ -223,6 +227,42 @@ export class TexturePages {
     const placed = { ...entry, size };
     if (!wrap) this.#pages[index]?.images.push(placed);
     return placed;
+  }
+
+  /**
+   * Gives each image of `sizes`, width by height, the render-target page at its position, its pixels
+   * from the page's top-left corner, and returns their Texture Table entries. The group grows into
+   * pages and layers that fit them all, never shrinking, so the caller copies each image in again.
+   */
+  placeImages(sizes: readonly (readonly [number, number])[]): TextureTableEntry[] {
+    const old = this.#renderTargets;
+    const max = this.#session.device.limits.maxTextureDimension2D;
+    let size = old.width;
+    while (size < Math.max(...sizes.flat())) size *= 2;
+    size = Math.min(size, max);
+    let layers = old.depthOrArrayLayers;
+    while (layers < sizes.length) layers *= 2;
+    if (size !== old.width || layers !== old.depthOrArrayLayers) {
+      this.#renderTargets = this.#session.createTexture({
+        label: "icicle.texturePages.renderTargets",
+        format: old.format,
+        size: [size, size, layers],
+        usage: old.usage,
+      });
+      old.destroy();
+    }
+    return sizes.map(([width, height], layer) => ({
+      group: this.renderTargetGroup,
+      layer,
+      sampler: "linear-clamp",
+      // From the first pixel's center to the last's, so linear filtering stays inside the image.
+      rect: {
+        x: 0.5 / size,
+        y: 0.5 / size,
+        width: (width - 1) / size,
+        height: (height - 1) / size,
+      },
+    }));
   }
 
   /** Frees a `wrap` Texture's page for reuse; an `atlas` image's region becomes a hole of its page. */

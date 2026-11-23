@@ -90,6 +90,37 @@ export class InstancePool {
     return sums;
   }
 
+  /**
+   * The Material slots, of those in `materials`, of the records whose world bounding sphere is not
+   * outside one of `planes` (`frustumPlanes`), as the GPU cull tests them.
+   */
+  materialsInside(
+    planes: readonly number[],
+    materials: { has(slot: number): boolean },
+  ): Set<number> {
+    const found = new Set<number>();
+    const { u32, f32 } = this.#words;
+    for (let s = 0; s < this.length; s++) {
+      const at = s * recordWords;
+      const material = u32[at + 18] as number;
+      if (u32[at + 17] === 0 || found.has(material) || !materials.has(material)) continue;
+      const m = (i: number) => f32[at + i] as number;
+      const scale = Math.max(...[0, 1, 2].map((c) => Math.hypot(m(c), m(4 + c), m(8 + c))));
+      const [x, y, z] = [0, 4, 8].map(
+        (r) => m(r) * m(12) + m(r + 1) * m(13) + m(r + 2) * m(14) + m(r + 3),
+      );
+      const radius = m(15) * scale;
+      let inside = true;
+      for (let k = 0; k < 6 && inside; k++) {
+        const p = (i: number) => planes[4 * k + i] as number;
+        inside =
+          p(0) * (x as number) + p(1) * (y as number) + p(2) * (z as number) + p(3) >= -radius;
+      }
+      if (inside) found.add(material);
+    }
+    return found;
+  }
+
   /** Takes `count` contiguous slots for the Entity, reusing freed ones first; returns the first slot. */
   allocate(entity: number, count: number): number {
     const hole = this.#free.findIndex((range) => range.count >= count);

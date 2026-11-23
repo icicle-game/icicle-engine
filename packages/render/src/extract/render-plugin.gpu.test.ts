@@ -219,19 +219,34 @@ test("a Camera renders to an image of its width and height, which render.view_in
     (await client.call("render.view_info", {})).views.map((v) => [v.size, v.viewport]);
   const shot = () => client.call("render.screenshot", { view: `camera-${onImage}` });
   app.step(1 / 60);
-  expect(await sized()).toEqual([[[6, 4], [0, 0, 6, 4]]]);
+  expect(await sized()).toEqual([
+    [
+      [6, 4],
+      [0, 0, 6, 4],
+    ],
+  ]);
   expect(await shot()).toMatchObject({ width: 6, height: 4 });
 
   app.world.insert(onImage, Camera, { ...image, width: 3, height: 5 });
   app.step(1 / 60);
-  expect(await sized()).toEqual([[[3, 5], [0, 0, 3, 5]]]);
+  expect(await sized()).toEqual([
+    [
+      [3, 5],
+      [0, 0, 3, 5],
+    ],
+  ]);
   expect(await shot()).toMatchObject({ width: 3, height: 5 });
 
   // Zero takes the window's size, and follows it.
   app.world.insert(onImage, Camera, image);
   await client.call("render.set_window_size", { width: 5, height: 3 });
   app.step(1 / 60);
-  expect(await sized()).toEqual([[[5, 3], [0, 0, 5, 3]]]);
+  expect(await sized()).toEqual([
+    [
+      [5, 3],
+      [0, 0, 5, 3],
+    ],
+  ]);
   expect(await shot()).toMatchObject({ width: 5, height: 3 });
   await app.dispose();
 });

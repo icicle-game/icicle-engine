@@ -30,7 +30,7 @@ export const TextureAssetKind: AssetKind<BakedTexture> = {
 
 /**
  * The Asset Kind `icicle.material`: Material JSON, checked against its Shading Model's Material
- * Schema; it loads the textures it refers to with it.
+ * Schema; it loads the texture Assets it refers to with it.
  */
 export const MaterialAssetKind: AssetKind<Material> = {
   id: "icicle.material",
@@ -44,7 +44,13 @@ export const MaterialAssetKind: AssetKind<Material> = {
     const unevaluated: string[] = [];
     for (const [name, field] of Object.entries(model?.schema ?? {})) {
       const ref = material.params[name];
-      if (baseOf(field) === texture && typeof ref === "string") ctx.load(ref);
+      if (
+        baseOf(field) === texture &&
+        typeof ref === "string" &&
+        ref.startsWith("icicle.texture:")
+      ) {
+        ctx.load(ref);
+      }
       const evaluated = (field.json["x-icicle"] as JsonObject | undefined)?.evaluated !== false;
       if (!evaluated && JSON.stringify(ref) !== JSON.stringify(defaultOf(field))) {
         unevaluated.push(`params.${name}`);

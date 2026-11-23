@@ -52,7 +52,7 @@ test("a Material's JSON Schema carries each param's type, default, range and doc
             },
             "baseColorTexture": {
               "default": null,
-              "pattern": "^icicle\\.texture:",
+              "pattern": "^icicle\\.(texture|image):",
               "type": [
                 "string",
                 "null",
@@ -166,7 +166,10 @@ test("every invalid field of Material JSON is reported with its path", () => {
     { path: "params.baseColor[2]", message: 'must be a number, got "x"' },
     { path: "params.shift", message: "must be at most 1, got 2" },
     { path: "params.highlight", message: 'must be one of "single", "double", got "triple"' },
-    { path: "params.baseColorTexture", message: 'must match ^icicle\\.texture:, got "rocks.png"' },
+    {
+      path: "params.baseColorTexture",
+      message: 'must match ^icicle\\.(texture|image):, got "rocks.png"',
+    },
     {
       path: "params.shine",
       message: "is not a field here; expected one of baseColor, baseColorTexture, shift, highlight",
