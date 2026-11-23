@@ -8,12 +8,22 @@ declare module "vitest/browser" {
   interface BrowserCommands {
     openRelayPage(apps: string[], options?: IcicleOptions, root?: RelayRoot): Promise<string>;
     relayCall(url: string, message: object): Promise<{ status: number; body: RpcResponse }>;
+    relayMcp(
+      url: string,
+      calls: { name: string; arguments: Record<string, unknown> }[],
+    ): Promise<McpResult[]>;
     relayPageWrite(path: string, text: string): Promise<string>;
     takeRelayFile(path: string, bytes: number): Promise<number[]>;
     /** `null` removes the file or directory. */
     relayWriteFile(root: RelayRoot, path: string, text: string | null): Promise<void>;
     closeRelayPage(root?: RelayRoot): Promise<void>;
   }
+}
+
+interface McpResult {
+  readonly content: readonly { readonly type: string; readonly text?: string }[];
+  readonly structuredContent?: unknown;
+  readonly isError?: boolean;
 }
 
 interface RpcResponse {
@@ -62,6 +72,37 @@ test("render.screenshot in an App Worker writes its PNG under the Project root t
   });
   const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   expect(await commands.takeRelayFile(".icicle/out/shot.png", 8)).toEqual(signature);
+});
+
+test("an MCP client of icicle-mcp --url writes and reads an App in the page through the Relay, and screenshots it", async () => {
+  const call = (method: string, params: object) => ({
+    name: "icicle_call",
+    arguments: { method, params },
+  });
+  const [spawned, read, shot] = await commands.relayMcp(`${base}/__icicle/rpc/render`, [
+    call("world.spawn_entity", { sceneId: "mcp-probe", components: {} }),
+    call("world.get_components", { entity: "mcp-probe" }),
+    { name: "icicle_screenshot", arguments: { name: "mcp" } },
+  ]);
+  const textOf = (result: McpResult | undefined) =>
+    JSON.parse(result?.content.find((c) => c.type === "text")?.text ?? "null");
+  expect(spawned?.isError).toBeFalsy();
+  expect(textOf(read)).toMatchObject({ sceneId: "mcp-probe", components: {} });
+
+  expect(shot?.structuredContent).toMatchObject({
+    path: ".icicle/out/mcp.png",
+    width: 8,
+    likelyBlank: false,
+  });
+  const [image, link] = shot?.content ?? [];
+  // A PNG's signature, base64-encoded.
+  expect(image).toMatchObject({ type: "image", mimeType: "image/png", data: /^iVBORw0KGgo/ });
+  expect(link).toMatchObject({
+    type: "resource_link",
+    uri: expect.stringMatching(/\/test\/relay-page\/\.icicle\/out\/mcp\.png$/),
+  });
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  expect(await commands.takeRelayFile(".icicle/out/mcp.png", 8)).toEqual(signature);
 });
 
 test("an App Worker of the default render Plugins draws forward+ and icicle.2d into its canvas", async () => {

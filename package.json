@@ -41,6 +41,7 @@
     "@icicle-engine/physics-jolt": "workspace:^",
     "@icicle-engine/render": "workspace:^",
     "@icicle-engine/vite": "workspace:^",
+    "@modelcontextprotocol/client": "catalog:",
     "@types/node": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@webgpu/types": "catalog:",
