@@ -512,6 +512,10 @@ _Avoid_: Animated node, Binding, Bone target
 挂在 Entity 上、同时以各自的时间、速度和权重播放少量 Animation Clip 的 Component；它驱动绑定到它的 Animation Target。
 _Avoid_: Animator, Animation controller, Mixer, State machine
 
+**Pose Preview**:
+Edit Mode 里把一个 Animation Clip 在某一秒的采样姿态写进所选 Scene Instance 派生子树的 Transform 和 MorphWeights；每个 App 至多一个，结束时还原它写过、之后没有被改写的字段项，不经过 Animation Player。
+_Avoid_: Scrubbing, Preview mode, Animation preview player
+
 **Pose Modifier**:
 在 Transform 传播之后、根据世界空间姿态改写 Joint 局部姿态的 System，例如 Look At、Spring Bone、IK；它改完要让受影响子树的 GlobalTransform 重新一致。
 _Avoid_: Constraint, Animation post-process, IK solver（只是其中一种）
