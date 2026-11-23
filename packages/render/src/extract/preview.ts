@@ -10,11 +10,18 @@ export const previewSize = 256;
 
 /** The image box-filtered down so its longer side fits `previewSize`; a smaller one as it is. */
 export function shrink(image: Rgba): Rgba {
-  const { width, height, data } = image;
-  const scale = previewSize / Math.max(width, height);
+  const scale = previewSize / Math.max(image.width, image.height);
   if (scale >= 1) return image;
-  const w = Math.max(1, Math.round(width * scale));
-  const h = Math.max(1, Math.round(height * scale));
+  return resize(
+    image,
+    Math.max(1, Math.round(image.width * scale)),
+    Math.max(1, Math.round(image.height * scale)),
+  );
+}
+
+/** The image box-filtered to `w`×`h`; each output pixel averages the source pixels it covers, at least one. */
+export function resize(image: Rgba, w: number, h: number): Rgba {
+  const { width, height, data } = image;
   const out = new Uint8Array(w * h * 4);
   const span = (i: number, from: number, to: number) => {
     const start = Math.floor((i * from) / to);
@@ -39,6 +46,13 @@ export function shrink(image: Rgba): Rgba {
     }
   }
   return { width: w, height: h, data: out };
+}
+
+/** 32-bit FNV-1a of `bytes`, as 8 hex digits. */
+export function fnv1a(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 const crcTable = Array.from({ length: 256 }, (_, n) => {

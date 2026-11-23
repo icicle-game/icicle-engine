@@ -11,6 +11,7 @@ import { baseOf, defaultOf, texture } from "../materials/material-schema.ts";
 import { type ShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
 import { type BakedTexture, decodeBakedTexture } from "../textures/baked-texture.ts";
+import { ThumbnailerKind, textureThumbnailer } from "./thumbnails.ts";
 
 /** The Asset Kind `icicle.mesh`: a Baked Mesh; it loads each Section's default Material with it. */
 export const MeshAssetKind: AssetKind<BakedMesh> = {
@@ -65,13 +66,14 @@ export const MaterialAssetKind: AssetKind<Material> = {
   },
 };
 
-/** The Asset Kinds of Meshes, Textures and Materials, and the Shading Models `icicle.pbr` and `icicle.unlit`. */
+/** The Asset Kinds of Meshes, Textures and Materials, the Shading Models `icicle.pbr` and `icicle.unlit`, and the Texture Thumbnailer. */
 export const RenderAssetsPlugin: Plugin = definePlugin({
   name: "icicle.renderAssets",
   build(app) {
     for (const kind of [MeshAssetKind, TextureAssetKind, MaterialAssetKind]) {
       app.add(AssetKindKind, kind as AssetKind);
     }
+    app.add(ThumbnailerKind, textureThumbnailer);
     for (const model of [pbrShadingModel, unlitShadingModel] as ShadingModel[]) {
       app.add(ShadingModelKind, model);
     }

@@ -666,6 +666,10 @@ _Avoid_: Upload, GPU cache, Streaming
 App 为一个 Texture Page Group 或 Geometry Pool 设定的 GPU 字节上限；放不下时 Texture 降一档 Size Tier 或不驻留，而不是逐出别的 Asset。
 _Avoid_: Memory limit, VRAM quota, Pool size
 
+**Thumbnail**:
+把一个就绪的 Asset 画成的小图，由该 Asset Kind 注册的 Thumbnailer 绘制：Texture 直接缩小，Mesh 和 Material 在 World 之外的固定展示场景里渲染；按 Asset 的代数和尺寸缓存，绘制不改变 World。
+_Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
+
 **Scene Instance**:
 引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存。
 _Avoid_: Prefab instance, Nested scene, Model

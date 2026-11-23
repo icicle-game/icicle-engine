@@ -50,8 +50,9 @@ import { type DebugShape, debugDraw } from "./debug-draw.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
-import { pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
+import { fnv1a, pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import { SpritePool } from "./sprites.ts";
+import { thumbnailMethod } from "./thumbnails.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
 
@@ -343,7 +344,7 @@ function viewOf(renderer: Renderer, id: string): CameraView {
 }
 
 /** Copies an 8-bit RGBA texture's `[x, y, width, height]` region to the CPU, rows top to bottom without padding. */
-async function readPixels(
+export async function readPixels(
   { device }: GpuSession,
   texture: GPUTexture,
   [x, y, width, height]: readonly [number, number, number, number],
@@ -377,13 +378,6 @@ async function mapped(buffer: GPUBuffer): Promise<void> {
   } catch {
     throw lost();
   }
-}
-
-/** 32-bit FNV-1a of `bytes`, as 8 hex digits. */
-function fnv1a(bytes: Uint8Array): string {
-  let hash = 0x811c9dc5;
-  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193);
-  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 /** What `render.screenshot` wrote, and statistics of its pixels. */
@@ -761,6 +755,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)
       .add(InspectionMethodKind, graphSnapshot)
+      .add(InspectionMethodKind, thumbnailMethod)
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
       .add(RenderFeatureKind, {

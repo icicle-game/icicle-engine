@@ -59,6 +59,12 @@ export {
   SpritePool,
   spriteRecord,
 } from "./extract/sprites.ts";
+export {
+  type Thumbnail,
+  type Thumbnailer,
+  ThumbnailerKind,
+  textureThumbnailer,
+} from "./extract/thumbnails.ts";
 export { ToonFace, ToonLight, ToonPlugin } from "./extract/toon-plugin.ts";
 export {
   type Bounds,

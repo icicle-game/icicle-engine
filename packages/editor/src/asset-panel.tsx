@@ -19,6 +19,7 @@ const css = `
 .icicle-editor [data-panel=assets] dl { display: grid; grid-template-columns: 80px 1fr; margin: 4px 0; }
 .icicle-editor [data-panel=assets] dd { margin: 0; word-break: break-all; }
 .icicle-editor [data-panel=assets] dt { color: var(--muted); }
+.icicle-editor [data-panel=assets] [data-thumbnail] { width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; vertical-align: middle; margin-right: 4px; }
 `;
 
 const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
@@ -32,6 +33,7 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
     subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
   }, [browser, subscribe, report]);
   const selected = browser.selected.value;
+  const thumbnails = browser.thumbnails.value;
 
   const folder = ({ folders, files }: Folder): JSX.Element => (
     <ul>
@@ -49,6 +51,7 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
             onClick={() => browser.select(path).catch(report)}
             onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
           >
+            {thumbnails.has(path) && <img data-thumbnail src={thumbnails.get(path)} alt="" />}
             {path.slice(path.lastIndexOf("/") + 1)}
           </button>
         </li>

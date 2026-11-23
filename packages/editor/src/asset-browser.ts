@@ -41,7 +41,9 @@ export interface AssetBrowser {
   readonly importer: ReadonlySignal<ImporterInfo | undefined>;
   /** The selected file's import: its Import Settings, and its Assets with their states. */
   readonly file: ReadonlySignal<AssetFile | undefined>;
-  /** Lists the files and the Importers again. */
+  /** Each file's Thumbnail as a PNG data URL: that of its first Asset with one, as render.thumbnail draws it. */
+  readonly thumbnails: ReadonlySignal<ReadonlyMap<string, string>>;
+  /** Lists the files and the Importers again, then draws the files' Thumbnails, requesting their Assets. */
   load(): Promise<void>;
   select(path: string | undefined): Promise<void>;
   /**
@@ -49,7 +51,7 @@ export interface AssetBrowser {
    * imports again the Assets of it the App has requested, and waits until those imports take effect.
    */
   configure(patch: JsonObject): Promise<void>;
-  /** Hears the loads that took effect, as asset.changes reads them. */
+  /** Hears the loads that took effect, as asset.changes reads them, and draws again the Thumbnails they change. */
   changed(events: readonly AssetChange[]): void;
 }
 
@@ -59,7 +61,10 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
   const selected = signal<string | undefined>(undefined);
   const importer = signal<ImporterInfo | undefined>(undefined);
   const file = signal<AssetFile | undefined>(undefined);
+  const thumbnails = signal<ReadonlyMap<string, string>>(new Map());
   let importers: readonly ImporterInfo[] = [];
+  /** The file each shown Thumbnail's Asset reference belongs to. */
+  const shown = new Map<string, string>();
 
   /** The latest generation of each Asset reference that took effect. */
   const applied = new Map<string, number>();
@@ -84,6 +89,47 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     importer.value = importers.find((i) => `${i.id}@${i.version}` === read.importer);
   }
 
+  const show = (path: string, url: string | undefined) => {
+    const next = new Map(thumbnails.value);
+    if (url === undefined) next.delete(path);
+    else next.set(path, url);
+    thumbnails.value = next;
+  };
+
+  /** The Asset Kinds a Thumbnailer draws, as the Registry Report lists them. */
+  let drawable: ReadonlySet<string> = new Set();
+
+  /** Requests the Asset, and once it is ready, its Thumbnail as a data URL; undefined if it fails. */
+  async function draw(ref: string): Promise<string | undefined> {
+    const { generation } = await client.call("asset.load", { ref });
+    if ((await client.call("asset.info", { ref })).pending) await applies(ref, generation);
+    if ((await client.call("asset.info", { ref })).state !== "ready") return undefined;
+    const { preview } = (await client.call("render.thumbnail", {
+      ref,
+      size: 64,
+      inline: "preview",
+    })) as { preview: { base64: string } };
+    return `data:image/png;base64,${preview.base64}`;
+  }
+
+  /** Shows the Thumbnail of the file's first Asset of a kind a Thumbnailer draws. */
+  async function drawFile(path: string): Promise<void> {
+    const claims = importers
+      .flatMap((i) => i.extensions.filter((e) => path.endsWith(e)).map((e) => [e, i] as const))
+      .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+    if (!claims?.produces.some((kind) => drawable.has(kind))) return;
+    const [only] = claims.produces;
+    const assets =
+      claims.produces.length === 1
+        ? [{ kind: only as string, path }]
+        : (await client.call("asset.file", { path })).assets;
+    const first = assets.find((a) => drawable.has(a.kind));
+    if (!first) return;
+    const ref = `${first.kind}:${first.path}`;
+    shown.set(ref, path);
+    show(path, await draw(ref));
+  }
+
   /** The last change of Import Settings, with the imports after it. */
   let writes: Promise<unknown> = Promise.resolve();
 
@@ -92,13 +138,22 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     selected,
     importer,
     file,
+    thumbnails,
     async load() {
-      const [listed, claimants] = await Promise.all([
+      const [listed, claimants, registry] = await Promise.all([
         client.call("asset.list", {}),
         client.call("asset.importers", {}),
+        client.call("registry.report", {}),
       ]);
       importers = claimants.importers;
+      drawable = new Set(
+        registry.entries
+          .filter((e) => e.kind === "icicle.thumbnailer" && e.enabled)
+          .map((e) => e.id),
+      );
       paths.value = listed.paths.filter((p) => !p.endsWith(".import.json"));
+      // A file whose Thumbnail cannot be drawn shows none.
+      for (const path of paths.value) drawFile(path).catch(() => undefined);
     },
     async select(path) {
       selected.value = path;
@@ -131,18 +186,28 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     changed(events) {
       for (const e of events) applied.set(e.ref, Math.max(applied.get(e.ref) ?? 0, e.generation));
       for (const check of [...waiting]) check();
-      const shown = file.value;
-      if (!shown) return;
+      for (const { ref, event } of events) {
+        const path = shown.get(ref);
+        if (path === undefined) continue;
+        // A released or failed Asset shows none; drawing it would request it again.
+        const redrawn = event === "loaded" || event === "reloaded" ? draw(ref) : undefined;
+        Promise.resolve(redrawn).then(
+          (url) => show(path, url),
+          () => show(path, undefined),
+        );
+      }
+      const selectedFile = file.value;
+      if (!selectedFile) return;
       const states = new Map(
         events.map((e) => [
           e.ref,
           e.event === "loaded" || e.event === "reloaded" ? ("ready" as const) : e.event,
         ]),
       );
-      if (!shown.assets.some((a) => states.has(`${a.kind}:${a.path}`))) return;
+      if (!selectedFile.assets.some((a) => states.has(`${a.kind}:${a.path}`))) return;
       file.value = {
-        ...shown,
-        assets: shown.assets.map((a) => {
+        ...selectedFile,
+        assets: selectedFile.assets.map((a) => {
           const state = states.get(`${a.kind}:${a.path}`);
           return state === undefined ? a : { ...a, state };
         }),
