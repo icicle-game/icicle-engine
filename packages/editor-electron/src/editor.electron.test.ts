@@ -75,6 +75,19 @@ test("the Editor opens the Project in an Edit App that agents see through the Re
   expect(total).toBe(1);
 });
 
+const cli = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
+
+test("an agent finds the Editor by the Project's Endpoint File: icicle rpc --url auto reaches its Apps", async () => {
+  const rpc = async (url: string, method: string) => {
+    const args = [cli, "rpc", "--url", url, "--project", project, method];
+    return JSON.parse((await run(process.execPath, args)).stdout);
+  };
+  expect(await rpc("auto/edit", "app.info")).toMatchObject({ mode: "edit" });
+  expect(await rpc("auto", "host.apps")).toContainEqual(
+    expect.objectContaining({ appId: "edit", mode: "edit" }),
+  );
+});
+
 test("the status bar shows the mode and status of the App shown", async () => {
   await expect
     .poll(() => page.locator("[data-panel=status]").textContent())
@@ -637,7 +650,6 @@ test("a Scene saved as a file runs headless to the same World Hash, and undoing 
   await expect.poll(unsaved).toBe("true");
   await toolbarButton("Save As…").click();
   await expect.poll(unsaved).toBe("false");
-  const cli = fileURLToPath(new URL("../../cli/src/bin.ts", import.meta.url));
   const { stdout } = await run(process.execPath, [
     ...[cli, "run", project, "--scene", `${project}/${saved}`, "--frames", "0"],
   ]);
