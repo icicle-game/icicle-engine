@@ -442,6 +442,10 @@ _Avoid_: World matrix, Model matrix, Absolute transform
 产生 View 的 Entity：决定投影、渲染目标、在同一目标上的合成次序和所跑的 Render Path。
 _Avoid_: Camera2D, Camera3D, Viewport
 
+**Image Target**:
+Camera 渲染的一张离屏图像，以编号区分，尺寸由渲染它的 Camera 给出；Material 以 `icicle.image:<编号>` 把它当作 Texture 采样。
+_Avoid_: Render texture, Offscreen target, Image
+
 **Pixels Per Unit**:
 一张 2D 图像的多少个纹素对应一米；决定 Sprite 的默认世界尺寸，也是像素对齐的基准。
 _Avoid_: PPU（缩写只用于代码）, Pixel scale, Sprite scale
