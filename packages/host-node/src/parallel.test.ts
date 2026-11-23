@@ -71,9 +71,10 @@ test("a Node Host reporting no shared memory, or a thread that cannot block, get
   await app.dispose();
 });
 
-// Two Task Pools, each Worker importing the swarm and rebuilding its Plugins, take about 3 s on a two-core runner.
+// Two Task Pools, each Worker importing the swarm and rebuilding its Plugins: about 3 s of CPU,
+// which takes up to 36 s at load 80.
 test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 thread and on Task Pools of 1 and 3 Workers", {
-  timeout: 20_000,
+  timeout: 60_000,
 }, async () => {
   const single = await runSwarm({ executor: "single" });
   const one = await runSwarm({ host: nodeHost(), executor: "parallel", workers: 1 });

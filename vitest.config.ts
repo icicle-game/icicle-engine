@@ -34,6 +34,9 @@ const config: ViteUserConfig = defineConfig({
           environment: "node",
           include: ["packages/*/src/**/*.test.ts", "test/**/*.test.ts"],
           exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts", "**/*.electron.test.ts"],
+          // Files run in parallel and share the CPU with whatever else the machine runs: a test that
+          // takes 1 s of CPU takes 5 s at load 80 on 16 cores.
+          testTimeout: 30_000,
         },
       },
       {

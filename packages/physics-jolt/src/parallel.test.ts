@@ -31,9 +31,10 @@ async function rainHash(executor: "single" | "parallel", workers?: number): Prom
   return hash;
 }
 
-// Three Jolt runs, each loading the Wasm build and starting Workers, outlast the default timeout under load.
+// Three Jolt runs, each loading the Wasm build and starting Workers: about 5 s of CPU, which takes
+// up to 40 s at load 80.
 test("boxes raining under sliced wind reach the same World Hash on 1 thread and on Task Pools of 1 and 3 Workers", {
-  timeout: 30_000,
+  timeout: 60_000,
 }, async () => {
   const single = await rainHash("single");
   expect(await rainHash("parallel", 1)).toBe(single);
