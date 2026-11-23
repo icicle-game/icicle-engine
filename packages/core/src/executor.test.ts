@@ -132,8 +132,42 @@ test("auto picks the Parallel Executor only with shared memory, blocking, thread
   expect(parallel.registryReport().executor).toEqual({
     kind: "parallel",
     reason: "The Host can share memory and start threads, and every root Plugin is addressed.",
+    workers: 2,
   });
   await parallel.dispose();
+});
+
+/** A third-party Executor that runs on the reference one, taking the App's Task Pool while it is made when `pooled`. */
+const thirdParty =
+  (pooled: boolean): ExecutorFactory =>
+  (ctx) => {
+    if (pooled) ctx.taskPool();
+    return { ...ctx.single(), kind: "game.third" };
+  };
+
+test("the Registry Report gives the Task Pool's Workers for the Parallel Executor and for a third-party Executor that takes the Task Pool, and none otherwise", async () => {
+  const root = await importPlugin(transformAddress);
+  const executor = (options: Omit<AppOptions, "plugins">) => {
+    const app = createApp({ plugins: [root], host: threaded, ...options });
+    void app.dispose();
+    return [app.registryReport().executor, app.threads];
+  };
+  expect(executor({ executor: "parallel", workers: 3 })).toEqual([
+    { kind: "parallel", reason: expect.any(String), workers: 3 },
+    3,
+  ]);
+  expect(executor({ executor: thirdParty(true), workers: 3 })).toEqual([
+    { kind: "game.third", reason: "The App options give it.", workers: 3 },
+    3,
+  ]);
+  expect(executor({ executor: thirdParty(false), workers: 3 })).toEqual([
+    { kind: "game.third", reason: "The App options give it." },
+    1,
+  ]);
+  expect(executor({ executor: "single", workers: 3 })).toEqual([
+    { kind: "single", reason: "The App options ask for it." },
+    1,
+  ]);
 });
 
 const buildIssues = (options: AppOptions) => {
@@ -168,6 +202,47 @@ test("asking for the Parallel Executor with an in-memory root Plugin, or on a Ho
       hint: "Give each root Plugin as await importPlugin({ module, export, config }), or use the Single-Thread Executor.",
     },
   ]);
+});
+
+test("a third-party Executor taking the Task Pool on a Host without threads, or with an in-memory root Plugin, fails the build clearly", async () => {
+  const root = await importPlugin(transformAddress);
+  expect(buildIssues({ plugins: [root], executor: thirdParty(true) })).toEqual([
+    {
+      code: "executor/unsupported-host",
+      kind: "executor",
+      id: "taskPool",
+      plugins: [],
+      message: "The Host cannot share memory between threads.",
+      hint: "Use the Single-Thread Executor on this Host.",
+    },
+  ]);
+  expect(
+    buildIssues({ plugins: [TransformPlugin], host: threaded, executor: thirdParty(true) }),
+  ).toEqual([
+    {
+      code: "executor/not-rebuildable",
+      kind: "executor",
+      id: "taskPool",
+      plugins: ["icicle.transform"],
+      message:
+        'Root Plugin "icicle.transform" is not given by address, so Task Pool Workers cannot rebuild the App.',
+      hint: "Give each root Plugin as await importPlugin({ module, export, config }), or use the Single-Thread Executor.",
+    },
+  ]);
+});
+
+test("a third-party Executor that first takes the Task Pool after the App is built gets an error saying when to take it", async () => {
+  const app = createApp({
+    plugins: [TransformPlugin],
+    executor: (ctx) => ({
+      ...ctx.single(),
+      kind: "game.late",
+      start: async () => void ctx.taskPool(),
+    }),
+  });
+  await expect(app.start()).rejects.toThrow(
+    'Executor "game.late" took the App\'s Task Pool after the App was built; take it while the Executor factory runs.',
+  );
 });
 
 test("a sliced System that names no Query, writes a Resource or takes the World fails the build", () => {

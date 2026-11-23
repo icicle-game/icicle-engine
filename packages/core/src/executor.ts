@@ -29,6 +29,11 @@ export interface ExecutorContext {
   begin(schedule: string): ScheduleRun;
   /** The App's Single-Thread Executor, for Executors that wrap it. */
   single(): Executor;
+  /**
+   * The App's Task Pool, started with the App; take it while the factory runs. Throws AppBuildError
+   * (executor/unsupported-host, executor/not-rebuildable) when it cannot run.
+   */
+  taskPool(): TaskPoolRunner;
 }
 
 /** One run of a Schedule, ended by its Sync Point. */
@@ -62,8 +67,10 @@ export interface SystemRun {
 /** Makes a third-party Executor for an App; give it as the App's `executor` option. */
 export type ExecutorFactory = (ctx: ExecutorContext) => Executor;
 
-/** Runs every Slice of a started, sliced, unpinned System Run on the Task Pool's Workers, blocking until done. */
+/** The App's Task Pool, as an Executor uses it. */
 export interface TaskPoolRunner {
+  readonly workers: number;
+  /** Runs every Slice of a started, sliced, unpinned System Run on the Workers, blocking until done. */
   run(r: SystemRun): void;
 }
 
@@ -83,7 +90,8 @@ export interface ScheduleRuns {
   begin(schedule: string): ScheduleRun;
   /** Has the Executor run the Schedule; throws unless it began and ended exactly one Schedule Run of it. */
   run(executor: Executor, schedule: string): void;
-  pool(pool: TaskPool): TaskPoolRunner;
+  /** `pool` gives the Task Pool once the App made it. */
+  pool(pool: () => TaskPool, workers: number): TaskPoolRunner;
 }
 
 /** How many ticks pass between clamping old change ticks. */
@@ -267,11 +275,31 @@ export function createScheduleRuns(
         );
       }
     },
-    pool: (pool) => ({
+    pool: (pool, workers) => ({
+      workers,
       run(r) {
         const run = r as Run;
+        const gave = `Executor "${options.kind()}" gave`;
+        if (run.access.pinned) {
+          throw new Error(
+            `${gave} Pinned System "${run.id}" to the Task Pool; it runs only on the App Thread.`,
+          );
+        }
+        if (!run.sliced) {
+          throw new Error(`${gave} System "${run.id}", which is not sliced, to the Task Pool.`);
+        }
+        if (run.state !== "started") {
+          throw new Error(
+            `${gave} System "${run.id}" to the Task Pool outside its start() and finish().`,
+          );
+        }
+        if (run.next !== 0) {
+          throw new Error(
+            `${gave} System "${run.id}" to the Task Pool after ${run.next} of its Slices ran; the Task Pool runs all of them.`,
+          );
+        }
         world.tick = run.tick;
-        pool.run(
+        pool().run(
           world,
           run.owner.schedule,
           run.position,
