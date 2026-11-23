@@ -1,7 +1,13 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
-import { ComponentKind, component, type Entity, f32 } from "./component.ts";
+import {
+  type AssetKind,
+  AssetKindKind,
+  AssetSourceKind,
+  asset,
+  memoryAssetSource,
+} from "./asset.ts";
+import { array, ComponentKind, component, type Entity, f32 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
@@ -198,4 +204,43 @@ test("a Release undone by a load before the next Step keeps the subtree without 
   app.step(0);
   app.step(0);
   expect(subtree(app, instance)).toEqual(spawned);
+});
+
+test("a Scene loads the Assets its Entities' fields and array items refer to, before any Scene Instance spawns it", async () => {
+  const text: AssetKind<string> = { id: "game.text", decode: (b) => new TextDecoder().decode(b) };
+  const Label = component("game.Label", 1, { text: asset("game.text") });
+  const Pages = component("game.Pages", 1, { pages: array(asset("game.text"), 2) });
+  const scene = JSON.stringify({
+    format: "icicle.scene@1",
+    components: { "game.Label": 1, "game.Pages": 1, "game.Unknown": 1 },
+    entities: [
+      { id: "Sign", components: { "game.Label": { text: "game.text:a.txt" } } },
+      {
+        id: "Book",
+        components: {
+          "game.Pages": { pages: ["game.text:b.txt", null] },
+          // Spawning reports what is wrong with these; loading the Scene leaves them alone.
+          "game.Label": { text: "game.other:c.txt" },
+          "game.Unknown": { text: "game.text:d.txt" },
+        },
+      },
+    ],
+  });
+  const files = { "sign.scene.json": scene, "a.txt": "A", "b.txt": "B" };
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, Label).add(ComponentKind, Pages).add(AssetKindKind, text);
+      app.add(AssetSourceKind, memoryAssetSource("game.files", files));
+    },
+  });
+  const app = createApp({ plugins: [TransformPlugin, game] });
+  await app.start();
+  const handle = app.assets.load("icicle.scene:sign.scene.json");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.dependsOn(handle).map((h) => app.assets.info(h))).toMatchObject([
+    { ref: "game.text:a.txt", state: "ready" },
+    { ref: "game.text:b.txt", state: "ready" },
+  ]);
 });

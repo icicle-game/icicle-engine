@@ -305,8 +305,9 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
   const { methods } = (await relayCall(editRpc, "rpc.discover")) as {
     methods: { name: string }[];
   };
-  // Not one of them failed, and the Highlight was sent only for a new Selection.
-  expect(calls.filter((c) => c.failed)).toEqual([]);
+  // Not one of them failed, except Thumbnails of Assets whose dependencies had yet to take effect,
+  // which the Editor draws again once they do; and the Highlight was sent only for a new Selection.
+  expect(calls.filter((c) => c.failed && c.error !== "icicle.thumbnail_pending")).toEqual([]);
   const highlights = calls.flatMap((c) =>
     c.method === "render.set_highlight" ? [JSON.stringify(c.params)] : [],
   );

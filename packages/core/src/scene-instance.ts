@@ -1,13 +1,44 @@
 import { AssetEvent, type AssetKind, AssetsResource, asset } from "./asset.ts";
-import { type Component, component, type Entity, type Field, u32 } from "./component.ts";
-import { loadScene, type Scene } from "./scene.ts";
+import {
+  type Component,
+  ComponentKind,
+  component,
+  type Entity,
+  type Field,
+  u32,
+} from "./component.ts";
+import { isObject, loadScene, type Scene } from "./scene.ts";
 import { logger, readMessages, type System, system, world } from "./system.ts";
 import type { WorldData } from "./world.ts";
 
-/** The Asset Kind `icicle.scene`: Scene JSON. */
+/**
+ * The Asset Kind `icicle.scene`: Scene JSON. It loads the Assets its Entities' fields refer to, so
+ * they are ready with it.
+ */
 export const SceneAssetKind: AssetKind<Scene> = {
   id: "icicle.scene",
-  decode: (bytes) => JSON.parse(new TextDecoder().decode(bytes)) as Scene,
+  decode(bytes, ctx) {
+    const scene = JSON.parse(new TextDecoder().decode(bytes)) as Scene;
+    const components = new Map(ctx.registry.entries(ComponentKind).map((e) => [e.id, e.value]));
+    const load = (f: Field<unknown>, v: unknown): void => {
+      if (f.of) {
+        if (Array.isArray(v)) for (const item of v) load(f.of, item);
+      } else if (f.asset !== undefined && typeof v === "string" && v.startsWith(`${f.asset}:`)) {
+        // Spawning the Scene reports a reference that is not valid.
+        try {
+          ctx.load(v);
+        } catch {}
+      }
+    };
+    for (const { components: values } of Array.isArray(scene?.entities) ? scene.entities : []) {
+      for (const [id, value] of Object.entries(isObject(values) ? values : {})) {
+        const c = components.get(id);
+        if (!c || c.object || !isObject(value)) continue;
+        for (const [name, f] of Object.entries(c.fields)) load(f, value[name]);
+      }
+    }
+    return scene;
+  },
 };
 
 /**

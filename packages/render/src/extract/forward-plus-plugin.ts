@@ -27,7 +27,7 @@ import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset
 import { Deformer, extractDeform } from "./deform-extract.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
-import { materialThumbnailer, meshThumbnailer } from "./thumbnail-studio.ts";
+import { materialThumbnailer, meshThumbnailer, sceneThumbnailer } from "./thumbnail-studio.ts";
 import { ThumbnailerKind } from "./thumbnails.ts";
 import { RenderViews } from "./views.ts";
 import { VrmMaterialsPlugin } from "./vrm-materials.ts";
@@ -61,7 +61,10 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     app.add(ShadingModelKind, positionOnlyShadingModel);
     for (const pass of materialPasses) app.add(MaterialPassKind, pass);
     app.add(ResourceKind, ForwardPlus).add(RenderPathKind, forwardPlusPath);
-    app.add(ThumbnailerKind, meshThumbnailer).add(ThumbnailerKind, materialThumbnailer);
+    app
+      .add(ThumbnailerKind, meshThumbnailer)
+      .add(ThumbnailerKind, materialThumbnailer)
+      .add(ThumbnailerKind, sceneThumbnailer);
     for (const id of [
       "icicle.cull",
       "icicle.shadow",

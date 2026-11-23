@@ -211,7 +211,7 @@ _Avoid_: Checksum, State hash, Snapshot hash
 _Avoid_: Project, App, Main, Entry
 
 **Scene**:
-一组 Entity 及其 Component 值（可附带属于状态的 Resource）的数据描述，可序列化、可 diff，本身也是一种 Asset；它覆盖的范围与 World Hash 相同。加载 Scene 与用代码生成实体走同一条生成路径。
+一组 Entity 及其 Component 值（可附带属于状态的 Resource）的数据描述，可序列化、可 diff，本身也是一种 Asset；它覆盖的范围与 World Hash 相同。加载 Scene 与用代码生成实体走同一条生成路径。Scene Asset 加载时连带请求其 Entity 字段引用的 Asset。
 _Avoid_: Level, Map, Scene graph, Prefab
 
 **Scene Id**:
@@ -691,7 +691,7 @@ App 为一个 Texture Page Group 或 Geometry Pool 设定的 GPU 字节上限；
 _Avoid_: Memory limit, VRAM quota, Pool size
 
 **Thumbnail**:
-把一个就绪的 Asset 画成的小图，由该 Asset Kind 注册的 Thumbnailer 绘制：Texture 直接缩小，Mesh 和 Material 在 World 之外的固定展示场景里渲染；按尺寸及 Asset 和它依赖的 Asset 的代数缓存，绘制不改变 World。
+把一个就绪的 Asset 画成的小图，由该 Asset Kind 注册的 Thumbnailer 绘制：Texture 直接缩小，Mesh、Material 和整个 Scene（其 MeshRenderer）在 World 之外的固定展示场景里渲染，只有 2D Render Path 画的 Material 画在铺满图的白色 Sprite 上；按尺寸及 Asset 和它依赖的 Asset 的代数缓存，绘制不改变 World。
 _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 
 **Scene Instance**:

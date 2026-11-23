@@ -1,14 +1,27 @@
-import { type App, type AssetHandle, type Entity, IcicleError } from "@icicle-engine/core";
+import {
+  type App,
+  type AssetHandle,
+  type AssetStore,
+  AssetsResource,
+  type Entity,
+  globalMatrix,
+  IcicleError,
+  type Scene,
+  type Transform,
+} from "@icicle-engine/core";
 import { createRenderGraph, type RenderGraph } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
+import { createPath2d } from "../features/path-2d.ts";
 import { createForwardPlus } from "../forward-plus/forward-plus.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import type { GeometryMesh, MeshData } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
+import { sortKey } from "../sprites/sort-key.ts";
 import { AssetResidency } from "./asset-residency.ts";
 import { type CameraView, type Projection, projectionMatrix } from "./camera.ts";
 import type { Rgba } from "./preview.ts";
 import { Renderer, readPixels } from "./render-plugin.ts";
+import { Pool } from "./sprites.ts";
 import type { Thumbnailer } from "./thumbnails.ts";
 
 /** A UV sphere of radius 1, `rings` by `segments`, in Clusters of whole rings. */
@@ -80,8 +93,20 @@ interface Studio {
   queue: Promise<unknown>;
 }
 
-/** Each GPU Session's Studio, by the residency made on it. */
+/** The 2D Render Path of its own outside the World, sharing the residency's GPU storage. */
+interface FlatStudio {
+  readonly graph: RenderGraph;
+  readonly view: { views: CameraView[] };
+  readonly pool: Pool;
+  readonly path: CameraView["path"];
+  readonly slotOf: (material: AssetHandle) => number | undefined;
+  /** The last render, which the next one waits for: they share the Sprite Pool and the View. */
+  queue: Promise<unknown>;
+}
+
+/** Each GPU Session's Studios, by the residency made on it. */
 const studios = new WeakMap<AssetResidency, Studio>();
+const flatStudios = new WeakMap<AssetResidency, FlatStudio>();
 
 function studioOf(app: App, renderer: Renderer, residency: AssetResidency): Studio {
   let studio = studios.get(residency);
@@ -118,6 +143,37 @@ function studioOf(app: App, renderer: Renderer, residency: AssetResidency): Stud
   return studio;
 }
 
+function flatStudioOf(app: App, renderer: Renderer, residency: AssetResidency): FlatStudio {
+  let studio = flatStudios.get(residency);
+  if (studio) return studio;
+  const { session, pages, textures } = renderer;
+  const pool = new Pool();
+  const view: FlatStudio["view"] = { views: [] };
+  const path2d = createPath2d({
+    session,
+    pool,
+    views: view,
+    pages,
+    textures,
+    models: app.registry.entries(ShadingModelKind).map((e) => e.value),
+  });
+  studio = {
+    graph: createRenderGraph(session, {
+      features: [...path2d.features, compositeFeature(session, view)],
+    }),
+    view,
+    pool,
+    path: {
+      id: "icicle.thumbnail2d",
+      features: ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"],
+    },
+    slotOf: residency.addMaterialTable(path2d.materials),
+    queue: Promise.resolve(),
+  };
+  flatStudios.set(residency, studio);
+  return studio;
+}
+
 const fovY = Math.PI / 6;
 type Vec3 = [number, number, number];
 const dot = (a: readonly number[], b: readonly number[]) =>
@@ -144,19 +200,8 @@ function distanceToFit(aabb: readonly number[]): number {
   return distance;
 }
 
-/**
- * Renders `mesh` with the Materials in Studio Material Table `slots`, seen by a fixed camera that
- * fits its bounding box in view, under forward+'s default light, into a `size`-pixel square on a
- * transparent background; renders of one GPU Session run one after another.
- */
-async function render(
-  app: App,
-  pick: (
-    studio: Studio,
-    residency: AssetResidency,
-  ) => { mesh: GeometryMesh; slots: number[]; round?: true },
-  size: number,
-): Promise<Rgba> {
+/** The Renderer and residency of an App rendering now; throws why it is not. */
+function live(app: App): { renderer: Renderer; residency: AssetResidency } {
   const renderer = app.world.resource(Renderer);
   const residency = app.world.resource(AssetResidency);
   if (!renderer || !residency) {
@@ -174,20 +219,25 @@ async function render(
       hint: 'Call render.set_enabled {"enabled": true}.',
     });
   }
-  const studio = studioOf(app, renderer, residency);
-  const rendered = studio.queue.then(() =>
-    renderIn(studio, renderer, pick(studio, residency), size),
-  );
+  return { renderer, residency };
+}
+
+/** Runs `render` once the studio's last render is done. */
+function queued<T>(studio: { queue: Promise<unknown> }, render: () => Promise<T>): Promise<T> {
+  const rendered = studio.queue.then(render);
   studio.queue = rendered.catch(() => undefined);
   return rendered;
 }
 
-/** Renders the picked Mesh in the Studio, then gives its Instance Pool slots and target back. */
-async function renderIn(
-  studio: Studio,
+/**
+ * Renders `views` into a `size`-pixel square on a transparent background as View `view` sees it.
+ * A frame requests its pipelines as it renders; once they settle, the next one draws with them.
+ */
+async function shoot(
   renderer: Renderer,
-  { mesh, slots, round }: { mesh: GeometryMesh; slots: number[]; round?: true },
+  studio: Pick<Studio, "graph" | "view" | "path">,
   size: number,
+  view: Pick<CameraView, "projection" | "transform">,
 ): Promise<Rgba> {
   const { session } = renderer;
   const target = session.createTexture({
@@ -196,26 +246,6 @@ async function renderIn(
     format: "rgba8unorm",
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
   });
-  // Centered on the origin and scaled to fit a sphere of radius 1, whatever the Mesh's own size.
-  const [cx, cy, cz, radius] = mesh.bounds as [number, number, number, number];
-  const s = radius > 0 ? 1 / radius : 1;
-  const box = mesh.aabb.map((v, i) => (v - ([cx, cy, cz][i % 3] as number)) * s);
-  const { instances } = studio;
-  const first = instances.allocate(1, mesh.sections.length);
-  mesh.sections.forEach((section, i) => {
-    instances.write(first + i, {
-      world: [s, 0, 0, -cx * s, 0, s, 0, -cy * s, 0, 0, s, -cz * s],
-      bounds: mesh.bounds,
-      firstCluster: section.firstCluster,
-      clusterCount: section.clusterCount,
-      material: slots[i] as number,
-      flags: 0,
-      deformVertexBase: mesh.vertexBase,
-      staticVertexBase: mesh.staticVertexBase,
-      instanceData: 0,
-    });
-  });
-  const projection = { kind: "perspective", fovY, near: 0.1, far: 10 } as Projection;
   studio.view.views = [
     {
       id: "thumbnail",
@@ -226,15 +256,10 @@ async function renderIn(
       viewport: [0, 0, size, size],
       clearColor: [0, 0, 0, 0],
       layers: 1,
-      projection: projectionMatrix(projection, size, size),
-      // A sphere is framed by its radius, half its box's width, rather than by the box's corners.
-      transform: lookingAtOrigin(
-        round ? (s * (mesh.aabb[3] as number)) / Math.sin(fovY / 2) / 0.95 : distanceToFit(box),
-      ),
+      ...view,
     },
   ];
   try {
-    // A frame requests its pipelines as it renders; once they settle, the next one draws with them.
     for (let attempt = 0; ; attempt++) {
       studio.graph.render(studio.view.views);
       const pending = session.pipelines.entries().some(([, p]) => p.status === "pending");
@@ -247,8 +272,137 @@ async function renderIn(
       data: await readPixels(session, target, [0, 0, size, size]),
     };
   } finally {
-    instances.free(1);
     target.destroy();
+  }
+}
+
+/** Meshes, each with its Sections' Studio Material Table slots, placed by a row-major 3x4 matrix. */
+interface Shot {
+  readonly draws: readonly {
+    readonly mesh: GeometryMesh;
+    readonly slots: readonly number[];
+    readonly world?: readonly number[];
+  }[];
+  /** The bounding sphere the camera scales to radius 1, and the box `[min xyz, max xyz]` it fits in view. */
+  readonly center: readonly number[];
+  readonly radius: number;
+  readonly box: readonly number[];
+  /** A sphere is framed by its radius, half its box's width, rather than by the box's corners. */
+  readonly round?: true;
+}
+
+/** One Mesh where it is. */
+const alone = (mesh: GeometryMesh, slots: readonly number[], round?: true): Shot => ({
+  draws: [{ mesh, slots }],
+  center: [...mesh.bounds].slice(0, 3),
+  radius: mesh.bounds[3] as number,
+  box: mesh.aabb,
+  ...(round && { round }),
+});
+
+/**
+ * Renders `pick`'s Meshes seen by a fixed camera that fits their box in view, under forward+'s
+ * default light; renders of one GPU Session run one after another.
+ */
+function render(
+  app: App,
+  pick: (studio: Studio, residency: AssetResidency) => Shot,
+  size: number,
+): Promise<Rgba> {
+  const { renderer, residency } = live(app);
+  const studio = studioOf(app, renderer, residency);
+  return queued(studio, () => renderIn(studio, renderer, pick(studio, residency), size));
+}
+
+/** Renders the Shot in the Studio, then gives its Instance Pool slots back. */
+async function renderIn(
+  studio: Studio,
+  renderer: Renderer,
+  { draws, center, radius, box, round }: Shot,
+  size: number,
+): Promise<Rgba> {
+  if (draws.length === 0)
+    return { width: size, height: size, data: new Uint8Array(4 * size * size) };
+  // Centered on the origin and scaled to fit a sphere of radius 1, whatever their own size.
+  const s = radius > 0 ? 1 / radius : 1;
+  const fitted = box.map((v, i) => (v - (center[i % 3] as number)) * s);
+  const { instances } = studio;
+  let slot = instances.allocate(
+    1,
+    draws.reduce((n, d) => n + d.mesh.sections.length, 0),
+  );
+  for (const { mesh, slots, world = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] } of draws) {
+    const placed = world.map((v, i) =>
+      i % 4 === 3 ? (v - (center[i >> 2] as number)) * s : v * s,
+    );
+    mesh.sections.forEach((section, i) => {
+      instances.write(slot++, {
+        world: placed,
+        bounds: mesh.bounds,
+        firstCluster: section.firstCluster,
+        clusterCount: section.clusterCount,
+        material: slots[i] as number,
+        flags: 0,
+        deformVertexBase: mesh.vertexBase,
+        staticVertexBase: mesh.staticVertexBase,
+        instanceData: 0,
+      });
+    });
+  }
+  const projection = { kind: "perspective", fovY, near: 0.1, far: 10 } as Projection;
+  try {
+    return await shoot(renderer, studio, size, {
+      projection: projectionMatrix(projection, size, size),
+      transform: lookingAtOrigin(
+        round ? (fitted[3] as number) / Math.sin(fovY / 2) / 0.95 : distanceToFit(fitted),
+      ),
+    });
+  } finally {
+    instances.free(1);
+  }
+}
+
+/** Renders a white Sprite of the Material in Flat Studio slot `material`, filling the image. */
+async function renderSprite(
+  studio: FlatStudio,
+  renderer: Renderer,
+  material: number,
+  size: number,
+): Promise<Rgba> {
+  const { pool } = studio;
+  const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+  pool.allocate(1);
+  pool.write(
+    1,
+    {
+      source: "texture",
+      texture: 0,
+      image: 0,
+      rect: [0, 0, 1, 1],
+      color: [1, 1, 1, 1],
+      size: [1, 1],
+      anchor: [0.5, 0.5],
+      flags: 0,
+      material,
+    },
+    identity,
+    sortKey(0, 0, 0),
+  );
+  pool.sort();
+  const projection = {
+    kind: "orthographic",
+    near: -1,
+    far: 1,
+    scaling: "fixedHeight",
+    height: 1,
+  } as Projection;
+  try {
+    return await shoot(renderer, studio, size, {
+      projection: projectionMatrix(projection, size, size),
+      transform: identity,
+    });
+  } finally {
+    pool.free(1);
   }
 }
 
@@ -263,6 +417,40 @@ const notResident = (ref: string) =>
     },
   );
 
+/**
+ * Why `owner` cannot be drawn without `missing`, which the studio does not hold:
+ * `icicle.thumbnail_pending` while each of them has a request yet to take effect.
+ */
+function unready(app: App, owner: AssetHandle, missing: Iterable<AssetHandle>): IcicleError {
+  const infos = [...new Set(missing)].map((handle) => app.assets.info(handle));
+  if (!infos.every(({ pending }) => pending)) return notResident(refOf(app, owner));
+  const waitingFor = infos.map(({ ref, generation }) => ({ ref, generation }));
+  return new IcicleError(
+    "icicle.thumbnail_pending",
+    `Assets "${refOf(app, owner)}" draws with have requests yet to take effect.`,
+    {
+      details: { waitingFor },
+      hint: "Retry when asset.changes reports these generations or later ones.",
+    },
+  );
+}
+
+/** The Studio slots of `materials`, which `owner` draws with. */
+function slotsOf(
+  app: App,
+  owner: AssetHandle,
+  materials: readonly AssetHandle[],
+  slotOf: Studio["slotOf"],
+): number[] {
+  const slots = materials.map(slotOf);
+  if (slots.every((slot) => slot !== undefined)) return slots;
+  throw unready(
+    app,
+    owner,
+    materials.filter((_, i) => slots[i] === undefined),
+  );
+}
+
 /** A Mesh with its Sections' default Materials, filling the image. */
 export const meshThumbnailer: Thumbnailer = {
   id: "icicle.mesh",
@@ -272,39 +460,117 @@ export const meshThumbnailer: Thumbnailer = {
       ({ slotOf }, residency) => {
         const resident = residency.mesh(asset);
         if (!resident) throw notResident(refOf(app, asset));
-        const slots = resident.materials.map(slotOf);
-        const missing = new Set(resident.materials.filter((_, i) => slots[i] === undefined));
-        if (missing.size > 0) {
-          const materials = [...missing].map((material) => app.assets.info(material));
-          if (materials.every(({ pending }) => pending)) {
-            const waitingFor = materials.map(({ ref, generation }) => ({ ref, generation }));
-            throw new IcicleError(
-              "icicle.thumbnail_pending",
-              `Materials of "${refOf(app, asset)}" have requests yet to take effect.`,
-              {
-                details: { waitingFor },
-                hint: "Retry when asset.changes reports these generations or later ones.",
-              },
-            );
-          }
-          throw notResident(refOf(app, asset));
-        }
-        return { mesh: resident.mesh, slots: slots as number[] };
+        return alone(resident.mesh, slotsOf(app, asset, resident.materials, slotOf));
       },
       size,
     ),
 };
 
-/** A Material on a sphere filling the image. */
+/**
+ * A Material on a sphere filling the image, or when only the 2D Render Path draws it, on a white
+ * Sprite filling it.
+ */
 export const materialThumbnailer: Thumbnailer = {
   id: "icicle.material",
+  draw(app, asset, size) {
+    const { renderer, residency } = live(app);
+    const studio = studioOf(app, renderer, residency);
+    if (studio.slotOf(asset) === undefined) {
+      const flat = flatStudioOf(app, renderer, residency);
+      return queued(flat, () => {
+        const slot = flat.slotOf(asset);
+        if (slot === undefined) throw notResident(refOf(app, asset));
+        return renderSprite(flat, renderer, slot, size);
+      });
+    }
+    return queued(studio, () => {
+      const slot = studio.slotOf(asset);
+      if (slot === undefined) throw notResident(refOf(app, asset));
+      return renderIn(studio, renderer, alone(studio.sphere, [slot], true), size);
+    });
+  },
+};
+
+type SceneComponents = {
+  readonly "icicle.ChildOf"?: { readonly parent?: string };
+  readonly "icicle.MeshRenderer"?: {
+    readonly mesh?: string | null;
+    readonly material?: string | null;
+  };
+  readonly "icicle.Transform"?: Partial<Transform>;
+};
+
+/**
+ * A Scene's MeshRenderers where their Transforms and ChildOf put them, together filling the image.
+ * shortcut: Scene Instances inside it and Sprites are left out; draw them when Scenes nest or are 2D.
+ */
+export const sceneThumbnailer: Thumbnailer = {
+  id: "icicle.scene",
   draw: (app, asset, size) =>
     render(
       app,
-      ({ slotOf, sphere }) => {
-        const slot = slotOf(asset);
-        if (slot === undefined) throw notResident(refOf(app, asset));
-        return { mesh: sphere, slots: [slot], round: true };
+      ({ slotOf }, residency) => {
+        const store = app.world.resource(AssetsResource) as AssetStore;
+        const { entities } = store.get(asset) as Scene;
+        const byId = new Map(entities.map((e) => [e.id, e.components as SceneComponents]));
+        const worlds = new Map<string, readonly number[]>();
+        const worldOf = (id: string, seen = new Set<string>()): readonly number[] => {
+          const known = worlds.get(id);
+          if (known) return known;
+          seen.add(id);
+          const c = byId.get(id);
+          const parent = c?.["icicle.ChildOf"]?.parent;
+          const t = c?.["icicle.Transform"];
+          const world = globalMatrix(
+            {
+              translation: t?.translation ?? [0, 0, 0],
+              rotation: t?.rotation ?? [0, 0, 0, 1],
+              scale: t?.scale ?? [1, 1, 1],
+            },
+            parent !== undefined && byId.has(parent) && !seen.has(parent)
+              ? worldOf(parent, seen)
+              : undefined,
+          );
+          worlds.set(id, world);
+          return world;
+        };
+        // An Asset no one requested has no Handle.
+        const handleOf = (ref: string): AssetHandle => {
+          try {
+            return store.refs().indexOf(store.canonical(ref)) + 1;
+          } catch {
+            return 0;
+          }
+        };
+        const draws: Shot["draws"][number][] = [];
+        const min = [Infinity, Infinity, Infinity];
+        const max = [-Infinity, -Infinity, -Infinity];
+        for (const { id } of entities) {
+          const renderer = byId.get(id)?.["icicle.MeshRenderer"];
+          if (!renderer?.mesh) continue;
+          const mesh = handleOf(renderer.mesh);
+          if (mesh === 0) throw notResident(renderer.mesh);
+          const resident = residency.mesh(mesh);
+          if (!resident) throw unready(app, asset, [mesh]);
+          const material = renderer.material ? handleOf(renderer.material) : 0;
+          if (renderer.material && material === 0) throw notResident(renderer.material);
+          const materials = material ? resident.materials.map(() => material) : resident.materials;
+          const world = worldOf(id);
+          draws.push({ mesh: resident.mesh, slots: slotsOf(app, mesh, materials, slotOf), world });
+          const { aabb } = resident.mesh;
+          for (let corner = 0; corner < 8; corner++) {
+            const p = [0, 1, 2].map((a) => aabb[(corner >> a) & 1 ? a + 3 : a] as number);
+            for (let row = 0; row < 3; row++) {
+              const at = 4 * row;
+              const v = dot(world.slice(at, at + 3), p) + (world[at + 3] as number);
+              min[row] = Math.min(min[row] as number, v);
+              max[row] = Math.max(max[row] as number, v);
+            }
+          }
+        }
+        const center = min.map((v, i) => (v + (max[i] as number)) / 2);
+        const radius = Math.hypot(...max.map((v, i) => v - (center[i] as number)));
+        return { draws, center, radius, box: [...min, ...max] };
       },
       size,
     ),

@@ -188,7 +188,8 @@ export function spriteSize(
   return [w || tw * rect[2], h || th * rect[3]];
 }
 
-class Pool implements SpritePool {
+/** The Sprite Pool SpritePlugin inserts; the Thumbnail studio keeps one of its own. */
+export class Pool implements SpritePool {
   readonly sorted: SortedSprites = new SortedSprites();
   textureHandle: (texture: number) => number = (texture) => texture;
   imageHandle: (image: number) => number = () => 0;

@@ -948,12 +948,19 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
         .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-asset"))),
     )
     .toEqual([
+      "models/tri.glb#scene",
       "models/tri.glb#material/default",
       "models/tri.glb#mesh/Tri",
-      "models/tri.glb#scene",
     ]);
-  // Selecting the file requested none of its Assets.
-  await expect(relayCall(edit, "asset.info", { ref: mesh })).rejects.toThrow("icicle.unknown_name");
+  // Selecting the file requested none of its Assets; only its row's Thumbnail requested its Scene.
+  const requested = await page.evaluate(() =>
+    (
+      window as unknown as { icicleEditorCalls: { method: string; params?: { ref?: string } }[] }
+    ).icicleEditorCalls.flatMap(({ method, params }) =>
+      method === "asset.load" && params?.ref?.includes("models/tri.glb") ? [params.ref] : [],
+    ),
+  );
+  expect(requested.filter((ref) => ref !== "icicle.scene:models/tri.glb#scene")).toEqual([]);
 
   await treeRow("tri-model").click();
   await fileAsset("models/tri.glb#mesh/Tri")
@@ -967,12 +974,19 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
     .toBe("ready");
 
   // An optional setting left out is added first, then changed: each change imports it again.
+  const { generation } = (await relayCall(edit, "asset.info", { ref: mesh })) as {
+    generation: number;
+  };
   const settings = page.locator("[data-panel=assets] [data-settings]");
   await settings.getByRole("button", { name: "Add outlineNormals", exact: true }).click();
   await settings.getByLabel("outlineNormals", { exact: true }).click();
   await expect
     .poll(() => relayCall(edit, "asset.info", { ref: mesh }))
-    .toMatchObject({ state: "ready", generation: 3, settings: { outlineNormals: true } });
+    .toMatchObject({
+      state: "ready",
+      generation: generation + 2,
+      settings: { outlineNormals: true },
+    });
   expect(
     JSON.parse(await readFile(`${project}/assets/models/tri.glb.import.json`, "utf8")),
   ).toEqual({ outlineNormals: true });

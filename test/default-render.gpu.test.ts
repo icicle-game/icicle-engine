@@ -26,6 +26,7 @@ import {
   camera3d,
   ForwardPlusPlugin,
   MaterialAssetKind,
+  MeshAssetKind,
   Path2dPlugin,
   RenderFeatureKind,
   RenderPlugin,
@@ -155,6 +156,51 @@ test("render.thumbnail reports the pending Material of a ready glTF Mesh and dra
     app.step(0);
     const thumbnail = await client.call("render.thumbnail", { ref, size: 32, inline: "preview" });
     expect(thumbnail).toMatchObject({ width: 32, height: 32 });
+    const image = decode(Buffer.from(thumbnail.preview?.base64 as string, "base64"));
+    expect(image.data.some((value, i) => i % 4 === 3 && value === 255)).toBe(true);
+  } finally {
+    loaded.resolve();
+    await app.dispose();
+  }
+});
+
+test("render.thumbnail reports the pending Mesh of a ready glTF #scene, which loaded it, and draws the Scene after it takes effect", async () => {
+  const ref = "icicle.scene:cube.glb#scene";
+  const mesh = "icicle.mesh:cube.glb#mesh/Cube";
+  const loaded = Promise.withResolvers<void>();
+  const DelayMesh = definePlugin({
+    name: "acme.delayMesh",
+    build: (app) =>
+      void app.replace(AssetKindKind, MeshAssetKind.id, {
+        ...MeshAssetKind,
+        async decode(bytes, ctx) {
+          await loaded.promise;
+          return MeshAssetKind.decode(bytes, ctx);
+        },
+      }),
+  });
+  const { app, client } = await start({ "cube.glb": await cubeGlb() }, [RenderPlugins, DelayMesh]);
+  try {
+    await client.call("asset.load", { ref });
+    await expect
+      .poll(async () => {
+        app.step(0);
+        return client.call("asset.info", { ref });
+      })
+      .toMatchObject({ state: "ready", pending: false });
+    const { generation } = await client.call("asset.info", { ref: mesh });
+    await expect(client.call("render.thumbnail", { ref })).rejects.toMatchObject({
+      kind: "icicle.thumbnail_pending",
+      details: { waitingFor: [{ ref: mesh, generation }] },
+    });
+
+    loaded.resolve();
+    // The Mesh, then the Material it loads.
+    for (let i = 0; i < 2; i++) {
+      await app.assets.settled();
+      app.step(0);
+    }
+    const thumbnail = await client.call("render.thumbnail", { ref, size: 32, inline: "preview" });
     const image = decode(Buffer.from(thumbnail.preview?.base64 as string, "base64"));
     expect(image.data.some((value, i) => i % 4 === 3 && value === 255)).toBe(true);
   } finally {
