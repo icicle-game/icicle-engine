@@ -110,6 +110,7 @@ test("a despawned Entity is rejected even after its index is reused, and indices
   }
 });
 
+// 2^21 spawns and despawns: about 3 s of CPU time, many times that on a machine shared with other work.
 test("an index whose generation runs out is retired instead of reused", () => {
   const world = createWorld(registryOf(Player));
   let e = world.spawn();
@@ -120,7 +121,7 @@ test("an index whose generation runs out is retired instead of reused", () => {
   expect(e).toBe((2 ** 21 - 1) * 2 ** 32);
   world.despawn(e);
   expect(world.spawn()).toBe(1);
-});
+}, 60_000);
 
 const rowsOf = (world: World) =>
   world.archetypes.map((a) => a.chunks.map((c) => [...c.entities.subarray(0, c.length)]));
