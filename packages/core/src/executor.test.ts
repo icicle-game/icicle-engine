@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
 import { ComponentKind, component, type Entity, f32 } from "./component.ts";
-import type { ExecutorFactory, SystemRun } from "./executor.ts";
+import type { ExecutorContext, ExecutorFactory, ScheduleRun, SystemRun } from "./executor.ts";
 import { MessageKind, message } from "./message.ts";
 import { definePlugin, type Host, importPlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
@@ -273,7 +273,11 @@ const scenario = definePlugin({
     });
     const integrate = system(
       "game.integrate",
-      { q: query([write(Position), read(Velocity)]), crossed: writeMessages(Crossed), cmd: commands() },
+      {
+        q: query([write(Position), read(Velocity)]),
+        crossed: writeMessages(Crossed),
+        cmd: commands(),
+      },
       ({ q, crossed, cmd }) => {
         q.forEach((p, v) => {
           const x = p.x + v.v;
@@ -406,4 +410,164 @@ test("a third-party Executor written from scratch, running System Runs back to f
     "game.spin:1",
     "game.integrate:1",
   ]);
+});
+
+const writer = system("game.writer", { q: query([write(Position)]) }, ({ q }) => {
+  q.forEach((p) => {
+    p.x += 1;
+  });
+});
+const reader = system("game.reader", { q: query([read(Position)]) }, () => {});
+
+/** A started App whose Executor runs Update with `update`, and every other Schedule as the Single-Thread Executor does. */
+async function appRunningUpdate(
+  update: (ctx: ExecutorContext) => void,
+  systems: readonly System[],
+) {
+  const game = definePlugin({
+    name: "game",
+    build: (app) => void app.add(ComponentKind, Position).addSystems(Update, systems),
+  });
+  const app = createApp({
+    plugins: [game],
+    executor: (ctx) => ({
+      ...ctx.single(),
+      kind: "test.rogue",
+      run: (schedule) => (schedule === Update ? update(ctx) : ctx.single().run(schedule)),
+    }),
+  });
+  await app.start();
+  app.world.spawn([Position, { x: 0 }]);
+  return app;
+}
+
+test("starting a System Run before an earlier one it conflicts with finished fails the Step, naming the Executor and both Systems", async () => {
+  const app = await appRunningUpdate(
+    (ctx) => {
+      const s = ctx.begin(Update);
+      for (const r of [...s.systems].reverse()) r.run();
+      s.end();
+    },
+    [writer, reader],
+  );
+  expect(() => app.step(0)).toThrow(
+    'Executor "test.rogue" started System "game.reader" before System "game.writer", which it conflicts with, finished.',
+  );
+});
+
+test("running a System Run's Slices out of order on the App Thread, or finishing it before all ran, fails the Step, naming the Executor and the System", async () => {
+  const move = system(
+    "game.move",
+    { q: query([write(Position)]) },
+    ({ q }) => {
+      q.forEach((p) => {
+        p.x += 1;
+      });
+    },
+    { parallel: "q" },
+  );
+  let misstep = (_r: SystemRun): void => {};
+  const app = await appRunningUpdate(
+    (ctx) => {
+      const s = ctx.begin(Update);
+      const r = s.systems[0] as SystemRun;
+      expect(r.start()).toBe(3);
+      misstep(r);
+      s.end();
+    },
+    [move],
+  );
+  for (let i = 0; i < 600; i++) app.world.spawn([Position, { x: i }]);
+  misstep = (r) => {
+    r.runSlices(0, 1);
+    r.runSlices(2, 3);
+  };
+  expect(() => app.step(0)).toThrow(
+    'Executor "test.rogue" ran Slices [2, 3) of System "game.move" out of order: on the App Thread Slice 1 runs next.',
+  );
+  misstep = (r) => {
+    r.runSlices(0, 2);
+    r.finish();
+  };
+  expect(() => app.step(0)).toThrow(
+    'Executor "test.rogue" finished System "game.move" after running 2 of its 3 Slices.',
+  );
+});
+
+test("ending a Schedule Run before every System Run finished, or running one twice, fails the Step, naming the Executor and the System", async () => {
+  let misstep = (_s: ScheduleRun): void => {};
+  const app = await appRunningUpdate(
+    (ctx) => {
+      const s = ctx.begin(Update);
+      misstep(s);
+      s.end();
+    },
+    [writer, reader],
+  );
+  misstep = (s) => s.systems[0]?.run();
+  expect(() => app.step(0)).toThrow(
+    'Executor "test.rogue" ended the Schedule Run of "icicle.update" before System "game.reader" finished.',
+  );
+  misstep = (s) => {
+    for (const r of s.systems) r.run();
+    s.systems[1]?.run();
+  };
+  expect(() => app.step(0)).toThrow(
+    'Executor "test.rogue" started System "game.reader" twice in one Schedule Run.',
+  );
+});
+
+test("running a Schedule without beginning and ending exactly one Schedule Run of it fails the Step, naming the Executor", async () => {
+  let misstep = (_ctx: ExecutorContext): void => {};
+  const app = await appRunningUpdate((ctx) => misstep(ctx), [writer]);
+  const fails = (began: number, ended: number) =>
+    expect(() => app.step(0)).toThrow(
+      `Executor "test.rogue" returned from running Schedule "icicle.update" after beginning ${began} and ending ${ended} Schedule Runs of it; it must begin and end exactly one.`,
+    );
+  fails(0, 0);
+  misstep = (ctx) => void ctx.begin(Update);
+  fails(1, 0);
+  // A wrapper that runs the reference, then runs the Schedule again itself.
+  misstep = (ctx) => {
+    ctx.single().run(Update);
+    const s = ctx.begin(Update);
+    for (const r of s.systems) r.run();
+    s.end();
+  };
+  fails(2, 2);
+  misstep = (ctx) => {
+    ctx.begin(Update);
+    ctx.begin(Update);
+  };
+  expect(() => app.step(0)).toThrow(
+    'Executor "test.rogue" began a Schedule Run of "icicle.update" before the one of "icicle.update" ended.',
+  );
+  misstep = (ctx) => ctx.single().run(Update);
+  app.step(0);
+});
+
+test("in Edit Mode a Schedule Run has no System Runs of Simulation Systems", async () => {
+  const gizmo = system("game.gizmo", {}, () => {}, { edit: "run" });
+  const game = definePlugin({
+    name: "game",
+    build: (app) => void app.add(ComponentKind, Position).addSystems(Update, [writer, gizmo]),
+  });
+  const seen: string[][] = [];
+  const app = createApp({
+    plugins: [game],
+    mode: "edit",
+    executor: (ctx) => ({
+      ...ctx.single(),
+      kind: "test.seeing",
+      run(schedule) {
+        const s = ctx.begin(schedule);
+        if (schedule === Update) seen.push(s.systems.map((r) => r.id));
+        for (const r of s.systems) r.run();
+        s.end();
+      },
+    }),
+  });
+  await app.start();
+  app.step(0);
+  expect(seen).toEqual([["game.gizmo"]]);
 });

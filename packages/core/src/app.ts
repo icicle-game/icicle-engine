@@ -214,7 +214,13 @@ export function createApp(options: AppOptions): App {
   const log = createLog(() => time.frame);
   const now = host.now?.bind(host);
   let systemMs: Record<string, number> = {};
-  const runs = createScheduleRuns(world, schedules, { edit, log, now, ms: () => systemMs });
+  const runs = createScheduleRuns(world, schedules, {
+    edit,
+    log,
+    now,
+    ms: () => systemMs,
+    kind: () => executor.kind,
+  });
   const executorContext: ExecutorContext = {
     world,
     begin: runs.begin,
@@ -251,7 +257,7 @@ export function createApp(options: AppOptions): App {
     : undefined;
   const executor = third ?? builtInExecutor(executorContext, pool && runs.pool(pool));
   let scheduleMs: Record<string, number> = {};
-  const run = (id: string): void => executor.run(id);
+  const run = (id: string): void => runs.run(executor, id);
 
   const stepListeners: (() => void)[] = [];
   const onStep = (listener: () => void): void => void stepListeners.push(listener);

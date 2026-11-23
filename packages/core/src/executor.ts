@@ -74,11 +74,15 @@ export interface ScheduleRunOptions {
   readonly now: (() => number) | undefined;
   /** Where System Runs add their milliseconds. */
   readonly ms: () => Record<string, number>;
+  /** The App's Executor, which errors name. */
+  readonly kind: () => string;
 }
 
 /** The engine's side of Schedule Runs: opens them, and runs Slices on a Task Pool. */
 export interface ScheduleRuns {
   begin(schedule: string): ScheduleRun;
+  /** Has the Executor run the Schedule; throws unless it began and ended exactly one Schedule Run of it. */
+  run(executor: Executor, schedule: string): void;
   pool(pool: TaskPool): TaskPoolRunner;
 }
 
@@ -91,6 +95,9 @@ class Run implements SystemRun {
   tick = 0;
   slices: Slice[] = [];
   started = 0;
+  state: "ready" | "started" | "finished" = "ready";
+  /** Slices run so far; 1 once an unsliced System ran whole. */
+  next = 0;
   readonly owner: Schedule;
   readonly system: System;
   readonly params: BoundParams;
@@ -115,25 +122,54 @@ class Run implements SystemRun {
     this.sliced = system.parallel !== undefined;
   }
   start(): number {
-    const { world } = this.owner;
+    const { world, systems, options } = this.owner;
+    if (this.state !== "ready") {
+      throw new Error(
+        `Executor "${options.kind()}" started System "${this.id}" twice in one Schedule Run.`,
+      );
+    }
+    for (const i of this.after) {
+      const before = systems[i] as Run;
+      if (before.state !== "finished") {
+        throw new Error(
+          `Executor "${options.kind()}" started System "${this.id}" before System "${before.id}", which it conflicts with, finished.`,
+        );
+      }
+    }
+    this.state = "started";
     world.tick = this.tick;
     if (this.tick % CLAMP_EVERY === 0) clampTicks(world);
     if (this.access.exclusive) this.owner.sync();
     this.slices = this.params.begin();
-    if (this.owner.now) this.started = this.owner.now();
+    const { now } = this.owner.options;
+    if (now) this.started = now();
     return this.slices.length;
   }
   runSlices(from: number, to: number): void {
+    const { slices } = this;
+    if (this.state !== "started" || from !== this.next || to < from || to > slices.length) {
+      throw new Error(
+        `Executor "${this.owner.options.kind()}" ran Slices [${from}, ${to}) of System "${this.id}" out of order: on the App Thread Slice ${this.next} runs next.`,
+      );
+    }
+    this.next = this.sliced ? to : 1;
     this.owner.world.tick = this.tick;
     if (!this.sliced) this.system.run(this.params.values());
-    for (let i = from; i < to; i++) this.system.run(this.params.values(this.slices[i]));
+    for (let i = from; i < to; i++) this.system.run(this.params.values(slices[i]));
   }
   finish(): void {
-    const { now } = this.owner;
+    const count = this.sliced ? this.slices.length : 1;
+    if (this.next !== count) {
+      throw new Error(
+        `Executor "${this.owner.options.kind()}" finished System "${this.id}" after running ${this.next} of its ${count} Slices.`,
+      );
+    }
+    const { now } = this.owner.options;
     if (now) {
-      const ms = this.owner.ms();
+      const ms = this.owner.options.ms();
       ms[this.id] = (ms[this.id] ?? 0) + now() - this.started;
     }
+    this.state = "finished";
     if (this.access.exclusive) this.owner.sync();
   }
   run(): void {
@@ -145,20 +181,16 @@ class Run implements SystemRun {
 class Schedule implements ScheduleRun {
   readonly systems: Run[] = [];
   base = 0;
+  /** Schedule Runs of it begun and ended since the App last asked its Executor to run it. */
+  began = 0;
+  ended = 0;
   readonly schedule: string;
   readonly world: WorldData;
-  readonly now: (() => number) | undefined;
-  readonly ms: () => Record<string, number>;
-  constructor(
-    schedule: string,
-    world: WorldData,
-    now: (() => number) | undefined,
-    ms: () => Record<string, number>,
-  ) {
+  readonly options: ScheduleRunOptions;
+  constructor(schedule: string, world: WorldData, options: ScheduleRunOptions) {
     this.schedule = schedule;
     this.world = world;
-    this.now = now;
-    this.ms = ms;
+    this.options = options;
   }
   /** Replays every System Run's Commands in linear order, then slice order. */
   sync(): void {
@@ -169,25 +201,35 @@ class Schedule implements ScheduleRun {
     this.base = this.world.tick;
     this.systems.forEach((r, i) => {
       r.tick = (this.base + i + 1) >>> 0;
+      r.state = "ready";
+      r.next = 0;
     });
     return this;
   }
   end(): void {
+    const unfinished = this.systems.find((r) => r.state !== "finished");
+    if (unfinished) {
+      throw new Error(
+        `Executor "${this.options.kind()}" ended the Schedule Run of "${this.schedule}" before System "${unfinished.id}" finished.`,
+      );
+    }
     // Commands, and writes until the next System Run, get a tick newer than every System's last run.
     this.world.tick = (this.base + this.systems.length + 1) >>> 0;
     if (this.world.tick % CLAMP_EVERY === 0) clampTicks(this.world);
     this.sync();
+    this.ended++;
   }
 }
 
 export function createScheduleRuns(
   world: WorldData,
   schedules: readonly FrozenSchedule[],
-  { edit, log, now, ms }: ScheduleRunOptions,
+  options: ScheduleRunOptions,
 ): ScheduleRuns {
+  const { edit, log } = options;
   const runs = new Map(
     schedules.map((s) => {
-      const run = new Schedule(s.id, world, now, ms);
+      const run = new Schedule(s.id, world, options);
       s.systems.forEach(({ entry, access, enabled, edit: policy }, position) => {
         if (!enabled || (edit && policy !== "run")) return;
         const after = run.systems.flatMap((r, i) => (conflicts(r.access, access) ? [i] : []));
@@ -197,17 +239,47 @@ export function createScheduleRuns(
       return [s.id, run] as const;
     }),
   );
+  let open: Schedule | undefined;
+  const named = (schedule: string): Schedule => {
+    const run = runs.get(schedule);
+    if (!run) throw new Error(`No Schedule is named "${schedule}".`);
+    return run;
+  };
   return {
     begin(schedule) {
-      const run = runs.get(schedule);
-      if (!run) throw new Error(`No Schedule is named "${schedule}".`);
-      return run.open();
+      if (open && open.ended < open.began) {
+        throw new Error(
+          `Executor "${options.kind()}" began a Schedule Run of "${schedule}" before the one of "${open.schedule}" ended.`,
+        );
+      }
+      open = named(schedule);
+      open.began++;
+      return open.open();
+    },
+    run(executor, schedule) {
+      const run = named(schedule);
+      open = undefined;
+      run.began = run.ended = 0;
+      executor.run(schedule);
+      if (run.began !== 1 || run.ended !== 1) {
+        throw new Error(
+          `Executor "${executor.kind}" returned from running Schedule "${schedule}" after beginning ${run.began} and ending ${run.ended} Schedule Runs of it; it must begin and end exactly one.`,
+        );
+      }
     },
     pool: (pool) => ({
       run(r) {
-        const { owner, system, params, position, slices } = r as Run;
-        world.tick = (r as Run).tick;
-        pool.run(world, owner.schedule, position, system, params, slices.length);
+        const run = r as Run;
+        world.tick = run.tick;
+        pool.run(
+          world,
+          run.owner.schedule,
+          run.position,
+          run.system,
+          run.params,
+          run.slices.length,
+        );
+        run.next = run.slices.length;
       },
     }),
   };
