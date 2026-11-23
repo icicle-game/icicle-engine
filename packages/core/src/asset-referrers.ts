@@ -94,3 +94,33 @@ export function unreferencedAssets(world: World, kind?: string): string[] {
     .filter((ref) => kind === undefined || ref.startsWith(`${kind}:`))
     .sort();
 }
+
+/**
+ * Releases the Asset and, with it, each dependency its data loaded, transitively, that nothing but
+ * Assets of this release refers to. Returns the references of the releases it queued: the Asset's
+ * first, then the rest by reference.
+ */
+export function cascadeRelease(world: World, ref: string): string[] {
+  const assets = assetsOf(world as WorldData);
+  const refs = assets.refs();
+  const root = refs.indexOf(assets.canonical(ref)) + 1;
+  if (root === 0) return [];
+  const references = assetReferences(world);
+  const chain = [root];
+  const inChain = (r: AssetReferrer) => "asset" in r && chain.includes(refs.indexOf(r.asset) + 1);
+  // A dependency joins once its last referrer in the chain is visited, so it suffices to check then.
+  for (let i = 0; i < chain.length; i++) {
+    for (const h of assets.dependsOn(chain[i] as AssetHandle)) {
+      if (!chain.includes(h) && references.get(h)?.every(inChain)) chain.push(h);
+    }
+  }
+  const [first, ...rest] = chain.map((h) => refs[h - 1] as string);
+  const queued: string[] = [];
+  for (const r of [first as string, ...rest.sort()]) {
+    const handle = refs.indexOf(r) + 1;
+    const { generation } = assets.info(handle);
+    assets.release(r);
+    if (assets.info(handle).generation !== generation) queued.push(r);
+  }
+  return queued;
+}

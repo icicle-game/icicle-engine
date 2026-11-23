@@ -7,7 +7,7 @@ import {
   asset,
   memoryAssetSource,
 } from "./asset.ts";
-import { assetReferrers, unreferencedAssets } from "./asset-referrers.ts";
+import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
 import { array, ComponentKind, component, f32 } from "./component.ts";
 import { Hierarchy } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
@@ -143,4 +143,43 @@ test("the unreferenced Assets are the ready ones nothing refers to, of one kind 
     "game.text:e.txt",
   ]);
   expect(unreferencedAssets(app.world, "game.text")).toEqual(["game.text:e.txt"]);
+});
+
+test("a cascade release also releases the dependencies only the released Assets refer to, and keeps the rest", async () => {
+  const files = memoryAssetSource("game.files", {
+    "m.list":
+      "game.text:a.txt\ngame.list:n.list\ngame.text:shared.txt\ngame.text:drawn.txt\ngame.text:font.txt",
+    "n.list": "game.text:b.txt\ngame.text:a.txt",
+    "other.list": "game.text:shared.txt",
+    ...Object.fromEntries(["a", "b", "shared", "drawn", "font"].map((n) => [`${n}.txt`, n])),
+  });
+  const app = await gameApp(files);
+  app.assets.load("game.list:m.list");
+  app.assets.load("game.list:other.list");
+  await app.assets.settled();
+  app.step(0);
+  app.world.spawn([Label, { text: app.assets.load("game.text:drawn.txt") }]);
+  app.world.insertResource(Theme, { font: app.assets.load("game.text:font.txt") });
+
+  expect(cascadeRelease(app.world, "game.list:./m.list")).toEqual([
+    "game.list:m.list",
+    "game.list:n.list",
+    "game.text:a.txt",
+    "game.text:b.txt",
+  ]);
+  expect(cascadeRelease(app.world, "game.list:m.list")).toEqual([]);
+  app.step(0);
+  const state = (ref: string) => app.assets.info(app.assets.refs().indexOf(ref) + 1).state;
+  expect(["m.list", "n.list", "other.list"].map((f) => state(`game.list:${f}`))).toEqual([
+    "released",
+    "released",
+    "ready",
+  ]);
+  expect(["a", "b", "shared", "drawn", "font"].map((n) => state(`game.text:${n}.txt`))).toEqual([
+    "released",
+    "released",
+    "ready",
+    "ready",
+    "ready",
+  ]);
 });
