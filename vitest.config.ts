@@ -97,7 +97,10 @@ const config: ViteUserConfig = defineConfig({
           fileParallelism: false,
           // Starting Electron and its first App Worker takes seconds on a cold machine.
           hookTimeout: 60_000,
-          testTimeout: 30_000,
+          // The Editor, its App Workers and the dev server share the CPU with whatever else the
+          // machine runs: a rebuild or a Play App start that takes 2 s idle takes 10–15 s at load 80.
+          testTimeout: 60_000,
+          expect: { poll: { timeout: 30_000 } },
         },
       },
     ],
