@@ -105,6 +105,17 @@ test("a Scene Instance's Animation Clips are those its source file imports to, i
   expect(preview.clips.value).toEqual([]);
 });
 
+test("a selection cleared while finding its Clips does not repopulate them", async () => {
+  const { client } = await heroApp();
+  const preview = posePreview(client);
+
+  const finding = preview.target("hero", "icicle.scene:hero.rig#scene");
+  await preview.target(undefined);
+  await finding;
+
+  expect(preview.clips.value).toEqual([]);
+});
+
 /** The hero's Hips translation, as an agent reads it. */
 const hips = async (client: Awaited<ReturnType<typeof heroApp>>["client"]) =>
   (
