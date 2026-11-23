@@ -140,6 +140,13 @@ export interface InspectionMethods {
     params: { since?: string | undefined; components?: readonly string[] | undefined };
     result: Changes;
   };
+  "animation.preview": {
+    /** A Scene Instance, a ready Animation Clip, and seconds into the clip. */
+    params: { entity: EntityRef; clip: string; time: number };
+    /** The time sampled, clamped to the clip, and the clip's duration, both in seconds. */
+    result: { time: number; duration: number };
+  };
+  "animation.clear_preview": { params: Record<never, never>; result: null };
   "registry.schema": {
     params: Record<never, never>;
     /** JSON Schemas by registered name, with engine metadata under `x-icicle`. */

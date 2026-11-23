@@ -25,16 +25,20 @@ import {
   zeroReadsAs,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
+import { type InspectionMethod, InspectionMethodKind } from "./inspection-method.ts";
 import { type Message, MessageKind, message } from "./message.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
+import type { InspectionMethods } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { NO_ENTITY } from "./scene.ts";
 import { PostUpdate } from "./schedule.ts";
+import { schema } from "./schema.ts";
 import { assetData, res, type System, SystemSetKind, system, writeMessages } from "./system.ts";
 import { Time } from "./time.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import type { World } from "./world.ts";
+import { resolveEntity } from "./world-methods.ts";
 
 /** How a Channel's value changes between two keyframes, as glTF defines it. */
 export type Interpolation = "step" | "linear" | "cubicSpline";
@@ -525,6 +529,63 @@ function firstChannel(channels: readonly Channel[], id: number): number {
   return lo;
 }
 
+/**
+ * Writes into `value` the Channels of Target Id `id` that drive `c`, each clip sampled at its time
+ * and blended by its weight; what no clip drives stays as it was.
+ */
+function blend(
+  c: Component,
+  id: number,
+  clips: readonly (AnimationClip | undefined)[],
+  time: readonly number[],
+  weight: readonly number[],
+  value: Record<string, unknown>,
+): void {
+  // Per field: each element's weighted sum and total weight.
+  const blends = new Map<string, { sum: number[]; total: number[]; ch: Channel }>();
+  const out: number[] = [];
+  for (let s = 0; s < clips.length; s++) {
+    const clip = clips[s];
+    if (!clip) continue;
+    const w = weight[s] as number;
+    const { channels } = clip;
+    for (let i = firstChannel(channels, id); channels[i]?.target === id; i++) {
+      const ch = channels[i] as Channel;
+      if (ch.component !== c.id) continue;
+      sample(ch, time[s] as number, out);
+      let blend = blends.get(ch.field);
+      if (!blend) {
+        blend = { sum: [], total: [], ch };
+        blends.set(ch.field, blend);
+      }
+      const { sum, total } = blend;
+      // q and -q are the same rotation; summing needs them in one hemisphere.
+      const dot = ch.rotation ? out.reduce((d, v, e) => d + v * (sum[e] ?? 0), 0) : 0;
+      const sign = dot < 0 ? -1 : 1;
+      for (let e = 0; e < ch.stride; e++) {
+        const i = ch.start + e;
+        const was = total[i] ?? 0;
+        // An integer takes the heaviest slot's value, the earliest on a tie.
+        if (ch.integer && was >= w) continue;
+        sum[i] = (ch.integer ? 0 : (sum[i] ?? 0)) + sign * w * (out[e] as number);
+        total[i] = ch.integer ? w : was + w;
+      }
+    }
+  }
+  for (const [name, { sum, total, ch }] of blends) {
+    const f = c.fields[name] as Field<unknown>;
+    const names = (f.of ?? f).json.enum as string[] | undefined;
+    const current = value[name];
+    const items = Array.isArray(current) ? [...current] : [current];
+    sum.forEach((v, i) => {
+      const x = v / (total[i] as number);
+      items[i] = names ? names[Math.round(x)] : ch.integer ? Math.round(x) : x;
+    });
+    if (ch.rotation) normalize(items as number[]);
+    value[name] = Array.isArray(current) ? items : items[0];
+  }
+}
+
 /** The System that writes the sampled, blended Channels into one Component's fields. */
 function applySystem(c: Component): System {
   return system(
@@ -539,58 +600,106 @@ function applySystem(c: Component): System {
         const player = players.get(target.player)?.[0];
         if (!player) return;
         // Each read of an array field copies it, so read each once.
-        const { clip: clips, weight, time } = player;
-        const { id } = target;
-        // Per field: each element's weighted sum and total weight.
-        const blends = new Map<string, { sum: number[]; total: number[]; ch: Channel }>();
-        const out: number[] = [];
-        for (let s = 0; s < SLOTS; s++) {
-          const h = clips[s] as AssetHandle;
-          const w = weight[s] as number;
-          const clip = h === 0 || !(w > 0) ? undefined : data.get(h);
-          if (!clip) continue;
-          const { channels } = clip;
-          for (let i = firstChannel(channels, id); channels[i]?.target === id; i++) {
-            const ch = channels[i] as Channel;
-            if (ch.component !== c.id) continue;
-            sample(ch, time[s] as number, out);
-            let blend = blends.get(ch.field);
-            if (!blend) {
-              blend = { sum: [], total: [], ch };
-              blends.set(ch.field, blend);
-            }
-            const { sum, total } = blend;
-            // q and -q are the same rotation; summing needs them in one hemisphere.
-            const dot = ch.rotation ? out.reduce((d, v, e) => d + v * (sum[e] ?? 0), 0) : 0;
-            const sign = dot < 0 ? -1 : 1;
-            for (let e = 0; e < ch.stride; e++) {
-              const i = ch.start + e;
-              const was = total[i] ?? 0;
-              // An integer takes the heaviest slot's value, the earliest on a tie.
-              if (ch.integer && was >= w) continue;
-              sum[i] = (ch.integer ? 0 : (sum[i] ?? 0)) + sign * w * (out[e] as number);
-              total[i] = ch.integer ? w : was + w;
-            }
-          }
-        }
-        const fields = value as unknown as Record<string, unknown>;
-        for (const [name, { sum, total, ch }] of blends) {
-          const f = c.fields[name] as Field<unknown>;
-          const names = (f.of ?? f).json.enum as string[] | undefined;
-          const current = fields[name];
-          const items = Array.isArray(current) ? [...current] : [current];
-          sum.forEach((v, i) => {
-            const x = v / (total[i] as number);
-            items[i] = names ? names[Math.round(x)] : ch.integer ? Math.round(x) : x;
-          });
-          if (ch.rotation) normalize(items as number[]);
-          fields[name] = Array.isArray(current) ? items : items[0];
-        }
+        const { clip: handles, weight, time } = player;
+        const clips = handles.map((h, s) =>
+          h === 0 || !((weight[s] as number) > 0) ? undefined : data.get(h),
+        );
+        blend(c, target.id, clips, time, weight, value as unknown as Record<string, unknown>);
       });
     },
     { parallel: "targets", edit: "skip" },
   );
 }
+
+type Method<M extends keyof InspectionMethods> = InspectionMethod<
+  InspectionMethods[M]["params"],
+  InspectionMethods[M]["result"]
+>;
+
+/** Each Entity under `root`, depth first. */
+const descendants = (world: World, root: Entity): Entity[] =>
+  world.children(root).flatMap((child) => [child, ...descendants(world, child)]);
+
+/** One field item a pose preview wrote: the value it had before, and the value written. */
+interface Written {
+  readonly entity: Entity;
+  readonly component: Component;
+  readonly field: string;
+  readonly index: number;
+  readonly before: unknown;
+  readonly after: unknown;
+}
+
+/** Each World's pose preview, as the items it wrote. */
+const previews = new WeakMap<World, readonly Written[]>();
+
+/** Ends the World's pose preview, putting back each item that still holds what it wrote. */
+function restore(world: World): void {
+  const values = new Map<string, [Entity, Component, Record<string, unknown[]>]>();
+  for (const w of previews.get(world) ?? []) {
+    const key = `${w.entity}:${w.component.id}`;
+    let found = values.get(key);
+    if (!found && world.alive(w.entity)) {
+      const value = world.get(w.entity, w.component) as Record<string, unknown[]> | undefined;
+      if (value) values.set(key, (found = [w.entity, w.component, value]));
+    }
+    const items = found?.[2][w.field];
+    if (items && items[w.index] === w.after) items[w.index] = w.before;
+  }
+  for (const [e, c, value] of values.values()) world.insert(e, c, value);
+  previews.delete(world);
+}
+
+const preview: Method<"animation.preview"> = {
+  id: "animation.preview",
+  summary:
+    "In Edit Mode, poses a Scene Instance's subtree as an Animation Clip does at a time in seconds, clamped to the clip: the Transforms and MorphWeights of its Animation Targets.",
+  effect: "write",
+  params: schema.object({ entity: schema.raw({}), clip: schema.string(), time: schema.number() }),
+  result: schema.object({ time: schema.number(), duration: schema.number() }),
+  handle(params, app) {
+    const { world } = app;
+    const root = resolveEntity(world, params.entity, "entity");
+    const store = world.resource(AssetsResource) as AssetStore;
+    const clip = store.get(store.load(params.clip)) as AnimationClip;
+    const time = Math.fround(Math.min(Math.max(params.time, 0), clip.duration));
+    restore(world);
+    const written: Written[] = [];
+    for (const entity of descendants(world, root)) {
+      const target = world.get(entity, AnimationTarget);
+      if (!target) continue;
+      for (const component of [Transform, MorphWeights] as Component[]) {
+        const value = world.get(entity, component) as Record<string, unknown[]> | undefined;
+        if (!value) continue;
+        const was = structuredClone(value);
+        blend(component, target.id, [clip], [time], [1], value);
+        world.insert(entity, component, value);
+        const stored = world.get(entity, component) as Record<string, unknown[]>;
+        for (const [field, items] of Object.entries(stored)) {
+          items.forEach((after, index) => {
+            const before = was[field]?.[index];
+            if (after !== before) written.push({ entity, component, field, index, before, after });
+          });
+        }
+      }
+    }
+    previews.set(world, written);
+    return { time, duration: clip.duration };
+  },
+};
+
+const clearPreview: Method<"animation.clear_preview"> = {
+  id: "animation.clear_preview",
+  summary:
+    "Ends the pose preview: puts back each field item it wrote that nothing has written since.",
+  effect: "write",
+  params: schema.object({}),
+  result: schema.literal(null),
+  handle(_, app) {
+    restore(app.world);
+    return null;
+  },
+};
 
 /** Animation Clips, the Components they drive, and the `icicle.animation` System Set in postUpdate. */
 export const AnimationPlugin: Plugin = definePlugin({
@@ -606,6 +715,8 @@ export const AnimationPlugin: Plugin = definePlugin({
       .add(ComponentKind, MorphWeights)
       .add(MessageKind, AnimationFinished)
       .add(AssetKindKind, AnimationClipKind as AssetKind)
+      .add(InspectionMethodKind, preview)
+      .add(InspectionMethodKind, clearPreview)
       .add(SystemSetKind, { id: ANIMATION })
       .order(SystemSetKind, ANIMATION, { before: ["icicle.transform"] })
       .addSystems(PostUpdate, [bind], { in: [ANIMATION] })
