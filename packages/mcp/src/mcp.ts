@@ -249,6 +249,24 @@ function tools(
   },
 ): McpServer {
   const server = new McpServer({ name: "icicle-engine", version: "0.0.0" });
+  /** The result of a method that wrote a PNG: its preview as the image, a link to the file, and the rest. */
+  const image = (result: unknown): CallToolResult => {
+    const { preview, ...written } = result as { path: string; preview: { base64: string } };
+    const file = resolve(root, written.path);
+    return {
+      content: [
+        { type: "image", mimeType: "image/png", data: preview.base64 },
+        {
+          type: "resource_link",
+          uri: pathToFileURL(file).href,
+          name: basename(file),
+          mimeType: "image/png",
+        },
+        { type: "text", text: JSON.stringify(written) },
+      ],
+      structuredContent: written,
+    };
+  };
 
   server.registerTool(
     "icicle_discover",
@@ -312,26 +330,42 @@ function tools(
         },
       }),
     },
-    guarded(async (params) => {
-      const { preview, ...shot } = (await client.call("render.screenshot", {
-        ...params,
-        inline: "preview",
-      } as never)) as { path: string; preview: { base64: string } };
-      const file = resolve(root, shot.path);
-      return {
-        content: [
-          { type: "image", mimeType: "image/png", data: preview.base64 },
-          {
-            type: "resource_link",
-            uri: pathToFileURL(file).href,
-            name: basename(file),
-            mimeType: "image/png",
+    guarded(async (params) =>
+      image(await client.call("render.screenshot", { ...params, inline: "preview" } as never)),
+    ),
+  );
+
+  server.registerTool(
+    "icicle_thumbnail",
+    {
+      description:
+        "Draws a ready Asset's Thumbnail with render.thumbnail: returns it as an image, a link to its PNG file, and its generation and pixel hash. Request the Asset with asset.load and step until asset.info says it is ready first.",
+      annotations: hints("read"),
+      inputSchema: fromJsonSchema<{ ref: string; size?: number; path?: string }>({
+        type: "object",
+        properties: {
+          ref: {
+            type: "string",
+            description: "<Asset Kind>:<Asset Path>, like icicle.texture:a.png.",
           },
-          { type: "text", text: JSON.stringify(shot) },
-        ],
-        structuredContent: shot,
-      };
-    }),
+          size: {
+            type: "integer",
+            minimum: 1,
+            maximum: 256,
+            description: "The longest side in pixels; 128 by default.",
+          },
+          path: {
+            type: "string",
+            description:
+              "The PNG file, relative to the Project; .icicle/thumbnails/<Asset Kind>/<Asset Path>.<size>.png by default.",
+          },
+        },
+        required: ["ref"],
+      }),
+    },
+    guarded(async (params) =>
+      image(await client.call("render.thumbnail", { ...params, inline: "preview" })),
+    ),
   );
 
   if (project === undefined) return server;
