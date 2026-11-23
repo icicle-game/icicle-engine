@@ -21,10 +21,11 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { FaultKind, TaskFault } from "./fixtures/faults.ts";
+import { FaultKind, Slowed, SlowFault, TaskFault } from "./fixtures/faults.ts";
 import { Age, Brood, Counted } from "./fixtures/kin.ts";
+import { Meet, MetA, MetB } from "./fixtures/meet.ts";
 import { Crossings } from "./fixtures/swarm.ts";
-import { Where } from "./fixtures/where.ts";
+import { Last, Where, Whole } from "./fixtures/where.ts";
 import { nodeHost } from "./node-host.ts";
 
 const swarm = {
@@ -422,7 +423,7 @@ test("a third-party Executor giving sliced System Runs to the App's Task Pool re
   expect([onThree.size, onThree.has(0)]).toEqual([3, false]);
 });
 
-test("giving the Task Pool a Pinned, unsliced, unstarted or partly run System Run fails the Step, naming the Executor and the System", {
+test("giving the Task Pool a Pinned or unstarted System Run, Slices it lacks or already got, or finishing one before its tasks are all given and completed fails the Step, naming the Executor and the System", {
   timeout: 10_000,
 }, async () => {
   let misuse: [string, (r: SystemRun, pool: TaskPoolRunner) => void] = ["", () => {}];
@@ -450,27 +451,126 @@ test("giving the Task Pool a Pinned, unsliced, unstarted or partly run System Ru
     return () => app.step(1 / 60);
   };
   try {
-    const startThenPool = (r: SystemRun, pool: TaskPoolRunner) => {
-      r.start();
-      pool.run(r);
-    };
-    expect(step("where.pinned", startThenPool)).toThrow(
-      'Executor "test.misuse" gave Pinned System "where.pinned" to the Task Pool; it runs only on the App Thread.',
-    );
-    expect(step("where.whole", startThenPool)).toThrow(
-      'Executor "test.misuse" gave System "where.whole", which is not sliced, to the Task Pool.',
-    );
-    expect(step("where.record", (r, pool) => pool.run(r))).toThrow(
-      'Executor "test.misuse" gave System "where.record" to the Task Pool outside its start() and finish().',
+    const started =
+      (how: (r: SystemRun, pool: TaskPoolRunner) => void) =>
+      (r: SystemRun, pool: TaskPoolRunner) => {
+        r.start();
+        how(r, pool);
+      };
+    const gave = 'Executor "test.misuse" gave';
+    expect(
+      step(
+        "where.pinned",
+        started((r, pool) => pool.submit(r)),
+      ),
+    ).toThrow(
+      `${gave} Pinned System "where.pinned" to the Task Pool; it runs only on the App Thread.`,
     );
     expect(
-      step("where.record", (r, pool) => {
-        r.start();
-        r.runSlices(0, 1);
-        pool.run(r);
-      }),
+      step(
+        "where.pinned",
+        started((r, pool) => pool.run(r)),
+      ),
     ).toThrow(
-      'Executor "test.misuse" gave System "where.record" to the Task Pool after 1 of its Slices ran; the Task Pool runs all of them.',
+      `${gave} Pinned System "where.pinned" to the Task Pool; it runs only on the App Thread.`,
+    );
+    expect(step("where.record", (r, pool) => pool.submit(r))).toThrow(
+      `${gave} System "where.record" to the Task Pool outside its start() and finish().`,
+    );
+    expect(step("where.record", (r, pool) => pool.run(r))).toThrow(
+      `${gave} System "where.record" to the Task Pool outside its start() and finish().`,
+    );
+    expect(
+      step(
+        "where.record",
+        started((r, pool) => {
+          r.runSlices(0, 1);
+          pool.submit(r, 1, 6);
+        }),
+      ),
+    ).toThrow(
+      `${gave} System "where.record" to the Task Pool after it ran 1 of its Slices on the App Thread; its Slices run all on the App Thread or all on the Task Pool.`,
+    );
+    expect(
+      step(
+        "where.record",
+        started((r, pool) => {
+          pool.submit(r, 0, 1);
+          r.runSlices(1, 6);
+        }),
+      ),
+    ).toThrow(
+      'Executor "test.misuse" ran Slices [1, 6) of System "where.record" on the App Thread after giving it to the Task Pool; its Slices run all on the App Thread or all on the Task Pool.',
+    );
+    expect(
+      step(
+        "where.record",
+        started((r, pool) => pool.submit(r, 4, 7)),
+      ),
+    ).toThrow(
+      `${gave} Slices [4, 7) of System "where.record" to the Task Pool; it has Slices [0, 6).`,
+    );
+    expect(
+      step(
+        "where.record",
+        started((r, pool) => pool.submit(r, 3, 2)),
+      ),
+    ).toThrow(
+      `${gave} Slices [3, 2) of System "where.record" to the Task Pool; it has Slices [0, 6).`,
+    );
+    expect(
+      step(
+        "where.record",
+        started((r, pool) => {
+          pool.submit(r, 0, 3);
+          pool.submit(r, 2, 6);
+        }),
+      ),
+    ).toThrow(
+      `${gave} Slices [2, 6) of System "where.record" to the Task Pool, overlapping Slices [0, 3) it gave before.`,
+    );
+    expect(
+      step(
+        "where.whole",
+        started((r, pool) => {
+          pool.submit(r);
+          pool.submit(r);
+        }),
+      ),
+    ).toThrow(
+      `${gave} System "where.whole", which is not sliced, to the Task Pool other than once and whole.`,
+    );
+    expect(
+      step(
+        "where.whole",
+        started((r, pool) => pool.submit(r, 0, 1)),
+      ),
+    ).toThrow(
+      `${gave} System "where.whole", which is not sliced, to the Task Pool other than once and whole.`,
+    );
+    expect(
+      step(
+        "where.record",
+        started((r, pool) => {
+          pool.submit(r, 0, 2);
+          pool.submit(r, 4, 6);
+          while (pool.completed(true).length > 0);
+          r.finish();
+        }),
+      ),
+    ).toThrow(
+      'Executor "test.misuse" finished System "where.record" after giving 4 of its 6 Slices to the Task Pool.',
+    );
+    expect(
+      step(
+        "where.record",
+        started((r, pool) => {
+          pool.submit(r);
+          r.finish();
+        }),
+      ),
+    ).toThrow(
+      'Executor "test.misuse" finished System "where.record" before completed() handed it back from the Task Pool.',
     );
   } finally {
     await app.dispose();
@@ -491,6 +591,198 @@ test("a Task Pool Worker whose thread exits during a third-party Executor's Syst
     expect(() => app.step(1 / 60)).toThrow(
       'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
     );
+  } finally {
+    await app.dispose();
+  }
+});
+
+/**
+ * A third-party Executor written from scratch that overlaps System Runs: whenever a System Run's
+ * conflicting predecessors finished, a Pinned one runs here and any other goes to the Task Pool,
+ * a sliced one cut into two tasks per Worker given back to front, so later Slices tend to finish
+ * first. `submitted` lists what it gave the Task Pool.
+ */
+const overlapping =
+  (submitted: string[] = []): ExecutorFactory =>
+  (ctx) => {
+    const pool = ctx.taskPool();
+    return {
+      kind: "test.overlap",
+      run(schedule) {
+        const s = ctx.begin(schedule);
+        const started = new Set<SystemRun>();
+        const finished = new Set<SystemRun>();
+        while (finished.size < s.systems.length) {
+          let startedAny = false;
+          for (const r of s.systems) {
+            if (started.has(r) || !r.after.every((i) => finished.has(s.systems[i] as SystemRun)))
+              continue;
+            started.add(r);
+            startedAny = true;
+            const slices = r.start();
+            if (r.access.pinned) {
+              r.runSlices(0, slices);
+              r.finish();
+              finished.add(r);
+              continue;
+            }
+            submitted.push(r.id);
+            if (!r.sliced) pool.submit(r);
+            const tasks = 2 * pool.workers;
+            for (let k = tasks - 1; r.sliced && k >= 0; k--) {
+              pool.submit(
+                r,
+                Math.floor((k * slices) / tasks),
+                Math.floor(((k + 1) * slices) / tasks),
+              );
+            }
+          }
+          if (startedAny) continue;
+          for (const r of pool.completed(true)) {
+            r.finish();
+            finished.add(r);
+          }
+        }
+        s.end();
+      },
+      start: async () => {},
+      dispose() {},
+    };
+  };
+
+test("a third-party Executor submitting two non-conflicting System Runs to the Task Pool runs them at the same time on two Workers", {
+  timeout: 30_000,
+}, async () => {
+  const meet = await importPlugin({
+    module: new URL("./fixtures/meet.ts", import.meta.url).href,
+    export: "MeetPlugin",
+  });
+  const app = createApp({ plugins: [meet], host: nodeHost(), executor: overlapping(), workers: 2 });
+  await app.start();
+  try {
+    app.world.spawn([Meet, { arrived: 0 }]);
+    app.step(1 / 60);
+    const [a, b] = [app.world.resource(MetA), app.world.resource(MetB)];
+    expect([a.met, b.met, a.thread === b.thread, a.thread === 0, b.thread === 0]).toEqual([
+      1,
+      1,
+      false,
+      false,
+      false,
+    ]);
+  } finally {
+    await app.dispose();
+  }
+});
+
+// Three Task Pools, each Worker importing the swarm.
+test("a third-party Executor overlapping System Runs on the Task Pool, unsliced ones writing POD Resources and Commands included, reaches the Single-Thread Executor's World Hash on 1 and 3 Workers", {
+  timeout: 60_000,
+}, async () => {
+  const single = await runSwarm({ executor: "single" });
+  const submitted: string[] = [];
+  const one = await runSwarm({ host: nodeHost(), executor: overlapping(submitted), workers: 1 });
+  const three = await runSwarm({ host: nodeHost(), executor: overlapping(), workers: 3 });
+  // Unsliced and unpinned: it draws from the Rng Resource and spawns the swarm through Commands.
+  expect(submitted).toContain("swarm.seed");
+  expect([one.executor, three.executor]).toEqual(["test.overlap", "test.overlap"]);
+  expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+
+  const app = await whereApp({ executor: overlapping(), workers: 1 });
+  try {
+    const chunks = app.world.archetypes.find((a) => a.has(Where))?.chunks ?? [];
+    const lastSlice = chunks.at(-1)?.entities[0];
+    app.step(1 / 60);
+    expect(app.world.resource(Whole).thread === 0).toBe(false);
+    // The later Slices finished first, yet their Commands replay in Slice order.
+    expect([chunks.length, app.world.get(0, Last)?.by]).toEqual([6, lastSlice]);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a Task Pool Worker whose thread exits during one of two tasks out fails the Step, naming the System and the Worker, only once the other task ended", {
+  timeout: 10_000,
+}, async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "FaultsPlugin",
+  });
+  const app = createApp({
+    plugins: [faults],
+    host: nodeHost(),
+    executor: overlapping(),
+    workers: 2,
+  });
+  await app.start();
+  try {
+    app.world.spawn([TaskFault, { kind: FaultKind.exit }]);
+    app.world.spawn([SlowFault]);
+    // In linear order faults.app takes Worker 1 and faults.slow Worker 2; faults.task waits for
+    // Worker 1, so it starts after faults.slow did.
+    expect(() => app.step(1 / 60)).toThrow(
+      'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
+    );
+    // faults.slow ends half a second after the exit.
+    expect(app.world.resource(Slowed).count).toBe(1);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a Task Pool Worker gets the World's layout with its first task after the structure may have changed, not with every task", {
+  timeout: 10_000,
+}, async () => {
+  const host = nodeHost();
+  const spawn = host.spawnTaskWorker?.bind(host) as NonNullable<Host["spawnTaskWorker"]>;
+  const sent = { tasks: 0, layouts: 0 };
+  host.spawnTaskWorker = (lifeline) => {
+    const worker = spawn(lifeline);
+    return {
+      ...worker,
+      postMessage(message) {
+        const m = message as { type: string; layout?: unknown };
+        if (m.type === "run") sent.tasks++;
+        if (m.type === "run" && m.layout) sent.layouts++;
+        worker.postMessage(message);
+      },
+    };
+  };
+  const app = createApp({
+    plugins: [await importPlugin(where)],
+    host,
+    workers: 1,
+    // Each Slice of where.record is a task of its own.
+    executor: (ctx) => {
+      const pool = ctx.taskPool();
+      return {
+        kind: "test.slicewise",
+        run(schedule) {
+          const s = ctx.begin(schedule);
+          for (const r of s.systems) {
+            if (r.id !== "where.record") {
+              r.run();
+              continue;
+            }
+            const slices = r.start();
+            for (let i = 0; i < slices; i++) pool.submit(r, i, i + 1);
+            while (pool.completed(true).length === 0);
+            r.finish();
+          }
+          s.end();
+        },
+        start: async () => {},
+        dispose() {},
+      };
+    },
+  });
+  await app.start();
+  try {
+    for (let i = 0; i < 6 * 256; i++) app.world.spawn([Where, { thread: 0 }]);
+    app.step(1 / 60);
+    app.step(1 / 60);
+    // 6 Chunks: 6 tasks a Step, and one layout a Step, since every Schedule Run may follow changes.
+    expect(sent).toEqual({ tasks: 12, layouts: 2 });
   } finally {
     await app.dispose();
   }

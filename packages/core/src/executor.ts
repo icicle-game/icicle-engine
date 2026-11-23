@@ -3,7 +3,7 @@ import { MAX_TICK_AGE, type Slice } from "./query.ts";
 import { AppBuildError } from "./registry.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import { type Access, type BoundParams, bindParams, conflicts, type System } from "./system.ts";
-import type { TaskPool } from "./task-pool.ts";
+import type { TaskPool, TaskSlice } from "./task-pool.ts";
 import type { World, WorldData } from "./world.ts";
 
 /**
@@ -102,10 +102,23 @@ export async function importExecutor(address: ExecutorAddress): Promise<Executor
   return factory as ExecutorFactory;
 }
 
-/** The App's Task Pool, as an Executor uses it. */
+/** The App's Task Pool, as an Executor uses it: each Worker runs one task at a time. */
 export interface TaskPoolRunner {
   readonly workers: number;
-  /** Runs every Slice of a started, sliced, unpinned System Run on the Workers, blocking until done. */
+  /** Workers without a task. */
+  readonly idle: number;
+  /**
+   * Gives Slices [from, to) of a started, unpinned System Run to a Worker as one task and returns at
+   * once; an unsliced one goes whole, as submit(r). Its tasks may split its Slices any way, each
+   * Slice once; all of them must be given before it finishes.
+   */
+  submit(r: SystemRun, from?: number, to?: number): void;
+  /**
+   * The System Runs, each handed back once, whose Slices were all given and whose tasks all
+   * completed: they may finish(). With `wait`, blocks until there is one, unless no task is out.
+   */
+  completed(wait: boolean): SystemRun[];
+  /** Submits all of it, a sliced one as one task per Worker, then blocks until it completed and hands it back. */
   run(r: SystemRun): void;
 }
 
@@ -141,6 +154,16 @@ class Run implements SystemRun {
   state: "ready" | "started" | "finished" = "ready";
   /** Slices run so far; 1 once an unsliced System ran whole. */
   next = 0;
+  /** Slice ranges given to the Task Pool; undefined until one is. */
+  given: [number, number][] | undefined;
+  /** Slices given to the Task Pool; 1 once an unsliced System went whole. */
+  covered = 0;
+  /** Tasks given and not yet completed. */
+  out = 0;
+  /** What each Slice recorded on a Worker, by Slice index. */
+  results: TaskSlice[] = [];
+  /** completed() handed it back. */
+  handed = false;
   readonly owner: Schedule;
   readonly system: System;
   readonly params: BoundParams;
@@ -188,8 +211,16 @@ class Run implements SystemRun {
     if (now) this.started = now();
     return this.slices.length;
   }
+  get count(): number {
+    return this.sliced ? this.slices.length : 1;
+  }
   runSlices(from: number, to: number): void {
     const { slices } = this;
+    if (this.given) {
+      throw new Error(
+        `Executor "${this.owner.options.kind()}" ran Slices [${from}, ${to}) of System "${this.id}" on the App Thread after giving it to the Task Pool; its Slices run all on the App Thread or all on the Task Pool.`,
+      );
+    }
     if (this.state !== "started" || from !== this.next || to < from || to > slices.length) {
       throw new Error(
         `Executor "${this.owner.options.kind()}" ran Slices [${from}, ${to}) of System "${this.id}" out of order: on the App Thread Slice ${this.next} runs next.`,
@@ -201,7 +232,15 @@ class Run implements SystemRun {
     for (let i = from; i < to; i++) this.system.run(this.params.values(slices[i]));
   }
   finish(): void {
-    const count = this.sliced ? this.slices.length : 1;
+    const { count } = this;
+    if (this.given && !this.handed) {
+      const kind = this.owner.options.kind();
+      throw new Error(
+        this.covered < count
+          ? `Executor "${kind}" finished System "${this.id}" after giving ${this.covered} of its ${count} Slices to the Task Pool.`
+          : `Executor "${kind}" finished System "${this.id}" before completed() handed it back from the Task Pool.`,
+      );
+    }
     if (this.next !== count) {
       throw new Error(
         `Executor "${this.owner.options.kind()}" finished System "${this.id}" after running ${this.next} of its ${count} Slices.`,
@@ -230,22 +269,36 @@ class Schedule implements ScheduleRun {
   readonly schedule: string;
   readonly world: WorldData;
   readonly options: ScheduleRunOptions;
-  constructor(schedule: string, world: WorldData, options: ScheduleRunOptions) {
+  /** Shared by every Schedule of the World: changes whenever its structure may have. */
+  readonly shape: { structure: number };
+  constructor(
+    schedule: string,
+    world: WorldData,
+    options: ScheduleRunOptions,
+    shape: { structure: number },
+  ) {
     this.schedule = schedule;
     this.world = world;
     this.options = options;
+    this.shape = shape;
   }
   /** Replays every System Run's Commands in linear order, then slice order. */
   sync(): void {
+    this.shape.structure++;
     for (const { params } of this.systems)
       for (const buffer of params.commands) buffer.replay(this.world);
   }
   open(): this {
+    // Anything may have changed the World since the last Schedule Run.
+    this.shape.structure++;
     this.base = this.world.tick;
     this.systems.forEach((r, i) => {
       r.tick = (this.base + i + 1) >>> 0;
       r.state = "ready";
-      r.next = 0;
+      r.next = r.covered = r.out = 0;
+      r.given = undefined;
+      r.results = [];
+      r.handed = false;
     });
     return this;
   }
@@ -270,9 +323,10 @@ export function createScheduleRuns(
   options: ScheduleRunOptions,
 ): ScheduleRuns {
   const { edit, log } = options;
+  const shape = { structure: 0 };
   const runs = new Map(
     schedules.map((s) => {
-      const run = new Schedule(s.id, world, options);
+      const run = new Schedule(s.id, world, options, shape);
       s.systems.forEach(({ entry, access, enabled, edit: policy }, position) => {
         if (!enabled || (edit && policy !== "run")) return;
         const after = run.systems.flatMap((r, i) => (conflicts(r.access, access) ? [i] : []));
@@ -283,6 +337,8 @@ export function createScheduleRuns(
     }),
   );
   let open: Schedule | undefined;
+  /** Waits out the Task Pool's tasks once a Schedule Run failed. */
+  let settle = () => {};
   const named = (schedule: string): Schedule => {
     const run = runs.get(schedule);
     if (!run) throw new Error(`No Schedule is named "${schedule}".`);
@@ -303,16 +359,43 @@ export function createScheduleRuns(
       const run = named(schedule);
       open = undefined;
       run.began = run.ended = 0;
-      executor.run(schedule);
+      try {
+        executor.run(schedule);
+      } catch (e) {
+        // No Worker may still write the Pages once the Step failed.
+        settle();
+        throw e;
+      }
       if (run.began !== 1 || run.ended !== 1) {
         throw new Error(
           `Executor "${executor.kind}" returned from running Schedule "${schedule}" after beginning ${run.began} and ending ${run.ended} Schedule Runs of it; it must begin and end exactly one.`,
         );
       }
     },
-    pool: (pool, workers) => ({
-      workers,
-      run(r) {
+    pool(pool, workers) {
+      /** Given to the Task Pool and not yet handed back. */
+      let pending: Run[] = [];
+      settle = () => {
+        pending = [];
+        pool().settle();
+      };
+      const complete = (r: Run) => !r.handed && r.out === 0 && r.covered === r.count;
+      const handBack = (found: Run[]): Run[] => {
+        for (const r of found) {
+          // In Slice order, whichever Worker finished first.
+          for (const { commands, messages, read } of r.results) {
+            r.params.commands.push(...commands);
+            r.params.iteratedElsewhere(read);
+            for (const [m, value] of messages) world.messages.write(m, value);
+          }
+          r.results = [];
+          r.next = r.count;
+          r.handed = true;
+        }
+        pending = pending.filter((r) => !r.handed);
+        return found;
+      };
+      const submit = (r: SystemRun, from = 0, to = r.sliced ? (r as Run).slices.length : 0) => {
         const run = r as Run;
         const gave = `Executor "${options.kind()}" gave`;
         if (run.access.pinned) {
@@ -320,31 +403,83 @@ export function createScheduleRuns(
             `${gave} Pinned System "${run.id}" to the Task Pool; it runs only on the App Thread.`,
           );
         }
-        if (!run.sliced) {
-          throw new Error(`${gave} System "${run.id}", which is not sliced, to the Task Pool.`);
-        }
         if (run.state !== "started") {
           throw new Error(
             `${gave} System "${run.id}" to the Task Pool outside its start() and finish().`,
           );
         }
-        if (run.next !== 0) {
+        if (!run.given && run.next !== 0) {
           throw new Error(
-            `${gave} System "${run.id}" to the Task Pool after ${run.next} of its Slices ran; the Task Pool runs all of them.`,
+            `${gave} System "${run.id}" to the Task Pool after it ran ${run.next} of its Slices on the App Thread; its Slices run all on the App Thread or all on the Task Pool.`,
           );
         }
-        world.tick = run.tick;
-        pool().run(
-          world,
-          run.owner.schedule,
-          run.position,
-          run.system,
-          run.params,
-          run.slices.length,
-        );
-        run.next = run.slices.length;
-      },
-    }),
+        const given = run.given ?? [];
+        if (!run.sliced && (from !== 0 || to !== 0 || given.length > 0)) {
+          throw new Error(
+            `${gave} System "${run.id}", which is not sliced, to the Task Pool other than once and whole.`,
+          );
+        }
+        const n = run.slices.length;
+        if (
+          run.sliced &&
+          !(Number.isInteger(from) && Number.isInteger(to) && 0 <= from && from <= to && to <= n)
+        ) {
+          throw new Error(
+            `${gave} Slices [${from}, ${to}) of System "${run.id}" to the Task Pool; it has Slices [0, ${n}).`,
+          );
+        }
+        const overlap = given.find(([f, t]) => from < t && f < to);
+        if (overlap) {
+          throw new Error(
+            `${gave} Slices [${from}, ${to}) of System "${run.id}" to the Task Pool, overlapping Slices [${overlap[0]}, ${overlap[1]}) it gave before.`,
+          );
+        }
+        if (!run.given) pending.push(run);
+        run.given = [...given, [from, to]];
+        run.covered += run.sliced ? to - from : 1;
+        if (run.sliced && from === to) return;
+        run.out++;
+        pool().submit(world, {
+          schedule: run.owner.schedule,
+          position: run.position,
+          system: run.system,
+          params: run.params,
+          tick: run.tick,
+          from,
+          to,
+          structure: shape.structure,
+          done(slices) {
+            slices.forEach((slice, i) => {
+              run.results[from + i] = slice;
+            });
+            run.out--;
+          },
+        });
+      };
+      return {
+        workers,
+        get idle() {
+          return pool().idle();
+        },
+        submit,
+        completed(wait) {
+          pool().poll(false);
+          while (wait && !pending.some(complete) && pending.some((r) => r.out > 0)) {
+            pool().poll(true);
+          }
+          return handBack(pending.filter(complete));
+        },
+        run(r) {
+          const n = (r as Run).slices.length;
+          if (!r.sliced) submit(r);
+          for (let k = 0; r.sliced && k < workers; k++) {
+            submit(r, Math.floor((k * n) / workers), Math.floor(((k + 1) * n) / workers));
+          }
+          while (!complete(r as Run)) pool().poll(true);
+          handBack([r as Run]);
+        },
+      };
+    },
   };
 }
 

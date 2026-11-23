@@ -7,8 +7,13 @@ import {
   type Field,
   type Plugin,
   query,
+  type Resource,
+  ResourceKind,
   read,
+  resMut,
+  resource,
   system,
+  tag,
   Update,
   u32,
 } from "@icicle-engine/core";
@@ -80,6 +85,22 @@ const onTask = system(
   { parallel: "q" },
 );
 
+/** Each Entity with it makes `faults.slow`, which is not sliced, take half a second and count it in `Slowed`. */
+export const SlowFault: Component<Record<never, never>> = tag("faults.SlowFault");
+export const Slowed: Resource<{ count: Field<number> }> = resource("faults.Slowed", 1, {
+  count: u32,
+});
+
+const slow = system(
+  "faults.slow",
+  { q: query([read(SlowFault)]), slowed: resMut(Slowed) },
+  ({ q, slowed }) =>
+    q.forEach(() => {
+      for (const until = Date.now() + 500; Date.now() < until; );
+      slowed.count += 1;
+    }),
+);
+
 /** Goes wrong on demand: spawn an Entity with `AppFault` or `TaskFault` and step. */
 export const FaultsPlugin: Plugin = definePlugin({
   name: "faults",
@@ -87,5 +108,7 @@ export const FaultsPlugin: Plugin = definePlugin({
     void app
       .add(ComponentKind, AppFault)
       .add(ComponentKind, TaskFault)
-      .addSystems(Update, [onApp, onTask]),
+      .add(ComponentKind, SlowFault)
+      .add(ResourceKind, Slowed)
+      .addSystems(Update, [onApp, slow, onTask]),
 });

@@ -1,6 +1,7 @@
 import { assemble, makeRegistryReport } from "./app.ts";
 import { createLog } from "./log.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
+import type { Slice } from "./query.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import { type BoundParams, bindParams } from "./system.ts";
 import {
@@ -29,9 +30,9 @@ interface Served {
 }
 
 /**
- * Serves a Task Pool Worker on this thread: rebuilds the App it is sent, then runs slices of its
- * Systems. The Host's Worker entry calls the returned function as the thread ends, with why, so
- * the App Thread fails its Step instead of waiting for this Worker forever.
+ * Serves a Task Pool Worker on this thread: rebuilds the App it is sent, then runs its Systems,
+ * one task at a time. The Host's Worker entry calls the returned function as the thread ends,
+ * with why, so the App Thread fails its Step instead of waiting for this Worker forever.
  */
 export function serveTaskWorker(port: TaskPort): (reason: string) => void {
   let served: Served | undefined;
@@ -94,8 +95,10 @@ function run(s: Served, m: RunMessage): void {
   let status = OK;
   let text: string;
   try {
-    s.pages.push(...m.pages);
-    s.world.adopt(m.layout, s.pages);
+    if (m.layout) {
+      s.pages.push(...(m.pages ?? []));
+      s.world.adopt(m.layout, s.pages);
+    }
     s.world.tick = m.tick;
     const system = s.schedules.find((f) => f.id === m.schedule)?.systems[m.position]?.entry.value;
     if (!system) throw new Error(`No System at ${m.position} in Schedule "${m.schedule}".`);
@@ -113,16 +116,18 @@ function run(s: Served, m: RunMessage): void {
     const { params, written } = bound;
     const slices = params.resume(m.lastRuns, m.windows);
     const out: SliceResult[] = [];
-    for (let i = m.from; i < m.to; i++) {
+    const runOne = (slice?: Slice) => {
       const before = params.commands.length;
       written.length = 0;
-      system.run(params.values(slices[i]));
+      system.run(params.values(slice));
       out.push({
         commands: params.commands.slice(before).map((b) => b.records.map(encodeRecord)),
         messages: [...written],
         read: params.iterated(),
       });
-    }
+    };
+    if (system.parallel === undefined) runOne();
+    for (let i = m.from; i < m.to; i++) runOne(slices[i]);
     text = JSON.stringify(out, numberReplacer);
   } catch (e) {
     status = FAILED;
@@ -144,6 +149,6 @@ function run(s: Served, m: RunMessage): void {
   new Uint8Array(s.result, 8, bytes.length).set(bytes);
   // Last, so the App Thread reading a status finds the whole result.
   Atomics.store(head, 0, status);
-  Atomics.sub(s.control, 0, 1);
+  Atomics.add(s.control, 0, 1);
   Atomics.notify(s.control, 0);
 }

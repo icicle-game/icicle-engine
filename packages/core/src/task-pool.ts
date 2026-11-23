@@ -1,5 +1,10 @@
 import type { AssembleOptions, ExecutorChoice } from "./app.ts";
-import { type CommandRecord, createCommandBuffer, type Pair } from "./commands.ts";
+import {
+  type CommandBuffer,
+  type CommandRecord,
+  createCommandBuffer,
+  type Pair,
+} from "./commands.ts";
 import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
 import type { Message } from "./message.ts";
 import type { PluginAddress, TaskWorker } from "./plugin.ts";
@@ -17,7 +22,7 @@ export interface TaskPoolInit {
 
 /** Where a Task Pool Worker's death is written: by its own thread as it ends, or by one that saw it end. */
 export interface TaskWorkerLifeline {
-  /** One Int32: Workers still running the current task. */
+  /** One Int32 counting tasks delivered and Workers died; each change wakes the App Thread. */
   readonly control: SharedArrayBuffer;
   /** Why the Worker's thread ended: a length word, then UTF-8. */
   readonly death: SharedArrayBuffer;
@@ -29,12 +34,13 @@ export interface InitMessage extends TaskPoolInit, TaskWorkerLifeline {
   readonly result: SharedArrayBuffer;
 }
 
-/** Runs slices [from, to) of the System at `position` in the Schedule. */
+/** Runs Slices [from, to) of the System at `position` in the Schedule, or all of it when it is not sliced. */
 export interface RunMessage {
   readonly type: "run";
-  /** Pages this Worker has not got yet, in allocation order. */
-  readonly pages: readonly ArrayBufferLike[];
-  readonly layout: WorldLayout;
+  /** Pages this Worker has not got yet, in allocation order; only with `layout`. */
+  readonly pages?: readonly ArrayBufferLike[];
+  /** Only when the World's structure may have changed since this Worker's last task. */
+  readonly layout?: WorldLayout;
   readonly schedule: string;
   readonly position: number;
   readonly tick: number;
@@ -91,7 +97,7 @@ export function taskWorkerDied(lifeline: TaskWorkerLifeline, reason: string): vo
   new Uint8Array(lifeline.death, 4).set(bytes);
   Atomics.store(length, 0, bytes.length);
   const control = new Int32Array(lifeline.control);
-  Atomics.sub(control, 0, 1);
+  Atomics.add(control, 0, 1);
   Atomics.notify(control, 0);
 }
 
@@ -110,21 +116,45 @@ export function encodeRecord(record: CommandRecord): EncodedRecord {
   return record;
 }
 
+/** What one Slice recorded, back on the App Thread: its Commands, Message writes in order, and the Message readers it iterated. */
+export interface TaskSlice {
+  readonly commands: readonly CommandBuffer[];
+  readonly messages: readonly (readonly [Message, unknown])[];
+  readonly read: readonly string[];
+}
+
+/** Slices [from, to) of a System Run, or the whole of an unsliced one, for one Worker. */
+export interface Task {
+  readonly schedule: string;
+  readonly position: number;
+  readonly system: System;
+  readonly params: BoundParams;
+  readonly tick: number;
+  readonly from: number;
+  readonly to: number;
+  /** Changes whenever the World's structure may have; a Worker gets the layout only then. */
+  readonly structure: number;
+  /** Takes what each Slice recorded, in Slice order; one entry for an unsliced System. */
+  done(slices: readonly TaskSlice[]): void;
+}
+
 export interface TaskPool {
   /** Resolves once every Worker rebuilt the App and matched its hashes. */
   readonly ready: Promise<void>;
+  /** Queues the task; the first Worker free since the last poll or idle takes it. Never blocks. */
+  submit(world: WorldData, task: Task): void;
+  /** Workers without a task. */
+  idle(): number;
   /**
-   * Runs slices [0, count) of the System on the Workers, blocking until all finish, then adds
-   * their Commands to `params.commands` and writes their Messages, in slice order.
+   * Hands each delivered task's result to its `done`; with `wait`, first blocks until one is
+   * delivered, unless none is out. Throws once a task failed or its Worker died; settle() then.
    */
-  run(
-    world: WorldData,
-    schedule: string,
-    position: number,
-    system: System,
-    params: BoundParams,
-    count: number,
-  ): void;
+  poll(wait: boolean): void;
+  /**
+   * Waits for every task out to end, dropping their results, the queued tasks and any failure;
+   * never throws. A failed Step calls it, so no Worker writes the Pages after the Step failed.
+   */
+  settle(): void;
   terminate(): void;
 }
 
@@ -150,96 +180,147 @@ export function createTaskPool(
     const message: InitMessage = { type: "init", ...init, control: control.buffer, result, death };
     worker.postMessage(message);
     const status = new Int32Array(result, 0, 1);
-    return { worker, n: i + 1, result, status, death: new Int32Array(death), ready, pages: 0 };
+    const fixed = { worker, n: i + 1, result, status, death: new Int32Array(death), ready };
+    return { ...fixed, pages: 0, structure: -1, task: undefined as Task | undefined };
   });
-  // Neither delivered this task's result nor died.
-  const busy = (w: (typeof workers)[number]) =>
-    Atomics.load(w.status, 0) === 0 && Atomics.load(w.death, 0) === 0;
+  type Slot = (typeof workers)[number];
+  // Neither delivered its task's result nor died.
+  const busy = (w: Slot) => Atomics.load(w.status, 0) === 0 && Atomics.load(w.death, 0) === 0;
   const ready = Promise.all(workers.map((w) => w.ready)).then(() => {});
   // An App that is never started never awaits this.
   ready.catch(() => {});
 
+  let world: WorldData | undefined;
   let components: Map<string, AnyComponent> | undefined;
+  let layout: { structure: number; value: WorldLayout } | undefined;
+  const queue: Task[] = [];
+  let failure: Error | undefined;
   const decoder = new TextDecoder();
-  return {
-    ready,
-    run(world, schedule, position, system, params, count) {
-      components ??= new Map(world.registry.entries(ComponentKind).map((e) => [e.id, e.value]));
-      const layout = world.layout();
-      const lastRuns = params.lastRuns();
-      const windows = params.windows();
-      Atomics.store(control, 0, size);
-      workers.forEach((w, i) => {
-        const message: RunMessage = {
-          type: "run",
-          pages: world.pageBuffers(w.pages),
-          layout,
-          schedule,
-          position,
-          tick: world.tick,
-          lastRuns,
-          windows,
-          from: Math.floor((i * count) / size),
-          to: Math.floor(((i + 1) * count) / size),
+
+  const dispatch = (on: WorldData) => {
+    for (const w of workers) {
+      if (w.task) continue;
+      const task = queue.shift();
+      if (!task) return;
+      const fresh = w.structure !== task.structure;
+      if (fresh && layout?.structure !== task.structure) {
+        layout = { structure: task.structure, value: on.layout() };
+      }
+      const sent = fresh ? (layout?.value as WorldLayout) : undefined;
+      const message: RunMessage = {
+        type: "run",
+        ...(sent && { pages: on.pageBuffers(w.pages), layout: sent }),
+        schedule: task.schedule,
+        position: task.position,
+        tick: task.tick,
+        lastRuns: task.params.lastRuns(),
+        windows: task.params.windows(),
+        from: task.from,
+        to: task.to,
+      };
+      if (sent) [w.pages, w.structure] = [sent.pages, task.structure];
+      w.task = task;
+      Atomics.store(w.status, 0, 0);
+      w.worker.postMessage(message);
+    }
+  };
+
+  const decode = (task: Task, text: string): TaskSlice[] => {
+    const messages = new Map<string, Message>();
+    for (const p of Object.values(task.system.params)) {
+      if ("type" in p && p.type === "messages" && p.write) messages.set(p.message.id, p.message);
+    }
+    const component = (id: string) => components?.get(id) as AnyComponent;
+    const pair = ([id, value]: EncodedPair): Pair => [component(id), value];
+    return (JSON.parse(text, numberReviver) as SliceResult[]).map((slice) => ({
+      commands: slice.commands.map((records) => {
+        const buffer = createCommandBuffer();
+        // Recording again numbers temporary Entities as the Worker did.
+        const untyped = buffer as unknown as {
+          spawn(...inits: Pair[]): void;
+          insert(e: Entity, ...init: Pair): void;
         };
-        w.pages = layout.pages;
-        Atomics.store(w.status, 0, 0);
-        w.worker.postMessage(message);
-      });
+        for (const r of records) {
+          if (r[0] === "spawn") untyped.spawn(...r[1].map(pair));
+          else if (r[0] === "insert") untyped.insert(r[1], ...pair(r[2]));
+          else if (r[0] === "remove") buffer.remove(r[1], component(r[2]));
+          else buffer.despawn(r[1]);
+        }
+        return buffer;
+      }),
+      messages: slice.messages.map(([id, value]) => [messages.get(id) as Message, value] as const),
+      read: slice.read,
+    }));
+  };
+
+  /** Takes every delivered result, then gives out queued tasks; returns whether any task ended. */
+  const harvest = (): boolean => {
+    let ended = false;
+    for (const w of workers) {
+      const { task } = w;
+      if (!task || busy(w)) continue;
+      ended = true;
+      w.task = undefined;
+      const [status, length] = new Int32Array(w.result, 0, 2) as unknown as [number, number];
+      if (status === 0) {
+        // Only a Worker that died before delivering fails its task; one that died after fails its next.
+        const why = decoder.decode(new Uint8Array(w.death.buffer, 4, w.death[0]).slice());
+        failure ??= new Error(
+          `System "${task.system.id}" failed: Task Pool Worker ${w.n} died: ${why}`,
+        );
+        continue;
+      }
+      // TextDecoder does not take views of shared memory.
+      const text = decoder.decode(new Uint8Array(w.result, 8, length).slice());
+      if (status !== OK) {
+        failure ??= new Error(
+          `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${text}`,
+        );
+      } else if (!failure) task.done(decode(task, text));
+    }
+    if (!failure && world) dispatch(world);
+    return ended;
+  };
+
+  const settle = () => {
+    queue.length = 0;
+    for (const w of workers) {
       // A Worker changes the count and wakes this wait once it delivered its result or wrote why it
       // died; for a thread killed before it could write, the Host's thread that saw it end writes.
       // So the healthy path needs no timeout.
       for (
-        let left = Atomics.load(control, 0);
-        workers.some(busy);
-        left = Atomics.load(control, 0)
+        let seen = Atomics.load(control, 0);
+        w.task && busy(w);
+        seen = Atomics.load(control, 0)
       ) {
-        Atomics.wait(control, 0, left);
+        Atomics.wait(control, 0, seen);
       }
-      // Only a Worker that died before delivering fails this Step; one that died after fails the next.
-      const died = workers.find((w) => Atomics.load(w.status, 0) === 0);
-      if (died) {
-        const { buffer } = died.death;
-        const why = decoder.decode(new Uint8Array(buffer, 4, died.death[0]).slice());
-        throw new Error(`System "${system.id}" failed: Task Pool Worker ${died.n} died: ${why}`);
-      }
+      w.task = undefined;
+    }
+    failure = undefined;
+  };
 
-      const messages = new Map<string, Message>();
-      for (const p of Object.values(system.params)) {
-        if ("type" in p && p.type === "messages" && p.write) messages.set(p.message.id, p.message);
-      }
-      const component = (id: string) => components?.get(id) as AnyComponent;
-      const pair = ([id, value]: EncodedPair): Pair => [component(id), value];
-      for (const { n, result } of workers) {
-        const [status, length] = new Int32Array(result, 0, 2) as unknown as [number, number];
-        // TextDecoder does not take views of shared memory.
-        const text = decoder.decode(new Uint8Array(result, 8, length).slice());
-        if (status !== OK) {
-          throw new Error(`System "${system.id}" failed on Task Pool Worker ${n}: ${text}`);
-        }
-        for (const slice of JSON.parse(text, numberReviver) as SliceResult[]) {
-          for (const records of slice.commands) {
-            const buffer = createCommandBuffer();
-            // Recording again numbers temporary Entities as the Worker did.
-            const untyped = buffer as unknown as {
-              spawn(...inits: Pair[]): void;
-              insert(e: Entity, ...init: Pair): void;
-            };
-            for (const r of records) {
-              if (r[0] === "spawn") untyped.spawn(...r[1].map(pair));
-              else if (r[0] === "insert") untyped.insert(r[1], ...pair(r[2]));
-              else if (r[0] === "remove") buffer.remove(r[1], component(r[2]));
-              else buffer.despawn(r[1]);
-            }
-            params.commands.push(buffer);
-          }
-          params.iteratedElsewhere(slice.read);
-          for (const [id, value] of slice.messages) {
-            world.messages.write(messages.get(id) as Message, value);
-          }
-        }
-      }
+  return {
+    ready,
+    submit(on, task) {
+      world = on;
+      components ??= new Map(on.registry.entries(ComponentKind).map((e) => [e.id, e.value]));
+      queue.push(task);
+      // No harvest: Workers free up only at poll and idle, so tasks submitted together spread out.
+      if (!failure) dispatch(on);
     },
+    idle() {
+      harvest();
+      return workers.filter((w) => !w.task).length;
+    },
+    poll(wait) {
+      for (let seen = Atomics.load(control, 0); ; seen = Atomics.load(control, 0)) {
+        if (harvest() || failure || !wait || !workers.some((w) => w.task)) break;
+        Atomics.wait(control, 0, seen);
+      }
+      if (failure) throw failure;
+    },
+    settle,
     terminate() {
       for (const { worker } of workers) worker.terminate();
     },
