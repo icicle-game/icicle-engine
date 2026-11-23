@@ -148,7 +148,8 @@ export interface AddressedPlugin extends PluginAddress {
 /** Imports the Plugin at the address; give the result to `createApp` as a root Plugin. */
 export async function importPlugin(address: PluginAddress): Promise<AddressedPlugin> {
   const name = address.export ?? "default";
-  const plugin = ((await import(address.module)) as Record<string, unknown>)[name];
+  const module: Record<string, unknown> = await import(/* @vite-ignore */ address.module);
+  const plugin = module[name];
   if (typeof (plugin as AnyPlugin | undefined)?.build !== "function") {
     throw new Error(`Module "${address.module}" has no Plugin export "${name}".`);
   }
