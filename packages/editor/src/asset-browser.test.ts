@@ -127,7 +127,7 @@ test("changing an Import Setting writes the file's Import Settings and imports t
   const { app, browser } = await browse({ "a.txt": "ab" });
   const a = app.assets.load("game.text:a.txt");
   await browser.select("a.txt");
-  await browser.configure("suffix", "!");
+  await browser.configure({ suffix: "!" });
   expect(browser.file.value).toMatchObject({
     settings: { suffix: "!", loud: true },
     assets: [{ path: "a.txt", kind: "game.text", state: "ready" }],
@@ -138,21 +138,43 @@ test("changing an Import Setting writes the file's Import Settings and imports t
 test("an Import Setting changed before the last change's import finished keeps that change", async () => {
   const { browser } = await browse({ "a.txt": "ab" });
   await browser.select("a.txt");
-  await Promise.all([browser.configure("suffix", "!"), browser.configure("loud", false)]);
+  await Promise.all([browser.configure({ suffix: "!" }), browser.configure({ loud: false })]);
   expect(browser.file.value).toMatchObject({ settings: { suffix: "!", loud: false } });
+});
+
+/** Appends its `marks` to a text file. */
+const marked = {
+  ...upper,
+  id: "game.marked",
+  extensions: [".marked"],
+  settings: schema.object({ marks: schema.array(schema.string()) }),
+  defaults: { marks: ["a", "b", "c"] },
+} as unknown as typeof upper;
+
+test("changes to items of an array setting keep the other items, even those an agent changed unseen", async () => {
+  const { client, browser } = await browse({ "x.marked": "x" }, marked);
+  await browser.select("x.marked");
+  await client.call("asset.configure", { path: "x.marked", patch: { marks: { 1: "B" } } });
+  await Promise.all([
+    browser.configure({ marks: { 0: "A" } }),
+    browser.configure({ marks: { 2: "C" } }),
+  ]);
+  expect((await client.call("asset.file", { path: "x.marked" })).settings).toEqual({
+    marks: ["A", "B", "C"],
+  });
 });
 
 test("an Import Setting the Importer rejects shows as the import error until a valid one replaces it", async () => {
   const { app, browser } = await browse({ "a.txt": "ab" });
   app.assets.load("game.text:a.txt");
   await browser.select("a.txt");
-  await browser.configure("suffix", 3);
+  await browser.configure({ suffix: 3 });
   expect(browser.file.value).toMatchObject({
     settings: { suffix: 3 },
     error: expect.stringContaining("suffix"),
     assets: [{ path: "a.txt", kind: "game.text", state: "failed" }],
   });
-  await browser.configure("suffix", "?");
+  await browser.configure({ suffix: "?" });
   expect(browser.file.value).toMatchObject({
     settings: { suffix: "?" },
     assets: [{ path: "a.txt", kind: "game.text", state: "ready" }],

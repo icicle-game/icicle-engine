@@ -9,7 +9,7 @@ import {
   folderTree,
 } from "./asset-browser.ts";
 import type { TreeEntity } from "./entity-tree.ts";
-import { fieldEditor } from "./field-editor.ts";
+import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import { Field, type Session } from "./panels.tsx";
 
 const css = `
@@ -130,7 +130,8 @@ function Details({ browser, report }: { browser: AssetBrowser; report: Session["
                   // An unset array setting, such as an optional nine-slice, is shown, not edited.
                   editor={value === null && editor.kind === "array" ? fieldEditor({}) : editor}
                   value={value}
-                  commit={(v) => browser.configure(key, v).catch(report)}
+                  // Only what changed, so an edit not yet read back is not written over.
+                  commit={(v) => browser.configure({ [key]: fieldPatch(value, v) }).catch(report)}
                 />
               </div>
             );
