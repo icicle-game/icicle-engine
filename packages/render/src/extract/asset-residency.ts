@@ -10,6 +10,7 @@ import {
   type Entry,
   Extract,
   type Kind,
+  type Logger,
   logger,
   type ObjectResource,
   objectResource,
@@ -64,9 +65,13 @@ export interface AssetResidency {
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined;
   /**
    * Makes resident the Assets that took effect this Step, in request order; a released one gives
-   * back what it held.
+   * back what it held. One with no room within the device's limits and the Residency Budgets is
+   * resident a Size Tier down or not at all, writing a `warn` to `log`; the Asset stays as it is.
    */
-  apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void;
+  apply(
+    events: readonly { readonly asset: AssetHandle; readonly event: string }[],
+    log?: Logger,
+  ): void;
 }
 
 export const AssetResidency: ObjectResource<AssetResidency> = objectResource<AssetResidency>(
@@ -81,6 +86,8 @@ export interface AssetResidencyOptions {
   readonly pages: TexturePages;
   /** Textures are placed in it by reference string; give it `pages.white` for those not placed yet. */
   readonly textures: TextureTable;
+  /** Residency Budgets in bytes: each Texture Page Group's by its `texturePageGroupKey`, the Geometry Pool's as `geometry`. */
+  readonly budgets?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -105,6 +112,7 @@ class Residency implements AssetResidency {
   constructor(options: AssetResidencyOptions) {
     this.#options = options;
     this.geometry = new GeometryPool(options.session);
+    if (options.budgets) options.pages.budgets = options.budgets;
   }
 
   mesh(mesh: AssetHandle): ResidentMesh | undefined {
@@ -123,7 +131,10 @@ class Residency implements AssetResidency {
     return (material) => slots.get(material);
   }
 
-  apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void {
+  apply(
+    events: readonly { readonly asset: AssetHandle; readonly event: string }[],
+    log?: Logger,
+  ): void {
     const { assets, pages, textures } = this.#options;
     for (const { asset, event } of events) {
       const { ref } = assets.info(asset);
@@ -140,7 +151,36 @@ class Residency implements AssetResidency {
             textures.place(ref, released ? pages.white : pages.magenta);
             break;
           }
-          const entry = pages.add(data as BakedTexture);
+          const baked = data as BakedTexture;
+          let placed = baked;
+          let entry: TextureTableEntry | undefined;
+          let reason = "";
+          // A whole-page Texture that does not fit drops its first mip level, one Size Tier down, until it fits.
+          for (;;) {
+            try {
+              entry = pages.add(placed);
+              break;
+            } catch (error) {
+              if (!(error instanceof RangeError)) throw error;
+              reason ||= error.message;
+              if (placed.usage !== "wrap" || placed.levels.length < 2) break;
+              const [width, height] = [placed.width >> 1, placed.height >> 1];
+              placed = { ...placed, width, height, levels: placed.levels.slice(1) };
+            }
+          }
+          if (!entry) {
+            // The Asset stays ready; only the GPU has no room for it.
+            textures.place(ref, pages.magenta);
+            log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+            break;
+          }
+          if (placed !== baked) {
+            const [size, from] = [placed.width, baked.width];
+            log?.warn(
+              `${ref} is resident at ${size}×${size} instead of ${from}×${from}: ${reason}`,
+              { ref, size, from, reason },
+            );
+          }
           textures.place(ref, entry);
           this.#textures.set(asset, entry);
           assets.replace(asset, entry);
@@ -259,7 +299,7 @@ const applyAssets: System = system(
         log.warn(`${ref} was released while it still has ${who}.`, { ref, referrers: count });
       }
     }
-    world.resource(AssetResidency)?.apply(events);
+    world.resource(AssetResidency)?.apply(events, log);
   },
 );
 
@@ -360,7 +400,13 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
           create: ({ session, world }) => {
             const { pages, textures } = world.resource(Renderer) as Renderer;
             const assets = world.resource(AssetsResource) as AssetStore;
-            return createAssetResidency({ session, assets, pages, textures });
+            return createAssetResidency({
+              session,
+              assets,
+              pages,
+              textures,
+              budgets: config.budgets,
+            });
           },
         })
         .addSystems(Extract, [applyAssets]);

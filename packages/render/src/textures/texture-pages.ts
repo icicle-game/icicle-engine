@@ -26,6 +26,14 @@ export const defaultTexturePageGroups: readonly TexturePageGroup[] = [
 export const texturePageGroupKey = ({ usage = "wrap", format, size }: TexturePageGroup): string =>
   `${usage}/${format}/${size}`;
 
+/** The bytes one layer of a group takes on the GPU: its page, and for `wrap` every mip level below it. */
+export function layerBytes({ usage = "wrap", size }: TexturePageGroup): number {
+  if (usage === "atlas") return 4 * size * size;
+  let bytes = 0;
+  for (let s = size; s >= 1; s >>= 1) bytes += 4 * s * s;
+  return bytes;
+}
+
 export interface TexturePagesOptions {
   /** The asset Texture Page Groups, by Texture Table group index; `defaultTexturePageGroups` when left out. */
   readonly groups?: readonly TexturePageGroup[];
@@ -102,6 +110,11 @@ export class TexturePages {
   readonly #emptyPage: GPUTexture;
   #white: TextureTableEntry | undefined;
   #magenta: TextureTableEntry | undefined;
+  /**
+   * The Residency Budget in bytes of each group, by its `texturePageGroupKey`: a group never grows
+   * past it, and one that would throws from `add`. The white and magenta placeholders fit regardless.
+   */
+  budgets: Readonly<Record<string, number>> = {};
 
   constructor(
     session: GpuSession,
@@ -149,22 +162,28 @@ export class TexturePages {
 
   /** Where a white pixel lives: what a Texture samples as before it loads. */
   get white(): TextureTableEntry {
-    this.#white ??= this.add(solid([255, 255, 255, 255]));
+    this.#white ??= this.#add(solid([255, 255, 255, 255]), false);
     return this.#white;
   }
 
   /** Where a magenta pixel lives: what a Texture samples as when it fails to load. */
   get magenta(): TextureTableEntry {
-    this.#magenta ??= this.add(solid([255, 0, 255, 255]));
+    this.#magenta ??= this.#add(solid([255, 0, 255, 255]), false);
     return this.#magenta;
   }
 
   /**
    * Writes a Texture's pixels into the first group of its usage and color space that takes it: a
    * free page of its Size Tier for `wrap`, a shelf of an atlas page with its edge pixels repeated
-   * around it for `atlas`. Throws a RangeError when no group takes it or its group is full.
+   * around it for `atlas`. Throws a RangeError when no group takes it, or its group is full and
+   * cannot grow within the device's limits and its Residency Budget.
    */
   add(texture: BakedTexture): TextureTableEntry {
+    return this.#add(texture, true);
+  }
+
+  /** `add`, where the white and magenta placeholders are not `budgeted`, so they always fit. */
+  #add(texture: BakedTexture, budgeted: boolean): TextureTableEntry {
     const format = texture.colorSpace === "srgb" ? "rgba8unorm-srgb" : "rgba8unorm";
     const wrap = texture.usage === "wrap";
     const index = this.#pages.findIndex(
@@ -179,7 +198,7 @@ export class TexturePages {
         `No Texture Page Group holds ${texture.usage} ${format} Textures${size}.`,
       );
     }
-    const entry = wrap ? this.#addWhole(index, texture) : this.#addPacked(index, texture);
+    const entry = wrap ? this.#addWhole(index, texture) : this.#addPacked(index, texture, budgeted);
     const [width, height] = texture.sourceSize;
     const size = [width / texture.pixelsPerUnit, height / texture.pixelsPerUnit] as const;
     return { ...entry, size };
@@ -240,7 +259,7 @@ export class TexturePages {
   #addWhole(group: number, texture: BakedTexture): TextureTableEntry {
     const pages = this.#pages[group] as Pages;
     const layer = pages.free.at(-1) ?? pages.used;
-    const page = this.#reserve(group, layer + 1);
+    const page = this.#reserve(group, layer + 1, true);
     if (pages.free.pop() === undefined) pages.used++;
     texture.levels.forEach((level, mipLevel) => {
       const size = Math.max(1, texture.width >> mipLevel);
@@ -254,7 +273,7 @@ export class TexturePages {
     return { group, layer, sampler: texture.sampler };
   }
 
-  #addPacked(group: number, texture: BakedTexture): TextureTableEntry {
+  #addPacked(group: number, texture: BakedTexture, budgeted: boolean): TextureTableEntry {
     const pages = this.#pages[group] as Pages;
     const { size } = pages.config;
     // Linear filtering reads one pixel further than nearest.
@@ -270,7 +289,7 @@ export class TexturePages {
       let layer = pages.tops.findIndex((top) => top + height <= size);
       if (layer < 0) {
         layer = pages.tops.length;
-        this.#reserve(group, layer + 1);
+        this.#reserve(group, layer + 1, budgeted);
         pages.tops.push(0);
       }
       shelf = { layer, y: pages.tops[layer] as number, height, x: 0 };
@@ -309,8 +328,11 @@ export class TexturePages {
     };
   }
 
-  /** The group's texture with room for `layers`, made or grown into twice the layers as needed. */
-  #reserve(group: number, layers: number): GPUTexture {
+  /**
+   * The group's texture with room for `layers`, made or grown into twice the layers as needed, or
+   * as many as its Residency Budget holds when that is fewer but enough.
+   */
+  #reserve(group: number, layers: number, budgeted: boolean): GPUTexture {
     const pages = this.#pages[group] as Pages;
     if (pages.texture && pages.capacity >= layers) return pages.texture;
     const { device } = this.#session;
@@ -324,6 +346,17 @@ export class TexturePages {
     let capacity = Math.max(1, pages.texture ? 2 * pages.capacity : config.layers);
     while (capacity < layers) capacity *= 2;
     capacity = Math.min(capacity, max);
+    const key = texturePageGroupKey(config);
+    const budget = budgeted ? this.budgets[key] : undefined;
+    if (budget !== undefined) {
+      const perLayer = layerBytes(config);
+      capacity = Math.min(capacity, Math.floor(budget / perLayer));
+      if (capacity < layers) {
+        throw new RangeError(
+          `Texture Page Group ${key} needs ${layers * perLayer} bytes for ${layers} layers, more than its Residency Budget of ${budget}.`,
+        );
+      }
+    }
     const mipLevelCount = (config.usage ?? "wrap") === "wrap" ? Math.log2(config.size) + 1 : 1;
     const texture = this.#session.createTexture({
       label: `icicle.texturePages.${group}`,

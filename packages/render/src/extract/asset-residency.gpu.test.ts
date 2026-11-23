@@ -5,6 +5,7 @@ import {
   createApp,
   definePlugin,
   type Host,
+  type JsonObject,
   memoryAssetSource,
   type PluginRef,
   SystemKind,
@@ -18,6 +19,7 @@ import { defineShadingModel, ShadingModelKind } from "../materials/shading-model
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { readInstances } from "../test/decode.ts";
+import { sampleAll } from "../test/sample-textures.ts";
 import { encodeBakedTexture } from "../textures/baked-texture.ts";
 import type { TextureTableEntry } from "../textures/texture-table.ts";
 import {
@@ -102,8 +104,11 @@ const files: Record<string, string | Uint8Array> = {
   }),
 };
 
-/** Starts an App on a GPU Host with `plugins` and a Plugin that serves `files` and adds `models`. */
-async function start(plugins: readonly PluginRef[], models = [flat]) {
+/**
+ * Starts an App on a GPU Host with `plugins` and a Plugin that serves `files` and adds `models`,
+ * with the Residency Budgets `budgets`.
+ */
+async function start(plugins: readonly PluginRef[], models = [flat], budgets: JsonObject = {}) {
   const acme = definePlugin({
     name: "acme.files",
     build(app) {
@@ -114,7 +119,10 @@ async function start(plugins: readonly PluginRef[], models = [flat]) {
   const app = createApp({
     plugins: [...plugins, acme],
     host,
-    configure: { "icicle.render": { width: 8, height: 8 } },
+    configure: {
+      "icicle.render": { width: 8, height: 8 },
+      "icicle.assetResidency": { budgets },
+    },
   });
   await app.start();
   return app;
@@ -223,6 +231,74 @@ test("a Texture loaded after a whole-page one of its Size Tier is released takes
   expect(app.assets.get(sand)).toMatchObject({ group: placed.group, layer: placed.layer });
   expect(pages.groups[placed.group]).toBe(group);
   expect(group.depthOrArrayLayers).toBe(1);
+  await app.dispose();
+});
+
+const red = [255, 0, 0, 255];
+const green = [0, 255, 0, 255];
+const blue = [0, 0, 255, 255];
+
+/** A whole-page sRGB Texture whose mip levels are each one color: level 0 red, level 1 green, the rest blue. */
+function levelColored(size: number): Uint8Array {
+  return encodeBakedTexture({
+    colorSpace: "srgb",
+    usage: "wrap",
+    sampler: "linear-clamp",
+    sourceSize: [size, size],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width: size,
+    height: size,
+    levels: Array.from({ length: Math.log2(size) + 1 }, (_, i) => {
+      const pixel = new Uint8Array([red, green][i] ?? blue);
+      // One u32 per pixel, in the platform's byte order like the pixel's own bytes.
+      const level = new Uint32Array((size >> i) ** 2).fill(
+        new Uint32Array(pixel.buffer)[0] as number,
+      );
+      return new Uint8Array(level.buffer);
+    }),
+  });
+}
+
+test("a whole-page Texture its Size Tier's Residency Budget has no room for is resident one Size Tier down, sampling as its first mip level", async () => {
+  files["near.tex"] = levelColored(2048);
+  files["far.tex"] = levelColored(2048);
+  // One 2048 page with every mip level: 4 × (2048² + 1024² + … + 1²) bytes.
+  const onePage = 22369620;
+  const app = await start([AssetResidencyPlugin], [flat], {
+    "wrap/rgba8unorm-srgb/2048": onePage,
+  });
+  const { session, pages, textures } = app.world.resource(Renderer) as Renderer;
+  const { cursor } = app.log.read();
+  const near = app.assets.load("icicle.texture:near.tex");
+  const far = app.assets.load("icicle.texture:far.tex");
+  await app.assets.settled();
+  app.step(0);
+
+  const at = (ref: string) => [textures.handleOf(ref), 0.5, 0.5] as const;
+  expect(
+    await sampleAll(
+      session,
+      pages,
+      textures,
+      [at("icicle.texture:near.tex"), at("icicle.texture:far.tex")],
+      1,
+    ),
+  ).toEqual([red, green]);
+  // Groups by index: 256, 512, 1024 and 2048 in sRGB then linear, then the atlas.
+  expect(app.assets.get(near)).toMatchObject({ group: 6, layer: 0 });
+  expect(app.assets.get(far)).toMatchObject({ group: 4, layer: 0 });
+  expect(pages.groups[6]?.depthOrArrayLayers).toBe(1);
+  expect([app.assets.info(near).state, app.assets.info(far).state]).toEqual(["ready", "ready"]);
+  const warnings = app.log.read({ since: cursor, level: "warn" }).records;
+  const reason = `Texture Page Group wrap/rgba8unorm-srgb/2048 needs ${2 * onePage} bytes for 2 layers, more than its Residency Budget of ${onePage}.`;
+  expect(warnings.map((r) => [r.source, r.msg, r.data])).toEqual([
+    [
+      "icicle.assetResidency",
+      `icicle.texture:far.tex is resident at 1024×1024 instead of 2048×2048: ${reason}`,
+      { ref: "icicle.texture:far.tex", size: 1024, from: 2048, reason },
+    ],
+  ]);
   await app.dispose();
 });
 
