@@ -196,6 +196,16 @@ export class GeometryPool {
     return this.#buffer;
   }
 
+  /** The pool's bytes: those its header and resident Meshes take, those made, and its Residency Budget when it has one. */
+  stats(): {
+    readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
+  } {
+    const live = { ...this.#used };
+    for (const c of counters) for (const r of this.#free[c]) live[c] -= r.count;
+    const bytes = { used: 4 * wordsFor(live), capacity: 4 * wordsFor(this.#capacity) };
+    return { bytes: this.#budget === undefined ? bytes : { ...bytes, budget: this.#budget } };
+  }
+
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
   add(mesh: MeshData): GeometryMesh {
     const vertexCount = mesh.positions.length / 3;

@@ -19,6 +19,7 @@ import {
   world,
   worldHash,
 } from "@icicle-engine/core";
+import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { param, texture } from "../materials/material-schema.ts";
 import { MaterialTable } from "../materials/material-table.ts";
@@ -28,7 +29,8 @@ import { InstancePool } from "../pools/instance-pool.ts";
 import { readInstances } from "../test/decode.ts";
 import { sampleAll } from "../test/sample-textures.ts";
 import { encodeBakedTexture } from "../textures/baked-texture.ts";
-import type { TextureTableEntry } from "../textures/texture-table.ts";
+import { TexturePages } from "../textures/texture-pages.ts";
+import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import {
   AssetResidency,
   AssetResidencyKind,
@@ -295,6 +297,21 @@ test("a whole-page Texture its Size Tier's Residency Budget has no room for is r
   // Groups by index: 256, 512, 1024 and 2048 in sRGB then linear, then the atlas.
   expect(app.assets.get(near)).toMatchObject({ group: 6, layer: 0 });
   expect(app.assets.get(far)).toMatchObject({ group: 4, layer: 0 });
+  const one = { used: 1, capacity: 1 };
+  // One 1024 page with every mip level: 4 × (1024² + 512² + … + 1²) bytes.
+  const tierDown = 5592404;
+  expect([pages.stats()[4], pages.stats()[6]]).toEqual([
+    {
+      key: "wrap/rgba8unorm-srgb/1024",
+      layers: one,
+      bytes: { used: tierDown, capacity: tierDown },
+    },
+    {
+      key: "wrap/rgba8unorm-srgb/2048",
+      layers: one,
+      bytes: { used: onePage, capacity: onePage, budget: onePage },
+    },
+  ]);
   expect(pages.groups[6]?.depthOrArrayLayers).toBe(1);
   expect([app.assets.info(near).state, app.assets.info(far).state]).toEqual(["ready", "ready"]);
   const warnings = app.log.read({ since: cursor, level: "warn" }).records;
@@ -361,7 +378,23 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
       1,
     ),
   ).toEqual([[255, 0, 255, 255]]);
-  expect((app.world.resource(AssetResidency) as AssetResidency).mesh(mesh)).toBeUndefined();
+  const residency = app.world.resource(AssetResidency) as AssetResidency;
+  expect(residency.mesh(mesh)).toBeUndefined();
+  // Only the 8-word header is in use, of the 4096 vertices, 256 Clusters and 4096 slots and triangle words it starts with.
+  expect(residency.geometry.stats()).toEqual({
+    bytes: { used: 32, capacity: 274464, budget: 300000 },
+  });
+  expect(pages.stats()[0]).toEqual({
+    key: "wrap/rgba8unorm-srgb/256",
+    layers: { used: 0, capacity: 0 },
+    bytes: { used: 0, capacity: 0, budget: 0 },
+  });
+  // The placeholders and the Mesh's Material's texture share one atlas page of 4 × 2048² bytes.
+  expect(pages.stats()[8]).toEqual({
+    key: "atlas/rgba8unorm-srgb/2048",
+    layers: { used: 1, capacity: 1 },
+    bytes: { used: 16777216, capacity: 16777216 },
+  });
   expect([app.assets.info(texture).state, app.assets.info(mesh).state]).toEqual(["ready", "ready"]);
   const reasons = [
     // One 256 page with every mip level.
@@ -378,11 +411,83 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   );
 
   const loose = await run({});
-  expect((loose.app.world.resource(AssetResidency) as AssetResidency).mesh(mesh)).toBeDefined();
+  const looseResidency = loose.app.world.resource(AssetResidency) as AssetResidency;
+  expect(looseResidency.mesh(mesh)).toBeDefined();
+  // The 5000 vertices, one Cluster, 3 slots and 1 triangle word; 8192 vertices once the pool doubles.
+  expect(looseResidency.geometry.stats()).toEqual({ bytes: { used: 280096, capacity: 503840 } });
   expect(loose.warnings).toEqual([]);
   expect(worldHash(app.world).hash).toBe(worldHash(loose.app.world).hash);
   await app.dispose();
   await loose.app.dispose();
+});
+
+test("a Texture past the device's layer limit is not resident and samples as magenta, rather than throwing out of the Step", async () => {
+  let pages: TexturePages | undefined;
+  let textures: TextureTable | undefined;
+  // Pages of one 4×4 Size Tier, which the device's layer limit fills cheaply, and an atlas for the placeholders.
+  const Small = definePlugin({
+    name: "acme.small",
+    requires: [AssetResidencyPlugin],
+    build(app) {
+      app.replace(AssetResidencyKind, "icicle.assetResidency", {
+        id: "acme.small",
+        create({ session, world }) {
+          pages = new TexturePages(session, {
+            groups: [
+              { format: "rgba8unorm", size: 4, layers: 1 },
+              { format: "rgba8unorm-srgb", size: 8, layers: 1, usage: "atlas" },
+            ],
+            renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+            bindGroup: 0,
+          });
+          textures = new TextureTable(pages.white);
+          const assets = world.resource(AssetsResource) as AssetStore;
+          return createAssetResidency({ session, assets, pages, textures });
+        },
+      });
+    },
+  });
+  const tile = encodeBakedTexture({
+    colorSpace: "linear",
+    usage: "wrap",
+    sampler: "nearest-clamp",
+    sourceSize: [4, 4],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width: 4,
+    height: 4,
+    levels: [new Uint8Array(64).fill(255)],
+  });
+  // The App's device has the same limits as any other on this GPU.
+  const probe = await createGpuSession(navigator.gpu);
+  const max = probe.device.limits.maxTextureArrayLayers;
+  probe.device.destroy();
+  const refs = Array.from({ length: max + 1 }, (_, i) => `icicle.texture:tile${i}.tex`);
+  for (const ref of refs) files[ref.slice("icicle.texture:".length)] = tile;
+  const app = await start([Small]);
+  const { session } = app.world.resource(Renderer) as Renderer;
+  expect(session.device.limits.maxTextureArrayLayers).toBe(max);
+  const { cursor } = app.log.read();
+  for (const ref of refs) app.assets.load(ref);
+  await app.assets.settled();
+  app.step(0);
+
+  const last = refs[max] as string;
+  const reason = `Texture Page Group 0 is full: it has ${max} layers, the most the device allows.`;
+  expect(
+    app.log.read({ since: cursor, level: "warn" }).records.map((r) => [r.msg, r.data]),
+  ).toEqual([[`${last} is not resident: ${reason}`, { ref: last, reason }]]);
+  const t = textures as TextureTable;
+  expect(
+    await sampleAll(session, pages as TexturePages, t, [
+      [t.handleOf(refs[0] as string), 0.5, 0.5],
+      [t.handleOf(last), 0.5, 0.5],
+    ]),
+  ).toEqual([
+    [255, 255, 255, 255],
+    [255, 0, 255, 255],
+  ]);
+  await app.dispose();
 });
 
 test("a Material Asset is written into the forward+ and 2D Material Tables whose Material Passes its Shading Model takes part in", async () => {

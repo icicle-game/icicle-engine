@@ -217,6 +217,25 @@ test("a page group at the device's layer limit throws instead of growing", async
   session.device.destroy();
 });
 
+test("a page group grows only as far as its Residency Budget holds, then throws instead of growing", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pages = new TexturePages(session, {
+    groups: [{ format: "rgba8unorm", size: 4, layers: 1 }],
+    renderTargets: { ...group, layers: 1 },
+    bindGroup: 0,
+  });
+  // A 4×4 page with its 2×2 and 1×1 mip levels takes 84 bytes, so 300 holds 3 layers.
+  pages.budgets = { "wrap/rgba8unorm/4": 300 };
+  const white = baked("wrap", "nearest-clamp", [4, 4], () => [255, 255, 255, 255]);
+  for (let i = 0; i < 3; i++) pages.add(white);
+  expect(pages.groups[0]?.depthOrArrayLayers).toBe(3);
+  expect(() => pages.add(white)).toThrow(
+    "Texture Page Group wrap/rgba8unorm/4 needs 336 bytes, more than its Residency Budget of 300.",
+  );
+  expect(pages.groups[0]?.depthOrArrayLayers).toBe(3);
+  session.device.destroy();
+});
+
 test("removing an atlas image records its region with its border as a hole of its page, which later images do not take yet", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pages = new TexturePages(session, {

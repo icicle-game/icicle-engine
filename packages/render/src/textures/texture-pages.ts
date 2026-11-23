@@ -73,6 +73,16 @@ export interface AtlasRegion {
   readonly height: number;
 }
 
+/** How much of an asset group's GPU storage is in use, made, and allowed. */
+export interface TexturePageGroupStats {
+  /** Its `texturePageGroupKey`. */
+  readonly key: string;
+  /** `used`: pages a `wrap` Texture holds, or `atlas` pages with any image; `capacity`: pages made. */
+  readonly layers: { readonly used: number; readonly capacity: number };
+  /** The layers' bytes, and the Residency Budget when it has one. */
+  readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
+}
+
 const firstPageBinding = 1 + samplerKinds.length;
 
 /** One white or magenta pixel, packed into an atlas; with no source size, a zero-sized Sprite of it stays invisible. */
@@ -228,6 +238,21 @@ export class TexturePages {
   /** The regions of an `atlas` group's pages that removed images left, in pixels with their borders. */
   holes(group: number): readonly AtlasRegion[] {
     return this.#pages[group]?.holes ?? [];
+  }
+
+  /** Each asset group's use of the GPU, by Texture Table group index. */
+  stats(): readonly TexturePageGroupStats[] {
+    return this.#pages.map(({ config, capacity, free, used, tops }) => {
+      const key = texturePageGroupKey(config);
+      const layers = {
+        used: (config.usage ?? "wrap") === "wrap" ? used - free.length : tops.length,
+        capacity,
+      };
+      const per = layerBytes(config);
+      const budget = this.budgets[key];
+      const bytes = { used: layers.used * per, capacity: capacity * per };
+      return { key, layers, bytes: budget === undefined ? bytes : { ...bytes, budget } };
+    });
   }
 
   /**

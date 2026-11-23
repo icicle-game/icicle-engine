@@ -152,7 +152,9 @@ export {
 } from "./textures/baked-texture.ts";
 export {
   defaultTexturePageGroups,
+  layerBytes,
   type TexturePageGroup,
+  type TexturePageGroupStats,
   TexturePages,
   type TexturePagesOptions,
   texturePageGroupKey,
