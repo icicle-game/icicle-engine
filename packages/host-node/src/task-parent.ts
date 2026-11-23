@@ -1,4 +1,4 @@
-import { type MessagePort, parentPort, Worker } from "node:worker_threads";
+import { type MessagePort, parentPort, type ResourceLimits, Worker } from "node:worker_threads";
 import type { TaskWorkerLifeline } from "@icicle-engine/core";
 
 /** What the App Thread asks of this thread. */
@@ -9,6 +9,7 @@ export type ParentRequest =
       /** The Worker's end of its channel to the App Thread. */
       readonly port: MessagePort;
       readonly lifeline: TaskWorkerLifeline;
+      readonly resourceLimits?: ResourceLimits;
     }
   | { readonly type: "terminate"; readonly n: number };
 
@@ -33,6 +34,7 @@ app.on("message", (m: ParentRequest) => {
   const worker = new Worker(new URL("./task-worker.ts", import.meta.url), {
     workerData: m.port,
     transferList: [m.port],
+    ...(m.resourceLimits && { resourceLimits: m.resourceLimits }),
   });
   workers.set(m.n, worker);
   running++;

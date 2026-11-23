@@ -27,6 +27,8 @@ export const FaultKind = {
   exit: 4,
   /** Nothing goes wrong; the System just runs. */
   nothing: 5,
+  /** The System fills the JS heap until the engine runs out of memory. Only for Task Pool Workers given a memory limit. */
+  outOfMemory: 6,
 } as const;
 
 type Kind = (typeof FaultKind)[keyof typeof FaultKind];
@@ -48,6 +50,9 @@ function goWrong(kind: Kind, where: string): void {
     throw new Error(`thrown by a System on ${where}`);
   } else if (kind === FaultKind.nothing) {
     return;
+  } else if (kind === FaultKind.outOfMemory) {
+    const hoard: number[][] = [];
+    for (;;) hoard.push(new Array(1024).fill(hoard.length));
   } else if (kind === FaultKind.exit) {
     const { close } = globalThis as { close?: () => void };
     if (close) close();

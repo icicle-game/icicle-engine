@@ -181,6 +181,26 @@ test("a Task Pool Worker terminated without running its exit handlers fails the 
   }
 });
 
+test("a Task Pool Worker that runs out of memory fails the Step that waits for it, naming the System and the Worker, instead of blocking it", {
+  timeout: 10_000,
+}, async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "FaultsPlugin",
+  });
+  const host = nodeHost({ taskWorkerLimits: { maxOldGenerationSizeMb: 32 } });
+  const app = createApp({ plugins: [faults], host, workers: 1 });
+  await app.start();
+  try {
+    app.world.spawn([TaskFault, { kind: FaultKind.outOfMemory }]);
+    expect(() => app.step(1 / 60)).toThrow(
+      'System "faults.task" failed: Task Pool Worker 1 died: Worker terminated due to reaching memory limit: JS heap out of memory',
+    );
+  } finally {
+    await app.dispose();
+  }
+});
+
 /** A third-party Executor written from scratch: back to front as conflicts allow, each sliced, unpinned System Run on the App's Task Pool. */
 const pooled: ExecutorFactory = (ctx) => {
   const pool = ctx.taskPool();

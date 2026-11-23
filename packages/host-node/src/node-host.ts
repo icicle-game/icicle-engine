@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
-import { MessageChannel, Worker } from "node:worker_threads";
+import { MessageChannel, type ResourceLimits, Worker } from "node:worker_threads";
 import type { Host } from "@icicle-engine/core";
 import { nodeFiles, writeWhole } from "./file-asset-source.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
@@ -18,6 +18,8 @@ export type NodeHostOptions = Partial<NodeGpuOptions> &
     readonly root?: string;
     /** Hears each error a Task Pool Worker does not catch, prefixed with its name, `Task Pool Worker <n>`. */
     readonly onUncaught?: (message: string) => void;
+    /** Bounds each Task Pool Worker's JS engine; one that reaches them dies, failing the Step that waits for it. */
+    readonly taskWorkerLimits?: ResourceLimits;
   };
 
 /**
@@ -80,7 +82,13 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
           if (m.type === "uncaught") options.onUncaught?.(`${name}: ${m.message}`);
           deliver(m);
         });
-        const spawn: ParentRequest = { type: "spawn", n, port: port2, lifeline };
+        const spawn: ParentRequest = {
+          type: "spawn",
+          n,
+          port: port2,
+          lifeline,
+          ...(options.taskWorkerLimits && { resourceLimits: options.taskWorkerLimits }),
+        };
         mine.postMessage(spawn, [port2]);
         return {
           postMessage: (message) => port.postMessage(message),
