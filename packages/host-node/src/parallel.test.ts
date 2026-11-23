@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   type AppOptions,
   createApp,
@@ -80,6 +83,18 @@ test("the swarm, Transform hierarchy included, reaches the same World Hash on 1 
   expect(single.crossings).toBeGreaterThan(0);
   expect([one.executor, three.executor]).toEqual(["parallel", "parallel"]);
   expect([one.hash, three.hash]).toEqual([single.hash, single.hash]);
+});
+
+test("a process that runs an App on a Task Pool exits by itself once the App is disposed", {
+  timeout: 20_000,
+}, async () => {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [fileURLToPath(new URL("./fixtures/one-step.ts", import.meta.url))],
+    // Killed, it fails the test.
+    { timeout: 15_000 },
+  );
+  expect(stdout).toBe("1\n");
 });
 
 test("a sliced System that throws something other than an Error on a Task Pool Worker fails the Step, naming the System and the Worker, instead of blocking it", {
