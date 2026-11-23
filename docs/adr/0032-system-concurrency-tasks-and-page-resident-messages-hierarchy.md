@@ -26,5 +26,6 @@ Task Pool 不再一次只跑一个 System Run：派发单位改成**任务**，�
 - 不切片、非 Pinned 的 System 也会在 Worker 上运行，它写的 POD Resource 直接写进 Page，它的 Commands 和 Message 写入照样经结果缓冲区回传。
 - Task Pool 每个任务都要知道 World 的 layout。layout 只在 Sync Point 改变，所以按结构版本下发：版本没变的任务不再带 layout。
 - `logger()` 不再让 System Pinned：System Run 写的日志先缓冲，Worker 上写的经结果缓冲区回传，到 Schedule Run 结束（或 Step 失败）时按（位置，切片序号，记录序号）写进 App 的日志，帧号在写入时盖上。所以 `log.read` 的顺序与 Executor、Worker 数和完成先后无关；Step 失败时，已经写下的记录（包括失败的 Worker 任务里抛错之前写的）排在 Host 的错误记录之前。代价是日志在 Schedule Run 结束前读不到。
+- Asset 数据同理：Asset Kind 提供 `encode`（`decode` 能把它同步还原成相等的数据，且不再 load 别的 Asset），就会在 Page 里保存每个已就绪 Asset 的数据副本，按 Asset Handle 索引。`assetData(kind)` 参数读的就是这份副本，每个线程每个版本解码一次，所以不 Pinned。副本由 `icicle.applyAssetLoads` 随 load、reload、release 一起更新。它因此成为 Exclusive System：更新时没有读者在运行，Worker 也会收到新的 layout。Animation Clip 就是这样让 advance 和 apply System 不再 Pinned 的。
 - Hierarchy 的读者可以切片，Transform 传播于是能按根切片、用显式栈遍历，深层级不再有爆栈风险。Entity 表每个 index 从 16 字节变成 32 字节。
 - 并发是否生效靠 **Step Profile** 观察：最近一次 Step 里每个 System Run 在哪个线程、何时开始和结束，以及每个 Schedule 的并发度与关键路径。它取决于机器与负载，不参与 World Hash；Worker 的时间戳按各自线程的时间原点换算到同一时钟上。
