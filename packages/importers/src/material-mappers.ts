@@ -12,6 +12,9 @@ const objectOf = (v: unknown): JsonObject =>
 const present = (params: Record<string, JsonValue | undefined>): JsonObject =>
   Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined)) as JsonObject;
 
+/** 1 when a glTF texture reference reads the second UV set; Shading Models take it as `<texture>TexCoord`. */
+const texCoord = (info: unknown) => (objectOf(info).texCoord === 1 ? 1 : undefined);
+
 const alphaModes: Record<string, string> = { OPAQUE: "opaque", MASK: "mask" };
 
 function renderState(m: JsonObject, ctx: MaterialMapContext): JsonObject {
@@ -34,11 +37,14 @@ function baseParams(m: JsonObject, ctx: MaterialMapContext): JsonObject {
   return present({
     baseColorFactor: pbr.baseColorFactor,
     baseColorTexture: ctx.texture(pbr.baseColorTexture, "srgb"),
+    baseColorTextureTexCoord: texCoord(pbr.baseColorTexture),
     normalTexture: ctx.texture(m.normalTexture, "linear"),
+    normalTextureTexCoord: texCoord(m.normalTexture),
     normalTextureScale: objectOf(m.normalTexture).scale,
     emissiveFactor:
       emissive && typeof strength === "number" ? emissive.map((c) => c * strength) : emissive,
     emissiveTexture: ctx.texture(m.emissiveTexture, "srgb"),
+    emissiveTextureTexCoord: texCoord(m.emissiveTexture),
   });
 }
 
@@ -54,7 +60,9 @@ export const gltfPbrMapper: MaterialMapper = {
       metallicFactor: pbr.metallicFactor,
       roughnessFactor: pbr.roughnessFactor,
       metallicRoughnessTexture: ctx.texture(pbr.metallicRoughnessTexture, "linear"),
+      metallicRoughnessTextureTexCoord: texCoord(pbr.metallicRoughnessTexture),
       occlusionTexture: ctx.texture(m.occlusionTexture, "linear"),
+      occlusionTextureTexCoord: texCoord(m.occlusionTexture),
       occlusionStrength: objectOf(m.occlusionTexture).strength,
     });
     return { shadingModel: "icicle.pbr@1", params, renderState: renderState(m, ctx) };
@@ -71,6 +79,7 @@ export const gltfUnlitMapper: MaterialMapper = {
     const params = present({
       baseColorFactor: pbr.baseColorFactor,
       baseColorTexture: ctx.texture(pbr.baseColorTexture, "srgb"),
+      baseColorTextureTexCoord: texCoord(pbr.baseColorTexture),
     });
     return { shadingModel: "icicle.unlit@1", params, renderState: renderState(m, ctx) };
   },
@@ -116,6 +125,7 @@ export const vrmMToonMapper: MaterialMapper = {
     for (const [name, colorSpace] of Object.entries(mtoonTextures)) {
       params[name] = ctx.texture(mtoon[name], colorSpace);
     }
+    params.shadeMultiplyTextureTexCoord = texCoord(mtoon.shadeMultiplyTexture);
     params.shadingShiftTextureScale = objectOf(mtoon.shadingShiftTexture).scale;
     if (mtoon.transparentWithZWrite === true || Number(mtoon.renderQueueOffsetNumber ?? 0) !== 0) {
       ctx.warn("transparentWithZWrite and renderQueueOffsetNumber are not supported; ignored.");

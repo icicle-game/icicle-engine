@@ -367,7 +367,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
     const warnings = app.log.read({ since: cursor, level: "warn" }).records;
     return { app, handles, warnings };
   };
-  const tight = await run({ "wrap/rgba8unorm-srgb/256": 0, geometry: 300000 });
+  const tight = await run({ "wrap/rgba8unorm-srgb/256": 0, geometry: 320000 });
   const { app, handles } = tight;
   const { session, pages, textures } = app.world.resource(Renderer) as Renderer;
   const [texture, mesh] = handles as [number, number];
@@ -383,9 +383,9 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   ).toEqual([[255, 0, 255, 255]]);
   const residency = app.world.resource(AssetResidency) as AssetResidency;
   expect(residency.mesh(mesh)).toBeUndefined();
-  // Only the 9-word header is in use, of the 4096 vertices, 256 Clusters and 4096 slots and triangle words it starts with.
+  // Only the 10-word header is in use, of the 4096 vertices, 256 Clusters and 4096 slots and triangle words it starts with.
   expect(residency.geometry.stats()).toEqual({
-    bytes: { used: 36, capacity: 274468, budget: 300000 },
+    bytes: { used: 40, capacity: 307240, budget: 320000 },
     streams: {
       vertices: { used: 0, capacity: 4096, largestFree: 4096 },
       staticVertices: { used: 0, capacity: 4096, largestFree: 4096 },
@@ -413,7 +413,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
     // One 256 page with every mip level.
     "Texture Page Group wrap/rgba8unorm-srgb/256 needs 349524 bytes, more than its Residency Budget of 0.",
     // Room for exactly the 5000 vertices, past what the pool started with.
-    "The Geometry Pool needs 325092 bytes, more than its Residency Budget of 300000.",
+    "The Geometry Pool needs 365096 bytes, more than its Residency Budget of 320000.",
   ];
   expect(tight.warnings.map((r) => [r.source, r.msg, r.data])).toEqual(
     ["icicle.texture:small.tex", "icicle.mesh:big.mesh"].map((ref, i) => [
@@ -428,7 +428,7 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   expect(looseResidency.mesh(mesh)).toBeDefined();
   // The 5000 vertices, one Cluster, 3 slots and 1 triangle word; 8192 vertices once the pool doubles.
   expect(looseResidency.geometry.stats()).toEqual({
-    bytes: { used: 280100, capacity: 503844 },
+    bytes: { used: 320104, capacity: 569384 },
     streams: {
       vertices: { used: 5000, capacity: 8192, largestFree: 3192 },
       staticVertices: { used: 5000, capacity: 8192, largestFree: 3192 },
@@ -469,7 +469,7 @@ test("render.residency reports each page group's and stream's use against its bu
   const app = await start([InspectionPlugin, AssetResidencyPlugin], [flat], {
     "wrap/rgba8unorm/512": 0,
     "wrap/rgba8unorm/256": 349524,
-    geometry: 300000,
+    geometry: 320000,
   });
   const client = createInspectionClient(serveInspection(app));
   for (const ref of ["tier.tex", "tile.tex"]) app.assets.load(`icicle.texture:${ref}`);
@@ -504,9 +504,9 @@ test("render.residency reports each page group's and stream's use against its bu
       holeArea,
     },
   ];
-  // The crate's 3 vertices, 3 Clusters, 3 slots and 1 triangle word, past the 9-word header.
+  // The crate's 3 vertices, 3 Clusters, 3 slots and 1 triangle word, past the 10-word header.
   const geometry = {
-    bytes: { used: 364, capacity: 274468, budget: 300000 },
+    bytes: { used: 392, capacity: 307240, budget: 320000 },
     streams: {
       vertices: { used: 3, capacity: 4096, largestFree: 4093 },
       staticVertices: { used: 3, capacity: 4096, largestFree: 4093 },
@@ -531,7 +531,7 @@ test("render.residency reports each page group's and stream's use against its bu
       {
         ref: "icicle.mesh:big.mesh",
         placement: "refused",
-        reason: "The Geometry Pool needs 325260 bytes, more than its Residency Budget of 300000.",
+        reason: "The Geometry Pool needs 365288 bytes, more than its Residency Budget of 320000.",
       },
       { ref: "icicle.mesh:crate.mesh", placement: "resident" },
       // The blue Material's texture failed to load, so it samples as magenta.

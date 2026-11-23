@@ -228,7 +228,7 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
   let n = normalize(vec4f(0.0, 0.0, 1.0, 0.0) * s.transform);
   let t = normalize(vec4f(1.0, 0.0, 0.0, 0.0) * s.transform);
   let color = sample(s.texture, in.uv, ddx, ddy) * s.color;
-  return SurfaceInput(in.world, select(-n, n, front), vec4f(t, 1.0), in.uv, ddx, ddy, color, in.slot, front);
+  return SurfaceInput(in.world, select(-n, n, front), vec4f(t, 1.0), in.uv, ddx, ddy, vec2f(0.0), vec2f(0.0), vec2f(0.0), color, in.slot, front);
 }
 `;
 

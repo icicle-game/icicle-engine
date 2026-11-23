@@ -13,14 +13,19 @@ test("every param the glTF PBR Mapper writes validates against icicle.pbr", () =
   const params = {
     baseColorFactor: [1, 0, 0, 1],
     baseColorTexture: texture(0),
+    baseColorTextureTexCoord: 1,
     normalTexture: texture(1),
+    normalTextureTexCoord: 1,
     normalTextureScale: 0.5,
     emissiveFactor: [4, 4, 0],
     emissiveTexture: texture(2),
+    emissiveTextureTexCoord: 1,
     metallicFactor: 0.25,
     roughnessFactor: 0.75,
     metallicRoughnessTexture: texture(3),
+    metallicRoughnessTextureTexCoord: 1,
     occlusionTexture: texture(4),
+    occlusionTextureTexCoord: 1,
     occlusionStrength: 0.5,
   };
 
@@ -37,7 +42,11 @@ test("a glTF unlit material validates against icicle.unlit, and left-out params 
   );
   const pbr = readMaterial({ shadingModel: "icicle.pbr@1" }, models);
 
-  expect(unlit.params).toEqual({ baseColorFactor: [1, 1, 1, 1], baseColorTexture: texture(0) });
+  expect(unlit.params).toEqual({
+    baseColorFactor: [1, 1, 1, 1],
+    baseColorTexture: texture(0),
+    baseColorTextureTexCoord: 0,
+  });
   expect(pbr.params).toMatchObject({
     baseColorFactor: [1, 1, 1, 1],
     metallicFactor: 1,

@@ -215,6 +215,9 @@ catalogs:
     meshoptimizer:
       specifier: ^1.3.0
       version: 1.3.0
+    mikktspace:
+      specifier: ^1.1.1
+      version: 1.1.1
     playwright:
       specifier: ^1.65.0
       version: 1.65.1
@@ -481,6 +484,9 @@ importers:
       meshoptimizer:
         specifier: 'catalog:'
         version: 1.3.0
+      mikktspace:
+        specifier: 'catalog:'
+        version: 1.1.1
     devDependencies:
       vitest:
         specifier: 'catalog:'
@@ -1168,6 +1174,9 @@ packages:
 
   meshoptimizer@1.3.0:
     resolution: {integrity: sha512-2oZqMAcEEiCtXWUjIGtZ71oPx1B0ZxYGTqIKsXB1wzWFhleNsCFxQuUJzgCV706bRcwPWtMGf1odmQvAcqKkIw==}
+
+  mikktspace@1.1.1:
+    resolution: {integrity: sha512-w+n5O2YLFsv/aRi3QUF0jxR+mEsl2J08ZkRItJHE08MWqiDIy8amyZN9vetBfbLhlWGMb8G3mzSPwtKHvBF7hQ==}
 
   mrmime@2.0.1:
     resolution: {integrity: sha512-Y3wQdFg2Va6etvQ5I82yUhGdsKrcYox6p7FfL1LbK2J4V01F9TGlepTIhnK24t7koZibmg82KGglhA1XK5IsLQ==}
@@ -1874,6 +1883,8 @@ snapshots:
       '@jridgewell/sourcemap-codec': 1.6.0
 
   meshoptimizer@1.3.0: {}
+
+  mikktspace@1.1.1: {}
 
   mrmime@2.0.1: {}
 

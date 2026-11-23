@@ -201,7 +201,7 @@ test("stats count each stream's live, made and largest free room, freed ranges a
 
   // Only the first quad is left: 4 vertices, 1 Cluster, 4 slots and 2 triangle words.
   expect(pool.stats()).toEqual({
-    bytes: { used: 4 * (9 + 14 * 4 + 12 * 1 + 4 + 2), capacity: 274468 },
+    bytes: { used: 4 * (10 + 16 * 4 + 12 * 1 + 4 + 2), capacity: 307240 },
     streams: {
       vertices: { used: 4, capacity: 4096, largestFree: 4092 },
       staticVertices: { used: 4, capacity: 4096, largestFree: 4092 },
@@ -250,6 +250,34 @@ const vertices = array(${outlined.vertexBase}u, ${outlined.vertexBase + 1}u, ${p
   expect(directions.map((v) => Math.round(v * 1000) / 1000 || 0)).toEqual([
     1, 0, 0, 0, 0, -1, 0, 1, 0,
   ]);
+});
+
+test("the second UV set reads back per vertex, and zero where the Mesh has none", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  const second = pool.add({ ...quad, uv1: new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]) });
+  // The next Mesh takes this one's vertices and must not inherit its second UV set.
+  pool.release(pool.add({ ...quad, uv1: new Float32Array(8).fill(9) }));
+  const plain = pool.add(quad);
+  const main = /* wgsl */ `
+import icicle_geometry::uv1;
+
+@group(0) @binding(0) var<storage, read> geometry: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+const vertices = array(${second.staticVertexBase}u, ${second.staticVertexBase + 3}u, ${plain.staticVertexBase}u);
+
+@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
+  let uv = uv1(&geometry, vertices[id.x]);
+  out[2u * id.x] = uv.x;
+  out[2u * id.x + 1u] = uv.y;
+}
+`;
+  const uvs = await decode(session, [geometryLibrary], main, [pool.buffer], 3, 6);
+  session.device.destroy();
+
+  expect(plain.staticVertexBase).toBe(4);
+  expect(uvs).toEqual([1, 2, 7, 8, 0, 0]);
 });
 
 test("an exclusive region takes room only in the streams a Deformer rewrites, and stats count it", async () => {

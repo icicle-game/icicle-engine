@@ -26,6 +26,10 @@ struct SurfaceInput {
   /** Screen-space gradients of uv0, for icicle_texture::sample. */
   uv0_ddx: vec2f,
   uv0_ddy: vec2f,
+  /** The second UV set and its gradients; zero where the Mesh has none. */
+  uv1: vec2f,
+  uv1_ddx: vec2f,
+  uv1_ddy: vec2f,
   color: vec4f,
   /** Instance Pool slot. */
   instance: u32,
@@ -113,29 +117,31 @@ struct Surface {
   occlusion: f32,
 }
 
-fn texel(handle: u32, i: SurfaceInput) -> vec4f {
-  return sample(handle, i.uv0, i.uv0_ddx, i.uv0_ddy);
+/** Texture \`handle\` at the surface's UV set \`uv_set\`, 0 or 1. */
+fn texel(handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
+  let second = uv_set == 1u;
+  return sample(handle, select(i.uv0, i.uv1, second), select(i.uv0_ddx, i.uv1_ddx, second), select(i.uv0_ddy, i.uv1_ddy, second));
 }
 
 fn surface(p: Params, i: SurfaceInput) -> Surface {
-  let base = p.base_color_factor * texel(p.base_color_texture, i) * i.color;
+  let base = p.base_color_factor * texel(p.base_color_texture, p.base_color_texture_tex_coord, i) * i.color;
   // glTF packs roughness in green and metalness in blue.
-  let mr = texel(p.metallic_roughness_texture, i);
+  let mr = texel(p.metallic_roughness_texture, p.metallic_roughness_texture_tex_coord, i);
   var n = normalize(i.normal);
   if (p.normal_texture != 0u) {
     let t = normalize(i.tangent.xyz);
     let b = cross(n, t) * i.tangent.w;
-    let m = (texel(p.normal_texture, i).xyz * 2.0 - 1.0) * vec3f(vec2f(p.normal_texture_scale), 1.0);
+    let m = (texel(p.normal_texture, p.normal_texture_tex_coord, i).xyz * 2.0 - 1.0) * vec3f(vec2f(p.normal_texture_scale), 1.0);
     n = normalize(t * m.x + b * m.y + n * m.z);
   }
-  let occlusion = 1.0 + p.occlusion_strength * (texel(p.occlusion_texture, i).r - 1.0);
+  let occlusion = 1.0 + p.occlusion_strength * (texel(p.occlusion_texture, p.occlusion_texture_tex_coord, i).r - 1.0);
   return Surface(
     base.rgb,
     base.a,
     n,
     p.metallic_factor * mr.b,
     p.roughness_factor * mr.g,
-    p.emissive_factor * texel(p.emissive_texture, i).rgb,
+    p.emissive_factor * texel(p.emissive_texture, p.emissive_texture_tex_coord, i).rgb,
     occlusion,
   );
 }
@@ -170,7 +176,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
 }
 
 fn coverage(p: Params, i: SurfaceInput) -> f32 {
-  return p.base_color_factor.a * texel(p.base_color_texture, i).a * i.color.a;
+  return p.base_color_factor.a * texel(p.base_color_texture, p.base_color_texture_tex_coord, i).a * i.color.a;
 }
 `,
     "./unlit.wesl": /* wgsl */ `
@@ -182,8 +188,14 @@ struct Surface {
   color: vec4f,
 }
 
+/** Texture \`handle\` at the surface's UV set \`uv_set\`, 0 or 1. */
+fn texel(handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
+  let second = uv_set == 1u;
+  return sample(handle, select(i.uv0, i.uv1, second), select(i.uv0_ddx, i.uv1_ddx, second), select(i.uv0_ddy, i.uv1_ddy, second));
+}
+
 fn surface(p: Params, i: SurfaceInput) -> Surface {
-  return Surface(p.base_color_factor * sample(p.base_color_texture, i.uv0, i.uv0_ddx, i.uv0_ddy) * i.color);
+  return Surface(p.base_color_factor * texel(p.base_color_texture, p.base_color_texture_tex_coord, i) * i.color);
 }
 
 fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
@@ -222,23 +234,25 @@ struct Surface {
   outline_lighting_mix: f32,
 }
 
-fn texel(handle: u32, i: SurfaceInput) -> vec4f {
-  return sample(handle, i.uv0, i.uv0_ddx, i.uv0_ddy);
+/** Texture \`handle\` at the surface's UV set \`uv_set\`, 0 or 1. */
+fn texel(handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
+  let second = uv_set == 1u;
+  return sample(handle, select(i.uv0, i.uv1, second), select(i.uv0_ddx, i.uv1_ddx, second), select(i.uv0_ddy, i.uv1_ddy, second));
 }
 
 // MToon leaves vertex colors out.
 fn surface(p: Params, i: SurfaceInput) -> Surface {
-  let base = p.base_color_factor * texel(p.base_color_texture, i);
+  let base = p.base_color_factor * texel(p.base_color_texture, p.base_color_texture_tex_coord, i);
   return Surface(
     base.rgb,
     base.a,
-    p.shade_color_factor * texel(p.shade_multiply_texture, i).rgb,
+    p.shade_color_factor * texel(p.shade_multiply_texture, p.shade_multiply_texture_tex_coord, i).rgb,
     normalize(i.normal),
     p.shading_shift_factor,
     p.shading_toony_factor,
     p.receive_shadow_factor,
     p.gi_equalization_factor,
-    p.emissive_factor * texel(p.emissive_texture, i).rgb,
+    p.emissive_factor * texel(p.emissive_texture, p.emissive_texture_tex_coord, i).rgb,
     p.outline_color_factor,
     p.outline_lighting_mix_factor,
   );
@@ -264,7 +278,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
 }
 
 fn coverage(p: Params, i: SurfaceInput) -> f32 {
-  return p.base_color_factor.a * texel(p.base_color_texture, i).a;
+  return p.base_color_factor.a * texel(p.base_color_texture, p.base_color_texture_tex_coord, i).a;
 }
 
 // outlineWidthMode's values come in the order of the outline_* spaces.
@@ -306,6 +320,13 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
 };
 
 const unit = { min: 0, max: 1 };
+/** A texture's `<texture>TexCoord` param, named as glTF's `texCoord`. */
+const texCoord = param(u32, {
+  default: 0,
+  min: 0,
+  max: 1,
+  doc: "The UV set the texture reads: 0 or 1.",
+});
 
 /** glTF metallic-roughness: params named as in glTF, with glTF's defaults. */
 export const pbrShadingModel: ShadingModel = defineShadingModel({
@@ -315,15 +336,20 @@ export const pbrShadingModel: ShadingModel = defineShadingModel({
   schema: {
     baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
+    baseColorTextureTexCoord: texCoord,
     metallicFactor: param(f32, { default: 1, ...unit }),
     roughnessFactor: param(f32, { default: 1, ...unit }),
     metallicRoughnessTexture: texture,
+    metallicRoughnessTextureTexCoord: texCoord,
     normalTexture: texture,
+    normalTextureTexCoord: texCoord,
     normalTextureScale: param(f32, { default: 1 }),
     occlusionTexture: texture,
+    occlusionTextureTexCoord: texCoord,
     occlusionStrength: param(f32, { default: 1, ...unit }),
     emissiveFactor: param(vec3f, { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
     emissiveTexture: texture,
+    emissiveTextureTexCoord: texCoord,
   },
   functions: ["coverage"],
 });
@@ -336,6 +362,7 @@ export const unlitShadingModel: ShadingModel = defineShadingModel({
   schema: {
     baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
+    baseColorTextureTexCoord: texCoord,
   },
   functions: ["coverage"],
 });
@@ -354,12 +381,16 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
   schema: {
     baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
+    baseColorTextureTexCoord: texCoord,
     normalTexture: param(texture, later),
+    normalTextureTexCoord: param(u32, { default: 0, min: 0, max: 1, ...later }),
     normalTextureScale: param(f32, { default: 1, ...later }),
     emissiveFactor: param(vec3f, { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
     emissiveTexture: texture,
+    emissiveTextureTexCoord: texCoord,
     shadeColorFactor: param(vec3f, { default: [0, 0, 0], ...color }),
     shadeMultiplyTexture: texture,
+    shadeMultiplyTextureTexCoord: texCoord,
     shadingShiftFactor: param(f32, { default: 0 }),
     shadingShiftTexture: param(texture, later),
     shadingShiftTextureScale: param(f32, { default: 1, ...later }),

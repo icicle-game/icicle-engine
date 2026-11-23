@@ -36,16 +36,23 @@ const params = () =>
 
 const color = { minimum: 0, maximum: 1 };
 
-// The VRMC_materials_mtoon 1.0 field tables, and the glTF fields MToon reuses.
+const texCoord = { default: 0, minimum: 0, maximum: 1 };
+
+// The VRMC_materials_mtoon 1.0 field tables, and the glTF fields MToon reuses, a texture's
+// texCoord as `<texture>TexCoord`.
 const mtoon: Record<string, JsonObject> = {
   baseColorFactor: { default: [1, 1, 1, 1] },
   baseColorTexture: { default: null },
+  baseColorTextureTexCoord: texCoord,
   normalTexture: { default: null },
+  normalTextureTexCoord: texCoord,
   normalTextureScale: { default: 1 },
   emissiveFactor: { default: [0, 0, 0] },
   emissiveTexture: { default: null },
+  emissiveTextureTexCoord: texCoord,
   shadeColorFactor: { default: [0, 0, 0], items: color },
   shadeMultiplyTexture: { default: null },
+  shadeMultiplyTextureTexCoord: texCoord,
   shadingShiftFactor: { default: 0 },
   shadingShiftTexture: { default: null },
   shadingShiftTextureScale: { default: 1 },
@@ -96,10 +103,13 @@ test("the JSON Schema marks every param icicle.toon does not evaluate yet", () =
   const evaluated = [
     "baseColorFactor",
     "baseColorTexture",
+    "baseColorTextureTexCoord",
     "emissiveFactor",
     "emissiveTexture",
+    "emissiveTextureTexCoord",
     "shadeColorFactor",
     "shadeMultiplyTexture",
+    "shadeMultiplyTextureTexCoord",
     "shadingShiftFactor",
     "shadingToonyFactor",
     "receiveShadowFactor",

@@ -902,23 +902,117 @@ test("on a Scene Instance of a VRM, an agent's Expression weight drives the Morp
   });
 });
 
-test("texCoord other than 0, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {
+test("TEXCOORD_1 imports as the Mesh's second UV set, which a material's texture reads by texCoord", async () => {
+  const doc = quadAndTriangle();
+  const [quad] = doc.getRoot().listMeshes()[0]!.listPrimitives();
+  quad!.setAttribute(
+    "TEXCOORD_1",
+    accessor(doc, "VEC2", new Float32Array([0.5, 0, 0.5, 0.25, 0.75, 0, 0.75, 0.25])),
+  );
+  const file = await glb(doc, (json) => {
+    json.materials[0].pbrMetallicRoughness.baseColorTexture.texCoord = 1;
+  });
+  const result = await run({ "panel.glb": file }, "panel.glb");
+  expect(result.warnings).toEqual([]);
+  // The triangle has no TEXCOORD_1, so its vertices read zero.
+  expect(Array.from(decodeBakedMesh(result.assets["mesh/Panel"]!).uv1!)).toEqual([
+    0.5, 0, 0.5, 0.25, 0.75, 0, 0.75, 0.25, 0, 0, 0, 0, 0, 0,
+  ]);
+  expect(json(result.assets["material/Red"]).params).toEqual({
+    baseColorFactor: [1, 0, 0, 1],
+    baseColorTexture: "icicle.texture:panel.glb#texture/0",
+    baseColorTextureTexCoord: 1,
+  });
+  // Without TEXCOORD_1 anywhere, the Mesh has no second UV set.
+  const plain = await run({ "panel.glb": await glb(quadAndTriangle()) }, "panel.glb");
+  expect(decodeBakedMesh(plain.assets["mesh/Panel"]!).uv1).toBeUndefined();
+});
+
+const normalMapped = (doc: Document) =>
+  doc
+    .createMaterial("Bumpy")
+    .setNormalTexture(doc.createTexture("Bumps").setImage(png(128)).setMimeType("image/png"));
+
+test("a normal-mapped quad whose second triangle mirrors its UVs splits the vertices the two share", async () => {
+  const doc = new Document();
+  doc.createBuffer();
+  // The normal texture reads the second UV set. In it the first triangle maps u to +x and v to
+  // -y; the second maps u to -y and v to +x.
+  const material = normalMapped(doc);
+  material.getNormalTextureInfo()!.setTexCoord(1);
+  const quad = doc
+    .createPrimitive()
+    .setMaterial(material)
+    .setAttribute(
+      "POSITION",
+      accessor(doc, "VEC3", new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0])),
+    )
+    .setAttribute(
+      "NORMAL",
+      accessor(doc, "VEC3", new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1])),
+    )
+    .setAttribute("TEXCOORD_0", accessor(doc, "VEC2", new Float32Array(8)))
+    .setAttribute("TEXCOORD_1", accessor(doc, "VEC2", new Float32Array([0, 1, 1, 1, 0, 0, 0, 1])))
+    .setIndices(accessor(doc, "SCALAR", new Uint16Array([0, 1, 2, 2, 1, 3])));
+  doc
+    .createScene()
+    .addChild(doc.createNode("Quad").setMesh(doc.createMesh("Quad").addPrimitive(quad)));
+
+  const result = await run({ "quad.glb": await glb(doc) }, "quad.glb");
+  const mesh = decodeBakedMesh(result.assets["mesh/Quad"]!);
+  const tangentOf = (v: number) =>
+    Array.from(mesh.normals.subarray(7 * v + 3, 7 * v + 7), (x) => Math.round(x * 1e4) / 1e4 || 0);
+  // The bitangent, cross(normal, tangent) * w, points along -v in glTF.
+  expect(sectionTriangles(mesh)[0]!.map((t) => t.map(tangentOf))).toEqual([
+    [
+      [1, 0, 0, 1],
+      [1, 0, 0, 1],
+      [1, 0, 0, 1],
+    ],
+    [
+      [0, -1, 0, -1],
+      [0, -1, 0, -1],
+      [0, -1, 0, -1],
+    ],
+  ]);
+  expect(mesh.positions.length / 3).toBe(6);
+});
+
+test("texCoord past 1, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {
   const file = await glb(quadAndTriangle(), (json) => {
     const red = json.materials[0];
     red.alphaMode = "BLEND";
-    red.pbrMetallicRoughness.baseColorTexture.texCoord = 1;
+    red.pbrMetallicRoughness.baseColorTexture.texCoord = 2;
     red.normalTexture = { index: 0, extensions: { KHR_texture_transform: { scale: [2, 2] } } };
     json.meshes[0].primitives[1].mode = 1;
   });
   const result = await run({ "panel.glb": file }, "panel.glb");
   expect(result.warnings).toEqual([
-    "material/Red: a texture reads texCoord 1; only texCoord 0 is read.",
+    "material/Red: a texture reads texCoord 2; only texCoord 0 and 1 are read.",
     "material/Red: KHR_texture_transform is not supported; ignored.",
     "material/Red: alphaMode BLEND is not supported; drawn as opaque.",
     "mesh/Panel: a primitive is not triangles; not imported.",
   ]);
   expect(json(result.assets["material/Red"]).renderState.alphaMode).toBe("opaque");
   expect(decodeBakedMesh(result.assets["mesh/Panel"]!).sections).toHaveLength(1);
+});
+
+test("two Material Mappers declaring a material's extension fail the import, naming both", async () => {
+  const file = await glb(quadAndTriangle(), (json) => {
+    json.materials[1].extensions = { KHR_materials_unlit: {} };
+  });
+  const rival = { ...gltfUnlitMapper, id: "game.unlit" };
+  const read = memoryAssetSource("t", { "panel.glb": file }).read;
+  await expect(importAsset(gltfImporter, "panel.glb", read, [...mappers, rival])).rejects.toThrow(
+    'Material Mappers "icicle.gltf.unlit" and "game.unlit" both take KHR_materials_unlit materials; disable or replace one.',
+  );
+  // The materials no Mapper claims conflict the same way.
+  const fallback = { ...gltfPbrMapper, id: "game.pbr" };
+  await expect(
+    importAsset(gltfImporter, "panel.glb", read, [...mappers, fallback]),
+  ).rejects.toThrow(
+    'Material Mappers "icicle.gltf.pbr" and "game.pbr" both take materials without a claimed extension; disable or replace one.',
+  );
 });
 
 test("glTF JSON reads its external buffers and images through the Asset Source", async () => {

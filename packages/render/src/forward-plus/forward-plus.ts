@@ -118,7 +118,7 @@ const offsetAlignment = 256;
 const viewWords = 128;
 
 const draw = /* wgsl */ `
-import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, outline_direction, uv, color};
+import icicle_geometry::{cluster, cluster_vertex, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle::shading::SurfaceInput;
 import icicle::frame::set_time;
@@ -166,6 +166,7 @@ struct Varyings {
   @location(4) color: vec4f,
   @location(5) @interpolate(flat) slot: u32,
   @location(6) @interpolate(flat) material: u32,
+  @location(7) uv1: vec2f,
 }
 
 /**
@@ -199,6 +200,7 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   let t = tangent(&geometry, deformed);
   out.tangent = vec4f(vec4f(t.xyz, 0.0) * inst.world, t.w);
   out.uv = uv(&geometry, unchanged);
+  out.uv1 = uv1(&geometry, unchanged);
   out.color = color(&geometry, unchanged);
   out.slot = entry.x;
   out.material = inst.material;
@@ -217,7 +219,7 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
   set_time(view.frame.x);
   // Back faces reach a pass only on double-sided Materials, whose normals then face the viewer.
   let n = select(-in.normal, in.normal, front);
-  return SurfaceInput(in.world, n, in.tangent, in.uv, dpdx(in.uv), dpdy(in.uv), in.color, in.slot, front);
+  return SurfaceInput(in.world, n, in.tangent, in.uv, dpdx(in.uv), dpdy(in.uv), in.uv1, dpdx(in.uv1), dpdy(in.uv1), in.color, in.slot, front);
 }
 
 /** How much sun reaches \`world\`: 1 outside the cascade, filtered by the hardware compare otherwise. */

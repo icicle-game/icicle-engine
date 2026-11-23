@@ -22,6 +22,8 @@ export interface MeshData {
   readonly outlineNormals?: Uint32Array;
   /** Per vertex: UV as two f32, then vertex color as unorm8x4. */
   readonly attributes: Uint32Array;
+  /** Per vertex: the second UV set as two f32; reads zero when absent. */
+  readonly uv1?: Float32Array;
   /** What a Deformer reads to pose the Mesh, such as its Skin and Morph Targets; absent when it has none. */
   readonly deform?: Uint32Array | undefined;
 }
@@ -98,6 +100,7 @@ const streams: readonly { readonly counter: Counter; readonly words: number }[] 
   { counter: "slots", words: 1 }, // Cluster vertices
   { counter: "triangleWords", words: 1 }, // Cluster triangles, four bytes a word
   { counter: "deformWords", words: 1 }, // what Deformers read
+  { counter: "staticVertices", words: 2 }, // the second UV set
 ];
 /** Words a vertex of an exclusive region takes. */
 const regionWords = 11;
@@ -211,6 +214,11 @@ fn uv(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
 fn color(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
   return unpack4x8unorm(word(g, 3u, 3u * v + 2u));
 }
+
+/** The second UV set; v counts from the instance's static vertex base. */
+fn uv1(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
+  return vec2f(float(g, 9u, 2u * v), float(g, 9u, 2u * v + 1u));
+}
 `,
   },
 };
@@ -299,7 +307,7 @@ export class GeometryPool {
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
   add(mesh: MeshData): GeometryMesh {
     const vertexCount = mesh.positions.length / 3;
-    const perVertex = { normals: 7, outlineNormals: 1, attributes: 3 } as const;
+    const perVertex = { normals: 7, outlineNormals: 1, attributes: 3, uv1: 2 } as const;
     for (const [name, words] of Object.entries(perVertex)) {
       const stream = mesh[name as keyof typeof perVertex];
       if (stream && stream.length !== words * vertexCount) {
@@ -336,6 +344,7 @@ export class GeometryPool {
       mesh.clusterVertices,
       triangles,
       mesh.deform,
+      mesh.uv1 ?? new Float32Array(2 * vertexCount),
     ];
     data.forEach((stream, i) => {
       const { counter, words } = streams[i] as (typeof streams)[number];
