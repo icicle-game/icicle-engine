@@ -121,9 +121,21 @@ test("an App mounted without inspect has no Inspection Protocol to connect to", 
 
 test("a Game that fails to start rejects the mount and frees its appId", async () => {
   const broken = new URL("./relay-page/missing-game.ts", import.meta.url);
-  await expect(mount(broken, { appId: "broken" })).rejects.toThrow(/failed to start/);
+  await expect(mount(broken, { appId: "broken" })).rejects.toThrow(
+    `The Game ${broken.href} failed to start: `,
+  );
   await mount(gameB, { appId: "broken", inspect: true });
   expect(await createInspectionClient(connect("broken")).call("fixture.name")).toBe("b");
+});
+
+test("a mount whose Executor address cannot be imported fails with the address and why, not as a Game failing to start", async () => {
+  const missing = new URL("/test/relay-page/no-such-executor.ts", location.href).href;
+  const error = await mount(gameA, {
+    appId: "unexecuted",
+    executor: { module: missing, export: "Executor" },
+  }).catch((e: Error) => e);
+  expect((error as Error).message).toBe(badExecutor(missing));
+  await mount(gameB, { appId: "unexecuted", inspect: true });
 });
 
 test("a client connected with notify hears of an Entity another client spawned within one frame, until it unsubscribes", async () => {
@@ -229,9 +241,7 @@ test("when host.rebuild_app cannot build on the executor it was given, the old A
     generation: 0,
     executor: "single",
     status: "running",
-    lastError: expect.stringMatching(
-      /Cannot import the Executor ".*no-such-executor\.ts#Executor"/,
-    ),
+    lastError: badExecutor(new URL(executor.module, location.href).href),
   });
   expect(await client.call("app.info")).toMatchObject({ executor: "single" });
   // A rebuild without an executor keeps the one the App runs, not the one that failed.
@@ -263,3 +273,7 @@ test("when an error nothing catches stops the App Worker while the App starts, m
     /thrown outside the start.*game-uncaught\.ts[^:\s]*:\d+:\d+/,
   );
 });
+
+function badExecutor(module: string): string {
+  return `executor/bad-address Cannot import the Executor "${module}#Executor": Failed to fetch dynamically imported module: ${module}. Export an ExecutorFactory, a function (ctx) => Executor, from the module under that name.`;
+}

@@ -250,7 +250,8 @@ async function startWorker(
     if (data.fileRequest) void serveFiles(worker, data.fileRequest);
   });
   const root = String(project?.root ?? new URL("/", location.href));
-  const reply = await new Promise<{ error?: string; executor?: string }>((resolve) => {
+  type Reply = { error?: string; badExecutor?: string; executor?: string };
+  const reply = await new Promise<Reply>((resolve) => {
     worker.onmessage = ({ data }) => data.fileRequest || resolve(data);
     worker.onerror = (e) => resolve({ error: located(e, "the App Worker failed to load") });
     const { canvas, ...start } = options;
@@ -261,9 +262,9 @@ async function startWorker(
       offscreen ? [offscreen] : [],
     );
   });
-  if (reply.error !== undefined) {
+  if (reply.error !== undefined || reply.badExecutor !== undefined) {
     worker.terminate();
-    throw new Error(`The Game ${url} failed to start: ${reply.error}`);
+    throw new Error(reply.badExecutor ?? `The Game ${url} failed to start: ${reply.error}`);
   }
   return { worker, kind: reply.executor as string };
 }

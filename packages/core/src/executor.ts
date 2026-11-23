@@ -91,7 +91,7 @@ export async function importExecutor(address: ExecutorAddress): Promise<Executor
     ]);
   let module: Record<string, unknown>;
   try {
-    module = await import(address.module);
+    module = await import(/* @vite-ignore */ address.module);
   } catch (e) {
     throw fail(e instanceof Error ? e.message : String(e));
   }

@@ -1,4 +1,8 @@
-import { createInspectionClient, type HostExecutor } from "@icicle-engine/core/protocol-client";
+import {
+  createInspectionClient,
+  type HostExecutor,
+  type IcicleError,
+} from "@icicle-engine/core/protocol-client";
 import { connect, openProject } from "@icicle-engine/host-browser";
 import { expect, test } from "vitest";
 
@@ -21,4 +25,18 @@ test("host.create_app builds Apps of the same Scene on single, parallel and a th
   const module = "../../packages/cli/src/test/executor-reversed.ts";
   const reversed = await stepped("reversed", { module, export: "Executor" });
   expect(reversed).toEqual({ ...single, executor: "test.reversed" });
+});
+
+test("host.create_app with an Executor address it cannot import fails with the address and why", async () => {
+  await openProject({ root: "/test/swarm-project/" });
+  const host = createInspectionClient(connect());
+  const module = new URL("/test/swarm-project/no-such-executor.ts", location.href).href;
+  const executor = { module: "no-such-executor.ts", export: "Executor" };
+  const error = await host
+    .call("host.create_app", { appId: "unexecuted", mode: "play", executor })
+    .catch((e: IcicleError) => e);
+  expect(error).toMatchObject({ kind: "icicle.method_failed" });
+  expect((error as IcicleError).message).toBe(
+    `Method "host.create_app" failed: executor/bad-address Cannot import the Executor "${module}#Executor": Failed to fetch dynamically imported module: ${module}. Export an ExecutorFactory, a function (ctx) => Executor, from the module under that name.`,
+  );
 });
