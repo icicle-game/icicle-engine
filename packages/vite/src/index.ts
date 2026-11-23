@@ -2,13 +2,22 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
+  type EndpointFile,
+  endpointFile,
   type ProjectManifest,
   parseProjectManifest,
   projectManifestFile,
 } from "@icicle-engine/core";
-import { type EnvironmentModuleNode, normalizePath, type Plugin, type Rolldown } from "vite";
+import {
+  type EnvironmentModuleNode,
+  normalizePath,
+  type Plugin,
+  type Rolldown,
+  type ViteDevServer,
+} from "vite";
 
 /** The Page Bridge's end of the HMR channel: its client object stays the same while it is connected. */
 type PageClient = { send(event: string, payload?: unknown): void };
@@ -58,7 +67,8 @@ function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolea
  * The icicle Vite plugin: cross-origin isolation headers, and the Relay that lets agents call the
  * dev server page's Apps at `POST /__icicle/rpc[/<appId>]` (without one, the latest App, or the
  * Host when there is none), list them at `GET /__icicle/apps`, and lets the page write files
- * under the Project root (the Vite root). A change to the code of the Project's Game module
+ * under the Project root (the Vite root). While the dev server of a Project runs, the Project's
+ * Endpoint File names the Relay and its Apps. A change to the code of the Project's Game module
  * reaches pages as the `icicle:game-changed` event instead of an update or reload. A production
  * build keeps the page, its Workers and its Games in one module graph (see `oneModuleGraph`),
  * and ships a Project's Game, Project Manifest and asset root with it.
@@ -68,8 +78,11 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
   let root = "";
   /** The Project being built, and the reference to its Game's chunk. */
   let project: { manifest: ProjectManifest; game: string } | undefined;
+  /** The Endpoint File of the Project the dev server serves. */
+  let endpoint: ReturnType<typeof endpointRecord> | undefined;
   return {
     name: "icicle",
+    closeServer: () => endpoint?.close(),
     // Ahead of Vite's own Worker and asset handling of `new URL(..., import.meta.url)`.
     enforce: "pre",
     config: ({ root = "", cacheDir, optimizeDeps }, { command }) => {
@@ -154,9 +167,11 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       const pending = new Map<number, { page: PageClient; done(reply: RpcReply): void }>();
       let next = 0;
 
+      if (manifestOf(root)) endpoint = endpointRecord(server, () => [...apps.keys()]);
       const forget = (page: PageClient) => {
         for (const [appId, owner] of apps) if (owner === page) apps.delete(appId);
         hosts.delete(page);
+        endpoint?.write();
       };
       server.ws.on(
         "icicle:apps",
@@ -167,6 +182,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
             apps.set(id, page);
           }
           if (announced.host) hosts.add(page);
+          endpoint?.write();
         },
       );
       server.ws.on("vite:client:disconnect", (_: unknown, page: PageClient) => {
@@ -251,6 +267,50 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         res.setHeader("Content-Type", "application/json");
         res.end(answer.response);
       });
+    },
+  };
+}
+
+/**
+ * The Endpoint File of the Project the dev server serves, naming its Relay and the Apps `apps()`
+ * lists: written once the server listens, and again on each `write()`, whole and in order. `close`
+ * removes it, unless another server of the Project has written its own since.
+ */
+function endpointRecord(server: ViteDevServer, apps: () => string[]) {
+  const root = server.config.root;
+  let url: string | undefined;
+  let writes = Promise.resolve();
+  const write = () => {
+    if (url === undefined) return;
+    const record: EndpointFile = { format: "icicle.endpoint@1", url, apps: apps() };
+    const bytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+    writes = writes
+      .then(() => writeInside(root, endpointFile, bytes))
+      .catch((e: Error) =>
+        server.config.logger.warn(`Cannot write the Endpoint File: ${e.message}`),
+      );
+  };
+  const http = server.httpServer;
+  http?.once("listening", () => {
+    const { address, port } = http.address() as AddressInfo;
+    const host =
+      address === "::" || address === "0.0.0.0"
+        ? "localhost"
+        : address.includes(":")
+          ? `[${address}]`
+          : address;
+    url = `http://${host}:${port}/__icicle/rpc`;
+    write();
+  });
+  return {
+    write,
+    async close() {
+      const ours = url;
+      url = undefined;
+      await writes;
+      const file = join(root, endpointFile);
+      const now = await readFile(file, "utf8").catch(() => "{}");
+      if (ours !== undefined && JSON.parse(now).url === ours) await rm(file, { force: true });
     },
   };
 }

@@ -129,6 +129,39 @@ test("with no App open, a request without appId goes to the page that hosts the 
   expect((await (await rpc("/__icicle/rpc")).json()).result).toBe("host");
 });
 
+test("the dev server of a Project keeps its Endpoint File: the Relay's url and the Apps open to it, latest last, until it closes", async () => {
+  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
+  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await serve();
+  const file = join(root, ".icicle", "endpoint.json");
+  const endpoint = async () => JSON.parse(await readFile(file, "utf8").catch(() => "null"));
+  const url = `${base}/__icicle/rpc`;
+  await expect.poll(endpoint).toEqual({ format: "icicle.endpoint@1", url, apps: [] });
+  await pageWithApps(["edit"]);
+  const play = await pageWithApps(["play"]);
+  await expect.poll(endpoint).toEqual({ format: "icicle.endpoint@1", url, apps: ["edit", "play"] });
+  play.ws.close();
+  await expect.poll(endpoint).toMatchObject({ apps: ["edit"] });
+  await server?.close();
+  server = undefined;
+  expect(await endpoint()).toBe(null);
+});
+
+test("a dev server that closes leaves the Endpoint File another server of the Project has written since", async () => {
+  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
+  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  const file = join(root, ".icicle", "endpoint.json");
+  const url = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}")).url;
+  await serve();
+  await expect.poll(url).toBe(`${base}/__icicle/rpc`);
+  const first = server as ViteDevServer;
+  server = undefined;
+  await serve();
+  await expect.poll(url).toBe(`${base}/__icicle/rpc`);
+  await first.close();
+  expect(await url()).toBe(`${base}/__icicle/rpc`);
+});
+
 test("a change to code the Project's Game module imports reaches pages as icicle:game-changed instead of a reload", async () => {
   await mkdir(join(root, "src"));
   await writeFile(join(root, "src", "game.ts"), 'import { n } from "./n.ts";\nexport default n;\n');
