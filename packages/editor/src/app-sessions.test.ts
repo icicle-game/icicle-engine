@@ -80,6 +80,7 @@ async function fakeHost() {
       appId,
       mode,
       game: "src/game.ts",
+      executor: "single",
       generation,
       status: "running",
       ...(lastError !== undefined && { lastError }),

@@ -3,6 +3,7 @@ import type { Effect } from "./inspection-method.ts";
 import {
   createInspectionClient,
   type HostApp,
+  type HostExecutor,
   IcicleError,
   type InspectionMethods,
   type OpenRpcDocument,
@@ -51,13 +52,20 @@ const hostApp = schema.raw<HostApp>({
     appId: { type: "string" },
     mode: { enum: ["edit", "play"] },
     game: { type: "string" },
+    executor: { type: "string" },
     generation: { type: "integer" },
     status: { enum: ["running", "paused"] },
     lastError: { type: "string" },
   },
-  required: ["appId", "mode", "game", "generation", "status"],
+  required: ["appId", "mode", "game", "executor", "generation", "status"],
 });
 const appId = schema.object({ appId: schema.string() });
+const executor = schema.optional(
+  schema.union(
+    schema.enum("auto", "single", "parallel"),
+    schema.object({ module: schema.string(), export: schema.string() }),
+  ) as Schema<HostExecutor>,
+);
 
 /** The standard Host Methods, with the Host's `handlers`. */
 export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
@@ -85,13 +93,14 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       hostMethod({
         id: "host.create_app",
         summary:
-          "Builds and starts an App from the Project's Game module, then loads `scene`, a Project path.",
+          "Builds and starts an App from the Project's Game module, then loads `scene`, a Project path. `executor` is auto, single, parallel, or {module, export}, a third-party ExecutorFactory whose module is a Project path.",
         effect: "control",
         params: schema.object({
           appId: schema.string(),
           mode: schema.enum("edit", "play"),
           scene: schema.optional(schema.string()),
           paused: schema.optional(schema.boolean()),
+          executor,
         }),
         result: hostApp,
         handle: createApp,
@@ -115,9 +124,9 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
       hostMethod({
         id: "host.rebuild_app",
         summary:
-          "Rebuilds an App from the current Game module and carries its World over as a Scene; on failure the old App keeps running and lastError says why.",
+          "Rebuilds an App from the current Game module and carries its World over as a Scene, on `executor` when given (as host.create_app takes it) and on the App's earlier one when not; on failure the old App keeps running and lastError says why.",
         effect: "control",
-        params: appId,
+        params: schema.object({ appId: schema.string(), executor }),
         result: hostApp,
         handle: rebuildApp,
       }),

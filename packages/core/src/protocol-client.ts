@@ -37,12 +37,19 @@ export interface InspectionMethods {
       mode: "edit" | "play";
       scene?: string | undefined;
       paused?: boolean | undefined;
+      executor?: HostExecutor | undefined;
     };
     result: HostApp;
   };
   "host.dispose_app": { params: { appId: string }; result: null };
-  /** Rebuilds the App from the current Game module with the same World; on failure the old App stays. */
-  "host.rebuild_app": { params: { appId: string }; result: HostApp };
+  /**
+   * Rebuilds the App from the current Game module with the same World, on `executor` when given;
+   * on failure the old App stays.
+   */
+  "host.rebuild_app": {
+    params: { appId: string; executor?: HostExecutor | undefined };
+    result: HostApp;
+  };
   "host.project": { params: Record<never, never>; result: ProjectManifest };
   // A real-time Driver adds the next three.
   "app.pause": { params: Record<never, never>; result: { frame: number } };
@@ -573,12 +580,24 @@ export interface RpcNotify {
   readonly error?: { readonly kind: string; readonly message: string };
 }
 
+/**
+ * The Executor a Host Method builds an App on: a built-in one, or a third-party ExecutorFactory's
+ * address, whose module is relative to the Project root.
+ */
+export type HostExecutor =
+  | "auto"
+  | "single"
+  | "parallel"
+  | { readonly module: string; readonly export: string };
+
 /** One of the Host's Apps, as `host.apps` lists it. */
 export interface HostApp {
   readonly appId: string;
   readonly mode: "edit" | "play";
   /** The Game module the App was built from. */
   readonly game: string;
+  /** The kind of the Executor the App runs, as `app.info` gives it. */
+  readonly executor: string;
   /** 0 when created; each successful rebuild adds 1. */
   readonly generation: number;
   /** Whether its Driver steps it or has paused it. */

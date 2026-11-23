@@ -66,6 +66,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
         appId: "main",
         mode: app.mode,
         game: project ? project.manifest.game : game,
+        executor: app.registryReport().executor.kind,
         generation: 0,
         status: paused ? "paused" : "running",
         ...(lastError && { lastError }),
