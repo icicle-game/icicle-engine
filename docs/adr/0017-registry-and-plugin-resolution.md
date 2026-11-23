@@ -6,7 +6,7 @@ id 的形式是 `<namespace>.<段>…`，例如 `icicle.Transform`、`icicle.tra
 
 同一个 Registry Entry 被多个 Plugin Override 时，按依赖关系决定谁说了算：**外层优先，平级冲突报错**。如果 Plugin A 直接或间接地依赖（`requires`）Plugin B，A 就在 B 的外层，A 的 Override 生效。两个互不依赖的 Plugin 对同一项做了不同的 Override，App 构建失败，报错里点出两个 Plugin，并说明解法：在依赖它们俩的外层（通常就是 Game）再声明一次，或者让其中一个依赖另一个。同一个 Plugin 出现在依赖树的多处、配置不同时，用的也是这条规则。App 选项（`createApp` 的参数）在所有 Plugin 的外层。新增同一个 id 两次总是报错，要改别人的东西只能 Override。所有 Override 都先记下来，等全部 Plugin 的 `build` 跑完后统一解析，所以结果与调用先后无关，只由依赖关系决定。
 
-Plugin 的生命周期分三段。`build(app, config)` 是同步的纯声明：只往 Registry 里登记，没有 World，也不能有副作用，因为 Task Pool 的每个 Worker 都要重跑一遍它（ADR-0007）。`start(ctx)` 是异步的，只在 App Thread 上、Registry 冻结之后按 Plugin 顺序逐个等待执行一次，用来拿外部资源（GPU 设备、Jolt 的 Wasm 模块），并读取解析后的 Registry 搭建自己的运行时结构。`dispose(ctx)` 按相反顺序释放。Plugin 的配置必须是 JSON 数据（不能有函数、类实例、typed array），构建时检查。这比 ADR-0007 要求的「可结构化克隆」更严：配置还要原样出现在 Registry Report 里，也要能从 CLI 传进来。要改行为，就替换一个 Registry Entry，而不是往配置里塞回调。
+Plugin 构建时先按顺序执行所有 `build(app, config)`，再按同一顺序执行可选的 `finish(app, config)`，最后解析 Override、冻结 Registry。两段同步执行，只能登记 Registry Entry，没有 World 或副作用。Task Pool 的每个 Worker 都重跑这两段（ADR-0007）。`finish` 可以通过 `app.added(kind)` 读取各 Plugin 已登记的条目，例如为每个含可动画字段的 Component 登记一个 System。`start(ctx)` 是异步的，只在 App Thread 上、Registry 冻结之后按 Plugin 顺序逐个等待执行一次，用来拿外部资源（GPU 设备、Jolt 的 Wasm 模块），并读取解析后的 Registry 搭建自己的运行时结构。`dispose(ctx)` 按相反顺序释放。Plugin 的配置必须是 JSON 数据（不能有函数、类实例、typed array），构建时检查。这比 ADR-0007 要求的「可结构化克隆」更严：配置还要原样出现在 Registry Report 里，也要能从 CLI 传进来。要改行为，就替换一个 Registry Entry，而不是往配置里塞回调。
 
 Host 和 Driver 在 Plugin 体系之外：它们持有 App，而不是 App 的内容，所以 Plugin 既不能替换它们，它们也不登记 Registry Entry。Host 只在 `start` 里以能力的形式出现在 `ctx` 上。Executor 是 App 选项，在 Plugin 解析之前就要确定。
 
@@ -19,13 +19,13 @@ Host 和 Driver 在 Plugin 体系之外：它们持有 App，而不是 App 的�
 - **任何对同一项的第二次 Override 都报错**：拒绝。Game 覆盖一个已经被第三方 Plugin 替换过的引擎 System 是正常需求；外层本来就知道内层的存在。
 - **每个子系统各有一套扩展 API**（`replaceSystem`、`addRenderFeature`、`registerShadingModel` 各管各的）：拒绝作为底层。命名、冲突规则和错误信息会各不相同，agent 要学 N 套。保留它们作为同一 Registry 之上的薄语法糖。
 - **运行中热插拔 Plugin**：拒绝，ADR-0001 已定构建后冻结。替代办法是用另一组 Plugin 重建 App，再用 Scene 把状态带过去（World Hash 在存读档后不变，ADR-0012）。
-- **Bevy 的 build / ready / finish / cleanup 四段**：简化为三段。`finish` 的用途（读到其他 Plugin 登记的内容）由「Override 统一解析后、`start` 读解析结果」覆盖；把有副作用的部分整个挪进 `start`，`build` 才能在 Worker 里安全重跑。
+- **只在 `start` 读取其他 Plugin 的登记**：`start` 读到的是冻结后的 Registry。按其他 Plugin 登记的内容生成 System，需要在冻结前的 `finish` 完成。
 - **配置里允许回调**：拒绝。Worker 拿不到闭包，Report 也展示不了；行为一律走可替换的 Registry Entry。
 
 ## Consequences
 
 - 在锚点、`replace`、`disable` 里引用一个不存在的 id 会让构建失败，报错带最接近的已注册 id 作为建议。暂不提供「对方存在才生效」的软锚点。
 - App 构建一次性收集全部问题，抛出一个带结构化条目（稳定的错误码、种类、id、涉及的 Plugin）的构建错误，agent 可以一次改完。
-- Registry Report 带结构 hash。Task Pool 的 Worker 重跑 `build` 后，除了核对调度结构 hash（ADR-0012），也核对这个 hash。
+- Registry Report 带结构 hash。Task Pool 的 Worker 重跑 `build` 和 `finish` 后，除了核对调度结构 hash（ADR-0012），也核对这个 hash。
 - 要用 Parallel Executor，App 的根 Plugin 必须以「模块说明符 + 导出名 + JSON 配置」给出；Worker 从根模块的 import 里拿到其余 Plugin，所以只有根需要可寻址。
 - 停用一个 System 时，它在线性顺序里留一个空位，经过它的先后约束仍然传递。停用一个 Render Feature 后，如果还有启用的 Render Feature 读它发布的 Published Resource，构建 Render Graph 时报错，点出双方。

@@ -553,3 +553,25 @@ test("a clip that is cut short, or has a Channel its Property Path cannot drive,
     'The clip ends before Channel "game.Lamp.power" does.',
   ]);
 });
+
+test.each([
+  { interpolation: "linear", times: [0, 2, 1], values: [0, 1, 2] },
+  { interpolation: "cubicSpline", times: [0, 1, 1], values: [0, 0, 0, 0, 1, 0, 0, 2, 0] },
+] as const)("a $interpolation Channel with unordered keyframes fails to load", async (channel) => {
+  const app = await started({
+    "unordered.clip": {
+      channels: [
+        { target: HIPS, path: "scale", times: [0], values: [1, 1, 1] },
+        { target: HIPS, path: "morphWeights", ...channel },
+      ],
+    },
+  });
+  const [handle] = (await load(app, "unordered.clip")) as [number];
+  app.step(0);
+
+  expect(app.assets.info(handle)).toMatchObject({
+    state: "failed",
+    error:
+      '"unordered.clip" Channel 1 ("morphWeights") must have finite, strictly increasing keyframe times.',
+  });
+});
