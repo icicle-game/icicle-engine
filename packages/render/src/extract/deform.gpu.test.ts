@@ -5,6 +5,7 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  encodeAnimationClip,
   InspectionPlugin,
   Joint,
   MorphWeights,
@@ -14,6 +15,7 @@ import {
   SkinnedMesh,
   serveInspection,
   Transform,
+  targetId,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
@@ -161,3 +163,136 @@ test("with two Views icicle.deform runs once a frame, and render.residency repor
   expect(geometry.regions).toEqual({ count: 2, vertices: 8, bytes: 8 * 11 * 4 });
   await app.dispose();
 });
+
+/**
+ * A Scene shaped as a glTF import is, with its square at x 100, outside the frustum: `skin` skins
+ * it to joint "Root", `morph` gives it the Morph Target that moves it to the origin.
+ */
+const puppetScene = (variant: "skin" | "morph") => {
+  const target = (name: string) => ({ player: null, id: targetId(name) });
+  const entities =
+    variant === "skin"
+      ? [
+          { id: "Skeleton", components: { "icicle.Skeleton": {} } },
+          {
+            id: "Root",
+            components: {
+              "icicle.Joint": { skeleton: "Skeleton", index: 0 },
+              "icicle.Transform": {},
+              "icicle.AnimationTarget": target("Root"),
+            },
+          },
+          {
+            id: "Body",
+            components: {
+              "icicle.MeshRenderer": { mesh: "icicle.mesh:square.mesh" },
+              "icicle.SkinnedMesh": { skeleton: "Skeleton" },
+              "icicle.Transform": {},
+              "icicle.AnimationTarget": target("Body"),
+            },
+          },
+        ]
+      : [
+          {
+            id: "Body",
+            components: {
+              "icicle.MeshRenderer": { mesh: "icicle.mesh:morphed.mesh" },
+              "icicle.MorphWeights": {},
+              "icicle.Transform": {},
+              "icicle.AnimationTarget": target("Body"),
+            },
+          },
+        ];
+  const used = new Set(entities.flatMap((e) => Object.keys(e.components)));
+  return JSON.stringify({
+    format: "icicle.scene@1",
+    components: Object.fromEntries([...used].map((id) => [id, 1])),
+    entities,
+  });
+};
+
+/** Moves joint "Root" 100 m along -X, and turns Morph Target 0 of "Body" up to 1, over 1 s. */
+const pull = encodeAnimationClip({
+  channels: [
+    {
+      target: targetId("Root"),
+      path: "translation",
+      times: [0, 1],
+      values: [0, 0, 0, -100, 0, 0],
+    },
+    { target: targetId("Body"), path: "morphWeights", times: [0, 1], values: [0, 1] },
+  ],
+});
+
+test.each(["skin", "morph"] as const)(
+  "in Edit Mode, animation.preview of one of two Scene Instances deforms only its %s on the GPU after a Step, and clearing puts it back",
+  async (variant) => {
+    const Puppets = definePlugin({
+      name: "acme",
+      requires: [ForwardPlusPlugin],
+      build(app) {
+        const files = {
+          "square.mesh": encodeBakedMesh(square),
+          "morphed.mesh": encodeBakedMesh(morphed),
+          "grey.material.json": JSON.stringify({
+            shadingModel: "icicle.pbr@1",
+            params: { emissiveFactor: [1, 1, 1] },
+          }),
+          "puppet.scene.json": puppetScene(variant),
+          "pull.clip": pull,
+        };
+        app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
+      },
+    });
+    const app: App = createApp({
+      plugins: [InspectionPlugin, Puppets],
+      mode: "edit",
+      host: {
+        sharedMemory: false,
+        threads: false,
+        canBlock: false,
+        coreBudget: 1,
+        gpu: navigator.gpu,
+        writeImage: async () => {},
+      },
+      configure: { "icicle.render": { width: 8, height: 8 } },
+    });
+    await app.start();
+    const client = createInspectionClient(serveInspection(app));
+    const instance = { "icicle.SceneInstance": { scene: "icicle.scene:puppet.scene.json" } };
+    await client.call("world.apply", {
+      ops: [
+        // In front of "b", so a pose of both would pick "a".
+        {
+          op: "spawn",
+          sceneId: "a",
+          components: { ...instance, "icicle.Transform": { translation: [0, 0, 1] } },
+        },
+        { op: "spawn", sceneId: "b", components: instance },
+      ],
+    });
+    app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+    await client.call("asset.load", { ref: "icicle.animationClip:pull.clip" });
+    await app.assets.settled();
+    app.step(0);
+    await client.call("render.ready", {});
+    const hash = await client.call("world.hash", {});
+    expect(await client.call("render.pick", { x: 4, y: 4 })).toBeNull();
+
+    const clip = "icicle.animationClip:pull.clip";
+    expect(await client.call("animation.preview", { entity: "b", clip, time: 1 })).toEqual({
+      time: 1,
+      duration: 1,
+    });
+    app.step(0);
+    await client.call("render.ready", {});
+    expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({ sceneId: "b/Body" });
+    expect(await client.call("world.hash", {})).toEqual(hash);
+
+    await client.call("animation.clear_preview", {});
+    app.step(0);
+    await client.call("render.ready", {});
+    expect(await client.call("render.pick", { x: 4, y: 4 })).toBeNull();
+    await app.dispose();
+  },
+);
