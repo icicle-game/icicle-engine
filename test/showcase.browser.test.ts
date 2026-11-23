@@ -30,7 +30,13 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
   expect(status).toMatch(/^Running: frame \d+, 7 instances, 1 sprites\.$/);
   expect(info).toEqual({
     code: 0,
-    out: { mode: "play", host: "browser", executor: "parallel", paused: false },
+    out: {
+      mode: "play",
+      host: "browser",
+      executor: "parallel",
+      threads: expect.any(Number),
+      paused: false,
+    },
   });
   expect(pause.code).toBe(0);
   expect(mutate).toMatchObject({ code: 0, out: { sceneId: "mascot" } });

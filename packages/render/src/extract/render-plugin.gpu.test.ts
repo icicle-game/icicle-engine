@@ -159,6 +159,58 @@ test("a paused App's screenshot re-renders the last completed Step: twice the sa
   await app.dispose();
 });
 
+test("render.screenshot of a View writes only its viewport, named after the View by default", async () => {
+  const { app, written, client } = await start();
+  const camera = app.world.spawn(...camera3d({ path: "acme.path", viewport: [0.25, 0, 0.5, 1] }));
+  app.step(1 / 60);
+  const frame = app.world.resource(Time).frame;
+  const view = `camera-${camera}`;
+
+  const shot = await client.call("render.screenshot", { view });
+
+  const name = `frame-${frame}-${view}`;
+  expect(shot).toMatchObject({
+    name,
+    view,
+    path: `.icicle/out/${name}.png`,
+    width: 2,
+    height: 2,
+    likelyBlank: false,
+  });
+  // The window's left half is lit, so the viewport from x = 1 shows one lit column, one dark.
+  const lit = [Math.round((frame / 10) * 255), 128, 0, 255];
+  const dark = [0, 0, 0, 0];
+  expect([...(written.get(shot.path)?.data ?? [])]).toEqual([...lit, ...dark, ...lit, ...dark]);
+  await expect(client.call("render.screenshot", { view: "camera-99" })).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "view",
+    candidates: [view],
+  });
+  await app.dispose();
+});
+
+test("a Camera renders to an image the size of the window, and render.screenshot of its View reads that image", async () => {
+  const { app, written, client } = await start();
+  const onImage = app.world.spawn(...camera3d({ path: "acme.path", target: "image", image: 7 }));
+  app.step(1 / 60);
+  const frame = app.world.resource(Time).frame;
+  const view = `camera-${onImage}`;
+  const { views } = await client.call("render.view_info", {});
+  expect(views.map((v) => [v.id, v.target, v.viewport])).toEqual([[view, "image", [0, 0, 4, 2]]]);
+
+  const image = await client.call("render.screenshot", { view });
+  const window = await client.call("render.screenshot", {});
+
+  expect(image).toMatchObject({ view, width: 4, height: 2 });
+  // The View fills the left half of the image; no View renders to the window.
+  const lit = [Math.round((frame / 10) * 255), 128, 0, 255];
+  const dark = [0, 0, 0, 0];
+  const row = [...lit, ...lit, ...dark, ...dark];
+  expect([...(written.get(image.path)?.data ?? [])]).toEqual([...row, ...row]);
+  expect(window).toMatchObject({ view: "window", likelyBlank: true, meanColor: dark });
+  await app.dispose();
+});
+
 test("render.pick reads the Pick ID under a pixel of the topmost View there: Instance Pool slot, or Sprite Pool slot with the high bit", async () => {
   const { app, client } = await start();
   const { world } = app;
@@ -191,6 +243,41 @@ test("render.pick reads the Pick ID under a pixel of the topmost View there: Ins
   expect(await client.call("render.pick", { x: 3, y: 1 })).toBeNull();
   await expect(client.call("render.pick", { x: 4, y: 0 })).rejects.toMatchObject({
     kind: "icicle.invalid_params",
+  });
+  await app.dispose();
+});
+
+test("render.pick with a View picks only in that View, at a pixel of its target", async () => {
+  const { app, client } = await start();
+  const { world } = app;
+  const below = world.spawn(...camera3d({ path: "acme.path" }));
+  const above = world.spawn(...camera3d({ path: "acme.path", order: 1 }));
+  const onImage = world.spawn(
+    ...camera3d({ path: "acme.path", target: "image", image: 7, viewport: [0, 0, 0.5, 1] }),
+  );
+  const crate = world.spawn([SceneId, "crate"]);
+  const hero = world.spawn([SceneId, "hero"]);
+  const instances = new InstancePool();
+  instances.allocate(crate, 1);
+  world.insertResource(MeshExtract, { instances } as MeshExtractTarget);
+  world.insertResource(SpritePool, {
+    entityOf: (slot) => (slot === 0 ? hero : undefined),
+  } as SpritePool);
+  ids.set(`camera-${below}`, 1);
+  ids.set(`camera-${above}`, 0x80000001);
+  ids.set(`camera-${onImage}`, 1);
+  app.step(1 / 60);
+
+  const pick = (x: number, view?: string) =>
+    client.call("render.pick", { x, y: 1, ...(view && { view }) });
+  expect(await pick(1)).toEqual({ entity: hero, sceneId: "hero" });
+  expect(await pick(1, `camera-${below}`)).toEqual({ entity: crate, sceneId: "crate" });
+  expect(await pick(1, `camera-${onImage}`)).toEqual({ entity: crate, sceneId: "crate" });
+  // Past the image View's viewport, though inside its image.
+  expect(await pick(3, `camera-${onImage}`)).toBeNull();
+  await expect(pick(0, "camera-99")).rejects.toMatchObject({
+    kind: "icicle.unknown_name",
+    path: "view",
   });
   await app.dispose();
 });

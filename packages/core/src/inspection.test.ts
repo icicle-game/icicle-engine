@@ -8,7 +8,7 @@ import {
   serveInspection,
 } from "./inspection.ts";
 import { MessageKind, message } from "./message.ts";
-import { definePlugin, type PluginRef } from "./plugin.ts";
+import { definePlugin, importPlugin, type PluginRef } from "./plugin.ts";
 import { createInspectionClient, IcicleError, type InspectionClient } from "./protocol-client.ts";
 import type { AppBuildError } from "./registry.ts";
 import { Update } from "./schedule.ts";
@@ -127,8 +127,13 @@ test("app.info reports whether the App was built in Edit Mode or Play Mode", asy
   expect(await createInspectionClient(serveInspection(app)).call("app.info")).toEqual({
     mode: "edit",
     executor: "single",
+    threads: 1,
   });
-  expect(await connect().client.call("app.info")).toEqual({ mode: "play", executor: "single" });
+  expect(await connect().client.call("app.info")).toEqual({
+    mode: "play",
+    executor: "single",
+    threads: 1,
+  });
 });
 
 test("app.info names the Executor the App runs on, as built", async () => {
@@ -143,6 +148,33 @@ test("app.info names the Executor the App runs on, as built", async () => {
   expect(await connect().client.call("app.info")).toMatchObject({ executor: "single" });
 });
 
+test("app.info reports the threads Systems run on: the Task Pool Workers of the Parallel Executor, else one", async () => {
+  const threaded = {
+    sharedMemory: true,
+    threads: true,
+    canBlock: true,
+    coreBudget: 8,
+    // A Worker that never answers: this App is never started.
+    spawnTaskWorker: () => ({ postMessage() {}, onMessage() {}, terminate() {} }),
+  };
+  const inspection = await importPlugin({
+    module: new URL("./inspection.ts", import.meta.url).href,
+    export: "InspectionPlugin",
+  });
+  const parallel = createApp({ plugins: [inspection], host: threaded, workers: 3 });
+  expect(await createInspectionClient(serveInspection(parallel)).call("app.info")).toEqual({
+    mode: "play",
+    executor: "parallel",
+    threads: 3,
+  });
+  await parallel.dispose();
+  expect(await connect().client.call("app.info")).toEqual({
+    mode: "play",
+    executor: "single",
+    threads: 1,
+  });
+});
+
 test("app.info names the Host the App runs on", async () => {
   const host = { sharedMemory: false, threads: false, canBlock: false, coreBudget: 1 };
   const app = createApp({ plugins: [InspectionPlugin], host: { ...host, name: "browser" } });
@@ -150,6 +182,7 @@ test("app.info names the Host the App runs on", async () => {
     mode: "play",
     host: "browser",
     executor: "single",
+    threads: 1,
   });
 });
 

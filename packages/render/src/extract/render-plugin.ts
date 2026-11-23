@@ -18,8 +18,10 @@ import {
   type ObjectResource,
   objectResource,
   type Plugin,
+  query,
   Render,
   ResourceKind,
+  read,
   SceneId,
   schema,
   system,
@@ -42,10 +44,11 @@ import {
 import { compositeFeature } from "../features/composite.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable } from "../textures/texture-table.ts";
-import type { CameraView } from "./camera.ts";
+import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
 import { highlight } from "./highlight.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
+import { pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import { SpritePool } from "./sprites.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
@@ -102,6 +105,8 @@ export interface Renderer {
   readonly paths: Map<string, RenderPath>;
   /** The texture the window Views render to in the coming frame. */
   window(): GPUTexture;
+  /** The texture Views onto the image with Texture Handle `handle` render to. */
+  image(handle: number): GPUTexture;
   /** The window size `render.set_window_size` asked for, until the next frame takes it. */
   resize: WindowSize | undefined;
   /** The last rendered Step's Views as RenderViews holds them, onto the window texture `target`. */
@@ -170,11 +175,17 @@ export const Renderer: ObjectResource<Renderer> = objectResource<Renderer>("icic
   state: false,
 });
 
-/** Hands the View list this frame's window texture and the Render Paths as they are now. */
+const cameras = query([read(Camera)]);
+
+/** Hands the View list this frame's window texture, the Cameras' images and the Render Paths as they are now. */
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
   if (!renderer || !views || renderer.rebuilding) return;
-  views.targets = { window: renderer.window(), paths: [...renderer.paths.values()] };
+  const images = new Map<number, GPUTexture>();
+  world.query(cameras).forEach(({ target, image }) => {
+    if (target === "image") images.set(image, renderer.image(image));
+  });
+  views.targets = { window: renderer.window(), images, paths: [...renderer.paths.values()] };
 });
 
 const renderFrame = system(
@@ -269,9 +280,29 @@ async function capture(renderer: Renderer, pick?: Renderer["pick"]): Promise<GPU
   }
 }
 
-/** Copies an 8-bit RGBA texture to the CPU, rows top to bottom without padding. */
-async function readPixels({ device }: GpuSession, texture: GPUTexture): Promise<Uint8Array> {
-  const { width, height } = texture;
+/** The last Step's View `id`, as `render.view_info` lists it. */
+function viewOf(renderer: Renderer, id: string): CameraView {
+  lastTarget(renderer);
+  const view = renderer.views.find((v) => v.id === id);
+  if (!view) {
+    throw new IcicleError("icicle.unknown_name", `The last frame has no View "${id}".`, {
+      path: "view",
+      candidates: closest(
+        id,
+        renderer.views.map((v) => v.id),
+      ),
+      hint: "render.view_info lists the Views.",
+    });
+  }
+  return view;
+}
+
+/** Copies an 8-bit RGBA texture's `[x, y, width, height]` region to the CPU, rows top to bottom without padding. */
+async function readPixels(
+  { device }: GpuSession,
+  texture: GPUTexture,
+  [x, y, width, height]: readonly [number, number, number, number],
+): Promise<Uint8Array> {
   const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
   const buffer = device.createBuffer({
     label: "screenshot readback",
@@ -279,7 +310,10 @@ async function readPixels({ device }: GpuSession, texture: GPUTexture): Promise<
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   const encoder = device.createCommandEncoder();
-  encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [width, height]);
+  encoder.copyTextureToBuffer({ texture, origin: [x, y] }, { buffer, bytesPerRow }, [
+    width,
+    height,
+  ]);
   device.queue.submit([encoder.finish()]);
   await mapped(buffer);
   const padded = new Uint8Array(buffer.getMappedRange());
@@ -330,20 +364,35 @@ export interface Screenshot {
   readonly stale?: true | undefined;
   /** What to do to see the World as it is now; given with `stale`. */
   readonly hint?: string | undefined;
+  /** With `inline: "preview"`: the image scaled down to fit `previewSize`, as a base64 PNG. */
+  readonly preview?:
+    | { readonly width: number; readonly height: number; readonly base64: string }
+    | undefined;
 }
 
-type ScreenshotParams = { name?: string | undefined; path?: string | undefined };
+type ScreenshotParams = {
+  name?: string | undefined;
+  path?: string | undefined;
+  view?: string | undefined;
+  inline?: "preview" | undefined;
+};
+
+const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: previewSize });
 
 const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
   id: "render.screenshot",
   summary:
-    "Writes the last completed Step's frame as a PNG file and returns its path and pixel statistics. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.",
+    'Writes the last completed Step\'s frame as a PNG file and returns its path and pixel statistics: the whole window, or with view, the viewport of that View, whether it renders to the window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
   effect: "read",
   params: schema.object({
-    /** `frame-<frame>` by default. */
+    /** `frame-<frame>`, or `frame-<frame>-<view>` with a view, by default. */
     name: schema.optional(schema.string()),
     /** The file to write; `.icicle/out/<name>.png` by default. */
     path: schema.optional(schema.string()),
+    /** The id of a View `render.view_info` lists; the whole window by default. */
+    view: schema.optional(schema.string()),
+    /** `preview` also returns the image, scaled down, in the result. */
+    inline: schema.optional(schema.literal("preview")),
   }),
   result: schema.object({
     name: schema.string(),
@@ -360,6 +409,9 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     ),
     stale: schema.optional(schema.literal(true)),
     hint: schema.optional(schema.string()),
+    preview: schema.optional(
+      schema.object({ width: previewSide, height: previewSide, base64: schema.string() }),
+    ),
   }),
   async handle(params, app) {
     const renderer = rendererOf(app);
@@ -369,11 +421,15 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     }
     // Time counts the Step once it ends, so this is the Step that rendered the frame.
     const { frame } = app.world.resource(Time);
-    const texture = await capture(renderer);
-    const { width, height } = texture;
-    const data = await readPixels(renderer.session, texture);
-    texture.destroy();
-    const name = params.name ?? `frame-${frame}`;
+    const view = params.view === undefined ? undefined : viewOf(renderer, params.view);
+    const window = await capture(renderer);
+    // A View onto an image renders into that image's texture, which the capture renders again too.
+    const texture = view && view.target !== renderer.target ? view.target : window;
+    const region = view?.viewport ?? ([0, 0, window.width, window.height] as const);
+    const [, , width, height] = region;
+    const data = await readPixels(renderer.session, texture, region);
+    window.destroy();
+    const name = params.name ?? (view ? `frame-${frame}-${view.id}` : `frame-${frame}`);
     const path = params.path ?? `.icicle/out/${name}.png`;
     await host.writeImage(path, { width, height, data });
     const pixels = width * height;
@@ -389,7 +445,7 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     return {
       name,
       frame,
-      view: "window",
+      view: view?.id ?? "window",
       path,
       width,
       height,
@@ -398,9 +454,15 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       meanColor,
       ...(failed.length > 0 && { failedPipelines: Object.fromEntries(failed) }),
       ...lag(app, renderer),
+      ...(params.inline === "preview" && { preview: await preview({ width, height, data }) }),
     };
   },
 });
+
+async function preview(image: Rgba): Promise<NonNullable<Screenshot["preview"]>> {
+  const small = shrink(image);
+  return { width: small.width, height: small.height, base64: await pngBase64(small) };
+}
 
 /** The Entity a Pick ID points to, and its Scene Id if it has one. */
 export interface Picked {
@@ -430,12 +492,19 @@ function pickedEntity(world: World, id: number): Picked | null {
 
 type Pick = Picked | StalePick | null;
 
-const pick: InspectionMethod<{ x: number; y: number }, Pick> = inspectionMethod({
+type PickParams = { x: number; y: number; view?: string | undefined };
+
+const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
   id: "render.pick",
   summary:
-    "The Entity drawn at window pixel (x, y) in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
+    "The Entity drawn at window pixel (x, y) in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
   effect: "read",
-  params: schema.object({ x: schema.integer(), y: schema.integer() }),
+  params: schema.object({
+    x: schema.integer(),
+    y: schema.integer(),
+    /** The id of a View `render.view_info` lists; every window View by default. */
+    view: schema.optional(schema.string()),
+  }),
   result: schema.union(
     schema.object({ entity: schema.integer(), sceneId: schema.optional(schema.string()) }),
     schema.object({
@@ -454,8 +523,9 @@ const pick: InspectionMethod<{ x: number; y: number }, Pick> = inspectionMethod(
   },
 });
 
-async function pickAt(app: App, renderer: Renderer, { x, y }: { x: number; y: number }) {
-  const target = lastTarget(renderer);
+async function pickAt(app: App, renderer: Renderer, { x, y, view }: PickParams) {
+  const only = view === undefined ? undefined : viewOf(renderer, view);
+  const target = only?.target ?? lastTarget(renderer);
   for (const [key, value, size] of [
     ["x", x, target.width],
     ["y", y, target.height],
@@ -469,6 +539,7 @@ async function pickAt(app: App, renderer: Renderer, { x, y }: { x: number; y: nu
     }
   }
   const texels = renderer.views
+    .filter((v) => only === undefined || v === only)
     .filter(
       ({ target: t, viewport: [vx, vy, vw, vh], path }) =>
         t === target &&
@@ -681,7 +752,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           disable: features.filter((f) => !f.enabled).map((f) => f.id),
         });
       };
-      // shortcut: a 1-pixel render-target group, as no Camera renders to an image yet; size it once one does.
+      // shortcut: a 1-pixel render-target group, as image Views render to textures of their own; size it once Materials sample images.
       const pages = new TexturePages(session, {
         renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
         bindGroup: 1,
@@ -695,6 +766,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           usage,
         });
       let own = presented ? undefined : texture();
+      const images = new Map<number, GPUTexture>();
       const opened: Renderer = {
         host,
         session,
@@ -723,6 +795,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
             own = texture();
           }
           return own ?? (presented as GPUCanvasContext).getCurrentTexture();
+        },
+        image(handle) {
+          // shortcut: an image is made the window's size and never sampled; give images their own size once Materials sample them.
+          if (!images.has(handle)) images.set(handle, texture());
+          return images.get(handle) as GPUTexture;
         },
         resize: undefined,
         // A View Override changes RenderViews between Steps, and a capture must render that.
@@ -790,7 +867,7 @@ const lostDevices = new WeakSet<GPUDevice>();
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "render.screenshot": { params: ScreenshotParams; result: Screenshot };
-    "render.pick": { params: { x: number; y: number }; result: Pick };
+    "render.pick": { params: PickParams; result: Pick };
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.get_path": { params: { id: string }; result: PathParams };

@@ -29,7 +29,7 @@ test("a client's endpoint answers Host Methods itself and passes every other met
     appId: "edit",
   });
   expect(await client.call("host.apps")).toContainEqual(expect.objectContaining({ appId: "edit" }));
-  expect(await client.call("app.info")).toEqual({ mode: "play", executor: "single" });
+  expect(await client.call("app.info")).toEqual({ mode: "play", executor: "single", threads: 1 });
 });
 
 test("rpc.discover lists the Host Methods among the App's", async () => {
@@ -52,7 +52,7 @@ test("a batch mixing Host Methods and App methods answers each in order", async 
   ];
   expect(JSON.parse((await send(JSON.stringify(batch))) as string)).toEqual([
     { jsonrpc: "2.0", id: 1, result: expect.objectContaining({ appId: "b" }) },
-    { jsonrpc: "2.0", id: 2, result: { mode: "play", executor: "single" } },
+    { jsonrpc: "2.0", id: 2, result: { mode: "play", executor: "single", threads: 1 } },
   ]);
   expect(created).toContainEqual(expect.objectContaining({ appId: "c" }));
 });
