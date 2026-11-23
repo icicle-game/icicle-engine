@@ -364,6 +364,43 @@ test("settled waits for the Assets a loading Asset depends on, and theirs", asyn
   expect(assets.get(1)).toEqual([2]);
 });
 
+test("a release takes effect at the start of the next Step and writes a released event", async () => {
+  const { app, assets, events } = await appWith(memoryAssetSource("game.files", { "a.txt": "a" }));
+  const a = assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+
+  assets.release("game.text:a.txt");
+  expect(assets.info(a)).toMatchObject({ state: "ready", generation: 2, pending: true });
+  expect(assets.get(a)).toBe("a");
+
+  app.step(0);
+  expect(assets.info(a)).toEqual({
+    ref: "game.text:a.txt",
+    state: "released",
+    generation: 2,
+    pending: false,
+  });
+  expect(assets.get(a)).toBeUndefined();
+  expect(events).toEqual(["loaded 1", "released 1"]);
+});
+
+test("releasing an Asset again, before or after the release takes effect, changes nothing", async () => {
+  const { app, assets, events } = await appWith(memoryAssetSource("game.files", { "a.txt": "a" }));
+  const a = assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+
+  assets.release("game.text:a.txt");
+  assets.release("game.text:a.txt");
+  expect(assets.info(a).generation).toBe(2);
+  app.step(0);
+  assets.release("game.text:a.txt");
+  app.step(0);
+  expect(assets.info(a)).toMatchObject({ state: "released", generation: 2, pending: false });
+  expect(events).toEqual(["loaded 1", "released 1"]);
+});
+
 test("release drops the data but keeps the Handle for the next load", async () => {
   const { app, assets } = await appWith(memoryAssetSource("game.files", { "a.txt": "a" }));
   const a = assets.load("game.text:a.txt");
@@ -371,6 +408,7 @@ test("release drops the data but keeps the Handle for the next load", async () =
   app.step(0);
 
   assets.release("game.text:a.txt");
+  app.step(0);
   expect(assets.info(a).state).toBe("released");
   expect(assets.get(a)).toBeUndefined();
 
@@ -380,14 +418,45 @@ test("release drops the data but keeps the Handle for the next load", async () =
   expect(assets.get(a)).toBe("a");
 });
 
-test("a release cancels a load still in flight", async () => {
+test("a release cancels a load still in flight, dropping its late result and writing one released event", async () => {
   const { app, assets, events } = await appWith(slow({ "a.txt": "a" }, { "a.txt": 5 }));
   const a = assets.load("game.text:a.txt");
   assets.release("game.text:a.txt");
+  app.step(0);
+  expect(assets.info(a)).toMatchObject({ state: "released", pending: false });
   await assets.settled();
   app.step(0);
   expect(assets.info(a).state).toBe("released");
-  expect(events).toEqual([]);
+  expect(assets.get(a)).toBeUndefined();
+  expect(events).toEqual(["released 1"]);
+});
+
+test("a load before a pending release takes effect undoes it: same Handle and data, no event", async () => {
+  const { app, assets, events } = await appWith(memoryAssetSource("game.files", { "a.txt": "a" }));
+  const a = assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+  const data = assets.get(a);
+
+  assets.release("game.text:a.txt");
+  expect(assets.load("game.text:a.txt")).toBe(a);
+  expect(assets.info(a)).toMatchObject({ state: "ready", pending: false });
+  await assets.settled();
+  app.step(0);
+  expect(assets.info(a)).toMatchObject({ state: "ready", pending: false });
+  expect(assets.get(a)).toBe(data);
+  expect(events).toEqual(["loaded 1"]);
+});
+
+test("a load undoing a release of a load in flight lets that load take effect", async () => {
+  const { app, assets, events } = await appWith(slow({ "a.txt": "a" }, { "a.txt": 5 }));
+  const a = assets.load("game.text:a.txt");
+  assets.release("game.text:a.txt");
+  assets.load("game.text:a.txt");
+  await assets.settled();
+  app.step(0);
+  expect(assets.get(a)).toBe("a");
+  expect(events).toEqual(["loaded 1"]);
 });
 
 test("reread decodes a ready Asset's source again without changing the Asset or writing an event", async () => {

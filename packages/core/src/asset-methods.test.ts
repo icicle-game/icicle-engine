@@ -69,6 +69,7 @@ test("rpc.discover describes the asset methods", async () => {
                         "loaded",
                         "failed",
                         "reloaded",
+                        "released",
                       ],
                     },
                     "generation": {
@@ -99,7 +100,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Reads, from a cursor, each load that took effect: the Asset, the generation of the request, and whether it loaded, failed or reloaded.",
+        "summary": "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -385,6 +386,41 @@ test("rpc.discover describes the asset methods", async () => {
         "x-icicle-plugin": "icicle.inspection",
       },
       {
+        "name": "asset.release",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "type": "integer",
+              },
+              "handle": {
+                "type": "integer",
+              },
+            },
+            "required": [
+              "handle",
+              "generation",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.reload",
         "paramStructure": "by-name",
         "params": [
@@ -532,6 +568,44 @@ test("asset.load requests an Asset once; loading it again changes nothing", asyn
     generation: 1,
   });
   expect(await fail("asset.load", { ref: "game.nope:a.txt" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ref",
+  });
+});
+
+test("asset.release drops an Asset's data at the start of a Step, and asset.changes lists the release", async () => {
+  const { app, client } = await connect({ "a.txt": "hi" });
+  await client.call("asset.load", { ref: "game.text:a.txt" });
+  await app.assets.settled();
+  app.step(0);
+
+  expect(await client.call("asset.release", { ref: "game.text:./a.txt" })).toEqual({
+    handle: 1,
+    generation: 2,
+  });
+  expect(await client.call("asset.info", { ref: "game.text:a.txt" })).toMatchObject({
+    state: "ready",
+    generation: 2,
+    pending: true,
+  });
+  app.step(0);
+  expect(app.assets.get(1)).toBeUndefined();
+  expect(await client.call("asset.changes", { since: 1 })).toEqual({
+    events: [{ ref: "game.text:a.txt", handle: 1, generation: 2, event: "released" }],
+    cursor: 2,
+  });
+});
+
+test("asset.release fails with icicle.invalid_params for a reference no Asset has", async () => {
+  const { client, fail } = await connect({ "a.txt": "hi" });
+  await client.call("asset.load", { ref: "game.text:a.txt" });
+  expect(await fail("asset.release", { ref: "game.text:b.txt" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ref",
+    message: 'Invalid params: "ref" names no requested Asset.',
+    candidates: ["game.text:a.txt"],
+  });
+  expect(await fail("asset.release", { ref: "game.nope:a.txt" })).toMatchObject({
     kind: "icicle.invalid_params",
     path: "ref",
   });

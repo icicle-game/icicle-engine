@@ -190,12 +190,12 @@ export interface InspectionMethods {
     /** From the start by default. */
     params: { since?: number | undefined };
     result: {
-      /** Each load that took effect, in order: `generation` is the request's. */
+      /** Each load or release that took effect, in order: `generation` is the request's. */
       events: {
         ref: string;
         handle: number;
         generation: number;
-        event: "loaded" | "failed" | "reloaded";
+        event: "loaded" | "failed" | "reloaded" | "released";
         error?: string | undefined;
       }[];
       cursor: number;
@@ -251,6 +251,12 @@ export interface InspectionMethods {
   "asset.reload": {
     params: { ref: string };
     /** `generation` is the request's, which asset.info and asset.changes report once it takes effect. */
+    result: { handle: number; generation: number };
+  };
+  "asset.release": {
+    /** A requested Asset's reference string. */
+    params: { ref: string };
+    /** `generation` is the release's, which asset.changes reports once it takes effect. */
     result: { handle: number; generation: number };
   };
   "asset.write": {

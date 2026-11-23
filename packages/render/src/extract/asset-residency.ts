@@ -114,6 +114,8 @@ class Residency implements AssetResidency {
   apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void {
     const { assets, pages, textures } = this.#options;
     for (const { asset, event } of events) {
+      // shortcut: a released Asset keeps its GPU storage and placement; return them when Release must free memory.
+      if (event === "released") continue;
       const { ref } = assets.info(asset);
       const failed = event === "failed";
       const data = assets.get(asset);

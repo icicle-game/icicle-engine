@@ -146,7 +146,10 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
       const shown = file.value;
       if (!shown) return;
       const states = new Map(
-        events.map((e) => [e.ref, e.event === "failed" ? ("failed" as const) : ("ready" as const)]),
+        events.map((e) => [
+          e.ref,
+          e.event === "loaded" || e.event === "reloaded" ? ("ready" as const) : e.event,
+        ]),
       );
       if (!shown.assets.some((a) => states.has(`${a.kind}:${a.path}`))) return;
       file.value = {
