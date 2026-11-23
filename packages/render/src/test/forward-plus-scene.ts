@@ -198,7 +198,7 @@ export async function forwardPlusScene(
         material,
         flags: 0,
         deformVertexBase: resident.vertexBase,
-        staticVertexBase: resident.vertexBase,
+        staticVertexBase: resident.staticVertexBase,
         instanceData: 0,
       });
     },

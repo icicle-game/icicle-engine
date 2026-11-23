@@ -26,8 +26,10 @@ export interface MeshData {
 
 /** Where a Mesh lives in the Geometry Pool. */
 export interface GeometryMesh {
-  /** Index of the Mesh's vertex 0 in every vertex stream. */
+  /** Index of the Mesh's vertex 0 in the streams a Deformer may rewrite: positions, normals and tangents, Outline Normals. */
   readonly vertexBase: number;
+  /** Index of the Mesh's vertex 0 in the streams that never change: UV and vertex color. */
+  readonly staticVertexBase: number;
   /** Local bounding sphere: center xyz, radius. */
   readonly bounds: readonly number[];
   /** Local axis-aligned bounding box: min xyz, max xyz. */
@@ -36,8 +38,16 @@ export interface GeometryMesh {
   readonly sections: readonly { readonly firstCluster: number; readonly clusterCount: number }[];
 }
 
-/** What Meshes take room in, counted in vertices, Clusters, Cluster vertex slots and words of Cluster triangles. */
-type Counter = "vertices" | "clusters" | "slots" | "triangleWords";
+/** An exclusive region: vertices of the streams a Deformer rewrites that one instance owns. */
+export interface GeometryRegion {
+  readonly vertexBase: number;
+}
+
+/**
+ * What Meshes take room in, counted in vertices of the streams a Deformer may rewrite, vertices of
+ * the static streams, Clusters, Cluster vertex slots and words of Cluster triangles.
+ */
+type Counter = "vertices" | "staticVertices" | "clusters" | "slots" | "triangleWords";
 
 /** How much of one of the Geometry Pool's streams is in use and made, and its largest free run. */
 export interface GeometryStreamStats {
@@ -50,8 +60,16 @@ export interface GeometryStreamStats {
 export interface GeometryPoolStats {
   readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
   readonly streams: Readonly<Record<Counter, GeometryStreamStats>>;
+  /** The exclusive regions: how many, their vertices together, and the bytes those take. */
+  readonly regions: { readonly count: number; readonly vertices: number; readonly bytes: number };
 }
-const counters: readonly Counter[] = ["vertices", "clusters", "slots", "triangleWords"];
+const counters: readonly Counter[] = [
+  "vertices",
+  "staticVertices",
+  "clusters",
+  "slots",
+  "triangleWords",
+];
 interface Range {
   at: number;
   count: number;
@@ -62,19 +80,29 @@ const streams: readonly { readonly counter: Counter; readonly words: number }[] 
   { counter: "vertices", words: 3 }, // positions
   { counter: "vertices", words: 7 }, // normals and tangents
   { counter: "vertices", words: 1 }, // Outline Normals
-  { counter: "vertices", words: 3 }, // UV and vertex color
+  { counter: "staticVertices", words: 3 }, // UV and vertex color
   { counter: "clusters", words: 4 },
   { counter: "clusters", words: 8 }, // Cluster bounds
   { counter: "slots", words: 1 }, // Cluster vertices
   { counter: "triangleWords", words: 1 }, // Cluster triangles, four bytes a word
 ];
+/** Words a vertex of an exclusive region takes. */
+const regionWords = 11;
 const headerWords = 8;
 /** The pool's size in words with room for `capacity` of each counter. */
 const wordsFor = (capacity: Record<Counter, number>): number =>
   streams.reduce((words, s) => words + s.words * capacity[s.counter], headerWords);
 const noOutlineNormal = 0x80008000;
+const zero = (): Record<Counter, number> => ({
+  vertices: 0,
+  staticVertices: 0,
+  clusters: 0,
+  slots: 0,
+  triangleWords: 0,
+});
 const firstCapacity: Record<Counter, number> = {
   vertices: 4096,
+  staticVertices: 4096,
   clusters: 256,
   slots: 4096,
   triangleWords: 4096,
@@ -160,6 +188,7 @@ fn outline_direction(g: ptr<storage, array<u32>, read>, v: u32) -> vec3f {
   return normalize(vec3f(select(e, folded, z < 0.0), z));
 }
 
+/** v counts from the instance's static vertex base. */
 fn uv(g: ptr<storage, array<u32>, read>, v: u32) -> vec2f {
   return vec2f(float(g, 3u, 3u * v), float(g, 3u, 3u * v + 1u));
 }
@@ -179,18 +208,21 @@ fn color(g: ptr<storage, array<u32>, read>, v: u32) -> vec4f {
 export class GeometryPool {
   readonly #session: GpuSession;
   // The end of what any Mesh has used in each stream; freed ranges below it are in #free.
-  #used: Record<Counter, number> = { vertices: 0, clusters: 0, slots: 0, triangleWords: 0 };
+  #used = zero();
   readonly #free: Record<Counter, Range[]> = {
     vertices: [],
+    staticVertices: [],
     clusters: [],
     slots: [],
     triangleWords: [],
   };
   readonly #ranges = new WeakMap<
-    GeometryMesh,
+    GeometryMesh | GeometryRegion,
     { at: Record<Counter, number>; need: Record<Counter, number> }
   >();
-  #capacity: Record<Counter, number> = { vertices: 0, clusters: 0, slots: 0, triangleWords: 0 };
+  /** Live exclusive regions and their vertex counts. */
+  readonly #regions = new Map<GeometryRegion, number>();
+  #capacity = zero();
   #bases: number[] = [];
   #buffer!: GPUBuffer;
   #budget: number | undefined;
@@ -229,10 +261,23 @@ export class GeometryPool {
       streams[c] = { used: live[c], capacity: this.#capacity[c], largestFree };
     }
     const bytes = { used: 4 * wordsFor(live), capacity: 4 * wordsFor(this.#capacity) };
+    let vertices = 0;
+    for (const count of this.#regions.values()) vertices += count;
     return {
       bytes: this.#budget === undefined ? bytes : { ...bytes, budget: this.#budget },
       streams,
+      regions: { count: this.#regions.size, vertices, bytes: 4 * regionWords * vertices },
     };
+  }
+
+  /** Takes an exclusive region of `vertexCount` vertices in the streams a Deformer rewrites. */
+  addRegion(vertexCount: number): GeometryRegion {
+    const need = { ...zero(), vertices: vertexCount };
+    const at = this.#take(need);
+    const region: GeometryRegion = { vertexBase: at.vertices };
+    this.#ranges.set(region, { at, need });
+    this.#regions.set(region, vertexCount);
+    return region;
   }
 
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
@@ -249,10 +294,80 @@ export class GeometryPool {
     }
     const need: Record<Counter, number> = {
       vertices: vertexCount,
+      staticVertices: vertexCount,
       clusters: mesh.clusters.length / 4,
       slots: mesh.clusterVertices.length,
       triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
     };
+    const at = this.#take(need);
+
+    const clusters = mesh.clusters.slice();
+    for (let i = 0; i < clusters.length; i += 4) {
+      clusters[i] = (clusters[i] as number) + at.slots;
+      clusters[i + 1] = (clusters[i + 1] as number) + 4 * at.triangleWords;
+    }
+    // writeBuffer takes whole words.
+    const triangles = new Uint8Array(4 * need.triangleWords);
+    triangles.set(mesh.clusterTriangles);
+    const data = [
+      mesh.positions,
+      mesh.normals,
+      mesh.outlineNormals ?? new Uint32Array(vertexCount).fill(noOutlineNormal),
+      mesh.attributes,
+      clusters,
+      mesh.clusterBounds,
+      mesh.clusterVertices,
+      triangles,
+    ];
+    data.forEach((stream, i) => {
+      const { counter, words } = streams[i] as (typeof streams)[number];
+      const offset = 4 * ((this.#bases[i] as number) + words * at[counter]);
+      if (stream) this.#session.device.queue.writeBuffer(this.#buffer, offset, stream);
+    });
+    const b = Array.from(mesh.bounds);
+    const min = b.slice(0, 3);
+    const max = b.slice(3, 6);
+    const resident: GeometryMesh = {
+      vertexBase: at.vertices,
+      staticVertexBase: at.staticVertices,
+      aabb: b.slice(0, 6),
+      bounds: [
+        ...min.map((v, i) => (v + (max[i] as number)) / 2),
+        Math.hypot(...min.map((v, i) => (max[i] as number) - v)) / 2,
+      ],
+      sections: mesh.sections.map((s) => ({
+        firstCluster: s.firstCluster + at.clusters,
+        clusterCount: s.clusterCount,
+      })),
+    };
+    this.#ranges.set(resident, { at, need });
+    return resident;
+  }
+
+  /** Frees a Mesh's or exclusive region's ranges for later ones; it must no longer be drawn. */
+  release(mesh: GeometryMesh | GeometryRegion): void {
+    const ranges = this.#ranges.get(mesh);
+    if (!ranges) return;
+    this.#ranges.delete(mesh);
+    this.#regions.delete(mesh);
+    for (const c of counters) {
+      if (ranges.need[c] === 0) continue;
+      const free = this.#free[c];
+      free.push({ at: ranges.at[c], count: ranges.need[c] });
+      free.sort((x, y) => x.at - y.at);
+      // Neighbouring ranges merge, so a bigger Mesh fits where several small ones were.
+      for (let i = free.length - 1; i > 0; i--) {
+        const [before, after] = [free[i - 1] as Range, free[i] as Range];
+        if (before.at + before.count === after.at) {
+          before.count += after.count;
+          free.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  /** Takes each counter's first free range that fits `need`, or the end of what is used, growing the pool if needed. */
+  #take(need: Record<Counter, number>): Record<Counter, number> {
     // Each stream takes its first free range that fits, or the end of what is used.
     const fit = {} as Record<Counter, number>;
     const top = { ...this.#used };
@@ -287,68 +402,7 @@ export class GeometryPool {
       }
     }
     this.#used = top;
-
-    const clusters = mesh.clusters.slice();
-    for (let i = 0; i < clusters.length; i += 4) {
-      clusters[i] = (clusters[i] as number) + at.slots;
-      clusters[i + 1] = (clusters[i + 1] as number) + 4 * at.triangleWords;
-    }
-    // writeBuffer takes whole words.
-    const triangles = new Uint8Array(4 * need.triangleWords);
-    triangles.set(mesh.clusterTriangles);
-    const data = [
-      mesh.positions,
-      mesh.normals,
-      mesh.outlineNormals ?? new Uint32Array(vertexCount).fill(noOutlineNormal),
-      mesh.attributes,
-      clusters,
-      mesh.clusterBounds,
-      mesh.clusterVertices,
-      triangles,
-    ];
-    data.forEach((stream, i) => {
-      const { counter, words } = streams[i] as (typeof streams)[number];
-      const offset = 4 * ((this.#bases[i] as number) + words * at[counter]);
-      if (stream) this.#session.device.queue.writeBuffer(this.#buffer, offset, stream);
-    });
-    const b = Array.from(mesh.bounds);
-    const min = b.slice(0, 3);
-    const max = b.slice(3, 6);
-    const resident: GeometryMesh = {
-      vertexBase: at.vertices,
-      aabb: b.slice(0, 6),
-      bounds: [
-        ...min.map((v, i) => (v + (max[i] as number)) / 2),
-        Math.hypot(...min.map((v, i) => (max[i] as number) - v)) / 2,
-      ],
-      sections: mesh.sections.map((s) => ({
-        firstCluster: s.firstCluster + at.clusters,
-        clusterCount: s.clusterCount,
-      })),
-    };
-    this.#ranges.set(resident, { at, need });
-    return resident;
-  }
-
-  /** Frees a Mesh's ranges for later Meshes; the Mesh must no longer be drawn. */
-  release(mesh: GeometryMesh): void {
-    const ranges = this.#ranges.get(mesh);
-    if (!ranges) return;
-    this.#ranges.delete(mesh);
-    for (const c of counters) {
-      if (ranges.need[c] === 0) continue;
-      const free = this.#free[c];
-      free.push({ at: ranges.at[c], count: ranges.need[c] });
-      free.sort((x, y) => x.at - y.at);
-      // Neighbouring ranges merge, so a bigger Mesh fits where several small ones were.
-      for (let i = free.length - 1; i > 0; i--) {
-        const [before, after] = [free[i - 1] as Range, free[i] as Range];
-        if (before.at + before.count === after.at) {
-          before.count += after.count;
-          free.splice(i, 1);
-        }
-      }
-    }
+    return at;
   }
 
   /** Lays the streams out for `capacity` in a new buffer and moves what is already there. */

@@ -86,7 +86,7 @@ function place(
   }
   const first = instances.slotsOf(entity)?.first;
   if (!resolved || first === undefined) return;
-  const { vertexBase, bounds } = resolved.mesh;
+  const { vertexBase, staticVertexBase, bounds } = resolved.mesh;
   resolved.mesh.sections.forEach((section, i) => {
     instances.write(first + i, {
       world,
@@ -96,7 +96,7 @@ function place(
       material: resolved.materials[i] ?? 0,
       flags: 0,
       deformVertexBase: vertexBase,
-      staticVertexBase: vertexBase,
+      staticVertexBase,
       instanceData: 0,
     });
   });

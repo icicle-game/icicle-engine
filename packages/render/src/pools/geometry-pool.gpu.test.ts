@@ -64,7 +64,7 @@ const perDraw = 8 + 3 * perCorner;
 async function firstTriangles(
   session: GpuSession,
   pool: GeometryPool,
-  draws: readonly (readonly [cluster: number, vertexBase: number])[],
+  draws: readonly (readonly [cluster: number, vertexBase: number, staticVertexBase?: number])[],
 ) {
   const main = /* wgsl */ `
 import icicle_geometry::{cluster, cluster_bounds, cluster_vertex, position, normal, tangent, outline_normal, uv, color};
@@ -72,7 +72,7 @@ import icicle_geometry::{cluster, cluster_bounds, cluster_vertex, position, norm
 @group(0) @binding(0) var<storage, read> geometry: array<u32>;
 @group(0) @binding(1) var<storage, read_write> out: array<f32>;
 
-const draws = array(${draws.map(([c, v]) => `vec2u(${c}u, ${v}u)`).join(", ")});
+const draws = array(${draws.map(([c, v, s = v]) => `vec3u(${c}u, ${v}u, ${s}u)`).join(", ")});
 
 @compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
   let draw = draws[id.x];
@@ -82,10 +82,11 @@ const draws = array(${draws.map(([c, v]) => `vec2u(${c}u, ${v}u)`).join(", ")});
   for (var k = 0u; k < 4u; k++) { out[o + k] = b.sphere[k]; out[o + 4u + k] = b.cone[k]; }
   o += 8u;
   for (var corner = 0u; corner < 3u; corner++) {
-    let v = draw.y + cluster_vertex(&geometry, c, corner);
+    let k = cluster_vertex(&geometry, c, corner);
+    let v = draw.y + k;
     let p = position(&geometry, v); let n = normal(&geometry, v); let t = tangent(&geometry, v);
-    let tc = uv(&geometry, v); let col = color(&geometry, v) * 255.0;
-    let values = array(p.x, p.y, p.z, n.x, n.y, n.z, t.x, t.y, t.z, t.w,
+    let tc = uv(&geometry, draw.z + k); let col = color(&geometry, draw.z + k) * 255.0;
+    let values = array<f32, ${perCorner}>(p.x, p.y, p.z, n.x, n.y, n.z, t.x, t.y, t.z, t.w,
       f32(outline_normal(&geometry, v)), tc.x, tc.y, round(col.x), round(col.y), round(col.z), round(col.w));
     for (var k = 0u; k < ${perCorner}u; k++) { out[o + k] = values[k]; }
     o += ${perCorner}u;
@@ -116,6 +117,7 @@ test("Meshes in the Geometry Pool read back through their Clusters, also after t
   // The box as given, and its bounding sphere: its center and half its diagonal.
   expect(a).toEqual({
     vertexBase: 0,
+    staticVertexBase: 0,
     aabb: [0, 0, 0, 2, 4, 4],
     bounds: [1, 2, 2, 3],
     sections: [{ firstCluster: 0, clusterCount: 1 }],
@@ -201,10 +203,12 @@ test("stats count each stream's live, made and largest free room, freed ranges a
     bytes: { used: 4 * (8 + 14 * 4 + 12 * 1 + 4 + 2), capacity: 274464 },
     streams: {
       vertices: { used: 4, capacity: 4096, largestFree: 4092 },
+      staticVertices: { used: 4, capacity: 4096, largestFree: 4092 },
       clusters: { used: 1, capacity: 256, largestFree: 255 },
       slots: { used: 4, capacity: 4096, largestFree: 4092 },
       triangleWords: { used: 2, capacity: 4096, largestFree: 4094 },
     },
+    regions: { count: 0, vertices: 0, bytes: 0 },
   });
   session.device.destroy();
 });
@@ -244,6 +248,29 @@ const vertices = array(${outlined.vertexBase}u, ${outlined.vertexBase + 1}u, ${p
   expect(directions.map((v) => Math.round(v * 1000) / 1000 || 0)).toEqual([
     1, 0, 0, 0, 0, -1, 0, 1, 0,
   ]);
+});
+
+test("an exclusive region takes room only in the streams a Deformer rewrites, and stats count it", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  pool.add(quad);
+  const region = pool.addRegion(4);
+  const b = pool.add(twoSections);
+
+  expect(region).toEqual({ vertexBase: 4 });
+  expect([b.vertexBase, b.staticVertexBase]).toEqual([8, 4]);
+  expect(await firstTriangles(session, pool, [[1, 8, 4]])).toEqual(
+    draw([11, 12, 13, 14, 15, 16, 17, 18], [10, 11, 12]),
+  );
+  const { streams, regions } = pool.stats();
+  expect([streams.vertices.used, streams.staticVertices.used]).toEqual([11, 7]);
+  // Positions, normals and tangents, and an Outline Normal: 11 words a vertex.
+  expect(regions).toEqual({ count: 1, vertices: 4, bytes: 4 * 4 * 11 });
+
+  pool.release(region);
+  expect(pool.stats().regions).toEqual({ count: 0, vertices: 0, bytes: 0 });
+  expect(pool.addRegion(3)).toEqual({ vertexBase: 4 });
+  session.device.destroy();
 });
 
 test("a Mesh whose vertex streams disagree on the vertex count is rejected", async () => {

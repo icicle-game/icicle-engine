@@ -440,7 +440,7 @@ const streamSchema = schema.object({
 const residencyMethod = inspectionMethod({
   id: "render.residency",
   summary:
-    "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing. Each Mesh and Texture whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
+    "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices a Deformer may rewrite, static vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing, and the exclusive regions of deformed instances: how many, their vertices and bytes. Each Mesh and Texture whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
   effect: "read",
   params: schema.object({ ref: schema.optional(schema.string()) }),
   result: schema.object({
@@ -456,9 +456,15 @@ const residencyMethod = inspectionMethod({
       bytes: bytesSchema,
       streams: schema.object({
         vertices: streamSchema,
+        staticVertices: streamSchema,
         clusters: streamSchema,
         slots: streamSchema,
         triangleWords: streamSchema,
+      }),
+      regions: schema.object({
+        count: schema.integer(),
+        vertices: schema.integer(),
+        bytes: schema.integer(),
       }),
     }),
     assets: schema.array(

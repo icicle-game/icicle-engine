@@ -388,10 +388,12 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
     bytes: { used: 32, capacity: 274464, budget: 300000 },
     streams: {
       vertices: { used: 0, capacity: 4096, largestFree: 4096 },
+      staticVertices: { used: 0, capacity: 4096, largestFree: 4096 },
       clusters: { used: 0, capacity: 256, largestFree: 256 },
       slots: { used: 0, capacity: 4096, largestFree: 4096 },
       triangleWords: { used: 0, capacity: 4096, largestFree: 4096 },
     },
+    regions: { count: 0, vertices: 0, bytes: 0 },
   });
   expect(pages.stats()[0]).toEqual({
     key: "wrap/rgba8unorm-srgb/256",
@@ -428,10 +430,12 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
     bytes: { used: 280096, capacity: 503840 },
     streams: {
       vertices: { used: 5000, capacity: 8192, largestFree: 3192 },
+      staticVertices: { used: 5000, capacity: 8192, largestFree: 3192 },
       clusters: { used: 1, capacity: 256, largestFree: 255 },
       slots: { used: 3, capacity: 4096, largestFree: 4093 },
       triangleWords: { used: 1, capacity: 4096, largestFree: 4095 },
     },
+    regions: { count: 0, vertices: 0, bytes: 0 },
   });
   expect(loose.warnings).toEqual([]);
   expect(worldHash(app.world).hash).toBe(worldHash(loose.app.world).hash);
@@ -503,10 +507,12 @@ test("render.residency reports each page group's and stream's use against its bu
     bytes: { used: 360, capacity: 274464, budget: 300000 },
     streams: {
       vertices: { used: 3, capacity: 4096, largestFree: 4093 },
+      staticVertices: { used: 3, capacity: 4096, largestFree: 4093 },
       clusters: { used: 3, capacity: 256, largestFree: 253 },
       slots: { used: 3, capacity: 4096, largestFree: 4093 },
       triangleWords: { used: 1, capacity: 4096, largestFree: 4095 },
     },
+    regions: { count: 0, vertices: 0, bytes: 0 },
   };
   // One 256 page with every mip level: 4 × (256² + 128² + … + 1²) bytes; one 512 page is 1398100.
   const tierUsed = {
