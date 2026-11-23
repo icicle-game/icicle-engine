@@ -7,6 +7,8 @@ catalog:
   "@biomejs/biome": 2.6.8
   "@gltf-transform/core": ^4.5.1
   "@gltf-transform/extensions": ^4.5.1
+  "@modelcontextprotocol/client": 2.4.0
+  "@modelcontextprotocol/server": 2.4.0
   "@preact/signals": ^2.11.4
   "@types/node": ^24.0.0
   "@vitest/browser-playwright": ^5.1.1

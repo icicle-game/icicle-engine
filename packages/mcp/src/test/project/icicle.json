@@ -1,0 +1,5 @@
+{
+  "format": "icicle.project@1",
+  "game": "src/game-counter.ts",
+  "assets": "assets"
+}
