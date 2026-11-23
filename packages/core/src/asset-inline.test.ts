@@ -148,6 +148,18 @@ test("saving fails at the field path of an anonymous Asset whose kind cannot be 
     kind: "icicle.bad_state",
     path: "resources.game.Theme.font",
   });
+
+  // A released anonymous Asset has no data left to hold inline.
+  app.world.insertResource(Theme, {
+    note: app.assets.create("game.note:#n", { text: "n" }),
+    font: 0,
+  });
+  expect(saveScene(app.world).scene.resources?.["game.Theme"]).toEqual({ note: { text: "n" } });
+  app.assets.release("game.note:#n");
+  app.step(0);
+  expect(() => saveScene(app.world)).toThrow(
+    'resources.game.Theme.note refers to the anonymous Asset "game.note:#n", which a Scene cannot hold inline',
+  );
 });
 
 test("scene.save and scene.load carry a Resource's anonymous Asset inline, with the Assets it loads", async () => {
