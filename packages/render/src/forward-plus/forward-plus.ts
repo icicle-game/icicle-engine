@@ -234,13 +234,18 @@ import icicle_forward_plus::draw::View;
 @group(0) @binding(2) var<storage, read> materials: array<vec4u>;
 @group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> visible: array<vec2u>;
-/** Draw Bucket b's first visible Cluster at word ${offsetAlignment / 4} * b, where T0 binds it by dynamic offset. */
+/**
+ * Draw Bucket b's first visible Cluster at word ${offsetAlignment / 4} * b, where T0 binds it by
+ * dynamic offset, then the slot of its indirect draw.
+ */
 @group(0) @binding(5) var<storage, read> bases: array<u32>;
 
 const pass_count = ${materialPasses.length}u;
 const shadow_pass = ${materialPasses.indexOf(shadowMaterialPass)}u;
 
 fn base(b: u32) -> u32 { return bases[${offsetAlignment / 4}u * b]; }
+/** The first word of Draw Bucket b's indirect draw. */
+fn draw(b: u32) -> u32 { return 4u * bases[${offsetAlignment / 4}u * b + 1u]; }
 @if(icicle_tier_t0) fn first_instance(b: u32) -> u32 { return 0u; }
 @if(!icicle_tier_t0) fn first_instance(b: u32) -> u32 { return base(b); }
 
@@ -248,10 +253,10 @@ fn base(b: u32) -> u32 { return bases[${offsetAlignment / 4}u * b]; }
 @compute @workgroup_size(64) fn reset(@builtin(global_invocation_id) id: vec3u) {
   let b = id.x;
   if (b >= view.counts.y) { return; }
-  atomicStore(&draws[4u * b], ${verticesPerCluster}u);
-  atomicStore(&draws[4u * b + 1u], 0u);
-  atomicStore(&draws[4u * b + 2u], 0u);
-  atomicStore(&draws[4u * b + 3u], first_instance(b));
+  atomicStore(&draws[draw(b)], ${verticesPerCluster}u);
+  atomicStore(&draws[draw(b) + 1u], 0u);
+  atomicStore(&draws[draw(b) + 2u], 0u);
+  atomicStore(&draws[draw(b) + 3u], first_instance(b));
 }
 
 fn inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
@@ -279,7 +284,7 @@ fn inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
   for (var p = 0u; p < pass_count; p++) {
     let b = draw_bucket(&materials, inst.material, p);
     if (b == no_draw_bucket || !select(in_view, in_cascade, p == shadow_pass)) { continue; }
-    let first = base(b) + atomicAdd(&draws[4u * b + 1u], inst.cluster_count);
+    let first = base(b) + atomicAdd(&draws[draw(b) + 1u], inst.cluster_count);
     for (var k = 0u; k < inst.cluster_count; k++) {
       visible[first + k] = vec2u(slot, inst.first_cluster + k);
     }
@@ -624,6 +629,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
 
   const viewBuffers = new Map<string, GPUBuffer>();
   let bases: GPUBuffer | undefined;
+  // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
+  let drawOrder: number[] = [];
 
   /** Writes the View's uniforms: matrices, light, cascade, culling planes and counts. */
   function writeView(view: CameraView, buckets: number): GPUBuffer {
@@ -672,7 +679,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
 
   /**
    * Writes each Draw Bucket's first visible Cluster, packed one after another by capacity, at its
-   * T0 dynamic offset; returns the buffer and the visible Clusters of all Draw Buckets together.
+   * T0 dynamic offset, followed by its slot in `drawOrder`; returns the buffer and the visible
+   * Clusters of all Draw Buckets together.
    */
   function writeBases(room: readonly number[]): [GPUBuffer, number] {
     const size = offsetAlignment * Math.max(1, room.length);
@@ -689,6 +697,9 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     room.forEach((capacity, b) => {
       words[(offsetAlignment / 4) * b] = total;
       total += capacity;
+    });
+    drawOrder.forEach((b, slot) => {
+      words[(offsetAlignment / 4) * b + 1] = slot;
     });
     device.queue.writeBuffer(bases, 0, words);
     return [bases, total];
@@ -709,7 +720,11 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       const view = cameraView(views, context.id);
       // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
       forwardPlus.drawBuckets();
-      const buckets = materials.drawBuckets.length;
+      const keys = materials.drawBuckets;
+      const buckets = keys.length;
+      drawOrder = [
+        ...Map.groupBy(keys.keys(), (b) => pipelineOf(keys[b] as string)).values(),
+      ].flat();
       const [baseBuffer, total] = writeBases(capacities());
       const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));
@@ -802,26 +817,27 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         ],
       });
       encoder.setBindGroup(1, pages.bindGroup(pagesLayout, r.buffer(table)));
-      const keys = materials.drawBuckets;
+      const keys = drawOrder.map((b) => materials.drawBuckets[b] as string);
       const ready = keys.map((key) =>
         key.startsWith(`${pass.id}/`) ? pipelineOf(key).pipeline : undefined,
       );
       const args = r.buffer(draws);
-      for (let b = 0; b < keys.length; ) {
-        const pipeline = ready[b];
+      for (let slot = 0; slot < keys.length; ) {
+        const pipeline = ready[slot];
         if (!pipeline) {
-          b++;
+          slot++;
           continue;
         }
-        // Adjacent Draw Buckets on one pipeline go out as one multi-draw where the tier has it;
-        // below T2 that is a draw each, so each is counted on its own.
+        // Draw Buckets on one pipeline sit in adjacent slots and go out as one multi-draw where
+        // the tier has it; below T2 that is a draw each, so each is counted on its own.
         let count = 1;
-        while (tier === "T2" && ready[b + count] === pipeline) count++;
-        for (const key of keys.slice(b, b + count)) r.drawBucket(key);
+        while (tier === "T2" && ready[slot + count] === pipeline) count++;
+        for (const key of keys.slice(slot, slot + count)) r.drawBucket(key);
         encoder.setPipeline(pipeline);
-        encoder.setBindGroup(0, group, offsets ? [offsetAlignment * b] : []);
-        session.multiDrawIndirect(encoder, args, 16 * b, count);
-        b += count;
+        const base = offsetAlignment * (drawOrder[slot] as number);
+        encoder.setBindGroup(0, group, offsets ? [base] : []);
+        session.multiDrawIndirect(encoder, args, 16 * slot, count);
+        slot += count;
       }
     };
     return { reads, encode };
