@@ -262,10 +262,16 @@ export interface InspectionMethods {
     result: { handle: number; generation: number };
   };
   "asset.release": {
-    /** A requested Asset's reference string. */
-    params: { ref: string };
-    /** `generation` is the release's, which asset.changes reports once it takes effect. */
-    result: { handle: number; generation: number };
+    /**
+     * A requested Asset's reference string; with `cascade`, each dependency its data loaded,
+     * transitively, that nothing but Assets of this release refers to is released too.
+     */
+    params: { ref: string; cascade?: boolean | undefined };
+    /**
+     * `generation` is the release's, which asset.changes reports once it takes effect. With
+     * `cascade`, `released` lists the releases it queued: the Asset's first, then the rest by reference.
+     */
+    result: { handle: number; generation: number; released?: string[] | undefined };
   };
   "asset.referrers": {
     /** A requested Asset's reference string. */

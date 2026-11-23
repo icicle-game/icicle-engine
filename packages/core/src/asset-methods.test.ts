@@ -24,6 +24,16 @@ const text: AssetKind<string> = {
   },
 };
 
+/** Lists, a line each, the references of the Assets it loads with it. */
+const list: AssetKind<string[]> = {
+  id: "game.list",
+  decode(bytes, ctx) {
+    const refs = new TextDecoder().decode(bytes).split("\n");
+    for (const ref of refs) ctx.load(ref);
+    return refs;
+  },
+};
+
 async function connect(files: Record<string, string>) {
   const game = definePlugin({
     name: "game",
@@ -31,6 +41,7 @@ async function connect(files: Record<string, string>) {
       app
         .add(ComponentKind, Label)
         .add(AssetKindKind, text)
+        .add(AssetKindKind, list)
         .add(AssetSourceKind, memoryAssetSource("game.files", files))
         .add(AssetSourceKind, memoryAssetSource("game.builtin", { "white.txt": "w" }, "@game/"));
     },
@@ -529,6 +540,13 @@ test("rpc.discover describes the asset methods", async () => {
               "type": "string",
             },
           },
+          {
+            "name": "cascade",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+            },
+          },
         ],
         "result": {
           "name": "result",
@@ -541,6 +559,12 @@ test("rpc.discover describes the asset methods", async () => {
               "handle": {
                 "type": "integer",
               },
+              "released": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
             },
             "required": [
               "handle",
@@ -549,7 +573,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release.",
+        "summary": "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release. With cascade, also releases each dependency its data loaded, transitively, that nothing but Assets of this release refers to, and lists the releases it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -760,6 +784,32 @@ test("asset.release drops an Asset's data at the start of a Step, and asset.chan
   expect(await client.call("asset.changes", { since: 1 })).toEqual({
     events: [{ ref: "game.text:a.txt", handle: 1, generation: 2, event: "released" }],
     cursor: 2,
+  });
+});
+
+test("asset.release with cascade also releases the dependencies nothing else refers to, and lists the releases", async () => {
+  const { app, client } = await connect({
+    "m.list": "game.text:a.txt\ngame.text:b.txt",
+    "a.txt": "a",
+    "b.txt": "b",
+  });
+  await client.call("asset.load", { ref: "game.list:m.list" });
+  await app.assets.settled();
+  app.step(0);
+  app.world.spawn([Label, { text: app.assets.load("game.text:b.txt") }]);
+
+  expect(await client.call("asset.release", { ref: "game.list:m.list", cascade: true })).toEqual({
+    handle: 1,
+    generation: 2,
+    released: ["game.list:m.list", "game.text:a.txt"],
+  });
+  app.step(0);
+  expect(await client.call("asset.changes", { since: 3 })).toEqual({
+    events: [
+      { ref: "game.list:m.list", handle: 1, generation: 2, event: "released" },
+      { ref: "game.text:a.txt", handle: 2, generation: 2, event: "released" },
+    ],
+    cursor: 5,
   });
 });
 
