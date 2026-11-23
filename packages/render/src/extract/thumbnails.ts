@@ -64,7 +64,10 @@ export interface Thumbnail {
   readonly width: number;
   readonly height: number;
   readonly pixelHash: string;
-  /** Drawn by an earlier call for the same generation and size; absent when drawn now. */
+  /**
+   * Drawn by an earlier call for the same size and generations of the Asset and the Assets it
+   * depends on; absent when drawn now.
+   */
   readonly cached?: true | undefined;
   /** With `inline: "preview"`: the image as a base64 PNG. */
   readonly preview?:
@@ -87,8 +90,25 @@ const side: Schema<number> = schema.raw(
       : { path, message: `must be an integer in [1, ${previewSize}]` },
 );
 
-/** Each App's drawn Thumbnails by reference and size, with the generation they show. */
-const drawn = new WeakMap<AssetStore, Map<string, { generation: number; image: Rgba }>>();
+/** Each App's drawn Thumbnails by reference and size, with the generations they show. */
+const drawn = new WeakMap<AssetStore, Map<string, { generations: string; image: Rgba }>>();
+
+/**
+ * The generations of the Asset and of the Assets it depends on, however deep; undefined while one
+ * of those has a request yet to take effect, as the image would show the data it replaces.
+ */
+function generationsOf(store: AssetStore, asset: AssetHandle): string | undefined {
+  const seen = new Set<AssetHandle>();
+  const visit = (handle: AssetHandle): void => {
+    if (seen.has(handle)) return;
+    seen.add(handle);
+    for (const dependency of store.dependsOn(handle)) visit(dependency);
+  };
+  visit(asset);
+  const infos = [...seen].map((handle) => store.info(handle));
+  if (infos.some((info) => info.pending)) return undefined;
+  return infos.map((info) => `${info.ref}@${info.generation}`).join(" ");
+}
 
 /** The Handle of a ready Asset whose latest request took effect. */
 function readyAsset(store: AssetStore, ref: string): AssetHandle {
@@ -117,7 +137,7 @@ function readyAsset(store: AssetStore, ref: string): AssetHandle {
 export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = inspectionMethod({
   id: "render.thumbnail",
   summary:
-    'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down, a Mesh or a Material in a fixed scene of its own; the Thumbnailer of its Asset Kind draws it. The World is unchanged. A Thumbnail is drawn once per generation of the Asset and size; with inline "preview", the result also carries it as a base64 PNG.',
+    'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down, a Mesh or a Material in a fixed scene of its own; the Thumbnailer of its Asset Kind draws it. The World is unchanged. A Thumbnail is drawn once per size and generation of the Asset and of the Assets it depends on; with inline "preview", the result also carries it as a base64 PNG.',
   effect: "read",
   params: schema.object({
     /** `"<Asset Kind>:<Asset Path>"` of a ready Asset. */
@@ -173,10 +193,11 @@ export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = ins
     const images = drawn.get(store) ?? new Map();
     drawn.set(store, images);
     const key = `${ref} ${size}`;
+    const generations = generationsOf(store, asset);
     const hit = images.get(key);
-    const cached = hit?.generation === generation;
+    const cached = generations !== undefined && hit?.generations === generations;
     const image = cached ? hit.image : await thumbnailer.draw(app, asset, size);
-    images.set(key, { generation, image });
+    if (generations !== undefined) images.set(key, { generations, image });
     const path =
       params.path ?? `.icicle/thumbnails/${kind}/${assetPath.replaceAll("#", "/")}.${size}.png`;
     await host.writeImage(path, image);
