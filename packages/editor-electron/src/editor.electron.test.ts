@@ -310,6 +310,70 @@ test("undoing a field another client has changed since asks; Force sets the undo
     .toEqual([0, 0, 0]);
 });
 
+test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tree on the same Scene Id; undo and redo act on its new Entity", async () => {
+  const file = `${project}/assets/scenes/bulb.scene.json`;
+  const writeScene = (components: object) =>
+    writeFile(
+      file,
+      JSON.stringify({
+        format: "icicle.scene@1",
+        components: { "icicle.Transform": 1, "fixture.Spin": 1 },
+        entities: [{ id: "bulb", components }],
+      }),
+    );
+  await writeScene({ "icicle.Transform": { translation: [1, 0, 0] } });
+  onTestFinished(() => rm(file, { force: true }));
+  const { entity: instance } = (await relayCall(editRpc, "world.spawn_entity", {
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:scenes/bulb.scene.json" } },
+    sceneId: "fixtures",
+  })) as { entity: number };
+  onTestFinished(async () => {
+    await relayCall(editRpc, "world.despawn_entity", { entity: "fixtures" });
+  });
+  await expect.poll(() => treeRow("bulb").count()).toBe(1);
+  await select("bulb");
+  const x = inspected("icicle.Transform").getByLabel("translation[0]");
+  await x.fill("4");
+  await x.press("Enter");
+  const bulb = () =>
+    relayCall(editRpc, "world.get_components", { entity: "fixtures/bulb" }) as Promise<{
+      entity: number;
+      components: Record<string, Record<string, unknown>>;
+    }>;
+  await expect
+    .poll(async () => (await bulb()).components["icicle.Transform"]?.translation)
+    .toEqual([4, 0, 0]);
+  const before = (await bulb()).entity;
+
+  // The edit goes into the Scene file, with a Component more, and the file takes effect anew.
+  await writeScene({ "icicle.Transform": { translation: [4, 0, 0] }, "fixture.Spin": {} });
+  await relayCall(editRpc, "asset.reload", { ref: "icicle.scene:scenes/bulb.scene.json" });
+  await expect.poll(async () => (await bulb()).entity).not.toBe(before);
+  const { entity } = await bulb();
+  await expect.poll(() => inspected("fixture.Spin").count()).toBe(1);
+  expect(await page.locator("[data-panel=inspector] h2").textContent()).toBe("Inspector · bulb");
+  const current = page.locator("[data-panel=tree] [aria-current=true]");
+  expect(await current.textContent()).toBe("bulb");
+  // Still a row under its Scene Instance's row.
+  expect(
+    await page
+      .locator(
+        `[data-panel=tree] li[data-entity="${instance}"] li[data-entity="${entity}"] > button`,
+      )
+      .getAttribute("aria-current"),
+  ).toBe("true");
+
+  await toolbarButton("Undo").click();
+  await expect
+    .poll(async () => (await bulb()).components["icicle.Transform"]?.translation)
+    .toEqual([1, 0, 0]);
+  await toolbarButton("Redo").click();
+  await expect
+    .poll(async () => (await bulb()).components["icicle.Transform"]?.translation)
+    .toEqual([4, 0, 0]);
+  expect(await page.getByRole("alertdialog").count()).toBe(0);
+});
+
 describe("the viewport", () => {
   interface View {
     target: string;
