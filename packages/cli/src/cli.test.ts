@@ -145,6 +145,31 @@ test("--hash-every N lists the World Hash of every N-th frame in the Run Result,
   expect(await run("--hash-every", "0")).toMatchObject({ exitCode: 2 });
 });
 
+test("diff names the first frame two runs diverge at and the Entity, Component and field that differ there", async () => {
+  const drift = fileURLToPath(new URL("./test/game-drift.ts", import.meta.url));
+  const [a, b] = [join(dir, "a.json"), join(dir, "b.json")];
+  const run = ["run", drift, "--frames", "60", "--hash-every", "10"];
+  expect((await icicle(...run, "--report", a)).code).toBe(0);
+  expect((await icicle(...run, "--config", 'game={"diverge":37}', "--report", b)).code).toBe(0);
+
+  const { code, stdout } = await icicle("diff", a, b);
+  expect(code).toBe(1);
+  const number = expect.any(Number);
+  expect(JSON.parse(stdout)).toEqual({
+    ok: false,
+    exitCode: 1,
+    frame: 37,
+    differences: [
+      { entity: "walker", component: "game.Walker", field: "x", a: number, b: number },
+      { resource: "icicle.Rng", field: "state", a: number, b: number },
+    ],
+  });
+  const same = await icicle("diff", a, a);
+  expect(same.code).toBe(0);
+  expect(JSON.parse(same.stdout)).toEqual({ ok: true, exitCode: 0, frame: null, differences: [] });
+  expect((await icicle("diff", a)).code).toBe(2);
+});
+
 test("--log writes the JSONL log to a file and --report copies the Run Result to one", async () => {
   const log = join(dir, "run.jsonl");
   const report = join(dir, "result.json");

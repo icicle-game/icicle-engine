@@ -8,11 +8,14 @@ export {
   type Tolerance,
 } from "./golden.ts";
 export {
+  diffRuns,
   exitCodeOf,
   loadGame,
   openProject,
   projectInputs,
+  type RunDivergence,
   type RunError,
+  type RunInputs,
   type RunOptions,
   type RunResult,
   runHeadless,
