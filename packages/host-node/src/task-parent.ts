@@ -1,5 +1,5 @@
 import { type MessagePort, parentPort, Worker } from "node:worker_threads";
-import { type TaskWorkerLifeline, taskWorkerDied } from "@icicle-engine/core";
+import type { TaskWorkerLifeline } from "@icicle-engine/core";
 
 /** What the App Thread asks of this thread. */
 export type ParentRequest =
@@ -43,7 +43,10 @@ app.on("message", (m: ParentRequest) => {
   });
   worker.on("exit", (code) => {
     running--;
-    taskWorkerDied(m.lifeline, error ?? `its thread exited with code ${code}`);
-    endIfDone();
+    // Loaded only now: loading it first would delay every Task Pool's start.
+    void import("@icicle-engine/core").then(({ taskWorkerDied }) => {
+      taskWorkerDied(m.lifeline, error ?? `its thread exited with code ${code}`);
+      endIfDone();
+    });
   });
 });
