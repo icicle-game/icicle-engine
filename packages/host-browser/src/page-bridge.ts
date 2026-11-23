@@ -2,6 +2,7 @@
 import {
   type AppMode,
   createInspectionClient,
+  type ExecutorAddress,
   type HostApp,
   hostMethods,
   IcicleError,
@@ -31,7 +32,14 @@ export interface MountOptions {
   readonly workers?: number;
   /** Starts the Driver paused: the App then steps only by `app.step` until `app.resume`. */
   readonly paused?: boolean;
+  /**
+   * The App's Executor; `auto` by default. An address's module is relative to the page, and the
+   * App Worker imports it.
+   */
+  readonly executor?: Executor;
 }
+
+type Executor = "auto" | "single" | "parallel" | ExecutorAddress;
 
 export interface MountedApp {
   readonly appId: string;
@@ -52,6 +60,10 @@ interface Mounted {
   /** The Project's asset root, for an App the Host created. */
   readonly assets: string | undefined;
   readonly workers: number | undefined;
+  /** As asked for, an address's module absolute; a rebuild may change it. */
+  executor: Executor | undefined;
+  /** The kind of the Executor the App runs. */
+  kind: string;
   generation: number;
   paused: boolean;
   lastError?: string;
@@ -217,7 +229,10 @@ function untaken(canvas: HTMLCanvasElement): HTMLCanvasElement {
   return copy;
 }
 
-/** Starts an App Worker and resolves once its App has started; if it fails, stops the Worker and rejects. */
+/**
+ * Starts an App Worker and resolves once its App has started, with its Executor's kind; if it
+ * fails, stops the Worker and rejects.
+ */
 async function startWorker(
   url: string,
   options: {
@@ -226,15 +241,16 @@ async function startWorker(
     paused: boolean;
     assets?: string;
     workers?: number;
+    executor?: Executor;
     canvas?: HTMLCanvasElement;
   },
-): Promise<Worker> {
+): Promise<{ worker: Worker; kind: string }> {
   const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
   worker.addEventListener("message", ({ data }) => {
     if (data.fileRequest) void serveFiles(worker, data.fileRequest);
   });
   const root = String(project?.root ?? new URL("/", location.href));
-  const reply = await new Promise<{ error?: string }>((resolve) => {
+  const reply = await new Promise<{ error?: string; executor?: string }>((resolve) => {
     worker.onmessage = ({ data }) => data.fileRequest || resolve(data);
     worker.onerror = (e) => resolve({ error: located(e, "the App Worker failed to load") });
     const { canvas, ...start } = options;
@@ -249,7 +265,7 @@ async function startWorker(
     worker.terminate();
     throw new Error(`The Game ${url} failed to start: ${reply.error}`);
   }
-  return worker;
+  return { worker, kind: reply.executor as string };
 }
 
 function stopWorker(worker: Worker): void {
@@ -293,9 +309,10 @@ const unknownApp = (appId: string) =>
   });
 
 function hostApp(appId: string, app: Mounted): HostApp {
-  const { mode, game, generation, paused, lastError } = app;
+  const { mode, game, kind: executor, generation, paused, lastError } = app;
   const status = paused ? "paused" : "running";
-  return { appId, mode, game, generation, status, ...(lastError !== undefined && { lastError }) };
+  const listed = { appId, mode, game, executor, generation, status } as const;
+  return { ...listed, ...(lastError !== undefined && { lastError }) };
 }
 
 const listApps = (): HostApp[] => [...apps].map(([appId, app]) => hostApp(appId, app));
@@ -332,6 +349,7 @@ async function mountAs(
     canvas: given,
     paused = false,
     workers,
+    executor,
   }: MountOptions,
   { scene, assets }: { scene?: unknown; assets?: string } = {},
 ): Promise<MountedApp> {
@@ -343,15 +361,17 @@ async function mountAs(
   starting.add(appId);
   const canvas = given && untaken(given);
   let worker: Worker;
+  let kind: string;
   try {
-    worker = await startWorker(url, {
+    ({ worker, kind } = await startWorker(url, {
       inspect,
       mode,
       paused,
       ...(assets !== undefined && { assets }),
       ...(workers !== undefined && { workers }),
+      ...(executor !== undefined && { executor }),
       ...(canvas && { canvas }),
-    });
+    }));
     if (scene !== undefined) {
       const loading = clientOf(worker).call("scene.load", {
         scene: scene as Scene,
@@ -374,6 +394,8 @@ async function mountAs(
     game,
     assets,
     workers,
+    executor,
+    kind,
     generation: 0,
     paused,
   };
@@ -388,7 +410,17 @@ async function mountAs(
  * every animation frame; resolves once the App has started.
  */
 export function mount(game: string | URL, options: MountOptions = {}): Promise<MountedApp> {
-  return mountAs(new URL(game, location.href).href, String(game), options);
+  const { executor } = options;
+  return mountAs(new URL(game, location.href).href, String(game), {
+    ...options,
+    ...(executor !== undefined && { executor: absolute(executor, location.href) }),
+  });
+}
+
+/** `executor`, an address's module resolved against `base`, so any thread imports the same one. */
+function absolute(executor: Executor, base: string | URL): Executor {
+  if (typeof executor !== "object") return executor;
+  return { module: new URL(executor.module, base).href, export: executor.export };
 }
 
 function dispose(appId: string): void {
@@ -400,8 +432,11 @@ function dispose(appId: string): void {
   changed();
 }
 
-/** Builds the App anew from its Game module and carries its World over as a Scene. */
-async function rebuild(appId: string): Promise<HostApp> {
+/**
+ * Builds the App anew from its Game module, on `executor` or else the one it was built on, and
+ * carries its World over as a Scene.
+ */
+async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
   const app = apps.get(appId);
   if (!app) throw unknownApp(appId);
   if (!app.inspect) {
@@ -415,12 +450,15 @@ async function rebuild(appId: string): Promise<HostApp> {
   try {
     const { scene } = await clientOf(old).call("scene.save");
     const { mode, paused, assets, workers } = app;
-    const worker = await startWorker(app.url, {
+    const asked =
+      executor === undefined ? app.executor : absolute(executor, project?.root ?? location.href);
+    const { worker, kind } = await startWorker(app.url, {
       inspect: true,
       mode,
       paused,
       ...(assets !== undefined && { assets }),
       ...(workers !== undefined && { workers }),
+      ...(asked !== undefined && { executor: asked }),
       ...(canvas && { canvas }),
     });
     try {
@@ -431,6 +469,8 @@ async function rebuild(appId: string): Promise<HostApp> {
       throw e;
     }
     app.worker = worker;
+    app.executor = asked;
+    app.kind = kind;
     app.generation++;
     delete app.lastError;
     watch(app);
@@ -476,7 +516,7 @@ const methods = hostMethods({
     if (!project) throw noProject();
     return project.manifest;
   },
-  async createApp({ appId, mode, scene, paused = false }) {
+  async createApp({ appId, mode, scene, paused = false, executor }) {
     if (!project) throw noProject();
     const { root, manifest, options } = project;
     const loaded = scene === undefined ? undefined : await readScene(scene, root);
@@ -485,7 +525,14 @@ const methods = hostMethods({
     await mountAs(
       url,
       manifest.game,
-      { appId, inspect: true, mode, paused, ...(canvas && { canvas }) },
+      {
+        appId,
+        inspect: true,
+        mode,
+        paused,
+        ...(canvas && { canvas }),
+        ...(executor !== undefined && { executor: absolute(executor, root) }),
+      },
       { scene: loaded, assets: manifest.assets },
     );
     return hostApp(appId, apps.get(appId) as Mounted);
@@ -495,7 +542,7 @@ const methods = hostMethods({
     dispose(appId);
     return null;
   },
-  rebuildApp: ({ appId }) => rebuild(appId),
+  rebuildApp: ({ appId, executor }) => rebuild(appId, executor),
 });
 
 export interface ConnectOptions {

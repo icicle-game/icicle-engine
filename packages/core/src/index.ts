@@ -161,6 +161,7 @@ export {
   type ExecutorChoice,
   type HostApp,
   type HostAppsChanged,
+  type HostExecutor,
   IcicleError,
   type IcicleErrorDetails,
   type InspectionClient,

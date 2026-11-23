@@ -1,5 +1,5 @@
 import { createInspectionClient } from "@icicle-engine/core/protocol-client";
-import { connect, mount } from "@icicle-engine/host-browser";
+import { connect, type MountOptions, mount } from "@icicle-engine/host-browser";
 import { expect, test } from "vitest";
 
 const gameA = new URL("./relay-page/game-a.ts", import.meta.url);
@@ -87,6 +87,32 @@ test("on a cross-origin isolated page a mounted App picks the Parallel Executor,
   expect(await stepped(3)).toEqual({ ...one, threads: 3 });
 });
 
+test("on a cross-origin isolated page mount({ executor: 'single' }) still builds the App with the Single-Thread Executor", async () => {
+  await mount(gameA, { appId: "single", inspect: true, executor: "single" });
+  const client = createInspectionClient(connect("single"));
+  expect((await client.call("registry.report")).executor.kind).toBe("single");
+  expect(await client.call("app.info")).toMatchObject({ executor: "single", threads: 1 });
+});
+
+test("an App mounted with an Executor's address runs that Executor, and 30 frames step to the same World Hash as single", async () => {
+  const swarm = new URL("./relay-page/game-swarm.ts", import.meta.url);
+  const reversed = new URL("../packages/cli/src/test/executor-reversed.ts", import.meta.url);
+  const stepped = async (appId: string, executor: NonNullable<MountOptions["executor"]>) => {
+    await mount(swarm, { appId, inspect: true, paused: true, executor });
+    const client = createInspectionClient(connect(appId));
+    const { kind } = (await client.call("registry.report")).executor;
+    const { worldHash } = await client.call("app.step", { frames: 30, hash: true });
+    return { kind, worldHash };
+  };
+  const single = await stepped("reference", "single");
+  // Relative to the page, like the Game.
+  const module = reversed.pathname;
+  expect(await stepped("addressed", { module, export: "Executor" })).toEqual({
+    kind: "test.reversed",
+    worldHash: single.worldHash,
+  });
+});
+
 test("an App mounted without inspect has no Inspection Protocol to connect to", async () => {
   await mount(gameA, { appId: "closed" });
   expect(() => connect("closed")).toThrow(expect.objectContaining({ kind: "icicle.forbidden" }));
@@ -135,6 +161,7 @@ test("a client connected with no appId reaches the Host: host.apps lists the pag
     appId: "listed",
     mode: "play",
     game: String(gameA),
+    executor: "parallel",
     generation: 0,
     status: "running",
   });
@@ -171,6 +198,47 @@ test("host.rebuild_app swaps in a new App with the same World and the next gener
   });
   expect((await client.call("world.hash")).hash).toBe(hash);
   expect(await client.call("app.info")).toMatchObject({ mode: "edit" });
+});
+
+test("host.rebuild_app with an executor rebuilds the App on it; host.apps and app.info show the new one, and a later rebuild keeps it", async () => {
+  await mount(gameA, { appId: "switched", inspect: true });
+  const client = createInspectionClient(connect("switched"));
+  const host = createInspectionClient(connect());
+  const listed = async () =>
+    (await host.call("host.apps")).find((a) => a.appId === "switched")?.executor;
+  expect(await listed()).toBe("parallel");
+  expect(
+    await host.call("host.rebuild_app", { appId: "switched", executor: "single" }),
+  ).toMatchObject({ executor: "single", generation: 1 });
+  expect(await listed()).toBe("single");
+  expect(await client.call("app.info")).toMatchObject({ executor: "single" });
+  await host.call("host.rebuild_app", { appId: "switched" });
+  expect(await client.call("app.info")).toMatchObject({ executor: "single" });
+  expect(await listed()).toBe("single");
+});
+
+test("when host.rebuild_app cannot build on the executor it was given, the old App keeps running and lastError says why", async () => {
+  await mount(gameA, { appId: "kept", inspect: true, executor: "single" });
+  const client = createInspectionClient(connect("kept"));
+  const host = createInspectionClient(connect());
+  const executor = { module: "/test/relay-page/no-such-executor.ts", export: "Executor" };
+  await expect(host.call("host.rebuild_app", { appId: "kept", executor })).rejects.toMatchObject({
+    kind: "icicle.method_failed",
+  });
+  expect((await host.call("host.apps")).find((a) => a.appId === "kept")).toMatchObject({
+    generation: 0,
+    executor: "single",
+    status: "running",
+    lastError: expect.stringMatching(
+      /Cannot import the Executor ".*no-such-executor\.ts#Executor"/,
+    ),
+  });
+  expect(await client.call("app.info")).toMatchObject({ executor: "single" });
+  // A rebuild without an executor keeps the one the App runs, not the one that failed.
+  expect(await host.call("host.rebuild_app", { appId: "kept" })).toMatchObject({
+    generation: 1,
+    executor: "single",
+  });
 });
 
 test("host.dispose_app drops an App; its clients then fail with icicle.unknown_name", async () => {

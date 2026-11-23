@@ -6,6 +6,8 @@ import {
   addressedInspectionPlugin,
   createApp,
   drive,
+  type ExecutorAddress,
+  importExecutor,
   importPlugin,
   serveInspection,
 } from "@icicle-engine/core";
@@ -49,6 +51,8 @@ interface Start {
   readonly canvas?: OffscreenCanvas;
   readonly workers?: number;
   readonly paused?: boolean;
+  /** An address's module is an absolute URL. */
+  readonly executor?: "auto" | "single" | "parallel" | ExecutorAddress;
 }
 
 scope.onmessage = async ({ data }: MessageEvent<Start>) => {
@@ -57,6 +61,8 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
     // Every root by address, so the Parallel Executor's Task Pool Workers can rebuild the App.
     const game = await importPlugin({ module: data.game });
     const { root, assets } = data;
+    const executor =
+      typeof data.executor === "object" ? await importExecutor(data.executor) : data.executor;
     const app = createApp({
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
@@ -67,6 +73,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       host: browserHost(globalThis, data.canvas, workerFiles(root), uncaught),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
+      ...(executor && { executor }),
     });
     for (const warning of await blockedByPolicy()) {
       console.warn(warning);
@@ -88,7 +95,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         port.postMessage({ seq: data.seq, response: await send(data.message) });
     };
     started = app;
-    scope.postMessage({ ok: true });
+    scope.postMessage({ ok: true, executor: app.registryReport().executor.kind });
     // From now on the page hears of every pause and resume, and why a failed Step paused the App.
     drive(app, requestAnimationFrame, {
       paused: data.paused ?? false,

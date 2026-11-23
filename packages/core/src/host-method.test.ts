@@ -5,15 +5,17 @@ import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { createInspectionClient, type HostApp, IcicleError } from "./protocol-client.ts";
 
 const created: HostApp[] = [];
+const askedExecutors: unknown[] = [];
 const methods = hostMethods({
   apps: () => created,
   project: () => {
     throw new IcicleError("icicle.bad_state", "No Project.");
   },
-  createApp: ({ appId, mode }) => {
-    const app = { appId, mode, game: "game.ts", generation: 0, status: "running" } as const;
-    created.push(app);
-    return app;
+  createApp: ({ appId, mode, executor }) => {
+    askedExecutors.push(executor);
+    const app = { appId, mode, game: "game.ts", executor: "single", generation: 0 } as const;
+    created.push({ ...app, status: "running" });
+    return { ...app, status: "running" };
   },
 });
 
@@ -84,4 +86,39 @@ test("Host Methods check their params, and a read-only endpoint refuses the ones
     createInspectionClient(serveHost(methods)).call("host.create_app", {} as never),
   ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "appId" });
   expect(await client.call("host.apps")).toEqual(created);
+});
+
+test("host.create_app and host.rebuild_app take an executor: auto, single, parallel or a module and export", async () => {
+  const rebuilt: unknown[] = [];
+  const client = createInspectionClient(
+    serveHost([
+      ...methods,
+      ...hostMethods({
+        apps: () => [],
+        project: () => {
+          throw new IcicleError("icicle.bad_state", "No Project.");
+        },
+        rebuildApp: ({ appId, executor }) => {
+          rebuilt.push(executor);
+          const app = { appId, mode: "edit", game: "game.ts", executor: "single" } as const;
+          return { ...app, generation: 1, status: "running" };
+        },
+      }).filter((m) => m.id === "host.rebuild_app"),
+    ]),
+  );
+  const executor = { module: "src/executor.ts", export: "Executor" };
+  await client.call("host.create_app", { appId: "e", mode: "play", executor });
+  await client.call("host.create_app", { appId: "s", mode: "play", executor: "parallel" });
+  expect(askedExecutors.slice(-2)).toEqual([executor, "parallel"]);
+  await client.call("host.rebuild_app", { appId: "e", executor: "auto" });
+  await client.call("host.rebuild_app", { appId: "e" });
+  expect(rebuilt).toEqual(["auto", undefined]);
+  for (const bad of ["fast", { module: "src/executor.ts" }]) {
+    await expect(
+      client.call("host.create_app", { appId: "x", mode: "play", executor: bad as never }),
+    ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "executor" });
+    await expect(
+      client.call("host.rebuild_app", { appId: "x", executor: bad as never }),
+    ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "executor" });
+  }
 });

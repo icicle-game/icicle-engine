@@ -1,0 +1,17 @@
+{
+  "format": "icicle.scene@1",
+  "components": { "icicle.Transform": 1, "swarm.Velocity": 1 },
+  "entities": [
+    {
+      "id": "scout",
+      "components": {
+        "icicle.Transform": {
+          "translation": [9, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "swarm.Velocity": { "x": 0.5, "y": 0.25 }
+      }
+    }
+  ]
+}
