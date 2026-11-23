@@ -1,11 +1,13 @@
 import {
   type App,
   AssetSourceKind,
+  type ComponentValue,
   createApp,
   createInspectionClient,
   definePlugin,
   InspectionPlugin,
   Joint,
+  MorphWeights,
   memoryAssetSource,
   SceneId,
   Skeleton,
@@ -41,17 +43,31 @@ const square: BakedMesh = {
   },
 };
 
+/** The square unskinned, with a Morph Target that moves it 100 m along -X. */
+const { joints: _, weights: __, skin: ___, ...unskinned } = square;
+const morphed: BakedMesh = {
+  ...unskinned,
+  morphTargets: [{ name: "home", weight: 0 }],
+  morphDeltas: {
+    offsets: new Uint32Array([0, 1, 2, 3, 4]),
+    targets: new Uint8Array(4),
+    positions: new Float32Array(Array.from({ length: 4 }, () => [-100, 0, 0]).flat()),
+    normals: new Float32Array(12),
+  },
+};
+
 /**
- * An 8×8 App of forward+ with the square skinned to a joint 100 m along -X, which poses it at the
- * origin in front of a Camera 3 m back on +Z.
+ * An 8×8 App of forward+ with the square posed at the origin, in front of a Camera 3 m back on +Z:
+ * skinned to a joint 100 m along -X, or with `morph` by its Morph Target at weight 1.
  */
-async function start() {
+async function start(morph = false) {
   const Scene = definePlugin({
     name: "acme",
     requires: [ForwardPlusPlugin],
     build(app) {
       const files = {
         "square.mesh": encodeBakedMesh(square),
+        "morphed.mesh": encodeBakedMesh(morphed),
         "grey.material.json": JSON.stringify({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
@@ -74,15 +90,28 @@ async function start() {
   });
   await app.start();
   const { world } = app;
-  const mesh = app.assets.load("icicle.mesh:square.mesh");
   const skeleton = world.spawn([Skeleton]);
   world.spawn([Joint, { skeleton, index: 0 }], [Transform, { translation: [-100, 0, 0] }]);
-  const body = world.spawn(
-    [MeshRenderer, { mesh }],
+  // Another Entity's weights come first in the Morph weight table.
+  world.spawn(
+    [MorphWeights, {}],
     [Transform, {}],
-    [SkinnedMesh, { skeleton }],
-    [SceneId, "body"],
+    [MeshRenderer, { mesh: app.assets.load("icicle.mesh:morphed.mesh") }],
   );
+  const weights = Array.from({ length: 128 }, (_, i) => (i === 0 ? 1 : 0));
+  const body = morph
+    ? world.spawn(
+        [MeshRenderer, { mesh: app.assets.load("icicle.mesh:morphed.mesh") }],
+        [Transform, {}],
+        [MorphWeights, { weights } as ComponentValue<typeof MorphWeights>],
+        [SceneId, "body"],
+      )
+    : world.spawn(
+        [MeshRenderer, { mesh: app.assets.load("icicle.mesh:square.mesh") }],
+        [Transform, {}],
+        [SkinnedMesh, { skeleton }],
+        [SceneId, "body"],
+      );
   world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   const client = createInspectionClient(serveInspection(app));
   await app.assets.settled();
@@ -92,6 +121,16 @@ async function start() {
 
 test("an instance whose bind pose is outside the frustum is drawn where its joints pose it", async () => {
   const { app, body, client } = await start();
+  await client.call("render.ready", {});
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+    entity: body,
+    sceneId: "body",
+  });
+  await app.dispose();
+});
+
+test("an instance its Morph Targets move into the frustum is drawn there", async () => {
+  const { app, body, client } = await start(true);
   await client.call("render.ready", {});
   expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
     entity: body,
@@ -117,8 +156,8 @@ test("with two Views icicle.deform runs once a frame, and render.residency repor
     ["frame/deform", null, 1],
     ["frame/bounds", null, 1],
   ]);
-  // Positions, normals and tangents, and an Outline Normal for each of the 4 vertices.
+  // Both squares' 4 vertices, each with its position, normal and tangent, and Outline Normal.
   const { geometry } = await client.call("render.residency", {});
-  expect(geometry.regions).toEqual({ count: 1, vertices: 4, bytes: 4 * 11 * 4 });
+  expect(geometry.regions).toEqual({ count: 2, vertices: 8, bytes: 8 * 11 * 4 });
   await app.dispose();
 });
