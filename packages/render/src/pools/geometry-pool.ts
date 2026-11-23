@@ -36,7 +36,21 @@ export interface GeometryMesh {
   readonly sections: readonly { readonly firstCluster: number; readonly clusterCount: number }[];
 }
 
+/** What Meshes take room in, counted in vertices, Clusters, Cluster vertex slots and words of Cluster triangles. */
 type Counter = "vertices" | "clusters" | "slots" | "triangleWords";
+
+/** How much of one of the Geometry Pool's streams is in use and made, and its largest free run. */
+export interface GeometryStreamStats {
+  readonly used: number;
+  readonly capacity: number;
+  readonly largestFree: number;
+}
+
+/** How much of the Geometry Pool's GPU storage is in use, made, and allowed. */
+export interface GeometryPoolStats {
+  readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
+  readonly streams: Readonly<Record<Counter, GeometryStreamStats>>;
+}
 const counters: readonly Counter[] = ["vertices", "clusters", "slots", "triangleWords"];
 interface Range {
   at: number;
@@ -196,14 +210,29 @@ export class GeometryPool {
     return this.#buffer;
   }
 
-  /** The pool's bytes: those its header and resident Meshes take, those made, and its Residency Budget when it has one. */
-  stats(): {
-    readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
-  } {
+  /**
+   * The pool's bytes: those its header and resident Meshes take, those made, and its Residency
+   * Budget when it has one. Per stream, in its own units: those resident Meshes take, those made,
+   * and the most a Mesh can take there without the pool growing.
+   */
+  stats(): GeometryPoolStats {
     const live = { ...this.#used };
-    for (const c of counters) for (const r of this.#free[c]) live[c] -= r.count;
+    const streams = {} as Record<Counter, GeometryStreamStats>;
+    for (const c of counters) {
+      const free = this.#free[c];
+      for (const r of free) live[c] -= r.count;
+      // A freed range that ends where use ends joins the room past it.
+      let tail = this.#capacity[c] - this.#used[c];
+      const last = free.at(-1);
+      if (last && last.at + last.count === this.#used[c]) tail += last.count;
+      const largestFree = Math.max(tail, ...free.map((r) => r.count));
+      streams[c] = { used: live[c], capacity: this.#capacity[c], largestFree };
+    }
     const bytes = { used: 4 * wordsFor(live), capacity: 4 * wordsFor(this.#capacity) };
-    return { bytes: this.#budget === undefined ? bytes : { ...bytes, budget: this.#budget } };
+    return {
+      bytes: this.#budget === undefined ? bytes : { ...bytes, budget: this.#budget },
+      streams,
+    };
   }
 
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */

@@ -187,6 +187,28 @@ test("a released Mesh's ranges take later Meshes that fit, and the Meshes around
   session.device.destroy();
 });
 
+test("stats count each stream's live, made and largest free room, freed ranges at the end joining the room past it", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  pool.add(quad);
+  const b = pool.add(twoSections);
+  const c = pool.add(quad);
+  pool.release(b);
+  pool.release(c);
+
+  // Only the first quad is left: 4 vertices, 1 Cluster, 4 slots and 2 triangle words.
+  expect(pool.stats()).toEqual({
+    bytes: { used: 4 * (8 + 14 * 4 + 12 * 1 + 4 + 2), capacity: 274464 },
+    streams: {
+      vertices: { used: 4, capacity: 4096, largestFree: 4092 },
+      clusters: { used: 1, capacity: 256, largestFree: 255 },
+      slots: { used: 4, capacity: 4096, largestFree: 4092 },
+      triangleWords: { used: 2, capacity: 4096, largestFree: 4094 },
+    },
+  });
+  session.device.destroy();
+});
+
 test("the outline direction is a vertex's Outline Normal, or its normal where the Mesh has none", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pool = new GeometryPool(session);

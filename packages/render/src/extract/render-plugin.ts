@@ -250,6 +250,13 @@ const lost = () =>
     { hint: "Step the App until render.graph_snapshot answers, then try again." },
   );
 
+/** The Renderer, failing with icicle.bad_state while the render side rebuilds on a new device. */
+export function liveRenderer(app: App): Renderer {
+  const renderer = rendererOf(app);
+  if (renderer.rebuilding) throw lost();
+  return renderer;
+}
+
 /** The window texture of the last Step's frame. */
 function lastTarget({ target, rebuilding, enabled }: Renderer): GPUTexture {
   if (rebuilding) throw lost();

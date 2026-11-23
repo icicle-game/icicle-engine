@@ -83,6 +83,8 @@ export interface TexturePageGroupStats {
   readonly layers: { readonly used: number; readonly capacity: number };
   /** The layers' bytes, and the Residency Budget when it has one. */
   readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
+  /** `atlas`: how many pixels of its pages removed images left as holes. */
+  readonly holeArea?: number;
 }
 
 const firstPageBinding = 1 + samplerKinds.length;
@@ -290,16 +292,16 @@ export class TexturePages {
 
   /** Each asset group's use of the GPU, by Texture Table group index. */
   stats(): readonly TexturePageGroupStats[] {
-    return this.#pages.map(({ config, capacity, free, used, tops }) => {
+    return this.#pages.map(({ config, capacity, free, used, tops, holes }) => {
       const key = texturePageGroupKey(config);
-      const layers = {
-        used: (config.usage ?? "wrap") === "wrap" ? used - free.length : tops.length,
-        capacity,
-      };
+      const wrap = (config.usage ?? "wrap") === "wrap";
+      const layers = { used: wrap ? used - free.length : tops.length, capacity };
       const per = layerBytes(config);
       const budget = this.budgets[key];
       const bytes = { used: layers.used * per, capacity: capacity * per };
-      return { key, layers, bytes: budget === undefined ? bytes : { ...bytes, budget } };
+      const stats = { key, layers, bytes: budget === undefined ? bytes : { ...bytes, budget } };
+      if (wrap) return stats;
+      return { ...stats, holeArea: holes.reduce((area, h) => area + h.width * h.height, 0) };
     });
   }
 
