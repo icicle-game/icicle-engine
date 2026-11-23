@@ -25,6 +25,8 @@ import { InstancePool } from "../pools/instance-pool.ts";
 import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset-residency.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
 import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import { materialThumbnailer, meshThumbnailer } from "./thumbnail-studio.ts";
+import { ThumbnailerKind } from "./thumbnails.ts";
 import { RenderViews } from "./views.ts";
 
 export type ForwardPlus = ForwardPlusInstance;
@@ -44,7 +46,7 @@ const extractTime: System = system("icicle.forwardPlus.time", { world: world() }
 
 /**
  * The default 3D Render Path `icicle.forwardPlus`: its Shading Models, Material Passes and Render
- * Features, all Registry Entries. At start it makes the ForwardPlus Resource from every registered
+ * Features, and the Thumbnailers of Meshes and Materials, all Registry Entries. At start it makes the ForwardPlus Resource from every registered
  * Shading Model, feeds its Material Table to the asset residency and draws MeshRenderers from it.
  */
 export const ForwardPlusPlugin: Plugin = definePlugin({
@@ -54,6 +56,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     app.add(ShadingModelKind, positionOnlyShadingModel);
     for (const pass of materialPasses) app.add(MaterialPassKind, pass);
     app.add(ResourceKind, ForwardPlus).add(RenderPathKind, forwardPlusPath);
+    app.add(ThumbnailerKind, meshThumbnailer).add(ThumbnailerKind, materialThumbnailer);
     for (const id of [
       "icicle.cull",
       "icicle.shadow",

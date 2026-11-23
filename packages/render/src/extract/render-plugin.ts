@@ -344,7 +344,7 @@ function viewOf(renderer: Renderer, id: string): CameraView {
 }
 
 /** Copies an 8-bit RGBA texture's `[x, y, width, height]` region to the CPU, rows top to bottom without padding. */
-async function readPixels(
+export async function readPixels(
   { device }: GpuSession,
   texture: GPUTexture,
   [x, y, width, height]: readonly [number, number, number, number],
