@@ -610,6 +610,9 @@ export function builtInExecutor(ctx: ExecutorContext, pool?: TaskPoolRunner): Ex
         for (const r of pool.completed(false)) finish(r);
         const held: number[] = [];
         const empty: SystemRun[] = [];
+        // Enough tasks to keep every Worker busy, and no more: each costs the App Thread a round trip.
+        const sliced = ready.filter((i) => systems[i]?.sliced && !systems[i]?.access.pinned).length;
+        const tasks = Math.ceil(pool.workers / Math.max(1, sliced));
         for (const i of ready) {
           const r = systems[i] as SystemRun;
           if (r.access.pinned || (!r.sliced && pool.idle === 0)) {
@@ -619,8 +622,8 @@ export function builtInExecutor(ctx: ExecutorContext, pool?: TaskPoolRunner): Ex
           const slices = r.start();
           if (!r.sliced) pool.submit(r);
           else if (slices === 0) empty.push(r);
-          for (let k = 0; slices > 0 && k < pool.workers; k++) {
-            const [from, to] = [k, k + 1].map((w) => Math.floor((w * slices) / pool.workers));
+          for (let k = 0; slices > 0 && k < tasks; k++) {
+            const [from, to] = [k, k + 1].map((w) => Math.floor((w * slices) / tasks));
             pool.submit(r, from, to);
           }
         }

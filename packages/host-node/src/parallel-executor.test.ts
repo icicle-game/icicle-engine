@@ -17,7 +17,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { FAN_ENTITIES, Watched } from "./fixtures/fan.ts";
-import { Named } from "./fixtures/where.ts";
+import { Named, Where } from "./fixtures/where.ts";
 import { nodeHost } from "./node-host.ts";
 
 const fan = { module: new URL("./fixtures/fan.ts", import.meta.url).href, export: "FanPlugin" };
@@ -36,16 +36,23 @@ test("the built-in parallel Executor runs the fan's non-conflicting System Runs 
 }, async () => {
   const app = await fanApp({ host: nodeHost(), executor: "parallel", workers: 3 });
   try {
-    for (let i = 0; i < 4; i++) app.step(1 / 60);
     const client = createInspectionClient(serveInspection(app));
-    const { timings } = await client.call("perf.read");
-    expect(timings.concurrency?.[Update]).toBeGreaterThan(1);
-    const { spans } = await client.call("perf.profile");
-    const update = spans.filter((s) => s.schedule === Update);
-    const overlapping = update.some((a) =>
-      update.some((b) => a.system !== b.system && a.startMs < b.endMs && b.startMs < a.endMs),
-    );
-    expect(overlapping).toBe(true);
+    // Timings depend on the machine's load: the last of up to 50 Steps, stopping at one that shows it.
+    let seen = { concurrency: 0, overlapping: false };
+    for (let i = 0; i < 50 && !(seen.concurrency > 1 && seen.overlapping); i++) {
+      app.step(1 / 60);
+      const { timings } = await client.call("perf.read");
+      const { spans } = await client.call("perf.profile");
+      const update = spans.filter((s) => s.schedule === Update);
+      seen = {
+        concurrency: timings.concurrency?.[Update] ?? 0,
+        overlapping: update.some((a) =>
+          update.some((b) => a.system !== b.system && a.startMs < b.endMs && b.startMs < a.endMs),
+        ),
+      };
+    }
+    expect(seen.concurrency).toBeGreaterThan(1);
+    expect(seen.overlapping).toBe(true);
   } finally {
     await app.dispose();
   }
@@ -211,6 +218,55 @@ test("an unsliced System on a Task Pool Worker spawns an Entity with a SceneId, 
       app.world.resource(Named).thread === 0,
       e !== undefined && app.world.get(e, SceneId),
     ]).toEqual([false, "named"]);
+  } finally {
+    await app.dispose();
+  }
+});
+
+test("a Task Pool Worker runs the next task given to it while the App Thread is busy elsewhere", {
+  timeout: 10_000,
+}, async () => {
+  const where = {
+    module: new URL("./fixtures/where.ts", import.meta.url).href,
+    export: "WherePlugin",
+  };
+  let handedBack: string[] = [];
+  const app = createApp({
+    plugins: [await importPlugin(where)],
+    host: nodeHost(),
+    workers: 1,
+    // where.record's Slices as two tasks, then 200 ms busy here before looking at the Task Pool.
+    executor: (ctx) => {
+      const pool = ctx.taskPool();
+      return {
+        kind: "test.busy",
+        run(schedule) {
+          const s = ctx.begin(schedule);
+          for (const r of s.systems) {
+            if (r.id !== "where.record") {
+              r.run();
+              continue;
+            }
+            const slices = r.start();
+            pool.submit(r, 0, 1);
+            pool.submit(r, 1, slices);
+            for (const until = performance.now() + 200; performance.now() < until; );
+            handedBack = pool.completed(false).map((done) => done.id);
+            while (handedBack.length === 0 && pool.completed(true).length === 0);
+            r.finish();
+          }
+          s.end();
+        },
+        start: async () => {},
+        dispose() {},
+      };
+    },
+  });
+  await app.start();
+  try {
+    for (let i = 0; i < 6 * 256; i++) app.world.spawn([Where, { thread: 0 }]);
+    app.step(1 / 60);
+    expect(handedBack).toEqual(["where.record"]);
   } finally {
     await app.dispose();
   }

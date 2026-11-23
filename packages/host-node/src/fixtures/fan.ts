@@ -18,8 +18,8 @@ import {
 } from "@icicle-engine/core";
 
 const Fans = 8;
-/** Arithmetic per row and run: about 0.1 ms a Chunk. */
-const WORK = 40;
+/** Arithmetic per row and run: the eight Systems take about as long on 3 Workers as `fan.spin`. */
+const WORK = 5;
 
 type Blade = Component<{ v: Field<number> }>;
 const blades: Blade[] = Array.from({ length: Fans }, (_, k) =>

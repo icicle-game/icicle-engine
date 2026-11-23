@@ -32,8 +32,8 @@ export interface TaskWorkerLifeline {
 
 export interface InitMessage extends TaskPoolInit, TaskWorkerLifeline {
   readonly type: "init";
-  /** Where the Worker writes each task's result. */
-  readonly result: SharedArrayBuffer;
+  /** Where the Worker writes each task's result, by the lane the task names. */
+  readonly results: readonly SharedArrayBuffer[];
 }
 
 /** Runs Slices [from, to) of the System at `position` in the Schedule, or all of it when it is not sliced. */
@@ -51,7 +51,12 @@ export interface RunMessage {
   readonly windows: Readonly<Record<string, Window>>;
   readonly from: number;
   readonly to: number;
+  /** The result buffer to write to. */
+  readonly lane: number;
 }
+
+/** Tasks a Worker holds at once: the one it runs and the next, so it never waits for the App Thread between them. */
+const LANES = 2;
 
 /** A Component as its registered id, with its value. */
 type EncodedPair = readonly [string, unknown?];
@@ -183,7 +188,10 @@ export function createTaskPool(
 ): TaskPool {
   const control = new Int32Array(new SharedArrayBuffer(4));
   const workers = Array.from({ length: size }, (_, i) => {
-    const result = new SharedArrayBuffer(RESULT_HEADER_BYTES + RESULT_BYTES);
+    const results = Array.from(
+      { length: LANES },
+      () => new SharedArrayBuffer(RESULT_HEADER_BYTES + RESULT_BYTES),
+    );
     const death = new SharedArrayBuffer(4 + DEATH_BYTES);
     const worker = spawn({ control: control.buffer, death });
     const ready = new Promise<void>((resolve, reject) => {
@@ -194,16 +202,24 @@ export function createTaskPool(
           reject(new Error(`A Task Pool Worker could not start: ${m.message}`));
       });
     });
-    const message: InitMessage = { type: "init", ...init, control: control.buffer, result, death };
+    const message: InitMessage = { type: "init", ...init, control: control.buffer, results, death };
     worker.postMessage(message);
-    const head = new Int32Array(result, 0, 2);
-    const clock = init.profileTimeOrigin === undefined ? undefined : new Float64Array(result, 8, 2);
-    const fixed = { worker, n: i + 1, result, head, clock, death: new Int32Array(death), ready };
-    return { ...fixed, pages: 0, structure: -1, task: undefined as Task | undefined };
+    const lanes = results.map((result) => ({
+      result,
+      head: new Int32Array(result, 0, 2),
+      clock: init.profileTimeOrigin === undefined ? undefined : new Float64Array(result, 8, 2),
+    }));
+    const fixed = { worker, n: i + 1, lanes, death: new Int32Array(death), ready };
+    /** Tasks given and not yet harvested, in the order the Worker runs them. */
+    const out: { task: Task; lane: (typeof lanes)[number] }[] = [];
+    return { ...fixed, pages: 0, structure: -1, out };
   });
   type Slot = (typeof workers)[number];
-  // Neither delivered its task's result nor died.
-  const busy = (w: Slot) => Atomics.load(w.head, 0) === 0 && Atomics.load(w.death, 0) === 0;
+  // Neither delivered the result of its oldest task nor died.
+  const busy = (w: Slot) =>
+    w.out.length > 0 &&
+    Atomics.load(w.out[0]?.lane.head as Int32Array, 0) === 0 &&
+    Atomics.load(w.death, 0) === 0;
   const ready = Promise.all(workers.map((w) => w.ready)).then(() => {});
   // An App that is never started never awaits this.
   ready.catch(() => {});
@@ -215,32 +231,39 @@ export function createTaskPool(
   let failure: Error | undefined;
   const decoder = new TextDecoder();
 
+  /** Gives queued tasks to Workers without one first, then a next one to each busy Worker. */
   const dispatch = (on: WorldData) => {
-    for (const w of workers) {
-      if (w.task) continue;
-      const task = queue.shift();
-      if (!task) return;
-      const fresh = w.structure !== task.structure;
-      if (fresh && layout?.structure !== task.structure) {
-        layout = { structure: task.structure, value: on.layout() };
-      }
-      const sent = fresh ? (layout?.value as WorldLayout) : undefined;
-      const message: RunMessage = {
-        type: "run",
-        ...(sent && { pages: on.pageBuffers(w.pages), layout: sent }),
-        schedule: task.schedule,
-        position: task.position,
-        tick: task.tick,
-        lastRuns: task.params.lastRuns(),
-        windows: task.params.windows(),
-        from: task.from,
-        to: task.to,
-      };
-      if (sent) [w.pages, w.structure] = [sent.pages, task.structure];
-      w.task = task;
-      Atomics.store(w.head, 0, 0);
-      w.worker.postMessage(message);
+    for (let depth = 1; depth <= LANES; depth++) {
+      for (const w of workers) if (w.out.length < depth && !give(on, w)) return;
     }
+  };
+  /** Gives the Worker the first queued task; returns whether there was one. */
+  const give = (on: WorldData, w: Slot): boolean => {
+    const task = queue.shift();
+    if (!task) return false;
+    const fresh = w.structure !== task.structure;
+    if (fresh && layout?.structure !== task.structure) {
+      layout = { structure: task.structure, value: on.layout() };
+    }
+    const sent = fresh ? (layout?.value as WorldLayout) : undefined;
+    const message: RunMessage = {
+      type: "run",
+      ...(sent && { pages: on.pageBuffers(w.pages), layout: sent }),
+      schedule: task.schedule,
+      position: task.position,
+      tick: task.tick,
+      lastRuns: task.params.lastRuns(),
+      windows: task.params.windows(),
+      from: task.from,
+      to: task.to,
+      lane: w.lanes.findIndex((l) => !w.out.some((o) => o.lane === l)),
+    };
+    if (sent) [w.pages, w.structure] = [sent.pages, task.structure];
+    const lane = w.lanes[message.lane] as Slot["lanes"][number];
+    w.out.push({ task, lane });
+    Atomics.store(lane.head, 0, 0);
+    w.worker.postMessage(message);
+    return true;
   };
 
   const decode = (task: Task, text: string): TaskSlice[] => {
@@ -279,21 +302,26 @@ export function createTaskPool(
   const harvest = (): boolean => {
     let ended = false;
     for (const w of workers) {
-      const { task } = w;
-      if (!task || busy(w)) continue;
+      // A Worker delivers in the order it got its tasks; a dead one fails each that is left.
+      while (w.out.length > 0 && !busy(w)) harvestOne(w);
+    }
+    if (!failure && world) dispatch(world);
+    return ended;
+
+    function harvestOne(w: Slot): void {
+      const { task, lane } = w.out.shift() as Slot["out"][number];
       ended = true;
-      w.task = undefined;
-      const [status, length] = w.head as unknown as [number, number];
+      const [status, length] = lane.head as unknown as [number, number];
       if (status === 0) {
         // Only a Worker that died before delivering fails its task; one that died after fails its next.
         const why = decoder.decode(new Uint8Array(w.death.buffer, 4, w.death[0]).slice());
         failure ??= new Error(
           `System "${task.system.id}" failed: Task Pool Worker ${w.n} died: ${why}`,
         );
-        continue;
+        return;
       }
       // TextDecoder does not take views of shared memory.
-      const text = decoder.decode(new Uint8Array(w.result, RESULT_HEADER_BYTES, length).slice());
+      const text = decoder.decode(new Uint8Array(lane.result, RESULT_HEADER_BYTES, length).slice());
       if (status !== OK) {
         const { error, logs } = JSON.parse(text, numberReviver) as TaskFailure;
         failure ??= new Error(
@@ -302,16 +330,14 @@ export function createTaskPool(
         task.failed(logs);
       } else {
         // Even once a task failed, so the log keeps what its Slices wrote.
-        const startMs = w.clock?.[0];
+        const startMs = lane.clock?.[0];
         const timing =
           startMs === undefined || Number.isNaN(startMs)
             ? undefined
-            : { thread: w.n, startMs, endMs: w.clock?.[1] as number };
+            : { thread: w.n, startMs, endMs: lane.clock?.[1] as number };
         task.done(decode(task, text), timing);
       }
     }
-    if (!failure && world) dispatch(world);
-    return ended;
   };
 
   const settle = () => {
@@ -322,7 +348,8 @@ export function createTaskPool(
       // So the healthy path needs no timeout.
       for (
         let seen = Atomics.load(control, 0);
-        w.task && busy(w);
+        w.out.some(({ lane }) => Atomics.load(lane.head, 0) === 0) &&
+        Atomics.load(w.death, 0) === 0;
         seen = Atomics.load(control, 0)
       ) {
         Atomics.wait(control, 0, seen);
@@ -344,11 +371,11 @@ export function createTaskPool(
     },
     idle() {
       harvest();
-      return workers.filter((w) => !w.task).length;
+      return workers.filter((w) => w.out.length === 0).length;
     },
     poll(wait) {
       for (let seen = Atomics.load(control, 0); ; seen = Atomics.load(control, 0)) {
-        if (harvest() || failure || !wait || !workers.some((w) => w.task)) break;
+        if (harvest() || failure || !wait || !workers.some((w) => w.out.length > 0)) break;
         Atomics.wait(control, 0, seen);
       }
       if (failure) throw failure;
