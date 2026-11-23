@@ -437,6 +437,8 @@ export interface Changes {
   readonly structural: readonly {
     readonly kind: "spawn" | "despawn" | "insert" | "remove";
     readonly entity: number;
+    /** On a spawn or despawn, the Entity's Scene Id when it has one. */
+    readonly sceneId?: string | undefined;
     readonly components: readonly string[];
   }[];
   /** Entities whose Components may hold new values; tracked per Chunk, so rows next to a write show up too. */

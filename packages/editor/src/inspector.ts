@@ -57,10 +57,13 @@ export function inspector(client: InspectionClient): Inspector {
     async apply({ structural, changed }) {
       // The Selection is changing: read the Entity it changes to afresh instead.
       if (shown !== asked) return select(wanted);
-      const entity = selected.value?.entity;
+      const { entity, sceneId } = selected.value ?? {};
       if (entity === undefined) return;
+      // The Selection follows its Scene Id to an Entity spawned again under it, as a Scene
+      // Instance's subtree is on a reload.
       if (structural.some((s) => s.entity === entity && s.kind === "despawn")) {
-        return select(undefined);
+        const again = structural.findLast((s) => s.kind === "spawn" && s.sceneId === sceneId);
+        return select(sceneId === undefined ? undefined : again?.entity);
       }
       if ([...structural, ...changed].some((c) => c.entity === entity)) await select(entity);
     },

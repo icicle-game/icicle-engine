@@ -687,7 +687,7 @@ const worldWriteMessages: InspectionMethod<
 const worldChanges: InspectionMethod<Params<"world.changes">, Result<"world.changes">> = {
   id: "world.changes",
   summary:
-    "Reads the Change Feed since a cursor: Entities spawned and despawned, Components inserted and removed, and Components that may hold new values.",
+    "Reads the Change Feed since a cursor: Entities spawned and despawned, Components inserted and removed, and Components that may hold new values. A spawn or despawn gives the Entity's Scene Id when it has one, so an Entity spawned again under a Scene Id, as when a Scene Instance's subtree is spawned again, pairs with the one gone.",
   effect: "read",
   params: schema.object({
     since: schema.optional(schema.string()),
@@ -699,6 +699,7 @@ const worldChanges: InspectionMethod<Params<"world.changes">, Result<"world.chan
       schema.object({
         kind: schema.enum("spawn", "despawn", "insert", "remove"),
         entity: schema.integer(),
+        sceneId: schema.optional(schema.string()),
         components: names,
       }),
     ),
