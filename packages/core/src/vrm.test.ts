@@ -17,7 +17,7 @@ import { type AnyPlugin, definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { worldHash } from "./scene.ts";
 import { GlobalTransform, Transform } from "./transform.ts";
-import { Expressions, LookAt, VrmModel, VrmPlugin, vrm } from "./vrm.ts";
+import { Expressions, LookAt, type Vrm, VrmModel, VrmPlugin, vrm } from "./vrm.ts";
 
 /** The `#vrm` JSON the glTF Importer writes: the VRMC_ extensions, and each node's Scene Id. */
 const vrmJson = (VRMC_vrm: object, nodes = ["Face"], extra: object = {}) =>
@@ -407,6 +407,47 @@ test("the Spring Bone definitions name nodes by Target Id, and unknown nodes by 
       ],
     },
   });
+});
+
+test("Material color binds name their Material by reference; unknown ones and texture transform binds are left out with a warning", async () => {
+  const happy = {
+    materialColorBinds: [
+      { material: 1, type: "color", targetValue: [1, 0.5, 0.5, 1] },
+      { material: 0, type: "rimColor", targetValue: [1, 0, 0, 0] },
+      { material: 7, type: "color", targetValue: [0, 0, 0, 1] },
+      { material: 0, type: "glow", targetValue: [0, 0, 0, 1] },
+    ],
+    textureTransformBinds: [{ material: 0, offset: [0.5, 0] }],
+  };
+  const app = await started({
+    "face.vrm": vrmJson({ expressions: { preset: { happy } } }, ["Face"], {
+      materials: [
+        "icicle.material:face.vrm#material/Eyes",
+        "icicle.material:face.vrm#material/Skin",
+      ],
+    }),
+  });
+  const h = app.assets.load("icicle.vrm:face.vrm");
+  await app.assets.settled();
+  app.step(0);
+
+  expect((app.assets.get(h) as Vrm).expressions[0]?.materialColorBinds).toEqual([
+    {
+      material: "icicle.material:face.vrm#material/Skin",
+      type: "color",
+      targetValue: [1, 0.5, 0.5, 1],
+    },
+    {
+      material: "icicle.material:face.vrm#material/Eyes",
+      type: "rimColor",
+      targetValue: [1, 0, 0, 0],
+    },
+  ]);
+  expect(app.assets.info(h).warnings).toEqual([
+    'Expression "happy" has textureTransformBinds, which no Shading Model takes yet; ignored.',
+    'Expression "happy" binds a color of material 7, which is not imported; ignored.',
+    'Expression "happy" binds a "glow" of material 0, which VRM 1.0 does not define; ignored.',
+  ]);
 });
 
 test("in Edit Mode, Steps leave Expressions and Look At unevaluated, so the World Hash holds", async () => {

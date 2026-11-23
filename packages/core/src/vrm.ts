@@ -77,6 +77,25 @@ export interface VrmExpression {
   readonly overrideBlink: Override;
   readonly overrideLookAt: Override;
   readonly morphTargetBinds: readonly { node: number; index: number; weight: number }[];
+  /** `material` is the bound Material's reference. */
+  readonly materialColorBinds: readonly MaterialColorBind[];
+}
+
+/** The Material values a Material color bind can set, as VRM 1.0 names them. */
+const COLOR_TYPES = [
+  "color",
+  "emissionColor",
+  "shadeColor",
+  "matcapColor",
+  "rimColor",
+  "outlineColor",
+] as const;
+
+/** Moves one color of a Material toward `targetValue` by its Expression's weight. */
+export interface MaterialColorBind {
+  readonly material: string;
+  readonly type: (typeof COLOR_TYPES)[number];
+  readonly targetValue: Tuple<number, 4>;
 }
 
 /** The data of an `icicle.vrm` Asset: a VRM 1.0 model's definitions, nodes named by Target Id. */
@@ -115,6 +134,7 @@ export const VrmKind: AssetKind<Vrm> = {
   decode(bytes: Uint8Array, ctx: AssetContext): Vrm {
     const raw: Raw = JSON.parse(new TextDecoder().decode(bytes));
     const nodes: (string | null)[] = raw.nodes ?? [];
+    const materials: (string | null)[] = raw.materials ?? [];
     const target = (node: unknown): number | undefined => {
       const id = typeof node === "number" ? nodes[node] : undefined;
       return typeof id === "string" ? targetId(id) : undefined;
@@ -126,6 +146,11 @@ export const VrmKind: AssetKind<Vrm> = {
     }
     const expressions = names.slice(0, MAX_EXPRESSIONS).map((name): VrmExpression => {
       const e: Raw = preset[name] ?? (PRESETS.includes(name as never) ? {} : custom[name]);
+      if (e.textureTransformBinds?.length > 0) {
+        ctx.warn(
+          `Expression "${name}" has textureTransformBinds, which no Shading Model takes yet; ignored.`,
+        );
+      }
       const override = (v: unknown): Override => (v === "block" || v === "blend" ? v : "none");
       return {
         name,
@@ -142,6 +167,22 @@ export const VrmKind: AssetKind<Vrm> = {
             return [];
           }
           return [{ node, index: b.index, weight: b.weight ?? 0 }];
+        }),
+        materialColorBinds: (e.materialColorBinds ?? []).flatMap((b: Raw) => {
+          const material = typeof b.material === "number" ? materials[b.material] : undefined;
+          if (typeof material !== "string") {
+            ctx.warn(
+              `Expression "${name}" binds a ${b.type} of material ${b.material}, which is not imported; ignored.`,
+            );
+            return [];
+          }
+          if (!COLOR_TYPES.includes(b.type)) {
+            ctx.warn(
+              `Expression "${name}" binds a "${b.type}" of material ${b.material}, which VRM 1.0 does not define; ignored.`,
+            );
+            return [];
+          }
+          return [{ material, type: b.type, targetValue: b.targetValue ?? [0, 0, 0, 0] }];
         }),
       };
     });

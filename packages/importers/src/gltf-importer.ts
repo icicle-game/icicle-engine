@@ -416,7 +416,7 @@ function appendPrimitive(
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: Importer<GltfSettings> = {
   id: "icicle.gltf",
-  version: 2,
+  version: 3,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",
@@ -636,9 +636,10 @@ export const gltfImporter: Importer<GltfSettings> = {
     }
     if (vrm) {
       const vrmc = Object.entries(extensions).filter(([k]) => k.startsWith("VRMC_"));
-      // Node indices in the VRM extensions resolve to Scene Ids through `nodes`.
+      // Node indices in the VRM extensions resolve to Scene Ids through `nodes`, material indices through `materials`.
       const nodes = root.listNodes().map((n) => ids.get(n) ?? null);
-      assets.vrm = utf8({ ...Object.fromEntries(vrmc), nodes });
+      const materials = materialNames.map((name) => ref("icicle.material", name));
+      assets.vrm = utf8({ ...Object.fromEntries(vrmc), nodes, materials });
     }
     return assets;
   },

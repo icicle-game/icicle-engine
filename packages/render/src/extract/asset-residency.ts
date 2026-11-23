@@ -57,13 +57,13 @@ export interface ResidentMesh {
   readonly materials: readonly AssetHandle[];
 }
 
-/** Where a Mesh or Texture is resident, as `render.residency` lists it. */
+/** Where a Mesh, Texture or Material is resident, as `render.residency` lists it. */
 export interface AssetPlacement {
   readonly ref: string;
   /**
    * `downgraded`: a Texture resident a Size Tier or more down; `refused`: no room for it;
-   * `placeholder`: it failed or was released, so its Texture samples as magenta or white and its
-   * Mesh draws nothing.
+   * `placeholder`: it failed or was released, so its Texture samples as magenta or white, and its
+   * Mesh, or what draws with its Material, draws nothing.
    */
   readonly placement: "resident" | "downgraded" | "refused" | "placeholder";
   /** A resident Texture's Texture Page Group, by its `texturePageGroupKey`, and page there. */
@@ -81,7 +81,7 @@ export interface ResidencyReport {
   /** Each asset Texture Page Group, by Texture Table group index. */
   readonly groups: TexturePageGroupStats[];
   readonly geometry: GeometryPoolStats;
-  /** Each Mesh and Texture a load or release took effect for, sorted by reference. */
+  /** Each Mesh, Texture and Material a load or release took effect for, sorted by reference. */
   readonly assets: AssetPlacement[];
 }
 
@@ -282,6 +282,7 @@ class Residency implements AssetResidency {
         }
         case "icicle.material": {
           let resident: Material | undefined;
+          this.#placements.set(asset, { ref, placement: failed ? "placeholder" : "resident" });
           if (failed) this.#materials.delete(asset);
           else {
             // Texture params refer to Textures by their canonical reference, as they are placed.
@@ -337,11 +338,14 @@ export function meshExtractTarget(
   return {
     session,
     instances,
-    resolve(mesh, material): ResolvedMesh | undefined {
+    resolve(mesh, material, overrides): ResolvedMesh | undefined {
       const resident = residency.mesh(mesh);
       if (!resident) return undefined;
       const handles = material === 0 ? resident.materials : resident.materials.map(() => material);
-      const slots = handles.map(slotOf);
+      const slots = handles.map((h) => {
+        const i = overrides?.from.indexOf(h) ?? -1;
+        return (i < 0 ? undefined : slotOf(overrides?.to[i] ?? 0)) ?? slotOf(h);
+      });
       if (slots.some((slot) => slot === undefined)) return undefined;
       return { mesh: resident.mesh, materials: slots as number[] };
     },
@@ -441,7 +445,7 @@ const streamSchema = schema.object({
 const residencyMethod = inspectionMethod({
   id: "render.residency",
   summary:
-    "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices a Deformer may rewrite, static vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing, and the exclusive regions of deformed instances: how many, their vertices and bytes. Each Mesh and Texture whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
+    "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices a Deformer may rewrite, static vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing, and the exclusive regions of deformed instances: how many, their vertices and bytes. Each Mesh, Texture and Material whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
   effect: "read",
   params: schema.object({ ref: schema.optional(schema.string()) }),
   result: schema.object({
@@ -501,14 +505,18 @@ const residencyMethod = inspectionMethod({
     } catch {}
     const placed = report.assets.filter((a) => a.ref === canonical);
     if (placed.length === 0) {
-      throw new IcicleError("icicle.unknown_name", `No Mesh or Texture "${ref}" took effect.`, {
-        path: "ref",
-        candidates: closest(
-          ref,
-          report.assets.map((a) => a.ref),
-        ),
-        hint: "render.residency without ref lists every Mesh and Texture whose load took effect.",
-      });
+      throw new IcicleError(
+        "icicle.unknown_name",
+        `No Mesh, Texture or Material "${ref}" took effect.`,
+        {
+          path: "ref",
+          candidates: closest(
+            ref,
+            report.assets.map((a) => a.ref),
+          ),
+          hint: "render.residency without ref lists every Mesh, Texture and Material whose load took effect.",
+        },
+      );
     }
     return { ...report, assets: placed };
   },

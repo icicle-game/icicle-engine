@@ -41,6 +41,7 @@ export { Deformer } from "./extract/deform-extract.ts";
 export { ForwardPlus, ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
 export {
   Deformed,
+  MaterialOverrides,
   MeshExtract,
   type MeshExtractTarget,
   MeshRenderer,
@@ -82,6 +83,7 @@ export {
   ViewOverridePlugin,
 } from "./extract/view-override.ts";
 export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
+export { VrmMaterialsPlugin } from "./extract/vrm-materials.ts";
 export { compositeFeature } from "./features/composite.ts";
 export {
   createPath2d,

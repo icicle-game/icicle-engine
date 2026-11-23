@@ -822,7 +822,7 @@ test("with the toon Plugin, a VRM's Material loads checked against icicle.toon@1
   });
 });
 
-test("a VRM carries its skin and Morph Target streams, Outline Normals and its raw VRM JSON", async () => {
+test("a VRM carries its skin and Morph Target streams, Outline Normals and its raw VRM JSON with node Scene Ids and Material references", async () => {
   const result = await run({ "hero.vrm": await vrmFile() }, "hero.vrm");
   const mesh = decodeBakedMesh(result.assets["mesh/Face"]!);
   expect(Array.from(mesh.joints!)).toEqual([0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0]);
@@ -846,6 +846,7 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
     },
     VRMC_springBone: { specVersion: "1.0", springs: [] },
     nodes: ["Armature", "Armature/Hips", "Armature/Hips/Spine", "Armature/Body"],
+    materials: ["icicle.material:hero.vrm#material/Face"],
   });
 
   const files = {

@@ -326,6 +326,7 @@ export {
   Expressions,
   evaluateExpressions,
   LookAt,
+  type MaterialColorBind,
   type RangeMap,
   type Vrm,
   type VrmExpression,
