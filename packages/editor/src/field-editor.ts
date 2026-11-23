@@ -1,4 +1,4 @@
-import type { JsonValue } from "@icicle-engine/core/protocol-client";
+import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
 
 /** How the inspector edits one field, read off the field's JSON Schema alone. */
 export type FieldEditor =
@@ -9,7 +9,14 @@ export type FieldEditor =
   | { readonly kind: "string"; readonly nullable: boolean; readonly maxBytes?: number }
   /** A reference string `"<assetKind>:<Asset Path>"`, or null: no Asset. */
   | { readonly kind: "asset"; readonly assetKind: string }
-  | { readonly kind: "array"; readonly length: number; readonly items: FieldEditor }
+  /** Without a `length`, items can be added and removed. */
+  | { readonly kind: "array"; readonly length?: number; readonly items: FieldEditor }
+  /** Each property edited on its own; the `optional` ones can be left out. */
+  | {
+      readonly kind: "object";
+      readonly fields: Readonly<Record<string, FieldEditor>>;
+      readonly optional: readonly string[];
+    }
   /** An Entity, picked by Scene Id. */
   | { readonly kind: "entity" }
   /** Shown, not edited. */
@@ -31,17 +38,72 @@ export function fieldEditor(schema: unknown): FieldEditor {
     const { maxBytes } = meta;
     return { kind: "string", nullable: types.includes("null"), ...(maxBytes && { maxBytes }) };
   }
-  if (s.type === "array" && typeof s.minItems === "number" && s.minItems === s.maxItems) {
-    return { kind: "array", length: s.minItems, items: fieldEditor(s.items) };
+  if (s.type === "array") {
+    const items = fieldEditor(s.items);
+    const fixed = typeof s.minItems === "number" && s.minItems === s.maxItems;
+    return fixed
+      ? { kind: "array", length: s.minItems as number, items }
+      : { kind: "array", items };
+  }
+  if (s.type === "object" && typeof s.properties === "object" && s.properties !== null) {
+    const required = (s.required ?? []) as string[];
+    const keys = Object.keys(s.properties);
+    return {
+      kind: "object",
+      fields: Object.fromEntries(
+        Object.entries(s.properties).map(([key, field]) => [key, fieldEditor(field)]),
+      ),
+      optional: keys.filter((key) => !required.includes(key)),
+    };
   }
   return { kind: "json" };
 }
 
+/** The value a new item or setting starts from. */
+export function blank(editor: FieldEditor): JsonValue {
+  switch (editor.kind) {
+    case "number":
+      return 0;
+    case "boolean":
+      return false;
+    case "enum":
+      return editor.options[0] ?? null;
+    case "string":
+      return editor.nullable ? null : "";
+    case "array":
+      return Array.from({ length: editor.length ?? 0 }, () => blank(editor.items));
+    case "object":
+      return Object.fromEntries(
+        Object.entries(editor.fields).flatMap(([key, field]) =>
+          editor.optional.includes(key) ? [] : [[key, blank(field)]],
+        ),
+      );
+    default:
+      return null;
+  }
+}
+
+const isObject = (v: JsonValue): v is JsonObject =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
 /**
  * The JSON Merge Patch from the `shown` value of a field to `next`: arrays name only the items that
- * changed, keyed by index, so edits of different items made from the same shown value commute.
+ * changed, keyed by index, and objects only the properties, so edits of different items made from
+ * the same shown value commute.
  */
 export function fieldPatch(shown: JsonValue, next: JsonValue): JsonValue {
+  if (isObject(shown) && isObject(next)) {
+    const keys = new Set([...Object.keys(shown), ...Object.keys(next)]);
+    return Object.fromEntries(
+      [...keys].flatMap((key) => {
+        if (!(key in next)) return [[key, null]];
+        const item = next[key] as JsonValue;
+        return JSON.stringify(item) === JSON.stringify(shown[key])
+          ? []
+          : [[key, fieldPatch(shown[key] ?? null, item)]];
+      }),
+    );
+  }
   if (!Array.isArray(shown) || !Array.isArray(next) || shown.length !== next.length) return next;
   return Object.fromEntries(
     next.flatMap((item, i) =>

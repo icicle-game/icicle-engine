@@ -64,6 +64,7 @@ const css = `
 .icicle-editor .field > span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .icicle-editor .items { display: flex; flex-wrap: wrap; gap: 2px; }
 .icicle-editor .items > * { flex: 1 1 48px; min-width: 0; }
+.icicle-editor .items > button { flex: 0 0 auto; }
 .icicle-editor input, .icicle-editor select, .icicle-editor button {
   font: inherit; color: var(--text); background: #1b1d21; border: 1px solid var(--border);
 }

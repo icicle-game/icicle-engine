@@ -1,4 +1,4 @@
-import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
+import type { JsonObject } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
 import { useEffect, useMemo } from "preact/hooks";
 import {
@@ -86,10 +86,6 @@ function Details({ browser, report }: { browser: AssetBrowser; report: Session["
     ["Warnings", file?.warnings?.join("; ")],
   ];
   const settings = (file?.settings ?? importer?.defaults ?? {}) as JsonObject;
-  const fields = ((importer?.settings as JsonObject | undefined)?.properties ?? {}) as Record<
-    string,
-    JsonValue
-  >;
   return (
     <>
       <dl>
@@ -117,25 +113,15 @@ function Details({ browser, report }: { browser: AssetBrowser; report: Session["
       {importer && file && (
         <fieldset data-settings>
           <legend>Import Settings</legend>
-          {Object.entries(fields).map(([key, schema]) => {
-            const value = settings[key] ?? null;
-            const editor = fieldEditor(schema);
-            return (
-              <div key={key} class="field">
-                <span>{key}</span>
-                <Field
-                  label={key}
-                  // Import Settings never refer to Entities.
-                  entities={noEntities}
-                  // An unset array setting, such as an optional nine-slice, is shown, not edited.
-                  editor={value === null && editor.kind === "array" ? fieldEditor({}) : editor}
-                  value={value}
-                  // Only what changed, so an edit not yet read back is not written over.
-                  commit={(v) => browser.configure({ [key]: fieldPatch(value, v) }).catch(report)}
-                />
-              </div>
-            );
-          })}
+          <Field
+            label=""
+            // Import Settings never refer to Entities.
+            entities={noEntities}
+            editor={fieldEditor(importer.settings)}
+            value={settings}
+            // Only what changed, so an edit not yet read back is not written over.
+            commit={(v) => browser.configure(fieldPatch(settings, v) as JsonObject).catch(report)}
+          />
         </fieldset>
       )}
     </>
