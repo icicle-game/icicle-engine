@@ -74,7 +74,13 @@ export {
   zeroReadsAs,
 } from "./component.ts";
 export { addressedDriver, type DriveOptions, DriverPlugin, drive, stopDriver } from "./driver.ts";
-export type { Executor, ExecutorContext, ExecutorFactory } from "./executor.ts";
+export type {
+  Executor,
+  ExecutorContext,
+  ExecutorFactory,
+  ScheduleRun,
+  SystemRun,
+} from "./executor.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {
   type HostHandlers,
