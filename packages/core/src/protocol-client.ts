@@ -194,6 +194,8 @@ export interface InspectionMethods {
       subAssets?: string[] | undefined;
       /** What the import lost or approximated. */
       warnings?: string[] | undefined;
+      /** What its Asset Kind shows of a ready Asset's data, such as an Animation Clip's duration and Channels. */
+      details?: JsonValue | undefined;
     };
   };
   "asset.changes": {

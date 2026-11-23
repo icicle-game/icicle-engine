@@ -1,10 +1,16 @@
 import {
+  AnimationPlayer,
+  AnimationPlugin,
+  AnimationTarget,
   AssetSourceKind,
+  animation,
   createApp,
   definePlugin,
+  encodeAnimationClip,
   type JsonObject,
   jsonSchema,
   memoryAssetSource,
+  targetId,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { RenderAssetsPlugin } from "../extract/asset-kinds.ts";
@@ -162,6 +168,35 @@ test("ToonFace refers to its head Joint by Entity, and ToonLight's fields are an
     direction: { default: [0, 1, 0], "x-icicle": { animatable: true } },
     weight: { default: 0, "x-icicle": { animatable: true } },
   });
+});
+
+test("an Animation Clip drives ToonLight's direction and weight by Property Path, e.g. per shot", async () => {
+  const shot = encodeAnimationClip({
+    channels: [
+      {
+        target: targetId("Hero"),
+        path: "icicle.ToonLight.direction",
+        times: [0, 1],
+        values: [0, 1, 0, 1, 0, 0],
+      },
+      { target: targetId("Hero"), path: "icicle.ToonLight.weight", times: [0, 1], values: [0, 1] },
+    ],
+  });
+  const game = definePlugin({
+    name: "game",
+    requires: [AnimationPlugin, ToonPlugin],
+    build: (app) =>
+      app.add(AssetSourceKind, memoryAssetSource("game.files", { "shot.clip": shot })),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const hero = app.world.spawn([ToonLight], [AnimationTarget, { id: targetId("Hero") }]);
+  app.world.insert(hero, AnimationPlayer);
+  animation.play(app.world, hero, "icicle.animationClip:shot.clip");
+  await app.assets.settled();
+
+  app.step(0.5);
+  expect(app.world.get(hero, ToonLight)).toEqual({ direction: [0.5, 0.5, 0], weight: 0.5 });
 });
 
 test("a toon Material takes part in the outline pass only with an outline width mode and a width above 0", () => {

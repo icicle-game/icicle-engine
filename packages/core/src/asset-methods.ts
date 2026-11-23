@@ -103,10 +103,17 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       dependencies: schema.optional(schema.array(schema.string())),
       subAssets: schema.optional(schema.array(schema.string())),
       warnings: schema.optional(schema.array(schema.string())),
+      details: schema.optional(json),
     }),
     handle({ ref }, app) {
+      const store = storeOf(app);
       const handle = requested(app, ref);
-      return { handle, ...storeOf(app).info(handle) };
+      const info = store.info(handle);
+      const { kind } = parseAssetRef(info.ref);
+      const describe = app.registry.entries(AssetKindKind).find((e) => e.id === kind)
+        ?.value.describe;
+      const details = info.state === "ready" ? describe?.(store.get(handle)) : undefined;
+      return { handle, ...info, ...(details !== undefined && { details }) };
     },
   } satisfies InspectionMethod<Params<"asset.info">, Result<"asset.info">>,
   {

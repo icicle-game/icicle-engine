@@ -33,6 +33,8 @@ export interface AssetContext {
 export interface AssetKind<T = unknown> {
   readonly id: string;
   decode(bytes: Uint8Array, ctx: AssetContext): T | Promise<T>;
+  /** What asset.info shows as `details` of a ready Asset's data. */
+  describe?(data: T): JsonValue;
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */

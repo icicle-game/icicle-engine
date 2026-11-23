@@ -197,6 +197,15 @@ export const AnimationClipKind: AssetKind<AnimationClip> = {
     channels.sort((a, b) => a.target - b.target || (a.path < b.path ? -1 : 1));
     return { duration: Math.fround(header.duration), channels };
   },
+  describe: ({ duration, channels }) => ({
+    duration,
+    channels: channels.map(({ target, path, interpolation, times }) => ({
+      target,
+      path,
+      interpolation,
+      keys: times.length,
+    })),
+  }),
 };
 
 /** The number of Entities that are no Entity: never alive. */

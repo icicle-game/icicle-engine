@@ -7,14 +7,18 @@ import {
   AnimationTarget,
   animation,
   encodeAnimationClip,
+  Joint,
   MorphWeights,
+  Skeleton,
   targetId,
 } from "./animation.ts";
 import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
 import { animatable, ComponentKind, component, type Entity, f32, u32, vec3f } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
+import { createInspectionClient } from "./protocol-client.ts";
 import { SceneId, saveScene, worldHash } from "./scene.ts";
 import { Last, PostUpdate } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
@@ -156,6 +160,62 @@ test("in Edit Mode, 100 Steps leave a playing Player and its targets as they wer
   for (let i = 0; i < 100; i++) app.step(1 / 60);
   expect(worldHash(app.world).hash).toBe(before);
   expect(translation(app, target)).toEqual([0, 0, 0]);
+});
+
+test("an agent writes Player slots and reads Joints through world.apply and world.query, and asset.info lists a clip's duration and Channels", async () => {
+  const walk: AnimationClipData = {
+    channels: [
+      { target: HIPS, path: "translation", times: [0, 2], values: [0, 0, 0, 2, 0, 0] },
+      { target: HIPS, path: "rotation", interpolation: "step", times: [0], values: aboutZ(0) },
+    ],
+  };
+  const app = await started({ "walk.clip": walk }, [InspectionPlugin]);
+  const client = createInspectionClient(serveInspection(app));
+  const skeleton = app.world.spawn([Skeleton]);
+  const hips = app.world.spawn([Joint, { skeleton, index: 3 }], [AnimationTarget, { id: HIPS }]);
+
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "hero",
+        components: {
+          "icicle.AnimationPlayer": {
+            clip: ["icicle.animationClip:walk.clip", null, null, null],
+            time: [1, 0, 0, 0],
+            weight: [1, 0, 0, 0],
+          },
+        },
+      },
+      { op: "insert", entity: hips, components: { "icicle.ChildOf": { parent: "hero" } } },
+    ],
+  });
+  await app.assets.settled();
+  app.step(0);
+
+  const { entities } = await client.call("world.query", {
+    with: ["icicle.Joint"],
+    select: ["icicle.Joint", "icicle.Transform"],
+  });
+  expect(entities).toEqual([
+    {
+      entity: hips,
+      components: {
+        "icicle.Joint": { skeleton, index: 3 },
+        "icicle.Transform": { translation: [1, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+      },
+    },
+  ]);
+  expect(await client.call("asset.info", { ref: "icicle.animationClip:walk.clip" })).toMatchObject({
+    state: "ready",
+    details: {
+      duration: 2,
+      channels: [
+        { target: HIPS, path: "rotation", interpolation: "step", keys: 1 },
+        { target: HIPS, path: "translation", interpolation: "linear", keys: 2 },
+      ],
+    },
+  });
 });
 
 test("a Scene saves a target's player as a reference to the Player's Entity, and no player as null", async () => {
