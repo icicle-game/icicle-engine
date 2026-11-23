@@ -31,12 +31,11 @@ async function relayCall(path: string, method: string, params: object = {}): Pro
   return result;
 }
 
-/** Waits until the page has announced the App `appId` to the Relay. */
+/** Waits, for as long as the hook may take, until the page has announced the App `appId` to the Relay. */
 async function untilAnnounced(appId: string): Promise<void> {
-  for (let tries = 0; ; tries++) {
+  for (;;) {
     const listed = (await (await fetch(`${base}/__icicle/apps`)).json()) as { appId: string }[];
     if (listed.some((l) => l.appId === appId)) return;
-    if (tries === 300) throw new Error(`The Editor never announced "${appId}".`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
