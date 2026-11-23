@@ -1,4 +1,4 @@
-import type { JsonObject } from "@icicle-engine/core";
+import type { JsonObject, JsonValue } from "@icicle-engine/core";
 import { defaultOf } from "./material-schema.ts";
 import type { ShadingModel } from "./shading-model.ts";
 
@@ -185,4 +185,25 @@ export function readMaterial(json: unknown, models: Iterable<ShadingModel>): Mat
     renderState: filled("renderState") as unknown as RenderState,
     switches: filled("switches") as Readonly<Record<string, boolean>>,
   };
+}
+
+/**
+ * Material data as the Material JSON `readMaterial` reads back to it, leaving out what holds its
+ * default; its Shading Model must be among `models`.
+ */
+export function writeMaterial(material: Material, models: Iterable<ShadingModel>): JsonObject {
+  const model = Array.from(models).find((m) => m.id === material.shadingModel);
+  if (!model) throw new Error(`No Shading Model "${material.shadingModel}" is registered.`);
+  const { properties } = materialJsonSchema(model) as { properties: Record<string, JsonObject> };
+  const json: Record<string, JsonValue> = { shadingModel: `${model.id}@${model.version}` };
+  for (const part of ["params", "renderState", "switches"] as const) {
+    const { properties: defaults } = properties[part] as { properties: Record<string, JsonObject> };
+    const given = material[part] as Readonly<Record<string, unknown>>;
+    const changed = Object.entries(defaults).filter(
+      ([key, { default: d }]) => JSON.stringify(given[key]) !== JSON.stringify(d),
+    );
+    if (changed.length > 0)
+      json[part] = Object.fromEntries(changed.map(([k]) => [k, given[k] as JsonValue]));
+  }
+  return json;
 }

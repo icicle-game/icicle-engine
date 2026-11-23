@@ -4,9 +4,10 @@ import {
   definePlugin,
   type JsonObject,
   type Plugin,
+  type Registry,
 } from "@icicle-engine/core";
 import { pbrShadingModel, unlitShadingModel } from "../forward-plus/shading-models.ts";
-import { type Material, readMaterial } from "../materials/material.ts";
+import { type Material, readMaterial, writeMaterial } from "../materials/material.ts";
 import { baseOf, defaultOf, texture } from "../materials/material-schema.ts";
 import { type ShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
@@ -34,17 +35,22 @@ export const TextureAssetKind: AssetKind<BakedTexture> = {
   decode: (bytes) => decodeBakedTexture(bytes),
 };
 
+const shadingModels = (registry: Registry): ShadingModel[] =>
+  registry
+    .entries(ShadingModelKind)
+    .filter((e) => e.enabled)
+    .map((e) => e.value);
+
 /**
  * The Asset Kind `icicle.material`: Material JSON, checked against its Shading Model's Material
- * Schema; it loads the texture Assets it refers to with it.
+ * Schema; it loads the texture Assets it refers to with it. Scenes hold an anonymous Material
+ * inline as its Material JSON.
  */
 export const MaterialAssetKind: AssetKind<Material> = {
   id: "icicle.material",
+  inline: (material, registry) => writeMaterial(material, shadingModels(registry)),
   decode(bytes, ctx) {
-    const models = ctx.registry
-      .entries(ShadingModelKind)
-      .filter((e) => e.enabled)
-      .map((e) => e.value);
+    const models = shadingModels(ctx.registry);
     const material = readMaterial(JSON.parse(new TextDecoder().decode(bytes)), models);
     const model = models.find((m) => m.id === material.shadingModel);
     const unevaluated: string[] = [];
