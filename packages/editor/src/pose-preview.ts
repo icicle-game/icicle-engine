@@ -117,15 +117,11 @@ export function posePreview(client: InspectionClient): PosePreview {
       duration.value = time.value = undefined;
       status.value = "Loading the Clip…";
       const scene = selectedScene;
-      try {
-        await client.call("asset.load", { ref });
-        // The Clip and the Scene Instance can become ready on different Edit Steps.
-        if (!(await waitForAsset(ref, mine, "Clip"))) return;
-        if (scene !== undefined && !(await waitForAsset(scene, mine, "Scene"))) return;
-        await scrub(0);
-      } catch (error) {
-        if (mine === asked) status.value = (error as Error).message;
-      }
+      await client.call("asset.load", { ref });
+      // The Clip and the Scene Instance can become ready on different Edit Steps.
+      if (!(await waitForAsset(ref, mine, "Clip"))) return;
+      if (scene !== undefined && !(await waitForAsset(scene, mine, "Scene"))) return;
+      await scrub(0);
     },
     scrub,
     clear,
