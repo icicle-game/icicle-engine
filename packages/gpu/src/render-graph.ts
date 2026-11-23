@@ -154,6 +154,8 @@ export interface View {
   readonly id: string;
   readonly path: RenderPath;
   readonly target: GPUTexture;
+  /** The value its first pass rendering to the target clears the target to; it loads it when omitted. */
+  readonly clear?: GPUColor;
   /** Views on the same target whose place relative to this one a tie-break decided. */
   readonly ties?: readonly string[];
 }
@@ -533,7 +535,11 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
           `Render Path "${view.path.id}" names unregistered Render Feature "${missing}"`,
         );
       }
-      const target = texture({ ...imported(`${view.id}/target`, view.target), output: true });
+      const target = texture({
+        ...imported(`${view.id}/target`, view.target),
+        output: true,
+        ...(view.clear && { clear: view.clear }),
+      });
       const context: ViewContext = {
         id: view.id,
         width: view.target.width,
@@ -597,13 +603,13 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     resources.forEach((r, i) => {
       if (r.history) usage[i] = historyUsage.get(r.history.name) ?? 0;
     });
-    // A graph-owned texture is cleared by its first pass; a transient is kept only while a later
-    // pass or an output needs it.
+    // A graph-owned texture, or an imported one given a clear value, is cleared by its first pass;
+    // a transient is kept only while a later pass or an output needs it.
     const ops = passes.map((p, i) =>
       [...p.color, ...(p.depth === undefined ? [] : [p.depth])].map(
         (r): readonly [GPULoadOp, GPUStoreOp] => {
           const node = resources[r] as ResourceNode;
-          const clears = first[r] === i && node.kind !== "imported";
+          const clears = first[r] === i && (node.kind !== "imported" || node.clear !== undefined);
           const keeps = (lastUse[r] ?? 0) > i || node.output || node.kind !== "transient";
           return [clears ? "clear" : "load", keeps ? "store" : "discard"];
         },
