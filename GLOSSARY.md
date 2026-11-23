@@ -646,6 +646,18 @@ _Avoid_: Mip level, Texture size class, LOD
 GPU 上以 Texture Handle 为下标的表，每项记录 Texture 所在的 Texture Page Group、层、区域和 sampler 种类。
 _Avoid_: Descriptor table, Resource table（那是 T2 的 bindless 表）, Texture index
 
+**Release**:
+显式放弃一个 Asset 的数据；与加载一样在下一次 Step 开头生效，Asset Handle 保留，仍引用它的地方表现为尚未加载。
+_Avoid_: Unload, Free, Dispose, Garbage collection
+
+**Asset Residency**:
+渲染侧为生效的 Asset 在 GPU 上占据的存储，例如 Geometry Pool 区段、Texture Page 或其中的区域、Material Table 记录；它只追随 Asset 的状态变化，从不反过来改变 Asset 的状态。
+_Avoid_: Upload, GPU cache, Streaming
+
+**Residency Budget**:
+App 为一个 Texture Page Group 或 Geometry Pool 设定的 GPU 字节上限；放不下时 Texture 降一档 Size Tier 或不驻留，而不是逐出别的 Asset。
+_Avoid_: Memory limit, VRAM quota, Pool size
+
 **Scene Instance**:
 引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存。
 _Avoid_: Prefab instance, Nested scene, Model
