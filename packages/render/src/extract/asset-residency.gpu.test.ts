@@ -591,6 +591,7 @@ test("an atlas page whose released images left room takes as many of their size 
   app.assets.release(keptRefs[0] as string);
   app.step(0);
   expect(pages.holes(atlas)).toEqual([{ layer: 0, x: 0, y: 0, width: 1024, height: 511 }]);
+  expect((await sample([keptRefs[0] as string]))[4]).toEqual([255, 255, 255, 255]);
   await app.dispose();
 });
 
