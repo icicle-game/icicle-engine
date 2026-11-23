@@ -47,7 +47,7 @@ export interface ChannelData {
   readonly path: string;
   /** `linear` when omitted. */
   readonly interpolation?: Interpolation;
-  /** Keyframe times in seconds, ascending. */
+  /** Finite keyframe times in seconds, strictly increasing as f32 values. */
   readonly times: readonly number[];
   /** Each keyframe's value, one after another; a cubicSpline keyframe is in-tangent, value, out-tangent. */
   readonly values: readonly number[];
@@ -181,11 +181,20 @@ export const AnimationClipKind: AssetKind<AnimationClip> = {
     const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length))) as Header;
     const floats = new Float32Array(bytes.slice(4 + Math.ceil(length / 4) * 4).buffer);
     let at = 0;
-    const channels = header.channels.map((c): Channel => {
+    const channels = header.channels.map((c, channelIndex): Channel => {
       const times = floats.subarray(at, at + c.keys);
       const values = floats.subarray(at + c.keys, at + c.keys + c.values);
       at += c.keys + c.values;
       if (at > floats.length) throw new Error(`The clip ends before Channel "${c.path}" does.`);
+      let previous = -Infinity;
+      for (const time of times) {
+        if (!Number.isFinite(time) || time <= previous) {
+          throw new Error(
+            `"${ctx.path}" Channel ${channelIndex} ("${c.path}") must have finite, strictly increasing keyframe times.`,
+          );
+        }
+        previous = time;
+      }
       const width = c.values / c.keys / (c.interpolation === "cubicSpline" ? 3 : 1);
       return {
         target: c.target,
