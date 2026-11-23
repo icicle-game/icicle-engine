@@ -110,13 +110,17 @@ test("selecting a file an Importer claims shows its import without requesting it
   expect(await client.call("asset.changes", {})).toEqual({ events: [], cursor: 0 });
 });
 
-test("the selected file's Assets show each load of theirs that takes effect", async () => {
+test("the selected file's Assets show each load and release of theirs that takes effect", async () => {
   const { client, browser } = await browse({ "a.txt": "ab" });
   await browser.select("a.txt");
   await client.call("asset.load", { ref: "game.text:a.txt" });
   await expect
     .poll(() => browser.file.value?.assets)
     .toEqual([{ path: "a.txt", kind: "game.text", state: "ready" }]);
+  await client.call("asset.release", { ref: "game.text:a.txt" });
+  await expect
+    .poll(() => browser.file.value?.assets)
+    .toEqual([{ path: "a.txt", kind: "game.text", state: "released" }]);
 });
 
 test("changing an Import Setting writes the file's Import Settings and imports the App's Assets of it again", async () => {
