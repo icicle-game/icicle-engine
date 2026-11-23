@@ -43,8 +43,14 @@ export interface AssetBrowser {
   readonly file: ReadonlySignal<AssetFile | undefined>;
   /** Each file's Thumbnail as a PNG data URL: that of its first Asset with one, as render.thumbnail draws it. */
   readonly thumbnails: ReadonlySignal<ReadonlyMap<string, string>>;
-  /** Lists the files and the Importers again, then draws the files' Thumbnails, requesting their Assets. */
+  /** Lists the files and the Importers again, and draws again the Thumbnails of the files in view. */
   load(): Promise<void>;
+  /**
+   * Hears that the file's row came into view, or left it; resolves once the browser acted on it. A
+   * file in view shows its Thumbnail, requesting its Asset first. A file leaving view releases the
+   * Asset the browser requested for it, unless something refers to it.
+   */
+  view(path: string, inView: boolean): Promise<void>;
   select(path: string | undefined): Promise<void>;
   /**
    * Changes the selected file's Import Settings by a JSON Merge Patch, as asset.configure takes it,
@@ -65,6 +71,21 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
   let importers: readonly ImporterInfo[] = [];
   /** The file each shown Thumbnail's Asset reference belongs to. */
   const shown = new Map<string, string>();
+  /** The files whose rows are in view. */
+  const visible = new Set<string>();
+  /** The Asset each file's Thumbnail requested that no client had requested before. */
+  const owned = new Map<string, string>();
+  /** Each file's last drawing or release, each after the one before. */
+  const work = new Map<string, Promise<void>>();
+  /** Runs `act` for the file after its earlier work, if the file is still in view, or out of it. */
+  const later = (path: string, inView: boolean, act: () => Promise<void>): Promise<void> => {
+    const after = (work.get(path) ?? Promise.resolve())
+      .then(() => (visible.has(path) === inView ? act() : undefined))
+      // A file whose Thumbnail cannot be drawn shows none.
+      .catch(() => undefined);
+    work.set(path, after);
+    return after;
+  };
 
   /** The latest generation of each Asset reference that took effect. */
   const applied = new Map<string, number>();
@@ -137,16 +158,34 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
       .flatMap((i) => i.extensions.filter((e) => path.endsWith(e)).map((e) => [e, i] as const))
       .sort(([a], [b]) => b.length - a.length)[0]?.[1];
     if (!claims?.produces.some((kind) => drawable.has(kind))) return;
-    const [only] = claims.produces;
-    const assets =
-      claims.produces.length === 1
-        ? [{ kind: only as string, path }]
-        : (await client.call("asset.file", { path })).assets;
+    const { assets } = await client.call("asset.file", { path });
     const first = assets.find((a) => drawable.has(a.kind));
     if (!first) return;
     const ref = `${first.kind}:${first.path}`;
     shown.set(ref, path);
+    if (first.state === undefined || first.state === "released") owned.set(path, ref);
     show(path, await draw(ref));
+  }
+
+  /**
+   * Releases the Asset the browser requested for the file, with what only it loaded, unless
+   * something refers to it.
+   */
+  async function leave(path: string): Promise<void> {
+    const ref = owned.get(path);
+    if (ref === undefined) return;
+    await queued(async () => {
+      if ((await client.call("asset.referrers", { ref })).referrers.length > 0) return;
+      owned.delete(path);
+      const { released = [] } = await client.call("asset.release", { ref, cascade: true });
+      // A load before a release takes effect undoes it, so files in view keep their Assets.
+      for (const dependency of released.slice(1)) {
+        const file = shown.get(dependency);
+        if (file !== undefined && visible.has(file)) {
+          await client.call("asset.load", { ref: dependency });
+        }
+      }
+    });
   }
 
   return {
@@ -166,6 +205,7 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
         // A rebuilt App counts its requests' generations anew.
         builds++;
         applied.clear();
+        owned.clear();
         for (const check of [...waiting]) check();
       }
       instance = info.instance;
@@ -176,8 +216,13 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
           .map((e) => e.id),
       );
       paths.value = listed.paths.filter((p) => !p.endsWith(".import.json"));
-      // A file whose Thumbnail cannot be drawn shows none.
-      for (const path of paths.value) drawFile(path).catch(() => undefined);
+      for (const path of visible) void later(path, true, () => drawFile(path));
+    },
+    view(path, inView) {
+      if (visible.has(path) === inView) return work.get(path) ?? Promise.resolve();
+      if (inView) visible.add(path);
+      else visible.delete(path);
+      return later(path, inView, () => (inView ? drawFile(path) : leave(path)));
     },
     async select(path) {
       selected.value = path;

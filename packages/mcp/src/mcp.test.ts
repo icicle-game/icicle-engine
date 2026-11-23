@@ -37,13 +37,14 @@ async function start(era: "2026-07-28" | "legacy", args: string[]): Promise<Clie
 }
 
 test.each(["2026-07-28", "legacy"] as const)(
-  "on the %s protocol, tools/list has exactly the four meta-tools",
+  "on the %s protocol, tools/list has exactly the five meta-tools",
   async (era) => {
     const { tools } = await (await connect(era)).listTools();
     expect(tools.map((t) => [t.name, t.annotations])).toEqual([
       ["icicle_discover", { readOnlyHint: true, destructiveHint: false }],
       ["icicle_call", { readOnlyHint: false, destructiveHint: true }],
       ["icicle_screenshot", { readOnlyHint: true, destructiveHint: false }],
+      ["icicle_thumbnail", { readOnlyHint: true, destructiveHint: false }],
       ["icicle_run", { readOnlyHint: false, destructiveHint: true }],
     ]);
     const schemas = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema]));
@@ -61,6 +62,15 @@ test.each(["2026-07-28", "legacy"] as const)(
           path: { type: "string" },
           view: { type: "string" },
         },
+      },
+      icicle_thumbnail: {
+        type: "object",
+        properties: {
+          ref: { type: "string" },
+          size: { type: "integer" },
+          path: { type: "string" },
+        },
+        required: ["ref"],
       },
       icicle_run: {
         type: "object",
@@ -139,6 +149,34 @@ test("icicle_screenshot returns the preview as an image and a resource_link to t
   expect(textOf(result)).toEqual(result.structuredContent);
 });
 
+test("icicle_thumbnail returns an Asset's Thumbnail as an image and a resource_link to the PNG file", async () => {
+  const mcp = await connect("2026-07-28");
+  const result = await mcp.callTool({
+    name: "icicle_thumbnail",
+    arguments: { ref: "game.text:a.txt", size: 32 },
+  });
+  const file = join(project, ".icicle/thumbnails/game.text/a.txt.png");
+  expect(result.content).toEqual([
+    { type: "image", mimeType: "image/png", data: "dGh1bWI=" },
+    {
+      type: "resource_link",
+      uri: pathToFileURL(file).href,
+      name: "a.txt.png",
+      mimeType: "image/png",
+    },
+    { type: "text", text: expect.any(String) },
+  ]);
+  expect((await readFile(file)).subarray(1, 4).toString()).toBe("PNG");
+  expect(result.structuredContent).toEqual({
+    ref: "game.text:a.txt",
+    generation: 1,
+    path: ".icicle/thumbnails/game.text/a.txt.png",
+    width: 1,
+    height: 1,
+  });
+  expect(textOf(result)).toEqual(result.structuredContent);
+});
+
 test("icicle_run runs a Run Script file in a fresh App and returns the Run Result", async () => {
   const mcp = await connect("2026-07-28");
   const result = await mcp.callTool({
@@ -171,6 +209,7 @@ test("--read-only rejects write and control methods, in calls and in Run Scripts
     ["icicle_discover", true],
     ["icicle_call", true],
     ["icicle_screenshot", true],
+    ["icicle_thumbnail", true],
     ["icicle_run", true],
   ]);
   const call = (method: string, params: Record<string, unknown>) =>
@@ -209,6 +248,7 @@ test("--url connects to a running App: icicle_call writes and reads it, and no P
     "icicle_discover",
     "icicle_call",
     "icicle_screenshot",
+    "icicle_thumbnail",
   ]);
   const call = (method: string, params: object = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });

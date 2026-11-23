@@ -1,6 +1,8 @@
 import { fileURLToPath } from "node:url";
 import {
   AssetSourceKind,
+  type AssetStore,
+  AssetsResource,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -26,6 +28,19 @@ import { square } from "../packages/render/src/test/forward-plus-scene.ts";
 const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const red = [255, 0, 0, 255];
 const blue = [0, 0, 255, 255];
+/** A 2×2 Baked Texture of one `color`. */
+const solid = (color: number[]) =>
+  encodeBakedTexture({
+    colorSpace: "srgb",
+    usage: "atlas",
+    sampler: "nearest-clamp",
+    sourceSize: [2, 2],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width: 2,
+    height: 2,
+    levels: [new Uint8Array([color, color, color, color].flat())],
+  });
 const files: Record<string, Uint8Array> = {
   "orange.mesh": encodeBakedMesh({
     ...square,
@@ -41,6 +56,11 @@ const files: Record<string, Uint8Array> = {
     shadingModel: "icicle.pbr@1",
     params: { baseColorFactor: [0.1, 0.6, 0.6, 1] },
   }),
+  "painted.material.json": json({
+    shadingModel: "icicle.unlit@1",
+    params: { baseColorTexture: "icicle.texture:paint.texture" },
+  }),
+  "paint.texture": solid(red),
   // 4×2, its left half red and its right half blue.
   "halves.texture": encodeBakedTexture({
     colorSpace: "srgb",
@@ -151,5 +171,31 @@ test("Thumbnails asked for at once are each drawn as if alone", async () => {
   expect((await expectGolden(meshImage, golden("thumbnail-mesh"))).status).toBe("match");
   const materialImage = written.get(material.path) as RgbaImage;
   expect((await expectGolden(materialImage, golden("thumbnail-material"))).status).toBe("match");
+  await app.dispose();
+});
+
+test("a Material's Thumbnail shows its Texture anew once a reload of the Texture takes effect", async () => {
+  const { app, client } = await start();
+  const ref = "icicle.material:painted.material.json";
+  app.assets.load(ref);
+  const step = async () => {
+    await app.assets.settled();
+    app.step(1 / 60);
+  };
+  await step();
+  await step();
+  const before = await client.call("render.thumbnail", { ref, size: 16 });
+
+  await (app.world.resource(AssetsResource) as AssetStore).write("paint.texture", solid(blue));
+  app.assets.reload("icicle.texture:paint.texture");
+  await app.assets.settled();
+  // Until the reload takes effect, the Thumbnail shows the old Texture, and is not kept.
+  const meanwhile = await client.call("render.thumbnail", { ref, size: 16 });
+  expect(meanwhile.pixelHash).toBe(before.pixelHash);
+  await step();
+  const after = await client.call("render.thumbnail", { ref, size: 16 });
+  expect(after).not.toHaveProperty("cached");
+  expect(after.generation).toBe(before.generation);
+  expect(after.pixelHash).not.toBe(before.pixelHash);
   await app.dispose();
 });

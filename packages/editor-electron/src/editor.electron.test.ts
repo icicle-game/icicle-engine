@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
@@ -706,6 +706,74 @@ test("the asset browser shows a file's Thumbnail as agents get it from render.th
   await relayCall(edit, "asset.reload", { ref });
   await expect.poll(shown).not.toBe(before);
   expect(await shown()).toBe(await drawn());
+});
+
+test("the asset browser requests the Assets of the rows in view only, and releases those scrolled out of it", async () => {
+  const edit = "/__icicle/rpc/edit";
+  const tiles = Array.from({ length: 30 }, (_, i) => `tiles/${String(i).padStart(2, "0")}.png`);
+  const image = await readFile(`${project}/assets/sprites/crate.png`);
+  await mkdir(`${project}/assets/tiles`, { recursive: true });
+  await Promise.all(tiles.map((tile) => writeFile(`${project}/assets/${tile}`, image)));
+  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  onTestFinished(async () => {
+    await rm(`${project}/assets/tiles`, { recursive: true, force: true });
+    await refresh.click();
+  });
+  await refresh.click();
+  const rows = page.locator('[data-panel=assets] li[data-path^="tiles/"]');
+  await expect.poll(() => rows.count()).toBe(tiles.length);
+
+  const list = page.locator("[data-panel=assets] > div").first();
+  /** The tiles whose rows the list shows now. */
+  const inView = () =>
+    list.evaluate((element) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return [...element.querySelectorAll<HTMLElement>('li[data-path^="tiles/"]')]
+        .filter(
+          (row) =>
+            row.getBoundingClientRect().bottom > top && row.getBoundingClientRect().top < bottom,
+        )
+        .map((row) => row.dataset.path as string);
+    });
+  const residency = async () =>
+    (await relayCall(edit, "render.residency")) as {
+      groups: { bytes: { used: number } }[];
+      geometry: { bytes: { used: number } };
+      assets: { ref: string; placement: string }[];
+    };
+  /** The tiles the Edit App ever placed, and those resident now. */
+  const placed = async () => {
+    const { assets } = await residency();
+    const of = (all: typeof assets) =>
+      all.filter((a) => a.ref.startsWith("icicle.texture:tiles/")).map((a) => a.ref.slice(15));
+    return { ever: of(assets), resident: of(assets.filter((a) => a.placement === "resident")) };
+  };
+  const used = async () => {
+    const { groups, geometry } = await residency();
+    return groups.reduce((sum, g) => sum + g.bytes.used, geometry.bytes.used);
+  };
+
+  const atTop = await inView();
+  await expect.poll(async () => (await placed()).resident).toEqual(atTop);
+  const usedAtTop = await used();
+
+  await list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const atBottom = await inView();
+  expect(atBottom).toContain(tiles.at(-1));
+  await expect.poll(async () => (await placed()).resident).toEqual(atBottom);
+  // The rows scrolled past never came into view, so their Assets were never requested.
+  const { ever } = await placed();
+  expect(ever.filter((tile) => !atTop.includes(tile) && !atBottom.includes(tile))).toEqual([]);
+  expect(ever.length).toBeLessThan(tiles.length);
+
+  // Back at the top, the tiles that left view are released and their pages are free again.
+  await list.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await expect.poll(async () => (await placed()).resident).toEqual(atTop);
+  await expect.poll(used).toBe(usedAtTop);
 });
 
 test("an Import Setting changed in the asset browser is what asset.info reports", async () => {
