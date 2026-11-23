@@ -73,7 +73,7 @@ afterEach(() => {
 /**
  * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` Asset's Thumbnail is its
  * text, as `preview.base64`, and a `game.list` Asset's that of the Assets it names, joined by
- * spaces; other Asset Kinds have no Thumbnailer.
+ * spaces, with `_` for each not ready; other Asset Kinds have no Thumbnailer.
  */
 const thumbnail = inspectionMethod({
   id: "render.thumbnail",
@@ -97,7 +97,9 @@ const thumbnail = inspectionMethod({
     const { generation } = app.assets.info(handle);
     const refs = (app.world.resource(AssetsResource) as AssetStore).refs();
     const drawn = (ref: string): string => {
-      const data = app.assets.get(refs.indexOf(ref) + 1) as string;
+      const handle = refs.indexOf(ref) + 1;
+      if (handle === 0 || app.assets.info(handle).state !== "ready") return "_";
+      const data = app.assets.get(handle) as string;
       return ref.startsWith("game.list:") ? data.split(" ").map(drawn).join(" ") : data;
     };
     const base64 = drawn(ref);
@@ -593,6 +595,30 @@ test("a file in view whose Asset loaded a reloaded Asset, directly or through ot
   );
   await client.call("asset.reload", { ref: "game.text:a.txt" });
   await expect.poll(() => browser.thumbnails.value.get("y.list")).toBe("data:image/png;base64,B");
+});
+
+test("a file in view whose Asset loaded another shows its Thumbnail drawn again once that one loads", async () => {
+  const decoded = Promise.withResolvers<void>();
+  const Slow = definePlugin({
+    name: "game.slow",
+    build: (app) =>
+      void app.replace(AssetKindKind, text.id, {
+        ...text,
+        decode: async (bytes, ctx) => {
+          await decoded.promise;
+          return text.decode(bytes, ctx);
+        },
+      }),
+  });
+  const { browser } = await browse(
+    { "x.list": "game.text:a.txt", "a.txt": "a" },
+    [],
+    [Thumbnails, TextThumbnailer, Lists, Slow],
+  );
+  await browser.view("x.list", true);
+  expect(browser.thumbnails.value.get("x.list")).toBe("data:image/png;base64,_");
+  decoded.resolve();
+  await expect.poll(() => browser.thumbnails.value.get("x.list")).toBe("data:image/png;base64,A");
 });
 
 test("after the App is rebuilt, a file leaving view keeps the Asset another client requested of the new App", async () => {

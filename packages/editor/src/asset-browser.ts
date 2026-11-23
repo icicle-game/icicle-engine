@@ -325,12 +325,13 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
       for (const check of [...waiting]) check();
       retryDraws();
       for (const { ref, event } of events) {
-        // A Thumbnail draws the Assets its Asset loaded, so it changes as they reload.
-        if (event === "reloaded") redrawReferrers(ref).catch(() => undefined);
+        const ready = event === "loaded" || event === "reloaded";
+        // A Thumbnail draws the Assets its Asset loaded, so it changes as they load or reload.
+        if (ready) redrawReferrers(ref).catch(() => undefined);
         const path = shown.get(ref);
         if (path === undefined) continue;
         // A released or failed Asset shows none; drawing it would request it again.
-        if (event === "loaded" || event === "reloaded") redraw(path, ref);
+        if (ready) redraw(path, ref);
         else {
           pendingDraws.delete(path);
           show(path, undefined);

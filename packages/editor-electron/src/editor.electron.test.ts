@@ -709,6 +709,62 @@ test("the asset browser shows a file's Thumbnail as agents get it from render.th
   expect(await shown()).toBe(await drawn());
 });
 
+test("a Material row in view shows its new Thumbnail once the Texture it draws reloads", async () => {
+  const edit = "/__icicle/rpc/edit";
+  const path = "models/painted.gltf";
+  const file = `${project}/assets/${path}`;
+  const material = `icicle.material:${path}#material/Paint`;
+  const texture = `icicle.texture:${path}#texture/0`;
+  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  onTestFinished(async () => {
+    await rm(file, { force: true });
+    await refresh.click();
+    // The row's Assets are released as it goes, before the next test reads the residency.
+    for (const ref of [material, texture]) {
+      await expect
+        .poll(() => relayCall(edit, "asset.info", { ref }))
+        .toMatchObject({ state: "released", pending: false });
+    }
+  });
+  /** A glTF of one Material whose base color is the PNG `image`. */
+  const gltf = (image: Buffer) =>
+    JSON.stringify({
+      asset: { version: "2.0" },
+      materials: [{ name: "Paint", pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+      textures: [{ source: 0 }],
+      images: [{ uri: `data:image/png;base64,${image.toString("base64")}` }],
+    });
+  await writeFile(file, gltf(await readFile(`${project}/assets/sprites/crate.png`)));
+  await refresh.click();
+  await assetRow(path).scrollIntoViewIfNeeded();
+  const shown = () =>
+    page
+      .locator(`[data-panel=assets] li[data-path="${path}"] img[data-thumbnail]`)
+      .getAttribute("src", { timeout: 0 });
+  const drawn = async () => {
+    const thumbnail = await relayCall(edit, "render.thumbnail", {
+      ref: material,
+      size: 64,
+      inline: "preview",
+    });
+    return `data:image/png;base64,${(thumbnail as { preview: { base64: string } }).preview.base64}`;
+  };
+  // The first drawing may come before the Texture loads; the row shows the Texture once it does.
+  await expect
+    .poll(() => relayCall(edit, "asset.info", { ref: texture }))
+    .toMatchObject({ state: "ready", pending: false });
+  await expect.poll(async () => (await shown()) === (await drawn())).toBe(true);
+  const before = await shown();
+
+  // An agent reloads the Texture alone after its image turned green; the Material is not reloaded.
+  const green =
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFUlEQVR4nGNkOMHwnwEJMDGgAcICAHSkAc9F1b7+AAAAAElFTkSuQmCC";
+  await writeFile(file, gltf(Buffer.from(green, "base64")));
+  await relayCall(edit, "asset.reload", { ref: texture });
+  await expect.poll(shown).not.toBe(before);
+  expect(await shown()).toBe(await drawn());
+});
+
 test("the asset browser requests the Assets of the rows in view only, and releases those scrolled out of it", async () => {
   const edit = "/__icicle/rpc/edit";
   const tiles = Array.from({ length: 30 }, (_, i) => `tiles/${String(i).padStart(2, "0")}.png`);
