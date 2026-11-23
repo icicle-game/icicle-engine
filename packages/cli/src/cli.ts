@@ -21,6 +21,7 @@ import {
   serve,
   type Tolerance,
   toRunError,
+  writeWhole,
 } from "@icicle-engine/host-node";
 
 export interface Io {
@@ -209,9 +210,8 @@ async function run(args: string[], io: Io): Promise<number> {
   log?.close();
   const json = `${JSON.stringify(result)}\n`;
   if (values.report !== undefined) {
-    const report = fileWriter(values.report);
-    report.write(json);
-    report.close();
+    mkdirSync(dirname(values.report), { recursive: true });
+    await writeWhole(values.report, new TextEncoder().encode(json));
   }
   io.stdout.write(json);
   return result.exitCode;
