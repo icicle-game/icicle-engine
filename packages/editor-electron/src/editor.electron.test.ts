@@ -429,6 +429,84 @@ describe("the viewport", () => {
     await expect.poll(worldHash).toBe(hash);
   });
 
+  /** An Entity's world position, from its GlobalTransform as agents read it through the Relay. */
+  const worldPosition = async (entity: string) => {
+    const global = (await componentsOf(entity))["icicle.GlobalTransform"] as { matrix: number[] };
+    return [3, 7, 11].map((i) => global.matrix[i] as number);
+  };
+  /** Drags with the left button from one window pixel to another over 10 frames. */
+  async function drag(from: number[], to: number[]): Promise<void> {
+    const [fromX, fromY] = await onPage(from);
+    const [toX, toY] = await onPage(to);
+    await page.mouse.move(fromX, fromY);
+    await page.mouse.down();
+    for (let frame = 1; frame <= 10; frame++) {
+      await page.mouse.move(
+        fromX + ((toX - fromX) * frame) / 10,
+        fromY + ((toY - fromY) * frame) / 10,
+      );
+      await nextFrame();
+    }
+    await page.mouse.up();
+  }
+  /** How far 100 window pixels reach in a 2D View, in meters. */
+  const hundredPixels = (view: View) =>
+    100 / (((view.projection[0] as number) * (view.viewport[2] as number)) / 2);
+  /** A quarter turn about +Z, as a quaternion. */
+  const quarterTurn = [0, 0, Math.SQRT1_2, Math.SQRT1_2];
+
+  test("under a turned, stretched parent, dragging the x handle moves the child along world x as far as the pointer went; one undo takes it back", async () => {
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: {
+        "icicle.Transform": { translation: [-2, 0, 0], rotation: quarterTurn, scale: [2, 0.5, 1] },
+      },
+      sceneId: "frame",
+    });
+    // Half a meter along the parent's x, which is 1 m up world y: at (-2, 1, 0).
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: {
+        "icicle.Transform": { translation: [0.5, 0, 0], rotation: quarterTurn },
+        "icicle.ChildOf": { parent: "frame" },
+      },
+      sceneId: "rider",
+    });
+    await expect
+      .poll(async () => (await worldPosition("rider")).map((v) => v.toFixed(3)))
+      .toEqual(["-2.000", "1.000", "0.000"]);
+    await select("rider");
+    const hash = await worldHash();
+    const view = await windowView();
+    const [x, y] = land(view, [-2, 1, 0]).pixel as [number, number];
+    // 100 window pixels along the x handle, drifting off it too.
+    await drag([x + 40, y], [x + 140, y + 10]);
+
+    await expect
+      .poll(async () => (await worldPosition("rider"))[0])
+      .toBeCloseTo(-2 + hundredPixels(view), 1);
+    const [, worldY, worldZ] = await worldPosition("rider");
+    expect(worldY).toBeCloseTo(1, 4);
+    expect(worldZ).toBeCloseTo(0, 4);
+
+    await toolbarButton("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
+  test("on local axes, the child's handles run along its own axes, and dragging one moves it along that axis", async () => {
+    await select("rider");
+    await page.getByLabel("Gizmo axes").selectOption("local");
+    const view = await windowView();
+    // The rider's own x, a quarter turn on from its parent's, points along world -x: its handle runs left.
+    const [x, y] = land(view, [-2, 1, 0]).pixel as [number, number];
+    await drag([x - 40, y], [x - 140, y]);
+
+    await expect
+      .poll(async () => (await worldPosition("rider"))[0])
+      .toBeCloseTo(-2 - hundredPixels(view), 1);
+    const [, worldY, worldZ] = await worldPosition("rider");
+    expect(worldY).toBeCloseTo(1, 4);
+    expect(worldZ).toBeCloseTo(0, 4);
+  });
+
   test("moving the editor camera changes the View it looks through, not the World Hash", async () => {
     const hash = await worldHash();
     const start = await windowView();

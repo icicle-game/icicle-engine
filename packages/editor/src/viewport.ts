@@ -1,5 +1,5 @@
 import type { EntityRef } from "@icicle-engine/core/protocol-client";
-import { effect } from "@preact/signals";
+import { effect, type ReadonlySignal } from "@preact/signals";
 import {
   cameraFromView,
   type EditorCamera,
@@ -10,10 +10,21 @@ import {
   viewOverride,
   zoom,
 } from "./editor-camera.ts";
-import { alongAxis, type Gizmo, gizmoShapes, hitAxis, translateGizmo } from "./gizmo.ts";
+import {
+  alongAxis,
+  type Gizmo,
+  gizmoShapes,
+  hitAxis,
+  localAxes,
+  parentDelta,
+  translateGizmo,
+} from "./gizmo.ts";
 import type { Session } from "./panels.tsx";
 
 type View = ViewInfo & { readonly target: "window" | "image"; readonly override: boolean };
+
+/** Whether the Gizmo's handles run along the world's axes or the Selection's own. */
+export type GizmoAxes = "world" | "local";
 
 /** Radians the camera turns for a pointer moved one pixel. */
 const turn = 0.01;
@@ -21,14 +32,16 @@ const turn = 0.01;
 /**
  * Makes `canvas`, where the Edit App presents, the Editor's viewport, through Inspection Methods
  * alone. A click picks the Selection, which is outlined and carries the translate Gizmo; dragging a
- * Gizmo handle moves the Selection along that axis as one Undo Group. The right button orbits the
- * editor camera, the middle button pans it, the wheel zooms it and F focuses it on the Selection.
+ * Gizmo handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles
+ * run along the world's axes or the Selection's own. The right button orbits the editor camera, the
+ * middle button pans it, the wheel zooms it and F focuses it on the Selection.
  * The window is sized to the canvas. On a new build of the App, set it up again with the editor
  * camera it returns, to send that camera and the rest of the render-side state to the new App.
  */
 export function controlViewport(
   session: Session,
   canvas: HTMLCanvasElement,
+  axes: ReadonlySignal<GizmoAxes>,
   carried?: EditorCamera,
 ): () => EditorCamera | undefined {
   const { client, inspect, undo, report } = session;
@@ -51,7 +64,27 @@ export function controlViewport(
       | { matrix: number[] }
       | undefined;
     const m = global?.matrix;
-    return view && m && translation() && translateGizmo(view, [m[3], m[7], m[11]] as number[]);
+    return (
+      view &&
+      m &&
+      translation() &&
+      translateGizmo(
+        view,
+        [m[3], m[7], m[11]] as number[],
+        axes.value === "local" ? localAxes(m) : undefined,
+      )
+    );
+  };
+  /** The GlobalTransform matrix of the Selection's parent, or none for a root. */
+  const parentMatrix = async (): Promise<number[] | undefined> => {
+    const parent = (inspect.components.value["icicle.ChildOf"] as { parent: number } | undefined)
+      ?.parent;
+    if (parent === undefined) return undefined;
+    const { components } = await client.call("world.get_components", { entity: parent });
+    // A parent without a Transform leaves its child a root.
+    return components["icicle.Transform"]
+      ? (components["icicle.GlobalTransform"] as { matrix: number[] }).matrix
+      : undefined;
   };
 
   /**
@@ -106,6 +139,7 @@ export function controlViewport(
   });
   effect(() => {
     void inspect.components.value;
+    void axes.value;
     drawGizmo();
   });
   let resizing: ReturnType<typeof setTimeout> | undefined;
@@ -141,11 +175,15 @@ export function controlViewport(
     const entity = selectedRef();
     let last = down;
     let moved = false;
-    // The latest position of a drag, written once a frame as one gesture.
-    let to: number[] = [];
+    // How far a drag has moved the Selection in world space, written once a frame as one gesture.
+    let delta: number[] = [];
+    let parent: Promise<number[] | undefined> | undefined;
     const gesture = {};
-    const write = latest(() =>
-      undo.apply(
+    const write = latest(async () => {
+      parent ??= parentMatrix();
+      const d = parentDelta(await parent, delta);
+      const to = (start as number[]).map((v, i) => v + (d[i] as number));
+      await undo.apply(
         [
           {
             op: "mutate",
@@ -154,8 +192,8 @@ export function controlViewport(
           },
         ],
         gesture,
-      ),
-    );
+      );
+    });
     const move = (e: PointerEvent) => {
       const [dx, dy] = [e.clientX - last.clientX, e.clientY - last.clientY];
       last = e;
@@ -164,10 +202,9 @@ export function controlViewport(
       if (down.button === 2) moveCamera((c) => orbit(c, -dx * turn, -dy * turn));
       if (down.button === 1) moveCamera((c) => pan(c, dx, dy, canvas.clientHeight));
       if (axis >= 0 && grabbed && dragView && start) {
-        // shortcut: adds world-axis meters to the local translation, which is exact only without a
-        // rotated or scaled parent; map through the parent's GlobalTransform once Gizmos have local axes.
         const along = (p: number[]) => alongAxis(dragView, grabbed, axis, p);
-        to = start.map((v, i) => (i === axis ? v + along(pixel(e)) - along(from) : v));
+        const meters = along(pixel(e)) - along(from);
+        delta = (grabbed.axes[axis] as number[]).map((v) => v * meters);
         write();
       }
     };
