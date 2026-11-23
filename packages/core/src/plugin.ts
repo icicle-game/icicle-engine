@@ -26,6 +26,8 @@ export interface Host {
   readonly coreBudget: number;
   /** Milliseconds from an arbitrary start; with it the App times each Schedule and System. */
   now?(): number;
+  /** Epoch milliseconds at zero on the Host clock, for aligning Task Pool Worker clocks. */
+  readonly timeOrigin?: number;
   /** The WebGPU entry point GPU Sessions are created from, in a Plugin's `start`; absent without a GPU. */
   readonly gpu?: GPU;
   /**

@@ -11,7 +11,7 @@ import {
 } from "./inspection-method.ts";
 import { logRead } from "./log.ts";
 import { MessageKind } from "./message.ts";
-import { entityCount, PerfCounterKind, perfRead } from "./perf.ts";
+import { entityCount, PerfCounterKind, perfProfile, perfRead } from "./perf.ts";
 import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
 import {
   IcicleError,
@@ -46,6 +46,7 @@ export const InspectionPlugin: Plugin = definePlugin({
       .add(InspectionMethodKind, appInfo)
       .add(InspectionMethodKind, logRead)
       .add(InspectionMethodKind, perfRead)
+      .add(InspectionMethodKind, perfProfile)
       .add(PerfCounterKind, entityCount);
     for (const m of [
       registrySchema,

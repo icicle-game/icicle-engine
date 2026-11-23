@@ -1,4 +1,5 @@
 import type { Log } from "./log.ts";
+import type { StepProfile, StepProfileSpan } from "./protocol-client.ts";
 import { MAX_TICK_AGE, type Slice } from "./query.ts";
 import { AppBuildError } from "./registry.ts";
 import type { FrozenSchedule } from "./schedule.ts";
@@ -23,6 +24,8 @@ export interface Executor {
 /** What a third-party Executor is made from. */
 export interface ExecutorContext {
   readonly world: World;
+  /** The most recent completed Step Profile, available for the next scheduling decision. */
+  readonly profile: StepProfile;
   /**
    * Opens a Schedule Run: fixes every System Run's tick from its position. Edit Mode and
    * disabled Systems are already left out.
@@ -140,9 +143,18 @@ export interface ScheduleRunOptions {
 export interface ScheduleRuns {
   begin(schedule: string): ScheduleRun;
   /** Has the Executor run the Schedule; throws unless it began and ended exactly one Schedule Run of it. */
-  run(executor: Executor, schedule: string): void;
+  run(executor: Executor, schedule: string, recording?: ScheduleRecording): void;
   /** `pool` gives the Task Pool once the App made it. */
   pool(pool: () => TaskPool, workers: number): TaskPoolRunner;
+}
+
+/** Accumulates the Profile of all iterations of one Schedule in a Step. */
+export interface ScheduleRecording {
+  readonly spans: StepProfileSpan[];
+  iteration: number;
+  workMs: number;
+  criticalPathMs: number;
+  readonly criticalPath: string[];
 }
 
 /** How many ticks pass between clamping old change ticks. */
@@ -154,6 +166,10 @@ class Run implements SystemRun {
   tick = 0;
   slices: Slice[] = [];
   started = 0;
+  firstSpan = Infinity;
+  lastSpan = -Infinity;
+  pathMs = 0;
+  predecessor: Run | undefined;
   state: "ready" | "started" | "finished" = "ready";
   /** Slices run so far; 1 once an unsliced System ran whole. */
   next = 0;
@@ -231,8 +247,28 @@ class Run implements SystemRun {
     }
     this.next = this.sliced ? to : 1;
     this.owner.world.tick = this.tick;
+    const { recording, options } = this.owner;
+    const clock = recording && (!this.sliced || from < to) ? options.now : undefined;
+    const startMs = clock?.();
     if (!this.sliced) this.system.run(this.params.values());
     for (let i = from; i < to; i++) this.system.run(this.params.values(slices[i]));
+    if (clock && startMs !== undefined) this.recordSpan("app", startMs, clock());
+  }
+  recordSpan(thread: StepProfileSpan["thread"], startMs: number, endMs: number): void {
+    const { recording, schedule } = this.owner;
+    if (!recording) return;
+    this.firstSpan = Math.min(this.firstSpan, startMs);
+    this.lastSpan = Math.max(this.lastSpan, endMs);
+    recording.workMs += endMs - startMs;
+    recording.spans.push({
+      schedule,
+      iteration: recording.iteration,
+      system: this.id,
+      position: this.position,
+      thread,
+      startMs,
+      endMs,
+    });
   }
   finish(): void {
     const { count } = this;
@@ -265,6 +301,7 @@ class Run implements SystemRun {
 
 class Schedule implements ScheduleRun {
   readonly systems: Run[] = [];
+  recording: ScheduleRecording | undefined;
   base = 0;
   /** Schedule Runs of it begun and ended since the App last asked its Executor to run it. */
   began = 0;
@@ -302,6 +339,10 @@ class Schedule implements ScheduleRun {
       r.given = undefined;
       r.results = [];
       r.handed = false;
+      if (this.recording) {
+        r.firstSpan = Infinity;
+        r.lastSpan = -Infinity;
+      }
     });
     return this;
   }
@@ -317,6 +358,26 @@ class Schedule implements ScheduleRun {
     if (this.world.tick % CLAMP_EVERY === 0) clampTicks(this.world);
     this.sync();
     this.ended++;
+  }
+  recordCriticalPath(recording: ScheduleRecording): void {
+    let last: Run | undefined;
+    for (const run of this.systems) {
+      // The after indices are already in topological order. A sliced Run's duration is the
+      // elapsed time from its first task starting to its last task ending.
+      let predecessor: Run | undefined;
+      for (const before of run.after) {
+        const candidate = this.systems[before] as Run;
+        if (candidate.pathMs > (predecessor?.pathMs ?? 0)) predecessor = candidate;
+      }
+      run.predecessor = predecessor;
+      run.pathMs = (predecessor?.pathMs ?? 0) + Math.max(0, run.lastSpan - run.firstSpan);
+      if (run.pathMs > (last?.pathMs ?? 0)) last = run;
+    }
+    if (!last) return;
+    recording.criticalPathMs += last.pathMs;
+    const chain: string[] = [];
+    for (let run: Run | undefined = last; run; run = run.predecessor) chain.push(run.id);
+    for (let i = chain.length - 1; i >= 0; i--) recording.criticalPath.push(chain[i] as string);
   }
 }
 
@@ -358,22 +419,26 @@ export function createScheduleRuns(
       open.began++;
       return open.open();
     },
-    run(executor, schedule) {
+    run(executor, schedule, recording) {
       const run = named(schedule);
       open = undefined;
       run.began = run.ended = 0;
+      run.recording = recording;
       try {
         executor.run(schedule);
       } catch (e) {
         // No Worker may still write the Pages once the Step failed.
         settle();
         throw e;
+      } finally {
+        run.recording = undefined;
       }
       if (run.began !== 1 || run.ended !== 1) {
         throw new Error(
           `Executor "${executor.kind}" returned from running Schedule "${schedule}" after beginning ${run.began} and ending ${run.ended} Schedule Runs of it; it must begin and end exactly one.`,
         );
       }
+      if (recording) run.recordCriticalPath(recording);
     },
     pool(pool, workers) {
       /** Given to the Task Pool and not yet handed back. */
@@ -451,11 +516,12 @@ export function createScheduleRuns(
           from,
           to,
           structure: shape.structure,
-          done(slices) {
+          done(slices, timing) {
             slices.forEach((slice, i) => {
               run.results[from + i] = slice;
             });
             run.out--;
+            if (timing) run.recordSpan(timing.thread, timing.startMs, timing.endMs);
           },
         });
       };

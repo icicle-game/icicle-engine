@@ -26,6 +26,40 @@ type ReadParams = InspectionMethods["perf.read"]["params"];
 type ReadResult = InspectionMethods["perf.read"]["result"];
 const numbers = { type: "object", additionalProperties: { type: "number" } } as const;
 
+export const perfProfile: InspectionMethod<
+  InspectionMethods["perf.profile"]["params"],
+  InspectionMethods["perf.profile"]["result"]
+> = {
+  id: "perf.profile",
+  summary: "Reads spans and Schedule summaries from the last completed Step.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({
+    spans: schema.array(
+      schema.object({
+        schedule: schema.string(),
+        iteration: schema.integer(),
+        system: schema.string(),
+        position: schema.integer(),
+        thread: schema.union(schema.literal("app"), schema.integer()),
+        startMs: schema.number(),
+        endMs: schema.number(),
+      }),
+    ),
+    schedules: schema.array(
+      schema.object({
+        schedule: schema.string(),
+        wallMs: schema.number(),
+        workMs: schema.number(),
+        concurrency: schema.number(),
+        criticalPathMs: schema.number(),
+        criticalPath: schema.array(schema.string()),
+      }),
+    ),
+  }),
+  handle: (_, app) => app.profile,
+};
+
 export const perfRead: InspectionMethod<ReadParams, ReadResult> = {
   id: "perf.read",
   summary:

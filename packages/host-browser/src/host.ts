@@ -11,6 +11,7 @@ export function browserHost(
     readonly crossOriginIsolated: boolean;
     readonly navigator: { readonly hardwareConcurrency: number; readonly gpu?: GPU };
     readonly Worker?: unknown;
+    readonly performance?: Pick<Performance, "now" | "timeOrigin">;
   },
   canvas?: { getContext(contextId: "webgpu"): GPUCanvasContext | null },
   files?: HostFiles,
@@ -72,6 +73,10 @@ export function browserHost(
     // Atomics.wait needs a SharedArrayBuffer.
     canBlock: isolated,
     coreBudget: scope.navigator.hardwareConcurrency,
+    ...(scope.performance && {
+      now: scope.performance.now.bind(scope.performance),
+      timeOrigin: scope.performance.timeOrigin,
+    }),
     ...(gpu && { gpu }),
     ...(presentationTarget && { presentationTarget }),
     ...(threads && { spawnTaskWorker }),

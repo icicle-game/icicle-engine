@@ -4,8 +4,10 @@ import { promisify } from "node:util";
 import {
   AnimationTarget,
   type AppOptions,
+  addressedInspectionPlugin,
   ChildOf,
   createApp,
+  createInspectionClient,
   type Entity,
   type ExecutorFactory,
   type Host,
@@ -13,6 +15,7 @@ import {
   query,
   read,
   type SystemRun,
+  serveInspection,
   serveTaskWorker,
   type TaskPoolRunner,
   type TaskWorker,
@@ -657,7 +660,12 @@ test("a third-party Executor submitting two non-conflicting System Runs to the T
     module: new URL("./fixtures/meet.ts", import.meta.url).href,
     export: "MeetPlugin",
   });
-  const app = createApp({ plugins: [meet], host: nodeHost(), executor: overlapping(), workers: 2 });
+  const app = createApp({
+    plugins: [meet, addressedInspectionPlugin],
+    host: nodeHost(),
+    executor: overlapping(),
+    workers: 2,
+  });
   await app.start();
   try {
     app.world.spawn([Meet, { arrived: 0 }]);
@@ -670,6 +678,14 @@ test("a third-party Executor submitting two non-conflicting System Runs to the T
       false,
       false,
     ]);
+    const client = createInspectionClient(serveInspection(app));
+    const { spans } = await client.call("perf.profile");
+    const workers = spans.filter((s) => s.system === "meet.a" || s.system === "meet.b");
+    expect(workers).toHaveLength(2);
+    const [left, right] = workers as [(typeof workers)[number], (typeof workers)[number]];
+    expect([left.thread, right.thread].sort()).toEqual([1, 2]);
+    expect(left.startMs).toBeLessThan(right.endMs);
+    expect(right.startMs).toBeLessThan(left.endMs);
   } finally {
     await app.dispose();
   }

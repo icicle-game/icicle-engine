@@ -11,6 +11,7 @@ import {
   numberReplacer,
   OK,
   RESULT_BYTES,
+  RESULT_HEADER_BYTES,
   type RunMessage,
   type SliceResult,
   taskWorkerDied,
@@ -24,6 +25,7 @@ interface Served {
   readonly bound: Map<string, { params: BoundParams; written: [string, unknown][] }>;
   readonly control: Int32Array;
   readonly result: SharedArrayBuffer;
+  readonly clock?: { readonly now: () => number; readonly times: Float64Array };
   readonly death: SharedArrayBuffer;
   /** Set once the thread is ending. */
   dead?: true;
@@ -33,13 +35,17 @@ interface Served {
  * Serves a Task Pool Worker on this thread: rebuilds the App it is sent, then runs its Systems,
  * one task at a time. The Host's Worker entry calls the returned function as the thread ends,
  * with why, so the App Thread fails its Step instead of waiting for this Worker forever.
+ * The Host may pass the Worker's monotonic clock and epoch time origin to record task spans.
  */
-export function serveTaskWorker(port: TaskPort): (reason: string) => void {
+export function serveTaskWorker(
+  port: TaskPort,
+  timer?: Pick<Performance, "now" | "timeOrigin">,
+): (reason: string) => void {
   let served: Served | undefined;
   port.onMessage((message) => {
     const m = message as InitMessage | RunMessage;
     if (m.type === "init") {
-      rebuild(m).then(
+      rebuild(m, timer).then(
         (s) => {
           served = s;
           port.postMessage({ type: "ready" });
@@ -59,7 +65,10 @@ export function serveTaskWorker(port: TaskPort): (reason: string) => void {
   };
 }
 
-async function rebuild(init: InitMessage): Promise<Served> {
+async function rebuild(
+  init: InitMessage,
+  timer: Pick<Performance, "now" | "timeOrigin"> | undefined,
+): Promise<Served> {
   const roots = await Promise.all(
     init.roots.map((r) => (typeof r === "string" ? r : importPlugin(r))),
   );
@@ -77,6 +86,13 @@ async function rebuild(init: InitMessage): Promise<Served> {
   if (registryHash !== init.registryHash)
     throw differs("Registry", registryHash, init.registryHash);
   if (report.hash !== init.scheduleHash) throw differs("Schedule", report.hash, init.scheduleHash);
+  let clock: Served["clock"];
+  if (timer && init.profileTimeOrigin !== undefined) {
+    const offset = timer.timeOrigin - init.profileTimeOrigin;
+    clock = { now: () => offset + timer.now(), times: new Float64Array(init.result, 8, 2) };
+  } else if (init.profileTimeOrigin !== undefined) {
+    new Float64Array(init.result, 8, 2)[0] = NaN;
+  }
   return {
     schedules,
     world: createWorld(registry) as WorldData,
@@ -84,6 +100,7 @@ async function rebuild(init: InitMessage): Promise<Served> {
     bound: new Map(),
     control: new Int32Array(init.control),
     result: init.result,
+    ...(clock && { clock }),
     death: init.death,
   };
 }
@@ -126,8 +143,11 @@ function run(s: Served, m: RunMessage): void {
         read: params.iterated(),
       });
     };
+    const { clock } = s;
+    if (clock) clock.times[0] = clock.now();
     if (system.parallel === undefined) runOne();
     for (let i = m.from; i < m.to; i++) runOne(slices[i]);
+    if (clock) clock.times[1] = clock.now();
     text = JSON.stringify(out, numberReplacer);
   } catch (e) {
     status = FAILED;
@@ -146,7 +166,7 @@ function run(s: Served, m: RunMessage): void {
   if (s.dead) return;
   const head = new Int32Array(s.result, 0, 2);
   head[1] = bytes.length;
-  new Uint8Array(s.result, 8, bytes.length).set(bytes);
+  new Uint8Array(s.result, RESULT_HEADER_BYTES, bytes.length).set(bytes);
   // Last, so the App Thread reading a status finds the whole result.
   Atomics.store(head, 0, status);
   Atomics.add(s.control, 0, 1);
