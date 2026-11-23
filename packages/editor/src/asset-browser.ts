@@ -1,13 +1,15 @@
-import type {
-  InspectionClient,
-  InspectionMethods,
-  JsonObject,
+import {
+  IcicleError,
+  type InspectionClient,
+  type InspectionMethods,
+  type JsonObject,
 } from "@icicle-engine/core/protocol-client";
 import { type ReadonlySignal, signal } from "@preact/signals";
 
 export type AssetFile = InspectionMethods["asset.file"]["result"];
 export type AssetChange = InspectionMethods["asset.changes"]["result"]["events"][number];
 export type ImporterInfo = InspectionMethods["asset.importers"]["result"]["importers"][number];
+type ThumbnailPending = { waitingFor: readonly Pick<AssetChange, "ref" | "generation">[] };
 
 /** The drag data type of an Asset Path dragged out of the asset browser. */
 export const assetPathType = "application/x-icicle-asset-path";
@@ -136,20 +138,57 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     return mine;
   };
 
-  /** Requests the Asset, and once it is ready, its Thumbnail as a data URL; undefined if it fails. */
-  async function draw(ref: string): Promise<string | undefined> {
-    const { generation } = await client.call("asset.load", { ref });
-    // Queued, so no reload of the browser's own falls between the check of readiness and the draw.
-    return queued(async () => {
-      if ((await client.call("asset.info", { ref })).pending) await applies(ref, generation);
-      if ((await client.call("asset.info", { ref })).state !== "ready") return undefined;
-      const { preview } = (await client.call("render.thumbnail", {
-        ref,
-        size: 64,
-        inline: "preview",
-      })) as { preview: { base64: string } };
-      return `data:image/png;base64,${preview.base64}`;
-    });
+  /** A file whose Thumbnail depends on requests that have yet to take effect. */
+  const pendingDraws = new Map<string, { ref: string } & ThumbnailPending>();
+
+  function retryDraws(): void {
+    for (const [path, { ref, waitingFor }] of pendingDraws) {
+      if (waitingFor.some(({ ref, generation }) => (applied.get(ref) ?? 0) < generation)) continue;
+      pendingDraws.delete(path);
+      redraw(path, ref, false);
+    }
+  }
+
+  /** Draws the ready Asset, requesting it first for a new attempt. */
+  async function draw(path: string, ref: string, request = true): Promise<string | undefined> {
+    const build = builds;
+    const { generation } = request ? await client.call("asset.load", { ref }) : { generation: 0 };
+    try {
+      return await queued(async () => {
+        if (build !== builds || !visible.has(path)) return undefined;
+        // Queued, so no reload of the browser's own falls between the check of readiness and the draw.
+        let info = await client.call("asset.info", { ref });
+        if (request && info.pending) {
+          await applies(ref, generation);
+          if (build !== builds || !visible.has(path)) return undefined;
+          info = await client.call("asset.info", { ref });
+        }
+        if (info.state !== "ready" || info.pending) return undefined;
+        pendingDraws.delete(path);
+        const { preview } = (await client.call("render.thumbnail", {
+          ref,
+          size: 64,
+          inline: "preview",
+        })) as { preview: { base64: string } };
+        return `data:image/png;base64,${preview.base64}`;
+      });
+    } catch (error) {
+      if (!(error instanceof IcicleError) || error.kind !== "icicle.thumbnail_pending") throw error;
+      if (build !== builds || !visible.has(path)) return undefined;
+      const { waitingFor } = error.details as ThumbnailPending;
+      pendingDraws.set(path, { ref, waitingFor });
+      retryDraws();
+      return undefined;
+    }
+  }
+
+  function redraw(path: string, ref: string, request = true): void {
+    void later(path, true, () =>
+      draw(path, ref, request).then(
+        (url) => show(path, url),
+        () => show(path, undefined),
+      ),
+    );
   }
 
   /** Shows the Thumbnail of the file's first Asset of a kind a Thumbnailer draws. */
@@ -164,7 +203,7 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     const ref = `${first.kind}:${first.path}`;
     shown.set(ref, path);
     if (first.state === undefined || first.state === "released") owned.set(path, ref);
-    show(path, await draw(ref));
+    show(path, await draw(path, ref));
   }
 
   /**
@@ -206,6 +245,7 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
         builds++;
         applied.clear();
         owned.clear();
+        pendingDraws.clear();
         for (const check of [...waiting]) check();
       }
       instance = info.instance;
@@ -221,7 +261,10 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     view(path, inView) {
       if (visible.has(path) === inView) return work.get(path) ?? Promise.resolve();
       if (inView) visible.add(path);
-      else visible.delete(path);
+      else {
+        visible.delete(path);
+        pendingDraws.delete(path);
+      }
       return later(path, inView, () => (inView ? drawFile(path) : leave(path)));
     },
     async select(path) {
@@ -251,15 +294,16 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     changed(events) {
       for (const e of events) applied.set(e.ref, Math.max(applied.get(e.ref) ?? 0, e.generation));
       for (const check of [...waiting]) check();
+      retryDraws();
       for (const { ref, event } of events) {
         const path = shown.get(ref);
         if (path === undefined) continue;
         // A released or failed Asset shows none; drawing it would request it again.
-        const redrawn = event === "loaded" || event === "reloaded" ? draw(ref) : undefined;
-        Promise.resolve(redrawn).then(
-          (url) => show(path, url),
-          () => show(path, undefined),
-        );
+        if (event === "loaded" || event === "reloaded") redraw(path, ref);
+        else {
+          pendingDraws.delete(path);
+          show(path, undefined);
+        }
       }
       const selectedFile = file.value;
       if (!selectedFile) return;

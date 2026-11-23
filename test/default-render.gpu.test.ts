@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import {
   type App,
+  AssetKindKind,
   AssetSourceKind,
   createApp,
   createInspectionClient,
@@ -24,6 +25,7 @@ import {
   camera2d,
   camera3d,
   ForwardPlusPlugin,
+  MaterialAssetKind,
   Path2dPlugin,
   RenderFeatureKind,
   RenderPlugin,
@@ -31,6 +33,7 @@ import {
   Sorting,
   Sprite,
 } from "@icicle-engine/render";
+import { decode } from "fast-png";
 import { expect, test } from "vitest";
 import { cubeGlb } from "./cube-glb.ts";
 
@@ -112,6 +115,52 @@ test("an App of only the default Plugins renders a glTF #scene seen by a 3D Came
   expect(new Set(image.data).size).toBeGreaterThan(2);
   await expectMatch(image, "default-render-3d");
   await app.dispose();
+});
+
+test("render.thumbnail reports the pending Material of a ready glTF Mesh and draws it after the Material takes effect", async () => {
+  const ref = "icicle.mesh:cube.glb#mesh/Cube";
+  const material = "icicle.material:cube.glb#material/Red";
+  const loaded = Promise.withResolvers<void>();
+  const DelayMaterial = definePlugin({
+    name: "acme.delayMaterial",
+    build: (app) =>
+      void app.replace(AssetKindKind, MaterialAssetKind.id, {
+        ...MaterialAssetKind,
+        async decode(bytes, ctx) {
+          await loaded.promise;
+          return MaterialAssetKind.decode(bytes, ctx);
+        },
+      }),
+  });
+  const { app, client } = await start({ "cube.glb": await cubeGlb() }, [
+    RenderPlugins,
+    DelayMaterial,
+  ]);
+  try {
+    await client.call("asset.load", { ref });
+    await expect
+      .poll(async () => {
+        app.step(0);
+        return client.call("asset.info", { ref });
+      })
+      .toMatchObject({ state: "ready", pending: false });
+    const { generation } = await client.call("asset.info", { ref: material });
+    await expect(client.call("render.thumbnail", { ref })).rejects.toMatchObject({
+      kind: "icicle.thumbnail_pending",
+      details: { waitingFor: [{ ref: material, generation }] },
+    });
+
+    loaded.resolve();
+    await app.assets.settled();
+    app.step(0);
+    const thumbnail = await client.call("render.thumbnail", { ref, size: 32, inline: "preview" });
+    expect(thumbnail).toMatchObject({ width: 32, height: 32 });
+    const image = decode(Buffer.from(thumbnail.preview?.base64 as string, "base64"));
+    expect(image.data.some((value, i) => i % 4 === 3 && value === 255)).toBe(true);
+  } finally {
+    loaded.resolve();
+    await app.dispose();
+  }
 });
 
 test("perf.read counts the 3D instances and the Sprites that Extract hands the GPU", async () => {
