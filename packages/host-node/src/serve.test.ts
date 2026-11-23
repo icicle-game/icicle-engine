@@ -63,6 +63,7 @@ function post(url: string, body: string, headers: Record<string, string> = {}) {
 }
 
 const discover = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "rpc.discover" });
+const info = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "app.info" });
 
 test("rpc.discover answers over stdio, one JSON-RPC message per line", async () => {
   const client = createInspectionClient(await overStdio());
@@ -240,11 +241,12 @@ test("a server that closes leaves the Endpoint File another server of the Projec
   expect(await endpointOf(root)).toMatchObject({ url: serving.url });
 });
 
-test("HTTP lists its one App at GET /__icicle/apps and serves it at /__icicle/rpc/main too", async () => {
+test("HTTP lists its one App, with its Instance Id, at GET /__icicle/apps and serves it at /__icicle/rpc/main too", async () => {
   serving = await serve({ game, http: { port: 0 } });
   const url = serving.url as string;
   const apps = await fetch(url.replace("/rpc", "/apps"));
-  expect(await apps.json()).toEqual([{ appId: "main" }]);
+  const { instance } = JSON.parse((await post(url, info)).body).result;
+  expect(await apps.json()).toEqual([{ appId: "main", instance }]);
   const { status, body } = await post(`${url}/main`, discover);
   expect(status).toBe(200);
   expect(JSON.parse(body).result.methods.map((m: { name: string }) => m.name)).toContain(

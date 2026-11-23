@@ -347,11 +347,16 @@ test("--timeout fails a call the App does not answer in time with icicle.timeout
 });
 
 /**
- * A Relay whose Apps are `apps`, the latest last: each answers app.info with its appId, and its
- * Instance Id where `instances` has one. Like the Relay, a request without an appId goes to the
- * latest App.
+ * A Relay whose Apps are `apps`, the latest last: each answers every method but rpc.discover with
+ * its appId, and its Instance Id where `instances` has one, one request of a batch after another.
+ * Like the Relay, a message without an appId goes to the latest App. `reached` hears each request
+ * as it reaches the App, before the App answers it.
  */
-async function fakeRelay(apps: string[], instances = new Map<string, string>()): Promise<string> {
+async function fakeRelay(
+  apps: string[],
+  instances = new Map<string, string>(),
+  reached: (method: string) => void = () => {},
+): Promise<string> {
   const relay = createServer(async (request, response) => {
     const path = request.url ?? "";
     if (path === "/__icicle/apps")
@@ -359,7 +364,6 @@ async function fakeRelay(apps: string[], instances = new Map<string, string>()):
     let body = "";
     for await (const chunk of request) body += chunk;
     const appId = /^\/__icicle\/rpc(?:\/(.+))?$/.exec(path)?.[1] ?? apps.at(-1);
-    const { id, method } = JSON.parse(body);
     if (appId === undefined || !apps.includes(appId)) {
       response.statusCode = 404;
       const error = {
@@ -370,10 +374,15 @@ async function fakeRelay(apps: string[], instances = new Map<string, string>()):
       return void response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error }));
     }
     const methods = [{ name: "app.info", "x-icicle-effect": "read" }];
-    const instance = instances.get(appId);
-    const result =
-      method === "rpc.discover" ? { methods } : { appId, ...(instance && { instance }) };
-    response.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    const answer = ({ id, method }: { id: unknown; method: string }) => {
+      reached(method);
+      const instance = instances.get(appId);
+      const result =
+        method === "rpc.discover" ? { methods } : { appId, ...(instance && { instance }) };
+      return { jsonrpc: "2.0", id, result };
+    };
+    const message = JSON.parse(body);
+    response.end(JSON.stringify(Array.isArray(message) ? message.map(answer) : answer(message)));
   });
   await new Promise<void>((listening) => relay.listen(0, "127.0.0.1", listening));
   onTestFinished(() => void relay.close());
@@ -407,6 +416,23 @@ test("--read-only fails once the App it keeps to is rebuilt under the same appId
   expect(textOf(await info())).toEqual({ appId: "edit", instance: "first" });
   instances.set("edit", "second");
   const rebuilt = await info();
+  expect(rebuilt.isError).toBe(true);
+  expect(textOf(rebuilt)).toMatchObject({
+    kind: "icicle.disconnected",
+    message: expect.stringContaining('"edit"'),
+  });
+});
+
+test("--read-only fails a call that reaches the App it keeps to just after a rebuild, instead of answering it from the new build", async () => {
+  const instances = new Map([["edit", "first"]]);
+  // The rebuild lands after anything a client checked before its call, as the call arrives.
+  const url = await fakeRelay(["edit"], instances, (method) => {
+    if (method === "world.stats") instances.set("edit", "second");
+  });
+  const mcp = await start("2026-07-28", ["--url", url, "--read-only"]);
+  const call = (method: string) => mcp.callTool({ name: "icicle_call", arguments: { method } });
+  expect(textOf(await call("app.info"))).toEqual({ appId: "edit", instance: "first" });
+  const rebuilt = await call("world.stats");
   expect(rebuilt.isError).toBe(true);
   expect(textOf(rebuilt)).toMatchObject({
     kind: "icicle.disconnected",

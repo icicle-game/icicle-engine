@@ -245,7 +245,7 @@ _Avoid_: Port file, Lock file, Discovery file
 _Avoid_: Admin API, Shell command, App manager
 
 **Instance Id**:
-App 构建时随机生成的标识，每构建一个 App（创建或重建）都换一个新的；`app.info` 和 `host.apps` 都给出它。客户端凭它分辨同一 appId 下是不是已经换了一个 App。generation 只数一个 appId 下成功重建的次数，丢弃后重新创建又从 0 开始，不能代替它。
+App 构建时随机生成的标识，每构建一个 App（创建或重建）都换一个新的；`app.info`、`host.apps` 和 `GET /__icicle/apps` 都给出它。客户端凭它分辨同一 appId 下是不是已经换了一个 App。generation 只数一个 appId 下成功重建的次数，丢弃后重新创建又从 0 开始，不能代替它。
 _Avoid_: Build id, Session id, App generation
 
 **Run Script**:

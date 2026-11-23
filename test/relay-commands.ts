@@ -63,19 +63,22 @@ export const relayCall: BrowserCommand<[url: string, message: object]> = async (
   return { status: response.status, body: await response.json() };
 };
 
+/** What the Relay at `base` lists at `GET /__icicle/apps`. */
+export const relayApps: BrowserCommand<[base: string]> = async (_, base) =>
+  (await fetch(`${base}/__icicle/apps`)).json();
+
 /**
- * Starts `icicle-mcp --url <url>` in the relay page's root, as an MCP client would, calls the
- * tools in order, and returns their results.
+ * Starts `icicle-mcp --url <url> ...flags` in the relay page's root, as an MCP client would, calls
+ * the tools in order, and returns their results.
  */
 export const relayMcp: BrowserCommand<
-  [url: string, calls: { name: string; arguments: Record<string, unknown> }[]]
-> = async (_, url, calls) => {
+  [url: string, calls: { name: string; arguments: Record<string, unknown> }[], flags?: string[]]
+> = async (_, url, calls, flags = []) => {
   const client = new Client({ name: "relay-test", version: "0.0.0" });
   const bin = fileURLToPath(new URL("../packages/mcp/src/bin.ts", import.meta.url));
   const cwd = dirOf("relay-page");
-  await client.connect(
-    new StdioClientTransport({ command: process.execPath, args: [bin, "--url", url], cwd }),
-  );
+  const args = [bin, "--url", url, ...flags];
+  await client.connect(new StdioClientTransport({ command: process.execPath, args, cwd }));
   try {
     const results = [];
     for (const call of calls) results.push(await client.callTool(call));

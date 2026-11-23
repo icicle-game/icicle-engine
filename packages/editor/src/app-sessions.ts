@@ -31,8 +31,8 @@ export interface AppSessions {
   /** The Edit App's Session, once it has loaded. */
   readonly edit: ReadonlySignal<Session | undefined>;
   /**
-   * Whether the Edit App was rebuilt on new Game code since the Play App was created: the Play
-   * App runs the earlier code until it stops.
+   * Whether the Edit App was rebuilt, or created again, on new Game code since the Play App was
+   * created: the Play App runs the earlier code until it stops.
    */
   readonly playOutdated: ReadonlySignal<boolean>;
   /**
@@ -59,10 +59,10 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
   const apps = signal<readonly HostApp[]>([]);
   const sessions = signal<ReadonlyMap<string, Session>>(new Map());
   const shown = computed(() => (apps.value.some((a) => a.appId === "play") ? "play" : "edit"));
-  /** Each App's build the Editor follows, and who hears each of its subscriptions' results. */
+  /** Each App's build the Editor follows, by Instance Id, and who hears its subscriptions' results. */
   const feeds = new Map<
     string,
-    { generation: number; listeners: Map<number, (result: unknown) => void> }
+    { instance: string; listeners: Map<number, (result: unknown) => void> }
   >();
   const clients = new Map<string, InspectionClient>();
   /** The Scene file the Edit App was created on, and whether from its recovery Scene. */
@@ -70,10 +70,10 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     path: undefined,
     recovered: false,
   };
-  /** The Edit App's generation when the Play App was created from it. */
-  const playedFrom = signal<number | undefined>(undefined);
-  /** The Edit App's generation told to stop rendering, while it is hidden. */
-  let hidden: number | undefined;
+  /** The Edit App's Instance Id when the Play App was created from it. */
+  const playedFrom = signal<string | undefined>(undefined);
+  /** The Instance Id of the Edit App told to stop rendering, while it is hidden. */
+  let hidden: string | undefined;
 
   const host = createInspectionClient(
     connect(undefined, {
@@ -105,7 +105,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
 
   function follow(list: readonly HostApp[]): void {
     apps.value = list;
-    const edit = list.find((a) => a.appId === "edit")?.generation;
+    const edit = list.find((a) => a.appId === "edit")?.instance;
     const playing = list.some((a) => a.appId === "play");
     if (!playing) playedFrom.value = undefined;
     else playedFrom.value ??= edit;
@@ -123,14 +123,14 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
       }
     }
     for (const app of list) {
-      if (feeds.get(app.appId)?.generation !== app.generation) void attach(app);
+      if (feeds.get(app.appId)?.instance !== app.instance) void attach(app);
     }
   }
 
   /** Loads a Session of the App's current build; its subscriptions went with any earlier build. */
-  async function attach({ appId, generation }: HostApp): Promise<void> {
+  async function attach({ appId, instance }: HostApp): Promise<void> {
     const client = clientOf(appId);
-    const feed = { generation, listeners: new Map<number, (result: unknown) => void>() };
+    const feed = { instance, listeners: new Map<number, (result: unknown) => void>() };
     // Subscribes this build; its subscriptions go with it.
     const subscribe: Session["subscribe"] = async (method, listener) => {
       const { subscription } = await client.call("rpc.subscribe", { method });
@@ -194,7 +194,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     playOutdated: computed(
       () =>
         playedFrom.value !== undefined &&
-        apps.value.find((a) => a.appId === "edit")?.generation !== playedFrom.value,
+        apps.value.find((a) => a.appId === "edit")?.instance !== playedFrom.value,
     ),
     async open({ path: reopen, recover = false } = {}) {
       const { startScene } = await host.call("host.project");

@@ -66,9 +66,9 @@ function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolea
 /**
  * The icicle Vite plugin: cross-origin isolation headers, and the Relay that lets agents call the
  * dev server page's Apps at `POST /__icicle/rpc[/<appId>]` (without one, the latest App, or the
- * Host when there is none), list them at `GET /__icicle/apps`, and lets the page write files
- * under the Project root (the Vite root). While the dev server of a Project runs, the Project's
- * Endpoint File names the Relay and its Apps. A change to the code of the Project's Game module
+ * Host when there is none), list them with their Instance Ids at `GET /__icicle/apps`, and lets
+ * the page write files under the Project root (the Vite root). While the dev server of a Project
+ * runs, the Project's Endpoint File names the Relay and its Apps. A change to the code of the Project's Game module
  * reaches pages as the `icicle:game-changed` event instead of an update or reload. A production
  * build keeps the page, its Workers and its Games in one module graph (see `oneModuleGraph`),
  * and ships a Project's Game, Project Manifest and asset root with it.
@@ -160,8 +160,9 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     },
     configureServer(server) {
       const root = server.config.root;
-      // appId → the page that has it; Map order is registration order, so the last is the latest.
-      const apps = new Map<string, PageClient>();
+      // appId → the page that has it and the App's Instance Id; Map order is registration order,
+      // so the last is the latest.
+      const apps = new Map<string, { page: PageClient; instance: string }>();
       // The pages that host a Project, latest last.
       const hosts = new Set<PageClient>();
       const pending = new Map<number, { page: PageClient; done(reply: RpcReply): void }>();
@@ -169,17 +170,20 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
 
       if (manifestOf(root)) endpoint = endpointRecord(server, () => [...apps.keys()]);
       const forget = (page: PageClient) => {
-        for (const [appId, owner] of apps) if (owner === page) apps.delete(appId);
+        for (const [appId, owner] of apps) if (owner.page === page) apps.delete(appId);
         hosts.delete(page);
         endpoint?.write();
       };
       server.ws.on(
         "icicle:apps",
-        (announced: { apps: string[]; host?: boolean }, page: PageClient) => {
+        (
+          announced: { apps: { appId: string; instance: string }[]; host?: boolean },
+          page: PageClient,
+        ) => {
           forget(page);
-          for (const id of announced.apps) {
-            apps.delete(id);
-            apps.set(id, page);
+          for (const { appId, instance } of announced.apps) {
+            apps.delete(appId);
+            apps.set(appId, { page, instance });
           }
           if (announced.host) hosts.add(page);
           endpoint?.write();
@@ -225,12 +229,12 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
           return reply(
             res,
             200,
-            [...apps.keys()].map((appId) => ({ appId })),
+            [...apps].map(([appId, { instance }]) => ({ appId, instance })),
           );
         }
         if (req.method !== "POST") return reply(res, 405, { error: "POST a JSON-RPC message." });
         const appId = rpc[1] ?? [...apps.keys()].at(-1);
-        const page = appId === undefined ? [...hosts].at(-1) : apps.get(appId);
+        const page = appId === undefined ? [...hosts].at(-1) : apps.get(appId)?.page;
         if (!page) {
           const message =
             appId === undefined ? "No page has an App open to the Relay." : `No App "${appId}".`;

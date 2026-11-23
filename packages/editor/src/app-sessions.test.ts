@@ -312,3 +312,16 @@ test("the hidden Edit App stops rendering during Play, also on a rebuild then, a
   await sessions.stop();
   await expect.poll(() => host.renders("edit")).toBe(true);
 });
+
+test("an Edit App disposed and created again under its appId during Play is a new App: it is hidden too, and the Play App is marked as running the earlier code", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await sessions.play();
+  await expect.poll(() => host.renders("edit")).toBe(false);
+
+  await host.agent().call("host.dispose_app", { appId: "edit" });
+  await host.agent().call("host.create_app", { appId: "edit", mode: "edit" });
+  await expect.poll(() => host.renders("edit")).toBe(false);
+  expect(sessions.playOutdated.value).toBe(true);
+});
