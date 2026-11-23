@@ -461,7 +461,7 @@ const whiteTile = (size: number, levels: number): Uint8Array =>
     ),
   });
 
-test("render.residency reports each page group's and stream's use against its budget, and where each Mesh and Texture is resident, down a Size Tier, refused or a placeholder", async () => {
+test("render.residency reports each page group's and stream's use against its budget, and where each Mesh, Texture and Material is resident, down a Size Tier, refused or a placeholder", async () => {
   files["tier.tex"] = whiteTile(512, 2);
   files["tile.tex"] = whiteTile(256, 1);
   files["big.mesh"] = encodeBakedMesh(big);
@@ -526,6 +526,8 @@ test("render.residency reports each page group's and stream's use against its bu
     groups: groups(tierUsed, 0),
     geometry,
     assets: [
+      { ref: "icicle.material:blue.material.json", placement: "resident" },
+      { ref: "icicle.material:red.material.json", placement: "resident" },
       {
         ref: "icicle.mesh:big.mesh",
         placement: "refused",

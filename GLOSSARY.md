@@ -614,6 +614,10 @@ _Avoid_: GUID, UID, Asset ID, URL
 组件字段里引用 Asset 的数值，只在一次运行内有效；持久化时换回 Asset Path。
 _Avoid_: Asset ID, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
 
+**Anonymous Asset**:
+代码直接创建、没有源文件的 Asset，引用写作 `<Asset Kind>:#<名字>`；和加载一样在下一次 Step 开头生效，再次创建时新数据原地替换旧数据。例如 VRM 实例按需克隆的 Material。
+_Avoid_: Runtime asset, Dynamic asset, Generated asset
+
 **Asset Source**:
 由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入和变更通知。它区分"文件不存在"与"读取失败"：不存在等于没有这个文件，读取失败是错误。
 _Avoid_: File system, VFS, Storage, Loader

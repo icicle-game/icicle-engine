@@ -1,6 +1,7 @@
 import {
   AssetEvent,
   added,
+  array,
   asset,
   type Chunk,
   type Component,
@@ -47,6 +48,26 @@ export const MeshRenderer: Component<{
   { track: true, requires: [Transform] },
 );
 
+/** How many Materials one Entity's MaterialOverrides can swap. */
+const MAX_OVERRIDES = 8;
+
+/**
+ * Draws the Sections of a MeshRenderer's Entity that would draw with Material `from[i]` with
+ * `to[i]` instead, while `to[i]` is resident; 0 swaps nothing.
+ */
+export const MaterialOverrides: Component<{
+  readonly from: Field<number[]>;
+  readonly to: Field<number[]>;
+}> = component(
+  "icicle.MaterialOverrides",
+  1,
+  {
+    from: array(asset("icicle.material"), MAX_OVERRIDES),
+    to: array(asset("icicle.material"), MAX_OVERRIDES),
+  },
+  { track: true },
+);
+
 /**
  * Gives a MeshRenderer's Entity an exclusive region that Deformers write its posed vertices into,
  * as SkinnedMesh and MorphWeights do.
@@ -63,8 +84,15 @@ export interface ResolvedMesh {
 export interface MeshExtractTarget {
   readonly session: GpuSession;
   readonly instances: InstancePool;
-  /** Undefined while the Mesh or a Material is not resident; such an Entity gets no slots. */
-  resolve(mesh: number, material: number): ResolvedMesh | undefined;
+  /**
+   * Undefined while the Mesh or a Material is not resident; such an Entity gets no slots. A Material
+   * in `overrides.from` draws as the one at its index in `overrides.to` while that one is resident.
+   */
+  resolve(
+    mesh: number,
+    material: number,
+    overrides?: { readonly from: readonly number[]; readonly to: readonly number[] },
+  ): ResolvedMesh | undefined;
   /** Where deformed Entities get their exclusive regions; without it they draw undeformed. */
   readonly deformer?: Pick<Deformer, "place" | "free">;
   /** How far the Hull Outline of the Material in Material Table slot `material` reaches past its Mesh; undefined, or left out, when unknown. */
@@ -98,7 +126,7 @@ function place(
   material: number,
 ): void {
   const { instances, deformer } = target;
-  const resolved = target.resolve(mesh, material);
+  const resolved = target.resolve(mesh, material, entities.get(entity, MaterialOverrides));
   const count = resolved?.mesh.sections.length ?? 0;
   if (instances.slotsOf(entity)?.count !== count) {
     instances.free(entity);
@@ -134,11 +162,27 @@ const extractMeshRenderers: System = system(
     removed: readMessages(removed(MeshRenderer)),
     tagged: readMessages(added(Deformed)),
     untagged: readMessages(removed(Deformed)),
+    overridden: readMessages(added(MaterialOverrides)),
+    restored: readMessages(removed(MaterialOverrides)),
     all: query(terms),
     moved: query(terms, { changed: [GlobalTransform] }),
     edited: query(terms, { changed: [MeshRenderer] }),
+    swapped: query(terms, { changed: [MaterialOverrides] }),
   },
-  ({ world, loaded, added, removed, tagged, untagged, all, moved, edited }) => {
+  ({
+    world,
+    loaded,
+    added,
+    removed,
+    tagged,
+    untagged,
+    overridden,
+    restored,
+    all,
+    moved,
+    edited,
+    swapped,
+  }) => {
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
@@ -150,12 +194,14 @@ const extractMeshRenderers: System = system(
       target.instances.free(entity);
       target.deformer?.free(entity);
     }
-    for (const { entity } of [...added, ...tagged, ...untagged]) {
+    for (const { entity } of [...added, ...tagged, ...untagged, ...overridden, ...restored]) {
       const row = all.get(entity);
       if (row) place(target, world, entity, row[0].matrix, row[1].mesh, row[1].material);
     }
     const done = new Set<Chunk>();
-    const changed = reload ? all.chunks() : [...moved.chunks(), ...edited.chunks()];
+    const changed = reload
+      ? all.chunks()
+      : [...moved.chunks(), ...edited.chunks(), ...swapped.chunks()];
     for (const chunk of changed) {
       if (done.has(chunk)) continue;
       done.add(chunk);
@@ -189,6 +235,7 @@ export const MeshRendererPlugin: Plugin = definePlugin({
     app
       .add(ComponentKind, MeshRenderer)
       .add(ComponentKind, Deformed)
+      .add(ComponentKind, MaterialOverrides)
       .add(ResourceKind, MeshExtract)
       .add(PerfCounterKind, {
         id: "icicle.render.instances",

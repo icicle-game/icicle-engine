@@ -30,6 +30,7 @@ import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./ren
 import { materialThumbnailer, meshThumbnailer } from "./thumbnail-studio.ts";
 import { ThumbnailerKind } from "./thumbnails.ts";
 import { RenderViews } from "./views.ts";
+import { VrmMaterialsPlugin } from "./vrm-materials.ts";
 
 export type ForwardPlus = ForwardPlusInstance;
 
@@ -55,7 +56,7 @@ const extractTime: System = system("icicle.forwardPlus.time", { world: world() }
  */
 export const ForwardPlusPlugin: Plugin = definePlugin({
   name: "icicle.forwardPlus",
-  requires: [RenderPlugin, MeshRendererPlugin, AssetResidencyPlugin],
+  requires: [RenderPlugin, MeshRendererPlugin, VrmMaterialsPlugin, AssetResidencyPlugin],
   build(app) {
     app.add(ShadingModelKind, positionOnlyShadingModel);
     for (const pass of materialPasses) app.add(MaterialPassKind, pass);
