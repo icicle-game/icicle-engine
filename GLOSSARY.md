@@ -75,11 +75,11 @@ App 所在的那个线程：持有 World 的结构、执行 Step，并独占所�
 _Avoid_: Main thread（浏览器页面主线程是另一回事）, Coordinator, Sim worker, Engine worker, Game thread
 
 **Executor**:
-在一次 Step 里按冻结的调度运行 System 的可替换部件。内置 Single-Thread Executor 和 Parallel Executor 两种，前者是参照实现，任何 Executor 跑出的结果都必须与它相同。
+决定每个 System Run 何时、在哪个线程上运行的可替换部件；tick、参数和 Commands 的回放顺序由引擎决定。内置 Single-Thread Executor 和 Parallel Executor 两种，前者是参照实现，任何 Executor 跑出的结果都必须与它相同。
 _Avoid_: Scheduler, Runner, Dispatcher, Job system
 
 **Task Pool**:
-Parallel Executor 为一个 App 预先启动的一组 Worker，只在 Page 里的组件数据上运行 System，从不改变 World 的结构。
+App 为它的 Executor 预先启动的一组 Worker，只在 Page 里的组件数据上运行 System 的 Slice，从不改变 World 的结构。
 _Avoid_: Worker pool, Thread pool, Job system
 
 **Pinned System**:
@@ -175,6 +175,18 @@ _Avoid_: Barrier, Flush, ApplyDeferred, Merge point
 **Schedule**:
 有名字的一组 System 及其顺序约束，在一次 Step 里作为整体运行零到多次，例如 fixed update 和 update。
 _Avoid_: Stage, Phase, Pipeline, Loop
+
+**Schedule Run**:
+一个 Schedule 的一次完整运行，以 Sync Point 结束；fixed update 每迭代一次就是一次 Schedule Run。
+_Avoid_: Pass, Iteration, Frame
+
+**System Run**:
+一个 System 在一次 Schedule Run 里的那一次运行，tick 由它在线性顺序中的位置决定。
+_Avoid_: Job, Task, Invocation
+
+**Slice**:
+切片 System 的一次运行里对应一个 Chunk 的那一份；Slice 的划分与 Worker 数量无关。
+_Avoid_: Batch, Partition, Work item
 
 **System Set**:
 有名字的一组 System，用来统一施加顺序约束，也供其他 Plugin 作为排序的锚点。
