@@ -902,17 +902,43 @@ test("on a Scene Instance of a VRM, an agent's Expression weight drives the Morp
   });
 });
 
-test("texCoord other than 0, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {
+test("TEXCOORD_1 imports as the Mesh's second UV set, which a material's texture reads by texCoord", async () => {
+  const doc = quadAndTriangle();
+  const [quad] = doc.getRoot().listMeshes()[0]!.listPrimitives();
+  quad!.setAttribute(
+    "TEXCOORD_1",
+    accessor(doc, "VEC2", new Float32Array([0.5, 0, 0.5, 0.25, 0.75, 0, 0.75, 0.25])),
+  );
+  const file = await glb(doc, (json) => {
+    json.materials[0].pbrMetallicRoughness.baseColorTexture.texCoord = 1;
+  });
+  const result = await run({ "panel.glb": file }, "panel.glb");
+  expect(result.warnings).toEqual([]);
+  // The triangle has no TEXCOORD_1, so its vertices read zero.
+  expect(Array.from(decodeBakedMesh(result.assets["mesh/Panel"]!).uv1!)).toEqual([
+    0.5, 0, 0.5, 0.25, 0.75, 0, 0.75, 0.25, 0, 0, 0, 0, 0, 0,
+  ]);
+  expect(json(result.assets["material/Red"]).params).toEqual({
+    baseColorFactor: [1, 0, 0, 1],
+    baseColorTexture: "icicle.texture:panel.glb#texture/0",
+    baseColorTextureTexCoord: 1,
+  });
+  // Without TEXCOORD_1 anywhere, the Mesh has no second UV set.
+  const plain = await run({ "panel.glb": await glb(quadAndTriangle()) }, "panel.glb");
+  expect(decodeBakedMesh(plain.assets["mesh/Panel"]!).uv1).toBeUndefined();
+});
+
+test("texCoord past 1, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {
   const file = await glb(quadAndTriangle(), (json) => {
     const red = json.materials[0];
     red.alphaMode = "BLEND";
-    red.pbrMetallicRoughness.baseColorTexture.texCoord = 1;
+    red.pbrMetallicRoughness.baseColorTexture.texCoord = 2;
     red.normalTexture = { index: 0, extensions: { KHR_texture_transform: { scale: [2, 2] } } };
     json.meshes[0].primitives[1].mode = 1;
   });
   const result = await run({ "panel.glb": file }, "panel.glb");
   expect(result.warnings).toEqual([
-    "material/Red: a texture reads texCoord 1; only texCoord 0 is read.",
+    "material/Red: a texture reads texCoord 2; only texCoord 0 and 1 are read.",
     "material/Red: KHR_texture_transform is not supported; ignored.",
     "material/Red: alphaMode BLEND is not supported; drawn as opaque.",
     "mesh/Panel: a primitive is not triangles; not imported.",
@@ -932,7 +958,9 @@ test("two Material Mappers declaring a material's extension fail the import, nam
   );
   // The materials no Mapper claims conflict the same way.
   const fallback = { ...gltfPbrMapper, id: "game.pbr" };
-  await expect(importAsset(gltfImporter, "panel.glb", read, [...mappers, fallback])).rejects.toThrow(
+  await expect(
+    importAsset(gltfImporter, "panel.glb", read, [...mappers, fallback]),
+  ).rejects.toThrow(
     'Material Mappers "icicle.gltf.pbr" and "game.pbr" both take materials without a claimed extension; disable or replace one.',
   );
 });

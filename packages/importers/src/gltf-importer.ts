@@ -289,6 +289,7 @@ interface Streams {
   positions: number[];
   normals: number[];
   uvs: number[];
+  uv1: number[];
   colors: number[];
   joints: number[];
   weights: number[];
@@ -394,6 +395,7 @@ function appendPrimitive(
     // shortcut: a missing tangent stays zero; generate MikkTSpace tangents when normal maps need them.
     into.normals.push(...element(p.getAttribute("TANGENT"), v, 4, [0, 0, 0, 0]));
     into.uvs.push(...element(p.getAttribute("TEXCOORD_0"), v, 2, [0, 0]));
+    into.uv1.push(...element(p.getAttribute("TEXCOORD_1"), v, 2, [0, 0]));
     const [r, g, b, a = 1] = element(color, v, color?.getElementSize() ?? 4, [1, 1, 1, 1]);
     into.colors.push(
       (unorm8(r!) | (unorm8(g!) << 8) | (unorm8(b!) << 16) | (unorm8(a) << 24)) >>> 0,
@@ -483,8 +485,8 @@ export const gltfImporter: Importer<GltfSettings> = {
         texture(source, colorSpace) {
           const info = source as Raw | undefined;
           if (typeof info?.index !== "number") return undefined;
-          if ((info.texCoord ?? 0) !== 0)
-            where(`a texture reads texCoord ${info.texCoord}; only texCoord 0 is read.`);
+          if ((info.texCoord ?? 0) > 1)
+            where(`a texture reads texCoord ${info.texCoord}; only texCoord 0 and 1 are read.`);
           if (info.extensions?.KHR_texture_transform)
             where("KHR_texture_transform is not supported; ignored.");
           const key = `${info.index}:${colorSpace}`;
@@ -570,6 +572,7 @@ export const gltfImporter: Importer<GltfSettings> = {
         positions: [],
         normals: [],
         uvs: [],
+        uv1: [],
         colors: [],
         joints: [],
         weights: [],
@@ -593,6 +596,9 @@ export const gltfImporter: Importer<GltfSettings> = {
         positions,
         normals: new Float32Array(streams.normals),
         attributes,
+        ...(primitives.some((p) => p.getAttribute("TEXCOORD_1")) && {
+          uv1: new Float32Array(streams.uv1),
+        }),
         ...(skinned && {
           joints: new Uint16Array(streams.joints),
           weights: new Uint16Array(streams.weights),
