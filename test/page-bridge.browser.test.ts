@@ -1,5 +1,5 @@
 import { createInspectionClient } from "@icicle-engine/core/protocol-client";
-import { connect, mount } from "@icicle-engine/host-browser";
+import { connect, type MountOptions, mount } from "@icicle-engine/host-browser";
 import { expect, test } from "vitest";
 
 const gameA = new URL("./relay-page/game-a.ts", import.meta.url);
@@ -85,6 +85,32 @@ test("on a cross-origin isolated page a mounted App picks the Parallel Executor,
   const one = await stepped(1);
   expect(one).toMatchObject({ executor: "parallel", threads: 1 });
   expect(await stepped(3)).toEqual({ ...one, threads: 3 });
+});
+
+test("on a cross-origin isolated page mount({ executor: 'single' }) still builds the App with the Single-Thread Executor", async () => {
+  await mount(gameA, { appId: "single", inspect: true, executor: "single" });
+  const client = createInspectionClient(connect("single"));
+  expect((await client.call("registry.report")).executor.kind).toBe("single");
+  expect(await client.call("app.info")).toMatchObject({ executor: "single", threads: 1 });
+});
+
+test("an App mounted with an Executor's address runs that Executor, and 30 frames step to the same World Hash as single", async () => {
+  const swarm = new URL("./relay-page/game-swarm.ts", import.meta.url);
+  const reversed = new URL("../packages/cli/src/test/executor-reversed.ts", import.meta.url);
+  const stepped = async (appId: string, executor: MountOptions["executor"]) => {
+    await mount(swarm, { appId, inspect: true, paused: true, executor });
+    const client = createInspectionClient(connect(appId));
+    const { kind } = (await client.call("registry.report")).executor;
+    const { worldHash } = await client.call("app.step", { frames: 30, hash: true });
+    return { kind, worldHash };
+  };
+  const single = await stepped("reference", "single");
+  // Relative to the page, like the Game.
+  const module = reversed.pathname;
+  expect(await stepped("addressed", { module, export: "Executor" })).toEqual({
+    kind: "test.reversed",
+    worldHash: single.worldHash,
+  });
 });
 
 test("an App mounted without inspect has no Inspection Protocol to connect to", async () => {

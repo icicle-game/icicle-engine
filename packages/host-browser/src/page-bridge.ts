@@ -2,6 +2,7 @@
 import {
   type AppMode,
   createInspectionClient,
+  type ExecutorAddress,
   type HostApp,
   hostMethods,
   IcicleError,
@@ -31,7 +32,14 @@ export interface MountOptions {
   readonly workers?: number;
   /** Starts the Driver paused: the App then steps only by `app.step` until `app.resume`. */
   readonly paused?: boolean;
+  /**
+   * The App's Executor; `auto` by default. An address's module is relative to the page, and the
+   * App Worker imports it.
+   */
+  readonly executor?: Executor;
 }
+
+type Executor = "auto" | "single" | "parallel" | ExecutorAddress;
 
 export interface MountedApp {
   readonly appId: string;
@@ -52,6 +60,8 @@ interface Mounted {
   /** The Project's asset root, for an App the Host created. */
   readonly assets: string | undefined;
   readonly workers: number | undefined;
+  /** As asked for, an address's module absolute; a rebuild may change it. */
+  executor: Executor | undefined;
   generation: number;
   paused: boolean;
   lastError?: string;
@@ -226,6 +236,7 @@ async function startWorker(
     paused: boolean;
     assets?: string;
     workers?: number;
+    executor?: Executor;
     canvas?: HTMLCanvasElement;
   },
 ): Promise<Worker> {
@@ -332,6 +343,7 @@ async function mountAs(
     canvas: given,
     paused = false,
     workers,
+    executor,
   }: MountOptions,
   { scene, assets }: { scene?: unknown; assets?: string } = {},
 ): Promise<MountedApp> {
@@ -350,6 +362,7 @@ async function mountAs(
       paused,
       ...(assets !== undefined && { assets }),
       ...(workers !== undefined && { workers }),
+      ...(executor !== undefined && { executor }),
       ...(canvas && { canvas }),
     });
     if (scene !== undefined) {
@@ -374,6 +387,7 @@ async function mountAs(
     game,
     assets,
     workers,
+    executor,
     generation: 0,
     paused,
   };
@@ -388,7 +402,14 @@ async function mountAs(
  * every animation frame; resolves once the App has started.
  */
 export function mount(game: string | URL, options: MountOptions = {}): Promise<MountedApp> {
-  return mountAs(new URL(game, location.href).href, String(game), options);
+  const executor = absolute(options.executor, location.href);
+  return mountAs(new URL(game, location.href).href, String(game), { ...options, executor });
+}
+
+/** `executor`, an address's module resolved against `base`, so any thread imports the same one. */
+function absolute(executor: Executor | undefined, base: string | URL): Executor | undefined {
+  if (typeof executor !== "object") return executor;
+  return { module: new URL(executor.module, base).href, export: executor.export };
 }
 
 function dispose(appId: string): void {
