@@ -62,6 +62,8 @@ interface Pages {
   readonly shelves: Shelf[];
   readonly tops: number[];
   readonly holes: AtlasRegion[];
+  /** `atlas`: the entries of the images in its pages, in the order they were added. */
+  readonly images: TextureTableEntry[];
 }
 
 /** A region of an atlas page, in pixels. */
@@ -125,6 +127,12 @@ export class TexturePages {
    * past it, and one that would throws from `add`. The white and magenta placeholders fit regardless.
    */
   budgets: Readonly<Record<string, number>> = {};
+  /**
+   * Called when an `atlas` group that would grow first repacks its images, the white and magenta
+   * placeholders included, into fresh pages: `moves` maps each image's entry to where it now lives,
+   * for whoever placed it, like a Texture Table, to point there instead.
+   */
+  onRepack: ((moves: ReadonlyMap<TextureTableEntry, TextureTableEntry>) => void) | undefined;
 
   constructor(
     session: GpuSession,
@@ -146,6 +154,7 @@ export class TexturePages {
       shelves: [],
       tops: [],
       holes: [],
+      images: [],
     }));
     this.#renderTargets = page("renderTargets", renderTargets, GPUTextureUsage.RENDER_ATTACHMENT);
     this.#emptyPage = page("empty", { ...renderTargets, size: 1, layers: 1 }, 0);
@@ -211,31 +220,30 @@ export class TexturePages {
     const entry = wrap ? this.#addWhole(index, texture) : this.#addPacked(index, texture, budgeted);
     const [width, height] = texture.sourceSize;
     const size = [width / texture.pixelsPerUnit, height / texture.pixelsPerUnit] as const;
-    return { ...entry, size };
+    const placed = { ...entry, size };
+    if (!wrap) this.#pages[index]?.images.push(placed);
+    return placed;
   }
 
   /** Frees a `wrap` Texture's page for reuse; an `atlas` image's region becomes a hole of its page. */
-  remove({ group, layer, sampler, rect }: TextureTableEntry): void {
+  remove(entry: TextureTableEntry): void {
+    const { group, layer, rect } = entry;
     const pages = this.#pages[group];
     if (!pages) return;
     if ((pages.config.usage ?? "wrap") === "wrap") {
       pages.free.push(layer);
       return;
     }
-    // shortcut: holes are only recorded, never reused; repack the group's pages before it grows.
-    const { size } = pages.config;
-    const border = sampler.startsWith("nearest") ? 1 : 2;
-    const { x, y, width, height } = rect as UvRect;
-    pages.holes.push({
-      layer,
-      x: x * size - border,
-      y: y * size - border,
-      width: width * size + 2 * border,
-      height: height * size + 2 * border,
-    });
+    // The group repacks its images, and drops its holes, when an image finds no room.
+    const { x, y } = rect as UvRect;
+    const at = pages.images.findIndex(
+      (e) => e.layer === layer && e.rect?.x === x && e.rect?.y === y,
+    );
+    if (at >= 0) pages.images.splice(at, 1);
+    pages.holes.push(region(pages.config.size, entry));
   }
 
-  /** The regions of an `atlas` group's pages that removed images left, in pixels with their borders. */
+  /** The regions of an `atlas` group's pages that removed images left since it last repacked, in pixels with their borders. */
   holes(group: number): readonly AtlasRegion[] {
     return this.#pages[group]?.holes ?? [];
   }
@@ -309,20 +317,15 @@ export class TexturePages {
         `A ${texture.width}×${texture.height} image with its ${border}-pixel border does not fit a ${size}×${size} atlas page.`,
       );
     }
-    let shelf = pages.shelves.find((s) => s.height >= height && size - s.x >= width);
-    if (!shelf) {
-      let layer = pages.tops.findIndex((top) => top + height <= size);
-      if (layer < 0) {
-        layer = pages.tops.length;
-        this.#reserve(group, layer + 1, budgeted);
-        pages.tops.push(0);
-      }
-      shelf = { layer, y: pages.tops[layer] as number, height, x: 0 };
-      pages.tops[layer] = shelf.y + height;
-      pages.shelves.push(shelf);
+    const fits = () => shelve(pages.shelves, pages.tops, size, pages.capacity, width, height);
+    let spot = fits();
+    // Repacking reclaims the holes before the group grows.
+    if (!spot && pages.holes.length > 0 && this.#repack(group)) spot = fits();
+    if (!spot) {
+      this.#reserve(group, pages.tops.length + 1, budgeted);
+      spot = fits() as Spot;
     }
-    const x = shelf.x;
-    shelf.x += width;
+    const { layer, x, y } = spot;
 
     const source = texture.levels[0] as Uint8Array;
     const clamp = (v: number, n: number) => Math.min(Math.max(v, 0), n - 1);
@@ -335,18 +338,18 @@ export class TexturePages {
       }
     }
     this.#session.device.queue.writeTexture(
-      { texture: pages.texture as GPUTexture, origin: [x, shelf.y, shelf.layer] },
+      { texture: pages.texture as GPUTexture, origin: [x, y, layer] },
       pixels,
       { bytesPerRow: 4 * width },
       [width, height],
     );
     return {
       group,
-      layer: shelf.layer,
+      layer,
       sampler: texture.sampler,
       rect: {
         x: (x + border) / size,
-        y: (shelf.y + border) / size,
+        y: (y + border) / size,
         width: texture.width / size,
         height: texture.height / size,
       },
@@ -382,14 +385,8 @@ export class TexturePages {
         );
       }
     }
-    const mipLevelCount = (config.usage ?? "wrap") === "wrap" ? Math.log2(config.size) + 1 : 1;
-    const texture = this.#session.createTexture({
-      label: `icicle.texturePages.${group}`,
-      format: config.format,
-      size: [config.size, config.size, capacity],
-      mipLevelCount,
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
-    });
+    const texture = this.#pagesOf(group, capacity);
+    const { mipLevelCount } = texture;
     const old = pages.texture;
     if (old) {
       const encoder = device.createCommandEncoder({ label: "icicle.texturePages.grow" });
@@ -408,6 +405,118 @@ export class TexturePages {
     pages.capacity = capacity;
     return texture;
   }
+
+  #pagesOf(group: number, capacity: number): GPUTexture {
+    const { config } = this.#pages[group] as Pages;
+    return this.#session.createTexture({
+      label: `icicle.texturePages.${group}`,
+      format: config.format,
+      size: [config.size, config.size, capacity],
+      mipLevelCount: (config.usage ?? "wrap") === "wrap" ? Math.log2(config.size) + 1 : 1,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+    });
+  }
+
+  /**
+   * Shelf-packs an `atlas` group's images anew, tallest first, into fresh pages of the same layers,
+   * copying each one's pixels with its border; false, changing nothing, when they do not fit.
+   */
+  #repack(group: number): boolean {
+    const pages = this.#pages[group] as Pages;
+    const { size } = pages.config;
+    const regions = pages.images.map((entry) => region(size, entry));
+    const height = (i: number) => (regions[i] as AtlasRegion).height;
+    const order = regions.map((_, i) => i).sort((a, b) => height(b) - height(a));
+    const shelves: Shelf[] = [];
+    const tops: number[] = [];
+    const spots: Spot[] = [];
+    for (const i of order) {
+      const { width, height } = regions[i] as AtlasRegion;
+      const spot = shelve(shelves, tops, size, pages.capacity, width, height);
+      if (!spot) return false;
+      spots[i] = spot;
+    }
+    const texture = this.#pagesOf(group, pages.capacity);
+    const encoder = this.#session.device.createCommandEncoder({
+      label: "icicle.texturePages.repack",
+    });
+    const moves = new Map<TextureTableEntry, TextureTableEntry>();
+    pages.images.forEach((entry, i) => {
+      const from = regions[i] as AtlasRegion;
+      const to = spots[i] as Spot;
+      encoder.copyTextureToTexture(
+        { texture: pages.texture as GPUTexture, origin: [from.x, from.y, from.layer] },
+        { texture, origin: [to.x, to.y, to.layer] },
+        [from.width, from.height],
+      );
+      const { x, y } = entry.rect as UvRect;
+      const rect = {
+        ...(entry.rect as UvRect),
+        x: x + (to.x - from.x) / size,
+        y: y + (to.y - from.y) / size,
+      };
+      moves.set(entry, { ...entry, layer: to.layer, rect });
+    });
+    this.#session.device.queue.submit([encoder.finish()]);
+    pages.texture?.destroy();
+    pages.texture = texture;
+    pages.shelves.splice(0, Infinity, ...shelves);
+    pages.tops.splice(0, Infinity, ...tops);
+    pages.holes.length = 0;
+    pages.images.splice(0, Infinity, ...pages.images.map((e) => moves.get(e) as TextureTableEntry));
+    if (this.#white) this.#white = moves.get(this.#white) ?? this.#white;
+    if (this.#magenta) this.#magenta = moves.get(this.#magenta) ?? this.#magenta;
+    this.onRepack?.(moves);
+    return true;
+  }
+}
+
+interface Spot {
+  readonly layer: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/**
+ * Where a `width`×`height` region goes: on the first shelf with room, else on a new shelf in the
+ * first of `layers` pages with room below its shelves; undefined when none has room.
+ */
+function shelve(
+  shelves: Shelf[],
+  tops: number[],
+  size: number,
+  layers: number,
+  width: number,
+  height: number,
+): Spot | undefined {
+  let shelf = shelves.find((s) => s.height >= height && size - s.x >= width);
+  if (!shelf) {
+    let layer = tops.findIndex((top) => top + height <= size);
+    if (layer < 0) {
+      if (tops.length >= layers) return undefined;
+      layer = tops.push(0) - 1;
+    }
+    shelf = { layer, y: tops[layer] as number, height, x: 0 };
+    tops[layer] = shelf.y + height;
+    shelves.push(shelf);
+  }
+  const x = shelf.x;
+  shelf.x += width;
+  return { layer: shelf.layer, x, y: shelf.y };
+}
+
+/** An atlas image's region of a `size` page, in pixels with its border. */
+function region(size: number, { layer, sampler, rect }: TextureTableEntry): AtlasRegion {
+  // Linear filtering reads one pixel further than nearest.
+  const border = sampler.startsWith("nearest") ? 1 : 2;
+  const { x, y, width, height } = rect as UvRect;
+  return {
+    layer,
+    x: x * size - border,
+    y: y * size - border,
+    width: width * size + 2 * border,
+    height: height * size + 2 * border,
+  };
 }
 
 function sampleLibrary(groupCount: number, bindGroup: number): ShaderLibrary {

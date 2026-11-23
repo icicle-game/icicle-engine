@@ -113,6 +113,15 @@ class Residency implements AssetResidency {
     this.#options = options;
     this.geometry = new GeometryPool(options.session, { budget: options.budgets?.geometry });
     if (options.budgets) options.pages.budgets = options.budgets;
+    options.pages.onRepack = (moves) => {
+      options.textures.move(moves);
+      for (const [asset, entry] of this.#textures) {
+        const to = moves.get(entry);
+        if (!to) continue;
+        this.#textures.set(asset, to);
+        options.assets.replace(asset, to);
+      }
+    };
   }
 
   mesh(mesh: AssetHandle): ResidentMesh | undefined {
