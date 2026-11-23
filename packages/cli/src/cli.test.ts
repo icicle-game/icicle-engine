@@ -2,8 +2,8 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { main } from "./cli.ts";
 
@@ -249,6 +249,87 @@ test("--executor parallel --threads 2 reaches the World Hash of --executor singl
   );
 });
 
+/** The third-party Executor fixtures, by a module path relative to the working directory. */
+const executors = relative(
+  process.cwd(),
+  fileURLToPath(new URL("./test/executor-reversed.ts", import.meta.url)),
+);
+
+test("--executor <module>#<export> runs a third-party Executor to the World Hash of --executor single, and the Run Result and app.info name its kind", async () => {
+  const script = join(dir, "script.json");
+  await writeFile(
+    script,
+    JSON.stringify({
+      format: "icicle.run@1",
+      steps: [{ frame: 1, call: "app.info", expect: { executor: "test.reversed" } }],
+    }),
+  );
+  const run = async (executor: string) => {
+    const args = ["--frames", "3", "--script", script, "--executor", executor];
+    const { code, stdout } = await icicle("run", game, ...args);
+    return { code, ...JSON.parse(stdout) };
+  };
+  const single = await run("single");
+  const reversed = await run(`${executors}#Executor`);
+  expect(reversed).toMatchObject({ code: 0, executor: "test.reversed", expects: [{ ok: true }] });
+  expect(reversed.worldHash).toBe(single.worldHash);
+});
+
+test("a third-party Executor given by --executor <module>#<export> can take the App's Task Pool of --threads Workers", async () => {
+  const run = async (...args: string[]) => {
+    const { code, stdout } = await icicle("run", game, "--frames", "3", ...args);
+    const { executor, threads, worldHash } = JSON.parse(stdout);
+    return { code, executor, threads, worldHash };
+  };
+  const single = await run("--executor", "single");
+  expect(await run("--executor", `${executors}#Pooled`, "--threads", "2")).toEqual({
+    code: 0,
+    executor: "test.pooled",
+    threads: 2,
+    worldHash: single.worldHash,
+  });
+});
+
+test("an --executor that is neither built in nor <module>#<export> is bad input", async () => {
+  const { code, stdout } = await icicle("run", game, "--executor", "executor.ts:Executor");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors).toMatchObject([
+    {
+      kind: "icicle.invalid_input",
+      message:
+        '--executor must be auto, single, parallel or <module>#<export>, not "executor.ts:Executor".',
+    },
+  ]);
+});
+
+test("--executor <module>#<export> fails the build, naming the address and why, when the module or export is missing or the export is not a function", async () => {
+  const failed = async (address: string) => {
+    const { code, stdout } = await icicle("run", game, "--executor", address);
+    const [error] = JSON.parse(stdout).errors;
+    return { code, kind: error.kind, message: error.message };
+  };
+  const missing = join(dir, "missing.ts");
+  const fixture = new URL("./test/executor-reversed.ts", import.meta.url).href;
+  const importer = fileURLToPath(new URL("../../core/src/executor.ts", import.meta.url));
+  const hint =
+    "Export an ExecutorFactory, a function (ctx) => Executor, from the module under that name.";
+  expect(await failed(`${missing}#Executor`)).toEqual({
+    code: 3,
+    kind: "icicle.build_failed",
+    message: `executor/bad-address Cannot import the Executor "${pathToFileURL(missing).href}#Executor": Cannot find module '${pathToFileURL(missing).href}' imported from ${importer}. ${hint}`,
+  });
+  expect(await failed(`${executors}#Absent`)).toEqual({
+    code: 3,
+    kind: "icicle.build_failed",
+    message: `executor/bad-address Cannot import the Executor "${fixture}#Absent": its module has no export "Absent". ${hint}`,
+  });
+  expect(await failed(`${executors}#NotAFunction`)).toEqual({
+    code: 3,
+    kind: "icicle.build_failed",
+    message: `executor/bad-address Cannot import the Executor "${fixture}#NotAFunction": its export is a object, not a function. ${hint}`,
+  });
+});
+
 test("--assets with --executor parallel reaches the World Hash of --executor single", async () => {
   const assets = join(dir, "assets");
   await mkdir(assets);
@@ -413,6 +494,19 @@ test("serve --executor parallel steps to the World Hash of serve --executor sing
   };
   const [parallel, hash] = await stepped("--executor", "parallel", "--threads", "2");
   expect(parallel).toBe("parallel");
+  expect(await stepped("--executor", "single")).toEqual(["single", hash]);
+});
+
+test("serve --executor <module>#<export> builds the App on a third-party Executor that steps to the World Hash of serve --executor single", async () => {
+  const stepped = async (...flags: string[]) => {
+    const url = await served(...flags);
+    const info = await icicle("rpc", "--url", url, "app.info");
+    const step = await icicle("rpc", "--url", url, "app.step", '{"frames":3,"hash":true}');
+    expect(step.code).toBe(0);
+    return [JSON.parse(info.stdout).executor, JSON.parse(step.stdout).worldHash];
+  };
+  const [reversed, hash] = await stepped("--executor", `${executors}#Executor`);
+  expect(reversed).toBe("test.reversed");
   expect(await stepped("--executor", "single")).toEqual(["single", hash]);
 });
 

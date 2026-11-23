@@ -80,13 +80,15 @@ export {
   zeroReadsAs,
 } from "./component.ts";
 export { addressedDriver, type DriveOptions, DriverPlugin, drive, stopDriver } from "./driver.ts";
-export type {
-  Executor,
-  ExecutorContext,
-  ExecutorFactory,
-  ScheduleRun,
-  SystemRun,
-  TaskPoolRunner,
+export {
+  type Executor,
+  type ExecutorAddress,
+  type ExecutorContext,
+  type ExecutorFactory,
+  importExecutor,
+  type ScheduleRun,
+  type SystemRun,
+  type TaskPoolRunner,
 } from "./executor.ts";
 export { ChildOf, Hierarchy } from "./hierarchy.ts";
 export {

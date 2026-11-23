@@ -11,7 +11,7 @@ node packages/mcp/src/bin.ts --url <端点> [projectDir | game.ts] [--read-only]
 
 ### 自己启动 Headless App
 
-给 Project 目录（或 Game 模块）时，进程内启动一个暂停的 Headless App（与 `icicle serve` 相同，但不开端口）。App 参数与 `icicle serve` 完全相同，原样透传：`--mode edit|play`、`--scene f`、`--seed N`、`--assets dir`、`--without p`（可重复）、`--config <plugin>=<JSON>`（可重复）、`--executor auto|single|parallel`、`--threads N`。`app.info` 会报告 mode、seed、executor、threads。`icicle_run` 新开的 App 用同样的参数构建（`icicle_run` 的 `seed` 参数优先）。路径相对 MCP 服务器的工作目录。
+给 Project 目录（或 Game 模块）时，进程内启动一个暂停的 Headless App（与 `icicle serve` 相同，但不开端口）。App 参数与 `icicle serve` 完全相同，原样透传：`--mode edit|play`、`--scene f`、`--seed N`、`--assets dir`、`--without p`（可重复）、`--config <plugin>=<JSON>`（可重复）、`--executor auto|single|parallel|<module>#<export>`、`--threads N`。`app.info` 会报告 mode、seed、executor、threads。`icicle_run` 新开的 App 用同样的参数构建（`icicle_run` 的 `seed` 参数优先）。路径相对 MCP 服务器的工作目录。
 
 ### 连接运行中的 App（`--url`）
 

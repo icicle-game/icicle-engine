@@ -12,8 +12,10 @@ import {
   createInspectionClient,
   type Difference,
   diffWorlds,
+  type ExecutorAddress,
   IcicleError,
   type InspectionMethods,
+  importExecutor,
   type JsonObject,
   type LogLevel,
   loadScene,
@@ -52,9 +54,12 @@ export interface RunOptions {
   /** Seconds per Step; 1/60 by default. */
   readonly dt?: number;
   readonly seed?: number;
-  /** `parallel` needs the Game by path, so Task Pool Workers can rebuild the App. */
-  readonly executor?: "auto" | "single" | "parallel";
-  /** Task Pool Workers of the Parallel Executor. */
+  /**
+   * `parallel` needs the Game by path, so Task Pool Workers can rebuild the App. An address
+   * imports a third-party ExecutorFactory.
+   */
+  readonly executor?: "auto" | "single" | "parallel" | ExecutorAddress;
+  /** Task Pool Workers, when the Executor takes a Task Pool. */
   readonly workers?: number;
   readonly mode?: AppMode;
   /** Plugins to leave out, unless a remaining Plugin requires them. */
@@ -273,12 +278,14 @@ export async function startApp(
   } = await projectInputs(inputs);
   const plugin = await loadGame(game);
   const loaded = scene && (await readJson(scene, "Scene"));
-  // Task Pool Workers import the roots again, so the Parallel Executor gets them by address. The
-  // Game is addressed only then, so `auto` keeps a Headless run on the App Thread.
+  // Task Pool Workers import the roots again, so the Parallel Executor and a third-party one, which
+  // may take the Task Pool, get them by address. The Game is addressed only then, so `auto` keeps a
+  // Headless run on the App Thread.
   const gameRef: PluginRef =
-    executor === "parallel" && typeof game === "string"
+    (executor === "parallel" || typeof executor === "object") && typeof game === "string"
       ? { module: pathToFileURL(resolve(game)).href, plugin }
       : plugin;
+  const factory = typeof executor === "object" ? await importExecutor(executor) : executor;
   const app = createApp({
     plugins: [
       addressedInspectionPlugin,
@@ -295,7 +302,7 @@ export async function startApp(
       },
     }),
     configure: { ...configure, "icicle.app": { ...configure?.["icicle.app"], seed } },
-    ...(executor && { executor }),
+    ...(factory && { executor: factory }),
     ...(workers && { workers }),
     ...(mode && { mode }),
     ...(without && { without }),

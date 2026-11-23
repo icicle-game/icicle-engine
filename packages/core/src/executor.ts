@@ -1,5 +1,6 @@
 import type { Log } from "./log.ts";
 import { MAX_TICK_AGE, type Slice } from "./query.ts";
+import { AppBuildError } from "./registry.ts";
 import type { FrozenSchedule } from "./schedule.ts";
 import { type Access, type BoundParams, bindParams, conflicts, type System } from "./system.ts";
 import type { TaskPool } from "./task-pool.ts";
@@ -66,6 +67,40 @@ export interface SystemRun {
 
 /** Makes a third-party Executor for an App; give it as the App's `executor` option. */
 export type ExecutorFactory = (ctx: ExecutorContext) => Executor;
+
+/** Where an ExecutorFactory is exported: a module the importing thread can import, and the export's name. */
+export interface ExecutorAddress {
+  /** An absolute URL, or a specifier the importing thread resolves. */
+  readonly module: string;
+  readonly export: string;
+}
+
+/** Imports the ExecutorFactory at the address; give it as the App's `executor` option. */
+export async function importExecutor(address: ExecutorAddress): Promise<ExecutorFactory> {
+  const id = `${address.module}#${address.export}`;
+  const fail = (reason: string) =>
+    new AppBuildError([
+      {
+        code: "executor/bad-address",
+        kind: "executor",
+        id,
+        plugins: [],
+        message: `Cannot import the Executor "${id}": ${reason}.`,
+        hint: "Export an ExecutorFactory, a function (ctx) => Executor, from the module under that name.",
+      },
+    ]);
+  let module: Record<string, unknown>;
+  try {
+    module = await import(address.module);
+  } catch (e) {
+    throw fail(e instanceof Error ? e.message : String(e));
+  }
+  if (!(address.export in module)) throw fail(`its module has no export "${address.export}"`);
+  const factory = module[address.export];
+  if (typeof factory !== "function")
+    throw fail(`its export is a ${typeof factory}, not a function`);
+  return factory as ExecutorFactory;
+}
 
 /** The App's Task Pool, as an Executor uses it. */
 export interface TaskPoolRunner {
