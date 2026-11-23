@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { alongAxis, gizmoShapes, hitAxis, translateGizmo } from "./gizmo.ts";
+import {
+  alongAxis,
+  gizmoShapes,
+  hitAxis,
+  localAxes,
+  parentDelta,
+  translateGizmo,
+} from "./gizmo.ts";
 
 /** A perspective View 5 m up +Z looking down -Z over 400×300 pixels: 45° field of view. */
 const perspectiveView = {
@@ -80,4 +87,36 @@ test("the point along an axis under a pixel is where the ray through that pixel 
   // Looking down -X, +Z points left on screen.
   const side = translateGizmo(orthographicView, [0, 0, 0]);
   expect(alongAxis(orthographicView, side, 2, [170, 150])).toBeCloseTo(30 * (6 / 300), 6);
+});
+
+/** A GlobalTransform turned 90° about +Z and scaled by [2, 0.5, 1], at (7, 8, 9): row-major 3×4. */
+const turnedAndStretched = [0, -0.5, 0, 7, 2, 0, 0, 8, 0, 0, 1, 9];
+
+test("an Entity's local axes are its own x, y and z in world space, a meter long whatever its scale", () => {
+  expectCloseAll(localAxes(turnedAndStretched), [
+    [0, 1, 0],
+    [-1, 0, 0],
+    [0, 0, 1],
+  ]);
+});
+
+test("a Gizmo on local axes has its handles along those axes, 80 pixels long", () => {
+  const near = 80 * pixelAt5m;
+  const gizmo = translateGizmo(perspectiveView, [0, 0, 0], localAxes(turnedAndStretched));
+  expectCloseAll(gizmo.ends, [
+    [0, near, 0],
+    [-near, 0, 0],
+    [0, 0, near],
+  ]);
+  // 40 pixels up the screen is 40 pixels along local x, which points along world y.
+  expect(hitAxis(perspectiveView, gizmo, [198, 110])).toBe(0);
+  expect(alongAxis(perspectiveView, gizmo, 0, [200, 110])).toBeCloseTo(40 * pixelAt5m, 6);
+});
+
+test("a move in world space is the parent-space change of translation that makes it", () => {
+  // The parent's matrix maps [0, -2, 0] to [1, 0, 0] and [1.5, 0, 0] to [0, 3, 0].
+  expectCloseAll([parentDelta(turnedAndStretched, [1, 0, 0])], [[0, -2, 0]]);
+  expectCloseAll([parentDelta(turnedAndStretched, [0, 3, 0])], [[1.5, 0, 0]]);
+  // A root's translation is in world space.
+  expect(parentDelta(undefined, [1, 2, 3])).toEqual([1, 2, 3]);
 });

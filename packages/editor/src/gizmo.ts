@@ -12,9 +12,10 @@ export interface Polyline {
   readonly depthTest: boolean;
 }
 
-/** The handles from `origin` along world x, y and z, to their tips in `ends`. */
+/** The handles from `origin` along the unit world-space `axes` for x, y and z, to their tips in `ends`. */
 export interface Gizmo {
   readonly origin: Vec3;
+  readonly axes: readonly Vec3[];
   readonly ends: readonly Vec3[];
 }
 
@@ -30,6 +31,7 @@ const colors = [
 const dot = (a: Vec3, b: Vec3) => a.reduce((s, v, i) => s + v * (b[i] as number), 0);
 const sub = (a: Vec3, b: Vec3) => a.map((v, i) => v - (b[i] as number));
 const unit = (axis: number) => [0, 1, 2].map((i) => Number(i === axis));
+const worldAxes = [0, 1, 2].map(unit);
 
 /** The column-major 4×4 `m` times `v`. */
 const times = (m: readonly number[], v: Vec3) =>
@@ -70,16 +72,47 @@ function ray({ view: v, projection: p, viewport: [vx, vy, vw, vh] }: ViewInfo, [
   return { start: toWorld(sub(start, t)), direction: toWorld(direction) };
 }
 
-/** A translate Gizmo at `origin` whose handles look `handlePixels` long in `view`. */
-export function translateGizmo(view: ViewInfo, origin: Vec3): Gizmo {
+/** The unit world-space directions of the x, y and z axes of a row-major 3×4 GlobalTransform `matrix`. */
+export function localAxes(matrix: readonly number[]): Vec3[] {
+  return [0, 1, 2].map((c) => {
+    const column = [matrix[c], matrix[4 + c], matrix[8 + c]] as number[];
+    const length = Math.hypot(...column);
+    // An axis scaled to nothing has no direction; the world's stands in for it.
+    return length ? column.map((v) => v / length) : unit(c);
+  });
+}
+
+/**
+ * The change of an Entity's translation that moves it `delta` in world space, under a parent with
+ * the row-major 3×4 GlobalTransform `parent`, or none for a root. A parent scaled to nothing gives none.
+ */
+export function parentDelta(parent: readonly number[] | undefined, delta: Vec3): number[] {
+  if (!parent) return [...delta];
+  const [a = 0, b = 0, c = 0, , d = 0, e = 0, f = 0, , g = 0, h = 0, i = 0] = parent;
+  const [x = 0, y = 0, z = 0] = delta;
+  // Cramer's rule on the parent's 3×3 linear part.
+  const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+  const s = det === 0 ? 0 : 1 / det;
+  return [
+    s * (x * (e * i - f * h) - b * (y * i - f * z) + c * (y * h - e * z)),
+    s * (a * (y * i - f * z) - x * (d * i - f * g) + c * (d * z - y * g)),
+    s * (a * (e * z - y * h) - b * (d * z - y * g) + x * (d * h - e * g)),
+  ];
+}
+
+/** A translate Gizmo at `origin` whose handles along `axes` look `handlePixels` long in `view`. */
+export function translateGizmo(
+  view: ViewInfo,
+  origin: Vec3,
+  axes: readonly Vec3[] = worldAxes,
+): Gizmo {
   // Meters a pixel spans at the origin's depth: clip w is that depth, or 1 for an orthographic View.
   const meters =
     (2 * project(view, origin).w) / ((view.projection[5] as number) * (view.viewport[3] as number));
   return {
     origin,
-    ends: [0, 1, 2].map((axis) =>
-      origin.map((v, i) => v + Number(i === axis) * handlePixels * meters),
-    ),
+    axes,
+    ends: axes.map((axis) => origin.map((v, i) => v + (axis[i] as number) * handlePixels * meters)),
   };
 }
 
@@ -113,9 +146,14 @@ export function hitAxis(view: ViewInfo, { origin, ends }: Gizmo, pixel: Vec3): n
 }
 
 /** How far along `axis` from the origin the ray through `pixel` passes nearest it, in meters. */
-export function alongAxis(view: ViewInfo, { origin }: Gizmo, axis: number, pixel: Vec3): number {
+export function alongAxis(
+  view: ViewInfo,
+  { origin, axes }: Gizmo,
+  axis: number,
+  pixel: Vec3,
+): number {
   const { start, direction: d } = ray(view, pixel);
-  const a = unit(axis);
+  const a = axes[axis] as Vec3;
   const w = sub(origin, start);
   const [ad, dd] = [dot(a, d), dot(d, d)];
   // Nearest points of two lines; parallel ones (looking straight down the axis) give 0.
