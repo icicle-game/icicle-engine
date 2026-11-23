@@ -7,7 +7,7 @@ import {
 } from "./animation.ts";
 import { type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
-import { InspectionPlugin, serveInspection } from "./inspection.ts";
+import { InspectionMethodKind, InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 
@@ -225,7 +225,12 @@ const REST = { translation: [0, 1, 0], weights: [0, 0] };
 test.each([
   ["a dead Entity", { entity: 2 ** 40, clip: CLIP, time: 1 }, "icicle.no_entity", "entity"],
   ["an unknown Scene Id", { entity: "z", clip: CLIP, time: 1 }, "icicle.no_entity", "entity"],
-  ["no Scene Instance", { entity: "a/Hips", clip: CLIP, time: 1 }, "icicle.invalid_params", "entity"],
+  [
+    "no Scene Instance",
+    { entity: "a/Hips", clip: CLIP, time: 1 },
+    "icicle.invalid_params",
+    "entity",
+  ],
   ["an unspawned Scene", { entity: "c", clip: CLIP, time: 1 }, "icicle.bad_state", "entity"],
   ["a bad reference", { entity: "a", clip: "walk", time: 1 }, "icicle.invalid_params", "clip"],
   [
@@ -262,4 +267,88 @@ test.each([
   expect(await pose(client, "a")).toEqual(END);
   await client.call("animation.clear_preview", {});
   expect(await pose(client, "a")).toEqual(REST);
+});
+
+test.each([
+  ['"time":1e999', "time"],
+  ['"time":"1"', "time"],
+  ['"entity":true', "entity"],
+  ['"clip":7', "clip"],
+])(
+  "animation.preview refuses params with %s as Invalid params at their path",
+  async (field, path) => {
+    const { app } = await previewed();
+    const send = serveInspection(app);
+    const params = { entity: "a", clip: CLIP, time: 1 };
+    const json = JSON.stringify(params).replace(new RegExp(`"${path}":[^,}]+`), field);
+
+    const response = JSON.parse(
+      (await send(
+        `{"jsonrpc":"2.0","id":1,"method":"animation.preview","params":${json}}`,
+      )) as string,
+    );
+    expect(response.error).toMatchObject({
+      code: -32602,
+      data: { kind: "icicle.invalid_params", path },
+    });
+    const client = createInspectionClient(send);
+    expect(await pose(client, "a")).toEqual(END);
+  },
+);
+
+test("Play Mode and read-only connections refuse both pose preview methods", async () => {
+  const { app, client } = await puppets("play");
+  const calls = [
+    ["animation.preview", { entity: "b", clip: CLIP, time: 1 }],
+    ["animation.clear_preview", {}],
+  ] as const;
+  for (const [method, params] of calls) {
+    await expect(client.call(method, params as never)).rejects.toMatchObject({
+      kind: "icicle.bad_state",
+    });
+  }
+  expect(await pose(client, "b")).toEqual(REST);
+
+  const edit = await puppets();
+  const readOnly = createInspectionClient(serveInspection(edit.app, { readOnly: true }));
+  for (const [method, params] of calls) {
+    await expect(readOnly.call(method, params as never)).rejects.toMatchObject({
+      kind: "icicle.forbidden",
+    });
+  }
+  expect(await pose(edit.client, "b")).toEqual(REST);
+  await app.dispose();
+});
+
+test("rpc.discover lists the pose preview methods as writes of icicle.animation, and a Plugin may replace them", async () => {
+  const { client } = await puppets();
+  const { methods } = await client.call("rpc.discover", {});
+  expect(
+    methods
+      .filter((m) => m.name.startsWith("animation."))
+      .map((m) => [m.name, m["x-icicle-effect"], m["x-icicle-plugin"]]),
+  ).toEqual([
+    ["animation.clear_preview", "write", "icicle.animation"],
+    ["animation.preview", "write", "icicle.animation"],
+  ]);
+
+  const original = createApp({ plugins: [AnimationPlugin] })
+    .registry.entries(InspectionMethodKind)
+    .find((e) => e.id === "animation.preview")?.value;
+  const fixed = definePlugin({
+    name: "studio",
+    requires: [AnimationPlugin],
+    build: (app) =>
+      void app.replace(InspectionMethodKind, "animation.preview", {
+        ...original,
+        handle: () => ({ time: 0, duration: 42 }),
+      } as never),
+  });
+  const app = createApp({ plugins: [AnimationPlugin, InspectionPlugin, fixed], mode: "edit" });
+  await app.start();
+  const studio = createInspectionClient(serveInspection(app));
+  expect(await studio.call("animation.preview", { entity: 0, clip: CLIP, time: 1 })).toEqual({
+    time: 0,
+    duration: 42,
+  });
 });

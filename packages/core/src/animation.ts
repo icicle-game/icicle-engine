@@ -1,3 +1,4 @@
+import type { App } from "./app.ts";
 import {
   type AssetContext,
   type AssetHandle,
@@ -40,7 +41,7 @@ import { assetData, res, type System, SystemSetKind, system, writeMessages } fro
 import { Time } from "./time.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import type { World } from "./world.ts";
-import { resolveEntity } from "./world-methods.ts";
+import { entityRef, resolveEntity } from "./world-methods.ts";
 
 /** How a Channel's value changes between two keyframes, as glTF defines it. */
 export type Interpolation = "step" | "linear" | "cubicSpline";
@@ -653,6 +654,12 @@ function restore(world: World): void {
   previews.delete(world);
 }
 
+function editOnly(app: App): void {
+  if (app.mode !== "edit") {
+    throw new IcicleError("icicle.bad_state", "Pose previews run only in Edit Mode.");
+  }
+}
+
 const invalid = (path: string, message: string): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
 
@@ -688,9 +695,10 @@ const preview: Method<"animation.preview"> = {
   summary:
     "In Edit Mode, poses a Scene Instance's subtree as an Animation Clip does at a time in seconds, clamped to the clip: the Transforms and MorphWeights of its Animation Targets.",
   effect: "write",
-  params: schema.object({ entity: schema.raw({}), clip: schema.string(), time: schema.number() }),
+  params: schema.object({ entity: entityRef, clip: schema.string(), time: schema.number() }),
   result: schema.object({ time: schema.number(), duration: schema.number() }),
   handle(params, app) {
+    editOnly(app);
     const { world } = app;
     const root = resolveEntity(world, params.entity, "entity");
     const instance = world.get(root, SceneInstance);
@@ -747,6 +755,7 @@ const clearPreview: Method<"animation.clear_preview"> = {
   params: schema.object({}),
   result: schema.literal(null),
   handle(_, app) {
+    editOnly(app);
     restore(app.world);
     return null;
   },
