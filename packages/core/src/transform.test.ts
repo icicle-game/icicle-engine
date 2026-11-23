@@ -120,6 +120,12 @@ test("many Transform roots in one Chunk give propagation more than one Slice", a
   app.step(0);
 
   expect(slices).toBeGreaterThanOrEqual(3);
+  expect(
+    app
+      .scheduleReport()
+      .schedules.flatMap((schedule) => schedule.systems)
+      .find((system) => system.id === "icicle.transform.propagate"),
+  ).toMatchObject({ slicePartitions: 8, pinned: false });
   expect(roots.map((root) => rows(app, root)?.[3])).toEqual(roots.map(() => 1));
 });
 

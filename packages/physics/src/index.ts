@@ -22,6 +22,7 @@ import {
   type Plugin,
   POSE,
   PostUpdate,
+  placeSubtree,
   query,
   type Resource,
   ResourceKind,
@@ -325,19 +326,8 @@ const interpolate = system(
       const row = globals.get(e);
       if (!row) return;
       row[1].matrix = matrix;
-      const from = row[1].matrix;
-      const stack = hierarchy.children(e).map((entity) => ({ entity, parent: from }));
-      while (stack.length > 0) {
-        const { entity, parent } = stack.pop() as (typeof stack)[number];
-        const child = globals.get(entity);
-        if (!child) continue;
-        const [transform, global] = child;
-        global.matrix = globalMatrix(transform, parent);
-        const stored = global.matrix;
-        for (const descendant of hierarchy.children(entity)) {
-          stack.push({ entity: descendant, parent: stored });
-        }
-      }
+      const parent = row[1].matrix;
+      for (const child of hierarchy.children(e)) placeSubtree(child, globals, hierarchy, parent);
     };
     bodies.forEach((t, p, g, e) => {
       // Moved since the latest Physics Step, or never stepped: it shows its Transform.

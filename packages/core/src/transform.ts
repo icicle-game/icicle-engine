@@ -117,12 +117,16 @@ export function placeSubtree(
   hierarchy: Hierarchy,
   parent?: readonly number[],
 ): void {
-  const row = nodes.get(e);
-  if (!row) return;
-  row[1].matrix = globalMatrix(row[0], parent);
-  // Children compose with the stored f32 matrix, as propagation does.
-  const matrix = row[1].matrix;
-  for (const child of hierarchy.children(e)) placeSubtree(child, nodes, hierarchy, matrix);
+  const stack = [{ entity: e, parent }];
+  while (stack.length > 0) {
+    const next = stack.pop() as (typeof stack)[number];
+    const row = nodes.get(next.entity);
+    if (!row) continue;
+    row[1].matrix = globalMatrix(row[0], next.parent);
+    // Children compose with the stored f32 matrix, as propagation does.
+    const matrix = row[1].matrix;
+    for (const entity of hierarchy.children(next.entity)) stack.push({ entity, parent: matrix });
+  }
 }
 
 const propagate: System = system(

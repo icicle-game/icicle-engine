@@ -179,7 +179,7 @@ export interface SystemOptions {
    * at once on the Task Pool, so writes must stay within the rows each Slice owns.
    */
   readonly parallel?: string;
-  /** Split each Chunk of `parallel` into up to this many row ranges. */
+  /** Split each Chunk of `parallel` into up to this many row ranges. Its terms must be POD. */
   readonly slicePartitions?: number;
 }
 

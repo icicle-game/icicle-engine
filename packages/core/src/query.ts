@@ -76,7 +76,7 @@ export function query<const T extends readonly Term[]>(
 export interface Query<T extends readonly Term[] = readonly Term[]> {
   /** Calls `fn` once per matched row; the values it gets are only valid during that call. */
   forEach(fn: (...row: [...TermValues<T>, Entity]) => void): void;
-  /** The matched Chunks, for hot paths that walk raw columns; only columns of `write` terms count as changed. */
+  /** Matched Chunks or their sliced row ranges. Only columns of `write` terms count as changed. */
   chunks(): Iterable<Chunk>;
   /** One Entity's values, valid until the World's structure changes; undefined if the Query does not match it. */
   get(e: Entity): TermValues<T> | undefined;
@@ -248,13 +248,23 @@ export function bindQuery<T extends readonly Term[]>(
     },
     slices(partitions = 1) {
       const slices: Slice[] = [];
+      const matches = archetypes();
+      let parts = 1;
+      if (partitions > 1) {
+        for (const archetype of matches.keys()) {
+          const first = archetype.chunks[0];
+          if (!first) continue;
+          parts = Math.min(partitions, first.entities.length);
+          break;
+        }
+      }
       // Traverse the Chunks between ranges, spreading a Chunk's rows across Task Pool tasks.
-      for (let part = 0; part < partitions; part++) {
-        for (const archetype of archetypes().keys()) {
+      for (let part = 0; part < parts; part++) {
+        for (const archetype of matches.keys()) {
           for (const chunk of archetype.chunks) {
-            const from = Math.floor((part * chunk.length) / partitions);
-            const to = Math.floor(((part + 1) * chunk.length) / partitions);
-            if (to > from || partitions === 1) slices.push([archetype, chunk, from, to]);
+            const from = Math.floor((part * chunk.length) / parts);
+            const to = Math.floor(((part + 1) * chunk.length) / parts);
+            if (to > from || parts === 1) slices.push([archetype, chunk, from, to]);
           }
         }
       }
@@ -282,7 +292,7 @@ export function bindQuery<T extends readonly Term[]>(
               i32: column.i32.subarray(start, end),
             };
           },
-          objects: (c) => chunk.objects(c)?.slice(from, to),
+          objects: () => undefined,
         };
       }
     },

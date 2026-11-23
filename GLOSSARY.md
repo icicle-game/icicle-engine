@@ -185,7 +185,7 @@ _Avoid_: Pass, Iteration, Frame
 _Avoid_: Job, Task, Invocation
 
 **Slice**:
-切片 System 的一次运行里对应一个 Chunk 的那一份；Slice 的划分与 Worker 数量无关。
+切片 System 的一次运行里对应一个 Chunk 或其中一段连续行的那一份。Slice 的划分与 Worker 数量无关。
 _Avoid_: Batch, Partition, Work item
 
 **System Set**:
