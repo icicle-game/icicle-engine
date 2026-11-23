@@ -3,11 +3,14 @@ import {
   type AssetHandle,
   type AssetStore,
   AssetsResource,
+  type Component,
   defineKind,
   definePlugin,
   type Entry,
   Extract,
+  type Field,
   type Kind,
+  logger,
   type ObjectResource,
   objectResource,
   type Plugin,
@@ -15,6 +18,7 @@ import {
   readMessages,
   type System,
   system,
+  type World,
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
@@ -228,12 +232,53 @@ export const AssetResidencyKind: Kind<AssetResidencyFactory> = defineKind<AssetR
   { verbs: ["add", "replace"] },
 );
 
+/** How many Entities hold each of `assets` in a Component field. */
+function referrers(world: World, assets: ReadonlySet<AssetHandle>): Map<AssetHandle, number> {
+  const counts = new Map<AssetHandle, number>();
+  const held = (f: Field<unknown>, v: unknown, found: Set<AssetHandle>): void => {
+    if (f.of) for (const item of v as unknown[]) held(f.of, item, found);
+    else if (f.asset !== undefined && assets.has(v as AssetHandle)) found.add(v as AssetHandle);
+  };
+  const refers = (f: Field<unknown>): boolean => f.asset !== undefined || (!!f.of && refers(f.of));
+  for (const archetype of world.archetypes) {
+    const components = archetype.components.filter(
+      (c): c is Component => !c.object && Object.values(c.fields).some(refers),
+    );
+    if (components.length === 0) continue;
+    for (const chunk of archetype.chunks) {
+      for (const entity of chunk.entities.subarray(0, chunk.length)) {
+        const found = new Set<AssetHandle>();
+        for (const c of components) {
+          const value = world.get(entity, c) as Record<string, unknown>;
+          for (const [name, f] of Object.entries(c.fields)) held(f, value[name], found);
+        }
+        for (const a of found) counts.set(a, (counts.get(a) ?? 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
+
 const applyAssets: System = system(
   "icicle.assetResidency",
-  { world: world(), loaded: readMessages(AssetEvent) },
-  ({ world, loaded }) => {
+  { world: world(), loaded: readMessages(AssetEvent), log: logger() },
+  ({ world, loaded, log }) => {
     const events = [...loaded];
-    if (events.length > 0) world.resource(AssetResidency)?.apply(events);
+    if (events.length === 0) return;
+    // Releasing an Asset something still refers to is allowed; the log says so, to find the mistake.
+    const released = new Set(events.filter((e) => e.event === "released").map((e) => e.asset));
+    if (released.size > 0) {
+      const assets = world.resource(AssetsResource) as AssetStore;
+      const counts = referrers(world, released);
+      for (const asset of released) {
+        const count = counts.get(asset);
+        if (count === undefined) continue;
+        const { ref } = assets.info(asset);
+        const who = count === 1 ? "1 Entity refers" : `${count} Entities refer`;
+        log.warn(`${ref} was released while ${who} to it.`, { ref, referrers: count });
+      }
+    }
+    world.resource(AssetResidency)?.apply(events);
   },
 );
 
