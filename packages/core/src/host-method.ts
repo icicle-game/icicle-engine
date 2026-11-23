@@ -54,10 +54,11 @@ const hostApp = schema.raw<HostApp>({
     game: { type: "string" },
     executor: { type: "string" },
     generation: { type: "integer" },
+    instance: { type: "string" },
     status: { enum: ["running", "paused"] },
     lastError: { type: "string" },
   },
-  required: ["appId", "mode", "game", "executor", "generation", "status"],
+  required: ["appId", "mode", "game", "executor", "generation", "instance", "status"],
 });
 const appId = schema.object({ appId: schema.string() });
 const executor = schema.optional(
@@ -73,7 +74,8 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
   const methods: AnyHostMethod[] = [
     hostMethod({
       id: "host.apps",
-      summary: "Lists the Host's Apps: mode, Game module, generation and status.",
+      summary:
+        "Lists the Host's Apps: mode, Game module, generation, the Instance Id of the current build (as its app.info gives it) and status.",
       effect: "read",
       params: schema.object({}),
       result: schema.raw<readonly HostApp[]>({ type: "array", items: hostApp.json }),

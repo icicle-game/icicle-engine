@@ -69,11 +69,19 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
   /** The latest generation of each Asset reference that took effect. */
   const applied = new Map<string, number>();
   const waiting = new Set<() => void>();
-  /** Resolves once the request of `generation` for `ref`, or a later one, took effect. */
+  /** The Instance Id of the App the generations are of, as app.info gave it at the last load. */
+  let instance: string | undefined;
+  /** How many times the App was rebuilt under the browser. */
+  let builds = 0;
+  /**
+   * Resolves once the request of `generation` for `ref`, or a later one, took effect, or once the
+   * App was rebuilt: the request went with the old App.
+   */
   const applies = (ref: string, generation: number) =>
     new Promise<void>((resolve) => {
+      const build = builds;
       const check = () => {
-        if ((applied.get(ref) ?? 0) < generation) return;
+        if (build === builds && (applied.get(ref) ?? 0) < generation) return;
         waiting.delete(check);
         resolve();
       };
@@ -148,11 +156,19 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     file,
     thumbnails,
     async load() {
-      const [listed, claimants, registry] = await Promise.all([
+      const [listed, claimants, registry, info] = await Promise.all([
         client.call("asset.list", {}),
         client.call("asset.importers", {}),
         client.call("registry.report", {}),
+        client.call("app.info", {}),
       ]);
+      if (instance !== undefined && info.instance !== instance) {
+        // A rebuilt App counts its requests' generations anew.
+        builds++;
+        applied.clear();
+        for (const check of [...waiting]) check();
+      }
+      instance = info.instance;
       importers = claimants.importers;
       drawable = new Set(
         registry.entries

@@ -187,6 +187,7 @@ test("HTTP cannot push, so rpc.subscribe fails there with icicle.bad_state", asy
 
 test("serve answers the Host Methods host.apps and host.project for its one App", async () => {
   const client = createInspectionClient(await overStdio());
+  const { instance } = await client.call("app.info");
   expect(await client.call("host.apps")).toEqual([
     {
       appId: "main",
@@ -194,6 +195,7 @@ test("serve answers the Host Methods host.apps and host.project for its one App"
       game: "game",
       executor: "single",
       generation: 0,
+      instance,
       status: "paused",
     },
   ]);

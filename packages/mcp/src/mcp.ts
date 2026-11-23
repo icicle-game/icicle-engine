@@ -37,7 +37,8 @@ export interface McpOptions {
   readonly url?: string;
   /**
    * Rejects write and control methods, in icicle_call and in icicle_run's Run Script. A Relay url
-   * without an appId keeps to the App it reached at the first call.
+   * without an appId keeps to the App it reached at the first call, and fails once that App is
+   * gone or rebuilt.
    */
   readonly readOnly?: boolean;
   /** Milliseconds to wait for each answer from the App before failing with `icicle.timeout`. */
@@ -72,7 +73,7 @@ export async function serveMcp({
   let client: InspectionClient;
   if (url !== undefined) {
     const target = () => endpointUrl(url, root);
-    client = overHttp(readOnly ? pinned(target) : target, options);
+    client = overHttp(readOnly ? pinned(target, options) : target, options);
   } else if (project !== undefined)
     client = await serveInProcess({ ...app, game: project, readOnly }, options);
   else throw new IcicleError("icicle.invalid_input", "Name the Project, or a running App's url.");
@@ -153,13 +154,19 @@ function overHttp(
 
 /**
  * `target`, but a Relay url without an appId becomes the url of the App it reaches at the first
- * call that finds one, the latest App the Relay lists, and stays that.
+ * call that finds one, the latest App the Relay lists, and stays that. Once that App's Instance Id
+ * changes, as a rebuild changes it, every call fails with `icicle.disconnected`.
  */
-function pinned(target: () => Promise<string>): () => Promise<string> {
-  let pin: Promise<string> | undefined;
+function pinned(
+  target: () => Promise<string>,
+  options: InspectionClientOptions,
+): () => Promise<string> {
+  let pin: Promise<{ url: string; appId?: string; instance?: string }> | undefined;
+  const instanceAt = async (url: string) =>
+    (await overHttp(async () => url, options).call("app.info")).instance;
   const find = async () => {
     const url = await target();
-    if (!url.endsWith("/__icicle/rpc")) return url;
+    if (!url.endsWith("/__icicle/rpc")) return { url };
     const listing = url.replace(/rpc$/, "apps");
     const apps = (await fetch(listing)
       .then((r) => r.json())
@@ -169,13 +176,23 @@ function pinned(target: () => Promise<string>): () => Promise<string> {
     const appId = apps.at(-1)?.appId;
     if (appId === undefined)
       throw new IcicleError("icicle.disconnected", `No App is open at ${url}.`, { hint });
-    return `${url}/${appId}`;
+    return { url: `${url}/${appId}`, appId, instance: await instanceAt(`${url}/${appId}`) };
   };
-  return () =>
-    (pin ??= find().catch((e) => {
+  return async () => {
+    pin ??= find().catch((e) => {
       pin = undefined;
       throw e;
-    }));
+    });
+    const { url, appId, instance } = await pin;
+    if (appId !== undefined && (await instanceAt(url)) !== instance) {
+      throw new IcicleError(
+        "icicle.disconnected",
+        `The App "${appId}" this read-only server keeps to was rebuilt or opened again, and it calls no other build.`,
+        { hint: "Restart the MCP server to keep to the latest App, or name one in --url." },
+      );
+    }
+    return url;
+  };
 }
 
 /** Serves the App's Inspection Protocol over an in-process pipe, so nothing else can reach it. */

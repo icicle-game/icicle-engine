@@ -76,12 +76,13 @@ async function fakeHost() {
     { app: App; mode: AppMode; generation: number; lastError?: string }
   >();
   const list = (): HostApp[] =>
-    [...apps].map(([appId, { mode, generation, lastError }]) => ({
+    [...apps].map(([appId, { app, mode, generation, lastError }]) => ({
       appId,
       mode,
       game: "src/game.ts",
       executor: "single",
       generation,
+      instance: app.instance,
       status: "running",
       ...(lastError !== undefined && { lastError }),
     }));

@@ -65,6 +65,8 @@ interface Mounted {
   /** The kind of the Executor the App runs. */
   kind: string;
   generation: number;
+  /** The Instance Id of the App in `worker`. */
+  instance: string;
   paused: boolean;
   lastError?: string;
 }
@@ -244,13 +246,13 @@ async function startWorker(
     executor?: Executor;
     canvas?: HTMLCanvasElement;
   },
-): Promise<{ worker: Worker; kind: string }> {
+): Promise<{ worker: Worker; kind: string; instance: string }> {
   const worker = new Worker(new URL("./app-worker.ts", import.meta.url), { type: "module" });
   worker.addEventListener("message", ({ data }) => {
     if (data.fileRequest) void serveFiles(worker, data.fileRequest);
   });
   const root = String(project?.root ?? new URL("/", location.href));
-  type Reply = { error?: string; badExecutor?: string; executor?: string };
+  type Reply = { error?: string; badExecutor?: string; executor?: string; instance?: string };
   const reply = await new Promise<Reply>((resolve) => {
     worker.onmessage = ({ data }) => data.fileRequest || resolve(data);
     worker.onerror = (e) => resolve({ error: located(e, "the App Worker failed to load") });
@@ -266,7 +268,7 @@ async function startWorker(
     worker.terminate();
     throw new Error(reply.badExecutor ?? `The Game ${url} failed to start: ${reply.error}`);
   }
-  return { worker, kind: reply.executor as string };
+  return { worker, kind: reply.executor as string, instance: reply.instance as string };
 }
 
 function stopWorker(worker: Worker): void {
@@ -310,9 +312,9 @@ const unknownApp = (appId: string) =>
   });
 
 function hostApp(appId: string, app: Mounted): HostApp {
-  const { mode, game, kind: executor, generation, paused, lastError } = app;
+  const { mode, game, kind: executor, generation, instance, paused, lastError } = app;
   const status = paused ? "paused" : "running";
-  const listed = { appId, mode, game, executor, generation, status } as const;
+  const listed = { appId, mode, game, executor, generation, instance, status } as const;
   return { ...listed, ...(lastError !== undefined && { lastError }) };
 }
 
@@ -363,8 +365,9 @@ async function mountAs(
   const canvas = given && untaken(given);
   let worker: Worker;
   let kind: string;
+  let instance: string;
   try {
-    ({ worker, kind } = await startWorker(url, {
+    ({ worker, kind, instance } = await startWorker(url, {
       inspect,
       mode,
       paused,
@@ -398,6 +401,7 @@ async function mountAs(
     executor,
     kind,
     generation: 0,
+    instance,
     paused,
   };
   apps.set(appId, app);
@@ -453,7 +457,7 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
     const { mode, paused, assets, workers } = app;
     const asked =
       executor === undefined ? app.executor : absolute(executor, project?.root ?? location.href);
-    const { worker, kind } = await startWorker(app.url, {
+    const { worker, kind, instance } = await startWorker(app.url, {
       inspect: true,
       mode,
       paused,
@@ -473,6 +477,7 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
     app.executor = asked;
     app.kind = kind;
     app.generation++;
+    app.instance = instance;
     delete app.lastError;
     watch(app);
     stopWorker(old);

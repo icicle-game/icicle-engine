@@ -112,10 +112,11 @@ export function describeMethod(
 const appInfo = inspectionMethod({
   id: "app.info",
   summary:
-    "Describes the App: its mode, edit or play, the seed it was built with, the Host it runs on, such as browser or node, the Executor it was built with, such as single or parallel, the threads that Executor runs Systems on, and whether its Driver has paused it (absent when nothing drives it).",
+    "Describes the App: its Instance Id, new for every App built, so a rebuilt App under the same appId has another; its mode, edit or play, the seed it was built with, the Host it runs on, such as browser or node, the Executor it was built with, such as single or parallel, the threads that Executor runs Systems on, and whether its Driver has paused it (absent when nothing drives it).",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
+    instance: schema.string(),
     mode: schema.enum("edit", "play"),
     seed: schema.integer(),
     host: schema.optional(schema.string()),
@@ -127,6 +128,7 @@ const appInfo = inspectionMethod({
     const paused = pausedOf(app);
     const { plugins, executor } = app.registryReport();
     return {
+      instance: app.instance,
       mode: app.mode,
       seed: plugins.find((p) => p.name === "icicle.app")?.config.seed as number,
       ...(app.host.name !== undefined && { host: app.host.name }),

@@ -31,6 +31,7 @@ test("the App Worker's Host reports shared memory and blocking on a cross-origin
 test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
   await mount(gameA, { appId: "edit", inspect: true, mode: "edit" });
   expect(await createInspectionClient(connect("edit")).call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "edit",
     seed: 0,
     host: "browser",
@@ -40,6 +41,7 @@ test("an App mounts in Play Mode unless mounted in Edit Mode", async () => {
   });
   await mount(gameA, { appId: "play", inspect: true });
   expect(await createInspectionClient(connect("play")).call("app.info")).toEqual({
+    instance: expect.any(String),
     mode: "play",
     seed: 0,
     host: "browser",
@@ -169,12 +171,14 @@ test("a client connected with notify hears of an Entity another client spawned w
 test("a client connected with no appId reaches the Host: host.apps lists the page's Apps and their status", async () => {
   await mount(gameA, { appId: "listed", inspect: true });
   const host = createInspectionClient(connect());
+  const { instance } = await createInspectionClient(connect("listed")).call("app.info");
   expect(await host.call("host.apps")).toContainEqual({
     appId: "listed",
     mode: "play",
     game: String(gameA),
     executor: "parallel",
     generation: 0,
+    instance,
     status: "running",
   });
   await createInspectionClient(connect("listed")).call("app.pause");
@@ -197,19 +201,21 @@ test("clients connected with notify hear host.apps_changed when an App is mounte
   expect(heard.at(-1)?.params.apps.map((a) => a.appId)).not.toContain("noticed");
 });
 
-test("host.rebuild_app swaps in a new App with the same World and the next generation; clients follow it", async () => {
+test("host.rebuild_app swaps in a new App with the same World, the next generation and another Instance Id; clients follow it", async () => {
   await mount(gameA, { appId: "rebuilt", inspect: true, mode: "edit" });
   const client = createInspectionClient(connect("rebuilt"));
   await client.call("world.spawn_entity", { components: {}, sceneId: "kept" });
   const { hash } = await client.call("world.hash");
   const host = createInspectionClient(connect());
-  expect(await host.call("host.rebuild_app", { appId: "rebuilt" })).toMatchObject({
-    appId: "rebuilt",
-    mode: "edit",
-    generation: 1,
-  });
+  const listed = async () => (await host.call("host.apps")).find((a) => a.appId === "rebuilt");
+  const { instance } = await client.call("app.info");
+  expect(await listed()).toMatchObject({ instance });
+  const rebuilt = await host.call("host.rebuild_app", { appId: "rebuilt" });
+  expect(rebuilt).toMatchObject({ appId: "rebuilt", mode: "edit", generation: 1 });
+  expect(rebuilt.instance).not.toBe(instance);
   expect((await client.call("world.hash")).hash).toBe(hash);
-  expect(await client.call("app.info")).toMatchObject({ mode: "edit" });
+  expect(await client.call("app.info")).toMatchObject({ mode: "edit", instance: rebuilt.instance });
+  expect(await listed()).toMatchObject({ instance: rebuilt.instance });
 });
 
 test("host.rebuild_app with an executor rebuilds the App on it; host.apps and app.info show the new one, and a later rebuild keeps it", async () => {
@@ -233,12 +239,14 @@ test("when host.rebuild_app cannot build on the executor it was given, the old A
   await mount(gameA, { appId: "kept", inspect: true, executor: "single" });
   const client = createInspectionClient(connect("kept"));
   const host = createInspectionClient(connect());
+  const { instance } = await client.call("app.info");
   const executor = { module: "/test/relay-page/no-such-executor.ts", export: "Executor" };
   await expect(host.call("host.rebuild_app", { appId: "kept", executor })).rejects.toMatchObject({
     kind: "icicle.method_failed",
   });
   expect((await host.call("host.apps")).find((a) => a.appId === "kept")).toMatchObject({
     generation: 0,
+    instance,
     executor: "single",
     status: "running",
     lastError: badExecutor(new URL(executor.module, location.href).href),

@@ -103,7 +103,11 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         port.postMessage({ seq: data.seq, response: await send(data.message) });
     };
     started = app;
-    scope.postMessage({ ok: true, executor: app.registryReport().executor.kind });
+    scope.postMessage({
+      ok: true,
+      executor: app.registryReport().executor.kind,
+      instance: app.instance,
+    });
     // From now on the page hears of every pause and resume, and why a failed Step paused the App.
     drive(app, requestAnimationFrame, {
       paused: data.paused ?? false,

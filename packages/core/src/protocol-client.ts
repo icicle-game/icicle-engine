@@ -20,6 +20,8 @@ export interface InspectionMethods {
     params: Record<never, never>;
     /** `paused` only when a Driver drives the App. */
     result: {
+      /** The Instance Id: new for every App built, so an App rebuilt under the same appId has another. */
+      instance: string;
       mode: "edit" | "play";
       seed: number;
       host?: string;
@@ -608,6 +610,8 @@ export interface HostApp {
   readonly executor: string;
   /** 0 when created; each successful rebuild adds 1. */
   readonly generation: number;
+  /** The Instance Id of the App's current build, as its `app.info` gives it. */
+  readonly instance: string;
   /** Whether its Driver steps it or has paused it. */
   readonly status: "running" | "paused";
   /** Why the last rebuild failed; the App kept running its earlier build. */

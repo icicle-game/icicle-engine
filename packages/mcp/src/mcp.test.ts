@@ -307,10 +307,11 @@ test("--timeout fails a call the App does not answer in time with icicle.timeout
 });
 
 /**
- * A Relay whose Apps are `apps`, the latest last: each answers app.info with its appId. Like the
- * Relay, a request without an appId goes to the latest App.
+ * A Relay whose Apps are `apps`, the latest last: each answers app.info with its appId, and its
+ * Instance Id where `instances` has one. Like the Relay, a request without an appId goes to the
+ * latest App.
  */
-async function fakeRelay(apps: string[]): Promise<string> {
+async function fakeRelay(apps: string[], instances = new Map<string, string>()): Promise<string> {
   const relay = createServer(async (request, response) => {
     const path = request.url ?? "";
     if (path === "/__icicle/apps")
@@ -329,7 +330,9 @@ async function fakeRelay(apps: string[]): Promise<string> {
       return void response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error }));
     }
     const methods = [{ name: "app.info", "x-icicle-effect": "read" }];
-    const result = method === "rpc.discover" ? { methods } : { appId };
+    const instance = instances.get(appId);
+    const result =
+      method === "rpc.discover" ? { methods } : { appId, ...(instance && { instance }) };
     response.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
   });
   await new Promise<void>((listening) => relay.listen(0, "127.0.0.1", listening));
@@ -348,6 +351,24 @@ test("--read-only keeps calling the App the Relay's url reached at the first cal
   const gone = await info();
   expect(gone.isError).toBe(true);
   expect(textOf(gone)).toMatchObject({
+    kind: "icicle.disconnected",
+    message: expect.stringContaining('"edit"'),
+  });
+});
+
+test("--read-only fails once the App it keeps to is rebuilt under the same appId, instead of calling the new build", async () => {
+  const instances = new Map([["edit", "first"]]);
+  const mcp = await start("2026-07-28", [
+    "--url",
+    await fakeRelay(["edit"], instances),
+    "--read-only",
+  ]);
+  const info = () => mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
+  expect(textOf(await info())).toEqual({ appId: "edit", instance: "first" });
+  instances.set("edit", "second");
+  const rebuilt = await info();
+  expect(rebuilt.isError).toBe(true);
+  expect(textOf(rebuilt)).toMatchObject({
     kind: "icicle.disconnected",
     message: expect.stringContaining('"edit"'),
   });

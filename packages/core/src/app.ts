@@ -95,6 +95,11 @@ export type AppMode = "edit" | "play";
 /** An engine instance: the caller owns it and advances it with `step`. */
 export interface App {
   readonly mode: AppMode;
+  /**
+   * The Instance Id: random, and new for every App built, so a client tells an App built again
+   * under the same appId from the one it reached before.
+   */
+  readonly instance: string;
   /** What the Host provides; a single-threaded Host without a GPU or files by default. */
   readonly host: Host;
   /** Threads the Executor runs Systems on: the Task Pool Workers, or 1 when the App has no Task Pool. */
@@ -296,6 +301,10 @@ export function createApp(options: AppOptions): App {
 
   return {
     mode,
+    // getRandomValues, unlike randomUUID, works outside a secure context too.
+    instance: Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join(""),
     host,
     threads: pool ? workers : 1,
     registry,
