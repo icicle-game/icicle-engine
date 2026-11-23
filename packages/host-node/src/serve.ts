@@ -12,10 +12,15 @@ import {
   serveInspection,
   stopDriver,
 } from "@icicle-engine/core";
+import { writeEndpointFile } from "./endpoint.ts";
 import { type AppInputs, openProject, startApp } from "./headless.ts";
 
 export interface ServeOptions extends AppInputs {
-  /** Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc` instead of stdio, which cannot push notifications; port 15710 by default, 0 picks a free one. */
+  /**
+   * Serves HTTP POST at `http://127.0.0.1:<port>/__icicle/rpc` instead of stdio, which cannot push
+   * notifications; port 15710 by default, 0 picks a free one. A Project's server writes the
+   * Project's Endpoint File while it serves.
+   */
   readonly http?: { readonly port?: number };
   /** stdio's input, one JSON-RPC message per line; stdin by default. */
   readonly input?: NodeJS.ReadableStream;
@@ -81,7 +86,17 @@ export async function serve(options: ServeOptions): Promise<Serving> {
   });
   if (options.http) {
     const send = serveHost(host, serveInspection(app, { readOnly }), { readOnly });
-    return serveHttp(send, options.http.port ?? 15710, dispose);
+    let unlist = async () => {};
+    const serving = await serveHttp(send, options.http.port ?? 15710, async () => {
+      await unlist();
+      await dispose();
+    });
+    if (project) {
+      const url = serving.url as string;
+      const endpoint = { format: "icicle.endpoint@1", url, apps: ["main"] } as const;
+      unlist = await writeEndpointFile(project.root, endpoint);
+    }
+    return serving;
   }
 
   const { input = process.stdin, output = process.stdout } = options;
@@ -109,8 +124,16 @@ export async function serve(options: ServeOptions): Promise<Serving> {
 async function serveHttp(send: Send, port: number, dispose: () => Promise<void>): Promise<Serving> {
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://localhost").pathname;
-    if (path !== "/__icicle/rpc") return reply(res, 404, "Not found; POST to /__icicle/rpc.");
+    // The Relay's endpoint shape, with the one App `main`.
+    const apps = path === "/__icicle/apps";
+    if (!apps && path !== "/__icicle/rpc" && path !== "/__icicle/rpc/main")
+      return reply(res, 404, "Not found; POST to /__icicle/rpc.");
     if (!isLocal(req)) return reply(res, 403, "Only local clients may connect.");
+    if (apps) {
+      if (req.method !== "GET") return reply(res, 405, "Use GET.");
+      res.setHeader("Content-Type", "application/json");
+      return void res.end(JSON.stringify([{ appId: "main" }]));
+    }
     if (req.method !== "POST") return reply(res, 405, "POST a JSON-RPC message.");
     let body = "";
     for await (const chunk of req) body += chunk;
