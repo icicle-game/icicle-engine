@@ -10,7 +10,7 @@ export type PickScene = (purpose: "open" | "save") => Promise<string | undefined
  * met by an undo or redo, and whether to keep the World recovered after the Editor crashed.
  */
 export function SceneBar({
-  session: { undo, scene, report },
+  session: { undo, scene, preview, report },
   pickScene,
   recovering,
 }: {
@@ -21,8 +21,9 @@ export function SceneBar({
 }): JSX.Element {
   /** Runs `action` on a click, showing what went wrong. */
   const run = (action: () => Promise<void>) => () => action().catch(report);
-  /** Replaces the World, which leaves nothing to undo. */
+  /** Replaces the World, which leaves nothing to undo and ends the Pose Preview. */
   const replace = async (load: () => Promise<void>) => {
+    await preview?.clear();
     await load();
     undo.clear();
   };

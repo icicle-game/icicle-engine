@@ -6,11 +6,13 @@ import type {
   JsonValue,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
+import { useEffect } from "preact/hooks";
 import { type AssetBrowser, assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
 import { type EntityTree, entityName, type TreeEntity } from "./entity-tree.ts";
 import { blank, type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Inspector } from "./inspector.ts";
+import type { PosePreview } from "./pose-preview.ts";
 import type { SceneFile } from "./scene-file.ts";
 import type { UndoStack } from "./undo-stack.ts";
 
@@ -30,6 +32,8 @@ export interface Session {
   /** Every write of the Editor goes through it, so it can be undone. */
   readonly undo: UndoStack;
   readonly scene: SceneFile;
+  /** Only the Edit App's Session has one. */
+  readonly preview?: PosePreview | undefined;
   /** Shows what went wrong with a call. */
   readonly report: (error: Error) => void;
 }
@@ -119,7 +123,7 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
 }
 
 export function InspectorPanel({ session }: { session: Session }): JSX.Element {
-  const { undo, tree, inspect, schemas, report } = session;
+  const { undo, tree, inspect, schemas, preview, report } = session;
   const entities = tree.entities.value;
   const selected = inspect.selected.value;
   if (!selected) return <h2>Inspector</h2>;
@@ -128,6 +132,7 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
   const addable = Object.entries(schemas).filter(
     ([name, s]) => !(name in values) && !meta(s).derived && !meta(s).object,
   );
+  const instance = values["icicle.SceneInstance"] as { scene?: string | null } | undefined;
   return (
     <>
       <h2>Inspector · {entityName(selected)}</h2>
@@ -174,6 +179,14 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
           </fieldset>
         );
       })}
+      {preview && instance && (
+        <PosePreviewPanel
+          preview={preview}
+          entity={entity}
+          scene={instance.scene ?? undefined}
+          report={report}
+        />
+      )}
       <select
         aria-label="Add Component"
         value=""
@@ -194,6 +207,85 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
         )}
       </datalist>
     </>
+  );
+}
+
+/**
+ * The selected Scene Instance's Pose Preview: one of its Clips, and a timeline in seconds. The
+ * preview ends when the Selection, its Scene or the Session changes, or the Inspector shows Play.
+ */
+function PosePreviewPanel({
+  preview,
+  entity,
+  scene,
+  report,
+}: {
+  preview: PosePreview;
+  entity: EntityRef;
+  scene: string | undefined;
+  report: (error: Error) => void;
+}): JSX.Element {
+  useEffect(() => {
+    preview.target(entity, scene).catch(report);
+    return () => void preview.target(undefined).catch(report);
+  }, [preview, entity, scene, report]);
+  const clips = preview.clips.value;
+  const clip = preview.clip.value;
+  const duration = preview.duration.value;
+  const time = preview.time.value;
+  return (
+    <fieldset data-pose-preview>
+      <legend>
+        Pose Preview
+        <button
+          type="button"
+          aria-label="Clear Pose Preview"
+          onClick={() => preview.clear().catch(report)}
+        >
+          ×
+        </button>
+      </legend>
+      <div class="field">
+        <span>clip</span>
+        <select
+          aria-label="Animation Clip"
+          disabled={clips.length === 0}
+          value={clip ?? ""}
+          onChange={({ currentTarget: { value } }) =>
+            (value === "" ? preview.clear() : preview.pick(value)).catch(report)
+          }
+        >
+          <option value="">{clips.length > 0 ? "Pick a Clip…" : "No Animation Clips"}</option>
+          {clips.map((c) => (
+            <option key={c} value={c}>
+              {c.slice(c.indexOf("#") + 1)}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div class="field">
+        <span>time</span>
+        {/* Uncontrolled, so a drag is not pulled back by the replies it waits on. */}
+        <input
+          type="range"
+          aria-label="Animation time"
+          key={clip}
+          min={0}
+          max={duration ?? 0}
+          step="any"
+          defaultValue="0"
+          disabled={duration === undefined}
+          aria-valuetext={time === undefined ? undefined : `${time.toFixed(2)} seconds`}
+          onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
+        />
+      </div>
+      {time !== undefined && duration !== undefined && (
+        <output aria-live="off">
+          {time.toFixed(2)} s / {duration.toFixed(2)} s
+        </output>
+      )}
+      {preview.status.value && <p role="status">{preview.status.value}</p>}
+    </fieldset>
   );
 }
 

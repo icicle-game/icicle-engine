@@ -28,6 +28,7 @@ import {
   RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
+  ToonPlugin,
 } from "@icicle-engine/render";
 import { version } from "./version.ts";
 
@@ -68,12 +69,19 @@ const thumbnailMaterial = Promise.withResolvers<void>();
 
 /**
  * A Project's Game with physics that owns `fixture.Spin`, `fixture.Model` and `fixture.Hang`, has
- * Sprites, drawn by the 2D Render Path `icicle.2d`, imports their images and its glTFs, paints the
+ * Sprites, drawn by the 2D Render Path `icicle.2d`, imports their images and its glTFs, toon ones too, paints the
  * left half of each View, and reports its code's version; its start Scene holds one Camera.
  */
 const game: Plugin = definePlugin({
   name: "fixture",
-  requires: [RenderPlugin, Path2dPlugin, ForwardPlusPlugin, ImportersPlugin, JoltPhysicsPlugin],
+  requires: [
+    RenderPlugin,
+    Path2dPlugin,
+    ForwardPlusPlugin,
+    ToonPlugin,
+    ImportersPlugin,
+    JoltPhysicsPlugin,
+  ],
   build(app) {
     app
       .replace(ImporterKind, gltfImporter.id, {
