@@ -19,6 +19,8 @@ import {
 } from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
 import { appSessions } from "./app-sessions.ts";
+import { type LoggedCall, logCalls } from "./call-log.ts";
+import type { Session } from "./panels.tsx";
 
 /** Whether each App renders, as `render.set_enabled` last left it. */
 const rendering = new WeakMap<App, boolean>();
@@ -139,6 +141,8 @@ async function fakeHost() {
 
   /** appIds whose App is stuck in a Step, so it answers nothing; the Host still answers. */
   const stuck = new Set<string>();
+  /** Methods whose answers wait until the test releases them. */
+  const held = new Map<string, Promise<void>>();
   /** Like the Page Bridge's: an App's client follows it to each new build. */
   const connect = (appId?: string, { notify }: { notify?: (message: string) => void } = {}) => {
     if (notify) listeners.add(notify);
@@ -146,12 +150,16 @@ async function fakeHost() {
     const send: Send | undefined =
       appId === undefined
         ? undefined
-        : (message) => {
+        : async (message) => {
             const { app } = apps.get(appId) ?? {};
             if (!app) throw new Error(`No App ${appId}.`);
             if (stuck.has(appId)) return new Promise<never>(() => {});
             if (served?.app !== app) served = { app, send: serveInspection(app, { notify }) };
-            return served.send(message);
+            const answer = await served.send(message);
+            await held.get(JSON.parse(message).method);
+            // A call the App had yet to answer when it was disposed fails.
+            if (apps.get(appId)?.app !== app) throw new Error(`The App ${appId} was disposed.`);
+            return answer;
           };
     return serveHost(methods, send);
   };
@@ -170,6 +178,15 @@ async function fakeHost() {
       broken = now;
     },
     stick: (appId: string) => void stuck.add(appId),
+    /** Holds back the answers to `method` until the returned function is called. */
+    hold: (method: string) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.set(method, promise);
+      return () => {
+        held.delete(method);
+        resolve();
+      };
+    },
     /** Whether `appId` renders; true unless `render.set_enabled` said otherwise. */
     renders: (appId: string) => {
       const built = apps.get(appId);
@@ -265,6 +282,51 @@ test("when the Play App answers nothing for 2 s the Editor says so, and Stop sti
   await sessions.stop();
   expect(sessions.shown.value).toBe("edit");
   expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
+});
+
+test("Stop lets the Play App answer the calls its asset browser made before disposing it, and the browser makes no more", async () => {
+  const host = await fakeHost();
+  const calls: LoggedCall[] = [];
+  const sessions = appSessions(logCalls(host.connect, calls), (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await sessions.play();
+  await expect.poll(() => sessions.session.value).toBeDefined();
+  const play = sessions.session.value as Session;
+  const release = host.hold("asset.list");
+  const loading = play.assets.load();
+  const stopping = sessions.stop();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit", "play"]);
+  release();
+  await stopping;
+  await loading;
+  void play.assets.view("a.txt", true);
+  expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
+  expect(calls.filter((c) => c.failed)).toEqual([]);
+  const disposed = calls.findIndex((c) => c.method === "host.dispose_app");
+  expect(calls.slice(disposed).filter((c) => c.appId === "play")).toEqual([]);
+});
+
+test("Stop disposes a Play App that gets stuck while its asset browser waits for an answer, once it answers nothing for 2 s", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await sessions.play();
+  await expect.poll(() => sessions.session.value).toBeDefined();
+  host.stick("play");
+  void (sessions.session.value as Session).assets.load().catch(() => undefined);
+  const apps = async () => (await host.agent().call("host.apps")).map((a) => a.appId);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const stopping = sessions.stop();
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(await apps()).toEqual(["edit", "play"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await apps()).toEqual(["edit"]);
 });
 
 test("when the Edit App is rebuilt during Play, the Play App runs on and is marked as running the earlier code until it stops", async () => {

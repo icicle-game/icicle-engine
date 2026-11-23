@@ -6,6 +6,7 @@ import {
   type Send,
 } from "@icicle-engine/core/protocol-client";
 import { computed, type ReadonlySignal, signal } from "@preact/signals";
+import { assetBrowser } from "./asset-browser.ts";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import type { Session } from "./panels.tsx";
@@ -42,7 +43,10 @@ export interface AppSessions {
   open(options?: { path?: string | undefined; recover?: boolean }): Promise<boolean>;
   /** Plays the Edit World as it is now in a new Play App. */
   play(): Promise<void>;
-  /** Disposes the Play App, even one stuck in a Step; the Edit App is as it was. */
+  /**
+   * Disposes the Play App, even one stuck in a Step; the Edit App is as it was. Its asset browser
+   * makes no more calls, and the App answers those it made first unless it answers nothing for 2 s.
+   */
   stop(): Promise<void>;
   /** Pauses the Play App's Driver, resumes it, or steps the paused App once. */
   control(method: "app.pause" | "app.resume" | "app.step"): Promise<void>;
@@ -50,6 +54,27 @@ export interface AppSessions {
 
 /** Where the Edit World goes for the Play App to load it. */
 const playScene = ".icicle/editor/play.scene.json";
+
+/** How long an App that answers nothing takes to count as stuck in a Step, in milliseconds. */
+const notResponding = 2000;
+const after = <T>(ms: number, value: T) =>
+  new Promise<T>((resolve) => setTimeout(resolve, ms, value));
+
+/** Waits for `done` as long as the App answers: one `app.info` it leaves unanswered means it is stuck. */
+async function whileAnswering(client: InspectionClient, done: Promise<void>): Promise<void> {
+  let finished = false;
+  void done.then(() => {
+    finished = true;
+  });
+  while (!finished) {
+    const answered = client.call("app.info", {}).then(
+      () => true,
+      () => true,
+    );
+    if (!(await Promise.race([answered, after(notResponding, false)]))) return;
+    await Promise.race([done, after(100, undefined)]);
+  }
+}
 
 /**
  * The Editor's Apps, each with a Session of its own that follows it through rebuilds; every
@@ -146,7 +171,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     // A Game stuck in a Step answers nothing; the Host still disposes its App at once.
     const stuck = setTimeout(() => {
       if (feeds.get(appId) === feed) report(new Error(`The App "${appId}" is not responding.`));
-    }, 2000);
+    }, notResponding);
     try {
       const { components: schemas } = await client.call("registry.schema");
       // The Edit App's Scene file, kept across its rebuilds; a Play App plays that Scene, and
@@ -169,11 +194,13 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
       if (feeds.get(appId) !== feed) return;
       // A Play App's own Undo stack goes with it; the Edit App's lasts through its rebuilds.
       const undo = earlier?.undo ?? undoStack(client);
+      const assets = earlier?.assets ?? assetBrowser(client);
       sessions.value = new Map(sessions.value).set(appId, {
         client,
         subscribe,
         tree,
         inspect,
+        assets,
         schemas,
         undo,
         scene,
@@ -220,6 +247,8 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
       await host.call("host.create_app", { appId: "play", mode: "play", scene: playScene });
     },
     async stop() {
+      const play = sessions.value.get("play");
+      if (play) await whileAnswering(play.client, play.assets.close());
       await host.call("host.dispose_app", { appId: "play" });
     },
     async control(method) {

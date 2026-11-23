@@ -1,13 +1,7 @@
 import type { JsonObject } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
 import { useEffect, useMemo } from "preact/hooks";
-import {
-  type AssetBrowser,
-  assetBrowser,
-  assetPathType,
-  type Folder,
-  folderTree,
-} from "./asset-browser.ts";
+import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import { Field, type Session } from "./panels.tsx";
@@ -26,8 +20,7 @@ const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
 
 /** The Project's source files, and the import of the selected one with its Import Settings. */
 export function AssetsPanel({ session }: { session: Session }): JSX.Element {
-  const { client, subscribe, report } = session;
-  const browser = useMemo(() => assetBrowser(client), [client]);
+  const { assets: browser, subscribe, report } = session;
   // Only the rows in view draw Thumbnails, so a large Project keeps few Assets resident.
   const rows = useMemo(
     () =>

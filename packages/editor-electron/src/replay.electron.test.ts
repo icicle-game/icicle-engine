@@ -267,6 +267,15 @@ async function editorSession(): Promise<void> {
   // Run, Pause, Step, Resume, Stop.
   await toolbarButton("Run").click();
   await expect.poll(playApp).toMatchObject({ status: "running" });
+  // Only the Play App's asset browser requests the Material, for its Thumbnail. The request takes
+  // effect before Pause: the replay waits for each request to, and a paused App applies none.
+  await expect
+    .poll(() =>
+      relayCall("/__icicle/rpc/play", "asset.info", {
+        ref: "icicle.material:models/tri.glb#material/default",
+      }),
+    )
+    .toMatchObject({ state: "ready", pending: false });
   await toolbarButton("Pause").click();
   await expect.poll(playApp).toMatchObject({ status: "paused" });
   const frameOfPlay = async () =>

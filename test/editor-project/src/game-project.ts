@@ -1,4 +1,5 @@
 import {
+  AssetKindKind,
   asset,
   ComponentKind,
   component,
@@ -6,6 +7,8 @@ import {
   enumOf,
   f32,
   fixedString,
+  type ImportContext,
+  ImporterKind,
   InspectionMethodKind,
   inspectionMethod,
   type Plugin,
@@ -16,9 +19,11 @@ import {
   Update,
   vec3f,
 } from "@icicle-engine/core";
-import { ImportersPlugin } from "@icicle-engine/importers";
+import { type GltfSettings, gltfImporter, ImportersPlugin } from "@icicle-engine/importers";
 import { JoltPhysicsPlugin } from "@icicle-engine/physics-jolt";
 import {
+  ForwardPlusPlugin,
+  MaterialAssetKind,
   Path2dPlugin,
   RenderFeatureKind,
   RenderPathKind,
@@ -58,6 +63,9 @@ const hang = system("fixture.hang", { q: query([read(Hang)]) }, ({ q }) =>
   }),
 );
 
+const thumbnailModel = "models/thumbnail.glb";
+const thumbnailMaterial = Promise.withResolvers<void>();
+
 /**
  * A Project's Game with physics that owns `fixture.Spin`, `fixture.Model` and `fixture.Hang`, has
  * Sprites, drawn by the 2D Render Path `icicle.2d`, imports their images and its glTFs, paints the
@@ -65,9 +73,40 @@ const hang = system("fixture.hang", { q: query([read(Hang)]) }, ({ q }) =>
  */
 const game: Plugin = definePlugin({
   name: "fixture",
-  requires: [RenderPlugin, Path2dPlugin, ImportersPlugin, JoltPhysicsPlugin],
+  requires: [RenderPlugin, Path2dPlugin, ForwardPlusPlugin, ImportersPlugin, JoltPhysicsPlugin],
   build(app) {
     app
+      .replace(ImporterKind, gltfImporter.id, {
+        ...gltfImporter,
+        async import(ctx: ImportContext<GltfSettings>) {
+          const assets = await gltfImporter.import(ctx);
+          // The asset browser draws the first Thumbnail it can. Put the Mesh first for this file.
+          if (ctx.path !== thumbnailModel) return assets;
+          const mesh = assets["mesh/Tri"];
+          return mesh ? { "mesh/Tri": mesh, ...assets } : assets;
+        },
+      })
+      .replace(AssetKindKind, MaterialAssetKind.id, {
+        ...MaterialAssetKind,
+        async decode(bytes, ctx) {
+          if (ctx.path.startsWith(`${thumbnailModel}#`)) await thumbnailMaterial.promise;
+          return MaterialAssetKind.decode(bytes, ctx);
+        },
+      })
+      .add(
+        InspectionMethodKind,
+        inspectionMethod({
+          id: "fixture.finish_thumbnail_material",
+          summary: "Lets the new Mesh's Material finish loading.",
+          effect: "control",
+          params: schema.object({}),
+          result: schema.object({}),
+          handle() {
+            thumbnailMaterial.resolve();
+            return {};
+          },
+        }),
+      )
       .add(ComponentKind, Spin)
       .add(ComponentKind, Model)
       .add(ComponentKind, Hang)

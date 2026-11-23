@@ -1,11 +1,4 @@
-import {
-  type App,
-  type AssetHandle,
-  type AssetStore,
-  AssetsResource,
-  type Entity,
-  IcicleError,
-} from "@icicle-engine/core";
+import { type App, type AssetHandle, type Entity, IcicleError } from "@icicle-engine/core";
 import { createRenderGraph, type RenderGraph } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus } from "../forward-plus/forward-plus.ts";
@@ -259,8 +252,7 @@ async function renderIn(
   }
 }
 
-const refOf = (app: App, asset: AssetHandle): string =>
-  (app.world.resource(AssetsResource) as AssetStore).info(asset).ref;
+const refOf = (app: App, asset: AssetHandle): string => app.assets.info(asset).ref;
 
 const notResident = (ref: string) =>
   new IcicleError(
@@ -279,8 +271,22 @@ export const meshThumbnailer: Thumbnailer = {
       app,
       ({ slotOf }, residency) => {
         const resident = residency.mesh(asset);
-        const slots = resident?.materials.map(slotOf);
-        if (!resident || !slots || slots.some((s) => s === undefined)) {
+        if (!resident) throw notResident(refOf(app, asset));
+        const slots = resident.materials.map(slotOf);
+        const missing = new Set(resident.materials.filter((_, i) => slots[i] === undefined));
+        if (missing.size > 0) {
+          const materials = [...missing].map((material) => app.assets.info(material));
+          if (materials.every(({ pending }) => pending)) {
+            const waitingFor = materials.map(({ ref, generation }) => ({ ref, generation }));
+            throw new IcicleError(
+              "icicle.thumbnail_pending",
+              `Materials of "${refOf(app, asset)}" have requests yet to take effect.`,
+              {
+                details: { waitingFor },
+                hint: "Retry when asset.changes reports these generations or later ones.",
+              },
+            );
+          }
           throw notResident(refOf(app, asset));
         }
         return { mesh: resident.mesh, slots: slots as number[] };

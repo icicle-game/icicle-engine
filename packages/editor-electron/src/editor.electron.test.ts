@@ -44,7 +44,7 @@ beforeAll(async () => {
   server = await serveProject(project);
   base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
   editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/`],
+    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?record`],
     env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
   });
   page = await editor.firstWindow();
@@ -920,6 +920,56 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
   expect(
     JSON.parse(await readFile(`${project}/assets/models/tri.glb.import.json`, "utf8")),
   ).toEqual({ outlineNormals: true });
+});
+
+test("a newly imported glTF Mesh shows its Thumbnail when its pending Material takes effect", async () => {
+  const path = "models/thumbnail.glb";
+  const file = `${project}/assets/${path}`;
+  const ref = `icicle.mesh:${path}#mesh/Tri`;
+  const material = `icicle.material:${path}#material/default`;
+  const edit = "/__icicle/rpc/edit";
+  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  onTestFinished(async () => {
+    await relayCall(edit, "fixture.finish_thumbnail_material");
+    await rm(file, { force: true });
+    await refresh.click();
+  });
+  await writeFile(file, await readFile(`${project}/assets/models/tri.glb`));
+  await refresh.click();
+  const row = assetRow(path);
+  await row.scrollIntoViewIfNeeded();
+  // The first draw already got its reply while the Material was still pending.
+  await expect
+    .poll(() =>
+      page.evaluate((ref) => {
+        const { icicleEditorCalls } = window as unknown as {
+          icicleEditorCalls: {
+            method: string;
+            params?: { ref?: string };
+            failed?: true;
+          }[];
+        };
+        return icicleEditorCalls.some(
+          (call) => call.method === "render.thumbnail" && call.params?.ref === ref && call.failed,
+        );
+      }, ref),
+    )
+    .toBe(true);
+  expect(await relayCall(edit, "asset.info", { ref: material })).toMatchObject({
+    state: "loading",
+    pending: true,
+  });
+  expect(await row.locator("img[data-thumbnail]").count()).toBe(0);
+
+  await relayCall(edit, "fixture.finish_thumbnail_material");
+  const image = row.locator("img[data-thumbnail]");
+  await expect.poll(() => image.count()).toBe(1);
+  const thumbnail = (await relayCall(edit, "render.thumbnail", {
+    ref,
+    size: 64,
+    inline: "preview",
+  })) as { preview: { base64: string } };
+  expect(await image.getAttribute("src")).toBe(`data:image/png;base64,${thumbnail.preview.base64}`);
 });
 
 const editRpc = "/__icicle/rpc/edit";
