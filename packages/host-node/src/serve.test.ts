@@ -1,5 +1,8 @@
 import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import {
@@ -10,7 +13,7 @@ import {
   type Send,
   schema,
 } from "@icicle-engine/core";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, onTestFinished, test } from "vitest";
 import { type Serving, serve } from "./serve.ts";
 
 let pokes = 0;
@@ -199,4 +202,51 @@ test("serve answers the Host Methods host.apps and host.project for its one App"
   await expect(client.call("host.project")).rejects.toMatchObject({ kind: "icicle.bad_state" });
   const names = (await client.call("rpc.discover")).methods.map((m) => m.name);
   expect(names).toEqual(expect.arrayContaining(["host.apps", "host.project", "game.poke"]));
+});
+
+/** A Project directory whose Game adds nothing. */
+async function project(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "icicle-serve-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
+  const manifest = { format: "icicle.project@1", game: "game.js", assets: "assets" };
+  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  return root;
+}
+
+const endpointOf = async (root: string) =>
+  JSON.parse(await readFile(join(root, ".icicle/endpoint.json"), "utf8"));
+
+test("serving a Project over HTTP writes its Endpoint File, with the url and its App, and removes it on close", async () => {
+  const root = await project();
+  serving = await serve({ game: root, http: { port: 0 } });
+  expect(await endpointOf(root)).toEqual({
+    format: "icicle.endpoint@1",
+    url: serving.url,
+    apps: ["main"],
+  });
+  await serving.close();
+  serving = undefined;
+  await expect(endpointOf(root)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("a server that closes leaves the Endpoint File another server of the Project has written since", async () => {
+  const root = await project();
+  const first = await serve({ game: root, http: { port: 0 } });
+  serving = await serve({ game: root, http: { port: 0 } });
+  await first.close();
+  expect(await endpointOf(root)).toMatchObject({ url: serving.url });
+});
+
+test("HTTP lists its one App at GET /__icicle/apps and serves it at /__icicle/rpc/main too", async () => {
+  serving = await serve({ game, http: { port: 0 } });
+  const url = serving.url as string;
+  const apps = await fetch(url.replace("/rpc", "/apps"));
+  expect(await apps.json()).toEqual([{ appId: "main" }]);
+  const { status, body } = await post(`${url}/main`, discover);
+  expect(status).toBe(200);
+  expect(JSON.parse(body).result.methods.map((m: { name: string }) => m.name)).toContain(
+    "game.poke",
+  );
+  expect((await post(`${url}/other`, discover)).status).toBe(404);
 });

@@ -9,11 +9,13 @@ import {
   IcicleError,
   InspectionPlugin,
   type JsonObject,
+  type Send,
   serveInspection,
 } from "@icicle-engine/core";
 import {
   type AppInputs,
   diffRuns,
+  endpointUrl,
   exitCodeOf,
   loadGame,
   projectInputs,
@@ -329,7 +331,11 @@ async function rpc(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { url: { type: "string", default: "http://127.0.0.1:15710/__icicle/rpc" } },
+    options: {
+      url: { type: "string", default: "http://127.0.0.1:15710/__icicle/rpc" },
+      project: { type: "string", default: "." },
+      timeout: { type: "string" },
+    },
   });
   const [method, paramsJson = "{}"] = positionals;
   if (method === undefined) throw usage("Name the method, as in `icicle rpc app.info`.");
@@ -339,9 +345,14 @@ async function rpc(args: string[], io: Io): Promise<number> {
   } catch (e) {
     throw usage(`The params are not JSON: ${(e as Error).message}`);
   }
-  const { url } = values;
-  const client = createInspectionClient(async (message) => {
-    const response = await fetch(url, { method: "POST", body: message }).catch((e: Error) => {
+  const timeout = integer("timeout", values.timeout);
+  const url = await endpointUrl(values.url, values.project);
+  const send: Send = async (message, signal) => {
+    const response = await fetch(url, {
+      method: "POST",
+      body: message,
+      signal: signal ?? null,
+    }).catch((e: Error) => {
       throw usage(
         `Cannot reach an App at ${url}: ${(e.cause as Error | undefined)?.message ?? e.message}`,
       );
@@ -349,7 +360,8 @@ async function rpc(args: string[], io: Io): Promise<number> {
     const text = await response.text();
     if (!response.ok) throw usage(`${url} answered ${response.status}: ${text}`);
     return text;
-  });
+  };
+  const client = createInspectionClient(send, defined({ timeout }));
   const result = await client.call(method, params as never);
   io.stdout.write(`${JSON.stringify(result)}\n`);
   return 0;

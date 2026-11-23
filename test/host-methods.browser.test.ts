@@ -10,9 +10,10 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 1;\n");
+  // Closed first: until then the dev server may rewrite the Project's Endpoint File in .icicle.
+  await commands.closeRelayPage("relay-project");
   await commands.relayWriteFile("relay-project", ".icicle", null);
   await commands.relayWriteFile("relay-project", "assets/notes", null);
-  await commands.closeRelayPage("relay-project");
 });
 
 let id = 0;

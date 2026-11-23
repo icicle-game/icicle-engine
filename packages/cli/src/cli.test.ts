@@ -1,10 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { main } from "./cli.ts";
 
 const game = fileURLToPath(new URL("./test/game-counter.ts", import.meta.url));
@@ -529,6 +531,40 @@ test("a read-only serve refuses control methods", async () => {
   const { code, stdout } = await icicle("rpc", "--url", url, "app.step");
   expect(code).toBe(3);
   expect(JSON.parse(stdout)).toMatchObject({ errors: [{ kind: "icicle.forbidden" }] });
+});
+
+test("rpc --url auto calls the App serving the Project, by its Endpoint File, until the server exits", async () => {
+  await project();
+  await served(dir);
+  const auto = (...args: string[]) => icicle("rpc", "--url", ...args);
+  const info = await auto("auto", "--project", dir, "app.info");
+  expect(info.code).toBe(0);
+  expect(JSON.parse(info.stdout)).toMatchObject({ mode: "play" });
+  const apps = await auto("auto/main", "--project", dir, "host.apps");
+  expect(JSON.parse(apps.stdout)).toMatchObject([{ appId: "main" }]);
+
+  const server = children.at(-1) as ChildProcess;
+  server.kill("SIGTERM");
+  await once(server, "exit");
+  const gone = await auto("auto", "--project", dir, "app.info");
+  expect(gone.code).toBe(3);
+  expect(JSON.parse(gone.stdout)).toMatchObject({
+    errors: [{ kind: "icicle.disconnected", message: expect.stringContaining("endpoint.json") }],
+  });
+});
+
+test("rpc --timeout fails with icicle.timeout when the App does not answer in time", async () => {
+  const stuck = createServer(() => {});
+  stuck.listen(0, "127.0.0.1");
+  await once(stuck, "listening");
+  onTestFinished(() => {
+    stuck.closeAllConnections();
+    stuck.close();
+  });
+  const url = `http://127.0.0.1:${(stuck.address() as AddressInfo).port}/__icicle/rpc`;
+  const { code, stdout } = await icicle("rpc", "--url", url, "--timeout", "50", "app.info");
+  expect(code).toBe(3);
+  expect(JSON.parse(stdout)).toMatchObject({ errors: [{ kind: "icicle.timeout" }] });
 });
 
 test("serve exits by the run's rules when the App cannot start", async () => {
