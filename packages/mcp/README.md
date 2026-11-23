@@ -3,8 +3,8 @@
 把一个 App 通过 MCP（stdio，支持 2026-07-28 版规范，也兼容 2025 版的 `initialize` 握手）交给 MCP 客户端。它只是 Inspection Protocol 的客户端，所有操作都走协议方法。有两种接入方式：
 
 ```
-node packages/mcp/src/bin.ts <projectDir | game.ts> [--read-only] [App 参数]
-node packages/mcp/src/bin.ts --url <端点> [projectDir | game.ts] [--read-only] [App 参数]
+node packages/mcp/src/bin.ts <projectDir | game.ts> [--read-only] [--timeout ms] [App 参数]
+node packages/mcp/src/bin.ts --url <端点 | auto | auto/<appId>> [projectDir | game.ts] [--read-only] [--timeout ms] [App 参数]
 ```
 
 仓库内也可以用 `pnpm exec icicle-mcp …`。
@@ -21,11 +21,14 @@ node packages/mcp/src/bin.ts --url <端点> [projectDir | game.ts] [--read-only]
 |---|---|
 | 浏览器页面（dev server 用了 `@icicle-engine/vite` 的 `icicle()` 插件，页面 `mount(game, { inspect: true })`） | `http://127.0.0.1:5173/__icicle/rpc/<appId>`；`GET /__icicle/apps` 列出 appId；不写 appId 时发给最近注册的 App |
 | Editor | 启动时打印的 `Editor page: http://127.0.0.1:<port>/__icicle/editor/` 同一个端口上的 `/__icicle/rpc/edit` 或 `/__icicle/rpc/play` |
-| `icicle serve <game> --http` | 它在 stderr 打印的 `url`（默认 `http://127.0.0.1:15710/__icicle/rpc`） |
+| `icicle serve <game> --http` | 它在 stderr 打印的 `url`（默认 `http://127.0.0.1:15710/__icicle/rpc`）；也有 `/__icicle/rpc/main` 和 `GET /__icicle/apps` |
+| 以上任何一个，只要它服务的是 Project | `auto`（最近注册的 App）或 `auto/<appId>`，从 Project 的 Endpoint File 读 |
 
+- **`--url auto`**：Project 的 dev server（Editor 就是其中之一）和 `icicle serve <projectDir> --http` 运行期间在 Project 根目录写 `.icicle/endpoint.json`（Endpoint File，原子写，退出时删除）：`{"format":"icicle.endpoint@1","url":"http://127.0.0.1:<port>/__icicle/rpc","apps":["edit","play"]}`，`apps` 最近注册的在最后。`--url auto` 每次调用都重新读它，所以 Editor 换了端口重启后不用重启 MCP 服务器。Project 目录取位置参数，不给时取工作目录。没有这个文件时返回 `icicle.disconnected`。CLI 同样可以：`icicle rpc --url auto [--project dir] app.info`。
 - 可以再给 Project 目录：截图的 `resource_link` 按它解析（不给时按工作目录，所以也可以把服务器的工作目录设成 Project 根目录），并且有 `icicle_run`（在新的 Headless App 里跑，App 参数用于它）。不给 Project 时只有前三个工具。
-- `--read-only` 同样生效：每次 `icicle_call` 前按 `rpc.discover` 查效果类别，write/control 方法在发出前就返回 `icicle.forbidden`，不依赖端点自己是否只读。要在端点一侧也拦住，dev server 用 `icicle({ readOnly: true })`，`icicle serve` 加 `--read-only`。
-- 连接断开时工具不会挂起：连不上、请求中途断开、或该地址答的不是 JSON-RPC（比如漏了 `/__icicle/rpc`），都返回 `icicle.disconnected`，消息里带 URL。App 回来后直接重试即可，不用重启 MCP 服务器。App 迟迟不答时，Relay 自己会在 30 秒后返回 `icicle.timeout`。
+- `--read-only` 同样生效：每次 `icicle_call` 前按 `rpc.discover` 查效果类别，write/control 方法在发出前就返回 `icicle.forbidden`，不依赖端点自己是否只读。端点不带 appId（以 `/__icicle/rpc` 结尾，或 `auto`）时，第一次调用按 `GET /__icicle/apps` 固定到当时最近注册的 App，之后的 discover 和调用都显式发往 `/__icicle/rpc/<appId>`；那个 App 没了就返回 `icicle.disconnected`（消息里带 appId），不会转去调用别的 App，重启 MCP 服务器才会重新固定。同一个 appId 下重建或重开的 App（Editor 的 `play`）仍算同一个地址。要在端点一侧也拦住，dev server 用 `icicle({ readOnly: true })`，`icicle serve` 加 `--read-only`。
+- 连接断开时工具不会挂起：连不上、请求中途断开、或该地址答的不是 JSON-RPC（比如漏了 `/__icicle/rpc`），都返回 `icicle.disconnected`，消息里带 URL。App 回来后直接重试即可，不用重启 MCP 服务器。
+- 超时：每次调用最多等 60 秒（Relay 自己等 30 秒，它的 `icicle.timeout` 先到；直连 `icicle serve --http` 时卡住的 App 也在一分钟内返回 `icicle.timeout`，不必等 HTTP 客户端约 300 秒的默认超时）。`--timeout <ms>` 改这个值，进程内模式同样适用。TS 库里 `createInspectionClient(send, { timeout })` 还可以给函数，按方法名放宽 `render.ready` 这类可能合法耗时很久的调用。
 
 ## 工具
 
@@ -52,6 +55,12 @@ claude mcp add --transport stdio icicle -- node /abs/path/icicle-engine/packages
 
 ```
 claude mcp add --transport stdio icicle-page -- node /abs/path/icicle-engine/packages/mcp/src/bin.ts --url http://127.0.0.1:5173/__icicle/rpc/main /abs/path/to/project
+```
+
+连接 Project 上正在运行的 Editor（或 dev server、`icicle serve --http`），不用管端口：
+
+```
+claude mcp add --transport stdio icicle-editor -- node /abs/path/icicle-engine/packages/mcp/src/bin.ts --url auto/edit /abs/path/to/project
 ```
 
 加 `--scope project` 会写进仓库根的 `.mcp.json`。也可以手写这个文件（下面的相对路径以仓库根为准），其他客户端的 stdio 配置同理：

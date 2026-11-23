@@ -232,6 +232,10 @@ _Avoid_: Event stream, Watch, Diff, Notifications
 替一个自己不能监听端口的 App（在浏览器页面或 Editor 里）对外提供 Inspection Protocol 端点、并把请求转给它的中转者。
 _Avoid_: Proxy, Bridge, Tunnel, Gateway
 
+**Endpoint File**:
+Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服务（Editor 或其他 dev server 的 Relay、`icicle serve --http`）在其中写明自己的 Inspection Protocol 端点和它接着的 appId，退出时删除。客户端凭它找到端点，不必知道端口。
+_Avoid_: Port file, Lock file, Discovery file
+
 **Host Method**:
 由 Host 而不是某个 App 提供的协议操作，用来列出、创建、重建和丢弃 Host 里的 App；与 Inspection Method 共用同一个端点。
 _Avoid_: Admin API, Shell command, App manager
