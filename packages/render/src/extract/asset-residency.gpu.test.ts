@@ -383,6 +383,12 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   // Only the 8-word header is in use, of the 4096 vertices, 256 Clusters and 4096 slots and triangle words it starts with.
   expect(residency.geometry.stats()).toEqual({
     bytes: { used: 32, capacity: 274464, budget: 300000 },
+    streams: {
+      vertices: { used: 0, capacity: 4096, largestFree: 4096 },
+      clusters: { used: 0, capacity: 256, largestFree: 256 },
+      slots: { used: 0, capacity: 4096, largestFree: 4096 },
+      triangleWords: { used: 0, capacity: 4096, largestFree: 4096 },
+    },
   });
   expect(pages.stats()[0]).toEqual({
     key: "wrap/rgba8unorm-srgb/256",
@@ -414,7 +420,15 @@ test("an Asset its Residency Budget has no room for is not resident: its Texture
   const looseResidency = loose.app.world.resource(AssetResidency) as AssetResidency;
   expect(looseResidency.mesh(mesh)).toBeDefined();
   // The 5000 vertices, one Cluster, 3 slots and 1 triangle word; 8192 vertices once the pool doubles.
-  expect(looseResidency.geometry.stats()).toEqual({ bytes: { used: 280096, capacity: 503840 } });
+  expect(looseResidency.geometry.stats()).toEqual({
+    bytes: { used: 280096, capacity: 503840 },
+    streams: {
+      vertices: { used: 5000, capacity: 8192, largestFree: 3192 },
+      clusters: { used: 1, capacity: 256, largestFree: 255 },
+      slots: { used: 3, capacity: 4096, largestFree: 4093 },
+      triangleWords: { used: 1, capacity: 4096, largestFree: 4095 },
+    },
+  });
   expect(loose.warnings).toEqual([]);
   expect(worldHash(app.world).hash).toBe(worldHash(loose.app.world).hash);
   await app.dispose();
