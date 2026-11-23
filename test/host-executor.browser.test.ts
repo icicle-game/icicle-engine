@@ -16,6 +16,20 @@ test("host.create_app builds Apps of the same Scene on single, parallel and a th
     const client = createInspectionClient(connect(appId));
     expect((await client.call("app.info")).executor).toBe(created.executor);
     const { worldHash } = await client.call("app.step", { frames: 30, hash: true });
+    if (executor === "parallel") {
+      const profile = await client.call("perf.profile");
+      const schedule = profile.schedules.find((s) => s.schedule === "icicle.fixedUpdate");
+      const spans = profile.spans.filter((s) => s.schedule === "icicle.fixedUpdate");
+      const task = spans.find((s) => typeof s.thread === "number");
+      const first = profile.spans.find(
+        (s) => s.system === "icicle.applyAssetLoads" && s.thread === "app",
+      );
+      expect(task).toBeDefined();
+      expect(first).toBeDefined();
+      expect(task?.startMs).toBeGreaterThanOrEqual(first?.endMs as number);
+      expect(task?.endMs).toBeGreaterThanOrEqual(task?.startMs as number);
+      expect(schedule?.criticalPathMs).toBeLessThanOrEqual((schedule?.wallMs ?? 0) + 0.1);
+    }
     return { executor: created.executor, worldHash };
   };
   const single = await stepped("single", "single");

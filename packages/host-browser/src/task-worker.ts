@@ -12,10 +12,13 @@ const held = new Promise<void>((locked) =>
     return new Promise(() => {});
   }),
 );
-const died = serveTaskWorker({
-  postMessage: (message) => void held.then(() => scope.postMessage(message)),
-  onMessage: (listener) => scope.addEventListener("message", ({ data }) => listener(data)),
-});
+const died = serveTaskWorker(
+  {
+    postMessage: (message) => void held.then(() => scope.postMessage(message)),
+    onMessage: (listener) => scope.addEventListener("message", ({ data }) => listener(data)),
+  },
+  performance,
+);
 // A closed Worker takes no more tasks, and nothing tells the App Worker, so it says so first.
 const close = globalThis.close.bind(globalThis);
 globalThis.close = () => {

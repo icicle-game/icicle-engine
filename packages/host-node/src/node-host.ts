@@ -76,6 +76,7 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     coreBudget: options.coreBudget ?? availableParallelism(),
     // A method of the global, so it must stay bound to it.
     now: () => performance.now(),
+    timeOrigin: performance.timeOrigin,
     files: nodeFiles(root),
     // Node is local and trusted, so an image may go anywhere, like a Headless run's `out`.
     async writeImage(path, image) {

@@ -81,10 +81,11 @@ export interface InspectionMethods {
       frame: number;
       /** Deterministic, so they can be asserted on. */
       counters: Record<string, number>;
-      /** Milliseconds of the last Step by category, such as `schedules` and `systems`; empty without a Host clock. */
+      /** Step timings and concurrency ratios by category; empty without a Host clock. */
       timings: Record<string, Record<string, number>>;
     };
   };
+  "perf.profile": { params: Record<never, never>; result: StepProfile };
   "world.hash": {
     /** `detail` adds each Entity and Resource, so two Worlds can be compared item by item. */
     params: { detail?: boolean | undefined };
@@ -485,6 +486,38 @@ export interface ExecutorChoice {
   readonly reason: string;
   /** Task Pool Workers; only when the App has a Task Pool. */
   readonly workers?: number;
+}
+
+/** The most recent completed Step. With profiling disabled or no Host clock, both lists are empty. */
+export interface StepProfile {
+  readonly spans: readonly StepProfileSpan[];
+  readonly schedules: readonly ScheduleProfile[];
+}
+
+/** Executed work on one thread, such as a Task Pool task or a System Run on the App Thread. */
+export interface StepProfileSpan {
+  readonly schedule: string;
+  /** Zero-based Schedule Run within this Step. */
+  readonly iteration: number;
+  readonly system: string;
+  readonly position: number;
+  /** App Thread or one-based Task Pool Worker number. */
+  readonly thread: "app" | number;
+  /** Milliseconds on the App Thread's Host clock. */
+  readonly startMs: number;
+  readonly endMs: number;
+}
+
+/** One Schedule's totals across its Schedule Runs in the Step. */
+export interface ScheduleProfile {
+  readonly schedule: string;
+  readonly wallMs: number;
+  readonly workMs: number;
+  /** Work divided by wall time, or zero when the wall time is zero. */
+  readonly concurrency: number;
+  readonly criticalPathMs: number;
+  /** The longest chain of conflicting System Runs in each iteration, joined in iteration order. */
+  readonly criticalPath: readonly string[];
 }
 
 export interface ScheduleReport {

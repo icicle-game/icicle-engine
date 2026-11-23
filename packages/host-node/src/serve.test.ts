@@ -78,6 +78,17 @@ test("the stdio transport ends when its input does", async () => {
   await serving.closed;
 });
 
+test("a serve client can read the most recent Step Profile", async () => {
+  const client = createInspectionClient(await overStdio());
+  expect(await client.call("perf.profile")).toEqual({ spans: [], schedules: [] });
+  await client.call("app.step");
+  expect((await client.call("perf.profile")).spans).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ system: "icicle.applyAssetLoads", thread: "app" }),
+    ]),
+  );
+});
+
 test("rpc.discover answers over HTTP POST at 127.0.0.1/__icicle/rpc", async () => {
   serving = await serve({ game, http: { port: 0 } });
   expect(serving.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/__icicle\/rpc$/);

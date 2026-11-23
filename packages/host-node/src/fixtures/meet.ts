@@ -47,6 +47,7 @@ const arrive = (id: string, out: Met) =>
       }
       out.met = Atomics.load(words, at) >= 2 ? 1 : 0;
       out.thread = threadId;
+      for (const finish = performance.now() + 20; performance.now() < finish; );
     }
   });
 

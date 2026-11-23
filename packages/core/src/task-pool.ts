@@ -8,6 +8,7 @@ import {
 import { type AnyComponent, ComponentKind, type Entity } from "./component.ts";
 import type { Message } from "./message.ts";
 import type { PluginAddress, TaskWorker } from "./plugin.ts";
+import type { StepProfileSpan } from "./protocol-client.ts";
 import type { BoundParams, System, Window } from "./system.ts";
 import type { WorldData, WorldLayout } from "./world.ts";
 
@@ -18,6 +19,7 @@ export interface TaskPoolInit {
   readonly executor: ExecutorChoice;
   readonly registryHash: string;
   readonly scheduleHash: string;
+  readonly profileTimeOrigin?: number;
 }
 
 /** Where a Task Pool Worker's death is written: by its own thread as it ends, or by one that saw it end. */
@@ -66,7 +68,9 @@ export interface SliceResult {
   readonly read: readonly string[];
 }
 
-/** Bytes of each Worker's result buffer, after a status word and a length word. */
+/** Result header: status word, length word, then two Float64 timestamps when profiling. */
+export const RESULT_HEADER_BYTES = 24;
+/** Bytes available for the encoded Slice results. */
 export const RESULT_BYTES: number = 4 * 2 ** 20;
 export const OK = 1;
 export const FAILED = 2;
@@ -135,8 +139,10 @@ export interface Task {
   /** Changes whenever the World's structure may have; a Worker gets the layout only then. */
   readonly structure: number;
   /** Takes what each Slice recorded, in Slice order; one entry for an unsliced System. */
-  done(slices: readonly TaskSlice[]): void;
+  done(slices: readonly TaskSlice[], timing?: TaskTiming): void;
 }
+
+export type TaskTiming = Pick<StepProfileSpan, "startMs" | "endMs"> & { thread: number };
 
 export interface TaskPool {
   /** Resolves once every Worker rebuilt the App and matched its hashes. */
@@ -166,7 +172,7 @@ export function createTaskPool(
 ): TaskPool {
   const control = new Int32Array(new SharedArrayBuffer(4));
   const workers = Array.from({ length: size }, (_, i) => {
-    const result = new SharedArrayBuffer(8 + RESULT_BYTES);
+    const result = new SharedArrayBuffer(RESULT_HEADER_BYTES + RESULT_BYTES);
     const death = new SharedArrayBuffer(4 + DEATH_BYTES);
     const worker = spawn({ control: control.buffer, death });
     const ready = new Promise<void>((resolve, reject) => {
@@ -179,13 +185,14 @@ export function createTaskPool(
     });
     const message: InitMessage = { type: "init", ...init, control: control.buffer, result, death };
     worker.postMessage(message);
-    const status = new Int32Array(result, 0, 1);
-    const fixed = { worker, n: i + 1, result, status, death: new Int32Array(death), ready };
+    const head = new Int32Array(result, 0, 2);
+    const clock = init.profileTimeOrigin === undefined ? undefined : new Float64Array(result, 8, 2);
+    const fixed = { worker, n: i + 1, result, head, clock, death: new Int32Array(death), ready };
     return { ...fixed, pages: 0, structure: -1, task: undefined as Task | undefined };
   });
   type Slot = (typeof workers)[number];
   // Neither delivered its task's result nor died.
-  const busy = (w: Slot) => Atomics.load(w.status, 0) === 0 && Atomics.load(w.death, 0) === 0;
+  const busy = (w: Slot) => Atomics.load(w.head, 0) === 0 && Atomics.load(w.death, 0) === 0;
   const ready = Promise.all(workers.map((w) => w.ready)).then(() => {});
   // An App that is never started never awaits this.
   ready.catch(() => {});
@@ -220,7 +227,7 @@ export function createTaskPool(
       };
       if (sent) [w.pages, w.structure] = [sent.pages, task.structure];
       w.task = task;
-      Atomics.store(w.status, 0, 0);
+      Atomics.store(w.head, 0, 0);
       w.worker.postMessage(message);
     }
   };
@@ -261,7 +268,7 @@ export function createTaskPool(
       if (!task || busy(w)) continue;
       ended = true;
       w.task = undefined;
-      const [status, length] = new Int32Array(w.result, 0, 2) as unknown as [number, number];
+      const [status, length] = w.head as unknown as [number, number];
       if (status === 0) {
         // Only a Worker that died before delivering fails its task; one that died after fails its next.
         const why = decoder.decode(new Uint8Array(w.death.buffer, 4, w.death[0]).slice());
@@ -271,12 +278,19 @@ export function createTaskPool(
         continue;
       }
       // TextDecoder does not take views of shared memory.
-      const text = decoder.decode(new Uint8Array(w.result, 8, length).slice());
+      const text = decoder.decode(new Uint8Array(w.result, RESULT_HEADER_BYTES, length).slice());
       if (status !== OK) {
         failure ??= new Error(
           `System "${task.system.id}" failed on Task Pool Worker ${w.n}: ${text}`,
         );
-      } else if (!failure) task.done(decode(task, text));
+      } else if (!failure) {
+        const startMs = w.clock?.[0];
+        const timing =
+          startMs === undefined || Number.isNaN(startMs)
+            ? undefined
+            : { thread: w.n, startMs, endMs: w.clock?.[1] as number };
+        task.done(decode(task, text), timing);
+      }
     }
     if (!failure && world) dispatch(world);
     return ended;

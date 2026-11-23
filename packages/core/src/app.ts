@@ -12,6 +12,7 @@ import {
   createScheduleRuns,
   type ExecutorContext,
   type ExecutorFactory,
+  type ScheduleRecording,
   type TaskPoolRunner,
 } from "./executor.ts";
 import { hash64 } from "./hash.ts";
@@ -32,7 +33,7 @@ import {
   resolvePlugins,
   type TaskWorker,
 } from "./plugin.ts";
-import type { ExecutorChoice, RegistryReport } from "./protocol-client.ts";
+import type { ExecutorChoice, RegistryReport, StepProfile } from "./protocol-client.ts";
 import {
   AppBuildError,
   type BuildIssue,
@@ -79,6 +80,8 @@ export interface AppOptions {
   readonly executor?: "auto" | "single" | "parallel" | ExecutorFactory;
   /** Workers of the App's Task Pool, when its Executor takes one; max(1, coreBudget − 2) by default. */
   readonly workers?: number;
+  /** Collect the Step Profile when the Host has a clock; on by default. */
+  readonly profile?: boolean;
   /** Plugins to leave out, unless a remaining Plugin requires them. */
   readonly without?: readonly string[];
   /** Config by Plugin name; it is outer to every Plugin, so it wins. */
@@ -111,8 +114,9 @@ export interface App {
   readonly assets: Assets;
   /** Systems write to it through their `logger()` param, the Host directly with source `host`. */
   readonly log: Log;
-  /** Milliseconds the last Step spent in each Schedule and System; empty when the Host has no clock. */
+  /** Timings and concurrency ratios from the last completed Step; empty without a Host clock. */
   readonly timings: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  readonly profile: StepProfile;
   /** True while a Step runs. */
   readonly stepping: boolean;
   /** Runs each Plugin's `start` in Plugin order; the App steps only after this. */
@@ -151,7 +155,6 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
 });
 
 const noHost: Host = { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1 };
-
 /** The App options a Task Pool Worker rebuilds the Registry and schedules with. */
 export type AssembleOptions = Pick<AppOptions, "without" | "configure" | "ambiguity">;
 
@@ -234,6 +237,8 @@ export function createApp(options: AppOptions): App {
   const fixed = resourceCursor(world, FixedTime, true);
   const log = createLog(() => time.frame);
   const now = host.now?.bind(host);
+  const collectProfile = now !== undefined && options.profile !== false;
+  let profile: StepProfile = { spans: [], schedules: [] };
   let systemMs: Record<string, number> = {};
   const runs = createScheduleRuns(world, schedules, {
     edit,
@@ -251,6 +256,9 @@ export function createApp(options: AppOptions): App {
   let built = false;
   const executorContext: ExecutorContext = {
     world,
+    get profile() {
+      return profile;
+    },
     begin: runs.begin,
     single: () => builtInExecutor(executorContext),
     taskPool() {
@@ -294,11 +302,16 @@ export function createApp(options: AppOptions): App {
           executor: registryReport.executor,
           registryHash: registryReport.hash,
           scheduleHash: report.hash,
+          ...(collectProfile &&
+            host.timeOrigin !== undefined && {
+              profileTimeOrigin: host.timeOrigin,
+            }),
         },
       )
     : undefined;
   let scheduleMs: Record<string, number> = {};
-  const run = (id: string): void => runs.run(executor, id);
+  const run = (id: string, recording?: ScheduleRecording): void =>
+    runs.run(executor, id, recording);
 
   const stepListeners: (() => void)[] = [];
   const onStep = (listener: () => void): void => void stepListeners.push(listener);
@@ -321,7 +334,22 @@ export function createApp(options: AppOptions): App {
     assets,
     log,
     get timings() {
-      return now ? { schedules: scheduleMs, systems: systemMs } : {};
+      if (!now) return {};
+      return {
+        schedules: scheduleMs,
+        systems: systemMs,
+        ...(collectProfile && {
+          concurrency: Object.fromEntries(
+            profile.schedules.map((s) => [s.schedule, s.concurrency]),
+          ),
+          criticalPath: Object.fromEntries(
+            profile.schedules.map((s) => [s.schedule, s.criticalPathMs]),
+          ),
+        }),
+      };
+    },
+    get profile() {
+      return profile;
     },
     get stepping() {
       return stepping;
@@ -345,8 +373,16 @@ export function createApp(options: AppOptions): App {
         throw new RangeError(`dt must be a finite number of seconds >= 0, not ${dt}.`);
       }
       stepping = true;
+      const previousScheduleMs = scheduleMs;
+      const previousSystemMs = systemMs;
       scheduleMs = {};
       systemMs = {};
+      const frame:
+        | {
+            spans: StepProfile["spans"][number][];
+            schedules: StepProfile["schedules"][number][];
+          }
+        | undefined = collectProfile ? { spans: [], schedules: [] } : undefined;
       try {
         // Time is World state, so Edit Mode never moves it.
         if (!edit) {
@@ -355,8 +391,11 @@ export function createApp(options: AppOptions): App {
         }
         for (const { id } of schedules) {
           const start = now?.() ?? 0;
+          const recording = frame
+            ? { spans: frame.spans, iteration: 0, workMs: 0, criticalPathMs: 0, criticalPath: [] }
+            : undefined;
           if (id === Startup) {
-            if (!ranStartup) run(id);
+            if (!ranStartup) run(id, recording);
           } else if (id === FixedUpdate) {
             if (edit) continue;
             fixed.accumulator += dt;
@@ -366,16 +405,36 @@ export function createApp(options: AppOptions): App {
               if (n === fixed.maxSteps) fixed.accumulator %= fixed.step;
               else {
                 fixed.accumulator -= fixed.step;
-                run(id);
+                if (recording) recording.iteration = n;
+                run(id, recording);
               }
             }
             time.dt = dt;
-          } else run(id);
-          if (now) scheduleMs[id] = now() - start;
+          } else run(id, recording);
+          if (now) {
+            const wallMs = now() - start;
+            scheduleMs[id] = wallMs;
+            if (frame && recording) {
+              const { workMs, criticalPathMs, criticalPath } = recording;
+              frame.schedules.push({
+                schedule: id,
+                wallMs,
+                workMs,
+                concurrency: wallMs > 0 ? workMs / wallMs : 0,
+                criticalPathMs,
+                criticalPath,
+              });
+            }
+          }
         }
         world.messages.endStep();
         ranStartup = true;
         if (!edit) time.frame += 1;
+        if (frame) profile = frame;
+      } catch (error) {
+        scheduleMs = previousScheduleMs;
+        systemMs = previousSystemMs;
+        throw error;
       } finally {
         stepping = false;
       }

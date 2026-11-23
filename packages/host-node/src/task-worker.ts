@@ -7,10 +7,13 @@ const port: unknown = workerData;
 if (!(port instanceof MessagePort)) {
   throw new Error("The Task Pool Worker entry must run in a worker thread given its port.");
 }
-const died = serveTaskWorker({
-  postMessage: (message) => port.postMessage(message),
-  onMessage: (listener) => port.on("message", listener),
-});
+const died = serveTaskWorker(
+  {
+    postMessage: (message) => port.postMessage(message),
+    onMessage: (listener) => port.on("message", listener),
+  },
+  performance,
+);
 
 let uncaught: string | undefined;
 // Node ends a worker thread on an error nothing catches; the App Thread logs it.
