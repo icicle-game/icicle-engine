@@ -109,10 +109,12 @@ const TextThumbnailer = definePlugin({
     }),
 });
 
+/** Serves the App with its Steps run by the test (`driven` false) or in real time. */
 async function browse(
   files: Record<string, string>,
   importers: (typeof upper)[] = [],
   plugins: AnyPlugin[] = [],
+  driven = true,
 ) {
   const game = definePlugin({
     name: "game",
@@ -126,18 +128,25 @@ async function browse(
   });
   const app = createApp({ plugins: [InspectionPlugin, game, ...plugins] });
   await app.start();
-  drive(app, (step) => setTimeout(() => step(performance.now()), 1));
-  stops.push(() => stopDriver(app));
+  if (driven) {
+    drive(app, (step) => setTimeout(() => step(performance.now()), 1));
+    stops.push(() => stopDriver(app));
+  }
   // The Editor's one connection: asset.changes notifications reach the browser, as in the panel.
-  const client = createInspectionClient(
-    serveInspection(app, {
-      notify: (message) => browser.changed(JSON.parse(message).params.result.events),
-    }),
-  );
+  const send = serveInspection(app, {
+    notify: (message) => browser.changed(JSON.parse(message).params.result.events),
+  });
+  /** The calls answered with an error. */
+  const failed: string[] = [];
+  const client = createInspectionClient(async (message) => {
+    const answer = await send(message);
+    if (answer !== undefined && JSON.parse(answer).error) failed.push(answer);
+    return answer;
+  });
   const browser = assetBrowser(client);
   await client.call("rpc.subscribe", { method: "asset.changes" });
   await browser.load();
-  return { app, client, browser };
+  return { app, client, browser, failed };
 }
 
 test("the asset browser lists the source files, not their Import Settings files", async () => {
@@ -286,4 +295,33 @@ test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requ
   );
   await client.call("asset.reload", { ref: "game.text:a.txt" });
   await expect.poll(() => browser.thumbnails.value.get("a.txt")).toBe("data:image/png;base64,CD");
+});
+
+test("a Thumbnail drawn as an Import Setting changes waits for the reload to take effect, so no call fails", async () => {
+  const { app, browser, failed } = await browse(
+    { "a.txt": "ab" },
+    [],
+    [Thumbnails, TextThumbnailer],
+    false,
+  );
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  const step = async () => {
+    await store.settled();
+    app.step(0);
+  };
+  await expect.poll(() => store.refs()).toEqual(["game.text:a.txt"]);
+  await browser.select("a.txt");
+  // The load takes effect, the browser hears it, and the Import Setting changes as it draws.
+  await step();
+  let configured = false;
+  const configuring = browser.configure({ suffix: "!" }).then(() => {
+    configured = true;
+  });
+  while (!configured) {
+    await step();
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  await configuring;
+  await expect.poll(() => browser.thumbnails.value.get("a.txt")).toBe("data:image/png;base64,AB!");
+  expect(failed).toEqual([]);
 });
