@@ -14,6 +14,7 @@ export {
   Joint,
   MorphWeights,
   Skeleton,
+  SkinnedMesh,
   targetId,
 } from "./animation.ts";
 export { type App, type AppMode, type AppOptions, createApp, type RegistryReport } from "./app.ts";

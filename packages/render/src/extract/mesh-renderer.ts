@@ -1,4 +1,5 @@
 import {
+  AnimationPlugin,
   AssetEvent,
   added,
   asset,
@@ -22,7 +23,6 @@ import {
   type System,
   system,
   Transform,
-  TransformPlugin,
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
@@ -148,7 +148,7 @@ const extractMeshRenderers: System = system(
 /** MeshRenderer and the Extract System that keeps the Instance Pool in step with it. */
 export const MeshRendererPlugin: Plugin = definePlugin({
   name: "icicle.meshRenderer",
-  requires: [TransformPlugin, RenderAssetsPlugin],
+  requires: [AnimationPlugin, RenderAssetsPlugin],
   build(app) {
     app
       .add(ComponentKind, MeshRenderer)
