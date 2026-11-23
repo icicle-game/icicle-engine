@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { writeWhole } from "./file-asset-source.ts";
 import { decodePng, encodePng, type RgbaImage } from "./png.ts";
 
 /** How far a screenshot may stray from its Golden Image. */
@@ -87,7 +88,7 @@ export async function expectGolden(
   const beside = (suffix: string) => golden.replace(/(\.png)?$/, `.${suffix}.png`);
   const write = async (path: string, image: RgbaImage) => {
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, encodePng(image));
+    await writeWhole(path, encodePng(image));
     return path;
   };
   if (process.env.ICICLE_UPDATE_GOLDEN === "1") {
