@@ -67,11 +67,15 @@ function goWrong(kind: Kind, where: string): void {
   }
 }
 
-const onApp = system("faults.app", { q: query([read(AppFault)]), cmd: commands() }, ({ q, cmd }) =>
-  q.forEach((f, e) => {
-    cmd.despawn(e);
-    goWrong(f.kind as Kind, "the App Thread");
-  }),
+const onApp = system(
+  "faults.app",
+  { q: query([read(AppFault)]), cmd: commands() },
+  ({ q, cmd }) =>
+    q.forEach((f, e) => {
+      cmd.despawn(e);
+      goWrong(f.kind as Kind, "the App Thread");
+    }),
+  { pinned: true },
 );
 
 const onTask = system(
@@ -101,14 +105,23 @@ const slow = system(
     }),
 );
 
-/** Goes wrong on demand: spawn an Entity with `AppFault` or `TaskFault` and step. */
+/**
+ * Goes wrong on demand: spawn an Entity with `AppFault` or `TaskFault` and step. Only `faults.task`
+ * runs on the Task Pool, so it is the System that meets a dying Worker.
+ */
 export const FaultsPlugin: Plugin = definePlugin({
   name: "faults",
   build: (app) =>
     void app
       .add(ComponentKind, AppFault)
       .add(ComponentKind, TaskFault)
-      .add(ComponentKind, SlowFault)
-      .add(ResourceKind, Slowed)
-      .addSystems(Update, [onApp, slow, onTask]),
+      .addSystems(Update, [onApp, onTask]),
+});
+
+/** Adds `faults.slow`, after the faults' Systems. */
+export const SlowFaultsPlugin: Plugin = definePlugin({
+  name: "faults.slow",
+  requires: [FaultsPlugin],
+  build: (app) =>
+    void app.add(ComponentKind, SlowFault).add(ResourceKind, Slowed).addSystems(Update, [slow]),
 });

@@ -223,7 +223,6 @@ class Run implements SystemRun {
     }
     this.state = "started";
     world.tick = this.tick;
-    if (this.tick % CLAMP_EVERY === 0) clampTicks(world);
     if (this.access.exclusive) this.owner.sync();
     this.slices = this.params.begin();
     const { now } = this.owner.options;
@@ -332,6 +331,10 @@ class Schedule implements ScheduleRun {
     // Anything may have changed the World since the last Schedule Run.
     this.shape.structure++;
     this.base = this.world.tick;
+    // Never while System Runs run: its ticks, the end's included, reach the next boundary.
+    if ((this.base % CLAMP_EVERY) + this.systems.length + 1 >= CLAMP_EVERY) {
+      clampTicks(this.world, (this.base + 1) >>> 0);
+    }
     this.systems.forEach((r, i) => {
       r.tick = (this.base + i + 1) >>> 0;
       r.state = "ready";
@@ -355,7 +358,6 @@ class Schedule implements ScheduleRun {
     }
     // Commands, and writes until the next System Run, get a tick newer than every System's last run.
     this.world.tick = (this.base + this.systems.length + 1) >>> 0;
-    if (this.world.tick % CLAMP_EVERY === 0) clampTicks(this.world);
     this.sync();
     this.flushLogs();
     this.ended++;
@@ -571,17 +573,70 @@ export function createScheduleRuns(
   };
 }
 
-/** The built-in Executors: System Runs in linear order, each sliced, unpinned one's Slices on `pool` when given. */
+/**
+ * The built-in Executors. Without `pool`, System Runs in linear order. With it, a System Run is
+ * ready once its conflicting predecessors finished, and ready ones go earliest position first:
+ * unpinned sliced ones to `pool` as one task per Worker, unpinned unsliced ones to an idle Worker,
+ * Pinned ones here; an unsliced one runs here when no Worker is idle and no Pinned one is ready.
+ */
 export function builtInExecutor(ctx: ExecutorContext, pool?: TaskPoolRunner): Executor {
   return {
     kind: pool ? "parallel" : "single",
     run(schedule) {
       const s = ctx.begin(schedule);
-      for (const r of s.systems) {
-        const slices = r.start();
-        if (pool && slices > 0 && !r.access.pinned) pool.run(r);
-        else r.runSlices(0, slices);
+      if (!pool) {
+        for (const r of s.systems) r.run();
+        s.end();
+        return;
+      }
+      const { systems } = s;
+      const waiting = systems.map((r) => r.after.length);
+      const next: number[][] = systems.map(() => []);
+      systems.forEach((r, i) => {
+        for (const j of r.after) next[j]?.push(i);
+      });
+      /** Indices in `systems`, ascending. */
+      let ready = systems.flatMap((_, i) => (waiting[i] === 0 ? [i] : []));
+      let finished = 0;
+      const finish = (r: SystemRun) => {
         r.finish();
+        finished++;
+        for (const i of next[systems.indexOf(r)] ?? []) {
+          if (--(waiting[i] as number) === 0) ready.push(i);
+        }
+        ready.sort((a, b) => a - b);
+      };
+      while (finished < systems.length) {
+        for (const r of pool.completed(false)) finish(r);
+        const held: number[] = [];
+        const empty: SystemRun[] = [];
+        // Enough tasks to keep every Worker busy, and no more: each costs the App Thread a round trip.
+        const sliced = ready.filter((i) => systems[i]?.sliced && !systems[i]?.access.pinned).length;
+        const tasks = Math.ceil(pool.workers / Math.max(1, sliced));
+        for (const i of ready) {
+          const r = systems[i] as SystemRun;
+          if (r.access.pinned || (!r.sliced && pool.idle === 0)) {
+            held.push(i);
+            continue;
+          }
+          const slices = r.start();
+          if (!r.sliced) pool.submit(r);
+          else if (slices === 0) empty.push(r);
+          for (let k = 0; slices > 0 && k < tasks; k++) {
+            const [from, to] = [k, k + 1].map((w) => Math.floor((w * slices) / tasks));
+            pool.submit(r, from, to);
+          }
+        }
+        ready = held;
+        for (const r of empty) finish(r);
+        if (empty.length > 0) continue;
+        const here = ready.find((i) => systems[i]?.access.pinned) ?? ready[0];
+        if (here !== undefined) {
+          ready = ready.filter((i) => i !== here);
+          const r = systems[here] as SystemRun;
+          r.runSlices(0, r.start());
+          finish(r);
+        } else for (const r of pool.completed(true)) finish(r);
       }
       s.end();
     },
@@ -590,13 +645,16 @@ export function builtInExecutor(ctx: ExecutorContext, pool?: TaskPoolRunner): Ex
   };
 }
 
-/** Moves change ticks older than MAX_TICK_AGE up to that age, so a wrapped comparison never sees them as new. */
-function clampTicks(world: WorldData): void {
-  const oldest = (world.tick - MAX_TICK_AGE) >>> 0;
+/**
+ * Moves change ticks older than MAX_TICK_AGE before `tick` up to that age, so a wrapped comparison
+ * never sees them as new; `tick` is the earliest a System Run compares them at.
+ */
+function clampTicks(world: WorldData, tick: number): void {
+  const oldest = (tick - MAX_TICK_AGE) >>> 0;
   for (const archetype of world.archetypes) {
     for (const chunk of archetype.chunks) {
       chunk.ticks.forEach((t, slot) => {
-        if ((world.tick - t) >>> 0 > MAX_TICK_AGE) chunk.ticks[slot] = oldest;
+        if ((tick - t) >>> 0 > MAX_TICK_AGE) chunk.ticks[slot] = oldest;
       });
     }
   }

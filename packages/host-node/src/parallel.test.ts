@@ -332,7 +332,8 @@ test("a Task Pool Worker that dies after finishing its slices fails only the nex
       };
     },
   };
-  const app = createApp({ plugins: [faults], host, workers: 1 });
+  // Only faults.task goes to the Task Pool, so the Worker's one task in the first Step is its.
+  const app = createApp({ plugins: [faults], host, executor: pooled, workers: 1 });
   await app.start();
   try {
     const fault = app.world.spawn([TaskFault, { kind: FaultKind.nothing }]);
@@ -363,7 +364,8 @@ test("a Task Pool Worker terminated without running its exit handlers fails the 
     spawned.push(worker);
     return worker;
   };
-  const app = createApp({ plugins: [faults], host, workers: 1 });
+  // Only faults.task goes to the Task Pool.
+  const app = createApp({ plugins: [faults], host, executor: pooled, workers: 1 });
   await app.start();
   try {
     // Its thread stops some time after this returns, and may finish a Step's task before then:
@@ -766,7 +768,7 @@ test("a Task Pool Worker whose thread exits during one of two tasks out fails th
 }, async () => {
   const faults = await importPlugin({
     module: new URL("./fixtures/faults.ts", import.meta.url).href,
-    export: "FaultsPlugin",
+    export: "SlowFaultsPlugin",
   });
   const app = createApp({
     plugins: [faults],
@@ -778,8 +780,7 @@ test("a Task Pool Worker whose thread exits during one of two tasks out fails th
   try {
     app.world.spawn([TaskFault, { kind: FaultKind.exit }]);
     app.world.spawn([SlowFault]);
-    // In linear order faults.app takes Worker 1 and faults.slow Worker 2; faults.task waits for
-    // Worker 1, so it starts after faults.slow did.
+    // faults.app is Pinned; in linear order faults.task takes Worker 1 and faults.slow Worker 2.
     expect(() => app.step(1 / 60)).toThrow(
       'System "faults.task" failed: Task Pool Worker 1 died: its thread exited with code 1',
     );

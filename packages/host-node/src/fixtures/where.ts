@@ -14,6 +14,8 @@ import {
   read,
   resMut,
   resource,
+  SceneId,
+  Startup,
   system,
   Update,
   u32,
@@ -61,6 +63,16 @@ const whole = system("where.whole", { at: resMut(Whole) }, ({ at }) => {
   at.thread = threadId;
 });
 
+/** The thread `where.named` ran on. */
+export const Named: Resource<{ thread: Field<number> }> = resource("where.Named", 1, {
+  thread: u32,
+});
+/** Not sliced: spawns an Entity named "named" through Commands. */
+const named = system("where.named", { at: resMut(Named), cmd: commands() }, ({ at, cmd }) => {
+  at.thread = threadId;
+  cmd.spawn([SceneId, "named"]);
+});
+
 /** Records where each Slice of `where.record` ran and, through `where.last`, which Slice's Commands replayed last; `where.pinned` is Pinned and `where.whole`, not sliced, records where it ran. */
 export const WherePlugin: Plugin = definePlugin({
   name: "where",
@@ -69,5 +81,7 @@ export const WherePlugin: Plugin = definePlugin({
       .add(ComponentKind, Where)
       .add(ComponentKind, Last)
       .add(ResourceKind, Whole)
+      .add(ResourceKind, Named)
+      .addSystems(Startup, [named])
       .addSystems(Update, [record, pinned, whole, last]),
 });
