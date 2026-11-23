@@ -2,7 +2,8 @@
  * Writes the showcase's binary assets: `models/props.glb` (a unit box and a sphere with PBR
  * materials), `models/mascot.glb` (a two-sphere figure with VRM MToon materials),
  * `models/dancer.glb` (a toon figure skinned to two Joints, with a Morph Target and two Animation
- * Clips) and `textures/badge.png`. Every byte comes from this script, so the files are ours to redistribute.
+ * Clips) and `textures/badge.png`. Every byte comes from this script, so the files are ours to
+ * redistribute.
  *
  * Run from anywhere: `node examples/showcase/scripts/generate-assets.ts`.
  */
@@ -164,9 +165,9 @@ async function mascot(): Promise<Uint8Array> {
 
 /**
  * A toon figure, body and head, skinned to Hips and Spine Joints: the body bends at the waist and
- * the head follows the Spine. Its Morph Target "Squash" flattens the head onto its base. Clip "Sway" leans the
- * Spine 25° each way and squashes the head at each lean; Clip "Hop" lifts the Hips 0.35 m, landing
- * squashed.
+ * the head follows the Spine. Its Morph Target "Squash" flattens the head onto its base. Clip
+ * "Sway" leans the Spine 25° each way and squashes the head at each lean; Clip "Hop" lifts the
+ * Hips 0.35 m, landing squashed.
  */
 async function dancer(): Promise<Uint8Array> {
   const doc = new Document();
