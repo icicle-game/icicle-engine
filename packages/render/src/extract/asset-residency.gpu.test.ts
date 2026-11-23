@@ -5,12 +5,21 @@ import {
   createApp,
   definePlugin,
   type Host,
+  type JsonObject,
   memoryAssetSource,
   type PluginRef,
+  ResourceKind,
+  resource,
   SystemKind,
+  system,
   Transform,
+  Update,
+  u32,
   vec3f,
+  world,
+  worldHash,
 } from "@icicle-engine/core";
+import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { param, texture } from "../materials/material-schema.ts";
 import { MaterialTable } from "../materials/material-table.ts";
@@ -18,8 +27,10 @@ import { defineShadingModel, ShadingModelKind } from "../materials/shading-model
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { readInstances } from "../test/decode.ts";
+import { sampleAll } from "../test/sample-textures.ts";
 import { encodeBakedTexture } from "../textures/baked-texture.ts";
-import type { TextureTableEntry } from "../textures/texture-table.ts";
+import { TexturePages } from "../textures/texture-pages.ts";
+import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import {
   AssetResidency,
   AssetResidencyKind,
@@ -102,8 +113,11 @@ const files: Record<string, string | Uint8Array> = {
   }),
 };
 
-/** Starts an App on a GPU Host with `plugins` and a Plugin that serves `files` and adds `models`. */
-async function start(plugins: readonly PluginRef[], models = [flat]) {
+/**
+ * Starts an App on a GPU Host with `plugins` and a Plugin that serves `files` and adds `models`,
+ * with the Residency Budgets `budgets`.
+ */
+async function start(plugins: readonly PluginRef[], models = [flat], budgets: JsonObject = {}) {
   const acme = definePlugin({
     name: "acme.files",
     build(app) {
@@ -114,7 +128,10 @@ async function start(plugins: readonly PluginRef[], models = [flat]) {
   const app = createApp({
     plugins: [...plugins, acme],
     host,
-    configure: { "icicle.render": { width: 8, height: 8 } },
+    configure: {
+      "icicle.render": { width: 8, height: 8 },
+      "icicle.assetResidency": { budgets },
+    },
   });
   await app.start();
   return app;
@@ -223,6 +240,253 @@ test("a Texture loaded after a whole-page one of its Size Tier is released takes
   expect(app.assets.get(sand)).toMatchObject({ group: placed.group, layer: placed.layer });
   expect(pages.groups[placed.group]).toBe(group);
   expect(group.depthOrArrayLayers).toBe(1);
+  await app.dispose();
+});
+
+const red = [255, 0, 0, 255];
+const green = [0, 255, 0, 255];
+const blue = [0, 0, 255, 255];
+
+/** A whole-page sRGB Texture whose mip levels are each one color: level 0 red, level 1 green, the rest blue. */
+function levelColored(size: number): Uint8Array {
+  return encodeBakedTexture({
+    colorSpace: "srgb",
+    usage: "wrap",
+    sampler: "linear-clamp",
+    sourceSize: [size, size],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width: size,
+    height: size,
+    levels: Array.from({ length: Math.log2(size) + 1 }, (_, i) => {
+      const pixel = new Uint8Array([red, green][i] ?? blue);
+      // One u32 per pixel, in the platform's byte order like the pixel's own bytes.
+      const level = new Uint32Array((size >> i) ** 2).fill(
+        new Uint32Array(pixel.buffer)[0] as number,
+      );
+      return new Uint8Array(level.buffer);
+    }),
+  });
+}
+
+test("a whole-page Texture its Size Tier's Residency Budget has no room for is resident one Size Tier down, sampling as its first mip level", async () => {
+  files["near.tex"] = levelColored(2048);
+  files["far.tex"] = levelColored(2048);
+  // One 2048 page with every mip level: 4 × (2048² + 1024² + … + 1²) bytes.
+  const onePage = 22369620;
+  const app = await start([AssetResidencyPlugin], [flat], {
+    "wrap/rgba8unorm-srgb/2048": onePage,
+  });
+  const { session, pages, textures } = app.world.resource(Renderer) as Renderer;
+  const { cursor } = app.log.read();
+  const near = app.assets.load("icicle.texture:near.tex");
+  const far = app.assets.load("icicle.texture:far.tex");
+  await app.assets.settled();
+  app.step(0);
+
+  const at = (ref: string) => [textures.handleOf(ref), 0.5, 0.5] as const;
+  expect(
+    await sampleAll(
+      session,
+      pages,
+      textures,
+      [at("icicle.texture:near.tex"), at("icicle.texture:far.tex")],
+      1,
+    ),
+  ).toEqual([red, green]);
+  // Groups by index: 256, 512, 1024 and 2048 in sRGB then linear, then the atlas.
+  expect(app.assets.get(near)).toMatchObject({ group: 6, layer: 0 });
+  expect(app.assets.get(far)).toMatchObject({ group: 4, layer: 0 });
+  const one = { used: 1, capacity: 1 };
+  // One 1024 page with every mip level: 4 × (1024² + 512² + … + 1²) bytes.
+  const tierDown = 5592404;
+  expect([pages.stats()[4], pages.stats()[6]]).toEqual([
+    {
+      key: "wrap/rgba8unorm-srgb/1024",
+      layers: one,
+      bytes: { used: tierDown, capacity: tierDown },
+    },
+    {
+      key: "wrap/rgba8unorm-srgb/2048",
+      layers: one,
+      bytes: { used: onePage, capacity: onePage, budget: onePage },
+    },
+  ]);
+  expect(pages.groups[6]?.depthOrArrayLayers).toBe(1);
+  expect([app.assets.info(near).state, app.assets.info(far).state]).toEqual(["ready", "ready"]);
+  const warnings = app.log.read({ since: cursor, level: "warn" }).records;
+  const reason = `Texture Page Group wrap/rgba8unorm-srgb/2048 needs ${2 * onePage} bytes, more than its Residency Budget of ${onePage}.`;
+  expect(warnings.map((r) => [r.source, r.msg, r.data])).toEqual([
+    [
+      "icicle.assetResidency",
+      `icicle.texture:far.tex is resident at 1024×1024 instead of 2048×2048: ${reason}`,
+      { ref: "icicle.texture:far.tex", size: 1024, from: 2048, reason },
+    ],
+  ]);
+  await app.dispose();
+});
+
+/** One triangle among 5000 vertices: more than the Geometry Pool starts with room for. */
+const big: BakedMesh = {
+  ...crate,
+  sections: [{ material: "icicle.material:red.material.json", firstCluster: 0, clusterCount: 1 }],
+  clusters: new Uint32Array([0, 0, 3, 1]),
+  clusterBounds: new Float32Array(8),
+  positions: new Float32Array(3 * 5000),
+  normals: new Float32Array(7 * 5000),
+  attributes: new Uint32Array(3 * 5000),
+};
+
+/** How many requested Assets are ready, written into the World each Step. */
+const Ready = resource("acme.Ready", 1, { count: u32 });
+const countReady = system("acme.countReady", { world: world() }, ({ world }) => {
+  const assets = world.resource(AssetsResource) as AssetStore;
+  const count = assets.refs().filter((_, i) => assets.info(i + 1).state === "ready").length;
+  world.insertResource(Ready, { count });
+});
+const CountReady = definePlugin({
+  name: "acme.countReady",
+  build: (app) => void app.add(ResourceKind, Ready).addSystems(Update, [countReady]),
+});
+
+test("an Asset its Residency Budget has no room for is not resident: its Texture samples as magenta, its Mesh draws nothing, and the Asset and World are as without budgets", async () => {
+  files["small.tex"] = levelColored(256);
+  files["big.mesh"] = encodeBakedMesh(big);
+  const run = async (budgets: JsonObject) => {
+    const app = await start([AssetResidencyPlugin, CountReady], [flat], budgets);
+    const { cursor } = app.log.read();
+    const handles = ["icicle.texture:small.tex", "icicle.mesh:big.mesh"].map((ref) =>
+      app.assets.load(ref),
+    );
+    await app.assets.settled();
+    app.step(0);
+    app.step(0);
+    const warnings = app.log.read({ since: cursor, level: "warn" }).records;
+    return { app, handles, warnings };
+  };
+  const tight = await run({ "wrap/rgba8unorm-srgb/256": 0, geometry: 300000 });
+  const { app, handles } = tight;
+  const { session, pages, textures } = app.world.resource(Renderer) as Renderer;
+  const [texture, mesh] = handles as [number, number];
+
+  expect(
+    await sampleAll(
+      session,
+      pages,
+      textures,
+      [[textures.handleOf("icicle.texture:small.tex"), 0.5, 0.5]],
+      1,
+    ),
+  ).toEqual([[255, 0, 255, 255]]);
+  const residency = app.world.resource(AssetResidency) as AssetResidency;
+  expect(residency.mesh(mesh)).toBeUndefined();
+  // Only the 8-word header is in use, of the 4096 vertices, 256 Clusters and 4096 slots and triangle words it starts with.
+  expect(residency.geometry.stats()).toEqual({
+    bytes: { used: 32, capacity: 274464, budget: 300000 },
+  });
+  expect(pages.stats()[0]).toEqual({
+    key: "wrap/rgba8unorm-srgb/256",
+    layers: { used: 0, capacity: 0 },
+    bytes: { used: 0, capacity: 0, budget: 0 },
+  });
+  // The placeholders and the Mesh's Material's texture share one atlas page of 4 × 2048² bytes.
+  expect(pages.stats()[8]).toEqual({
+    key: "atlas/rgba8unorm-srgb/2048",
+    layers: { used: 1, capacity: 1 },
+    bytes: { used: 16777216, capacity: 16777216 },
+  });
+  expect([app.assets.info(texture).state, app.assets.info(mesh).state]).toEqual(["ready", "ready"]);
+  const reasons = [
+    // One 256 page with every mip level.
+    "Texture Page Group wrap/rgba8unorm-srgb/256 needs 349524 bytes, more than its Residency Budget of 0.",
+    // Room for exactly the 5000 vertices, past what the pool started with.
+    "The Geometry Pool needs 325088 bytes, more than its Residency Budget of 300000.",
+  ];
+  expect(tight.warnings.map((r) => [r.source, r.msg, r.data])).toEqual(
+    ["icicle.texture:small.tex", "icicle.mesh:big.mesh"].map((ref, i) => [
+      "icicle.assetResidency",
+      `${ref} is not resident: ${reasons[i]}`,
+      { ref, reason: reasons[i] },
+    ]),
+  );
+
+  const loose = await run({});
+  const looseResidency = loose.app.world.resource(AssetResidency) as AssetResidency;
+  expect(looseResidency.mesh(mesh)).toBeDefined();
+  // The 5000 vertices, one Cluster, 3 slots and 1 triangle word; 8192 vertices once the pool doubles.
+  expect(looseResidency.geometry.stats()).toEqual({ bytes: { used: 280096, capacity: 503840 } });
+  expect(loose.warnings).toEqual([]);
+  expect(worldHash(app.world).hash).toBe(worldHash(loose.app.world).hash);
+  await app.dispose();
+  await loose.app.dispose();
+});
+
+test("a Texture past the device's layer limit is not resident and samples as magenta, rather than throwing out of the Step", async () => {
+  let pages: TexturePages | undefined;
+  let textures: TextureTable | undefined;
+  // Pages of one 4×4 Size Tier, which the device's layer limit fills cheaply, and an atlas for the placeholders.
+  const Small = definePlugin({
+    name: "acme.small",
+    requires: [AssetResidencyPlugin],
+    build(app) {
+      app.replace(AssetResidencyKind, "icicle.assetResidency", {
+        id: "acme.small",
+        create({ session, world }) {
+          pages = new TexturePages(session, {
+            groups: [
+              { format: "rgba8unorm", size: 4, layers: 1 },
+              { format: "rgba8unorm-srgb", size: 8, layers: 1, usage: "atlas" },
+            ],
+            renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+            bindGroup: 0,
+          });
+          textures = new TextureTable(pages.white);
+          const assets = world.resource(AssetsResource) as AssetStore;
+          return createAssetResidency({ session, assets, pages, textures });
+        },
+      });
+    },
+  });
+  const tile = encodeBakedTexture({
+    colorSpace: "linear",
+    usage: "wrap",
+    sampler: "nearest-clamp",
+    sourceSize: [4, 4],
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    width: 4,
+    height: 4,
+    levels: [new Uint8Array(64).fill(255)],
+  });
+  // The App's device has the same limits as any other on this GPU.
+  const probe = await createGpuSession(navigator.gpu);
+  const max = probe.device.limits.maxTextureArrayLayers;
+  probe.device.destroy();
+  const refs = Array.from({ length: max + 1 }, (_, i) => `icicle.texture:tile${i}.tex`);
+  for (const ref of refs) files[ref.slice("icicle.texture:".length)] = tile;
+  const app = await start([Small]);
+  const { session } = app.world.resource(Renderer) as Renderer;
+  expect(session.device.limits.maxTextureArrayLayers).toBe(max);
+  const { cursor } = app.log.read();
+  for (const ref of refs) app.assets.load(ref);
+  await app.assets.settled();
+  app.step(0);
+
+  const last = refs[max] as string;
+  const reason = `Texture Page Group 0 is full: it has ${max} layers, the most the device allows.`;
+  expect(
+    app.log.read({ since: cursor, level: "warn" }).records.map((r) => [r.msg, r.data]),
+  ).toEqual([[`${last} is not resident: ${reason}`, { ref: last, reason }]]);
+  const t = textures as TextureTable;
+  expect(
+    await sampleAll(session, pages as TexturePages, t, [
+      [t.handleOf(refs[0] as string), 0.5, 0.5],
+      [t.handleOf(last), 0.5, 0.5],
+    ]),
+  ).toEqual([
+    [255, 255, 255, 255],
+    [255, 0, 255, 255],
+  ]);
   await app.dispose();
 });
 

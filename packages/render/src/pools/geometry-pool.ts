@@ -55,6 +55,9 @@ const streams: readonly { readonly counter: Counter; readonly words: number }[] 
   { counter: "triangleWords", words: 1 }, // Cluster triangles, four bytes a word
 ];
 const headerWords = 8;
+/** The pool's size in words with room for `capacity` of each counter. */
+const wordsFor = (capacity: Record<Counter, number>): number =>
+  streams.reduce((words, s) => words + s.words * capacity[s.counter], headerWords);
 const noOutlineNormal = 0x80008000;
 const firstCapacity: Record<Counter, number> = {
   vertices: 4096,
@@ -176,15 +179,31 @@ export class GeometryPool {
   #capacity: Record<Counter, number> = { vertices: 0, clusters: 0, slots: 0, triangleWords: 0 };
   #bases: number[] = [];
   #buffer!: GPUBuffer;
+  #budget: number | undefined;
 
-  constructor(session: GpuSession) {
+  /**
+   * `budget` is the pool's Residency Budget in bytes: it never grows past it, and a Mesh that would
+   * make it throws from `add`. The buffer it starts with is made regardless.
+   */
+  constructor(session: GpuSession, { budget }: { readonly budget?: number | undefined } = {}) {
     this.#session = session;
     this.#grow(firstCapacity);
+    this.#budget = budget;
   }
 
   /** Replaced by a bigger buffer when a Mesh does not fit. */
   get buffer(): GPUBuffer {
     return this.#buffer;
+  }
+
+  /** The pool's bytes: those its header and resident Meshes take, those made, and its Residency Budget when it has one. */
+  stats(): {
+    readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
+  } {
+    const live = { ...this.#used };
+    for (const c of counters) for (const r of this.#free[c]) live[c] -= r.count;
+    const bytes = { used: 4 * wordsFor(live), capacity: 4 * wordsFor(this.#capacity) };
+    return { bytes: this.#budget === undefined ? bytes : { ...bytes, budget: this.#budget } };
   }
 
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
@@ -220,7 +239,13 @@ export class GeometryPool {
         grow = true;
       }
     }
-    if (grow) this.#grow(capacity);
+    if (grow) {
+      // Without room in the budget to double, it grows just enough.
+      if (this.#budget !== undefined && 4 * wordsFor(capacity) > this.#budget) {
+        for (const c of counters) capacity[c] = Math.max(this.#capacity[c], top[c]);
+      }
+      this.#grow(capacity);
+    }
     const at = {} as Record<Counter, number>;
     for (const c of counters) {
       const range = this.#free[c][fit[c]];
@@ -310,6 +335,11 @@ export class GeometryPool {
     if (4 * words > max) {
       throw new RangeError(
         `The Geometry Pool needs ${4 * words} bytes, more than the ${max} a storage binding allows.`,
+      );
+    }
+    if (this.#budget !== undefined && 4 * words > this.#budget) {
+      throw new RangeError(
+        `The Geometry Pool needs ${4 * words} bytes, more than its Residency Budget of ${this.#budget}.`,
       );
     }
     const buffer = this.#session.createBuffer({

@@ -1,6 +1,7 @@
-import { createGpuSession, type GpuSession } from "@icicle-engine/gpu";
+import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import { sampleAll } from "../test/sample-textures.ts";
 import type { BakedTexture, TextureUsage } from "./baked-texture.ts";
 import { TexturePages } from "./texture-pages.ts";
 import { type SamplerKind, TextureTable } from "./texture-table.ts";
@@ -29,89 +30,6 @@ function baked(
     height,
     levels: [data],
   };
-}
-
-/** Samples `[handle, u, v]` with zero gradients in a compute shader and reads the colors back as bytes. */
-async function sampleAll(
-  session: GpuSession,
-  pages: TexturePages,
-  table: TextureTable,
-  samples: readonly (readonly [number, number, number])[],
-): Promise<number[][]> {
-  const libraries = new ShaderLibraries();
-  libraries.register(pages.library);
-  libraries.register({
-    name: "acme_test",
-    edition: "2026_pre",
-    modules: {
-      "./main.wesl": /* wgsl */ `
-import icicle_texture::sample;
-
-struct Sample { handle: u32, uv: vec2f }
-
-@group(1) @binding(0) var<storage, read> samples: array<Sample>;
-@group(1) @binding(1) var<storage, read_write> out: array<vec4f>;
-
-@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
-  let s = samples[id.x];
-  out[id.x] = sample(s.handle, s.uv, vec2f(0.0), vec2f(0.0));
-}
-`,
-    },
-  });
-  const { device } = session;
-  const pipeline = await device.createComputePipelineAsync({
-    layout: "auto",
-    compute: {
-      module: device.createShaderModule({
-        code: libraries.link({ root: "acme_test::main", tier: session.tier }).code,
-      }),
-    },
-  });
-
-  const input = new ArrayBuffer(16 * samples.length);
-  samples.forEach(([handle, u, v], i) => {
-    new Uint32Array(input, 16 * i, 1).set([handle]);
-    new Float32Array(input, 16 * i + 8, 2).set([u, v]);
-  });
-  const inputBuffer = device.createBuffer({
-    size: input.byteLength,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(inputBuffer, 0, input);
-  const size = 16 * samples.length;
-  const out = device.createBuffer({
-    size,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
-  });
-  const readback = device.createBuffer({
-    size,
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-  });
-
-  const encoder = device.createCommandEncoder();
-  const pass = encoder.beginComputePass();
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(0, pages.bindGroup(pipeline.getBindGroupLayout(0), table.upload(session)));
-  pass.setBindGroup(
-    1,
-    device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(1),
-      entries: [
-        { binding: 0, resource: { buffer: inputBuffer } },
-        { binding: 1, resource: { buffer: out } },
-      ],
-    }),
-  );
-  pass.dispatchWorkgroups(samples.length);
-  pass.end();
-  encoder.copyBufferToBuffer(out, 0, readback, 0, size);
-  device.queue.submit([encoder.finish()]);
-  await readback.mapAsync(GPUMapMode.READ);
-  const colors = Array.from(new Float32Array(readback.getMappedRange()), (c) =>
-    Math.round(255 * c),
-  );
-  return samples.map((_, i) => colors.slice(4 * i, 4 * i + 4));
 }
 
 test("a Texture Handle with a UV rectangle samples only that region of its page", async () => {
@@ -296,6 +214,25 @@ test("a page group at the device's layer limit throws instead of growing", async
   expect(() => pages.add(white)).toThrow(
     `Texture Page Group 0 is full: it has ${max} layers, the most the device allows.`,
   );
+  session.device.destroy();
+});
+
+test("a page group grows only as far as its Residency Budget holds, then throws instead of growing", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pages = new TexturePages(session, {
+    groups: [{ format: "rgba8unorm", size: 4, layers: 1 }],
+    renderTargets: { ...group, layers: 1 },
+    bindGroup: 0,
+  });
+  // A 4×4 page with its 2×2 and 1×1 mip levels takes 84 bytes, so 300 holds 3 layers.
+  pages.budgets = { "wrap/rgba8unorm/4": 300 };
+  const white = baked("wrap", "nearest-clamp", [4, 4], () => [255, 255, 255, 255]);
+  for (let i = 0; i < 3; i++) pages.add(white);
+  expect(pages.groups[0]?.depthOrArrayLayers).toBe(3);
+  expect(() => pages.add(white)).toThrow(
+    "Texture Page Group wrap/rgba8unorm/4 needs 336 bytes, more than its Residency Budget of 300.",
+  );
+  expect(pages.groups[0]?.depthOrArrayLayers).toBe(3);
   session.device.destroy();
 });
 

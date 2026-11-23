@@ -1,4 +1,5 @@
 import {
+  AppBuildError,
   AssetEvent,
   type AssetHandle,
   type AssetStore,
@@ -9,13 +10,16 @@ import {
   type Entry,
   Extract,
   type Kind,
+  type Logger,
   logger,
   type ObjectResource,
   objectResource,
   type Plugin,
   ResourceKind,
   readMessages,
+  type Schema,
   type System,
+  schema,
   system,
   world,
 } from "@icicle-engine/core";
@@ -26,7 +30,11 @@ import type { BakedMesh } from "../pools/baked-mesh.ts";
 import { type GeometryMesh, GeometryPool } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
-import type { TexturePages } from "../textures/texture-pages.ts";
+import {
+  defaultTexturePageGroups,
+  type TexturePages,
+  texturePageGroupKey,
+} from "../textures/texture-pages.ts";
 import type { TextureTable, TextureTableEntry } from "../textures/texture-table.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 import type { MeshExtractTarget, ResolvedMesh } from "./mesh-renderer.ts";
@@ -57,9 +65,13 @@ export interface AssetResidency {
   addMaterialTable(table: MaterialTable): (material: AssetHandle) => number | undefined;
   /**
    * Makes resident the Assets that took effect this Step, in request order; a released one gives
-   * back what it held.
+   * back what it held. One with no room within the device's limits and the Residency Budgets is
+   * resident a Size Tier down or not at all, writing a `warn` to `log`; the Asset stays as it is.
    */
-  apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void;
+  apply(
+    events: readonly { readonly asset: AssetHandle; readonly event: string }[],
+    log?: Logger,
+  ): void;
 }
 
 export const AssetResidency: ObjectResource<AssetResidency> = objectResource<AssetResidency>(
@@ -74,6 +86,8 @@ export interface AssetResidencyOptions {
   readonly pages: TexturePages;
   /** Textures are placed in it by reference string; give it `pages.white` for those not placed yet. */
   readonly textures: TextureTable;
+  /** Residency Budgets in bytes: each Texture Page Group's by its `texturePageGroupKey`, the Geometry Pool's as `geometry`. */
+  readonly budgets?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -97,7 +111,8 @@ class Residency implements AssetResidency {
 
   constructor(options: AssetResidencyOptions) {
     this.#options = options;
-    this.geometry = new GeometryPool(options.session);
+    this.geometry = new GeometryPool(options.session, { budget: options.budgets?.geometry });
+    if (options.budgets) options.pages.budgets = options.budgets;
   }
 
   mesh(mesh: AssetHandle): ResidentMesh | undefined {
@@ -116,7 +131,10 @@ class Residency implements AssetResidency {
     return (material) => slots.get(material);
   }
 
-  apply(events: readonly { readonly asset: AssetHandle; readonly event: string }[]): void {
+  apply(
+    events: readonly { readonly asset: AssetHandle; readonly event: string }[],
+    log?: Logger,
+  ): void {
     const { assets, pages, textures } = this.#options;
     for (const { asset, event } of events) {
       const { ref } = assets.info(asset);
@@ -133,7 +151,36 @@ class Residency implements AssetResidency {
             textures.place(ref, released ? pages.white : pages.magenta);
             break;
           }
-          const entry = pages.add(data as BakedTexture);
+          const baked = data as BakedTexture;
+          let placed = baked;
+          let entry: TextureTableEntry | undefined;
+          let reason = "";
+          // A whole-page Texture that does not fit drops its first mip level, one Size Tier down, until it fits.
+          for (;;) {
+            try {
+              entry = pages.add(placed);
+              break;
+            } catch (error) {
+              if (!(error instanceof RangeError)) throw error;
+              reason ||= error.message;
+              if (placed.usage !== "wrap" || placed.levels.length < 2) break;
+              const [width, height] = [placed.width >> 1, placed.height >> 1];
+              placed = { ...placed, width, height, levels: placed.levels.slice(1) };
+            }
+          }
+          if (!entry) {
+            // The Asset stays ready; only the GPU has no room for it.
+            textures.place(ref, pages.magenta);
+            log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+            break;
+          }
+          if (placed !== baked) {
+            const [size, from] = [placed.width, baked.width];
+            log?.warn(
+              `${ref} is resident at ${size}×${size} instead of ${from}×${from}: ${reason}`,
+              { ref, size, from, reason },
+            );
+          }
           textures.place(ref, entry);
           this.#textures.set(asset, entry);
           assets.replace(asset, entry);
@@ -145,7 +192,16 @@ class Residency implements AssetResidency {
           this.#meshes.delete(asset);
           if (failed) break;
           const baked = data as BakedMesh;
-          const mesh = this.geometry.add(baked);
+          let mesh: GeometryMesh;
+          try {
+            mesh = this.geometry.add(baked);
+          } catch (error) {
+            if (!(error instanceof RangeError)) throw error;
+            // The Asset stays ready; only the GPU has no room for it, so its Entities draw nothing.
+            const reason = error.message;
+            log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+            break;
+          }
           // Already requested by the Mesh's decode, so these only look the Handles up.
           const defaults = baked.sections.map((s) => assets.load(s.material));
           this.#meshes.set(asset, { mesh, materials: defaults });
@@ -252,7 +308,7 @@ const applyAssets: System = system(
         log.warn(`${ref} was released while it still has ${who}.`, { ref, referrers: count });
       }
     }
-    world.resource(AssetResidency)?.apply(events);
+    world.resource(AssetResidency)?.apply(events, log);
   },
 );
 
@@ -300,39 +356,82 @@ async function restore(assets: AssetStore, residency: AssetResidency): Promise<v
 }
 
 /**
+ * `budgets`: the Residency Budget in bytes of each Texture Page Group, by its key like
+ * `wrap/rgba8unorm-srgb/2048`, and of the Geometry Pool, `geometry`; none by default.
+ */
+export type AssetResidencyConfig = { readonly budgets: Readonly<Record<string, number>> };
+
+const bytes: Schema<number> = schema.raw({ type: "integer", minimum: 0 }, (v, path) =>
+  Number.isSafeInteger(v) && (v as number) >= 0
+    ? undefined
+    : { path, message: "must be a whole number of bytes >= 0" },
+);
+const configSchema = schema.object({
+  budgets: schema.object(
+    Object.fromEntries(
+      [...defaultTexturePageGroups.map(texturePageGroupKey), "geometry"].map((key) => [
+        key,
+        schema.optional(bytes),
+      ]),
+    ),
+  ),
+});
+
+/**
  * The AssetResidency Resource every Render Path draws from, made at start by the entry
  * `icicle.assetResidency`, and the Extract System `icicle.assetResidency` that applies each Step's
  * Asset loads and releases to it, logging a warning for each Asset released while something refers
  * to it; Systems that read it order themselves after that one.
  */
-export const AssetResidencyPlugin: Plugin = definePlugin({
-  name: "icicle.assetResidency",
-  requires: [RenderPlugin, RenderAssetsPlugin],
-  build(app) {
-    app
-      .add(ResourceKind, AssetResidency)
-      .add(AssetResidencyKind, {
-        id: "icicle.assetResidency",
-        create: ({ session, world }) => {
-          const { pages, textures } = world.resource(Renderer) as Renderer;
-          const assets = world.resource(AssetsResource) as AssetStore;
-          return createAssetResidency({ session, assets, pages, textures });
-        },
-      })
-      .addSystems(Extract, [applyAssets]);
-  },
-  async start({ world, registry }) {
-    const renderer = world.resource(Renderer);
-    if (!renderer) return;
-    // The Plugin added it, so it is there, perhaps replaced.
-    const [{ value }] = registry
-      .entries(AssetResidencyKind)
-      .filter((e) => e.id === "icicle.assetResidency") as [Entry<AssetResidencyFactory>];
-    const assets = world.resource(AssetsResource) as AssetStore;
-    await renderer.onSession(async ({ session }) => {
-      const residency = value.create({ session, world });
-      await restore(assets, residency);
-      world.insertResource(AssetResidency, residency);
-    });
-  },
-});
+export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
+  definePlugin<AssetResidencyConfig>({
+    name: "icicle.assetResidency",
+    requires: [RenderPlugin, RenderAssetsPlugin],
+    defaults: { budgets: {} },
+    build(app, config) {
+      const problem = configSchema.check(config, "");
+      if (problem) {
+        const name = "icicle.assetResidency";
+        throw new AppBuildError([
+          {
+            code: "plugin/config-invalid",
+            kind: "plugin",
+            id: name,
+            plugins: [name],
+            message: `Config of Plugin "${name}" is invalid: ${problem.path} ${problem.message}.`,
+          },
+        ]);
+      }
+      app
+        .add(ResourceKind, AssetResidency)
+        .add(AssetResidencyKind, {
+          id: "icicle.assetResidency",
+          create: ({ session, world }) => {
+            const { pages, textures } = world.resource(Renderer) as Renderer;
+            const assets = world.resource(AssetsResource) as AssetStore;
+            return createAssetResidency({
+              session,
+              assets,
+              pages,
+              textures,
+              budgets: config.budgets,
+            });
+          },
+        })
+        .addSystems(Extract, [applyAssets]);
+    },
+    async start({ world, registry }) {
+      const renderer = world.resource(Renderer);
+      if (!renderer) return;
+      // The Plugin added it, so it is there, perhaps replaced.
+      const [{ value }] = registry
+        .entries(AssetResidencyKind)
+        .filter((e) => e.id === "icicle.assetResidency") as [Entry<AssetResidencyFactory>];
+      const assets = world.resource(AssetsResource) as AssetStore;
+      await renderer.onSession(async ({ session }) => {
+        const residency = value.create({ session, world });
+        await restore(assets, residency);
+        world.insertResource(AssetResidency, residency);
+      });
+    },
+  });
