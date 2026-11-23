@@ -24,6 +24,8 @@ export interface Field<V> {
   readonly of?: Field<unknown>;
   /** The Asset Kind an `asset(kind)` field refers to. */
   readonly asset?: string;
+  /** Set by `animatable`: Animation Clips may drive it. */
+  readonly animatable?: "value" | "rotation";
   /** Type-only: the JS value of this field. */
   readonly value?: V;
 }
@@ -283,9 +285,17 @@ export function zeroReadsAs<V>(base: Field<V>, fallback: NoInfer<V>): Field<V> {
   };
 }
 
-/** `base`, marked in its JSON Schema as a field Animation Clips may drive. */
-export function animatable<V>(base: Field<V>): Field<V> {
-  return { ...base, json: { ...base.json, "x-icicle": { animatable: true } } };
+/**
+ * `base`, marked in its JSON Schema as a field Animation Clips may drive. A `rotation` is a unit
+ * quaternion `[x, y, z, w]`, which Channels slerp and blends renormalize.
+ */
+export function animatable<V>(base: Field<V>, as: "value" | "rotation" = "value"): Field<V> {
+  const meta = { ...(base.json["x-icicle"] as JsonObject), animatable: true };
+  return {
+    ...base,
+    animatable: as,
+    json: { ...base.json, "x-icicle": as === "rotation" ? { ...meta, rotation: true } : meta },
+  };
 }
 
 /** Lays the fields out in order as one WGSL host-shareable struct. */

@@ -99,6 +99,8 @@ export interface AppBuilder {
   order<T extends { readonly id: string }>(kind: Kind<T>, id: string, anchors: Anchors): this;
   /** Adds Systems to a Schedule, each with the same System Sets and anchors. */
   addSystems(schedule: string, systems: readonly System[], placement?: SystemPlacement): this;
+  /** The values of `kind` every Plugin has added so far, in the order they were added. */
+  added<T extends { readonly id: string }>(kind: Kind<T>): readonly T[];
 }
 
 export interface Plugin<C extends JsonObject = JsonObject> {
@@ -111,6 +113,11 @@ export interface Plugin<C extends JsonObject = JsonObject> {
   readonly provides?: string;
   /** Only registers; it has no World and no side effects, so it can run again anywhere. */
   build(app: AppBuilder, config: C): void;
+  /**
+   * Runs like `build`, once every Plugin has built, in Plugin order: it may register entries for
+   * what other Plugins added, such as a System for each Component of some shape.
+   */
+  finish?(app: AppBuilder, config: C): void;
   /** Runs once on the App Thread after the Registry freezes, in Plugin order. */
   start?(ctx: PluginContext, config: C): void | Promise<void>;
   /** Runs in reverse Plugin order. */

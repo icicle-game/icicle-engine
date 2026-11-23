@@ -1,4 +1,5 @@
 import {
+  animatable,
   type Component,
   ComponentKind,
   type ComponentValue,
@@ -38,9 +39,9 @@ export const Transform: Component<{
   "icicle.Transform",
   1,
   {
-    translation: vec3f,
-    rotation: zeroReadsAs(vec4f, [0, 0, 0, 1]),
-    scale: zeroReadsAs(vec3f, [1, 1, 1]),
+    translation: animatable(vec3f),
+    rotation: animatable(zeroReadsAs(vec4f, [0, 0, 0, 1]), "rotation"),
+    scale: animatable(zeroReadsAs(vec3f, [1, 1, 1])),
   },
   { requires: [GlobalTransform] },
 );
