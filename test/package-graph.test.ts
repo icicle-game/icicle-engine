@@ -14,11 +14,12 @@ const allowedEdges: Record<string, readonly string[]> = {
   "host-browser": ["core"],
   "host-node": ["core"],
   cli: ["core", "host-node"],
+  mcp: ["core", "host-node"],
   vite: ["core"],
   editor: ["core"],
   "editor-electron": ["core", "host-browser", "vite", "editor"],
 };
-const examplesMayNotUseAtRuntime = ["host-node", "cli"];
+const examplesMayNotUseAtRuntime = ["host-node", "cli", "mcp"];
 const scope = "@icicle-engine/";
 const root = fileURLToPath(new URL("..", import.meta.url));
 

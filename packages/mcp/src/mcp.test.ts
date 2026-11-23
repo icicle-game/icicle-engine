@@ -1,0 +1,179 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { afterEach, expect, test } from "vitest";
+
+const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
+const project = fileURLToPath(new URL("./test/project", import.meta.url));
+
+let client: Client | undefined;
+afterEach(async () => {
+  await client?.close();
+  client = undefined;
+});
+
+/** Starts `icicle-mcp <project> ...flags` as an MCP client would, and connects to it. */
+async function connect(era: "2026-07-28" | "legacy", ...flags: string[]): Promise<Client> {
+  client = new Client(
+    { name: "test", version: "0.0.0" },
+    era === "legacy" ? {} : { versionNegotiation: { mode: { pin: era } } },
+  );
+  await client.connect(
+    new StdioClientTransport({ command: process.execPath, args: [bin, project, ...flags] }),
+  );
+  return client;
+}
+
+test.each(["2026-07-28", "legacy"] as const)(
+  "on the %s protocol, tools/list has exactly the four meta-tools",
+  async (era) => {
+    const { tools } = await (await connect(era)).listTools();
+    expect(tools.map((t) => [t.name, t.annotations])).toEqual([
+      ["icicle_discover", { readOnlyHint: true, destructiveHint: false }],
+      ["icicle_call", { readOnlyHint: false, destructiveHint: true }],
+      ["icicle_screenshot", { readOnlyHint: true, destructiveHint: false }],
+      ["icicle_run", { readOnlyHint: false, destructiveHint: true }],
+    ]);
+    const schemas = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema]));
+    expect(schemas).toMatchObject({
+      icicle_discover: { type: "object", properties: { method: { type: "string" } } },
+      icicle_call: {
+        type: "object",
+        properties: { method: { type: "string" }, params: { type: "object" } },
+        required: ["method"],
+      },
+      icicle_screenshot: {
+        type: "object",
+        properties: { name: { type: "string" }, path: { type: "string" } },
+      },
+      icicle_run: {
+        type: "object",
+        properties: {
+          script: { type: ["object", "string"] },
+          frames: { type: "integer" },
+          seed: { type: "integer" },
+        },
+        required: ["script"],
+      },
+    });
+  },
+);
+
+/** The JSON of a tool result's text content. */
+// biome-ignore lint/suspicious/noExplicitAny: tool results are untyped JSON.
+const textOf = (result: any): any =>
+  JSON.parse(result.content.find((c: { type: string }) => c.type === "text").text);
+
+test("icicle_discover lists methods with their effects, and describes one by name", async () => {
+  const mcp = await connect("2026-07-28");
+  const discover = (args: Record<string, unknown>) =>
+    mcp.callTool({ name: "icicle_discover", arguments: args });
+  const list = textOf(await discover({}));
+  expect(list).toEqual(
+    expect.arrayContaining([
+      { name: "app.step", summary: expect.any(String), effect: "control" },
+      { name: "render.screenshot", summary: "Writes a solid 2×2 PNG.", effect: "read" },
+      { name: "world.spawn_entity", summary: expect.any(String), effect: "write" },
+    ]),
+  );
+  expect(textOf(await discover({ method: "world.get_components" }))).toMatchObject({
+    name: "world.get_components",
+    params: expect.arrayContaining([expect.objectContaining({ name: "entity", required: true })]),
+    "x-icicle-effect": "read",
+  });
+  const missing = await discover({ method: "world.nope" });
+  expect(missing.isError).toBe(true);
+  expect(textOf(missing)).toMatchObject({ kind: "icicle.unknown_name" });
+});
+
+test("icicle_call spawns an Entity that a Step then counts", async () => {
+  const mcp = await connect("2026-07-28");
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  const spawned = await call("world.spawn_entity", {
+    sceneId: "probe",
+    components: { "game.Counter": { n: 5 } },
+  });
+  expect(spawned.isError).toBeFalsy();
+  expect(textOf(spawned)).toMatchObject({ sceneId: "probe" });
+  await call("app.step", { frames: 2 });
+  const read = await call("world.get_components", { entity: "probe" });
+  expect(textOf(read).components).toMatchObject({ "game.Counter": { n: 7 } });
+});
+
+test("icicle_screenshot returns the PNG as an image and a resource_link to its file", async () => {
+  const mcp = await connect("2026-07-28");
+  const result = await mcp.callTool({ name: "icicle_screenshot", arguments: { name: "probe" } });
+  const file = join(project, ".icicle/out/probe.png");
+  const png = await readFile(file);
+  expect(result.content).toEqual([
+    { type: "image", mimeType: "image/png", data: png.toString("base64") },
+    {
+      type: "resource_link",
+      uri: pathToFileURL(file).href,
+      name: "probe.png",
+      mimeType: "image/png",
+    },
+    { type: "text", text: expect.any(String) },
+  ]);
+  expect(png.subarray(1, 4).toString()).toBe("PNG");
+  expect(result.structuredContent).toMatchObject({ name: "probe", width: 2, height: 2 });
+});
+
+test("icicle_run runs a Run Script file in a fresh App and returns the Run Result", async () => {
+  const mcp = await connect("2026-07-28");
+  const result = await mcp.callTool({
+    name: "icicle_run",
+    arguments: { script: "checks.run.json", seed: 3 },
+  });
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toMatchObject({
+    ok: true,
+    exitCode: 0,
+    seed: 3,
+    frames: 2,
+    worldHash: expect.stringMatching(/^[0-9a-f]{16}$/),
+    expects: [{ index: 1, ok: true }],
+    errors: [],
+  });
+  expect(textOf(result)).toEqual(result.structuredContent);
+  // The run's App is not the running one.
+  const live = await mcp.callTool({
+    name: "icicle_call",
+    arguments: { method: "world.query", params: { with: ["game.Counter"] } },
+  });
+  expect(textOf(live).total).toBe(0);
+});
+
+test("--read-only rejects write and control methods, in calls and in Run Scripts", async () => {
+  const mcp = await connect("2026-07-28", "--read-only");
+  const { tools } = await mcp.listTools();
+  expect(tools.map((t) => [t.name, t.annotations?.readOnlyHint])).toEqual([
+    ["icicle_discover", true],
+    ["icicle_call", true],
+    ["icicle_screenshot", true],
+    ["icicle_run", true],
+  ]);
+  const call = (method: string, params: Record<string, unknown>) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  const spawn = await call("world.spawn_entity", { components: { "game.Counter": {} } });
+  expect(spawn.isError).toBe(true);
+  expect(textOf(spawn)).toMatchObject({ kind: "icicle.forbidden" });
+  const step = await call("app.step", {});
+  expect(step.isError).toBe(true);
+  expect(textOf(step)).toMatchObject({ kind: "icicle.forbidden" });
+  expect((await call("world.query", { with: [] })).isError).toBeFalsy();
+
+  const run = (call: string, params: object) =>
+    mcp.callTool({
+      name: "icicle_run",
+      arguments: { script: { format: "icicle.run@1", steps: [{ frame: 1, call, params }] } },
+    });
+  const write = await run("world.spawn_entity", { components: {} });
+  expect(write.isError).toBe(true);
+  expect(textOf(write)).toMatchObject({ kind: "icicle.forbidden" });
+  const read = await run("world.hash", {});
+  expect(read.structuredContent).toMatchObject({ ok: true, frames: 1 });
+});

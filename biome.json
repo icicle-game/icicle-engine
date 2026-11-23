@@ -30,6 +30,7 @@
         "examples/*/src/**",
         "!packages/host-*/**",
         "!packages/cli/**",
+        "!packages/mcp/**",
         "!packages/vite/**",
         "!packages/editor-electron/**",
         "!**/*.test.ts",
@@ -75,6 +76,23 @@
               "options": {
                 "paths": {
                   "@icicle-engine/core": "The Editor reaches the engine only through the Inspection Protocol: import @icicle-engine/core/protocol-client."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/mcp/**", "!**/test/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@icicle-engine/core": "The MCP server reaches the App only through the Inspection Protocol: import @icicle-engine/core/protocol-client."
                 }
               }
             }
