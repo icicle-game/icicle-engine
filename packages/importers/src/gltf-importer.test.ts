@@ -928,6 +928,56 @@ test("TEXCOORD_1 imports as the Mesh's second UV set, which a material's texture
   expect(decodeBakedMesh(plain.assets["mesh/Panel"]!).uv1).toBeUndefined();
 });
 
+const normalMapped = (doc: Document) =>
+  doc
+    .createMaterial("Bumpy")
+    .setNormalTexture(doc.createTexture("Bumps").setImage(png(128)).setMimeType("image/png"));
+
+test("a normal-mapped quad whose second triangle mirrors its UVs splits the vertices the two share", async () => {
+  const doc = new Document();
+  doc.createBuffer();
+  // The normal texture reads the second UV set. In it the first triangle maps u to +x and v to
+  // -y; the second maps u to -y and v to +x.
+  const material = normalMapped(doc);
+  material.getNormalTextureInfo()!.setTexCoord(1);
+  const quad = doc
+    .createPrimitive()
+    .setMaterial(material)
+    .setAttribute(
+      "POSITION",
+      accessor(doc, "VEC3", new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0])),
+    )
+    .setAttribute(
+      "NORMAL",
+      accessor(doc, "VEC3", new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1])),
+    )
+    .setAttribute("TEXCOORD_0", accessor(doc, "VEC2", new Float32Array(8)))
+    .setAttribute("TEXCOORD_1", accessor(doc, "VEC2", new Float32Array([0, 1, 1, 1, 0, 0, 0, 1])))
+    .setIndices(accessor(doc, "SCALAR", new Uint16Array([0, 1, 2, 2, 1, 3])));
+  doc
+    .createScene()
+    .addChild(doc.createNode("Quad").setMesh(doc.createMesh("Quad").addPrimitive(quad)));
+
+  const result = await run({ "quad.glb": await glb(doc) }, "quad.glb");
+  const mesh = decodeBakedMesh(result.assets["mesh/Quad"]!);
+  const tangentOf = (v: number) =>
+    Array.from(mesh.normals.subarray(7 * v + 3, 7 * v + 7), (x) => Math.round(x * 1e4) / 1e4 || 0);
+  // The bitangent, cross(normal, tangent) * w, points along -v in glTF.
+  expect(sectionTriangles(mesh)[0]!.map((t) => t.map(tangentOf))).toEqual([
+    [
+      [1, 0, 0, 1],
+      [1, 0, 0, 1],
+      [1, 0, 0, 1],
+    ],
+    [
+      [0, -1, 0, -1],
+      [0, -1, 0, -1],
+      [0, -1, 0, -1],
+    ],
+  ]);
+  expect(mesh.positions.length / 3).toBe(6);
+});
+
 test("texCoord past 1, KHR_texture_transform, blending and non-triangle primitives import with warnings", async () => {
   const file = await glb(quadAndTriangle(), (json) => {
     const red = json.materials[0];

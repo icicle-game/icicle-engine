@@ -339,12 +339,26 @@ function appendInfluences(
   }
 }
 
-/** Appends a primitive's vertices to the Mesh's streams and returns its triangles as Mesh vertices. */
+type GenerateTangents = (
+  positions: Float32Array,
+  normals: Float32Array,
+  uvs: Float32Array,
+) => Float32Array;
+
+/** A normal-mapped primitive without usable tangents; without normals, provided tangents are ignored. */
+const needsTangents = (p: Primitive): boolean =>
+  !!p.getMaterial()?.getNormalTexture() && !(p.getAttribute("NORMAL") && p.getAttribute("TANGENT"));
+
+/**
+ * Appends a primitive's vertices to the Mesh's streams and returns its triangles as Mesh vertices;
+ * `generateTangents` computes MikkTSpace tangents where the primitive needs them.
+ */
 function appendPrimitive(
   p: Primitive,
   into: Streams,
   targetCount: number,
   warnInfluences: () => void,
+  generateTangents?: GenerateTangents,
 ): number[] {
   const position = p.getAttribute("POSITION")!;
   const normal = p.getAttribute("NORMAL");
@@ -352,8 +366,56 @@ function appendPrimitive(
     p.getMode(),
     p.getIndices()?.getArray() ?? [...Array(position.getCount()).keys()],
   );
-  // Without normals each corner gets its own vertex, carrying its triangle's flat normal.
-  const vertices = normal ? [...Array(position.getCount()).keys()] : list;
+  const flatNormal = (k: number) => {
+    const corner = (c: number) => element(position, list[k - (k % 3) + c]!, 3, []);
+    const [a, b, c] = [corner(0), corner(1), corner(2)];
+    const e1 = [b[0]! - a[0]!, b[1]! - a[1]!, b[2]! - a[2]!];
+    const e2 = [c[0]! - a[0]!, c[1]! - a[1]!, c[2]! - a[2]!];
+    const n = [
+      e1[1]! * e2[2]! - e1[2]! * e2[1]!,
+      e1[2]! * e2[0]! - e1[0]! * e2[2]!,
+      e1[0]! * e2[1]! - e1[1]! * e2[0]!,
+    ];
+    const length = Math.hypot(n[0]!, n[1]!, n[2]!) || 1;
+    return [n[0]! / length, n[1]! / length, n[2]! / length];
+  };
+  const normalOf = (v: number, k: number) => (normal ? element(normal, v, 3, []) : flatNormal(k));
+  const texCoord = p.getMaterial()?.getNormalTextureInfo()?.getTexCoord() ?? 0;
+  const tangentUvs = p.getAttribute(`TEXCOORD_${texCoord}`);
+  let tangents: Float32Array | undefined;
+  if (generateTangents && tangentUvs && needsTangents(p)) {
+    const corners = (at: (v: number, k: number) => number[]) =>
+      Float32Array.from(list.flatMap((v, k) => at(v, k)));
+    tangents = generateTangents(
+      corners((v) => element(position, v, 3, [])),
+      corners(normalOf),
+      corners((v) => element(tangentUvs, v, 2, [])),
+    );
+    // MikkTSpace's v axis points up, glTF's down.
+    for (let i = 3; i < tangents.length; i += 4) tangents[i] = -tangents[i]!;
+  }
+  // Mesh vertices as source vertices, and the corner each first came from where corners split them.
+  let vertices = [...Array(position.getCount()).keys()];
+  const firstCorners: number[] = [];
+  let corners = list;
+  if (!normal || tangents) {
+    // Without normals each corner gets its own vertex, carrying its triangle's flat normal;
+    // otherwise corners share one where their tangents agree.
+    const byKey = new Map<string, number>();
+    vertices = [];
+    corners = list.map((v, k) => {
+      const key = normal ? `${v} ${tangents!.subarray(4 * k, 4 * k + 4).join()}` : `${k}`;
+      let vertex = byKey.get(key);
+      if (vertex === undefined) {
+        vertex = vertices.length;
+        byKey.set(key, vertex);
+        vertices.push(v);
+        firstCorners.push(k);
+      }
+      return vertex;
+    });
+  }
+  const providedTangents = normal && p.getAttribute("TANGENT");
   const base = into.positions.length / 3;
   const color = p.getAttribute("COLOR_0");
   const morphs = p
@@ -376,24 +438,16 @@ function appendPrimitive(
       if (!weights) throw new Error(`Joint attribute "${name}" has no matching weight attribute.`);
       return { joints, weights };
     });
-  for (const [k, v] of vertices.entries()) {
+  for (const [i, v] of vertices.entries()) {
+    // Unset where Mesh vertices are the source's, which then read neither flat normals nor tangents.
+    const k = firstCorners[i]!;
     into.positions.push(...element(position, v, 3, []));
-    if (normal) into.normals.push(...element(normal, v, 3, []));
-    else {
-      const corner = (c: number) => element(position, list[k - (k % 3) + c]!, 3, []);
-      const [a, b, c] = [corner(0), corner(1), corner(2)];
-      const e1 = [b[0]! - a[0]!, b[1]! - a[1]!, b[2]! - a[2]!];
-      const e2 = [c[0]! - a[0]!, c[1]! - a[1]!, c[2]! - a[2]!];
-      const n = [
-        e1[1]! * e2[2]! - e1[2]! * e2[1]!,
-        e1[2]! * e2[0]! - e1[0]! * e2[2]!,
-        e1[0]! * e2[1]! - e1[1]! * e2[0]!,
-      ];
-      const length = Math.hypot(n[0]!, n[1]!, n[2]!) || 1;
-      into.normals.push(n[0]! / length, n[1]! / length, n[2]! / length);
-    }
-    // shortcut: a missing tangent stays zero; generate MikkTSpace tangents when normal maps need them.
-    into.normals.push(...element(p.getAttribute("TANGENT"), v, 4, [0, 0, 0, 0]));
+    into.normals.push(...normalOf(v, k));
+    into.normals.push(
+      ...(tangents
+        ? tangents.subarray(4 * k, 4 * k + 4)
+        : element(providedTangents, v, 4, [0, 0, 0, 0])),
+    );
     into.uvs.push(...element(p.getAttribute("TEXCOORD_0"), v, 2, [0, 0]));
     into.uv1.push(...element(p.getAttribute("TEXCOORD_1"), v, 2, [0, 0]));
     const [r, g, b, a = 1] = element(color, v, color?.getElementSize() ?? 4, [1, 1, 1, 1]);
@@ -412,7 +466,7 @@ function appendPrimitive(
     }
     if (targetCount > 0) deltas.offsets.push(deltas.targets.length);
   }
-  return normal ? list.map((i) => i + base) : list.map((_, i) => i + base);
+  return corners.map((i) => i + base);
 }
 
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
@@ -562,6 +616,9 @@ export const gltfImporter: Importer<GltfSettings> = {
         warn(
           `${meshNames[i]}: more than 4 joint influences on a vertex; kept the strongest 4 and normalized their weights.`,
         );
+      const generateTangents = primitives.some(needsTangents)
+        ? (await import("mikktspace")).generateTangents
+        : undefined;
       const sourceTargetCount = Math.max(0, ...primitives.map((p) => p.listTargets().length));
       const targetCount = Math.min(maxMorphTargets, sourceTargetCount);
       if (sourceTargetCount > targetCount)
@@ -580,7 +637,9 @@ export const gltfImporter: Importer<GltfSettings> = {
       };
       const sections = primitives.map((p) => ({
         material: materialOf(p),
-        indices: new Uint32Array(appendPrimitive(p, streams, targetCount, warnInfluences)),
+        indices: new Uint32Array(
+          appendPrimitive(p, streams, targetCount, warnInfluences, generateTangents),
+        ),
       }));
       if (sections.length === 0) continue;
       const positions = new Float32Array(streams.positions);

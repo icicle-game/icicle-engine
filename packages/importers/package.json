@@ -13,7 +13,8 @@
     "@icicle-engine/render": "workspace:^",
     "fast-png": "catalog:",
     "jpeg-js": "catalog:",
-    "meshoptimizer": "catalog:"
+    "meshoptimizer": "catalog:",
+    "mikktspace": "catalog:"
   },
   "devDependencies": {
     "vitest": "catalog:"
