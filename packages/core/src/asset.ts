@@ -108,11 +108,18 @@ export function assetPath(path: string): string {
   return segments.join("/") + name;
 }
 
-/** Splits `"<Asset Kind>:<Asset Path>"`, canonicalizing the path. */
+/**
+ * Splits `"<Asset Kind>:<Asset Path>"`, canonicalizing the path; an anonymous Asset's path is
+ * `#<name>`, with no source file.
+ */
 export function parseAssetRef(ref: string): { readonly kind: string; readonly path: string } {
   const colon = ref.indexOf(":");
   if (colon < 1) throw new RangeError(`"${ref}" is not "<Asset Kind>:<Asset Path>".`);
-  return { kind: ref.slice(0, colon), path: assetPath(ref.slice(colon + 1)) };
+  const kind = ref.slice(0, colon);
+  const path = ref.slice(colon + 1);
+  // An anonymous name is checked as the name after a file would be.
+  if (path.startsWith("#")) return { kind, path: assetPath(`_${path}`).slice(1) };
+  return { kind, path: assetPath(path) };
 }
 
 /** An Asset Source over files held in memory, by path relative to its prefix. */
@@ -173,6 +180,11 @@ export interface Assets {
   load(ref: string): AssetHandle;
   /** Reads the Asset again; the new data replaces the old in place at the start of a Step, under the same Handle. */
   reload(ref: string): AssetHandle;
+  /**
+   * Holds `data` as the anonymous Asset `"<Asset Kind>:#<name>"`, which no source file backs; like
+   * a load it takes effect at the start of a Step, and created again its new data replaces the old.
+   */
+  create(ref: string, data: unknown): AssetHandle;
   /**
    * Drops the data at the start of a Step, in request order with loads; the Handle still refers to
    * the reference, and loading it again reuses the Handle.
@@ -321,6 +333,8 @@ export function createAssets(registry: Registry): AssetStore {
   // shortcut: each Asset of a file imports the whole file again; share one import per file when sprite sheets get large.
   const baked = async (entry: Entry): Promise<[Uint8Array, Imported]> => {
     const [file, name = ""] = entry.path.split("#") as [string, string?];
+    if (file === "")
+      throw new Error("An anonymous Asset has no source file; create gives it its data.");
     const importer = importerOf(entry.kind.id, file);
     if (!importer) return [await read(file), {}];
     const result = await importAsset(
@@ -342,7 +356,7 @@ export function createAssets(registry: Registry): AssetStore {
       },
     ];
   };
-  const request = (entry: Entry, reload: boolean): void => {
+  const request = (entry: Entry, reload: boolean, held?: { data: unknown }): void => {
     entry.generation++;
     entry.pending = true;
     entry.releasing = undefined;
@@ -362,8 +376,8 @@ export function createAssets(registry: Registry): AssetStore {
     };
     const done: Promise<void> = (async () => {
       try {
-        const [bytes, imported] = await baked(entry);
-        const data = await entry.kind.decode(bytes, ctx);
+        const [bytes, imported] = held ? [undefined, {}] : await baked(entry);
+        const data = bytes ? await entry.kind.decode(bytes, ctx) : held?.data;
         warnings.unshift(...(imported.warnings ?? []));
         r.outcome = { data, imported: { ...imported, ...(warnings.length > 0 && { warnings }) } };
       } catch (e) {
@@ -378,10 +392,13 @@ export function createAssets(registry: Registry): AssetStore {
     });
     inflight.add(done);
   };
-  const bind = (ref: string): [Entry, boolean] => {
+  const bind = (ref: string, anonymous = false): [Entry, boolean] => {
     const { kind, path, ref: canonical } = parse(ref);
     const found = byRef.get(canonical);
     if (found) return [found, false];
+    if (path.startsWith("#") && !anonymous) {
+      throw new RangeError(`No anonymous Asset "${canonical}" was created.`);
+    }
     const entry: Entry = {
       handle: entries.length + 1,
       ref: canonical,
@@ -420,6 +437,16 @@ export function createAssets(registry: Registry): AssetStore {
     reload(ref) {
       const [entry] = bind(ref);
       request(entry, entry.state === "ready" || entry.state === "failed");
+      return entry.handle;
+    },
+    create(ref, data) {
+      if (!parse(ref).path.startsWith("#")) {
+        throw new RangeError(
+          `"${ref}" names a source file; an anonymous Asset is "<Asset Kind>:#<name>".`,
+        );
+      }
+      const [entry] = bind(ref, true);
+      request(entry, entry.state === "ready" || entry.state === "failed", { data });
       return entry.handle;
     },
     release(ref) {
@@ -461,6 +488,8 @@ export function createAssets(registry: Registry): AssetStore {
     },
     async reread(handle) {
       const entry = entryOf(handle);
+      // An anonymous Asset has no source; its data is what it holds.
+      if (entry.path.startsWith("#")) return entry.data;
       const [bytes] = await baked(entry);
       return entry.kind.decode(bytes, {
         path: entry.path,

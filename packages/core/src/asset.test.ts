@@ -487,6 +487,44 @@ test("reread decodes a ready Asset's source again without changing the Asset or 
   expect(events).toEqual(["loaded 1"]);
 });
 
+test("an anonymous Asset holds the data it was created with, taking effect at the start of the next Step as a load does", async () => {
+  const { app, events } = await appWith(memoryAssetSource("game.files", {}));
+  const assets = app.world.resource(AssetsResource) as AssetStore;
+  const a = assets.create("game.text:#greeting/1", "hello");
+  expect(assets.info(a)).toEqual({
+    ref: "game.text:#greeting/1",
+    state: "loading",
+    generation: 1,
+    pending: true,
+  });
+  app.step(0);
+  expect(assets.info(a)).toMatchObject({ state: "ready", pending: false });
+  expect(assets.get(a)).toBe("hello");
+  expect(assets.load("game.text:#greeting/1")).toBe(a);
+  assets.replace(a, "hi");
+  expect(await assets.reread(a)).toBe("hi");
+
+  // Created again, it takes the new data in place.
+  expect(assets.create("game.text:#greeting/1", "hey")).toBe(a);
+  app.step(0);
+  expect(assets.get(a)).toBe("hey");
+  assets.release("game.text:#greeting/1");
+  app.step(0);
+  expect(assets.info(a).state).toBe("released");
+  expect(events).toEqual(["loaded 1", "reloaded 1", "released 1"]);
+});
+
+test("only a name after # makes an anonymous Asset, and loading one never created fails at once", async () => {
+  const { assets } = await appWith(memoryAssetSource("game.files", { "a.txt": "a" }));
+  expect(() => assets.create("game.text:a.txt", "x")).toThrow(
+    '"game.text:a.txt" names a source file; an anonymous Asset is "<Asset Kind>:#<name>".',
+  );
+  expect(() => assets.create("game.text:#a#b", "x")).toThrow('needs one name after "#"');
+  expect(() => assets.load("game.text:#nobody")).toThrow(
+    'No anonymous Asset "game.text:#nobody" was created.',
+  );
+});
+
 test("the Assets keep the newest 1000 to 2000 changes; a cursor before them reads from the oldest kept", async () => {
   const files = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${i}.txt`, ""]));
   const { app } = await appWith(memoryAssetSource("game.files", files));
