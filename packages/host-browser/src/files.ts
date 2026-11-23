@@ -67,7 +67,9 @@ const inside = (path: string): string => {
  */
 export function workerFiles(root: string): HostFiles {
   return {
-    read: (path) => fetchFile(new URL(inside(path), root), path),
+    // Never from the HTTP cache: a file rewritten within one tick of the file system clock at the
+    // same size keeps its ETag, so revalidating would read the old bytes.
+    read: (path) => fetchFile(new URL(inside(path), root), path, { cache: "no-store" }),
     write: async (path, bytes) =>
       void (await askPage({ op: "write", path, base64: toBase64(bytes) })),
     list: async (path) => [...((await askPage({ op: "list", path })) ?? [])],

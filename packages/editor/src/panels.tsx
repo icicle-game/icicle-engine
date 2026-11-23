@@ -9,7 +9,7 @@ import type { JSX } from "preact";
 import { assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
 import { type EntityTree, entityName, type TreeEntity } from "./entity-tree.ts";
-import { type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
+import { blank, type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Inspector } from "./inspector.ts";
 import type { SceneFile } from "./scene-file.ts";
 import type { UndoStack } from "./undo-stack.ts";
@@ -294,24 +294,96 @@ export function Field({
       );
     case "array": {
       const items = value as readonly JsonValue[];
+      const item = (item: JsonValue, i: number) => (
+        <Field
+          key={i}
+          label={`${label}[${i}]`}
+          entities={entities}
+          editor={editor.items}
+          value={item}
+          commit={(v, gesture) =>
+            commit(
+              items.map((old, j) => (j === i ? v : old)),
+              gesture,
+            )
+          }
+        />
+      );
+      if (editor.length !== undefined) return <span class="items">{items.map(item)}</span>;
+      // Any length: each item can be removed, and one appended.
       return (
-        <span class="items">
-          {items.map((item, i) => (
-            <Field
-              key={i}
-              label={`${label}[${i}]`}
-              entities={entities}
-              editor={editor.items}
-              value={item}
-              commit={(v, gesture) =>
-                commit(
-                  items.map((old, j) => (j === i ? v : old)),
-                  gesture,
-                )
-              }
-            />
+        <div>
+          {items.map((value, i) => (
+            <div key={i} class="items">
+              {item(value, i)}
+              <button
+                type="button"
+                aria-label={`Remove ${label}[${i}]`}
+                onClick={() => commit(items.filter((_, j) => j !== i))}
+              >
+                ×
+              </button>
+            </div>
           ))}
-        </span>
+          <button
+            type="button"
+            aria-label={`Append to ${label}`}
+            onClick={() => commit([...items, blank(editor.items)])}
+          >
+            +
+          </button>
+        </div>
+      );
+    }
+    case "object": {
+      const object = (value ?? {}) as JsonObject;
+      return (
+        <div>
+          {Object.entries(editor.fields).map(([key, field]) => {
+            const name = label === "" ? key : `${label}.${key}`;
+            /** Commits the object with `key` set to `v`, or left out when `v` is undefined. */
+            const set = (v: JsonValue | undefined, gesture?: object) => {
+              const { [key]: _, ...rest } = object;
+              commit(v === undefined ? rest : { ...object, [key]: v }, gesture);
+            };
+            const input = key in object && (
+              <Field
+                label={name}
+                entities={entities}
+                editor={field}
+                value={object[key] as JsonValue}
+                commit={set}
+              />
+            );
+            return (
+              <div key={key} class="field">
+                <span>{key}</span>
+                {!input ? (
+                  <button
+                    type="button"
+                    aria-label={`Add ${name}`}
+                    onClick={() => set(blank(field))}
+                  >
+                    +
+                  </button>
+                ) : editor.optional.includes(key) ? (
+                  <div class="items">
+                    {input}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${name}`}
+                      onClick={() => set(undefined)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : (
+                  input
+                )}
+              </div>
+            );
+          })}
+        </div>
       );
     }
     case "entity": {

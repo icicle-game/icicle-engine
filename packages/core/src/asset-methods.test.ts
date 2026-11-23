@@ -116,6 +116,42 @@ test("rpc.discover describes the asset methods", async () => {
         "x-icicle-plugin": "icicle.inspection",
       },
       {
+        "name": "asset.configure",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "patch",
+            "required": true,
+            "schema": {
+              "type": "object",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "settings": {},
+            },
+            "required": [
+              "settings",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. asset.reload imports the file's Assets with them.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.file",
         "paramStructure": "by-name",
         "params": [

@@ -190,6 +190,11 @@ export interface AssetStore extends Assets {
   /** The enabled Importers. */
   importers(): readonly Importer[];
   /**
+   * The Importer of the file's longest claimed ending, and the file's Import Settings with its
+   * defaults for those left out; undefined when no Importer claims it. Throws when their file is not JSON.
+   */
+  settings(file: string): Promise<{ importer: Importer; settings: unknown } | undefined>;
+  /**
    * Imports a source file afresh with the Importer of its longest claimed file ending, as loading
    * its Assets would; undefined when no Importer claims it. `settings` is absent when the Import
    * Settings cannot be read, `result` when the import failed.
@@ -285,6 +290,12 @@ export function createAssets(registry: Registry): AssetStore {
     if (!source) throw new Error(`No Asset Source mounts "${file}".`);
     return source.read(file.slice(source.prefix.length));
   };
+  const readFile = (path: string) => read(assetPath(path));
+  /** The Importer of the file's longest claimed ending. */
+  const claimant = (file: string): Importer<unknown> | undefined =>
+    importers
+      .flatMap((i) => i.extensions.filter((e) => file.endsWith(e)).map((e) => [e, i] as const))
+      .sort(([a], [b]) => b.length - a.length)[0]?.[1];
   const importerOf = (kind: string, file: string): Importer<unknown> | undefined => {
     let found: Importer<unknown> | undefined;
     let longest = 0;
@@ -449,12 +460,13 @@ export function createAssets(registry: Registry): AssetStore {
     },
     canonical: (ref) => parse(ref).ref,
     importers: () => importers,
+    async settings(file) {
+      const importer = claimant(file);
+      return importer && { importer, settings: await importSettings(importer, file, readFile) };
+    },
     async importFile(file) {
-      const importer = importers
-        .flatMap((i) => i.extensions.filter((e) => file.endsWith(e)).map((e) => [e, i] as const))
-        .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+      const importer = claimant(file);
       if (!importer) return undefined;
-      const readFile = (path: string) => read(assetPath(path));
       const settings = await importSettings(importer, file, readFile).catch(() => undefined);
       try {
         const result = await importAsset(importer, file, readFile, materialMappers);

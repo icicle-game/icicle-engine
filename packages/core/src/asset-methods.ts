@@ -2,9 +2,16 @@ import type { App } from "./app.ts";
 import { type AssetStore, AssetsResource, assetPath, parseAssetRef } from "./asset.ts";
 import { assetReferrers, unreferencedAssets } from "./asset-referrers.ts";
 import type { InspectionMethod } from "./inspection.ts";
-import { IcicleError, type InspectionMethods, type JsonValue } from "./protocol-client.ts";
+import {
+  IcicleError,
+  type InspectionMethods,
+  type JsonObject,
+  type JsonValue,
+} from "./protocol-client.ts";
 import { closest } from "./registry.ts";
+import { isObject } from "./scene.ts";
 import { schema } from "./schema.ts";
+import { mergePatch } from "./world-methods.ts";
 
 type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
 type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
@@ -45,6 +52,23 @@ function requested(app: App, ref: string): number {
   }
   return handle;
 }
+
+/** Writes a source file, failing with icicle.forbidden where no Asset Source may write it. */
+async function write(app: App, path: string, bytes: Uint8Array): Promise<void> {
+  try {
+    await storeOf(app).write(path, bytes);
+  } catch (e) {
+    // The store's RangeError means no Asset Source may write the path.
+    if (e instanceof RangeError) throw new IcicleError("icicle.forbidden", e.message);
+    throw e;
+  }
+}
+
+const jsonBytes = (value: JsonValue): Uint8Array =>
+  new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
+
+/** The last asset.configure of each App's Assets, which the next one waits for. */
+const configuring = new WeakMap<AssetStore, Promise<unknown>>();
 
 export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
@@ -284,18 +308,40 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       }
       const bytes =
         params.base64 === undefined
-          ? new TextEncoder().encode(`${JSON.stringify(params.json, null, 2)}\n`)
+          ? jsonBytes(params.json as JsonValue)
           : param("base64", () =>
               Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
             );
-      try {
-        await storeOf(app).write(path, bytes);
-      } catch (e) {
-        // The store's RangeError means no Asset Source may write the path.
-        if (e instanceof RangeError) throw new IcicleError("icicle.forbidden", e.message);
-        throw e;
-      }
+      await write(app, path, bytes);
       return null;
     },
   } satisfies InspectionMethod<Params<"asset.write">, Result<"asset.write">>,
+  {
+    id: "asset.configure",
+    summary:
+      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. asset.reload imports the file's Assets with them.",
+    effect: "write",
+    params: schema.object({
+      path: schema.string(),
+      patch: schema.raw<JsonObject>({ type: "object" }, (v, path) =>
+        isObject(v) ? undefined : { path, message: "must be an object" },
+      ),
+    }),
+    result: schema.object({ settings: json }),
+    handle(params, app) {
+      const store = storeOf(app);
+      const path = filePath(params.path);
+      const configure = async () => {
+        const found = await store.settings(path);
+        if (!found) throw invalid("path", "is a file no Importer claims");
+        const settings = mergePatch(found.settings as JsonValue, params.patch, "patch");
+        await write(app, `${path}.import.json`, jsonBytes(settings));
+        const defaults = found.importer.defaults as JsonObject;
+        return { settings: { ...defaults, ...(settings as JsonObject) } };
+      };
+      const done = (configuring.get(store) ?? Promise.resolve()).catch(() => {}).then(configure);
+      configuring.set(store, done);
+      return done;
+    },
+  } satisfies InspectionMethod<Params<"asset.configure">, Result<"asset.configure">>,
 ] as never;

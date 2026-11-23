@@ -7,7 +7,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { fieldEditor, fieldPatch } from "./field-editor.ts";
+import { blank, fieldEditor, fieldPatch } from "./field-editor.ts";
 
 // Field schemas as registry.schema returns them.
 test("numbers, integers, booleans, enums and strings each get their own editor", () => {
@@ -66,6 +66,49 @@ test("a fixed-length array edits each item with the item's editor", () => {
   });
 });
 
+// Import Settings schemas, as asset.importers returns them.
+const numbers = (n: number) => ({
+  type: "array",
+  items: { type: "number" },
+  minItems: n,
+  maxItems: n,
+});
+const slice = {
+  type: "object",
+  properties: { name: { type: "string" }, rect: numbers(4), anchor: numbers(2) },
+  required: ["name", "rect"],
+  additionalProperties: false,
+};
+
+test("an array of any length adds and removes items, each edited with the item's editor", () => {
+  expect(fieldEditor({ type: "array", items: { type: "string" } })).toEqual({
+    kind: "array",
+    items: { kind: "string", nullable: false },
+  });
+});
+
+test("an object edits each property with its editor, and may leave out those not required", () => {
+  expect(fieldEditor(slice)).toEqual({
+    kind: "object",
+    fields: {
+      name: { kind: "string", nullable: false },
+      rect: { kind: "array", length: 4, items: { kind: "number", integer: false } },
+      anchor: { kind: "array", length: 2, items: { kind: "number", integer: false } },
+    },
+    optional: ["anchor"],
+  });
+});
+
+test("a new item or setting starts blank: zeros, the first option, empty, and only required properties", () => {
+  expect(blank(fieldEditor(slice))).toEqual({ name: "", rect: [0, 0, 0, 0] });
+  expect(blank(fieldEditor({ type: "array", items: slice }))).toEqual([]);
+  expect(blank(fieldEditor({ enum: ["srgb", "linear"] }))).toBe("srgb");
+  expect(blank(fieldEditor({ type: "boolean" }))).toBe(false);
+  expect(blank(fieldEditor({ type: ["string", "null"], pattern: "^icicle\\.texture:" }))).toBe(
+    null,
+  );
+});
+
 test("a schema without a known shape falls back to read-only JSON", () => {
   expect(fieldEditor({ type: "object" })).toEqual({ kind: "json" });
   expect(fieldEditor({})).toEqual({ kind: "json" });
@@ -108,4 +151,18 @@ test("a field patch names only the items that changed, down nested arrays; anyth
   ).toEqual({ 1: { 1: 5 } });
   expect(fieldPatch(1, 2)).toBe(2);
   expect(fieldPatch(null, [1, 2])).toEqual([1, 2]);
+  // An item added or removed changes the length: the array is written whole.
+  expect(fieldPatch([1, 2], [1])).toEqual([1]);
+});
+
+test("a field patch names only the properties that changed, and null for one left out", () => {
+  const shown = [
+    { name: "a", rect: [0, 0, 1, 1] },
+    { name: "b", rect: [1, 0, 1, 1], anchor: [0, 0] },
+  ];
+  const next = [
+    { name: "a", rect: [0, 0, 2, 1] },
+    { name: "b", rect: [1, 0, 1, 1] },
+  ];
+  expect(fieldPatch(shown, next)).toEqual({ 0: { rect: { 2: 2 } }, 1: { anchor: null } });
 });

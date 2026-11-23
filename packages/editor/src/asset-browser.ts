@@ -2,7 +2,6 @@ import type {
   InspectionClient,
   InspectionMethods,
   JsonObject,
-  JsonValue,
 } from "@icicle-engine/core/protocol-client";
 import { type ReadonlySignal, signal } from "@preact/signals";
 
@@ -12,9 +11,6 @@ export type ImporterInfo = InspectionMethods["asset.importers"]["result"]["impor
 
 /** The drag data type of an Asset Path dragged out of the asset browser. */
 export const assetPathType = "application/x-icicle-asset-path";
-
-/** Where a source file's Import Settings live. */
-const settingsFile = (path: string) => `${path}.import.json`;
 
 /** A folder of source files: its folders by name, and the Asset Paths of its files. */
 export interface Folder {
@@ -49,10 +45,10 @@ export interface AssetBrowser {
   load(): Promise<void>;
   select(path: string | undefined): Promise<void>;
   /**
-   * Sets one Import Setting of the selected file, imports again the Assets of it the App has
-   * requested, and waits until those imports take effect.
+   * Changes the selected file's Import Settings by a JSON Merge Patch, as asset.configure takes it,
+   * imports again the Assets of it the App has requested, and waits until those imports take effect.
    */
-  configure(key: string, value: JsonValue): Promise<void>;
+  configure(patch: JsonObject): Promise<void>;
   /** Hears the loads that took effect, as asset.changes reads them. */
   changed(events: readonly AssetChange[]): void;
 }
@@ -88,8 +84,6 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
     importer.value = importers.find((i) => `${i.id}@${i.version}` === read.importer);
   }
 
-  /** The Import Settings last written for the selected file. */
-  let written: JsonObject | undefined;
   /** The last change of Import Settings, with the imports after it. */
   let writes: Promise<unknown> = Promise.resolve();
 
@@ -110,22 +104,16 @@ export function assetBrowser(client: InspectionClient): AssetBrowser {
       selected.value = path;
       importer.value = undefined;
       file.value = undefined;
-      written = undefined;
       if (path !== undefined) await read(path);
     },
-    async configure(key, value) {
+    async configure(patch) {
       const path = selected.value;
       if (path === undefined || importer.value === undefined) return;
-      // Every setting is written out, so the file keeps what it held, and what a change still
-      // importing wrote.
-      const base = written ?? file.value?.settings ?? importer.value.defaults;
-      written = { ...(base as JsonObject), [key]: value };
-      const json = written;
       // One change at a time, so each reads the import of the one before.
       const mine = writes
         .catch(() => undefined)
         .then(async () => {
-          await client.call("asset.write", { path: settingsFile(path), json });
+          await client.call("asset.configure", { path, patch });
           const requested = (file.value?.assets ?? []).filter(
             (a) => a.state !== undefined && a.state !== "released",
           );

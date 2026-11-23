@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
@@ -622,6 +622,88 @@ test("an Import Setting changed in the asset browser is what asset.info reports"
 const fileAsset = (path: string) =>
   page.locator(`[data-panel=assets] [data-assets] li[data-asset="${path}"]`);
 
+test("a source file rewritten with the same size and modification time is read afresh", async () => {
+  const file = `${project}/assets/sprites/crate.png.import.json`;
+  onTestFinished(() => rm(file, { force: true }));
+  // Two writes within one tick of the file system clock look like this.
+  const at = new Date(2026, 0, 1);
+  const rewrite = async (pixelsPerUnit: number) => {
+    await writeFile(file, JSON.stringify({ pixelsPerUnit }));
+    await utimes(file, at, at);
+  };
+  const settings = async () =>
+    (
+      (await relayCall("/__icicle/rpc/edit", "asset.file", { path: "sprites/crate.png" })) as {
+        settings: object;
+      }
+    ).settings;
+  await rewrite(10);
+  expect(await settings()).toMatchObject({ pixelsPerUnit: 10 });
+  await rewrite(20);
+  expect(await settings()).toMatchObject({ pixelsPerUnit: 20 });
+});
+
+test("array Import Settings gain, change and lose items in the form; edits of different items at once all land", async () => {
+  const file = `${project}/assets/sprites/crate.png.import.json`;
+  onTestFinished(() => rm(file, { force: true }));
+  const written = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}"));
+  await assetRow("sprites/crate.png").click();
+  const settings = page.locator("[data-panel=assets] [data-settings]");
+  const button = (name: string) => settings.getByRole("button", { name, exact: true });
+  const field = (label: string) => settings.getByLabel(label, { exact: true });
+  /** Enters each value in its field in one go, before any of them is read back. */
+  const enterAtOnce = (values: Record<string, string>) =>
+    settings.evaluate((form, values) => {
+      for (const [label, value] of Object.entries(values)) {
+        const input = form.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+        if (!input) throw new Error(`There is no field ${label}.`);
+        input.value = value;
+        input.dispatchEvent(new Event("change"));
+      }
+    }, values);
+
+  // An optional array of numbers, and an optional array of objects.
+  await button("Add nineSlice").click();
+  await field("nineSlice[3]").waitFor();
+  await enterAtOnce({ "nineSlice[0]": "1", "nineSlice[1]": "1", "nineSlice[2]": "2" });
+  await button("Add slices").click();
+  await button("Append to slices").click();
+  await field("slices[0].name").waitFor();
+  await button("Append to slices").click();
+  await field("slices[1].name").waitFor();
+  await enterAtOnce({
+    "slices[0].name": "left",
+    "slices[0].rect[2]": "2",
+    "slices[0].rect[3]": "4",
+    "slices[1].name": "right",
+    "slices[1].rect[0]": "2",
+    "slices[1].rect[2]": "2",
+    "slices[1].rect[3]": "4",
+  });
+  // Each change is imported again before the next is written, so they take a while.
+  await expect.poll(written, { timeout: 10_000 }).toEqual({
+    colorSpace: "srgb",
+    pixelsPerUnit: 100,
+    anchor: [0.5, 0.5],
+    nineSlice: [1, 1, 2, 0],
+    slices: [
+      { name: "left", rect: [0, 0, 2, 4] },
+      { name: "right", rect: [2, 0, 2, 4] },
+    ],
+  });
+  // The browser shows the import of the new settings.
+  await expect
+    .poll(() => fileAsset("sprites/crate.png#frame/right").count(), { timeout: 10_000 })
+    .toBe(1);
+
+  await button("Remove slices[0]").click();
+  await expect
+    .poll(async () => (await written()).slices, { timeout: 10_000 })
+    .toEqual([{ name: "right", rect: [2, 0, 2, 4] }]);
+  await button("Remove nineSlice").click();
+  await expect.poll(async () => "nineSlice" in (await written()), { timeout: 10_000 }).toBe(false);
+});
+
 test("a glTF shows its Import Settings and Assets; one dragged onto a field loads, and a setting changed imports it again", async () => {
   onTestFinished(() => rm(`${project}/assets/models/tri.glb.import.json`, { force: true }));
   const edit = "/__icicle/rpc/edit";
@@ -656,10 +738,13 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
     .poll(() => fileAsset("models/tri.glb#mesh/Tri").locator("[data-state]").textContent())
     .toBe("ready");
 
-  await page.locator("[data-panel=assets] [data-settings]").getByLabel("outlineNormals").click();
+  // An optional setting left out is added first, then changed: each change imports it again.
+  const settings = page.locator("[data-panel=assets] [data-settings]");
+  await settings.getByRole("button", { name: "Add outlineNormals", exact: true }).click();
+  await settings.getByLabel("outlineNormals", { exact: true }).click();
   await expect
     .poll(() => relayCall(edit, "asset.info", { ref: mesh }))
-    .toMatchObject({ state: "ready", generation: 2, settings: { outlineNormals: true } });
+    .toMatchObject({ state: "ready", generation: 3, settings: { outlineNormals: true } });
   expect(
     JSON.parse(await readFile(`${project}/assets/models/tri.glb.import.json`, "utf8")),
   ).toEqual({ outlineNormals: true });
