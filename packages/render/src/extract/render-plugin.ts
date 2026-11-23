@@ -48,6 +48,7 @@ import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
 import { highlight } from "./highlight.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
+import { pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import { SpritePool } from "./sprites.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
@@ -363,18 +364,25 @@ export interface Screenshot {
   readonly stale?: true | undefined;
   /** What to do to see the World as it is now; given with `stale`. */
   readonly hint?: string | undefined;
+  /** With `inline: "preview"`: the image scaled down to fit `previewSize`, as a base64 PNG. */
+  readonly preview?:
+    | { readonly width: number; readonly height: number; readonly base64: string }
+    | undefined;
 }
 
 type ScreenshotParams = {
   name?: string | undefined;
   path?: string | undefined;
   view?: string | undefined;
+  inline?: "preview" | undefined;
 };
+
+const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: previewSize });
 
 const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
   id: "render.screenshot",
   summary:
-    "Writes the last completed Step's frame as a PNG file and returns its path and pixel statistics: the whole window, or with view, the viewport of that View, whether it renders to the window or an image. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.",
+    'Writes the last completed Step\'s frame as a PNG file and returns its path and pixel statistics: the whole window, or with view, the viewport of that View, whether it renders to the window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
   effect: "read",
   params: schema.object({
     /** `frame-<frame>`, or `frame-<frame>-<view>` with a view, by default. */
@@ -383,6 +391,8 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     path: schema.optional(schema.string()),
     /** The id of a View `render.view_info` lists; the whole window by default. */
     view: schema.optional(schema.string()),
+    /** `preview` also returns the image, scaled down, in the result. */
+    inline: schema.optional(schema.literal("preview")),
   }),
   result: schema.object({
     name: schema.string(),
@@ -399,6 +409,9 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     ),
     stale: schema.optional(schema.literal(true)),
     hint: schema.optional(schema.string()),
+    preview: schema.optional(
+      schema.object({ width: previewSide, height: previewSide, base64: schema.string() }),
+    ),
   }),
   async handle(params, app) {
     const renderer = rendererOf(app);
@@ -441,9 +454,15 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       meanColor,
       ...(failed.length > 0 && { failedPipelines: Object.fromEntries(failed) }),
       ...lag(app, renderer),
+      ...(params.inline === "preview" && { preview: await preview({ width, height, data }) }),
     };
   },
 });
+
+async function preview(image: Rgba): Promise<NonNullable<Screenshot["preview"]>> {
+  const small = shrink(image);
+  return { width: small.width, height: small.height, base64: await pngBase64(small) };
+}
 
 /** The Entity a Pick ID points to, and its Scene Id if it has one. */
 export interface Picked {
