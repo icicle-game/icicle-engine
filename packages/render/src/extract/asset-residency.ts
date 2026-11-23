@@ -28,6 +28,7 @@ import {
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
+import { deformData } from "../deform/deformer.ts";
 import type { Material } from "../materials/material.ts";
 import type { MaterialTable } from "../materials/material-table.ts";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
@@ -263,7 +264,7 @@ class Residency implements AssetResidency {
           const baked = data as BakedMesh;
           let mesh: GeometryMesh;
           try {
-            mesh = this.geometry.add(baked);
+            mesh = this.geometry.add({ ...baked, deform: deformData(baked) });
           } catch (error) {
             if (!(error instanceof RangeError)) throw error;
             // The Asset stays ready; only the GPU has no room for it, so its Entities draw nothing.

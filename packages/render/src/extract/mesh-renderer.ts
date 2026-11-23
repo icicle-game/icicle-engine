@@ -11,6 +11,7 @@ import {
   Extract,
   type Field,
   GlobalTransform,
+  MorphWeights,
   type ObjectResource,
   objectResource,
   PerfCounterKind,
@@ -20,12 +21,16 @@ import {
   read,
   readMessages,
   removed,
+  SkinnedMesh,
   type System,
   system,
   Transform,
+  tag,
+  type World,
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
+import type { Deformer } from "../deform/deformer.ts";
 import type { OutlineReach } from "../materials/shading-model.ts";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
@@ -42,6 +47,12 @@ export const MeshRenderer: Component<{
   { track: true, requires: [Transform] },
 );
 
+/**
+ * Gives a MeshRenderer's Entity an exclusive region that Deformers write its posed vertices into,
+ * as SkinnedMesh and MorphWeights do.
+ */
+export const Deformed: Component<Record<never, never>> = tag("icicle.Deformed", { track: true });
+
 /** A MeshRenderer's Mesh as it is resident on the GPU, and each Section's Material Table slot. */
 export interface ResolvedMesh {
   readonly mesh: GeometryMesh;
@@ -54,6 +65,8 @@ export interface MeshExtractTarget {
   readonly instances: InstancePool;
   /** Undefined while the Mesh or a Material is not resident; such an Entity gets no slots. */
   resolve(mesh: number, material: number): ResolvedMesh | undefined;
+  /** Where deformed Entities get their exclusive regions; without it they draw undeformed. */
+  readonly deformer?: Pick<Deformer, "place" | "free">;
   /** How far the Hull Outline of the Material in Material Table slot `material` reaches past its Mesh; undefined, or left out, when unknown. */
   outlineReach?(material: number): OutlineReach | undefined;
 }
@@ -69,15 +82,22 @@ const terms = [read(GlobalTransform), read(MeshRenderer)] as const;
 /** Targets Extract has placed every MeshRenderer in. */
 const placed = new WeakSet<MeshExtractTarget>();
 
-/** Writes one Entity's records, first taking a slot per Section if its slot count does not match. */
+const deforming = [Deformed, SkinnedMesh, MorphWeights];
+const instanceDeformed = 1;
+
+/**
+ * Writes one Entity's records, first taking a slot per Section if its slot count does not match;
+ * a deformed one draws from its exclusive region.
+ */
 function place(
   target: MeshExtractTarget,
+  entities: World,
   entity: number,
   world: ArrayLike<number>,
   mesh: number,
   material: number,
 ): void {
-  const { instances } = target;
+  const { instances, deformer } = target;
   const resolved = target.resolve(mesh, material);
   const count = resolved?.mesh.sections.length ?? 0;
   if (instances.slotsOf(entity)?.count !== count) {
@@ -85,6 +105,9 @@ function place(
     if (count > 0) instances.allocate(entity, count);
   }
   const first = instances.slotsOf(entity)?.first;
+  const deformed = deforming.some((c) => entities.get(entity, c) !== undefined);
+  const region = resolved && deformed ? deformer?.place(entity, resolved.mesh) : undefined;
+  if (region === undefined) deformer?.free(entity);
   if (!resolved || first === undefined) return;
   const { vertexBase, staticVertexBase, bounds } = resolved.mesh;
   resolved.mesh.sections.forEach((section, i) => {
@@ -94,8 +117,8 @@ function place(
       firstCluster: section.firstCluster,
       clusterCount: section.clusterCount,
       material: resolved.materials[i] ?? 0,
-      flags: 0,
-      deformVertexBase: vertexBase,
+      flags: region === undefined ? 0 : instanceDeformed,
+      deformVertexBase: region ?? vertexBase,
       staticVertexBase,
       instanceData: 0,
     });
@@ -109,11 +132,13 @@ const extractMeshRenderers: System = system(
     loaded: readMessages(AssetEvent),
     added: readMessages(added(MeshRenderer)),
     removed: readMessages(removed(MeshRenderer)),
+    tagged: readMessages(added(Deformed)),
+    untagged: readMessages(removed(Deformed)),
     all: query(terms),
     moved: query(terms, { changed: [GlobalTransform] }),
     edited: query(terms, { changed: [MeshRenderer] }),
   },
-  ({ world, loaded, added, removed, all, moved, edited }) => {
+  ({ world, loaded, added, removed, tagged, untagged, all, moved, edited }) => {
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
@@ -121,10 +146,13 @@ const extractMeshRenderers: System = system(
     const reload = [...loaded].length > 0 || !placed.has(target);
     placed.add(target);
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.
-    for (const { entity } of removed) target.instances.free(entity);
-    for (const { entity } of added) {
+    for (const { entity } of removed) {
+      target.instances.free(entity);
+      target.deformer?.free(entity);
+    }
+    for (const { entity } of [...added, ...tagged, ...untagged]) {
       const row = all.get(entity);
-      if (row) place(target, entity, row[0].matrix, row[1].mesh, row[1].material);
+      if (row) place(target, world, entity, row[0].matrix, row[1].mesh, row[1].material);
     }
     const done = new Set<Chunk>();
     const changed = reload ? all.chunks() : [...moved.chunks(), ...edited.chunks()];
@@ -138,7 +166,14 @@ const extractMeshRenderers: System = system(
         const at = row * g.stride + (g.at.matrix as number);
         const mesh = m.u32[row * m.stride + (m.at.mesh as number)] as number;
         const material = m.u32[row * m.stride + (m.at.material as number)] as number;
-        place(target, chunk.entities[row] as number, g.f32.subarray(at, at + 12), mesh, material);
+        place(
+          target,
+          world,
+          chunk.entities[row] as number,
+          g.f32.subarray(at, at + 12),
+          mesh,
+          material,
+        );
       }
     }
     target.instances.upload(target.session);
@@ -152,6 +187,7 @@ export const MeshRendererPlugin: Plugin = definePlugin({
   build(app) {
     app
       .add(ComponentKind, MeshRenderer)
+      .add(ComponentKind, Deformed)
       .add(ResourceKind, MeshExtract)
       .add(PerfCounterKind, {
         id: "icicle.render.instances",

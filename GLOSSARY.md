@@ -484,6 +484,14 @@ _Avoid_: Blend shape, Shape key, Morph
 在剔除之前把实例形变后的顶点写进该实例专属顶点区的 Render Feature；蒙皮加 Morph Target 是引擎自带的那一个。
 _Avoid_: Skinner, GPU skinning, Vertex animation
 
+**Exclusive Region**:
+Geometry Pool 里一个形变实例独占的一段顶点，只含会随形变变化的数据流（位置、法线与切线、Outline Normal）；Deformer 把形变结果写在这里，UV 和顶点色仍从源 Mesh 读。
+_Avoid_: Deformed buffer, Skinned copy
+
+**Joint Pool**:
+GPU 上每帧由 Extract 写入的全部 Joint 世界变换，一个 Skeleton 的 Joint 按序号连续存放；Deformer 用它算蒙皮矩阵。
+_Avoid_: Bone buffer, Skeleton buffer, Palette
+
 **Animation Clip**:
 随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。
 _Avoid_: Animation, Motion, Action, Track

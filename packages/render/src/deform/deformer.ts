@@ -91,6 +91,8 @@ export interface Deformer {
   place(entity: number, mesh: GeometryMeshRef): number | undefined;
   /** Gives back the Entity's exclusive region, if it has one. */
   free(entity: number): void;
+  /** The Entities with an exclusive region. */
+  entities(): Iterable<number>;
   /** Sets the poses the next frames deform with. */
   pose(frame: DeformFrame): void;
 }
@@ -427,6 +429,7 @@ export function createDeformer({ session, geometry, instances }: DeformerOptions
       geometry.release(placed.region);
       regions.delete(entity);
     },
+    entities: () => regions.keys(),
     pose(frame) {
       const words = new Uint32Array(jobWords * regions.size);
       const floats = new Float32Array(words.buffer);
