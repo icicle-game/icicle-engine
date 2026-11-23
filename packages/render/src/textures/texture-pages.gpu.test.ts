@@ -298,3 +298,23 @@ test("a page group at the device's layer limit throws instead of growing", async
   );
   session.device.destroy();
 });
+
+test("removing an atlas image records its region with its border as a hole of its page, which later images do not take yet", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pages = new TexturePages(session, {
+    groups: [{ format: "rgba8unorm", size: 8, layers: 1, usage: "atlas" }],
+    renderTargets: { ...group, layers: 1 },
+    bindGroup: 0,
+  });
+  const image = () => baked("atlas", "nearest-clamp", [4, 2], () => [9, 9, 9, 255]);
+  // Each takes 6×4 with its 1-pixel border: one shelf at the top of the page, one below it.
+  const top = pages.add(image());
+  pages.add(image());
+  expect(pages.holes(0)).toEqual([]);
+
+  pages.remove(top);
+  expect(pages.holes(0)).toEqual([{ layer: 0, x: 0, y: 0, width: 6, height: 4 }]);
+  // The page is full, so the next image opens a second layer rather than taking the hole.
+  expect(pages.add(image()).layer).toBe(1);
+  session.device.destroy();
+});
