@@ -334,8 +334,8 @@ const interpolate = system(
         const [transform, global] = child;
         global.matrix = globalMatrix(transform, parent);
         const stored = global.matrix;
-        for (const entity of hierarchy.children(entity)) {
-          stack.push({ entity, parent: stored });
+        for (const descendant of hierarchy.children(entity)) {
+          stack.push({ entity: descendant, parent: stored });
         }
       }
     };
