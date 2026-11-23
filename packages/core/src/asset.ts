@@ -173,6 +173,8 @@ export interface Assets {
   info(handle: AssetHandle): AssetInfo;
   /** The data of a ready Asset. */
   get(handle: AssetHandle): unknown;
+  /** The Assets the decode of its data loaded, in the order it loaded them; none unless ready. */
+  dependsOn(handle: AssetHandle): readonly AssetHandle[];
 }
 
 /** The Assets as the engine sees them. */
@@ -232,6 +234,8 @@ interface Entry {
   data: unknown;
   error: string | undefined;
   imported: Imported;
+  /** The Assets the decode of its data loaded. */
+  loads: readonly AssetHandle[];
   /** Raised by every new request, so an older request's result is ignored. */
   generation: number;
   pending: boolean;
@@ -244,6 +248,8 @@ interface Request {
   readonly generation: number;
   readonly reload: boolean;
   readonly release?: true;
+  /** The Assets its decode loaded so far. */
+  readonly loads: Set<AssetHandle>;
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
@@ -319,12 +325,16 @@ export function createAssets(registry: Registry): AssetStore {
     entry.pending = true;
     entry.releasing = undefined;
     if (entry.state === "released") entry.state = "loading";
-    const r: Request = { entry, generation: entry.generation, reload };
+    const r: Request = { entry, generation: entry.generation, reload, loads: new Set() };
     requests.push(r);
     const warnings: string[] = [];
     const ctx: AssetContext = {
       path: entry.path,
-      load: (ref) => store.load(ref),
+      load: (ref) => {
+        const handle = store.load(ref);
+        r.loads.add(handle);
+        return handle;
+      },
       warn: (message) => void warnings.push(message),
       registry,
     };
@@ -359,6 +369,7 @@ export function createAssets(registry: Registry): AssetStore {
       data: undefined,
       error: undefined,
       imported: {},
+      loads: [],
       generation: 0,
       pending: false,
       releasing: undefined,
@@ -393,7 +404,13 @@ export function createAssets(registry: Registry): AssetStore {
       const entry = byRef.get(parse(ref).ref);
       if (!entry || entry.releasing || (entry.state === "released" && !entry.pending)) return;
       const { generation, pending } = entry;
-      const r: Request = { entry, generation: generation + 1, reload: false, release: true };
+      const r: Request = {
+        entry,
+        generation: generation + 1,
+        reload: false,
+        release: true,
+        loads: new Set(),
+      };
       Object.assign(entry, {
         generation: r.generation,
         pending: true,
@@ -416,6 +433,7 @@ export function createAssets(registry: Registry): AssetStore {
       };
     },
     get: (handle) => entryOf(handle).data,
+    dependsOn: (handle) => entryOf(handle).loads,
     replace(handle, data) {
       entryOf(handle).data = data;
     },
@@ -478,6 +496,7 @@ export function createAssets(registry: Registry): AssetStore {
             data: undefined,
             error: undefined,
             imported: {},
+            loads: [],
             releasing: undefined,
           });
           events.push({ asset: entry.handle, event: "released" });
@@ -487,11 +506,18 @@ export function createAssets(registry: Registry): AssetStore {
             data: undefined,
             error: outcome.error,
             imported: outcome.imported,
+            loads: [],
           });
           events.push({ asset: entry.handle, event: "failed" });
         } else if (outcome) {
           const { data, imported } = outcome;
-          Object.assign(entry, { state: "ready", data, error: undefined, imported });
+          Object.assign(entry, {
+            state: "ready",
+            data,
+            error: undefined,
+            imported,
+            loads: [...r.loads],
+          });
           events.push({ asset: entry.handle, event: r.reload ? "reloaded" : "loaded" });
         }
         const { ref, handle, generation, error } = entry;

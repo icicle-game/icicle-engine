@@ -1,5 +1,6 @@
 import {
   AssetSourceKind,
+  assetReferrers,
   createApp,
   definePlugin,
   memoryAssetSource,
@@ -8,6 +9,7 @@ import {
 import { expect, test } from "vitest";
 import { param, texture } from "../materials/material-schema.ts";
 import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
+import { encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 
 const flat = defineShadingModel({
@@ -17,7 +19,7 @@ const flat = defineShadingModel({
   schema: { color: param(vec3f, { max: 1 }), albedo: texture },
 });
 
-async function appWith(files: Record<string, string>) {
+async function appWith(files: Record<string, string | Uint8Array>) {
   const acme = definePlugin({
     name: "acme",
     requires: [RenderAssetsPlugin],
@@ -69,4 +71,35 @@ test("a Material asset that breaks its Material Schema fails with the path of ea
   expect(app.assets.info(bad).error).toBe(
     "params.color[2]: must be at most 1, got 2\nparams.shine: is not a field here; expected one of color, albedo",
   );
+});
+
+test("a Material refers to the textures it loads, and a Mesh to its Sections' default Materials", async () => {
+  const app = await appWith({
+    "rusty.material.json": JSON.stringify({
+      shadingModel: "acme.flat@1",
+      params: { color: [1, 0.5, 0], albedo: "icicle.texture:rust.png" },
+    }),
+    "crate.mesh": encodeBakedMesh({
+      bounds: new Float32Array([0, 0, 0, 1, 1, 0]),
+      sections: [
+        { material: "icicle.material:rusty.material.json", firstCluster: 0, clusterCount: 1 },
+      ],
+      clusters: new Uint32Array([0, 0, 3, 1]),
+      clusterBounds: new Float32Array([0.5, 0.5, 0, 0.8, 0, 0, 1, 0.5]),
+      clusterVertices: new Uint32Array([0, 1, 2]),
+      clusterTriangles: new Uint8Array([0, 1, 2]),
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      normals: new Float32Array(21).fill(0.5),
+      attributes: new Uint32Array([0, 0, 0xffffffff, 0, 0, 0xffffffff, 0, 0, 0xffffffff]),
+    }),
+  });
+  app.assets.load("icicle.mesh:crate.mesh");
+  await app.assets.settled();
+  app.step(0);
+
+  expect(assetReferrers(app.world, app.assets.load("icicle.texture:rust.png"))).toEqual([
+    { asset: "icicle.material:rusty.material.json" },
+  ]);
+  const rusty = app.assets.load("icicle.material:rusty.material.json");
+  expect(assetReferrers(app.world, rusty)).toEqual([{ asset: "icicle.mesh:crate.mesh" }]);
 });
