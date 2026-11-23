@@ -22,17 +22,32 @@ const happy = {
   ],
 };
 const angry = { materialColorBinds: [{ material: 0, type: "color", targetValue: [1, 1, 1, 1] }] };
+const eyes = "icicle.material:eyes.material.json";
+const surprised = {
+  textureTransformBinds: [
+    { material: 0, scale: [2, 1], offset: [0.5, 0] },
+    { material: 1, scale: [2, 1], offset: [0.5, 0] },
+  ],
+};
+const sad = { textureTransformBinds: [{ material: 0, scale: [1, 3], offset: [0, -0.25] }] };
 
 async function started() {
   const files = {
     "face.vrm": JSON.stringify({
-      VRMC_vrm: { specVersion: "1.0", expressions: { preset: { happy, angry } } },
+      VRMC_vrm: {
+        specVersion: "1.0",
+        expressions: { preset: { happy, angry, surprised, sad } },
+      },
       nodes: [],
-      materials: [skin],
+      materials: [skin, eyes],
     }),
     "skin.material.json": JSON.stringify({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0.8, 0.6, 1] },
+    }),
+    "eyes.material.json": JSON.stringify({
+      shadingModel: "icicle.pbr@2",
+      params: { uvScale: [4, 4], uvOffset: [0.5, 0.5] },
     }),
   };
   const Files = definePlugin({
@@ -43,6 +58,7 @@ async function started() {
   await app.start();
   const root = app.world.spawn([VrmModel, { vrm: app.assets.load("icicle.vrm:face.vrm") }]);
   app.assets.load(skin);
+  app.assets.load(eyes);
   await app.assets.settled();
   app.step(0);
   return { app, root, assets: app.world.resource(AssetsResource) as AssetStore };
@@ -75,4 +91,62 @@ test("a VRM root's clone of a Material moves each bound color from the Material'
   expect((assets.get(assets.load(skin)) as Material).params.baseColorFactor).toEqual([
     1, 0.8, 0.6, 1,
   ]);
+});
+
+test("a VRM root's clone of a Material moves its UV scale and offset from the Material's by every Expression's weight, summed", async () => {
+  const { app, root, assets } = await started();
+  const clone = (of: string) => `icicle.material:#vrm/${root}/${of}.material.json`;
+  const params = (of: string) => (assets.get(assets.load(clone(of))) as Material).params;
+  const uv = (of: string) => [rounded(params(of).uvScale), rounded(params(of).uvOffset)];
+
+  vrm.setExpression(app.world, root, "surprised", 0);
+  app.step(0);
+  app.step(0);
+  // At weight 0 nothing moves, so nothing is cloned.
+  expect(assets.refs()).not.toContain(clone("skin"));
+
+  vrm.setExpression(app.world, root, "surprised", 0.5);
+  app.step(0);
+  app.step(0);
+  // The skin starts from the neutral transform its version 1 JSON migrated to.
+  expect(uv("skin")).toEqual([
+    [1.5, 1],
+    [0.25, 0],
+  ]);
+  // (2 - 4, 1 - 4) × 0.5 + 4 and (0.5 - 0.5, 0 - 0.5) × 0.5 + 0.5: from the eyes' own transform.
+  expect(uv("eyes")).toEqual([
+    [3, 2.5],
+    [0.5, 0.25],
+  ]);
+
+  vrm.setExpression(app.world, root, "sad", 1);
+  app.step(0);
+  expect(uv("skin")).toEqual([
+    [1.5, 3],
+    [0.25, -0.25],
+  ]);
+
+  vrm.setExpression(app.world, root, "surprised", 1);
+  vrm.setExpression(app.world, root, "sad", 0);
+  vrm.setExpression(app.world, root, "happy", 1);
+  app.step(0);
+  // A Material both color and texture transform binds move has one clone with both.
+  expect(uv("skin")).toEqual([
+    [2, 1],
+    [0.5, 0],
+  ]);
+  expect(rounded(params("skin").baseColorFactor)).toEqual([0, 0, 0, 1]);
+  expect(uv("eyes")).toEqual([
+    [2, 1],
+    [0.5, 0],
+  ]);
+  expect((assets.get(assets.load(skin)) as Material).params).toMatchObject({
+    baseColorFactor: [1, 0.8, 0.6, 1],
+    uvScale: [1, 1],
+    uvOffset: [0, 0],
+  });
+  expect((assets.get(assets.load(eyes)) as Material).params).toMatchObject({
+    uvScale: [4, 4],
+    uvOffset: [0.5, 0.5],
+  });
 });

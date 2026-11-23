@@ -6,15 +6,22 @@ const quad = (x0: number, y0: number, x1: number, y1: number, z: number) => ({
   indices: [0, 1, 2, 0, 2, 3],
 });
 
+/** A PNG for the skin's base color texture, and the UV set it reads. */
+export interface SkinTexture {
+  readonly png: Uint8Array;
+  readonly texCoord: 0 | 1;
+}
+
 /**
  * A VRM 1.0 face with the preset Expressions given: a skin-colored quad, material 0, with two dark
  * eyes, material 1, in front of it. Its one Morph Target lowers each eye's top edge to leave a slit.
+ * With `skin`, the skin quad maps a texture across it by UV0, and mirrored left to right by UV1.
  */
-export async function faceVrm(preset: object): Promise<Uint8Array> {
+export async function faceVrm(preset: object, skin?: SkinTexture): Promise<Uint8Array> {
   const doc = new Document();
   const buffer = doc.createBuffer();
   const accessor = (
-    type: "VEC3" | "SCALAR",
+    type: "VEC2" | "VEC3" | "SCALAR",
     array: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer>,
   ) => doc.createAccessor().setType(type).setArray(array).setBuffer(buffer);
   const primitive = (quads: ReturnType<typeof quad>[], material: string, lower: boolean) => {
@@ -37,17 +44,34 @@ export async function faceVrm(preset: object): Promise<Uint8Array> {
           .setAttribute("POSITION", accessor("VEC3", new Float32Array(blink))),
       );
   };
-  const skin = primitive([quad(-0.5, -0.4, 0.5, 0.4, 0)], "Skin", false);
+  const skinQuad = primitive([quad(-0.5, -0.4, 0.5, 0.4, 0)], "Skin", false);
+  if (skin) {
+    // Corners in quad order: bottom left, bottom right, top right, top left; V runs down.
+    skinQuad.setAttribute(
+      "TEXCOORD_0",
+      accessor("VEC2", new Float32Array([0, 1, 1, 1, 1, 0, 0, 0])),
+    );
+    skinQuad.setAttribute(
+      "TEXCOORD_1",
+      accessor("VEC2", new Float32Array([1, 1, 0, 1, 0, 0, 1, 0])),
+    );
+    const texture = doc.createTexture().setImage(skin.png).setMimeType("image/png");
+    skinQuad.getMaterial()?.setBaseColorTexture(texture);
+  }
   const eyes = primitive(
     [quad(0.12, -0.05, 0.28, 0.15, 0.02), quad(-0.28, -0.05, -0.12, 0.15, 0.02)],
     "Eyes",
     true,
   );
-  const mesh = doc.createMesh("Face").addPrimitive(skin).addPrimitive(eyes);
+  const mesh = doc.createMesh("Face").addPrimitive(skinQuad).addPrimitive(eyes);
   doc.createScene().addChild(doc.createNode("Face").setMesh(mesh));
   const { json, resources } = await new WebIO().writeJSON(doc, { format: Format.GLB });
-  const mtoon = (base: number[], shade: number[]) => ({
-    pbrMetallicRoughness: { baseColorFactor: base },
+  const mtoon = (
+    base: number[],
+    shade: number[],
+    texture?: { index: number; texCoord: number },
+  ) => ({
+    pbrMetallicRoughness: { baseColorFactor: base, ...(texture && { baseColorTexture: texture }) },
     extensions: {
       KHR_materials_unlit: {},
       VRMC_materials_mtoon: {
@@ -59,7 +83,12 @@ export async function faceVrm(preset: object): Promise<Uint8Array> {
     },
   });
   json.materials = [
-    { name: "Skin", ...mtoon([1, 0.82, 0.72, 1], [0.85, 0.55, 0.5]) },
+    {
+      name: "Skin",
+      ...(skin
+        ? mtoon([1, 1, 1, 1], [0.8, 0.8, 0.8], { index: 0, texCoord: skin.texCoord })
+        : mtoon([1, 0.82, 0.72, 1], [0.85, 0.55, 0.5])),
+    },
     { name: "Eyes", ...mtoon([0.16, 0.1, 0.3, 1], [0.1, 0.05, 0.2]) },
   ];
   json.extensionsUsed = ["KHR_materials_unlit", "VRMC_materials_mtoon", "VRMC_vrm"];

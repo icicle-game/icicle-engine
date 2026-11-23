@@ -120,6 +120,10 @@ test("a Material's JSON Schema carries each param's type, default, range and doc
       ],
       "title": "acme.hair@2",
       "type": "object",
+      "x-icicle": {
+        "migratesFrom": [],
+        "version": 2,
+      },
     }
   `);
 });
@@ -185,16 +189,54 @@ test("the error message lists every issue on its own line", () => {
   ).toThrow("params.baseColor: must have 4 items, got 1\nparams.shift: must be at most 1, got 2");
 });
 
-test("Material JSON must name a registered Shading Model at its current version", () => {
+test("Material JSON must name a registered Shading Model at a version it can migrate from", () => {
   expect(issuesOf({ shadingModel: "acme.hiar@2" })).toEqual([
     { path: "shadingModel", message: 'no Shading Model "acme.hiar" is registered' },
   ]);
   expect(issuesOf({ shadingModel: "acme.hair@1" })).toEqual([
-    { path: "shadingModel", message: "acme.hair is at version 2, not 1" },
+    { path: "shadingModel", message: "acme.hair has no params migration from version 1" },
+  ]);
+  expect(issuesOf({ shadingModel: "acme.hair@3" })).toEqual([
+    { path: "shadingModel", message: "acme.hair is at version 2, not 3" },
   ]);
   expect(issuesOf({ shadingModel: "acme.hair" })).toEqual([
     { path: "shadingModel", message: 'must be "<id>@<version>", got "acme.hair"' },
   ]);
+});
+
+test("Material JSON of an older version loads through each params migration in turn, which the JSON Schema lists", () => {
+  const fur = defineShadingModel({
+    shader: hair.shader,
+    id: "acme.fur",
+    version: 3,
+    schema: { tint: param(vec4f, { default: [1, 1, 1, 1] }), density: param(f32, { default: 1 }) },
+    migrate: {
+      1: (v1: { color?: number[] }) => (v1.color ? { tint: v1.color } : {}),
+      2: (v2: object) => ({ ...v2, density: 2 }),
+    },
+  });
+
+  expect(
+    readMaterial({ shadingModel: "acme.fur@1", params: { color: [1, 0, 0, 1] } }, [fur]),
+  ).toEqual(
+    expect.objectContaining({
+      shadingModel: "acme.fur",
+      params: { tint: [1, 0, 0, 1], density: 2 },
+    }),
+  );
+  expect(readMaterial({ shadingModel: "acme.fur@2" }, [fur]).params).toEqual({
+    tint: [1, 1, 1, 1],
+    density: 2,
+  });
+  expect(readMaterial({ shadingModel: "acme.fur@3" }, [fur]).params).toEqual({
+    tint: [1, 1, 1, 1],
+    density: 1,
+  });
+  // The migrated params are checked like current ones.
+  expect(() => readMaterial({ shadingModel: "acme.fur@1", params: { color: [1] } }, [fur])).toThrow(
+    "params.tint: must have 4 items, got 1",
+  );
+  expect(materialJsonSchema(fur)["x-icicle"]).toEqual({ version: 3, migratesFrom: [1, 2] });
 });
 
 test("a Shading Model without coverage cannot be alpha-tested", () => {

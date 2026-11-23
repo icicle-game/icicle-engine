@@ -53,8 +53,9 @@ test("scene.save holds an anonymous Material inline as Material JSON, and scene.
   });
   const hash = await a.client.call("world.hash");
   const { scene } = await a.client.call("scene.save");
+  // Written at the Shading Model's current version, though the source file is at version 1.
   const inline = {
-    shadingModel: "icicle.pbr@1",
+    shadingModel: "icicle.pbr@2",
     params: { baseColorFactor: [1, 0.5, 0.5, 1], baseColorTexture: "icicle.texture:skin.png" },
     renderState: { doubleSided: true },
   };

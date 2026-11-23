@@ -49,6 +49,10 @@ export function materialJsonSchema(model: ShadingModel): JsonObject {
     },
     required: ["shadingModel"],
     additionalProperties: false,
+    "x-icicle": {
+      version: model.version,
+      migratesFrom: Object.keys(model.migrate).map(Number),
+    },
   };
 }
 
@@ -161,16 +165,25 @@ export function readMaterial(json: unknown, models: Iterable<ShadingModel>): Mat
   const model =
     Array.from(models).find((m) => m.id === id) ??
     reject("shadingModel", `no Shading Model "${id}" is registered`);
-  if (model.version !== Number(version)) {
+  if (Number(version) > model.version) {
     reject("shadingModel", `${id} is at version ${model.version}, not ${version}`);
   }
+  let params = json.params;
+  for (let v = Number(version); v < model.version; v++) {
+    const migration =
+      model.migrate[v] ?? reject("shadingModel", `${id} has no params migration from version ${v}`);
+    params = migration((isRecord(params) ? params : {}) as never);
+  }
+  // Older Material JSON is checked as the current version its migrations made of it.
+  const current: Record<string, unknown> = { ...json, shadingModel: `${id}@${model.version}` };
+  if (params !== undefined) current.params = params;
   const schema = materialJsonSchema(model);
   const issues: MaterialIssue[] = [];
-  validate(json, schema, "", issues);
+  validate(current, schema, "", issues);
   if (issues.length > 0) throw new MaterialError(issues);
   // Every left-out field takes the default its JSON Schema states.
   const filled = (part: string): JsonRecord => {
-    const given = isRecord(json[part]) ? json[part] : {};
+    const given = isRecord(current[part]) ? current[part] : {};
     const { properties } = (schema.properties as Record<string, JsonRecord>)[part] ?? {};
     return Object.fromEntries(
       Object.entries(properties as Record<string, JsonRecord>).map(([key, property]) => [

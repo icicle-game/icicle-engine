@@ -132,6 +132,7 @@
                       "Kind",
                       "Layout",
                       "layoutOf",
+                      "Migration",
                       "u32",
                       "vec2f",
                       "vec2i",

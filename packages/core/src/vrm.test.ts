@@ -480,7 +480,7 @@ test("a VRM whose springs share a Joint gets its later chain disabled, logged on
   expect(app.log.read({ level: "warn" }).records).toHaveLength(1);
 });
 
-test("Material color binds name their Material by reference; unknown ones and texture transform binds are left out with a warning", async () => {
+test("Material color and texture transform binds name their Material by reference; binds of unknown ones are left out with a warning", async () => {
   const happy = {
     materialColorBinds: [
       { material: 1, type: "color", targetValue: [1, 0.5, 0.5, 1] },
@@ -488,7 +488,11 @@ test("Material color binds name their Material by reference; unknown ones and te
       { material: 7, type: "color", targetValue: [0, 0, 0, 1] },
       { material: 0, type: "glow", targetValue: [0, 0, 0, 1] },
     ],
-    textureTransformBinds: [{ material: 0, offset: [0.5, 0] }],
+    textureTransformBinds: [
+      { material: 0, offset: [0.5, 0] },
+      { material: 1, scale: [2, 3], offset: [0.25, -1] },
+      { material: 9, scale: [2, 2] },
+    ],
   };
   const app = await started({
     "face.vrm": vrmJson({ expressions: { preset: { happy } } }, ["Face"], {
@@ -514,10 +518,15 @@ test("Material color binds name their Material by reference; unknown ones and te
       targetValue: [1, 0, 0, 0],
     },
   ]);
+  // Left-out scale and offset take VRM 1.0's defaults, which leave the texture as it is.
+  expect((app.assets.get(h) as Vrm).expressions[0]?.textureTransformBinds).toEqual([
+    { material: "icicle.material:face.vrm#material/Eyes", scale: [1, 1], offset: [0.5, 0] },
+    { material: "icicle.material:face.vrm#material/Skin", scale: [2, 3], offset: [0.25, -1] },
+  ]);
   expect(app.assets.info(h).warnings).toEqual([
-    'Expression "happy" has textureTransformBinds, which no Shading Model takes yet; ignored.',
     'Expression "happy" binds a color of material 7, which is not imported; ignored.',
     'Expression "happy" binds a "glow" of material 0, which VRM 1.0 does not define; ignored.',
+    'Expression "happy" binds a texture transform of material 9, which is not imported; ignored.',
   ]);
 });
 

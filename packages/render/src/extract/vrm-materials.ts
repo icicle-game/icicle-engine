@@ -9,7 +9,6 @@ import {
   Expressions,
   evaluateExpressions,
   hierarchy,
-  type MaterialColorBind,
   opt,
   type Plugin,
   POSE,
@@ -20,6 +19,7 @@ import {
   type System,
   system,
   type Vrm,
+  type VrmExpression,
   VrmModel,
   writeMessages,
 } from "@icicle-engine/core";
@@ -36,21 +36,40 @@ const PARAMS = {
   outlineColor: "outlineColorFactor",
 } as const;
 
-type Bind = MaterialColorBind & { weight: number };
+/** A Material param an Expression moves toward `target`. */
+interface Move {
+  readonly material: string;
+  readonly name: string;
+  readonly target: readonly number[];
+}
+
+/** The params an Expression's color and texture transform binds move. */
+const movesOf = (e: VrmExpression): Move[] => [
+  ...e.materialColorBinds.map((b) => ({
+    material: b.material,
+    name: PARAMS[b.type],
+    target: b.targetValue,
+  })),
+  ...e.textureTransformBinds.flatMap((b) => [
+    { material: b.material, name: "uvScale", target: b.scale },
+    { material: b.material, name: "uvOffset", target: b.offset },
+  ]),
+];
+
+type Bind = Move & { weight: number };
 
 /** Each App's Material clones: per VRM root, the clone of each Material by the Material's Handle. */
 const clonesOf = new WeakMap<AssetStore, Map<Entity, Map<AssetHandle, AssetHandle>>>();
 
-/** `base` with each bound color moved toward its target: base + Σ (target − base) × weight. */
+/** `base` with each bound param moved toward its target: base + Σ (target − base) × weight. */
 function blend(base: Material, binds: readonly Bind[]): Material {
   const params: Record<string, unknown> = { ...base.params };
-  for (const { type, targetValue, weight } of binds) {
-    const name = PARAMS[type];
+  for (const { name, target, weight } of binds) {
     const from = base.params[name];
     // A Material without the value leaves the bind unused, as VRM 1.0 has it.
     if (!Array.isArray(from)) continue;
     params[name] = (params[name] as number[]).map(
-      (v, i) => v + ((targetValue[i] as number) - from[i]) * weight,
+      (v, i) => v + ((target[i] as number) - from[i]) * weight,
     );
   }
   return { ...base, params };
@@ -83,13 +102,13 @@ const vrmMaterials: System = system(
       data.expressions.forEach((e, i) => {
         const weight = weights[i] as number;
         if (weight === 0) return;
-        for (const b of e.materialColorBinds) {
+        for (const b of movesOf(e)) {
           binds.set(b.material, [...(binds.get(b.material) ?? []), { ...b, weight }]);
         }
       });
       const of = clones.get(root) ?? new Map<AssetHandle, AssetHandle>();
       for (const ref of new Set(
-        data.expressions.flatMap((e) => e.materialColorBinds.map((b) => b.material)),
+        data.expressions.flatMap((e) => movesOf(e).map((b) => b.material)),
       )) {
         const material = assets.load(ref);
         const base = assets.get(material) as Material | undefined;
@@ -133,7 +152,8 @@ const vrmMaterials: System = system(
 );
 
 /**
- * VRM Material color binds: once an Expression moves a Material of a VRM root, the root gets an
+ * VRM Material color and texture transform binds, the latter moving `uvScale` and `uvOffset`:
+ * once an Expression moves a Material of a VRM root, the root gets an
  * anonymous clone of it to change, `icicle.material:#vrm/<root>/<path>`, which the MeshRenderers
  * under the root draw with through MaterialOverrides; the clone is released with the root.
  */
