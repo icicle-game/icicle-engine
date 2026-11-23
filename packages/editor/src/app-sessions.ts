@@ -72,6 +72,8 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
   };
   /** The Edit App's generation when the Play App was created from it. */
   const playedFrom = signal<number | undefined>(undefined);
+  /** The Edit App's generation told to stop rendering, while it is hidden. */
+  let hidden: number | undefined;
 
   const host = createInspectionClient(
     connect(undefined, {
@@ -104,8 +106,14 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
   function follow(list: readonly HostApp[]): void {
     apps.value = list;
     const edit = list.find((a) => a.appId === "edit")?.generation;
-    if (!list.some((a) => a.appId === "play")) playedFrom.value = undefined;
+    const playing = list.some((a) => a.appId === "play");
+    if (!playing) playedFrom.value = undefined;
     else playedFrom.value ??= edit;
+    // The Edit App is hidden during Play; each new build of it renders until told otherwise.
+    if (edit !== undefined && (playing ? hidden !== edit : hidden !== undefined)) {
+      hidden = playing ? edit : undefined;
+      clientOf("edit").call("render.set_enabled", { enabled: !playing }).catch(report);
+    }
     for (const appId of feeds.keys()) {
       if (!list.some((a) => a.appId === appId)) {
         feeds.delete(appId);
