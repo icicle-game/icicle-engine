@@ -1,15 +1,29 @@
 /** The Editor: a client of the Inspection Protocol like any agent, with a window onto the Project. */
 
+import "virtual:dockview.css";
 import "./theme/theme.css";
 import { type JSX, render } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, Errored, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Errored,
+  flush,
+  getOwner,
+  type Owner,
+  onCleanup,
+  runWithOwner,
+  Show,
+} from "solid-js";
 import { appSessions, type Connect } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
+import { createDock } from "./dock.tsx";
 import type { EditorCamera } from "./editor-camera.ts";
 import { locale, m } from "./i18n/i18n.ts";
+import { editorPanels, type LayoutStore, type PanelDef } from "./layout.ts";
 import { InspectorPanel, TreePanel } from "./panels.tsx";
 import { RunControls } from "./run-controls.tsx";
-import { type PickScene, SceneBar } from "./scene-bar.tsx";
+import { type PickScene, SceneBar, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { Banner } from "./ui/banner.tsx";
@@ -18,10 +32,13 @@ import { controlViewport, type GizmoAxes } from "./viewport.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
+export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
 
 export interface EditorOptions {
   readonly connect: Connect;
+  /** Where the Dock's Layout is kept. */
+  readonly layout: LayoutStore;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
   /** The Scene file to open instead of the start Scene, as on a reload. */
@@ -40,15 +57,20 @@ export interface Viewport {
 const css = `
 .icicle-editor {
   position: fixed; inset: 0; display: grid; gap: 1px; background: var(--bg-frame);
-  grid-template: "toolbar toolbar toolbar" var(--size-toolbar) "tree viewport inspector" 1fr
-    "assets assets assets" 180px "status status status" var(--size-statusbar) / 240px 1fr 300px;
+  grid-template-rows: var(--size-toolbar) auto minmax(0, 1fr) var(--size-statusbar);
 }
-.icicle-editor > * { background: var(--bg-panel); overflow: hidden; padding: var(--space-4) var(--space-8); }
+.icicle-editor > [data-region=toolbar], .icicle-editor > [data-region=status] {
+  overflow: hidden; padding: var(--space-4) var(--space-8);
+}
 .icicle-editor h2 {
   margin: 0; font: var(--weight-medium) var(--font-sm) / var(--size-control) var(--font-ui);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.icicle-editor [data-panel=viewport] { padding: 0; position: relative; }
+.icicle-editor .icicle-panel {
+  box-sizing: border-box; height: 100%; overflow: auto; padding: var(--space-4) var(--space-8);
+  background: var(--bg-panel); outline: none;
+}
+.icicle-editor .icicle-panel[data-panel=viewport] { padding: 0; overflow: hidden; position: relative; }
 .icicle-editor .frames { width: 100%; height: 100%; }
 .icicle-editor .frames canvas { display: block; width: 100%; height: 100%; }
 .icicle-editor .frames canvas[hidden] { display: none; }
@@ -56,16 +78,16 @@ const css = `
   position: absolute; inset: auto var(--space-8) var(--space-8); max-height: 50%; overflow: auto;
 }
 .icicle-editor [data-panel=viewport] pre { margin: 0; white-space: pre-wrap; }
-.icicle-editor [data-panel=toolbar] {
-  display: flex; gap: var(--space-4); align-items: center; background: var(--bg-header);
+.icicle-editor [data-region=toolbar] {
+  grid-row: 1; display: flex; gap: var(--space-4); align-items: center; background: var(--bg-header);
 }
-.icicle-editor [data-panel=toolbar] .icicle-banner { padding-block: var(--space-2); }
-.icicle-editor [data-panel=status] {
-  display: flex; gap: var(--space-12); align-items: center; background: var(--bg-frame);
+.icicle-editor [data-region=prompts] { grid-row: 2; display: flex; flex-direction: column; gap: 1px; }
+.icicle-editor .icicle-dock { grid-row: 3; min-height: 0; }
+.icicle-editor [data-region=status] {
+  grid-row: 4; display: flex; gap: var(--space-12); align-items: center; background: var(--bg-frame);
   color: var(--text-secondary); font-size: var(--font-xs); line-height: var(--line-xs);
 }
-.icicle-editor [data-panel=status] [role=alert] { color: var(--error-fg); }
-.icicle-editor [data-panel=tree], .icicle-editor [data-panel=inspector] { overflow: auto; }
+.icicle-editor [data-region=status] [role=alert] { color: var(--error-fg); }
 .icicle-editor header { display: flex; gap: var(--space-4); align-items: center; }
 .icicle-editor header h2, .icicle-editor .grow { flex: 1; min-width: 0; }
 .icicle-editor ul { list-style: none; margin: 0; padding-inline-start: var(--size-indent); }
@@ -76,7 +98,7 @@ const css = `
 }
 .icicle-editor li > button:hover { background: var(--row-bg-hover); }
 .icicle-editor li > button[aria-current=true] { background: var(--selection-bg-unfocused); }
-.icicle-editor section:focus-within li > button[aria-current=true] { background: var(--selection-bg-focused); }
+.icicle-editor [data-panel]:focus-within li > button[aria-current=true] { background: var(--selection-bg-focused); }
 .icicle-editor fieldset:not(.icicle-vector) {
   border: 0; border-top: 1px solid var(--border-subtle); margin: var(--space-4) 0;
   padding: var(--space-4) 0; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
@@ -93,12 +115,12 @@ const css = `
 `;
 
 /**
- * Opens the Project's start Scene in an Edit App and shows the Editor in `root`; the page gives
- * the Host the Editor's `canvas` for each App it creates.
+ * Lays out the Dock, then opens the Project's start Scene in an Edit App and shows the Editor in
+ * `root`; the page gives the Host the Editor's `canvas` for each App it creates.
  */
 export function startEditor(
   root: HTMLElement,
-  { connect, pickScene, scene, recover = false, sceneChanged }: EditorOptions,
+  { connect, layout, pickScene, scene, recover = false, sceneChanged }: EditorOptions,
 ): Viewport {
   /** Why the Project did not open; none while it opens or once it has. */
   const openError = state<string | undefined>(undefined);
@@ -106,8 +128,16 @@ export function startEditor(
   const report = (e: Error) => problem.set(e.message);
   const recovering = state(false);
   const apps = appSessions(connect, report);
+  // Holds the Apps' canvases. Neither Solid nor the Dock ever makes it again: the viewport panel
+  // only shows it, and a canvas the Host has handed to an App cannot be made again.
+  const frames = root.ownerDocument.createElement("div");
+  frames.className = "frames";
+  let owner: Owner | undefined;
+  let dockHost: HTMLDivElement | undefined;
+  let panels: PanelDef[] = [];
 
   function Editor(): JSX.Element {
+    owner = getOwner() ?? undefined;
     const [axes, setAxes] = createSignal<GizmoAxes>("world");
     const error = (e: unknown) => report(e as Error);
     // Changes only when the Edit App's Session does, not with every other App's.
@@ -134,7 +164,7 @@ export function startEditor(
     // The viewport shows the canvas of the App shown; a rebuild replaces an App's canvas by a copy.
     createEffect(() => [apps.apps(), apps.shown()] as const, {
       effect: ([listed, shown]) => {
-        for (const canvas of root.querySelectorAll<HTMLCanvasElement>("[data-app]")) {
+        for (const canvas of frames.querySelectorAll<HTMLCanvasElement>("[data-app]")) {
           canvas.hidden = canvas.dataset.app !== shown || !listed.some((a) => a.appId === shown);
         }
       },
@@ -146,9 +176,41 @@ export function startEditor(
     let camera: () => EditorCamera | undefined = () => undefined;
     createMemo(() => {
       const session = edit();
-      const canvas = root.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
+      const canvas = frames.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
       if (!session || !canvas) return;
       camera = controlViewport(session, canvas, axes, camera());
+    });
+    panels = editorPanels({
+      tree: () => (
+        <Show when={session()} keyed fallback={<h2>{m().tree.title}</h2>}>
+          {(s) => <TreePanel session={s} />}
+        </Show>
+      ),
+      viewport: () => (
+        <>
+          {frames}
+          {/* A failed rebuild's, or the Game's own at run time; a good rebuild clears it. */}
+          <Show when={shown()?.lastError !== undefined}>
+            <Banner tone="error">
+              <pre>
+                <span>{m().viewport.lastError({ appId: shown()?.appId ?? "" })}</span>
+                {"\n"}
+                <span translate="no">{shown()?.lastError}</span>
+              </pre>
+            </Banner>
+          </Show>
+        </>
+      ),
+      inspector: () => (
+        <Show when={session()} keyed fallback={<h2>{m().inspector.title}</h2>}>
+          {(s) => <InspectorPanel session={s} />}
+        </Show>
+      ),
+      assets: () => (
+        <Show when={session()} keyed fallback={<h2>{m().assets.title}</h2>}>
+          {(s) => <AssetsPanel session={s} />}
+        </Show>
+      ),
     });
     return (
       <div class="icicle-editor">
@@ -156,9 +218,9 @@ export function startEditor(
           {themeCss()}
           {css}
         </style>
-        <div data-panel="toolbar" style={{ "grid-area": "toolbar" }}>
+        <div data-region="toolbar">
           <Show when={session()} keyed>
-            {(s) => <SceneBar session={s} pickScene={pickScene} recovering={recovering} />}
+            {(s) => <SceneBar session={s} pickScene={pickScene} />}
           </Show>
           <Select
             label={m().shell.gizmoAxesLabel}
@@ -170,40 +232,16 @@ export function startEditor(
           </Select>
           <RunControls apps={apps} report={report} />
         </div>
-        <section data-panel="tree" style={{ "grid-area": "tree" }}>
-          <Show when={session()} keyed fallback={<h2>{m().tree.title}</h2>}>
-            {(s) => <TreePanel session={s} />}
-          </Show>
-        </section>
-        <div data-panel="viewport" style={{ "grid-area": "viewport" }}>
-          {/* Holds the Apps' canvases, which Solid leaves alone. */}
-          <div class="frames" />
-          {/* A failed rebuild's, or the Game's own at run time; a good rebuild clears it. */}
-          <Show when={shown()?.lastError !== undefined}>
-            <Banner tone="error">
-              <pre>
-                <span>{m().viewport.lastError({ appId: shown()?.appId ?? "" })}</span>
-                {"\n"}
-                <span translate="no">{shown()?.lastError}</span>
-              </pre>
-            </Banner>
+        <div data-region="prompts">
+          <Show when={session()} keyed>
+            {(s) => <ScenePrompts session={s} recovering={recovering} />}
           </Show>
         </div>
-        <section data-panel="inspector" style={{ "grid-area": "inspector" }}>
-          <Show when={session()} keyed fallback={<h2>{m().inspector.title}</h2>}>
-            {(s) => <InspectorPanel session={s} />}
-          </Show>
-        </section>
-        <section data-panel="assets" style={{ "grid-area": "assets" }}>
-          <Show when={session()} keyed fallback={<h2>{m().assets.title}</h2>}>
-            {(s) => <AssetsPanel session={s} />}
-          </Show>
-        </section>
+        <div class="icicle-dock" ref={dockHost} />
         <footer
-          data-panel="status"
+          data-region="status"
           data-app-mode={shown()?.mode}
           data-app-status={shown()?.status}
-          style={{ "grid-area": "status" }}
         >
           <Show
             when={shown()}
@@ -248,19 +286,27 @@ export function startEditor(
     ),
     root,
   );
-  apps.open({ path: scene, recover }).then(recovering.set, (e: Error) => {
-    openError.set(e.message);
-  });
+  // The Dock lays out in the page, so the first canvas is made at the viewport's size.
+  flush();
+  (async () => {
+    const dock = await createDock(dockHost as HTMLDivElement, owner as Owner, {
+      panels,
+      store: layout,
+      report,
+    });
+    runWithOwner(owner as Owner, () => onCleanup(() => dock.dispose()));
+    recovering.set(await apps.open({ path: scene, recover }));
+  })().catch((e: Error) => openError.set(e.message));
   return {
     canvas(appId) {
-      const frames = root.querySelector(".frames") as HTMLElement;
       // Left by an earlier App of that appId, now gone.
       for (const old of frames.querySelectorAll(`[data-app="${appId}"]`)) old.remove();
       const canvas = root.ownerDocument.createElement("canvas");
       canvas.dataset.app = appId;
       canvas.hidden = true;
-      canvas.width = Math.round(frames.clientWidth * devicePixelRatio);
-      canvas.height = Math.round(frames.clientHeight * devicePixelRatio);
+      const dpr = root.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+      canvas.width = Math.round(frames.clientWidth * dpr);
+      canvas.height = Math.round(frames.clientHeight * dpr);
       frames.append(canvas);
       return canvas;
     },

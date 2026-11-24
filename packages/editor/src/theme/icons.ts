@@ -7,6 +7,8 @@ export { default as Check } from "@lucide/solid/icons/check";
 export { default as CircleCheck } from "@lucide/solid/icons/circle-check";
 export { default as CircleX } from "@lucide/solid/icons/circle-x";
 export { default as Info } from "@lucide/solid/icons/info";
+export { default as Maximize2 } from "@lucide/solid/icons/maximize-2";
+export { default as Minimize2 } from "@lucide/solid/icons/minimize-2";
 export { default as Minus } from "@lucide/solid/icons/minus";
 export { default as Pause } from "@lucide/solid/icons/pause";
 export { default as Play } from "@lucide/solid/icons/play";

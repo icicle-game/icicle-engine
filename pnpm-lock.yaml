@@ -215,6 +215,9 @@ catalogs:
     '@webgpu/types':
       specifier: ^0.1.74
       version: 0.1.74
+    dockview-core:
+      specifier: 8.9.1
+      version: 8.9.1
     electron:
       specifier: ~45.4.1
       version: 45.4.1
@@ -423,6 +426,9 @@ importers:
       '@solidjs/web':
         specifier: 'catalog:'
         version: 2.0.3(solid-js@2.0.3)
+      dockview-core:
+        specifier: 'catalog:'
+        version: 8.9.1
       solid-js:
         specifier: 'catalog:'
         version: 2.0.3
@@ -1206,6 +1212,9 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  dockview-core@8.9.1:
+    resolution: {integrity: sha512-OzqB63P65qeSquFoyYjQi5yT85ERcmceaJ0+YdQL68IZJmBd5kAfe4UD9bl3xILuXJ1tlXIoExdZ+vLpv30u1g==}
 
   dom-accessibility-api@0.5.16:
     resolution: {integrity: sha512-X7BJ2yElsnOJ30pZF4uIIDfBEVgF4XEBxL9Bxhy6dnrm5hkzqmsWHGTiHqRiITNhMyFLyAiWndIJP7Z1NTteDg==}
@@ -2147,6 +2156,8 @@ snapshots:
   dequal@2.0.3: {}
 
   detect-libc@2.1.2: {}
+
+  dockview-core@8.9.1: {}
 
   dom-accessibility-api@0.5.16: {}
 

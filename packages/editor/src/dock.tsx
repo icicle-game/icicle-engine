@@ -1,0 +1,385 @@
+/**
+ * The Dock: the Editor's panels in tab groups that the user splits, floats, maximizes and closes,
+ * on dockview-core. Each panel's view is a Solid root under the Editor's owner, made when the panel
+ * opens and disposed when it closes; moving the panel moves its element and leaves the root alone.
+ */
+import "./dock.css";
+import { insert, type JSX } from "@solidjs/web";
+import {
+  createDockview,
+  type DockviewApi,
+  type DockviewGroupPanel,
+  type IDockviewPanel,
+  type Position,
+} from "dockview-core";
+import {
+  createEffect,
+  createRoot,
+  createSignal,
+  type Owner,
+  onCleanup,
+  runWithOwner,
+  Show,
+} from "solid-js";
+import type { Messages } from "./i18n/en-US/index.ts";
+import { m } from "./i18n/i18n.ts";
+import {
+  type LayoutStore,
+  type PanelDef,
+  type PanelId,
+  parseLayout,
+  serializeLayout,
+} from "./layout.ts";
+import { state } from "./state.ts";
+import { Maximize2, Minimize2, X } from "./theme/icons.ts";
+import { IconButton } from "./ui/button.tsx";
+
+export interface DockOptions {
+  /** In the order the default Layout adds them; the first is the viewport, always open. */
+  readonly panels: readonly PanelDef[];
+  readonly store: LayoutStore;
+  readonly report: (error: Error) => void;
+}
+
+export interface Dock {
+  readonly api: DockviewApi;
+  /** Activates the panel and focuses it, opening it where it goes by default if it is closed. */
+  showPanel(id: PanelId): void;
+  /** The default Layout, saved at once. */
+  resetLayout(): void;
+  /** Maximizes the active group, or restores it. */
+  toggleMaximize(): void;
+  readonly maximized: () => boolean;
+  readonly hasActiveGroup: () => boolean;
+  dispose(): void;
+}
+
+/** How long the Layout must stay put before it is saved. */
+const SAVE_DELAY_MS = 500;
+
+/** Renders `view` into `element` as a root of its own under `owner`; the result disposes it once. */
+function mount(owner: Owner, element: HTMLElement, view: () => JSX.Element): () => void {
+  let dispose: (() => void) | undefined = runWithOwner(owner, () =>
+    createRoot((d) => {
+      insert(element, view);
+      return d;
+    }),
+  );
+  return () => {
+    dispose?.();
+    dispose = undefined;
+  };
+}
+
+const sides = {
+  within: "center",
+  above: "top",
+  below: "bottom",
+  left: "left",
+  right: "right",
+} as const satisfies Record<PanelDef["home"]["direction"], Position>;
+
+const positions: Readonly<Record<Position, (msg: Messages) => string>> = {
+  top: (msg) => msg.dock.a11yTop,
+  bottom: (msg) => msg.dock.a11yBottom,
+  left: (msg) => msg.dock.a11yLeft,
+  right: (msg) => msg.dock.a11yRight,
+  center: (msg) => msg.dock.a11yCenter,
+};
+
+/**
+ * The Dock in `element`, which must have its size: the Layout the store holds, or the default one
+ * where it holds none or one that cannot be restored.
+ */
+export async function createDock(
+  element: HTMLElement,
+  owner: Owner,
+  { panels, store, report }: DockOptions,
+): Promise<Dock> {
+  const byId = new Map(panels.map((def) => [def.id, def]));
+  const def = (id: string) => byId.get(id as PanelId) as PanelDef;
+  const maximized = state(false);
+  const hasActiveGroup = state(false);
+
+  const inGrid = (group: DockviewGroupPanel) => group.api.location.type === "grid";
+  const toggleMaximize = (group: DockviewGroupPanel | undefined) => {
+    if (!group || !inGrid(group)) return;
+    if (group.api.isMaximized()) group.api.exitMaximized();
+    else group.api.maximize();
+  };
+  /** Back into the grid from floating, where the panel goes by default. */
+  const dockBack = (panel: IDockviewPanel) => {
+    const { near, direction } = def(panel.id).home;
+    const reference = [...near, "viewport"]
+      .map((id) => api.getPanel(id))
+      .find((p) => p && p !== panel && inGrid(p.group));
+    const group = reference?.group ?? api.groups.find(inGrid);
+    if (!group) return;
+    panel.api.moveTo({ group, position: sides[direction] });
+  };
+
+  const api = createDockview(element, {
+    theme: { name: "icicle", className: "dockview-theme-icicle", colorScheme: "dark" },
+    singleTabMode: "default",
+    floatingGroupBounds: "boundedWithinViewport",
+    defaultTabComponent: "tab",
+    // Read when spoken, so they follow the locale.
+    messages: {
+      panelOpened: (title) => m().dock.a11yPanelOpened({ title }),
+      panelClosed: (title) => m().dock.a11yPanelClosed({ title }),
+      groupMaximized: (title) => m().dock.a11yGroupMaximized({ title }),
+      groupRestored: (title) => m().dock.a11yGroupRestored({ title }),
+      groupFloated: (title) => m().dock.a11yGroupFloated({ title }),
+      groupDocked: (title) => m().dock.a11yGroupDocked({ title }),
+      groupPoppedOut: (title) => m().dock.a11yGroupPoppedOut({ title }),
+      closeTab: (title) => m().dock.closePanel({ title }),
+      closeTabPlain: () => m().dock.close,
+      movePickTarget: (source, target, current, total) =>
+        m().dock.a11yMovePickTarget({ source, target, current, total }),
+      movePickEdge: (position, target) =>
+        m().dock.a11yMovePickEdge({ position: positions[position](m()), target }),
+      moveCommitted: (source, target, position) =>
+        m().dock.a11yMoveCommitted({ source, target, position: positions[position](m()) }),
+      moveCancelled: () => m().dock.a11yMoveCancelled,
+      moveNotAllowed: () => m().dock.a11yMoveNotAllowed,
+      moveFloated: (source) => m().dock.a11yMoveFloated({ source }),
+    },
+    createComponent({ id }) {
+      const panel = def(id);
+      const content = element.ownerDocument.createElement("div");
+      content.className = "icicle-panel";
+      content.dataset.panel = id;
+      content.tabIndex = -1;
+      let unmount: (() => void) | undefined;
+      return {
+        element: content,
+        init: () => {
+          unmount = mount(owner, content, panel.view);
+        },
+        dispose: () => unmount?.(),
+      };
+    },
+    createTabComponent({ id }) {
+      const panel = def(id);
+      const tab = element.ownerDocument.createElement("div");
+      tab.className = "icicle-tab";
+      let unmount: (() => void) | undefined;
+      return {
+        element: tab,
+        init(params) {
+          tab.addEventListener("dblclick", () => toggleMaximize(params.api.group));
+          tab.addEventListener("auxclick", (e) => {
+            if (e.button === 1 && panel.closable) params.api.close();
+          });
+          unmount = mount(owner, tab, () => (
+            <>
+              <span class="icicle-tab-title">{panel.title(m())}</span>
+              <Show when={panel.closable}>
+                {/* A press on it must not start dragging the tab. */}
+                <span onPointerDown={(e) => e.stopPropagation()}>
+                  <IconButton
+                    label={m().dock.closePanel({ title: panel.title(m()) })}
+                    onClick={() => params.api.close()}
+                  >
+                    <X />
+                  </IconButton>
+                </span>
+              </Show>
+            </>
+          ));
+        },
+        dispose: () => unmount?.(),
+      };
+    },
+    createRightHeaderActionComponent(group) {
+      const actions = element.ownerDocument.createElement("div");
+      actions.className = "icicle-group-actions";
+      let unmount: (() => void) | undefined;
+      return {
+        element: actions,
+        init(params) {
+          unmount = mount(owner, actions, () => {
+            const [isMaximized, setMaximized] = createSignal(group.api.isMaximized());
+            const [docked, setDocked] = createSignal(inGrid(group));
+            const subscriptions = [
+              params.containerApi.onDidMaximizedGroupChange(() =>
+                setMaximized(group.api.isMaximized()),
+              ),
+              group.api.onDidLocationChange((e) => setDocked(e.location.type === "grid")),
+            ];
+            onCleanup(() => {
+              for (const s of subscriptions) s.dispose();
+            });
+            return (
+              <Show when={docked()}>
+                <IconButton
+                  label={isMaximized() ? m().dock.restore : m().dock.maximize}
+                  pressed={isMaximized()}
+                  onClick={() => toggleMaximize(group)}
+                >
+                  {isMaximized() ? <Minimize2 /> : <Maximize2 />}
+                </IconButton>
+              </Show>
+            );
+          });
+        },
+        dispose: () => unmount?.(),
+      };
+    },
+    createGroupDragGhostComponent(group) {
+      const ghost = element.ownerDocument.createElement("div");
+      ghost.className = "icicle-drag-ghost";
+      return {
+        element: ghost,
+        init: () => {
+          ghost.textContent = m().dock.multiplePanels({ count: group.size });
+        },
+      };
+    },
+    // Only items of ours: dockview's own are in English alone.
+    getTabContextMenuItems({ panel, group }) {
+      const floating = !inGrid(group);
+      return [
+        ...(def(panel.id).closable
+          ? [{ label: m().dock.close, action: () => panel.api.close() }]
+          : []),
+        {
+          label: group.api.isMaximized() ? m().dock.restore : m().dock.maximize,
+          disabled: floating,
+          action: () => toggleMaximize(group),
+        },
+        floating
+          ? { label: m().dock.dockGroup, action: () => dockBack(panel) }
+          : { label: m().dock.float, action: () => api.addFloatingGroup(panel) },
+      ];
+    },
+  });
+
+  /** Opens the panel where it goes by default. */
+  const add = (panel: PanelDef) => {
+    const { near, direction, size } = panel.home;
+    const reference =
+      near.find((id) => api.getPanel(id)) ?? (near.length > 0 ? "viewport" : undefined);
+    const across = direction === "left" || direction === "right" ? "initialWidth" : "initialHeight";
+    api.addPanel({
+      id: panel.id,
+      component: panel.id,
+      title: panel.title(m()),
+      renderer: panel.renderer ?? "onlyWhenVisible",
+      minimumWidth: panel.minWidth,
+      minimumHeight: panel.minHeight,
+      position:
+        reference === undefined
+          ? { direction: direction === "within" ? "right" : direction }
+          : { referencePanel: reference, direction },
+      ...(size === undefined ? {} : { [across]: size }),
+    });
+  };
+
+  /** The default Layout, sized from the Dock's edge inwards: a split sizes in proportion before. */
+  const applyDefault = () => {
+    api.clear();
+    for (const panel of panels) if (panel.defaultOpen) add(panel);
+    if (element.clientWidth > 0) api.layout(element.clientWidth, element.clientHeight);
+    for (const panel of [...panels].reverse()) {
+      const { direction, size } = panel.home;
+      const group = api.getPanel(panel.id)?.group;
+      if (size === undefined || !group) continue;
+      if (direction === "left" || direction === "right") group.api.setSize({ width: size });
+      // A short Dock keeps most of its height for the viewport.
+      else
+        group.api.setSize({ height: Math.min(size, Math.max(160, Math.round(api.height * 0.28))) });
+    }
+    // Each group shows the panel added first to it; the viewport's group is the active one.
+    for (const panel of [...panels].reverse()) api.getPanel(panel.id)?.api.setActive();
+  };
+
+  const text = await store.load().catch((e: Error) => {
+    report(e);
+    return undefined;
+  });
+  let file = text === undefined ? undefined : parseLayout(text, [...byId.keys()]);
+  if (file) {
+    try {
+      api.fromJSON(file.dock);
+    } catch {
+      file = undefined;
+    }
+  }
+  if (!file) {
+    applyDefault();
+    if (text !== undefined) report(new Error(m().dock.layoutReset));
+  } else {
+    // Maximizing is for the moment, not kept.
+    api.exitMaximizedGroup();
+    for (const panel of panels) {
+      if (panel.defaultOpen && !file.panels.includes(panel.id)) add(panel);
+    }
+  }
+
+  // The tabs show the title in the locale; dockview names tabs and groups for assistive technology
+  // by the panel's title.
+  const disposeTitles = runWithOwner(owner, () =>
+    createRoot((dispose) => {
+      createEffect(
+        () => panels.map((panel) => panel.title(m())),
+        (titles) => {
+          panels.forEach((panel, i) => {
+            api.getPanel(panel.id)?.api.setTitle(titles[i] as string);
+          });
+        },
+      );
+      return dispose;
+    }),
+  );
+
+  let failed = false;
+  const save = () => {
+    store.save(serializeLayout([...byId.keys()], api.toJSON())).then(
+      () => {
+        failed = false;
+      },
+      (e: Error) => {
+        // Once, not on every change after.
+        if (!failed) report(new Error(m().dock.layoutSaveError({ error: e.message })));
+        failed = true;
+      },
+    );
+  };
+  let saving: ReturnType<typeof setTimeout> | undefined;
+  const subscriptions = [
+    api.onDidLayoutChange(() => {
+      clearTimeout(saving);
+      saving = setTimeout(save, SAVE_DELAY_MS);
+    }),
+    api.onDidMaximizedGroupChange(() => maximized.set(api.hasMaximizedGroup())),
+    api.onDidActiveGroupChange((group) => hasActiveGroup.set(group !== undefined)),
+  ];
+  hasActiveGroup.set(api.activeGroup !== undefined);
+
+  return {
+    api,
+    showPanel(id) {
+      const known = byId.get(id);
+      if (!known) return;
+      if (!api.getPanel(id)) add(known);
+      const panel = api.getPanel(id);
+      panel?.api.setActive();
+      (panel?.view.content.element as HTMLElement | undefined)?.focus();
+    },
+    resetLayout() {
+      applyDefault();
+      clearTimeout(saving);
+      save();
+    },
+    toggleMaximize: () => toggleMaximize(api.activeGroup),
+    maximized: maximized.get,
+    hasActiveGroup: hasActiveGroup.get,
+    dispose() {
+      clearTimeout(saving);
+      for (const s of subscriptions) s.dispose();
+      disposeTitles();
+      api.dispose();
+    },
+  };
+}

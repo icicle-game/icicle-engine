@@ -149,7 +149,9 @@ export function controlViewport(
     { effect: drawGizmo, error },
   );
   let resizing: ReturnType<typeof setTimeout> | undefined;
-  const resizes = new ResizeObserver(() => {
+  // The canvas's own window, which a panel moved out to a window of its own would change.
+  const win = canvas.ownerDocument.defaultView as typeof globalThis;
+  const resizes = new win.ResizeObserver(() => {
     clearTimeout(resizing);
     resizing = setTimeout(() => resize().catch(report), 100);
   });
@@ -157,7 +159,7 @@ export function controlViewport(
   onCleanup(() => resizes.disconnect());
   async function resize(): Promise<void> {
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((v) =>
-      Math.round(v * devicePixelRatio),
+      Math.round(v * win.devicePixelRatio),
     ) as [number, number];
     if (width < 1 || height < 1) return;
     await client.call("render.set_window_size", { width, height });

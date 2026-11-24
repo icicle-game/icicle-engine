@@ -49,6 +49,9 @@ void app.whenReady().then(() => {
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
+    // Below it the viewport and the panels beside it no longer all fit.
+    minWidth: 960,
+    minHeight: 600,
     title: "icicle editor",
     webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
   });

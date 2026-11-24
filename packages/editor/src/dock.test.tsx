@@ -1,0 +1,299 @@
+import { within } from "@solidjs/testing-library";
+import { type JSX, render } from "@solidjs/web";
+import type { IDockviewPanel } from "dockview-core";
+import { flush, getOwner, type Owner, onCleanup } from "solid-js";
+import { afterEach, expect, test, vi } from "vitest";
+import { createDock, type Dock } from "./dock.tsx";
+import { setLocale } from "./i18n/i18n.ts";
+import { editorPanels, type LayoutStore, type PanelId } from "./layout.ts";
+
+/** How often each panel's view was made, and how often one was let go. */
+let made: Record<string, number>;
+let gone: Record<string, number>;
+const docks: { dock: Dock; dispose: () => void }[] = [];
+
+afterEach(async () => {
+  for (const { dock, dispose } of docks.splice(0)) {
+    dock.dispose();
+    dispose();
+  }
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  await setLocale("en-US");
+});
+
+const view = (id: PanelId) => (): JSX.Element => {
+  made[id] = (made[id] ?? 0) + 1;
+  onCleanup(() => {
+    gone[id] = (gone[id] ?? 0) + 1;
+  });
+  return <p class="probe">{id}</p>;
+};
+
+const views = {
+  tree: view("tree"),
+  viewport: view("viewport"),
+  inspector: view("inspector"),
+  assets: view("assets"),
+};
+
+/** A Dock of the Editor's panels in a host of `width` × `height` CSS px. */
+async function setUp({
+  saved,
+  width = 1280,
+  height = 800,
+  unwritable = false,
+}: {
+  saved?: string;
+  width?: number;
+  height?: number;
+  unwritable?: boolean;
+} = {}) {
+  made = {};
+  gone = {};
+  const host = document.createElement("div");
+  // happy-dom lays nothing out.
+  Object.defineProperties(host, {
+    clientWidth: { get: () => width },
+    clientHeight: { get: () => height },
+  });
+  const saves: string[] = [];
+  const store: LayoutStore = {
+    load: async () => saved,
+    save: async (text) => {
+      if (unwritable) throw new Error("read-only");
+      saves.push(text);
+    },
+  };
+  const report = vi.fn();
+  // The Editor's root, which holds the Dock and listens for the events Solid delegates.
+  let owner!: Owner;
+  const dispose = render(() => {
+    owner = getOwner() as Owner;
+    return host;
+  }, document.body);
+  flush();
+  const dock = await createDock(host, owner, { panels: editorPanels(views), store, report });
+  docks.push({ dock, dispose });
+  flush();
+  return { dock, host, saves, report, dispose };
+}
+
+/** Each group's panels, the active one starred, and its size. */
+const groups = (dock: Dock) =>
+  dock.api.groups.map((g) => ({
+    panels: g.panels.map((p) => (p === g.activePanel ? `${p.id}*` : p.id)),
+    size: [g.width, g.height],
+  }));
+
+test("the default layout has the tree left of the viewport, assets under both, and the inspector the whole height on the right", async () => {
+  const { dock } = await setUp();
+  expect(groups(dock)).toEqual(
+    expect.arrayContaining([
+      { panels: ["tree*"], size: [240, 580] },
+      { panels: ["viewport*"], size: [720, 580] },
+      { panels: ["assets*"], size: [960, 220] },
+      { panels: ["inspector*"], size: [320, 800] },
+    ]),
+  );
+  expect(dock.api.groups).toHaveLength(4);
+});
+
+const panel = (dock: Dock, id: PanelId) => dock.api.getPanel(id) as IDockviewPanel;
+
+test("a panel's view is made once and stays through moves, floating, maximizing and tab switches; closing lets it go", async () => {
+  const { dock, dispose } = await setUp();
+  const tree = () => panel(dock, "tree");
+  const probe = tree().view.content.element.querySelector(".probe");
+  tree().api.moveTo({ group: panel(dock, "assets").group, position: "center" });
+  panel(dock, "assets").api.setActive();
+  tree().api.setActive();
+  dock.api.addFloatingGroup(tree());
+  tree().api.moveTo({ group: panel(dock, "viewport").group, position: "left" });
+  tree().group.api.maximize();
+  dock.api.exitMaximizedGroup();
+  flush();
+  expect(made.tree).toBe(1);
+  expect(gone.tree).toBeUndefined();
+  expect(tree().view.content.element.querySelector(".probe")).toBe(probe);
+
+  tree().api.close();
+  flush();
+  expect(gone.tree).toBe(1);
+  // The Editor going away lets go of every open panel's view.
+  dispose();
+  expect(gone).toEqual({ tree: 1, viewport: 1, assets: 1, inspector: 1 });
+});
+
+test("showing an open panel activates and focuses it; showing a closed one opens it where it goes by default", async () => {
+  const { dock } = await setUp();
+  panel(dock, "tree").api.moveTo({ group: panel(dock, "assets").group, position: "center" });
+  panel(dock, "assets").api.setActive();
+  dock.showPanel("tree");
+  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "tree*"]);
+  expect(document.activeElement).toBe(panel(dock, "tree").view.content.element);
+  expect(made.tree).toBe(1);
+
+  panel(dock, "inspector").api.close();
+  dock.showPanel("inspector");
+  // On the Dock's right edge, the whole height again.
+  expect(groups(dock)).toContainEqual({ panels: ["inspector*"], size: [320, 800] });
+});
+
+test("the viewport has no close button and no Close in its tab's menu; other panels have both", async () => {
+  const { dock, host } = await setUp();
+  const tab = (id: PanelId) => panel(dock, id).view.tab.element;
+  expect(within(tab("viewport")).queryAllByRole("button")).toEqual([]);
+  within(tab("tree")).getByRole("button", { name: "Close Entities" }).click();
+  expect(dock.api.getPanel("tree")).toBeUndefined();
+
+  const menu = (id: PanelId) => {
+    tab(id).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    const items = [...host.ownerDocument.querySelectorAll(".dv-context-menu-item")];
+    const labels = items.map((item) => item.textContent);
+    host.ownerDocument.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    return labels;
+  };
+  expect(menu("viewport")).toEqual(["Maximize", "Float"]);
+  expect(menu("inspector")).toEqual(["Close", "Maximize", "Float"]);
+});
+
+test("the active group maximizes and restores; a floating one does not", async () => {
+  const { dock } = await setUp();
+  expect(dock.hasActiveGroup()).toBe(true);
+  panel(dock, "tree").api.setActive();
+  dock.toggleMaximize();
+  expect(dock.api.getGroup(panel(dock, "tree").group.id)?.api.isMaximized()).toBe(true);
+  expect(dock.maximized()).toBe(true);
+  dock.toggleMaximize();
+  expect(dock.maximized()).toBe(false);
+
+  dock.api.addFloatingGroup(panel(dock, "tree"));
+  panel(dock, "tree").api.setActive();
+  dock.toggleMaximize();
+  expect(dock.maximized()).toBe(false);
+});
+
+test("Reset Layout brings back the default layout and saves it at once", async () => {
+  const { dock, saves } = await setUp();
+  panel(dock, "tree").api.close();
+  panel(dock, "inspector").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
+  dock.resetLayout();
+  expect(groups(dock)).toEqual(
+    expect.arrayContaining([
+      { panels: ["tree*"], size: [240, 580] },
+      { panels: ["viewport*"], size: [720, 580] },
+      { panels: ["assets*"], size: [960, 220] },
+      { panels: ["inspector*"], size: [320, 800] },
+    ]),
+  );
+  expect(dock.api.groups).toHaveLength(4);
+  expect(saves).toHaveLength(1);
+  expect(JSON.parse(saves[0] as string).dock).toEqual(dock.api.toJSON());
+});
+
+test("tabs follow the locale", async () => {
+  const { dock } = await setUp();
+  await setLocale("en-XA");
+  flush();
+  const tab = panel(dock, "tree").view.tab.element;
+  expect(tab.textContent).toMatch(/^\[.+\]$/);
+  expect(panel(dock, "tree").title).toBe(tab.textContent);
+});
+
+test("the layout is saved once it has stayed put for half a second", async () => {
+  vi.useFakeTimers();
+  const { dock, saves } = await setUp();
+  await vi.advanceTimersByTimeAsync(1000);
+  // Nothing changed.
+  expect(saves).toEqual([]);
+  panel(dock, "tree").api.close();
+  await vi.advanceTimersByTimeAsync(300);
+  panel(dock, "assets").api.close();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(saves).toEqual([]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(saves).toHaveLength(1);
+  expect(JSON.parse(saves[0] as string)).toMatchObject({
+    version: 1,
+    panels: ["viewport", "assets", "tree", "inspector"],
+  });
+  expect(Object.keys(JSON.parse(saves[0] as string).dock.panels).sort()).toEqual([
+    "inspector",
+    "viewport",
+  ]);
+});
+
+test("a layout that cannot be saved is said once, not on every change after", async () => {
+  const { dock, report } = await setUp({ unwritable: true });
+  dock.resetLayout();
+  dock.resetLayout();
+  await vi.waitFor(() => expect(report).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(report).toHaveBeenCalledExactlyOnceWith(new Error("Saving the layout failed: read-only"));
+});
+
+test("a saved layout comes back as it was, not maximized, with panels the user closed still closed", async () => {
+  vi.useFakeTimers();
+  const first = await setUp();
+  panel(first.dock, "tree").api.close();
+  panel(first.dock, "inspector").api.moveTo({
+    group: panel(first.dock, "viewport").group,
+    position: "center",
+  });
+  panel(first.dock, "assets").group.api.maximize();
+  first.dock.api.layout(1280, 800);
+  await vi.advanceTimersByTimeAsync(600);
+  const saved = first.saves.at(-1) as string;
+
+  const { dock, report, saves } = await setUp({ saved });
+  expect(groups(dock).map((g) => g.panels)).toEqual(
+    expect.arrayContaining([["viewport", "inspector*"], ["assets*"]]),
+  );
+  expect(dock.api.groups).toHaveLength(2);
+  expect(saved).toContain("maximizedNode");
+  expect(dock.api.hasMaximizedGroup()).toBe(false);
+  expect(dock.maximized()).toBe(false);
+  expect(report).not.toHaveBeenCalled();
+  // Loading is not a change to save.
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saves).toEqual([]);
+});
+
+test("a panel the saved layout did not know of yet opens where it goes by default", async () => {
+  const { dock, saves } = await setUp();
+  dock.resetLayout();
+  const file = JSON.parse(saves[0] as string);
+  delete file.dock.panels.tree;
+  file.panels = ["viewport", "assets", "inspector"];
+  const grid = JSON.stringify(file.dock.grid).replace(
+    /"views":\["tree"\],"activeView":"tree"/,
+    '"views":[]',
+  );
+  file.dock.grid = JSON.parse(grid);
+
+  const reopened = await setUp({ saved: JSON.stringify(file) });
+  expect(reopened.dock.api.getPanel("tree")).toBeDefined();
+});
+
+test("a saved layout that cannot be restored gives the default layout, said once", async () => {
+  const { dock, report } = await setUp({ saved: '{"version": 0}' });
+  expect(dock.api.groups).toHaveLength(4);
+  expect(report).toHaveBeenCalledOnce();
+  expect(report).toHaveBeenCalledWith(
+    new Error("The saved layout couldn't be restored, so the default layout is shown."),
+  );
+  // No file is no layout to restore, and nothing to say.
+  expect((await setUp()).report).not.toHaveBeenCalled();
+});
+
+test("on a short Dock the assets give the viewport room, down to 160 px", async () => {
+  expect(groups((await setUp({ height: 700 })).dock)).toContainEqual({
+    panels: ["assets*"],
+    size: [960, 196],
+  });
+  expect(groups((await setUp({ height: 500 })).dock)).toContainEqual({
+    panels: ["assets*"],
+    size: [960, 160],
+  });
+});

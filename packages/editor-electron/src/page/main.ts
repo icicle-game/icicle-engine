@@ -7,7 +7,7 @@ import {
   startEditor,
   type Viewport,
 } from "@icicle-engine/editor";
-import { connect, openProject } from "@icicle-engine/host-browser";
+import { connect, openProject, writeProjectFile } from "@icicle-engine/host-browser";
 
 // This page is the Project's Host; the Editor drives it only through Inspection clients.
 let viewport: Viewport | undefined;
@@ -21,8 +21,19 @@ Object.assign(window, { icicleEditorCalls: calls });
 await setLocale(matchLocale([url.searchParams.get("locale"), ...navigator.languages]));
 // The preload's Shell channel; absent in a plain browser.
 const shell = (window as { icicleShell?: { pickScene: PickScene } }).icicleShell;
+// Kept with the Project, on this machine, like the Editor's other files under `.icicle/`.
+const layoutFile = ".icicle/editor/layout.json";
 viewport = startEditor(document.body, {
   connect: calls ? logCalls(connect, calls) : connect,
+  layout: {
+    async load() {
+      const response = await fetch(new URL(layoutFile, location.origin), { cache: "no-store" });
+      // No file comes back as a 404, or as the page that stands in for any path.
+      const html = response.headers.get("content-type")?.includes("text/html");
+      return response.ok && !html ? response.text() : undefined;
+    },
+    save: (text) => writeProjectFile(layoutFile, text),
+  },
   pickScene: shell?.pickScene,
   scene: url.searchParams.get("scene") ?? undefined,
   recover: url.searchParams.has("recover"),

@@ -1515,7 +1515,7 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
       script,
     );
   await expect
-    .poll(() => inPage(`({ ...document.querySelector("[data-panel=status]")?.dataset })`))
+    .poll(() => inPage(`({ ...document.querySelector("[data-region=status]")?.dataset })`))
     .toMatchObject({ appMode: "edit", appStatus: "running" });
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));

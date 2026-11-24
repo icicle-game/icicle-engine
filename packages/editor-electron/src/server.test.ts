@@ -52,6 +52,15 @@ test("the Game and Editor resolve the same Core when the Project has its own cop
   }
 });
 
+test("the Editor page gets dockview's stylesheet", async () => {
+  const server = await serveProject(project);
+  onTestFinished(() => server.close());
+  const resolver = server.environments.client.pluginContainer;
+  const id = (await resolver.resolveId("virtual:dockview.css"))?.id ?? "";
+  const css = await resolver.load(id);
+  expect(typeof css === "string" ? css : css?.code).toContain(".dv-groupview");
+});
+
 test("the Editor's fonts and icons load on a Project outside the engine's workspace", async () => {
   const external = await mkdtemp(join(tmpdir(), "icicle-editor-project-"));
   onTestFinished(() => rm(external, { recursive: true, force: true }));
