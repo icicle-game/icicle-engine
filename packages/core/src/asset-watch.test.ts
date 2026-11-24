@@ -18,6 +18,13 @@ const text: AssetKind<string> = {
   id: "game.text",
   decode: (bytes) => new TextDecoder().decode(bytes),
 };
+/** An authored kind of `.note` files, written as JSON. */
+const note: AssetKind<string> = {
+  ...text,
+  id: "game.note",
+  extensions: [".note"],
+  author: (json) => utf8(JSON.stringify(json)),
+};
 
 /** Imports `x.pack` to three Assets, the texture from the `tex.txt` it reads too. */
 const pack: Importer<{ upper: boolean }> = {
@@ -63,7 +70,11 @@ async function watched(
       definePlugin({
         name: "game",
         build(app) {
-          app.add(AssetSourceKind, source).add(AssetKindKind, text).add(ImporterKind, pack);
+          app
+            .add(AssetSourceKind, source)
+            .add(AssetKindKind, text)
+            .add(AssetKindKind, note)
+            .add(ImporterKind, pack);
         },
       }),
     ],
@@ -73,13 +84,17 @@ async function watched(
   /** Rewrites the files, then tells of the paths. */
   const change = async (changed: Record<string, string>) => {
     for (const [path, s] of Object.entries(changed)) await memory.write?.(path, utf8(s));
-    for (const l of listeners) l(Object.keys(changed));
+    tell(...Object.keys(changed));
+  };
+  /** Tells of the paths, as a watcher does once a write lands. */
+  const tell = (...paths: string[]) => {
+    for (const l of listeners) l(paths);
   };
   const settle = async () => {
     await app.assets.settled();
     app.step(0);
   };
-  return { app, client, change, settle, listeners };
+  return { app, client, change, tell, settle, listeners };
 }
 
 const reloads = async (client: Awaited<ReturnType<typeof watched>>["client"], since: number) =>
@@ -182,8 +197,88 @@ test("the App's own write of a file reloads the Assets it feeds at the start of 
   const a = app.assets.load("game.text:x.pack#mesh/a");
   const t = app.assets.load("game.text:x.pack#texture/t");
   await settle();
-  await client.call("asset.write", { path: "tex.txt", base64: btoa("blue") });
-  await client.call("asset.configure", { path: "x.pack", patch: { upper: true } });
+  expect(await client.call("asset.write", { path: "tex.txt", base64: btoa("blue") })).toEqual({
+    reloaded: [
+      { ref: "game.text:x.pack#mesh/a", generation: 2 },
+      { ref: "game.text:x.pack#texture/t", generation: 2 },
+    ],
+  });
+  expect(await client.call("asset.configure", { path: "x.pack", patch: { upper: true } })).toEqual({
+    settings: { upper: true },
+    reloaded: [
+      { ref: "game.text:x.pack#mesh/a", generation: 3 },
+      { ref: "game.text:x.pack#texture/t", generation: 3 },
+    ],
+  });
   await settle();
   expect([app.assets.get(a), app.assets.get(t)]).toEqual(["PACK", "BLUE"]);
+});
+
+test("asset.delete of a file an import read reloads the Assets of the file that read it, and its paths enter asset.file_changes", async () => {
+  const { app, client, settle, listeners } = await watched({ "x.pack": "pack", "tex.txt": "red" });
+  listeners.clear();
+  const a = app.assets.load("game.text:x.pack#mesh/a");
+  await settle();
+  expect((await client.call("asset.delete", { path: "tex.txt" })).reloaded).toEqual([
+    { ref: "game.text:x.pack#mesh/a", generation: 2 },
+  ]);
+  expect((await client.call("asset.file_changes", {})).paths).toEqual(["tex.txt"]);
+  await settle();
+  expect(app.assets.info(a)).toMatchObject({ state: "failed", generation: 2 });
+});
+
+test("an Asset Source telling of the App's own write or delete, the file as the App left it, reloads nothing and adds no file change", async () => {
+  const { app, client, tell, settle } = await watched({ "y.txt": "why", "z.txt": "zed" });
+  const y = app.assets.load("game.text:y.txt");
+  const z = app.assets.load("game.text:z.txt");
+  await settle();
+  await client.call("asset.write", { path: "y.txt", base64: btoa("new") });
+  await client.call("asset.delete", { path: "z.txt" });
+  await settle();
+  const { cursor } = await client.call("asset.changes", {});
+  const files = await client.call("asset.file_changes", {});
+
+  tell("y.txt", "z.txt");
+  await settle();
+  expect(await reloads(client, cursor)).toEqual([]);
+  expect(files.paths).toEqual(["y.txt", "z.txt"]);
+  expect(await client.call("asset.file_changes", { since: files.cursor })).toEqual({
+    paths: [],
+    cursor: files.cursor,
+  });
+  expect(app.assets.info(y)).toMatchObject({ state: "ready", generation: 2 });
+  expect(app.assets.info(z)).toMatchObject({ state: "failed", generation: 2 });
+});
+
+test("a file changed by someone else after the App wrote it reloads, and so does a later change once the echo was used", async () => {
+  const { app, client, change, tell, settle } = await watched({ "y.txt": "why" });
+  const y = app.assets.load("game.text:y.txt");
+  await settle();
+  await client.call("asset.write", { path: "y.txt", base64: btoa("mine") });
+  await settle();
+  await change({ "y.txt": "theirs" });
+  await settle();
+  expect(app.assets.get(y)).toBe("theirs");
+
+  await client.call("asset.write", { path: "y.txt", base64: btoa("mine") });
+  tell("y.txt");
+  await settle();
+  // The echo is used up: the same content told of again is a change.
+  tell("y.txt");
+  await settle();
+  expect(app.assets.info(y).generation).toBe(5);
+  expect(app.assets.get(y)).toBe("mine");
+});
+
+test("the echo of a write arriving after a preview leaves the preview's data", async () => {
+  const { app, client, tell, settle } = await watched({ "n.note": '{"v":"old"}' });
+  const n = app.assets.load("game.note:n.note");
+  await settle();
+  await client.call("asset.write", { path: "n.note", json: { v: "A" } });
+  await client.call("asset.preview", { ref: "game.note:n.note", json: { v: "B" } });
+  await settle();
+  tell("n.note");
+  await settle();
+  expect(app.assets.get(n)).toBe('{"v":"B"}');
+  expect(app.assets.info(n).previewed).toBe(true);
 });

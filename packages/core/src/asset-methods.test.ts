@@ -11,10 +11,11 @@ import { ComponentKind, component } from "./component.ts";
 import { importSettingsSuffix } from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
-import { createInspectionClient, type IcicleError } from "./protocol-client.ts";
+import { createInspectionClient, type IcicleError, type JsonValue } from "./protocol-client.ts";
 import { SceneId } from "./scene.ts";
 
 const Label = component("game.Label", 1, { text: asset("game.text") });
+const Skin = component("game.Skin", 1, { surface: asset("game.surface") });
 
 const text: AssetKind<string> = {
   id: "game.text",
@@ -25,17 +26,28 @@ const text: AssetKind<string> = {
   },
 };
 
-/** An authored kind of `.imaterial` files, written as JSON. */
+/** An authored kind of `.imaterial` files, written as JSON; JSON whose `rough` is a string does not decode. */
 const mat: AssetKind<string> = {
-  ...text,
   id: "game.surface",
   extensions: [".imaterial"],
+  decode(bytes, ctx) {
+    const s = new TextDecoder().decode(bytes);
+    const json = s.startsWith("{") ? JSON.parse(s) : {};
+    if (typeof json.rough === "string") {
+      throw Object.assign(new Error("rough: must be a number"), {
+        issues: [{ path: "rough", message: "must be a number" }],
+      });
+    }
+    if (typeof json.base === "string") ctx.load(json.base);
+    return s;
+  },
   author: (json) => new TextEncoder().encode(JSON.stringify(json)),
 };
 
-/** Lists, a line each, the references of the Assets it loads with it. */
+/** Lists, a line each, the references of the Assets it loads with it; its `.ilist` files are not written by it. */
 const list: AssetKind<string[]> = {
   id: "game.list",
+  extensions: [".ilist"],
   decode(bytes, ctx) {
     const refs = new TextDecoder().decode(bytes).split("\n");
     for (const ref of refs) ctx.load(ref);
@@ -49,6 +61,7 @@ async function connect(files: Record<string, string>) {
     build(app) {
       app
         .add(ComponentKind, Label)
+        .add(ComponentKind, Skin)
         .add(AssetKindKind, text)
         .add(AssetKindKind, list)
         .add(AssetKindKind, mat)
@@ -219,15 +232,35 @@ test("rpc.discover describes the asset methods", async () => {
           "schema": {
             "additionalProperties": false,
             "properties": {
+              "reloaded": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "generation": {
+                      "type": "integer",
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "ref",
+                    "generation",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
               "settings": {},
             },
             "required": [
               "settings",
+              "reloaded",
             ],
             "type": "object",
           },
         },
-        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
+        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -550,6 +583,9 @@ test("rpc.discover describes the asset methods", async () => {
               "pending": {
                 "type": "boolean",
               },
+              "previewed": {
+                "const": true,
+              },
               "ref": {
                 "type": "string",
               },
@@ -782,6 +818,46 @@ test("rpc.discover describes the asset methods", async () => {
           },
         },
         "summary": "Moves a file, with its Import Settings, or a directory, then rewrites in place the references to what moved in every authored Asset, Import Settings and the Project Manifest, keeping their formatting; running Assets keep their Handles under the new references. Lists the lines of the Game's code that mention an old path, which it never changes.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.preview",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "json",
+            "required": true,
+            "schema": {},
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "type": "integer",
+              },
+              "handle": {
+                "type": "integer",
+              },
+            },
+            "required": [
+              "handle",
+              "generation",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Gives an authored Asset, such as a Material of a .imaterial file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1051,10 +1127,35 @@ test("rpc.discover describes the asset methods", async () => {
         "result": {
           "name": "result",
           "schema": {
-            "const": null,
+            "additionalProperties": false,
+            "properties": {
+              "reloaded": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "generation": {
+                      "type": "integer",
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "ref",
+                    "generation",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "reloaded",
+            ],
+            "type": "object",
           },
         },
-        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked. With create, fails when the file exists.",
+        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1367,7 +1468,9 @@ test("asset.write changes a source file, whose Asset reloads under the same Hand
   await app.assets.settled();
   app.step(0);
 
-  expect(await client.call("asset.write", { path: "./a.txt", base64: btoa("new") })).toBeNull();
+  expect(await client.call("asset.write", { path: "./a.txt", base64: btoa("new") })).toEqual({
+    reloaded: [{ ref: "game.text:a.txt", generation: 2 }],
+  });
   expect(app.assets.info(a)).toMatchObject({ generation: 2, pending: true });
   await app.assets.settled();
   app.step(0);
@@ -1459,4 +1562,106 @@ test("asset.write with create writes a new file, and fails without changing one 
   expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({ json: { a: 0 } });
   await client.call("asset.write", { path: "n.imaterial", json: { a: 1 }, create: true });
   expect(await client.call("asset.read", { path: "n.imaterial" })).toEqual({ json: { a: 1 } });
+});
+
+test("asset.preview gives an authored Asset new data at the start of a Step under its Handle, leaving its file; a reload reads the file again", async () => {
+  const { app, client } = await connect({ "m.imaterial": '{"rough":0.5}', "a.txt": "hi" });
+  const m = app.assets.load("game.surface:m.imaterial");
+  await app.assets.settled();
+  app.step(0);
+  const { cursor } = await client.call("asset.changes", {});
+
+  expect(
+    await client.call("asset.preview", {
+      ref: "game.surface:./m.imaterial",
+      json: { rough: 0.9, base: "game.text:a.txt" },
+    }),
+  ).toEqual({ handle: m, generation: 2 });
+  expect(app.assets.get(m)).toBe('{"rough":0.5}');
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(m)).toBe('{"rough":0.9,"base":"game.text:a.txt"}');
+  expect(await client.call("asset.info", { ref: "game.surface:m.imaterial" })).toMatchObject({
+    handle: m,
+    state: "ready",
+    previewed: true,
+  });
+  const { handle: a } = await client.call("asset.info", { ref: "game.text:a.txt" });
+  expect(app.assets.dependsOn(m)).toEqual([a]);
+  expect((await client.call("asset.changes", { since: cursor })).events).toMatchObject([
+    { ref: "game.text:a.txt", event: "loaded" },
+    { ref: "game.surface:m.imaterial", event: "reloaded", generation: 2 },
+  ]);
+  expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({
+    json: { rough: 0.5 },
+  });
+
+  await client.call("asset.reload", { ref: "game.surface:m.imaterial" });
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(m)).toBe('{"rough":0.5}');
+  expect(await client.call("asset.info", { ref: "game.surface:m.imaterial" })).not.toHaveProperty(
+    "previewed",
+  );
+});
+
+test("asset.preview of an Asset not yet requested requests it, and its data loads from the preview, the file not even there", async () => {
+  const { app, client } = await connect({});
+  const { handle } = await client.call("asset.preview", {
+    ref: "game.surface:new.imaterial",
+    json: { rough: 1 },
+  });
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(handle)).toBe('{"rough":1}');
+  expect((await client.call("asset.changes", {})).events).toMatchObject([
+    { ref: "game.surface:new.imaterial", event: "loaded" },
+  ]);
+});
+
+test("asset.preview fails, changing nothing, for a reference that is no authored file's Asset, or JSON its kind does not decode", async () => {
+  const { app, fail } = await connect({ "m.imaterial": '{"rough":0.5}', "a.ilist": "" });
+  const m = app.assets.load("game.surface:m.imaterial");
+  await app.assets.settled();
+  app.step(0);
+  for (const ref of [
+    "game.surface:m.imaterial#part",
+    "game.text:m.imaterial",
+    "game.surface:m.txt",
+    "game.list:a.ilist",
+    "game.nope:m.imaterial",
+  ]) {
+    expect(await fail("asset.preview", { ref, json: {} })).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "ref",
+    });
+  }
+  expect(
+    await fail("asset.preview", { ref: "game.surface:m.imaterial", json: { rough: "x" } }),
+  ).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "json",
+    details: { issues: [{ path: "rough", message: "must be a number" }] },
+  });
+  expect(app.assets.info(m)).toMatchObject({ generation: 1, pending: false });
+  // Nothing else was requested.
+  expect(() => app.assets.info(m + 1)).toThrow(RangeError);
+});
+
+test("asset.preview leaves the World Hash as it is without the preview", async () => {
+  const hashed = async (json?: JsonValue) => {
+    const { app, client } = await connect({ "m.imaterial": '{"rough":0.5}' });
+    const m = app.assets.load("game.surface:m.imaterial");
+    app.world.spawn([Skin, { surface: m }]);
+    await app.assets.settled();
+    app.step(0);
+    if (json) await client.call("asset.preview", { ref: "game.surface:m.imaterial", json });
+    await app.assets.settled();
+    app.step(0);
+    return [app.assets.get(m), (await client.call("world.hash")).hash];
+  };
+  const [plain, hash] = await hashed();
+  const [previewed, previewedHash] = await hashed({ rough: 0.9 });
+  expect([plain, previewed]).toEqual(['{"rough":0.5}', '{"rough":0.9}']);
+  expect(previewedHash).toBe(hash);
 });

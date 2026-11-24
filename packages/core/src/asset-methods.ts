@@ -1,9 +1,11 @@
 import type { App } from "./app.ts";
 import {
+  type AssetContext,
   AssetKindKind,
   type AssetStore,
   AssetsResource,
   assetPath,
+  decodeInlineAsset,
   longestClaim,
   parseAssetRef,
 } from "./asset.ts";
@@ -108,7 +110,7 @@ async function move(app: App, params: Params<"asset.move">): Promise<Result<"ass
   });
   const rewritten = new Map(rewrites.map((r) => [r.file, r.text]));
   const done: ({ write: string } | { move: string; to: string })[] = [];
-  const step = async (what: (typeof done)[number], act: () => Promise<void>) => {
+  const step = async (what: (typeof done)[number], act: () => Promise<unknown>) => {
     try {
       await act();
     } catch (e) {
@@ -175,10 +177,10 @@ async function remove(app: App, params: Params<"asset.delete">): Promise<Result<
   };
   if (params.dryRun) return result;
   const done: string[] = [];
+  const reloaded = new Set<number>();
   for (const file of deleted) {
-    const source = store.mount(file) as NonNullable<ReturnType<AssetStore["mount"]>>;
     try {
-      await source.remove?.(file.slice(source.prefix.length));
+      for (const h of await store.remove(file)) reloaded.add(h);
     } catch (e) {
       throw new IcicleError(
         "icicle.bad_state",
@@ -188,13 +190,7 @@ async function remove(app: App, params: Params<"asset.delete">): Promise<Result<
     }
     done.push(file);
   }
-  // The requested Assets of the deleted files read them again, and so fail.
-  for (const [i, ref] of store.refs().entries()) {
-    if (!gone.has(parseAssetRef(ref).path.split("#", 1)[0] as string)) continue;
-    if (store.info(i + 1).state === "released") continue;
-    store.reload(ref);
-    result.reloaded.push({ ref, generation: store.info(i + 1).generation });
-  }
+  result.reloaded = reloadsOf(store, [...reloaded]);
   return result;
 }
 
@@ -253,10 +249,24 @@ function requested(app: App, ref: string): number {
   return handle;
 }
 
+type Reloaded = { ref: string; generation: number }[];
+
+/** The reference and generation of each Handle a change reloaded. */
+const reloadsOf = (store: AssetStore, handles: readonly number[]): Reloaded =>
+  handles.map((h) => {
+    const { ref, generation } = store.info(h);
+    return { ref, generation };
+  });
+
+const reloadedSchema = schema.array(
+  schema.object({ ref: schema.string(), generation: schema.integer() }),
+);
+
 /** Writes a source file, failing with icicle.forbidden where no Asset Source may write it. */
-async function write(app: App, path: string, bytes: Uint8Array): Promise<void> {
+async function write(app: App, path: string, bytes: Uint8Array): Promise<Reloaded> {
+  const store = storeOf(app);
   try {
-    await storeOf(app).write(path, bytes);
+    return reloadsOf(store, await store.write(path, bytes));
   } catch (e) {
     // The store's RangeError means no Asset Source may write the path.
     if (e instanceof RangeError) throw new IcicleError("icicle.forbidden", e.message);
@@ -302,6 +312,57 @@ async function readDocument(app: App, path: string): Promise<JsonValue> {
   }
 }
 
+/** Decodes `json` as the data of an authored Asset and gives the Asset it, as asset.preview does. */
+async function preview(
+  app: App,
+  params: Params<"asset.preview">,
+): Promise<Result<"asset.preview">> {
+  const store = storeOf(app);
+  const ref = param("ref", () => store.canonical(params.ref));
+  const { kind: id, path } = parseAssetRef(ref);
+  const kind = store.authoredKind(path);
+  if (path.includes("#") || kind?.id !== id || !kind.author) {
+    throw invalid("ref", "names no authored Asset: a file its Asset Kind claims and writes");
+  }
+  const loads: number[] = [];
+  const ctx: AssetContext = {
+    path,
+    load: (r) => {
+      const handle = store.load(r);
+      loads.push(handle);
+      return handle;
+    },
+    loadInline: (k, value) => {
+      const handle = store.loadInline(decodeInlineAsset(app.registry, store.canonical, k, value));
+      loads.push(handle);
+      return handle;
+    },
+    warn: () => {},
+    registry: app.registry,
+  };
+  let data: unknown;
+  try {
+    data = await kind.decode(utf8.encode(JSON.stringify(params.json)), ctx);
+  } catch (e) {
+    const { message, issues } = e as Error & { issues?: unknown };
+    throw new IcicleError(
+      "icicle.invalid_params",
+      `Invalid params: "json" is invalid: ${message}`,
+      {
+        path: "json",
+        ...(Array.isArray(issues) && { details: { issues } }),
+      },
+    );
+  }
+  const refs = store.refs();
+  const handle = store.preview(
+    ref,
+    data,
+    loads.map((h) => refs[h - 1] as string),
+  );
+  return { handle, generation: store.info(handle).generation };
+}
+
 /** The last asset.configure of each App's Assets, which the next one waits for. */
 const configuring = new WeakMap<AssetStore, Promise<unknown>>();
 
@@ -333,6 +394,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       subAssets: schema.optional(schema.array(schema.string())),
       warnings: schema.optional(schema.array(schema.string())),
       cached: schema.optional(schema.literal(true)),
+      previewed: schema.optional(schema.literal(true)),
       details: schema.optional(json),
     }),
     handle({ ref }, app) {
@@ -586,7 +648,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked. With create, fails when the file exists.",
+      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -594,7 +656,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       base64: schema.optional(schema.string()),
       create: schema.optional(schema.literal(true)),
     }),
-    result: schema.literal(null),
+    result: schema.object({ reloaded: reloadedSchema }),
     async handle(params, app) {
       const path = filePath(params.path);
       if ("json" in params === "base64" in params) {
@@ -621,10 +683,18 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       ) {
         throw invalid("path", "names a file that exists");
       }
-      await write(app, path, bytes);
-      return null;
+      return { reloaded: await write(app, path, bytes) };
     },
   } satisfies InspectionMethod<Params<"asset.write">, Result<"asset.write">>,
+  {
+    id: "asset.preview",
+    summary:
+      "Gives an authored Asset, such as a Material of a .imaterial file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
+    effect: "write",
+    params: schema.object({ ref: schema.string(), json }),
+    result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
+    handle: (params, app) => preview(app, params),
+  } satisfies InspectionMethod<Params<"asset.preview">, Result<"asset.preview">>,
   {
     id: "asset.read",
     summary:
@@ -637,7 +707,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.configure",
     summary:
-      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
+      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -645,7 +715,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         isObject(v) ? undefined : { path, message: "must be an object" },
       ),
     }),
-    result: schema.object({ settings: json }),
+    result: schema.object({ settings: json, reloaded: reloadedSchema }),
     handle(params, app) {
       const store = storeOf(app);
       const path = filePath(params.path);
@@ -653,9 +723,9 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         const found = await store.settings(path);
         if (!found) throw invalid("path", "is a file no Importer claims");
         const settings = mergePatch(found.settings as JsonValue, params.patch, "patch");
-        await write(app, `${path}${importSettingsSuffix}`, jsonBytes(settings));
+        const reloaded = await write(app, `${path}${importSettingsSuffix}`, jsonBytes(settings));
         const defaults = found.importer.defaults as JsonObject;
-        return { settings: { ...defaults, ...(settings as JsonObject) } };
+        return { settings: { ...defaults, ...(settings as JsonObject) }, reloaded };
       };
       const done = (configuring.get(store) ?? Promise.resolve()).catch(() => {}).then(configure);
       configuring.set(store, done);
@@ -686,7 +756,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       deleted: schema.array(schema.string()),
       broken: schema.array(schema.object({ file: schema.string(), ref: schema.string() })),
       mentions: schema.array(schema.object({ file: schema.string(), line: schema.integer() })),
-      reloaded: schema.array(schema.object({ ref: schema.string(), generation: schema.integer() })),
+      reloaded: reloadedSchema,
     }),
     handle: (params, app) => remove(app, params),
   } satisfies InspectionMethod<Params<"asset.delete">, Result<"asset.delete">>,

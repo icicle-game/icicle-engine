@@ -1,5 +1,5 @@
 import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
-import { hash64 } from "./hash.ts";
+import { createHasher, hash64 } from "./hash.ts";
 import { importCached } from "./import-cache.ts";
 import {
   type Importer,
@@ -297,6 +297,8 @@ export interface AssetInfo {
   readonly warnings?: string[];
   /** Whether its data came from the Import Cache instead of an import. */
   readonly cached?: true;
+  /** Whether its data is from `preview`, not from its file. */
+  readonly previewed?: true;
 }
 
 type Imported = Pick<
@@ -316,6 +318,12 @@ export interface Assets {
    * It loads `loads`, the Assets its data depends on, as a decode loads its dependencies.
    */
   create(ref: string, data: unknown, loads?: readonly string[]): AssetHandle;
+  /**
+   * Gives the Asset of a source file `data` in place of its file's, requesting it if it was not; as
+   * a reload, it takes effect at the start of a Step under the same Handle, and the file stays as it
+   * is. Any later reload reads the file again. It loads `loads` as `create` does.
+   */
+  preview(ref: string, data: unknown, loads?: readonly string[]): AssetHandle;
   /**
    * Drops the data at the start of a Step, in request order with loads; the Handle still refers to
    * the reference, and loading it again reuses the Handle.
@@ -351,14 +359,22 @@ export interface AssetStore extends Assets {
    * Moves a source file through the Asset Source that mounts both paths, a RangeError when none
    * can; then gives each Asset of the file `from`, its `#` names included, the reference of the
    * file `to`, keeping its Handle and data, records it as renamed, and reloads it, and reloads the
-   * Assets the two paths feed as a change an Asset Source tells of does.
+   * Assets the two paths feed as a change an Asset Source tells of does; resolves to the Handles it
+   * reloaded.
    */
-  move(from: string, to: string): Promise<void>;
+  move(from: string, to: string): Promise<AssetHandle[]>;
   /**
    * Writes a source file through the Asset Source that mounts it, reloading the Assets it feeds as a
-   * change an Asset Source tells of does; a RangeError when no Asset Source can write it.
+   * change an Asset Source tells of does; a RangeError when no Asset Source can write it. Resolves
+   * to the Handles it reloaded.
    */
-  write(path: string, bytes: Uint8Array): Promise<void>;
+  write(path: string, bytes: Uint8Array): Promise<AssetHandle[]>;
+  /**
+   * Deletes a source file through the Asset Source that mounts it, reloading the Assets it feeds as
+   * a change an Asset Source tells of does; a RangeError when no Asset Source can delete it.
+   * Resolves to the Handles it reloaded.
+   */
+  remove(path: string): Promise<AssetHandle[]>;
   /** The enabled Importers. */
   importers(): readonly Importer[];
   /** The Asset Kind claiming the file's longest ending; undefined when none does. */
@@ -439,6 +455,8 @@ interface Entry {
   held: { data: unknown } | undefined;
   /** While a release is pending: it, and what a load undoing it restores. */
   releasing: { request: Request; generation: number; pending: boolean } | undefined;
+  /** Whether its data is from `preview`. */
+  previewed: boolean;
 }
 
 interface Request {
@@ -446,6 +464,7 @@ interface Request {
   readonly generation: number;
   readonly reload: boolean;
   readonly release?: true;
+  readonly preview?: true;
   /** The Assets its decode loaded so far. */
   readonly loads: Set<AssetHandle>;
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
@@ -572,12 +591,19 @@ export function createAssets(
     entry: Entry,
     reload: boolean,
     held?: { data: unknown; loads: readonly string[] },
+    preview?: true,
   ): void => {
     entry.generation++;
     entry.pending = true;
     entry.releasing = undefined;
     if (entry.state === "released") entry.state = "loading";
-    const r: Request = { entry, generation: entry.generation, reload, loads: new Set() };
+    const r: Request = {
+      entry,
+      generation: entry.generation,
+      reload,
+      ...(preview && { preview }),
+      loads: new Set(),
+    };
     requests.push(r);
     const warnings: string[] = [];
     const ctx: AssetContext = {
@@ -635,6 +661,7 @@ export function createAssets(
       pending: false,
       held: undefined,
       releasing: undefined,
+      previewed: false,
     };
     entries.push(entry);
     byRef.set(canonical, entry);
@@ -642,14 +669,16 @@ export function createAssets(
   };
   /**
    * Files added, changed or removed, by Asset Path: reloads, in Handle order, each requested Asset
-   * whose source file, Import Settings or import's reads are among them, except those `reloaded`.
+   * whose source file, Import Settings or import's reads are among them, except those `reloaded`;
+   * returns the Handles it reloaded.
    */
-  const touched = (paths: readonly string[], reloaded = new Set<Entry>()): void => {
+  const touched = (paths: readonly string[], reloaded = new Set<Entry>()): AssetHandle[] => {
     fileChanges.push(...paths);
     if (fileChanges.length >= 2 * CHANGES_KEPT) {
       filesDropped += fileChanges.splice(0, CHANGES_KEPT).length;
     }
     const changed = new Set(paths);
+    const handles: AssetHandle[] = [];
     // Imports under way may have read the old bytes; later requests import afresh.
     importing.clear();
     for (const entry of entries) {
@@ -661,12 +690,56 @@ export function createAssets(
         changed.has(`${file}${importSettingsSuffix}`) ||
         entry.imported.dependencies?.some((d) => changed.has(d))
       ) {
-        store.reload(entry.ref);
+        handles.push(store.reload(entry.ref));
       }
     }
+    return handles;
+  };
+  /** What the App's own writes, moves and deletes left at each path, until a change told of it is checked. */
+  const own = new Map<string, string>();
+  const ABSENT = "absent";
+  const fingerprint = (bytes: Uint8Array) => {
+    const h = createHasher();
+    h.bytes(bytes);
+    return h.digest();
+  };
+  /** Records what `act` leaves at each path, forgetting it when `act` fails. */
+  const owning = async (left: [string, string][], act: () => Promise<void> | undefined) => {
+    for (const [path, what] of left) own.set(path, what);
+    try {
+      await act();
+    } catch (e) {
+      for (const [path, what] of left) if (own.get(path) === what) own.delete(path);
+      throw e;
+    }
+  };
+  /** A change an Asset Source told of; a path still as the App's own change left it is its echo, skipped. */
+  const told = (paths: readonly string[]): void => {
+    const mine = paths.filter((p) => own.has(p));
+    if (mine.length === 0) {
+      touched(paths);
+      return;
+    }
+    const checked: Promise<void> = (async () => {
+      const echoes = new Set<string>();
+      await Promise.all(
+        mine.map(async (path) => {
+          const was = own.get(path);
+          const now = await read(path).then(fingerprint, (e) =>
+            (e as Error | undefined)?.name === "NotFoundError" ? ABSENT : undefined,
+          );
+          // Each record is used once; one a newer change made stays for its own echo.
+          if (own.get(path) === was) own.delete(path);
+          if (now === was) echoes.add(path);
+        }),
+      );
+      const changed = paths.filter((p) => !echoes.has(p));
+      if (changed.length > 0) touched(changed);
+    })().then(() => void inflight.delete(checked));
+    inflight.add(checked);
   };
   const unwatch = sources.flatMap((s) =>
-    s.watch ? [s.watch((paths) => touched(paths.map((p) => s.prefix + p)))] : [],
+    s.watch ? [s.watch((paths) => told(paths.map((p) => s.prefix + p)))] : [],
   );
   const entryOf = (handle: AssetHandle): Entry => {
     const entry = entries[handle - 1];
@@ -708,6 +781,15 @@ export function createAssets(
       request(entry, entry.state === "ready" || entry.state === "failed", { data, loads });
       return entry.handle;
     },
+    preview(ref, data, loads = []) {
+      if (parse(ref).path.includes("#")) {
+        throw new RangeError(`"${ref}" names no source file's own Asset, which a preview needs.`);
+      }
+      const [entry] = bind(ref);
+      const reload = entry.state === "ready" || entry.state === "failed";
+      request(entry, reload, { data, loads }, true);
+      return entry.handle;
+    },
     release(ref) {
       const entry = byRef.get(parse(ref).ref);
       if (!entry || entry.releasing || (entry.state === "released" && !entry.pending)) return;
@@ -730,7 +812,7 @@ export function createAssets(
       while (inflight.size > 0) await Promise.all(inflight);
     },
     info(handle) {
-      const { ref, state, generation, pending, error, imported } = entryOf(handle);
+      const { ref, state, generation, pending, error, imported, previewed } = entryOf(handle);
       return {
         ref,
         state,
@@ -738,6 +820,7 @@ export function createAssets(
         pending,
         ...(error !== undefined && { error }),
         ...imported,
+        ...(previewed && { previewed: true as const }),
       };
     },
     get: (handle) => entryOf(handle).data,
@@ -755,6 +838,7 @@ export function createAssets(
       const entry = entryOf(handle);
       // An anonymous Asset has no source; its data is what it holds.
       if (entry.path.startsWith("#")) return entry.data;
+      // shortcut: a previewed Asset rereads its file, not the preview; hold the preview's data if a lost device must keep it.
       const [bytes] = await baked(entry);
       return entry.kind.decode(bytes, {
         path: entry.path,
@@ -801,7 +885,14 @@ export function createAssets(
       if (!source?.move || mount(to) !== source) {
         throw new RangeError(`No Asset Source can move "${from}" to "${to}".`);
       }
-      await source.move(from.slice(source.prefix.length), to.slice(source.prefix.length));
+      const moving = await read(from).then(fingerprint, () => ABSENT);
+      await owning(
+        [
+          [from, ABSENT],
+          [to, moving],
+        ],
+        () => source.move?.(from.slice(source.prefix.length), to.slice(source.prefix.length)),
+      );
       const renamed = new Set<Entry>();
       for (const entry of entries) {
         const [file, name] = entry.path.split("#") as [string, string?];
@@ -819,13 +910,21 @@ export function createAssets(
           renamed.add(entry);
         }
       }
-      touched([from, to], renamed);
+      return [...[...renamed].map((e) => e.handle), ...touched([from, to], renamed)];
     },
     async write(path, bytes) {
       const source = mount(path);
       if (!source?.write) throw new RangeError(`No writable Asset Source mounts "${path}".`);
-      await source.write(path.slice(source.prefix.length), bytes);
-      touched([path]);
+      await owning([[path, fingerprint(bytes)]], () =>
+        source.write?.(path.slice(source.prefix.length), bytes),
+      );
+      return touched([path]);
+    },
+    async remove(path) {
+      const source = mount(path);
+      if (!source?.remove) throw new RangeError(`No Asset Source can delete "${path}".`);
+      await owning([[path, ABSENT]], () => source.remove?.(path.slice(source.prefix.length)));
+      return touched([path]);
     },
     apply() {
       const events: ReturnType<AssetStore["apply"]> = [];
@@ -839,6 +938,7 @@ export function createAssets(
           continue;
         }
         entry.pending = false;
+        entry.previewed = r.preview === true;
         if (r.release) {
           Object.assign(entry, {
             state: "released",
