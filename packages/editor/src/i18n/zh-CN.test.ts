@@ -17,6 +17,9 @@ const same = [
   "console.count",
   "console.countCapped",
   "console.repeated",
+  "game.sizeAspect",
+  "game.sizeFixed",
+  "game.scalePercent",
   // Text that Intl formats in the catalog's locale, a file name with the brand, and two names.
   "timeline.timeValue",
   "inspector.expressionPercent",

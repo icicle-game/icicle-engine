@@ -86,6 +86,8 @@ export interface EditorUi {
   viewportCanvas(appId?: string): Locator;
   /** The Game view's canvas of the Play App's `main` Window. */
   gameCanvas(): Locator;
+  /** The Game view's frame around its canvas. */
+  gameView(): Locator;
   /** Whether the Dock's tab of a panel, by its title, is its group's active tab. */
   activeTab(title: string): Promise<boolean>;
   /** The last error of the App shown. */
@@ -275,6 +277,7 @@ export function editorUi(page: Page): EditorUi {
           : "canvas:visible",
       ),
     gameCanvas: () => page.locator('[data-panel=game] canvas[data-app="play"][data-window="main"]'),
+    gameView: () => page.locator("[data-panel=game] .icicle-game"),
     activeTab: async (title) =>
       (await ui.tab(title).getAttribute("class"))?.split(" ").includes("dv-active-tab") ?? false,
     appError: () => viewport.locator("[role=alert]"),

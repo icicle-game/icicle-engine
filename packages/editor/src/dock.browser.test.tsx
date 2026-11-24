@@ -1,10 +1,12 @@
 // Restoring a Layout with popout windows in a browser whose popup blocker stops them.
+
 import { type JSX, render } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
 import { flush, getOwner, type Owner } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { consoleLog } from "./console-log.ts";
 import { createDock } from "./dock.tsx";
+import { defaultGameSettings, type GameSettings } from "./game-view.ts";
 import { m } from "./i18n/i18n.ts";
 import {
   defaultViewportLayout,
@@ -45,6 +47,7 @@ async function setUp(saved?: string) {
     store: { load: async () => saved, save: async (text) => void saves.push(text) },
     viewport: state<ViewportLayout>(defaultViewportLayout),
     console: consoleLog().prefs,
+    game: state<GameSettings>(defaultGameSettings),
     report,
   });
   cleanups.push(() => {

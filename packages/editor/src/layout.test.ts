@@ -1,6 +1,7 @@
 import { stringify } from "smol-toml";
 import { expect, test } from "vitest";
 import { defaultConsolePrefs } from "./console-log.ts";
+import { defaultGameSettings } from "./game-view.ts";
 import {
   defaultViewportLayout,
   parseLayout,
@@ -69,6 +70,7 @@ test("a saved layout reads back as it was written, with the panels there were", 
       collapse: true,
       clearOnPlay: true,
     },
+    game: { size: "free", scale: "fit" },
   });
   // TOML, for a person reading the file.
   expect(text).toMatch(/^version = 2$/m);
@@ -157,6 +159,40 @@ test("the Console's level toggles, folding and Clear on Play read back as writte
   ]) {
     const read = parseLayout(file({ console }), ids);
     expect(read?.console).toEqual(defaultConsolePrefs);
+    expect(read?.dock).toEqual(dock());
+  }
+});
+
+test("the Game view's size and scale read back as written; missing or either not valid, both read as free and fit", () => {
+  for (const written of [
+    { size: "1920x1080", scale: "2" },
+    { size: "9:16", scale: "fit" },
+    { size: "free", scale: "0.5" },
+  ] as const) {
+    const text = serializeLayout(
+      ids,
+      dock() as never,
+      defaultViewportLayout,
+      defaultConsolePrefs,
+      written,
+    );
+    expect(parseLayout(text, ids)?.game).toEqual(written);
+  }
+  expect(parseLayout(file(), ids)?.game).toEqual(defaultGameSettings);
+  for (const game of [
+    { size: "1920x1080", scale: "3" },
+    { size: "1920 x 1080", scale: "fit" },
+    { size: "0x1080", scale: "fit" },
+    { size: "16:0", scale: "fit" },
+    { size: "123456x1", scale: "fit" },
+    { size: "fixed", scale: "fit" },
+    { size: 1920, scale: "fit" },
+    { scale: "fit" },
+    "free",
+    null,
+  ]) {
+    const read = parseLayout(file({ game }), ids);
+    expect(read?.game).toEqual(defaultGameSettings);
     expect(read?.dock).toEqual(dock());
   }
 });

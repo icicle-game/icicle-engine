@@ -25,7 +25,8 @@ import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx
 import { createDock, type Dock } from "./dock.tsx";
 import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
-import { gameView } from "./game-view.ts";
+import { GameActions } from "./game-panel.tsx";
+import { defaultGameSettings, fitGame, gameView } from "./game-view.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import { type LanguagePreference, locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
@@ -146,8 +147,9 @@ const css = `
 }
 .icicle-editor[data-mode=play] :is(.icicle-viewport, .icicle-game) { border-color: var(--play-fg); }
 .icicle-editor[data-play-status=paused] :is(.icicle-viewport, .icicle-game) { border-style: dashed; }
-.icicle-editor .icicle-game { background: var(--bg-frame); }
-.icicle-editor .icicle-game > canvas { display: block; width: 100%; height: 100%; }
+/* A picture smaller than the panel is centred with the frame's color around it, a larger one scrolls. */
+.icicle-editor .icicle-game { display: grid; overflow: auto; background: var(--bg-frame); }
+.icicle-editor .icicle-game > canvas { display: block; margin: auto; }
 .icicle-editor .icicle-game > canvas[hidden] { display: none; }
 .icicle-editor .icicle-game-frame { position: relative; height: 100%; }
 .icicle-editor .icicle-game-frame > .icicle-empty { position: absolute; inset: 0; }
@@ -272,6 +274,9 @@ export function startEditor(
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
   const game = gameView(root.ownerDocument);
+  const gameSettings = state(defaultGameSettings);
+  /** The scale the Game view's Fit comes to, in percent. */
+  const gamePercent = state(100);
   const cells = viewportCells(root.ownerDocument, game);
   let owner: Owner | undefined;
   let dockHost: HTMLDivElement | undefined;
@@ -587,7 +592,9 @@ export function startEditor(
     createMemo(() => {
       const session = playSession();
       const canvas = game.querySelector<HTMLCanvasElement>('canvas[data-app="play"]');
-      if (session && canvas) fitWindow(session.client, canvas, "main", report);
+      if (session && canvas) {
+        fitGame(session.client, game, canvas, gameSettings.get, report, gamePercent.set);
+      }
     });
     // The Play App's Viewport, set up again on each of its builds; it starts from the camera of
     // the cell focused as Play starts, and goes with the Play App.
@@ -689,6 +696,7 @@ export function startEditor(
         </>
       ),
       viewportActions: () => <ViewportHeaderActions ui={ui} />,
+      gameActions: () => <GameActions settings={gameSettings} percent={gamePercent.get} />,
       game: () => (
         <div class="icicle-game-frame">
           {game}
@@ -862,6 +870,7 @@ export function startEditor(
       store: layout,
       viewport: cells.layout,
       console: log.prefs,
+      game: gameSettings,
       report,
       popoutUrl,
       popout: follow,
