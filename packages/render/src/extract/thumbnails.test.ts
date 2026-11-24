@@ -98,7 +98,6 @@ test("a Thumbnail is drawn once per generation of the Asset; after a reload it s
 
   const store = app.world.resource(AssetsResource) as AssetStore;
   await store.write("halves.texture", halvesOf(blue, red));
-  app.assets.reload(ref);
   await app.assets.settled();
   // The old data until the reload takes effect at the start of a Step.
   await expect(client.call("render.thumbnail", { ref, size: 2 })).rejects.toMatchObject({

@@ -1297,11 +1297,11 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
   await settings.getByLabel("outlineNormals", { exact: true }).click();
   await expect
     .poll(() => relayCall(edit, "asset.info", { ref: mesh }))
-    .toMatchObject({
-      state: "ready",
-      generation: generation + 2,
-      settings: { outlineNormals: true },
-    });
+    .toMatchObject({ state: "ready", settings: { outlineNormals: true } });
+  // The written settings file reloads it too, and so does the dev server telling of it.
+  expect(
+    ((await relayCall(edit, "asset.info", { ref: mesh })) as { generation: number }).generation,
+  ).toBeGreaterThanOrEqual(generation + 2);
   expect(
     JSON.parse(await readFile(`${project}/assets/models/tri.glb.import.json`, "utf8")),
   ).toEqual({ outlineNormals: true });
