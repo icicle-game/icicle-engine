@@ -15,6 +15,7 @@ import {
   endpointUrl,
   openProject,
   type RunOptions,
+  readRunScript,
   runHeadless,
   type ServeOptions,
   serve,
@@ -404,7 +405,7 @@ function tools(
     guarded(async ({ script, frames, seed }) => {
       const loaded: RunScript =
         typeof script === "string"
-          ? JSON.parse(await readFile(resolve(root, script), "utf8"))
+          ? readRunScript(await readFile(resolve(root, script), "utf8"))
           : script;
       if (readOnly) {
         const known = await effects(client);

@@ -81,7 +81,7 @@ test("a shot without its Golden Image fails the run with exit code 1", async () 
 
 test("run loads the Scene and Run Script, saves the end Scene, and checks --expect-hash", async () => {
   const scene = join(dir, "main.iscene");
-  const script = join(dir, "checks.run.json");
+  const script = join(dir, "checks.irun");
   const save = join(dir, "end.iscene");
   await writeFile(
     scene,
@@ -93,10 +93,14 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
   );
   await writeFile(
     script,
-    JSON.stringify({
-      format: "icicle.run@1",
-      steps: [{ frame: 3, call: "perf.read", expect: { counters: { "icicle.entities": 1 } } }],
-    }),
+    [
+      'format = "icicle.run@1"',
+      "[[steps]]",
+      "frame = 3",
+      'call = "perf.read"',
+      'expect.counters."icicle.entities" = 1',
+      "",
+    ].join("\n"),
   );
   const first = await icicle(
     ...["run", game, "--scene", scene, "--script", script, "--save", save],
@@ -116,6 +120,24 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
   const again = ["run", game, "--scene", save, "--frames", "0", "--seed", "7"];
   expect((await icicle(...again, "--expect-hash", result.worldHash)).code).toBe(0);
   expect((await icicle(...again, "--expect-hash", "0000000000000000")).code).toBe(1);
+});
+
+test("a Run Script that is not TOML exits 2 naming its line and column; one that is no Run Script names the path", async () => {
+  const script = join(dir, "checks.irun");
+  await writeFile(script, 'format = "icicle.run@1"\nsteps = [\n');
+  const broken = await icicle("run", game, "--script", script);
+  expect(broken.code).toBe(2);
+  expect(JSON.parse(broken.stdout)).toMatchObject({
+    errors: [
+      { kind: "icicle.invalid_input", message: expect.stringMatching(/line 3, column \d+/) },
+    ],
+  });
+  await writeFile(script, 'format = "icicle.run@1"\n[[steps]]\nframe = -1\ncall = "perf.read"\n');
+  const invalid = await icicle("run", game, "--script", script);
+  expect(invalid.code).toBe(2);
+  expect(JSON.parse(invalid.stdout)).toMatchObject({
+    errors: [{ kind: "icicle.invalid_script", path: "steps[0].frame" }],
+  });
 });
 
 test("an end Scene saved after Entities were spawned and despawned loads back in a new process with the run's World Hash", async () => {
@@ -151,7 +173,10 @@ test("--hash-every N lists the World Hash of every N-th frame in the Run Result,
 test("diff names the first frame two runs diverge at and the Entity, Component and field that differ there", async () => {
   const drift = fileURLToPath(new URL("./test/game-drift.ts", import.meta.url));
   const [a, b] = [join(dir, "a.json"), join(dir, "b.json")];
-  const run = ["run", drift, "--frames", "60", "--hash-every", "10"];
+  // diff replays the runs' Run Script too.
+  const script = join(dir, "read.irun");
+  await writeFile(script, 'format = "icicle.run@1"\n[[steps]]\nframe = 5\ncall = "perf.read"\n');
+  const run = ["run", drift, "--frames", "60", "--hash-every", "10", "--script", script];
   expect((await icicle(...run, "--report", a)).code).toBe(0);
   expect((await icicle(...run, "--config", 'game={"diverge":37}', "--report", b)).code).toBe(0);
 
@@ -204,7 +229,7 @@ test("--assets serves a directory as an Asset Source", async () => {
   const assets = join(dir, "assets");
   await mkdir(join(assets, "ui"), { recursive: true });
   await writeFile(join(assets, "ui", "a.txt"), "hello");
-  const script = join(dir, "checks.run.json");
+  const script = join(dir, "checks.irun");
   await writeFile(
     script,
     JSON.stringify({
@@ -403,7 +428,7 @@ async function project() {
 
 test("run of a Project directory runs its Game with its asset root and start Scene", async () => {
   await project();
-  const script = join(dir, "checks.run.json");
+  const script = join(dir, "checks.irun");
   const listed = {
     frame: 0,
     call: "asset.list",
@@ -763,6 +788,64 @@ test("a Scene file left with its old name still loads when named explicitly", as
   expect(JSON.parse(stdout)).toMatchObject({ ok: true, errors: [] });
 });
 
+test('migrate turns Run Scripts into canonical .irun ones, nulls as { "$null" = true }, Scene paths renamed', async () => {
+  await project();
+  await writeFile(join(dir, "src", "checks.ts"), 'export const script = "checks.run.json";\n');
+  const script = {
+    format: "icicle.run@1",
+    steps: [
+      {
+        frame: 1,
+        call: "scene.load",
+        params: { path: "scenes/a.scene.json" },
+        expect: { culled: null, n: { $gte: 1 } },
+      },
+    ],
+  };
+  await writeFile(join(dir, "checks.run.json"), JSON.stringify(script));
+  await mkdir(join(dir, "test"));
+  await writeFile(join(dir, "test", "more.run.json"), JSON.stringify({ ...script, steps: [] }));
+  await mkdir(join(dir, "node_modules"));
+  await writeFile(join(dir, "node_modules", "x.run.json"), "{}");
+
+  const { code, stdout } = await icicle("migrate", dir);
+  expect(code).toBe(0);
+  expect(stdout).toBe(
+    [
+      "checks.run.json → checks.irun",
+      "test/more.run.json → test/more.irun",
+      "mentions:",
+      '  src/checks.ts:1: export const script = "checks.run.json";',
+      "",
+    ].join("\n"),
+  );
+  expect(await readFile(join(dir, "checks.irun"), "utf8")).toBe(
+    [
+      'format = "icicle.run@1"',
+      "",
+      "[[steps]]",
+      "frame = 1",
+      'call = "scene.load"',
+      "",
+      "[steps.params]",
+      'path = "scenes/a.iscene"',
+      "",
+      "[steps.expect]",
+      'culled = { "$null" = true }',
+      'n = { "$gte" = 1 }',
+      "",
+    ].join("\n"),
+  );
+  expect(await readFile(join(dir, "test", "more.irun"), "utf8")).toBe(
+    'format = "icicle.run@1"\nsteps = []\n',
+  );
+  for (const old of ["checks.run.json", "test/more.run.json"]) {
+    await expect(stat(join(dir, old))).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  expect(await readFile(join(dir, "node_modules", "x.run.json"), "utf8")).toBe("{}");
+  expect((await icicle("migrate", dir)).stdout).toContain("Nothing to migrate.\n");
+});
+
 test("migrate of a directory with no Project Manifest exits 1", async () => {
   const { code, stderr } = await icicle("migrate", dir);
   expect(code).toBe(1);
@@ -976,7 +1059,7 @@ describe("a Task Pool Worker whose thread ends", () => {
   test("run exits 3 with a Run Result naming the System, the Worker and the unhandled rejection that ended it", {
     timeout: 20_000,
   }, async () => {
-    const script = join(dir, "faults.run.json");
+    const script = join(dir, "faults.irun");
     // FaultKind.reject, then FaultKind.nothing every frame: Node ends the Worker a task or two
     // later, and the next Step needs it.
     const steps = [spawnFault(0, 1), ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((f) => spawnFault(f, 5))];
@@ -997,7 +1080,7 @@ describe("a Task Pool Worker whose thread ends", () => {
   test("run exits 3 naming the System and the Worker when the Worker's thread exits during the System", {
     timeout: 20_000,
   }, async () => {
-    const script = join(dir, "faults.run.json");
+    const script = join(dir, "faults.irun");
     // FaultKind.exit.
     await writeFile(script, JSON.stringify({ format: "icicle.run@1", steps: [spawnFault(0, 4)] }));
     const args = ["--script", script, "--frames", "1", "--executor", "parallel", "--threads", "1"];

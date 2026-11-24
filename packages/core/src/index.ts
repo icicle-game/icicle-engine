@@ -273,7 +273,9 @@ export {
   type RunScript,
   type RunScriptOptions,
   type RunScriptReport,
+  readRunScript,
   runScript,
+  runScriptText,
   type StepOutcome,
 } from "./run-script.ts";
 export {
