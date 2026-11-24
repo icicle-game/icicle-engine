@@ -217,7 +217,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
+        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .iimport; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -907,7 +907,7 @@ test("rpc.discover describes the asset methods", async () => {
             "const": null,
           },
         },
-        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
+        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, or for the .iimport of a file an Importer claims, is written as its canonical TOML, unchecked.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -919,19 +919,19 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
   const { client } = await connect({
     "textures/b.png": "",
     "textures/a.png": "",
-    "textures/a.png.import.json": "{}",
+    "textures/a.png.iimport": "",
     "scenes/main.iscene": "{}",
     // The source mounted at "@game/" shadows this one.
     "@game/hidden.txt": "",
   });
   expect(await client.call("asset.list", { prefix: "textures/" })).toEqual({
-    paths: ["textures/a.png", "textures/a.png.import.json", "textures/b.png"],
+    paths: ["textures/a.png", "textures/a.png.iimport", "textures/b.png"],
   });
   expect((await client.call("asset.list", {})).paths).toEqual([
     "@game/white.txt",
     "scenes/main.iscene",
     "textures/a.png",
-    "textures/a.png.import.json",
+    "textures/a.png.iimport",
     "textures/b.png",
   ]);
 });

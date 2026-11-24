@@ -1,4 +1,4 @@
-import { importAsset, memoryAssetSource } from "@icicle-engine/core";
+import { importAsset, memoryAssetSource, tomlText } from "@icicle-engine/core";
 import { type BakedTexture, decodeBakedTexture } from "@icicle-engine/render";
 import { encode as encodePng } from "fast-png";
 import jpeg from "jpeg-js";
@@ -20,7 +20,7 @@ test("a PNG imports as RGBA8 with its Pixels Per Unit and anchor", async () => {
   const rgb = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   const { "": t } = await importImage({
     "a.png": png(3, 2, rgb, 3),
-    "a.png.import.json": '{ "pixelsPerUnit": 32, "anchor": [0, 1] }',
+    "a.png.iimport": "pixelsPerUnit = 32\nanchor = [0, 1]\n",
   });
   expect(t).toMatchObject({
     width: 3,
@@ -69,7 +69,7 @@ test.each([
 ])("a %i×%i wrap image fills a %i Size Tier with a full mip chain", async (width, height, tier) => {
   const { "": t } = await importImage({
     "a.png": png(width, height, new Uint8Array(width * height * 4)),
-    "a.png.import.json": '{ "usage": "wrap" }',
+    "a.png.iimport": 'usage = "wrap"\n',
   });
   expect([t?.width, t?.height, t?.sourceSize]).toEqual([tier, tier, [width, height]]);
   expect(t?.levels.map((l) => l.length)).toEqual(
@@ -81,7 +81,7 @@ test("a power-of-two image sampled nearest scales up by whole pixels", async () 
   const src = Uint8Array.from({ length: 64 * 64 * 4 }, (_, i) => (i * 37) % 251);
   const { "": t } = await importImage({
     "a.png": png(64, 64, src),
-    "a.png.import.json": '{ "sampler": "nearest-repeat" }',
+    "a.png.iimport": 'sampler = "nearest-repeat"\n',
   });
   const level = t?.levels[0] as Uint8Array;
   const at = (x: number, y: number, size: number) => (y * size + x) * 4;
@@ -108,7 +108,7 @@ test.each([
   });
   const { "": t } = await importImage({
     "a.png": png(256, 256, board),
-    "a.png.import.json": `{ "colorSpace": "${colorSpace}" }`,
+    "a.png.iimport": `colorSpace = "${colorSpace}"\n`,
   });
   expect(t?.levels[0]).toEqual(board);
   expect(t?.levels).toHaveLength(9);
@@ -134,7 +134,7 @@ test("slices become #frame/<name> Textures with their own pixels, anchor and nin
       { name: "run/1", rect: [2, 1, 2, 1], anchor: [0.5, 0], nineSlice: [1, 0, 0, 0] },
     ],
   };
-  const t = await importImage({ "a.png": sheet, "a.png.import.json": JSON.stringify(settings) });
+  const t = await importImage({ "a.png": sheet, "a.png.iimport": tomlText(settings) });
   expect(Object.keys(t)).toEqual(["", "frame/left", "frame/run/1"]);
   expect(t[""]).toMatchObject({ sourceSize: [4, 2], nineSlice: [1, 0, 1, 0] });
   expect(t["frame/left"]).toMatchObject({
@@ -178,7 +178,7 @@ test.each([
   [{ pixelsPerUnit: 0 }, "pixelsPerUnit must be positive"],
 ])("Import Settings %j fail with %j", async (settings, message) => {
   await expect(
-    importImage({ "a.png": sheet, "a.png.import.json": JSON.stringify(settings) }),
+    importImage({ "a.png": sheet, "a.png.iimport": tomlText(settings) }),
   ).rejects.toThrow(message);
 });
 
@@ -186,8 +186,7 @@ test("importing the same files twice gives the same bytes and key", async () => 
   const src = Uint8Array.from({ length: 300 * 200 * 4 }, (_, i) => (i * 7919) % 256);
   const files = {
     "a.png": png(300, 200, src),
-    "a.png.import.json":
-      '{ "usage": "wrap", "slices": [{ "name": "a", "rect": [10, 10, 50, 40] }] }',
+    "a.png.iimport": 'usage = "wrap"\nslices = [{ name = "a", rect = [10, 10, 50, 40] }]\n',
   };
   const run = () => importAsset(imageImporter, "a.png", memoryAssetSource("t", files).read);
   const [first, second] = [await run(), await run()];

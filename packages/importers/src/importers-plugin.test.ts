@@ -28,7 +28,7 @@ const utf8 = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 test("loading an image imports the same bytes as importing it offline", async () => {
   const files = {
     "a.png": encodePng({ width: 6, height: 3, data: new Uint8Array(6 * 3 * 4).fill(90) }),
-    "a.png.import.json": '{ "slices": [{ "name": "a", "rect": [1, 1, 2, 2] }] }',
+    "a.png.iimport": 'slices = [{ name = "a", rect = [1, 1, 2, 2] }]\n',
   };
   const textures = definePlugin({
     name: "icicle.testTextures",

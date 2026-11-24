@@ -710,6 +710,48 @@ test("migrate lists Game code that mentions a Scene or Material file by its old 
   );
 });
 
+test("migrate turns .import.json files into canonical .iimport ones by the claiming Importer's settings, and lists Game code naming them", async () => {
+  const core = JSON.stringify(new URL("../../core/src/index.ts", import.meta.url).href);
+  const importers = JSON.stringify(new URL("../../importers/src/index.ts", import.meta.url).href);
+  await mkdir(join(dir, "src"));
+  await writeFile(
+    join(dir, "src", "game.ts"),
+    [
+      `import { definePlugin } from ${core};`,
+      `import { ImportersPlugin } from ${importers};`,
+      'export default definePlugin({ name: "game", requires: [ImportersPlugin], build() {} });',
+      'export const sprite = "sprites/m.png.import.json";',
+      "",
+    ].join("\n"),
+  );
+  await mkdir(join(dir, "assets", "sprites"), { recursive: true });
+  const settings = { anchor: [0, 1], pixelsPerUnit: 32, colorSpace: "linear" };
+  await writeFile(join(dir, "assets", "sprites", "m.png.import.json"), JSON.stringify(settings));
+  await writeFile(join(dir, "assets", "notes.txt.import.json"), '{ "b": 1, "a": [2] }');
+  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" } as const;
+  await writeFile(join(dir, "project.iproject"), projectText(manifest));
+
+  const { code, stdout } = await icicle("migrate", dir);
+  expect(code).toBe(0);
+  expect(stdout).toBe(
+    [
+      "assets/notes.txt.import.json → assets/notes.txt.iimport",
+      "assets/sprites/m.png.import.json → assets/sprites/m.png.iimport",
+      "mentions:",
+      '  src/game.ts:4: export const sprite = "sprites/m.png.import.json";',
+      "",
+    ].join("\n"),
+  );
+  expect(await readFile(join(dir, "assets", "sprites", "m.png.iimport"), "utf8")).toBe(
+    'colorSpace = "linear"\npixelsPerUnit = 32.0\nanchor = [0.0, 1.0]\n',
+  );
+  // No Importer claims it, so its values keep their order and kind.
+  expect(await readFile(join(dir, "assets", "notes.txt.iimport"), "utf8")).toBe("b = 1\na = [2]\n");
+  for (const old of ["assets/sprites/m.png.import.json", "assets/notes.txt.import.json"]) {
+    await expect(stat(join(dir, old))).rejects.toMatchObject({ code: "ENOENT" });
+  }
+});
+
 test("a Scene file left with its old name still loads when named explicitly", async () => {
   await jsonNamedProject();
   const scene = join(dir, "assets", "scenes", "a.scene.json");

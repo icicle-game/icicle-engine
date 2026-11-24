@@ -115,11 +115,11 @@ async function connect(
 
 const heroFiles = {
   "models/hero.vrm": "hero",
-  "models/hero.vrm.import.json": '{ "note": "game.text:models/hero.vrm#mesh/Body" }\n',
+  "models/hero.vrm.iimport": 'note = "game.text:models/hero.vrm#mesh/Body"\n',
   "scenes/a.iscene": scene,
   "materials/m.imaterial": 'tex = "game.text:models/hero.vrm"\n',
   "other.vrm": "other",
-  "other.vrm.import.json": '{\n  "note": "game.text:models/hero.vrm#mesh/Body"\n}\n',
+  "other.vrm.iimport": '# kept\nnote  =  "game.text:models/hero.vrm#mesh/Body"\n',
   "notes.txt": "game.text:models/hero.vrm\n",
 };
 
@@ -130,12 +130,12 @@ test("asset.move moves a file with its Import Settings and rewrites every refere
   ).toEqual({
     moved: [
       { from: "models/hero.vrm", to: "chars/hero.vrm" },
-      { from: "models/hero.vrm.import.json", to: "chars/hero.vrm.import.json" },
+      { from: "models/hero.vrm.iimport", to: "chars/hero.vrm.iimport" },
     ],
     rewritten: [
-      "chars/hero.vrm.import.json",
+      "chars/hero.vrm.iimport",
       "materials/m.imaterial",
-      "other.vrm.import.json",
+      "other.vrm.iimport",
       "scenes/a.iscene",
     ],
     project: true,
@@ -143,11 +143,11 @@ test("asset.move moves a file with its Import Settings and rewrites every refere
   });
   expect(await read("scenes/a.iscene")).toBe(scene.replaceAll("models/hero.vrm", "chars/hero.vrm"));
   expect(await read("materials/m.imaterial")).toBe('tex = "game.text:chars/hero.vrm"\n');
-  expect(await read("other.vrm.import.json")).toBe(
-    '{\n  "note": "game.text:chars/hero.vrm#mesh/Body"\n}\n',
+  expect(await read("other.vrm.iimport")).toBe(
+    '# kept\nnote  =  "game.text:chars/hero.vrm#mesh/Body"\n',
   );
-  expect(await read("chars/hero.vrm.import.json")).toBe(
-    '{ "note": "game.text:chars/hero.vrm#mesh/Body" }\n',
+  expect(await read("chars/hero.vrm.iimport")).toBe(
+    'note = "game.text:chars/hero.vrm#mesh/Body"\n',
   );
   expect(await read("chars/hero.vrm")).toBe("hero");
   expect(await read("notes.txt")).toBe("game.text:models/hero.vrm\n");
