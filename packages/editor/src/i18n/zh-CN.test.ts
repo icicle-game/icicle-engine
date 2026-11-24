@@ -21,6 +21,8 @@ const same = [
   "inspector.timeValue",
   "shell.windowTitle",
   "viewport.cellLabel",
+  // The name of a color space.
+  "inspector.srgb",
 ];
 
 /** Every message by its dotted path; a function stands for its source. */

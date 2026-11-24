@@ -28,3 +28,15 @@
 .icicle-range:disabled::-webkit-slider-thumb {
   background: var(--text-disabled);
 }
+
+/* A slider filling the row, its number field beside it. */
+.icicle-slider-field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+.icicle-slider-field > .icicle-number {
+  flex: 0 0 64px;
+}

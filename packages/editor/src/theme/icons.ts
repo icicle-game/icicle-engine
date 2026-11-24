@@ -41,6 +41,7 @@ export { default as Move } from "@lucide/solid/icons/move";
 export { default as Package } from "@lucide/solid/icons/package";
 export { default as Pause } from "@lucide/solid/icons/pause";
 export { default as PersonStanding } from "@lucide/solid/icons/person-standing";
+export { default as Pipette } from "@lucide/solid/icons/pipette";
 export { default as Play } from "@lucide/solid/icons/play";
 export { default as Plus } from "@lucide/solid/icons/plus";
 export { default as Redo2 } from "@lucide/solid/icons/redo-2";
