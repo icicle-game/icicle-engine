@@ -1,12 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": ".tsbuild",
     "types": ["@webgpu/types", "node"],
     "jsx": "preserve"
   },
-  "include": ["src"],
+  "include": ["src", "scripts"],
   "references": [
     { "path": "../core" },
     { "path": "../editor" },
