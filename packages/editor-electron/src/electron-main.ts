@@ -1,12 +1,23 @@
 /**
- * The Electron main process: one window on the Editor page of a Project's dev server, and the
+ * The Electron main process: one window on the Editor page of a Project's dev server, with the
+ * popout windows its Dock opens, and the
  * native dialogs that pick its Scene files, and its developer tools. It holds no World, speaks no
  * protocol and reads or writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
  * the Project directory in ICICLE_EDITOR_PROJECT (the current directory by default).
  */
 import { isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  screen,
+  type WebContents,
+} from "electron";
+import { onScreen, popoutOpen } from "./popout-window.ts";
 
 const url = new URL(process.argv.at(-1) ?? "");
 const project = process.env.ICICLE_EDITOR_PROJECT ?? process.cwd();
@@ -68,11 +79,20 @@ void app.whenReady().then(() => {
     webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
   });
   const { webContents } = window;
-  // The window shows the dev server and nothing else.
-  webContents.on("will-navigate", (event, target) => {
-    if (new URL(target).origin !== url.origin) event.preventDefault();
+  // The window shows the dev server and nothing else, and so do the Dock's popout windows.
+  const sameOrigin = (contents: WebContents) =>
+    contents.on("will-navigate", (event, target) => {
+      if (new URL(target).origin !== url.origin) event.preventDefault();
+    });
+  sameOrigin(webContents);
+  webContents.setWindowOpenHandler(({ url: target }) => popoutOpen(target, url));
+  webContents.on("did-create-window", (popout) => {
+    sameOrigin(popout.webContents);
+    popout.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    // A Layout saved with a display since gone would open it out of sight.
+    const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+    popout.setBounds(onScreen(popout.getBounds(), workAreas, window.getBounds()));
   });
-  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   // The page offers to recover its World when loaded with `recover`.
   webContents.on("render-process-gone", () => {
     const page = new URL(webContents.getURL() || url.href);

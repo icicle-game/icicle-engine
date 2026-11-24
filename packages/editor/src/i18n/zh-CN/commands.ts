@@ -39,6 +39,7 @@ export const commands: Messages["commands"] = {
   viewCameraRight: "右视",
   viewMaximizePanel: "最大化面板",
   viewResetLayout: "重置布局",
+  viewPopOut: (p) => (p.popped ? "放回主窗口" : "弹出到新窗口"),
   runToggle: (p) => (p.playing ? "停止" : "运行"),
   runTogglePause: (p) => (p.paused ? "继续" : "暂停"),
   runStep: "单步",

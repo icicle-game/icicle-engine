@@ -18,6 +18,7 @@ import {
   type ViteDevServer,
 } from "vite";
 import { engineModule, engineRoot } from "./engine-resolve.ts";
+import { popoutPath } from "./popout-window.ts";
 import { userConfigDir } from "./user-dir.ts";
 
 /** Where the dev server serves the Editor page. */
@@ -26,6 +27,12 @@ export const editorPath = "/__icicle/editor/";
 const userPath = `${editorPath}user/`;
 const userFileNames = new Set(["settings.toml", "keymap.toml", "layouts.toml"]);
 const maxUserFile = 1024 * 1024;
+/**
+ * The popout window's page, which dockview fills from the Editor page: not through Vite, whose
+ * client would reload the window, panels and all, on a full reload.
+ */
+const popoutHtml =
+  '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body></body></html>';
 
 const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
 const editorModule = vitePath(engineModule("@icicle-engine/editor") as URL);
@@ -83,6 +90,15 @@ export function editorPage({
       server.middlewares.use((req, res, next) => {
         if (!req.url?.startsWith(userPath)) return next();
         userFile(userDir, req, res).catch(next);
+      });
+      server.middlewares.use((req, res, next) => {
+        if (req.url?.split("?")[0] !== popoutPath) return next();
+        // The Editor page's headers: cross-origin isolated alike, or the two could not reach each other.
+        for (const [name, value] of Object.entries(server.config.server.headers ?? {})) {
+          if (value !== undefined) res.setHeader(name, value);
+        }
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(popoutHtml);
       });
       // Vite then serves the page's files itself, with the Project's headers and HMR client.
       server.middlewares.use((req, _res, next) => {

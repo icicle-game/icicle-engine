@@ -39,6 +39,8 @@ export const commands = {
   viewCameraRight: "Right",
   viewMaximizePanel: "Maximize Panel",
   viewResetLayout: "Reset Layout",
+  viewPopOut: (p: { popped: boolean }): string =>
+    p.popped ? "Return to Main Window" : "Pop Out to New Window",
   runToggle: (p: { playing: boolean }): string => (p.playing ? "Stop" : "Run"),
   runTogglePause: (p: { paused: boolean }): string => (p.paused ? "Resume" : "Pause"),
   runStep: "Step",

@@ -29,6 +29,20 @@ test("the Project's dev server serves the Editor page cross-origin isolated, wit
   }
 });
 
+test("the popout page is a fixed empty page, cross-origin isolated like the Editor page, without Vite's client", async () => {
+  const server = await serveProject(project);
+  onTestFinished(() => server.close());
+  const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
+  const popout = await fetch(`${base}/__icicle/editor/popout.html`);
+  expect(popout.status).toBe(200);
+  expect(popout.headers.get("content-type")).toContain("text/html");
+  expect(popout.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+  expect(popout.headers.get("cross-origin-embedder-policy")).toBe("require-corp");
+  expect(await popout.text()).toBe(
+    '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body></body></html>',
+  );
+});
+
 test("a Project without package.json or node_modules gets the Editor page, its Game and the Editor's modules from the Bundled Engine, and no node_modules", {
   timeout: 30_000,
 }, async () => {

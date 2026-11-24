@@ -9,9 +9,11 @@ import {
   onCleanup,
   onSettled,
   Show,
+  useContext,
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
+import { PanelWindow } from "./dock.tsx";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
@@ -30,7 +32,7 @@ import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
 
 const css = `
-.icicle-editor .icicle-panel[data-panel=assets] { padding: 0; overflow: hidden; }
+.dockview-theme-icicle .icicle-panel[data-panel=assets] { padding: 0; overflow: hidden; }
 .icicle-assets { display: grid; height: 100%; grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(240px, 36%); }
 .icicle-assets[data-arrange=stacked] { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
 .icicle-assets-files { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -117,19 +119,35 @@ export function AssetsPanel(props: {
 }): JSX.Element {
   const { assets: browser, subscribe, report } = props.session;
   const view = viewOf(browser);
-  // Only the rows in view draw Thumbnails, so a large Project keeps few Assets resident.
-  const rows = new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) {
-      void browser.view((target as HTMLElement).dataset.path as string, isIntersecting);
-    }
-  });
   const [arrange, setArrange] = createSignal<"beside" | "stacked">("beside");
-  const resizes = new ResizeObserver(([entry]) => {
-    if (entry) setArrange(entry.contentRect.width >= BESIDE ? "beside" : "stacked");
+  /** The panel's size and its rows in view, watched from the window it is in. */
+  const watch = (win: Window & typeof globalThis) => ({
+    win,
+    // Only the rows in view draw Thumbnails, so a large Project keeps few Assets resident.
+    rows: new win.IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        void browser.view((target as HTMLElement).dataset.path as string, isIntersecting);
+      }
+    }),
+    resizes: new win.ResizeObserver(([entry]) => {
+      if (entry) setArrange(entry.contentRect.width >= BESIDE ? "beside" : "stacked");
+    }),
   });
-  onCleanup(() => {
-    rows.disconnect();
-    resizes.disconnect();
+  const win = useContext(PanelWindow);
+  let watching = watch(win());
+  const unwatch = () => {
+    watching.rows.disconnect();
+    watching.resizes.disconnect();
+  };
+  onCleanup(unwatch);
+  let panel!: HTMLDivElement;
+  // Observers of one window stop hearing of elements moved into another.
+  createEffect(win, (moved) => {
+    if (moved === watching.win) return;
+    unwatch();
+    watching = watch(moved);
+    watching.resizes.observe(panel);
+    for (const row of panel.querySelectorAll("li[data-path]")) watching.rows.observe(row);
   });
   let files!: HTMLDivElement;
   onSettled(() => {
@@ -169,13 +187,13 @@ export function AssetsPanel(props: {
 
   function FileRow(row: { path: string; label: string }): JSX.Element {
     let li!: HTMLLIElement;
-    onCleanup(() => rows.unobserve(li));
+    onCleanup(() => watching.rows.unobserve(li));
     return (
       <li
         data-path={row.path}
         ref={(element) => {
           li = element;
-          rows.observe(element);
+          watching.rows.observe(element);
         }}
       >
         <button
@@ -237,7 +255,14 @@ export function AssetsPanel(props: {
           .map((name, i, names) => ({ name, path: names.slice(0, i + 1).join("/") }));
 
   return (
-    <div class="icicle-assets" data-arrange={arrange()} ref={(element) => resizes.observe(element)}>
+    <div
+      class="icicle-assets"
+      data-arrange={arrange()}
+      ref={(element) => {
+        panel = element;
+        watching.resizes.observe(element);
+      }}
+    >
       <style>{css}</style>
       <div class="icicle-assets-files">
         <div class="icicle-assets-bar">

@@ -51,6 +51,8 @@ viewport = startEditor(document.body, {
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
     },
   },
+  // The dev server's page for it, the only window the Electron main process lets the page open.
+  popoutUrl: "/__icicle/editor/popout.html",
   pickScene: shell?.pickScene,
   toggleDevTools: shell?.toggleDevTools,
   // The editor package reads no `navigator`: the page says which platform it runs on.
