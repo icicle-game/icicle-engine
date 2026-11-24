@@ -5,19 +5,15 @@ import { promisify } from "node:util";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
-import { _electron, type ElectronApplication, type Page } from "playwright";
-import type { ViteDevServer } from "vite";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
-import { electronTestArgs } from "./electron-test-args.ts";
-import { serveProject } from "./server.ts";
 import { type EditorUi, editorUi, editorUiByScript } from "./test/editor-ui.ts";
+import { launchEditor } from "./test/launch-editor.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
 const run = promisify(execFile);
 
-let server: ViteDevServer;
 let base: string;
 let editor: ElectronApplication;
 let page: Page;
@@ -46,13 +42,7 @@ async function untilAnnounced(appId: string): Promise<void> {
 beforeAll(async () => {
   // From the default layout, with nothing left of an earlier run.
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  server = await serveProject(project);
-  base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
-  editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?record&locale=en-US`],
-    env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
-  });
-  page = await editor.firstWindow();
+  ({ editor, page, base } = await launchEditor({ project, pageQuery: "record&locale=en-US" }));
   ui = editorUi(page);
   await untilAnnounced("edit");
 });
@@ -62,7 +52,6 @@ const writeVersion = (source: string) => writeFile(`${project}/src/version.ts`, 
 
 afterAll(async () => {
   await editor?.close();
-  await server?.close();
   await writeVersion("export const version = 1;\n");
   await rm(`${project}/.icicle`, { recursive: true, force: true });
 });

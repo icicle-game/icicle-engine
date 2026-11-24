@@ -60,6 +60,61 @@ test("rpc.discover describes the asset methods", async () => {
   expect(methods.filter((m) => m.name.startsWith("asset."))).toMatchInlineSnapshot(`
     [
       {
+        "name": "asset.broken_refs",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "prefix",
+            "required": false,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "broken": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                    },
+                    "reason": {
+                      "enum": [
+                        "missing_file",
+                        "missing_asset",
+                        "unknown_kind",
+                      ],
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "file",
+                    "ref",
+                    "reason",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "broken",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Lists the references, in authored Assets, Import Settings and the Project Manifest (under a prefix if given), that name a file that is missing, an Asset its file does not make, or an Asset Kind none registered.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.changes",
         "paramStructure": "by-name",
         "params": [
@@ -92,7 +147,11 @@ test("rpc.discover describes the asset methods", async () => {
                         "failed",
                         "reloaded",
                         "released",
+                        "renamed",
                       ],
+                    },
+                    "from": {
+                      "type": "string",
                     },
                     "generation": {
                       "type": "integer",
@@ -122,7 +181,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released.",
+        "summary": "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released; and each rename asset.move made, with the reference it had before.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -527,6 +586,91 @@ test("rpc.discover describes the asset methods", async () => {
           },
         },
         "summary": "Requests an Asset unless it has been already; its data takes effect at the start of a Step.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.move",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "from",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "to",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "mentions": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                    },
+                    "line": {
+                      "type": "integer",
+                    },
+                  },
+                  "required": [
+                    "file",
+                    "line",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "moved": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                    },
+                    "to": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "from",
+                    "to",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "project": {
+                "type": "boolean",
+              },
+              "rewritten": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "moved",
+              "rewritten",
+              "project",
+              "mentions",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Moves a file, with its Import Settings, or a directory, then rewrites in place the references to what moved in every authored Asset, Import Settings and the Project Manifest, keeping their formatting; running Assets keep their Handles under the new references. Lists the lines of the Game's code that mention an old path, which it never changes.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
