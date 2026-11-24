@@ -25,8 +25,12 @@ import {
   Crosshair,
   Gauge,
   LayoutGrid,
+  MousePointer2,
+  Move,
   Pause,
   Play,
+  Rotate3d,
+  Scaling,
   Square,
   X,
 } from "./theme/icons.ts";
@@ -303,6 +307,18 @@ function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
 export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
   return (
     <>
+      <CommandButton ui={props.ui} id="gizmo.none">
+        <MousePointer2 />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="gizmo.translate">
+        <Move />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="gizmo.rotate">
+        <Rotate3d />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="gizmo.scale">
+        <Scaling />
+      </CommandButton>
       <CommandButton ui={props.ui} id="view.localAxes">
         <Axis3d />
       </CommandButton>

@@ -21,9 +21,10 @@ import {
   type Menu,
 } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
+import type { GizmoMode } from "./gizmo.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
-import { conflicts, normalize } from "./keymap.ts";
+import { attachKeymap, conflicts, normalize } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
@@ -84,6 +85,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("world"),
+    gizmo: state<GizmoMode>("translate"),
     stats: state(false),
     viewMode: state<ViewMode>("lit"),
     viewportLayout: state(defaultViewportLayout),
@@ -137,10 +139,6 @@ const reserved = [
   "F2",
   "Shift+F10",
   "ContextMenu",
-  "Q",
-  "W",
-  "E",
-  "R",
 ];
 const textEditing = (mac: boolean) =>
   [
@@ -208,6 +206,10 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.camera.top",
       "view.camera.front",
       "view.camera.right",
+      "gizmo.none",
+      "gizmo.translate",
+      "gizmo.rotate",
+      "gizmo.scale",
     ].sort(),
   );
   // @ts-expect-error: no command has this id.
@@ -391,6 +393,44 @@ test("the panel and layout commands work the Dock, the Gizmo axes and the Consol
   expect(ctx.console.clear).toHaveBeenCalledOnce();
   commands.execute("palette.open");
   expect(ctx.palette.open).toHaveBeenCalledOnce();
+});
+
+test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in Edit and in Play, but not in a text field", async () => {
+  const { commands, ctx, playing } = await setUp();
+  document.body.innerHTML = `
+    <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>
+    <section data-panel="tree"><input id="name" type="text"></section>`;
+  const detach = attachKeymap(document, commands, false, () => "edit");
+  const press = (id: string, key: string) => {
+    const target = document.getElementById(id) as HTMLElement;
+    target.focus();
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key, code: `Key${key}`, bubbles: true, cancelable: true }),
+    );
+  };
+  const ids = ["gizmo.none", "gizmo.translate", "gizmo.rotate", "gizmo.scale"] as const;
+  const checked = () => ids.filter((id) => commands.get(id).checked?.());
+  try {
+    expect(ids.map((id) => commands.get(id).radio)).toEqual([true, true, true, true]);
+    for (const [key, id] of [
+      ["E", "gizmo.rotate"],
+      ["R", "gizmo.scale"],
+      ["Q", "gizmo.none"],
+      ["W", "gizmo.translate"],
+    ] as const) {
+      press("canvas", key.toLowerCase());
+      await vi.waitFor(() => expect(checked()).toEqual([id]));
+    }
+    press("name", "e");
+    await Promise.resolve();
+    expect(ctx.gizmo.get()).toBe("translate");
+    playing("paused");
+    expect(ids.map((id) => commands.get(id).enabled?.() ?? true)).toEqual([true, true, true, true]);
+    commands.execute("gizmo.scale");
+    await vi.waitFor(() => expect(ctx.gizmo.get()).toBe("scale"));
+  } finally {
+    detach();
+  }
 });
 
 test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {

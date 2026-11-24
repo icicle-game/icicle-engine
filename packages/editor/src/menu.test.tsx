@@ -40,6 +40,7 @@ function setUp(more: Partial<CommandContext> = {}) {
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("local"),
+    gizmo: state<"none" | "translate" | "rotate" | "scale">("translate"),
     stats: state(false),
     viewMode: state<ViewMode>("lit"),
     viewportLayout: state(defaultViewportLayout),

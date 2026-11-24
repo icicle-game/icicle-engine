@@ -116,6 +116,7 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("world"),
+    gizmo: state<"none" | "translate" | "rotate" | "scale">("translate"),
     stats: state(false),
     viewMode: cells.viewMode,
     viewportLayout: cells.layout,
