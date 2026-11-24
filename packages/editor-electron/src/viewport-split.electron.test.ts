@@ -482,93 +482,6 @@ test("Run brings the Game view forward with the Play App's main Window; the view
     .toBe(true);
 });
 
-test("a fixed resolution renders the Game at that size, fitted to the Game view with the frame's color around it; free follows the panel again; the size is kept with the Layout", async () => {
-  const mainSize = async () => {
-    const info = (await playCall("render.view_info").catch(() => ({ windows: [] }))) as {
-      windows: (Window & { size: number[] })[];
-    };
-    return info.windows.find((w) => w.id === "main")?.size;
-  };
-  const keptGame = async () => parse(await readFile(layoutFile, "utf8").catch(() => "")).game;
-  const size = page.getByLabel(enUS.game.sizeLabel);
-  await ui.command(enUS.commands.runToggle({ playing: false })).click();
-  await expect.poll(() => ui.activeTab(enUS.game.title)).toBe(true);
-  await expect.poll(() => ui.gameCanvas().isVisible()).toBe(true);
-
-  await size.selectOption("1920x1080");
-  await expect.poll(mainSize).toEqual([1920, 1080]);
-  const host = (await ui.gameView().boundingBox()) as {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  };
-  let canvas = { x: 0, y: 0, width: 0, height: 0 };
-  await expect
-    .poll(async () => {
-      canvas = (await ui.gameCanvas().boundingBox()) ?? canvas;
-      return Math.round((canvas.width / canvas.height) * 100);
-    })
-    .toBe(178);
-  // Fitted: as wide or as tall as the frame's inside, with 2px of border each side.
-  expect(
-    Math.min(host.width - 4 - canvas.width, host.height - 4 - canvas.height),
-  ).toBeLessThanOrEqual(1);
-  const percent = Math.round(
-    ((canvas.width * (await page.evaluate(() => devicePixelRatio))) / 1920) * 100,
-  );
-  expect(await page.getByLabel(enUS.game.scaleLabel).locator("option").first().textContent()).toBe(
-    enUS.game.scaleFit({ percent }),
-  );
-  // Around the picture, amid the wider of the gaps inside the frame's border, the frame's color.
-  const [left, top] = [canvas.x - host.x - 2, canvas.y - host.y - 2];
-  expect(Math.max(left, top)).toBeGreaterThan(4);
-  const [x, y] =
-    left > top
-      ? [host.x + 2 + left / 2, canvas.y + canvas.height / 2]
-      : [canvas.x + canvas.width / 2, host.y + 2 + top / 2];
-  const shot = decode(
-    await page.screenshot({ clip: { x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 } }),
-  );
-  const frame = await ui
-    .gameView()
-    .evaluate((e) => getComputedStyle(e).backgroundColor.match(/\d+/g)?.map(Number));
-  for (const [i, value] of (frame as number[]).slice(0, 3).entries()) {
-    expect(Math.abs((shot.data[i] as number) - value)).toBeLessThanOrEqual(2);
-  }
-  await expect.poll(keptGame).toEqual({ size: "1920x1080", scale: "fit" });
-
-  await size.selectOption("free");
-  await expect
-    .poll(
-      async () =>
-        JSON.stringify(await mainSize()) ===
-        JSON.stringify(
-          await ui
-            .gameCanvas()
-            .evaluate((c) =>
-              [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
-            ),
-        ),
-    )
-    .toBe(true);
-  expect(await mainSize()).not.toEqual([1920, 1080]);
-
-  await ui.command(enUS.commands.runToggle({ playing: true })).click();
-  await expect.poll(async () => (await ui.appShown()).mode).toBe("edit");
-  // The Game view's header shows while it is its group's active tab.
-  await ui.tab(enUS.game.title).click();
-  await size.selectOption("9:16");
-  await expect.poll(keptGame).toEqual({ size: "9:16", scale: "fit" });
-  await page.reload();
-  await expect.poll(() => ui.tab(enUS.game.title).count(), { timeout: 60_000 }).toBe(1);
-  await ui.tab(enUS.game.title).click();
-  await expect.poll(() => size.inputValue()).toBe("9:16");
-  await size.selectOption("free");
-  await ui.tab(enUS.viewport.title).click();
-  await expect.poll(keptGame).toEqual({ size: "free", scale: "fit" });
-});
-
 test("while Play is paused, the viewport picks and outlines what it shows, and an Inspector edit and a Gizmo drag show at once with no Step, one undo taking the drag back; the Game view never picks nor takes a pointer event; Stop leaves the Edit World as it was", async () => {
   const playInfo = async () =>
     (await playCall("render.view_info")) as { views: View[]; windows: Window[] };
@@ -701,6 +614,95 @@ test("while Play is paused, the viewport picks and outlines what it shows, and a
   await expect
     .poll(async () => (await readFile(layoutFile, "utf8")).includes('"activeView": "viewport"'))
     .toBe(true);
+});
+
+test("a fixed resolution renders the Game at that size, fitted to the Game view with the frame's color around it; free follows the panel again; the size is kept with the Layout", async () => {
+  const mainSize = async () => {
+    const info = (await playCall("render.view_info").catch(() => ({ windows: [] }))) as {
+      windows: (Window & { size: number[] })[];
+    };
+    return info.windows.find((w) => w.id === "main")?.size;
+  };
+  const keptGame = async () => parse(await readFile(layoutFile, "utf8").catch(() => "")).game;
+  const size = page.getByLabel(enUS.game.sizeLabel);
+  await ui.command(enUS.commands.runToggle({ playing: false })).click();
+  await expect.poll(() => ui.activeTab(enUS.game.title)).toBe(true);
+  await expect.poll(() => ui.gameCanvas().isVisible()).toBe(true);
+
+  await size.selectOption("1920x1080");
+  await expect.poll(mainSize).toEqual([1920, 1080]);
+  const host = (await ui.gameView().boundingBox()) as {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  let canvas = { x: 0, y: 0, width: 0, height: 0 };
+  await expect
+    .poll(async () => {
+      canvas = (await ui.gameCanvas().boundingBox()) ?? canvas;
+      return Math.round((canvas.width / canvas.height) * 100);
+    })
+    .toBe(178);
+  // Fitted: as wide or as tall as the frame's inside, with 2px of border each side.
+  expect(
+    Math.min(host.width - 4 - canvas.width, host.height - 4 - canvas.height),
+  ).toBeLessThanOrEqual(1);
+  const percent = Math.round(
+    ((canvas.width * (await page.evaluate(() => devicePixelRatio))) / 1920) * 100,
+  );
+  expect(await page.getByLabel(enUS.game.scaleLabel).locator("option").first().textContent()).toBe(
+    enUS.game.scaleFit({ percent }),
+  );
+  // Around the picture, amid the wider of the gaps inside the frame's border, the frame's color.
+  const [left, top] = [canvas.x - host.x - 2, canvas.y - host.y - 2];
+  expect(Math.max(left, top)).toBeGreaterThan(4);
+  const [x, y] =
+    left > top
+      ? [host.x + 2 + left / 2, canvas.y + canvas.height / 2]
+      : [canvas.x + canvas.width / 2, host.y + 2 + top / 2];
+  const shot = decode(
+    await page.screenshot({ clip: { x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 } }),
+  );
+  const frame = await ui
+    .gameView()
+    .evaluate((e) => getComputedStyle(e).backgroundColor.match(/\d+/g)?.map(Number));
+  for (const [i, value] of (frame as number[]).slice(0, 3).entries()) {
+    expect(Math.abs((shot.data[i] as number) - value)).toBeLessThanOrEqual(2);
+  }
+  await expect.poll(keptGame).toEqual({ size: "1920x1080", scale: "fit" });
+
+  await size.selectOption("free");
+  await expect
+    .poll(
+      async () =>
+        JSON.stringify(await mainSize()) ===
+        JSON.stringify(
+          await ui
+            .gameCanvas()
+            .evaluate((c) =>
+              [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
+            ),
+        ),
+    )
+    .toBe(true);
+  expect(await mainSize()).not.toEqual([1920, 1080]);
+
+  await ui.command(enUS.commands.runToggle({ playing: true })).click();
+  await expect.poll(async () => (await ui.appShown()).mode).toBe("edit");
+  // The Game view's header shows while it is its group's active tab.
+  await ui.tab(enUS.game.title).click();
+  await size.selectOption("9:16");
+  await expect.poll(keptGame).toEqual({ size: "9:16", scale: "fit" });
+  await page.reload();
+  await expect.poll(() => ui.tab(enUS.game.title).count(), { timeout: 60_000 }).toBe(1);
+  await ui.tab(enUS.game.title).click();
+  await expect.poll(() => size.inputValue()).toBe("9:16");
+  await size.selectOption("free");
+  await ui.tab(enUS.viewport.title).click();
+  await expect.poll(keptGame).toEqual({ size: "free", scale: "fit" });
+  // The reload starts the Edit App again; the next test calls it at once.
+  await expect.poll(() => editCall("app.info").then(() => true), { timeout: 60_000 }).toBe(true);
 });
 
 test("the split and the cells' camera presets are kept with the Layout and come back on reload", async () => {

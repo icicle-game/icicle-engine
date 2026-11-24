@@ -57,7 +57,7 @@ test("the Profiler opens from the View menu, records the Edit App's frames with 
   await ui.menu(enUS.shell.menuView, enUS.commands.viewShowPanelProfiler);
   await expect
     .poll(() => ui.groupOf(enUS.profiler.title))
-    .toEqual([enUS.assets.title, enUS.console.title, enUS.profiler.title]);
+    .toEqual([enUS.assets.title, enUS.console.title, enUS.timeline.title, enUS.profiler.title]);
   await expect.poll(() => ui.profilerApp().textContent()).toBe(enUS.profiler.appEdit);
 
   await ui.command(enUS.commands.profilerToggleRecord({ recording: false })).click();
