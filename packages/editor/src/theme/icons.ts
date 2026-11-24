@@ -4,9 +4,14 @@
  */
 
 export { default as Check } from "@lucide/solid/icons/check";
+export { default as ChevronRight } from "@lucide/solid/icons/chevron-right";
 export { default as CircleCheck } from "@lucide/solid/icons/circle-check";
 export { default as CircleX } from "@lucide/solid/icons/circle-x";
+export { default as File } from "@lucide/solid/icons/file";
+export { default as Folder } from "@lucide/solid/icons/folder";
 export { default as Info } from "@lucide/solid/icons/info";
+export { default as LayoutGrid } from "@lucide/solid/icons/layout-grid";
+export { default as List } from "@lucide/solid/icons/list";
 export { default as Maximize2 } from "@lucide/solid/icons/maximize-2";
 export { default as Minimize2 } from "@lucide/solid/icons/minimize-2";
 export { default as Minus } from "@lucide/solid/icons/minus";
