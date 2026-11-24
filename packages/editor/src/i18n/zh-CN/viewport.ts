@@ -19,6 +19,8 @@ export const viewport: Messages["viewport"] = {
   cellLabel: (p) => `${p.camera} · ${p.mode}`,
   viewMode: "视图模式",
   viewModeButton: (p) => `视图模式：${p.mode}`,
+  snap: "吸附",
+  snapButton: (p) => (p.on ? "吸附：开" : "吸附：关"),
   viewModeNormalsHint: "顶点法线，不含法线贴图",
   stats: {
     title: "统计",

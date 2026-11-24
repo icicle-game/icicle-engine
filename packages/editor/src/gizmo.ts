@@ -4,6 +4,7 @@
  */
 
 import type { ViewInfo } from "./editor-camera.ts";
+import { type SnapSteps, snapped } from "./snap.ts";
 import { color } from "./theme/tokens.ts";
 
 type Vec3 = readonly number[];
@@ -404,21 +405,34 @@ const angle = (pixel: Vec3, center: Vec3) =>
     (pixel[0] as number) - (center[0] as number),
   );
 
-/** The drag of `handle` from the window pixel `from` to `to` as a change. */
-export function dragChange(view: ViewInfo, g: Gizmo, handle: Handle, from: Vec3, to: Vec3): Change {
+/**
+ * The drag of `handle` from the window pixel `from` to `to` as a change, in whole `snap` steps from
+ * where it began where given: along an axis, along each axis of a plane, of a turn, or of a factor.
+ */
+export function dragChange(
+  view: ViewInfo,
+  g: Gizmo,
+  handle: Handle,
+  from: Vec3,
+  to: Vec3,
+  snap?: SnapSteps,
+): Change {
   const L = handlePixels * g.meters;
+  const meters = (m: number) => (snap ? snapped(m, snap.translate) : m);
+  const factor = (f: number) => Math.max(0.01, snap ? 1 + snapped(f - 1, snap.scale) : f);
   if (handle.kind === "uniform") {
     const f =
       1 +
       ((to[0] as number) - (from[0] as number) - ((to[1] as number) - (from[1] as number))) /
         handlePixels;
-    return { kind: "scale", factors: [0, 1, 2].map(() => Math.max(0.01, f)) };
+    return { kind: "scale", factors: [0, 1, 2].map(() => factor(f)) };
   }
   if (handle.kind === "ring" || handle.kind === "viewRing") {
     const c = pixelOf(view, g.origin);
     // shortcut: from where the drag began, so past half a turn it wraps the other way; sum each move's turn if that matters.
     let theta = angle(to, c) - angle(from, c);
     theta = Math.atan2(Math.sin(theta), Math.cos(theta));
+    if (snap) theta = (snapped((theta * 180) / Math.PI, snap.rotate) * Math.PI) / 180;
     const camera = toCamera(view, g.origin);
     if (handle.kind === "viewRing") return { kind: "rotate", axis: camera, radians: theta };
     const axis = [...(g.axes[handle.axis] as Vec3)];
@@ -428,15 +442,22 @@ export function dragChange(view: ViewInfo, g: Gizmo, handle: Handle, from: Vec3,
   if (handle.kind === "plane") {
     const n = g.axes[handle.normal] as Vec3;
     const [a, b] = [onPlane(view, g.origin, n, from), onPlane(view, g.origin, n, to)];
-    return { kind: "translate", delta: a && b ? sub(b, a) : [0, 0, 0] };
+    const delta = a && b ? sub(b, a) : [0, 0, 0];
+    if (!snap) return { kind: "translate", delta };
+    // Whole steps along each of the plane's two axes.
+    const [u, v] = others(handle.normal).map((i) => g.axes[i] as Vec3) as [Vec3, Vec3];
+    return {
+      kind: "translate",
+      delta: add(scaled(u, meters(dot(delta, u))), scaled(v, meters(dot(delta, v)))),
+    };
   }
-  const meters = alongAxis(view, g, handle.axis, to) - alongAxis(view, g, handle.axis, from);
+  const along = alongAxis(view, g, handle.axis, to) - alongAxis(view, g, handle.axis, from);
   if (g.mode === "scale") {
     const factors = [1, 1, 1];
-    factors[handle.axis] = Math.max(0.01, 1 + meters / L);
+    factors[handle.axis] = factor(1 + along / L);
     return { kind: "scale", factors };
   }
-  return { kind: "translate", delta: scaled(g.axes[handle.axis] as Vec3, meters) };
+  return { kind: "translate", delta: scaled(g.axes[handle.axis] as Vec3, meters(along)) };
 }
 
 /** The quaternion product `a ⊗ b`, `[x, y, z, w]`: `b`'s rotation, then `a`'s. */

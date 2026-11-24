@@ -148,6 +148,15 @@ export const presets = ["perspective", "top", "front", "right"] as const;
 
 export type Preset = (typeof presets)[number];
 
+/**
+ * The world plane through the origin the ground grid lies in for a View through `preset` on the
+ * Render Path `path`: the one across the view, xy on the 2D path whatever the preset.
+ */
+export function gridPlane(preset: Preset, path: string): "xz" | "xy" | "yz" {
+  if (path === "icicle.2d") return "xy";
+  return preset === "front" ? "xy" : preset === "right" ? "yz" : "xz";
+}
+
 /** Where each orthographic preset looks: top down -Y, front from +Z, right from +X. */
 const presetLooks = {
   top: { yaw: 0, pitch: -Math.PI / 2 },
