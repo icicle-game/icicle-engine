@@ -643,9 +643,9 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
 
   const previous = sessions.edit() as Session;
   await previous.inspect.select(entity);
-  await previous.preview?.target(entity, scene);
+  await previous.timeline?.target(entity, scene);
   await agent.call("animation.preview", { entity, clip, time: 0.5 });
-  expect(previous.preview?.time()).toBe(0.5);
+  expect(previous.timeline?.time()).toBe(0.5);
   delayNotifications = true;
   await agent.call("animation.preview", { entity, clip, time: 1 });
   delayNotifications = false;
@@ -657,13 +657,13 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
   const selected = current.inspect.selected();
   expect(selected?.sceneId).toBe("dancer");
   await loadClip();
-  await current.preview?.target(selected?.entity, scene);
+  await current.timeline?.target(selected?.entity, scene);
   await agent.call("animation.preview", { entity: "dancer", clip, time: 1.5 });
 
   for (const deliver of deliveries) deliver();
-  await previous.preview?.target(undefined);
-  expect(previous.preview?.time()).toBeUndefined();
-  expect(current.preview?.time()).toBe(1.5);
+  await previous.timeline?.target(undefined);
+  expect(previous.timeline?.time()).toBeUndefined();
+  expect(current.timeline?.time()).toBe(1.5);
   expect((await agent.call("animation.preview_state")).updates[0]?.preview?.time).toBe(1.5);
 });
 
