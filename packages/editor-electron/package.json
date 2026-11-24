@@ -18,6 +18,7 @@
     "vite": "catalog:"
   },
   "devDependencies": {
+    "@electron/get": "catalog:",
     "@types/node": "catalog:",
     "electron": "catalog:",
     "fast-png": "catalog:",
