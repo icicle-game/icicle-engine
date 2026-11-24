@@ -199,9 +199,39 @@ export function TreePanel(props: {
       all.some((e) => k.components.some((c) => e.components.includes(c))),
     );
   });
-  /** Opens the row's context menu on its Entity, made the Selection first. */
+  const selectedSet = createMemo(() => new Set(inspect.selection().map((s) => s.entity)));
+  /** The Selection the last range made; while it stands, the next range starts where that one did. */
+  let ranged: { selection: unknown; anchor: number } | undefined;
+  /**
+   * Selects `e` alone, toggles it in the Selection, or selects the rows shown from the anchor to
+   * it: the Active Entity before the first of the ranges made in a row.
+   */
+  const selectRow = async (e: TreeEntity, how: "only" | "toggle" | "range") => {
+    if (how === "only") return inspect.select(e.entity);
+    const was = inspect.selection().map((s) => s.entity);
+    if (how === "toggle")
+      return inspect.select(
+        was.includes(e.entity) ? was.filter((s) => s !== e.entity) : [...was, e.entity],
+      );
+    const anchor =
+      ranged?.selection === inspect.selection() ? ranged.anchor : inspect.selected()?.entity;
+    const rows = shown().map((r) => r.entity);
+    const [from, to] = [rows.indexOf(anchor as number), rows.indexOf(e.entity)];
+    const range =
+      from < 0
+        ? [e.entity]
+        : from <= to
+          ? rows.slice(from, to + 1)
+          : rows.slice(to, from + 1).reverse();
+    await inspect.select(range);
+    ranged = { selection: inspect.selection(), anchor: range[0] as number };
+  };
+  /** How a click with these modifiers selects. */
+  const how = (event: MouseEvent) =>
+    event.shiftKey ? "range" : (props.ui.mac ? event.metaKey : event.ctrlKey) ? "toggle" : "only";
+  /** Opens the row's context menu on the Selection, made its Entity alone first if it is not in it. */
   const rowMenu = async (e: TreeEntity, x: number, y: number, back: HTMLElement) => {
-    await inspect.select(e.entity);
+    if (!selectedSet().has(e.entity)) await inspect.select(e.entity);
     setMenu({ items: treeRowMenu, x, y, back });
   };
   /** Makes `child` a child of `parent`, or a root without one. */
@@ -227,6 +257,14 @@ export function TreePanel(props: {
     const rows = shown();
     const i = rows.findIndex((r) => r.entity === e.entity);
     const kids = kidsOf(e.entity);
+    if (event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      const to = rows[event.key === "ArrowDown" ? i + 1 : i - 1];
+      if (to) {
+        focus(to);
+        selectRow(to, "range").catch(report);
+      }
+      return true;
+    }
     switch (event.key) {
       case "ArrowDown":
         focus(rows[i + 1]);
@@ -277,11 +315,12 @@ export function TreePanel(props: {
           aria-description={kind().name(m())}
           data-runtime-hidden={runtimeHidden(e(), tree.entities()) ? "" : undefined}
           aria-expanded={kids() ? (open() ? "true" : "false") : undefined}
-          aria-selected={e().entity === inspect.selected()?.entity ? "true" : "false"}
+          aria-selected={selectedSet().has(e().entity) ? "true" : "false"}
+          aria-current={e().entity === inspect.selected()?.entity ? "true" : undefined}
           tabindex={e().entity === tabStop() ? 0 : -1}
           draggable="true"
           onFocus={() => setActive(e().entity)}
-          onClick={() => inspect.select(e().entity).catch(report)}
+          onClick={(event) => selectRow(e(), how(event)).catch(report)}
           onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -401,7 +440,7 @@ export function TreePanel(props: {
         >
           {(roots) => (
             // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: the tree's rows nest as list items, as its markup has them
-            <ul role="tree" aria-label={m().tree.title}>
+            <ul role="tree" aria-label={m().tree.title} aria-multiselectable="true">
               <For each={roots()} keyed={byEntity}>
                 {(e) => node(e, 1)}
               </For>

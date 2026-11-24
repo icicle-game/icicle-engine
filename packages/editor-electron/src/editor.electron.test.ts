@@ -425,22 +425,23 @@ describe("the viewport", () => {
     });
   });
 
-  test("clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined", async () => {
-    /** The pixels of the default Highlight color, orange, in a screenshot. */
-    const outline = async () => {
-      await relayCall("/__icicle/rpc/edit", "render.screenshot", {
-        path: ".icicle/out/pick.png",
-      });
-      const shot = decode(await readFile(`${project}/.icicle/out/pick.png`));
-      const pixels: number[][] = [];
-      for (let i = 0; i < shot.width * shot.height; i++) {
-        const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
-        if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) {
-          pixels.push([i % shot.width, Math.floor(i / shot.width)]);
-        }
+  /** The pixels of the default Highlight color, orange, in a screenshot. */
+  const outline = async () => {
+    await relayCall("/__icicle/rpc/edit", "render.screenshot", {
+      path: ".icicle/out/pick.png",
+    });
+    const shot = decode(await readFile(`${project}/.icicle/out/pick.png`));
+    const pixels: number[][] = [];
+    for (let i = 0; i < shot.width * shot.height; i++) {
+      const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
+      if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) {
+        pixels.push([i % shot.width, Math.floor(i / shot.width)]);
       }
-      return pixels;
-    };
+    }
+    return pixels;
+  };
+
+  test("clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined", async () => {
     expect(await outline()).toEqual([]);
 
     const view = await windowView();
@@ -456,6 +457,34 @@ describe("the viewport", () => {
       const near = x >= left - 4 && x < right + 4 && y >= top - 4 && y < bottom + 4;
       expect({ x, y, inside, near }).toEqual({ x, y, inside: false, near: true });
     }
+  });
+
+  test("Shift+click on a second Sprite adds it to the Selection as its Active Entity, and both are outlined", async () => {
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: {
+        "icicle.Transform": { translation: [-2, 0, 0] },
+        "icicle.Sprite": { color: [0.5, 0.5, 0.5, 1], size: [2, 2] },
+      },
+      sceneId: "left-tile",
+    });
+    onTestFinished(async () => {
+      await relayCall("/__icicle/rpc/edit", "world.despawn_entity", { entity: "left-tile" });
+    });
+    await ui.select("tile");
+    const view = await windowView();
+    await page.keyboard.down("Shift");
+    await page.mouse.click(...(await onPage(land(view, [-2, 0, 0]).pixel)));
+    await page.keyboard.up("Shift");
+
+    await expect.poll(ui.selection).toBe("left-tile");
+    await expect.poll(() => ui.selectedTreeRow().count()).toBe(2);
+    const [middle = 0] = land(view, [0, 0, 0]).pixel;
+    await expect
+      .poll(async () => {
+        const pixels = await outline();
+        return [pixels.some(([x = 0]) => x < middle), pixels.some(([x = 0]) => x > middle)];
+      })
+      .toEqual([true, true]);
   });
 
   test("dragging the Gizmo's x handle changes only translation[0], and one undo takes the drag back", async () => {

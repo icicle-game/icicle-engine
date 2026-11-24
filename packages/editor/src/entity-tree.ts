@@ -39,6 +39,24 @@ export function* selfAndAncestors(
   }
 }
 
+/**
+ * The Entities of `selection` none of whose ancestors is in it, in its order: what acts on whole
+ * subtrees acts on these alone.
+ */
+export function topmost(
+  selection: readonly EntityInfo[],
+  entities: ReadonlyMap<number, TreeEntity>,
+): EntityInfo[] {
+  const chosen = new Set(selection.map((e) => e.entity));
+  return selection.filter((e) => {
+    const at = entities.get(e.entity);
+    if (!at) return true;
+    for (const up of selfAndAncestors(at, entities))
+      if (up !== at && chosen.has(up.entity)) return false;
+    return true;
+  });
+}
+
 /** Whether the Game hides `e`: its Visibility, or an ancestor's, is hidden. */
 export function runtimeHidden(e: TreeEntity, entities: ReadonlyMap<number, TreeEntity>): boolean {
   for (const at of selfAndAncestors(e, entities)) if (at.visibility === "hidden") return true;

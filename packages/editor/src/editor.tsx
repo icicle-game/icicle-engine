@@ -388,6 +388,7 @@ export function startEditor(
           viewMode: () => cells.viewModes[i]?.get() ?? "lit",
           carried,
           perspective: cells.controls[i]?.perspective(),
+          mac: platform === "mac",
         });
         cells.controls[i] = control;
         fitWindow(session.client, canvas, window, report, control.resized);
