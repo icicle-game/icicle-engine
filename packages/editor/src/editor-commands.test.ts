@@ -333,7 +333,8 @@ test("Duplicate copies the Selection's subtree as one Undo Group and selects the
   await session.inspect.select("crate-1");
 
   const methods = await run("entity.duplicate");
-  expect(methods.filter((m) => m !== "world.get_components")).toEqual(["world.apply"]);
+  // Copying is the engine's: one call, then the read that shows the copy in the Inspector.
+  expect(methods).toEqual(["world.duplicate", "world.get_components"]);
   expect(session.inspect.selected()?.sceneId).toBe("crate-2");
   const lid = await client.call("world.get_components", { entity: "lid-1" });
   const copy = await client.call("world.get_components", { entity: "crate-2" });

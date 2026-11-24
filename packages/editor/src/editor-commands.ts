@@ -1,6 +1,5 @@
 import type { EntityRef } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
-import { duplicateOps } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { KeyScope } from "./keymap.ts";
@@ -239,24 +238,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.entityDuplicate,
       keys: ["Mod+D"],
       enabled: () => selected() !== undefined,
-      run: shown(async ({ client, tree, inspect, undo, schemas }) => {
+      run: shown(async ({ client, inspect, undo }) => {
         const root = inspect.selected();
         if (!root) return;
-        const entities = [...tree.entities().values()];
-        const reads = [await client.call("world.get_components", { entity: root.entity })];
-        // Parents before children; a Scene Instance's descendants are derived, so not read.
-        for (let i = 0; i < reads.length; i++) {
-          const read = reads[i] as (typeof reads)[number];
-          if ("icicle.SceneInstance" in read.components) continue;
-          const children = entities.filter((e) => e.parent === read.entity);
-          reads.push(
-            ...(await Promise.all(
-              children.map((c) => client.call("world.get_components", { entity: c.entity })),
-            )),
-          );
-        }
-        const { results } = await undo.apply(duplicateOps(reads, schemas, tree.freshSceneId));
-        await inspect.select(results[0]?.entity);
+        const copy = await client.call("world.duplicate", { entity: ref(root) });
+        undo.record(copy.inverse);
+        await inspect.select(copy.entity);
       }),
     },
     {
