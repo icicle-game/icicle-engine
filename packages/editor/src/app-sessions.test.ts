@@ -3,6 +3,7 @@ import {
   AnimationPlugin,
   type App,
   type AppMode,
+  AssetKindKind,
   type AssetSource,
   AssetSourceKind,
   createApp,
@@ -13,11 +14,13 @@ import {
   type HostApp,
   hostMethods,
   IcicleError,
+  ImporterKind,
   InspectionMethodKind,
   InspectionPlugin,
   inspectionMethod,
   type JsonValue,
   type LogLevel,
+  memoryAssetSource,
   type Send,
   schema,
   serveHost,
@@ -429,6 +432,47 @@ test("Stop disposes a stuck Play App at once, asking it nothing, when its asset 
     vi.useRealTimers();
   }
   expect(calls.slice(before).filter((c) => c.appId === "play")).toEqual([]);
+});
+
+test("in Play the asset browser changes Import Settings through the Edit App", async () => {
+  const files = memoryAssetSource("fixture.files", { "a.txt": "ab" });
+  const game = definePlugin({
+    name: "fixture",
+    build: (app) =>
+      void app
+        .add(AssetKindKind, { id: "fixture.text", decode: (bytes: Uint8Array) => bytes })
+        .add(AssetSourceKind, files)
+        .add(ImporterKind, {
+          id: "fixture.copy",
+          version: 1,
+          extensions: [".txt"],
+          produces: ["fixture.text"],
+          settings: schema.object({ suffix: schema.string() }),
+          defaults: { suffix: "" },
+          import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
+        }),
+  });
+  const host = await fakeHost([game]);
+  const configured: (string | undefined)[] = [];
+  const connect: typeof host.connect = (appId, options) => {
+    const send = host.connect(appId, options);
+    return (message) => {
+      if (JSON.parse(message).method === "asset.configure") configured.push(appId);
+      return send(message);
+    };
+  };
+  const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.edit()).toBeDefined();
+  await sessions.play();
+  await expect.poll(() => sessions.session() && sessions.session() !== sessions.edit()).toBe(true);
+  const play = sessions.session() as Session;
+  await play.assets.load();
+  await play.assets.select("a.txt");
+  play.assets.stage({ suffix: "!" });
+  await play.assets.apply();
+  expect(configured).toEqual(["edit"]);
+  expect(play.assets.file()?.settings).toEqual({ suffix: "!" });
 });
 
 test("when the Edit App is rebuilt during Play, the Play App runs on and is marked as running the earlier code until it stops", async () => {

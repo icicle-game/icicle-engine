@@ -20,4 +20,9 @@ export const assets = {
   dropDerived: "This Entity is made by its Scene Instance; a change here would not be saved.",
   dropSelf: "A Scene cannot hold an instance of itself.",
   dropMissingComponent: (p: { component: string }): string => `This App has no ${p.component}.`,
+  apply: "Apply",
+  revert: "Revert",
+  unapplied: "Unapplied changes",
+  remapImported: "Imported",
+  remapGone: "No longer in the file",
 };

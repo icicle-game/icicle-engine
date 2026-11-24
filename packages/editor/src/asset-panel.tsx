@@ -17,7 +17,7 @@ import { droppedAsset, fileAsset } from "./asset-drop.ts";
 import { PanelWindow } from "./dock.tsx";
 import { type DroppedAsset, dragged } from "./drag.ts";
 import type { TreeEntity } from "./entity-tree.ts";
-import { fieldEditor, fieldPatch } from "./field-editor.ts";
+import { fieldEditor, fieldPatch, mergePatch } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
 import { Field } from "./panels.tsx";
 import { keptWith, type State, state } from "./state.ts";
@@ -29,7 +29,7 @@ import {
   List,
 } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
-import { IconButton } from "./ui/button.tsx";
+import { Button, IconButton } from "./ui/button.tsx";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
 
@@ -51,7 +51,8 @@ const css = `
 .icicle-assets [data-files] { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--space-4) var(--space-4); }
 .icicle-assets [data-files] > ul { padding: 0; }
 .icicle-assets li > button { display: flex; align-items: center; gap: var(--space-6); width: 100%; min-width: 0; text-align: start; }
-.icicle-assets li > button > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.icicle-assets li > button > [data-name] { overflow: hidden; text-overflow: ellipsis; }
+.icicle-assets [data-unapplied] { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-fg); }
 .icicle-assets [data-thumbnail] {
   flex: none; display: grid; place-items: center; width: 20px; height: 20px;
   object-fit: contain; image-rendering: pixelated; color: var(--icon-default);
@@ -59,7 +60,7 @@ const css = `
 .icicle-assets [data-thumbnail] > svg { width: var(--size-icon); height: var(--size-icon); }
 .icicle-assets [data-display=grid] > ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: var(--space-4); }
 .icicle-assets [data-display=grid] li > button { flex-direction: column; gap: var(--space-4); padding: var(--space-6) var(--space-4); }
-.icicle-assets [data-display=grid] li > button > span:last-child { width: 100%; text-align: center; font-size: var(--font-xs); line-height: var(--line-xs); }
+.icicle-assets [data-display=grid] li > button > [data-name] { width: 100%; text-align: center; font-size: var(--font-xs); line-height: var(--line-xs); }
 .icicle-assets [data-display=grid] [data-thumbnail] { width: 56px; height: 48px; border-radius: var(--radius-control); background: var(--bg-input); }
 .icicle-assets [data-display=grid] [data-thumbnail] > svg { width: var(--size-icon-lg); height: var(--size-icon-lg); stroke-width: 1.5; }
 .icicle-assets-details { overflow: auto; min-width: 0; padding: var(--space-8) var(--space-12); border-inline-start: 1px solid var(--border-subtle); }
@@ -76,6 +77,8 @@ const css = `
 .icicle-assets [data-assets] li > button { display: block; width: auto; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .icicle-assets [data-assets] code { flex: none; word-break: normal; }
 .icicle-assets [data-assets] [data-state] { margin-inline-start: auto; color: var(--text-muted); }
+.icicle-assets [data-settings] [data-gone] { color: var(--text-muted); font-size: var(--font-xs); }
+.icicle-assets [data-settings] > footer { display: flex; justify-content: flex-end; gap: var(--space-4); margin-top: var(--space-8); }
 `;
 
 const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
@@ -234,7 +237,10 @@ export function AssetsPanel(props: {
           >
             {(src) => <img data-thumbnail src={src()} alt="" />}
           </Show>
-          <span>{row.label}</span>
+          <span data-name>{row.label}</span>
+          <Show when={browser.pending().has(row.path)}>
+            <span data-unapplied role="img" aria-label={m().assets.unapplied} />
+          </Show>
         </button>
       </li>
     );
@@ -250,7 +256,7 @@ export function AssetsPanel(props: {
               <span data-thumbnail>
                 <FolderIcon />
               </span>
-              <span>{name}</span>
+              <span data-name>{name}</span>
             </button>
             <Show when={view.display.get() === "list"}>
               {folderList(
@@ -442,8 +448,22 @@ function Details(props: {
       {/* Made afresh for another Importer, whose settings take another form. */}
       <Show when={browser.file() && browser.importer()} keyed>
         {(importer) => {
-          const settings = () =>
-            (browser.file()?.settings ?? importer.defaults ?? {}) as JsonObject;
+          const staged = () => browser.pending().get(props.path);
+          // Those in effect with the changes not applied yet, as last drawn: fields changed at once
+          // each patch what they showed, so all their changes land.
+          const settings = createMemo(
+            () =>
+              mergePatch(
+                browser.file()?.settings ?? importer.defaults ?? {},
+                staged() ?? {},
+              ) as JsonObject,
+          );
+          /** The names after `#<kind>/` of the file's Assets of the kind, as `material/Skin` remaps by `Skin`. */
+          const names = (kind: string) =>
+            (browser.file()?.assets ?? []).flatMap(({ kind: k, path }) => {
+              const sub = path.slice(path.indexOf("#") + 1);
+              return k === kind && path.includes("#") ? [sub.slice(sub.indexOf("/") + 1)] : [];
+            });
           return (
             <fieldset data-settings>
               <legend>{m().assets.importSettings}</legend>
@@ -453,11 +473,22 @@ function Details(props: {
                 entities={noEntities}
                 editor={fieldEditor(importer.settings)}
                 value={settings()}
-                // Only what changed, so an edit not yet read back is not written over.
-                commit={(v) =>
-                  browser.configure(fieldPatch(settings(), v) as JsonObject).catch(report)
-                }
+                names={names}
+                // Only what changed, so the changes of different fields add up.
+                commit={(v) => browser.stage(fieldPatch(settings(), v) as JsonObject)}
               />
+              <footer>
+                <Button disabled={!staged()} onClick={() => browser.revert()}>
+                  {m().assets.revert}
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={!staged()}
+                  onClick={() => browser.apply().catch(report)}
+                >
+                  {m().assets.apply}
+                </Button>
+              </footer>
             </fieldset>
           );
         }}

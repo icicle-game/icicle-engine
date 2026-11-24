@@ -1,11 +1,12 @@
-import type { InspectionClient } from "@icicle-engine/core/protocol-client";
+import type { InspectionClient, JsonObject } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { type AssetFile, assetBrowser, type ImporterInfo } from "./asset-browser.ts";
+import { type AssetFile, assetBrowser, assetPathType, type ImporterInfo } from "./asset-browser.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { PanelWindow } from "./dock.tsx";
 import { dragged } from "./drag.ts";
+import { mergePatch } from "./field-editor.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 
@@ -22,15 +23,70 @@ const png: ImporterInfo = {
   produces: ["icicle.texture"],
   settings: {
     type: "object",
-    properties: { pixelsPerUnit: { type: "number" }, colorSpace: { enum: ["srgb", "linear"] } },
+    properties: {
+      pixelsPerUnit: { type: "number" },
+      colorSpace: { enum: ["srgb", "linear"] },
+      mipmaps: { type: "boolean" },
+    },
+    required: ["pixelsPerUnit", "colorSpace", "mipmaps"],
   },
-  defaults: { pixelsPerUnit: 100, colorSpace: "srgb" },
+  defaults: { pixelsPerUnit: 100, colorSpace: "srgb", mipmaps: false },
+};
+
+const gltf: ImporterInfo = {
+  id: "icicle.gltf",
+  version: 5,
+  extensions: [".glb"],
+  produces: ["icicle.mesh", "icicle.material"],
+  settings: {
+    type: "object",
+    properties: {
+      materials: {
+        type: "object",
+        additionalProperties: { type: "string", pattern: "^(icicle\\.material:|$)" },
+      },
+    },
+  },
+  defaults: {},
+};
+
+/** Slices a sheet into named frames. */
+const sheet: ImporterInfo = {
+  id: "game.sheet",
+  version: 1,
+  extensions: [".sheet"],
+  produces: ["game.frame"],
+  settings: {
+    type: "object",
+    properties: {
+      slices: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { name: { type: "string" }, size: { type: "number" } },
+          required: ["name", "size"],
+        },
+      },
+    },
+  },
+  defaults: { slices: [] },
+};
+
+const hero: AssetFile = {
+  path: "models/hero.glb",
+  importer: "icicle.gltf@5",
+  settings: { materials: { Old: "icicle.material:materials/old.imaterial" } },
+  assets: [
+    { path: "models/hero.glb#mesh/Body", kind: "icicle.mesh" },
+    { path: "models/hero.glb#material/Skin", kind: "icicle.material" },
+    { path: "models/hero.glb#material/Eye", kind: "icicle.material" },
+  ],
 };
 
 const crate: AssetFile = {
   path: "sprites/crate.png",
   importer: "icicle.png@1",
-  settings: { pixelsPerUnit: 100, colorSpace: "srgb" },
+  settings: { pixelsPerUnit: 100, colorSpace: "srgb", mipmaps: false },
   dependencies: ["sprites/palette.png"],
   warnings: ["The image is not a power of two."],
   error: "The PNG ends early.",
@@ -93,27 +149,54 @@ async function settle() {
   flush();
 }
 
-/** A browser of an App whose asset root holds `paths`, reading `files` of them. */
-function session(paths = projectPaths, files: Record<string, AssetFile> = { [crate.path]: crate }) {
-  const client = {
-    async call(method: string, params?: { path: string }) {
+/** The methods and params of the calls a fake App was sent. */
+type Calls = [string, unknown][];
+
+/**
+ * A fake App whose asset root holds `paths`, reading `files` of them; asset.configure changes
+ * them. Its calls go to `calls`.
+ */
+function fakeApp(paths: readonly string[], files: Record<string, AssetFile>, calls: Calls) {
+  return {
+    async call(method: string, params?: { path: string; patch?: JsonObject }) {
+      calls.push([method, params]);
       switch (method) {
         case "asset.list":
           return { paths };
         case "asset.importers":
-          return { importers: [png] };
+          return { importers: [png, gltf, sheet] };
         case "registry.report":
           return { entries: [] };
         case "app.info":
           return { instance: "build-1" };
         case "asset.file":
           return files[params?.path ?? ""] ?? { path: params?.path, assets: [] };
+        case "asset.configure": {
+          const file = files[params?.path ?? ""] as AssetFile;
+          const settings = mergePatch(file.settings ?? {}, params?.patch ?? {});
+          files[file.path] = { ...file, settings };
+          return { settings, reloaded: [] };
+        }
       }
       throw new Error(`No ${method} in this test.`);
     },
   } as InspectionClient;
-  const assets = assetBrowser(client);
-  return { client, assets, subscribe: async () => () => {}, report: vi.fn() };
+}
+
+/**
+ * A browser of an App whose asset root holds `paths`, reading `files` of them, with the calls it
+ * sends; given `edit`, the calls of an Edit App beside it, which writes files.
+ */
+function session(
+  paths = projectPaths,
+  files: Record<string, AssetFile> = { [crate.path]: crate },
+  edit?: Calls,
+) {
+  const calls: Calls = [];
+  const writer = edit && fakeApp(paths, { ...files }, edit);
+  const client = fakeApp(paths, { ...files }, calls);
+  const assets = assetBrowser(client, writer && (() => writer));
+  return { client, assets, subscribe: async () => () => {}, report: vi.fn(), calls };
 }
 
 async function showPanel(of = session()) {
@@ -353,4 +436,159 @@ test("a file row dragged shares what it drops until the drag ends: a model its S
   });
   fireEvent.dragEnd(frame as HTMLElement);
   expect(dragged.get()).toBeUndefined();
+});
+
+const rowButton = (path: string) =>
+  document.querySelector(`[data-files] li[data-path="${path}"] > button`) as HTMLElement;
+const settingsBox = () => document.querySelector("[data-settings]") as HTMLElement;
+const configures = (calls: Calls) => calls.filter(([method]) => method === "asset.configure");
+const unapplied = (path: string) =>
+  within(rowButton(path)).queryByRole("img", { name: "Unapplied changes" });
+
+async function selectFile(path: string) {
+  click(rowButton(path));
+  await settle();
+}
+
+/** Changes the crate's three Import Settings through their fields. */
+function changeCrate() {
+  const box = settingsBox();
+  const ppu = within(box).getByLabelText("pixelsPerUnit") as HTMLInputElement;
+  ppu.value = "32";
+  fireEvent.change(ppu);
+  flush();
+  const space = within(settingsBox()).getByLabelText("colorSpace") as HTMLSelectElement;
+  space.value = "linear";
+  fireEvent.change(space);
+  flush();
+  click(within(settingsBox()).getByLabelText("mipmaps"));
+}
+
+test("Import Settings changes wait for Apply, which sends them in one asset.configure; Revert shows those in effect and calls nothing", async () => {
+  const of = session();
+  await showPanel(of);
+  await selectFile("sprites/crate.png");
+  const button = (name: string) => within(settingsBox()).getByRole("button", { name });
+  expect(button("Apply").getAttribute("aria-disabled")).toBe("true");
+  expect(button("Revert").getAttribute("aria-disabled")).toBe("true");
+
+  changeCrate();
+  expect(configures(of.calls)).toEqual([]);
+  expect((within(settingsBox()).getByLabelText("colorSpace") as HTMLSelectElement).value).toBe(
+    "linear",
+  );
+  const sent = of.calls.length;
+  click(button("Revert"));
+  await settle();
+  expect(of.calls.length).toBe(sent);
+  const box = settingsBox();
+  expect((within(box).getByLabelText("pixelsPerUnit") as HTMLInputElement).value).toBe("100");
+  expect((within(box).getByLabelText("colorSpace") as HTMLSelectElement).value).toBe("srgb");
+  expect((within(box).getByLabelText("mipmaps") as HTMLInputElement).checked).toBe(false);
+  expect(button("Apply").getAttribute("aria-disabled")).toBe("true");
+
+  changeCrate();
+  click(button("Apply"));
+  await settle();
+  expect(configures(of.calls)).toEqual([
+    [
+      "asset.configure",
+      {
+        path: "sprites/crate.png",
+        patch: { pixelsPerUnit: 32, colorSpace: "linear", mipmaps: true },
+      },
+    ],
+  ]);
+  expect((within(settingsBox()).getByLabelText("colorSpace") as HTMLSelectElement).value).toBe(
+    "linear",
+  );
+  expect(button("Apply").getAttribute("aria-disabled")).toBe("true");
+  expect(unapplied("sprites/crate.png")).toBeNull();
+});
+
+test("unapplied changes stay with their file as another is selected, and its row is marked", async () => {
+  const of = session(projectPaths, { [crate.path]: crate, [hero.path]: hero });
+  await showPanel(of);
+  await selectFile("sprites/crate.png");
+  changeCrate();
+  expect(unapplied("sprites/crate.png")).not.toBeNull();
+  expect(unapplied("models/tri.glb")).toBeNull();
+
+  await selectFile("models/tri.glb");
+  await selectFile("sprites/crate.png");
+  expect(unapplied("sprites/crate.png")).not.toBeNull();
+  expect((within(settingsBox()).getByLabelText("pixelsPerUnit") as HTMLInputElement).value).toBe(
+    "32",
+  );
+  expect(configures(of.calls)).toEqual([]);
+});
+
+test("a model's Material remaps list a row for each Material it imports, and those set that it no longer has", async () => {
+  const of = session(["models/hero.glb"], { [hero.path]: hero });
+  await showPanel(of);
+  await selectFile("models/hero.glb");
+  const box = settingsBox();
+  const skin = within(box).getByLabelText("materials.Skin") as HTMLInputElement;
+  expect(skin.value).toBe("");
+  expect(skin.placeholder).toBe("Imported");
+  expect((within(box).getByLabelText("materials.Eye") as HTMLInputElement).value).toBe("");
+  expect((within(box).getByLabelText("materials.Old") as HTMLInputElement).value).toBe(
+    "icicle.material:materials/old.imaterial",
+  );
+  const gone = [...box.querySelectorAll("[data-gone]")].map((row) => row.textContent);
+  expect(gone).toEqual(["No longer in the file"]);
+  expect(within(box).queryByLabelText("materials.Body")).toBeNull();
+
+  fireEvent.drop(skin, {
+    dataTransfer: { types: [assetPathType], getData: () => "materials/skin.imaterial" },
+  });
+  flush();
+  click(within(settingsBox()).getByRole("button", { name: "Apply" }));
+  await settle();
+  expect(configures(of.calls)).toEqual([
+    [
+      "asset.configure",
+      {
+        path: "models/hero.glb",
+        patch: { materials: { Skin: "icicle.material:materials/skin.imaterial" } },
+      },
+    ],
+  ]);
+});
+
+test("in Play, Apply sends asset.configure to the Edit App", async () => {
+  const edit: Calls = [];
+  const of = session(projectPaths, { [crate.path]: crate }, edit);
+  await showPanel(of);
+  await selectFile("sprites/crate.png");
+  changeCrate();
+  click(within(settingsBox()).getByRole("button", { name: "Apply" }));
+  await settle();
+  expect(configures(of.calls)).toEqual([]);
+  expect(configures(edit)).toHaveLength(1);
+});
+
+test("fields of one array item changed at once, before the form is drawn again, all land", async () => {
+  const path = "ui/icons.sheet";
+  const icons: AssetFile = {
+    path,
+    importer: "game.sheet@1",
+    settings: { slices: [{ name: "a", size: 1 }] },
+    assets: [],
+  };
+  const of = session([path], { [path]: icons });
+  await showPanel(of);
+  await selectFile(path);
+  const name = within(settingsBox()).getByLabelText("slices[0].name") as HTMLInputElement;
+  const size = within(settingsBox()).getByLabelText("slices[0].size") as HTMLInputElement;
+  name.value = "b";
+  fireEvent.change(name);
+  size.value = "2";
+  fireEvent.change(size);
+  flush();
+  click(within(settingsBox()).getByRole("button", { name: "Apply" }));
+  await settle();
+  expect(configures(of.calls)).toEqual([
+    ["asset.configure", { path, patch: { slices: { 0: { name: "b", size: 2 } } } }],
+  ]);
 });

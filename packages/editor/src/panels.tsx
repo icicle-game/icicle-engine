@@ -72,6 +72,10 @@ export function Field(props: {
   active?: JsonValue | undefined;
   /** Writes of one drag pass the same gesture. */
   commit: (value: Shown, gesture?: object) => void;
+  /** The names an `assetMap` lists besides those set: those of the Assets of its kind a file imports. */
+  names?: ((assetKind: string) => readonly string[]) | undefined;
+  /** What an empty Asset field shows. */
+  placeholder?: string | undefined;
 }): JSX.Element {
   const editor = props.editor;
   // Bound controls are set only when their value changes, not over the user's input whenever the
@@ -127,6 +131,7 @@ export function Field(props: {
       return (
         <Checkbox
           label={label()}
+          translate="no"
           checked={value() === true}
           mixed={mixed()}
           onChange={props.commit}
@@ -169,7 +174,7 @@ export function Field(props: {
       );
     case "asset": {
       // Typed as a reference string, or dropped from the asset browser as an Asset Path.
-      const assetHint = `${editor.assetKind}:…`;
+      const assetHint = props.placeholder ?? `${editor.assetKind}:…`;
       return (
         <Keyed by={props.value}>
           <input
@@ -203,6 +208,7 @@ export function Field(props: {
         <Field
           path={`${props.path}[${i}]`}
           entities={props.entities}
+          names={props.names}
           editor={editor.items}
           value={item()}
           active={actives()[i]}
@@ -288,6 +294,7 @@ export function Field(props: {
                   id={id}
                   path={name()}
                   entities={props.entities}
+                  names={props.names}
                   editor={field}
                   value={object()[key] as Shown}
                   active={actives()[key]}
@@ -302,7 +309,8 @@ export function Field(props: {
                   drag={nameDrag(field, id, () => actives()[key] ?? null, set)}
                 >
                   <Show
-                    when={key in object()}
+                    // A table of references shows its rows, set or not.
+                    when={key in object() || field.kind === "assetMap"}
                     fallback={
                       <IconButton
                         label={m().inspector.addField({ field: name() })}
@@ -312,7 +320,7 @@ export function Field(props: {
                       </IconButton>
                     }
                   >
-                    {editor.optional.includes(key) ? (
+                    {editor.optional.includes(key) && field.kind !== "assetMap" ? (
                       <div class="items">
                         {input()}
                         <IconButton
@@ -331,6 +339,37 @@ export function Field(props: {
             })}
           </div>
         </Show>
+      );
+    }
+    case "assetMap": {
+      const map = () => (props.value ?? {}) as JsonObject;
+      const imported = () => props.names?.(editor.assetKind) ?? [];
+      // Set names the file no longer imports stay listed, so they can be seen and cleared.
+      const rows = () => [...new Set([...imported(), ...Object.keys(map())])];
+      const set = (name: string, v: JsonValue) => {
+        const { [name]: _, ...rest } = map();
+        props.commit(v === null ? rest : { ...map(), [name]: v });
+      };
+      return (
+        <div>
+          <For each={rows()}>
+            {(name) => (
+              <PropertyRow label={name} translate="no">
+                <Field
+                  path={`${props.path}.${name}`}
+                  entities={props.entities}
+                  editor={{ kind: "asset", assetKind: editor.assetKind }}
+                  value={(map()[name] as JsonValue | undefined) ?? null}
+                  commit={(v) => set(name, v as JsonValue)}
+                  placeholder={m().assets.remapImported}
+                />
+                <Show when={!imported().includes(name)}>
+                  <span data-gone>{m().assets.remapGone}</span>
+                </Show>
+              </PropertyRow>
+            )}
+          </For>
+        </div>
       );
     }
     case "entity": {

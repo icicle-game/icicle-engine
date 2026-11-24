@@ -31,6 +31,8 @@ export type FieldEditor =
       readonly fields: Readonly<Record<string, FieldEditor>>;
       readonly optional: readonly string[];
     }
+  /** References `"<assetKind>:<Asset Path>"` by name, such as a model's Material remaps; "" for none. */
+  | { readonly kind: "assetMap"; readonly assetKind: string }
   /** An Entity, picked by Scene Id. */
   | { readonly kind: "entity" }
   /** Shown, not edited. */
@@ -73,6 +75,10 @@ export function fieldEditor(schema: unknown): FieldEditor {
     return fixed
       ? { kind: "array", length: s.minItems as number, items }
       : { kind: "array", items };
+  }
+  if (s.type === "object" && typeof s.additionalProperties === "object") {
+    const item = fieldEditor(s.additionalProperties);
+    if (item.kind === "asset") return { kind: "assetMap", assetKind: item.assetKind };
   }
   if (s.type === "object" && typeof s.properties === "object" && s.properties !== null) {
     const required = (s.required ?? []) as string[];
@@ -179,4 +185,36 @@ export function fieldPatch(shown: Shown, next: Shown): JsonValue {
         : [[i, fieldPatch(shown[i] ?? null, item)]],
     ),
   );
+}
+
+/**
+ * The value with the JSON Merge Patch applied, as asset.configure applies it: null deletes a
+ * property, and an object patches an array item by item, keyed by index.
+ */
+export function mergePatch(value: JsonValue, patch: JsonValue): JsonValue {
+  if (!isObject(patch)) return patch;
+  if (Array.isArray(value)) {
+    return value.map((item, i) => (i in patch ? mergePatch(item, patch[i] as JsonValue) : item));
+  }
+  const out: Record<string, JsonValue> = isObject(value) ? { ...value } : {};
+  for (const [key, item] of Object.entries(patch)) {
+    if (item === null) delete out[key];
+    else out[key] = mergePatch(out[key] ?? null, item);
+  }
+  return out;
+}
+
+/** One JSON Merge Patch that does what `first` and then `then` do. */
+export function morePatch(first: JsonObject, then: JsonObject): JsonObject {
+  const out: Record<string, JsonValue> = { ...first };
+  for (const [key, item] of Object.entries(then)) {
+    const before = out[key];
+    out[key] =
+      !isObject(item) || before === undefined || before === null
+        ? item
+        : isObject(before)
+          ? morePatch(before, item)
+          : mergePatch(before, item);
+  }
+  return out;
 }

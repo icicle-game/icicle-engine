@@ -22,4 +22,9 @@ export const assets: Messages["assets"] = {
   dropDerived: "这个实体由所在的 Scene Instance 生成，改动不会被保存。",
   dropSelf: "Scene 不能包含它自己的实例。",
   dropMissingComponent: (p) => `这个 App 没有 ${p.component}。`,
+  apply: "应用",
+  revert: "还原",
+  unapplied: "有未应用的修改",
+  remapImported: "使用导入的材质",
+  remapGone: "已不在文件中",
 };

@@ -12,6 +12,8 @@ export function Checkbox(props: {
   id?: string | undefined;
   mixed?: boolean | undefined;
   disabled?: boolean | undefined;
+  /** `"no"` where the name is Project data. */
+  translate?: "no" | undefined;
 }): JSX.Element {
   let input!: HTMLInputElement;
   // A property alone, with no attribute to set it by.
@@ -28,6 +30,7 @@ export function Checkbox(props: {
         type="checkbox"
         id={props.id}
         aria-label={props.label}
+        translate={props.translate}
         checked={props.checked}
         disabled={props.disabled}
         onChange={(event) => props.onChange(event.currentTarget.checked)}

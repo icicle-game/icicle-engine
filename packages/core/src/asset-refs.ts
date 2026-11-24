@@ -85,7 +85,7 @@ export function replaceRefs(
 }
 
 /**
- * The document with each string value that `to` maps replaced, as {@link rewriteRefs} replaces
+ * The document with each string value that `to` maps replaced, as {@link replaceRefs} replaces
  * references; undefined when none changed.
  */
 export function rewriteStrings(
