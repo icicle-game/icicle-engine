@@ -3,13 +3,14 @@ import { fileURLToPath } from "node:url";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
 import type { ElectronApplication, Page } from "playwright";
+import { parse, stringify } from "smol-toml";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { type EditorUi, editorUi } from "./test/editor-ui.ts";
 import { launchEditor } from "./test/launch-editor.ts";
 
 /** A Project whose start Scene holds one Camera, whose View the Game paints the left half of. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const layoutFile = `${project}/.icicle/editor/layout.json`;
+const layoutFile = `${project}/.icicle/editor/layout.toml`;
 
 let base: string;
 let editor: ElectronApplication;
@@ -325,7 +326,7 @@ test("Play shows the Play App's one canvas over the whole viewport, with the Lay
 
 test("the split and the cells' camera presets are kept with the Layout and come back on reload", async () => {
   await expect
-    .poll(async () => JSON.parse(await readFile(layoutFile, "utf8").catch(() => "{}")).viewport)
+    .poll(async () => parse(await readFile(layoutFile, "utf8").catch(() => "")).viewport)
     .toEqual({ split: 2, focused: 0, presets: ["perspective", "front", "front", "front"] });
   await page.reload();
   await expect.poll(enabled, { timeout: 60_000 }).toEqual(["main", "viewport-2"]);
@@ -340,9 +341,9 @@ test("the split and the cells' camera presets are kept with the Layout and come 
 });
 
 test("a new perspective cell starts at the first cell's pivot in perspective, also when the first cell looks through an orthographic preset", async () => {
-  const layout = JSON.parse(await readFile(layoutFile, "utf8"));
+  const layout = parse(await readFile(layoutFile, "utf8"));
   layout.viewport = { split: 4, focused: 0, presets: ["top", "front", "perspective", "front"] };
-  await writeFile(layoutFile, JSON.stringify(layout));
+  await writeFile(layoutFile, stringify(layout));
   await page.reload();
   const all = ["main", "viewport-2", "viewport-3", "viewport-4"];
   await expect.poll(enabled, { timeout: 60_000 }).toEqual(all);

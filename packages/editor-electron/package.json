@@ -22,6 +22,7 @@
     "electron": "catalog:",
     "fast-png": "catalog:",
     "playwright": "catalog:",
+    "smol-toml": "catalog:",
     "vitest": "catalog:"
   }
 }
