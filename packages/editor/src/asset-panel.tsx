@@ -1,124 +1,376 @@
 import type { JsonObject } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createMemo, For, onCleanup, onSettled, Show } from "solid-js";
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
-import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import { Field } from "./panels.tsx";
-import { RotateCw } from "./theme/icons.ts";
+import { type State, state } from "./state.ts";
+import {
+  ChevronRight,
+  File as FileIcon,
+  Folder as FolderIcon,
+  LayoutGrid,
+  List,
+  RotateCw,
+} from "./theme/icons.ts";
+import { Banner } from "./ui/banner.tsx";
 import { IconButton } from "./ui/button.tsx";
+import { EmptyLine } from "./ui/empty-state.tsx";
+import { SearchBox } from "./ui/search-box.tsx";
 
 const css = `
-.icicle-editor [data-panel=assets] { display: grid; grid-template: auto 1fr / 240px 1fr; gap: 0 8px; }
-.icicle-editor [data-panel=assets] > header { grid-column: 1 / -1; }
-.icicle-editor [data-panel=assets] > * { overflow: auto; min-height: 0; }
-.icicle-editor [data-panel=assets] fieldset { margin: 0; }
-.icicle-editor [data-panel=assets] dl { display: grid; grid-template-columns: 80px 1fr; gap: var(--space-2) var(--space-8); margin: var(--space-4) 0; }
-.icicle-editor [data-panel=assets] dd { margin: 0; word-break: break-all; }
-.icicle-editor [data-panel=assets] dt { color: var(--text-secondary); }
-.icicle-editor [data-panel=assets] [data-thumbnail] { display: inline-block; width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; vertical-align: middle; margin-inline-end: var(--space-4); }
+.icicle-editor .icicle-panel[data-panel=assets] { padding: 0; overflow: hidden; }
+.icicle-assets { display: grid; height: 100%; grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(240px, 36%); }
+.icicle-assets[data-arrange=stacked] { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
+.icicle-assets-files { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.icicle-assets-bar { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-8); }
+.icicle-assets-bar .icicle-search { width: 160px; flex: 0 1 auto; }
+.icicle-assets-bar nav { display: flex; align-items: center; flex: 1; min-width: 0; overflow: hidden; color: var(--text-secondary); }
+.icicle-assets-bar nav > svg { flex: none; width: var(--size-icon-sm); height: var(--size-icon-sm); color: var(--text-muted); }
+.icicle-assets-bar nav > button {
+  border: 0; background: none; color: inherit; padding: 0 var(--space-4); height: var(--size-control);
+  border-radius: var(--radius-control); white-space: nowrap; display: flex; align-items: center;
+}
+.icicle-assets-bar nav > button:hover { background: var(--row-bg-hover); color: var(--text-primary); }
+.icicle-assets-bar nav > button:last-child { color: var(--text-primary); }
+.icicle-assets [data-files] { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--space-4) var(--space-4); }
+.icicle-assets [data-files] > ul { padding: 0; }
+.icicle-assets li > button { display: flex; align-items: center; gap: var(--space-6); width: 100%; min-width: 0; text-align: start; }
+.icicle-assets li > button > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.icicle-assets [data-thumbnail] {
+  flex: none; display: grid; place-items: center; width: 20px; height: 20px;
+  object-fit: contain; image-rendering: pixelated; color: var(--icon-default);
+}
+.icicle-assets [data-thumbnail] > svg { width: var(--size-icon); height: var(--size-icon); }
+.icicle-assets [data-display=grid] > ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: var(--space-4); }
+.icicle-assets [data-display=grid] li > button { flex-direction: column; gap: var(--space-4); padding: var(--space-6) var(--space-4); }
+.icicle-assets [data-display=grid] li > button > span:last-child { width: 100%; text-align: center; font-size: var(--font-xs); line-height: var(--line-xs); }
+.icicle-assets [data-display=grid] [data-thumbnail] { width: 56px; height: 48px; border-radius: var(--radius-control); background: var(--bg-input); }
+.icicle-assets [data-display=grid] [data-thumbnail] > svg { width: var(--size-icon-lg); height: var(--size-icon-lg); stroke-width: 1.5; }
+.icicle-assets-details { overflow: auto; min-width: 0; padding: var(--space-8) var(--space-12); border-inline-start: 1px solid var(--border-subtle); }
+.icicle-assets[data-arrange=stacked] .icicle-assets-details { border-inline-start: 0; border-top: 1px solid var(--border-subtle); }
+.icicle-assets-details h3 { margin: 0; font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.icicle-assets-details h3 + p { margin: 0 0 var(--space-8); color: var(--text-muted); font-size: var(--font-xs); line-height: var(--line-xs); word-break: break-all; }
+.icicle-assets-details .icicle-banner { margin-bottom: var(--space-8); }
+.icicle-assets-details dl { display: grid; grid-template-columns: auto 1fr; gap: var(--space-2) var(--space-12); margin: 0 0 var(--space-8); }
+.icicle-assets-details dt { color: var(--text-secondary); }
+.icicle-assets-details dd { margin: 0; min-width: 0; word-break: break-all; }
+.icicle-assets-details dd > p { margin: 0; }
+.icicle-assets [data-assets] { padding: 0; }
+.icicle-assets [data-assets] li { display: flex; align-items: center; gap: var(--space-6); }
+.icicle-assets [data-assets] li > button { width: auto; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.icicle-assets [data-assets] [data-state] { margin-inline-start: auto; color: var(--text-muted); }
 `;
 
 const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
 const noFolder: Folder = { folders: new Map(), files: [] };
 
+/** How the panel shows the files: the folder open, the filter, list or grid, and how far scrolled. */
+interface View {
+  readonly folder: State<string>;
+  readonly query: State<string>;
+  readonly display: State<"list" | "grid">;
+  scroll: number;
+}
+
+// Kept with the browser, so the panel made again after the App's rebuild, or reopened, shows the
+// files as it left them.
+const views = new WeakMap<AssetBrowser, View>();
+
+function viewOf(browser: AssetBrowser): View {
+  let view = views.get(browser);
+  if (!view) {
+    view = { folder: state(""), query: state(""), display: state("list"), scroll: 0 };
+    views.set(browser, view);
+  }
+  return view;
+}
+
+/** The folder at `path` ("a/b", "" for the root), none if there is none. */
+const folderAt = (root: Folder, path: string): Folder | undefined =>
+  path === ""
+    ? root
+    : path.split("/").reduce<Folder | undefined>((f, n) => f?.folders.get(n), root);
+
+/** The folder's files and those of the folders in it, each folder's before its own files. */
+const filesIn = (folder: Folder): string[] => [
+  ...[...folder.folders.values()].flatMap(filesIn),
+  ...folder.files,
+];
+
+const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** Panels at least this wide show the details beside the files, narrower ones under them. */
+const BESIDE = 560;
+
 /** The Project's source files, and the import of the selected one with its Import Settings. */
-export function AssetsPanel(props: { session: Session }): JSX.Element {
+export function AssetsPanel(props: {
+  session: Pick<Session, "assets" | "subscribe" | "report">;
+}): JSX.Element {
   const { assets: browser, subscribe, report } = props.session;
+  const view = viewOf(browser);
   // Only the rows in view draw Thumbnails, so a large Project keeps few Assets resident.
   const rows = new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
       void browser.view((target as HTMLElement).dataset.path as string, isIntersecting);
     }
   });
-  onCleanup(() => rows.disconnect());
+  const [arrange, setArrange] = createSignal<"beside" | "stacked">("beside");
+  const resizes = new ResizeObserver(([entry]) => {
+    if (entry) setArrange(entry.contentRect.width >= BESIDE ? "beside" : "stacked");
+  });
+  onCleanup(() => {
+    rows.disconnect();
+    resizes.disconnect();
+  });
+  let files!: HTMLDivElement;
   onSettled(() => {
+    files.scrollTop = view.scroll;
     browser.load().catch(report);
     subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
   });
-  const tree = createMemo(() => folderTree(browser.paths()));
 
-  const folder = (f: Accessor<Folder>): JSX.Element => (
+  const tree = createMemo(() => folderTree(browser.paths()));
+  /** The open folder; the root once the open one is gone. */
+  const folder = () => (folderAt(tree(), view.folder.get()) ? view.folder.get() : "");
+  const here = () => folderAt(tree(), folder()) ?? tree();
+  const prefix = () => (folder() === "" ? "" : `${folder()}/`);
+  const query = () => view.query.get().toLowerCase();
+  /** The files the panel lists. */
+  const listed = createMemo(() => {
+    if (query() !== "") {
+      return filesIn(here()).filter((p) =>
+        p.slice(prefix().length).toLowerCase().includes(query()),
+      );
+    }
+    return view.display.get() === "grid" ? here().files : filesIn(here());
+  });
+  // A file no longer listed is out of view, though no row of it left the viewport.
+  let before = new Set<string>();
+  createEffect(listed, {
+    effect: (now) => {
+      for (const path of before) if (!now.includes(path)) void browser.view(path, false);
+      before = new Set(now);
+    },
+    error: (e) => report(e as Error),
+  });
+  const open = (path: string) => {
+    view.folder.set(path);
+    files.scrollTop = 0;
+  };
+
+  function FileRow(row: { path: string; label: string }): JSX.Element {
+    let li!: HTMLLIElement;
+    onCleanup(() => rows.unobserve(li));
+    return (
+      <li
+        data-path={row.path}
+        ref={(element) => {
+          li = element;
+          rows.observe(element);
+        }}
+      >
+        <button
+          type="button"
+          draggable="true"
+          translate="no"
+          title={row.path}
+          aria-current={row.path === browser.selected() ? "true" : "false"}
+          onClick={() => browser.select(row.path).catch(report)}
+          onDragStart={(event) => event.dataTransfer?.setData(assetPathType, row.path)}
+        >
+          <Show
+            when={browser.thumbnails().get(row.path)}
+            // Holds the place, so rows keep their size as Thumbnails come and go.
+            fallback={
+              <span data-thumbnail>
+                <FileIcon />
+              </span>
+            }
+          >
+            {(src) => <img data-thumbnail src={src()} alt="" />}
+          </Show>
+          <span>{row.label}</span>
+        </button>
+      </li>
+    );
+  }
+
+  /** The folder's folders and files; in the list, each folder with what is in it. */
+  const folderList = (f: Accessor<Folder>, at: Accessor<string>): JSX.Element => (
     <ul>
       <For each={[...f().folders.keys()]}>
         {(name) => (
-          <li>
-            <span translate="no">{name}/</span>
-            {folder(() => f().folders.get(name) ?? noFolder)}
-          </li>
-        )}
-      </For>
-      <For each={f().files}>
-        {(path) => (
-          <li data-path={path} ref={(row) => rows.observe(row)}>
-            <button
-              type="button"
-              draggable="true"
-              translate="no"
-              aria-current={path === browser.selected() ? "true" : "false"}
-              onClick={() => browser.select(path).catch(report)}
-              onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
-            >
-              <Show
-                when={browser.thumbnails().get(path)}
-                // Holds the place, so rows keep their height as Thumbnails come and go.
-                fallback={<span data-thumbnail />}
-              >
-                {(src) => <img data-thumbnail src={src()} alt="" />}
-              </Show>
-              {path.slice(path.lastIndexOf("/") + 1)}
+          <li data-folder={name}>
+            <button type="button" translate="no" onClick={() => open(`${at()}${name}`)}>
+              <span data-thumbnail>
+                <FolderIcon />
+              </span>
+              <span>{name}</span>
             </button>
+            <Show when={view.display.get() === "list"}>
+              {folderList(
+                () => f().folders.get(name) ?? noFolder,
+                () => `${at()}${name}/`,
+              )}
+            </Show>
           </li>
         )}
       </For>
+      <For each={f().files}>{(path) => <FileRow path={path} label={fileName(path)} />}</For>
     </ul>
   );
 
+  const crumbs = () =>
+    folder() === ""
+      ? []
+      : folder()
+          .split("/")
+          .map((name, i, names) => ({ name, path: names.slice(0, i + 1).join("/") }));
+
   return (
-    <>
+    <div class="icicle-assets" data-arrange={arrange()} ref={(element) => resizes.observe(element)}>
       <style>{css}</style>
-      <header>
-        <h2>{m().assets.title}</h2>
-        <IconButton label={m().assets.refresh} onClick={() => browser.load().catch(report)}>
-          <RotateCw />
-        </IconButton>
-      </header>
-      <div data-files>{folder(tree)}</div>
-      <div>
-        <Show when={browser.selected() !== undefined}>
-          <Details browser={browser} report={report} />
+      <div class="icicle-assets-files">
+        <div class="icicle-assets-bar">
+          <nav aria-label={m().assets.pathLabel}>
+            <button
+              type="button"
+              aria-label={m().assets.rootLabel}
+              title={m().assets.rootLabel}
+              onClick={() => open("")}
+            >
+              <FolderIcon />
+            </button>
+            <For each={crumbs()}>
+              {(crumb) => (
+                <>
+                  <ChevronRight />
+                  <button type="button" translate="no" onClick={() => open(crumb.path)}>
+                    {crumb.name}
+                  </button>
+                </>
+              )}
+            </For>
+          </nav>
+          <SearchBox
+            label={m().assets.filterLabel}
+            clearLabel={m().assets.clearFilter}
+            placeholder={m().assets.filterPlaceholder}
+            value={view.query.get()}
+            onInput={(q) => view.query.set(q)}
+            onLeave={() => files.focus()}
+          />
+          <IconButton
+            label={m().assets.listView}
+            pressed={view.display.get() === "list"}
+            onClick={() => view.display.set("list")}
+          >
+            <List />
+          </IconButton>
+          <IconButton
+            label={m().assets.gridView}
+            pressed={view.display.get() === "grid"}
+            onClick={() => view.display.set("grid")}
+          >
+            <LayoutGrid />
+          </IconButton>
+          <IconButton label={m().assets.refresh} onClick={() => browser.load().catch(report)}>
+            <RotateCw />
+          </IconButton>
+        </div>
+        <div
+          data-files
+          data-display={view.display.get()}
+          tabindex="-1"
+          ref={files}
+          onScroll={() => {
+            view.scroll = files.scrollTop;
+          }}
+        >
+          <Show
+            when={browser.paths().length > 0}
+            fallback={<EmptyLine>{m().assets.empty}</EmptyLine>}
+          >
+            <Show when={query() !== ""} fallback={folderList(here, prefix)}>
+              <Show
+                when={listed().length > 0}
+                fallback={<EmptyLine>{m().assets.noMatch}</EmptyLine>}
+              >
+                <ul>
+                  <For each={listed()}>
+                    {(path) => <FileRow path={path} label={path.slice(prefix().length)} />}
+                  </For>
+                </ul>
+              </Show>
+            </Show>
+          </Show>
+        </div>
+      </div>
+      <div class="icicle-assets-details">
+        <Show when={browser.selected()} fallback={<EmptyLine>{m().assets.noSelection}</EmptyLine>}>
+          {(path) => <Details path={path()} browser={browser} report={report} />}
         </Show>
       </div>
-    </>
+    </div>
   );
 }
 
-function Details(props: { browser: AssetBrowser; report: Session["report"] }): JSX.Element {
+function Details(props: {
+  path: string;
+  browser: AssetBrowser;
+  report: Session["report"];
+}): JSX.Element {
   const { browser, report } = props;
-  const rows: [(msg: Messages) => string, () => string | undefined][] = [
-    [(msg) => msg.assets.file, browser.selected],
-    [(msg) => msg.assets.importer, () => browser.file()?.importer],
-    [(msg) => msg.assets.error, () => browser.file()?.error],
-    [(msg) => msg.assets.reads, () => browser.file()?.dependencies?.join(", ")],
-    [(msg) => msg.assets.warnings, () => browser.file()?.warnings?.join("; ")],
-  ];
   return (
     <>
-      <dl>
-        {rows.map(([term, value]) => (
-          <Show when={value()}>
-            {(value) => (
-              <>
-                <dt>{term(m())}</dt>
-                <dd translate="no">{value()}</dd>
-              </>
-            )}
-          </Show>
-        ))}
-      </dl>
+      <h3 translate="no">{fileName(props.path)}</h3>
+      <p translate="no">{props.path}</p>
+      <Show when={browser.file()}>
+        {(file) => (
+          <>
+            <Show when={file().error}>
+              {(error) => (
+                <Banner tone="error">
+                  <span translate="no">{error()}</span>
+                </Banner>
+              )}
+            </Show>
+            <Show when={file().importer} fallback={<EmptyLine>{m().assets.unclaimed}</EmptyLine>}>
+              {(importer) => (
+                <dl>
+                  <dt>{m().assets.importer}</dt>
+                  <dd translate="no">{importer()}</dd>
+                  <Show when={file().dependencies?.length}>
+                    <dt>{m().assets.reads}</dt>
+                    <dd translate="no">
+                      <For each={file().dependencies}>{(path) => <p>{path}</p>}</For>
+                    </dd>
+                  </Show>
+                  <Show when={file().warnings?.length}>
+                    <dt>{m().assets.warnings}</dt>
+                    <dd translate="no">
+                      <For each={file().warnings}>{(warning) => <p>{warning}</p>}</For>
+                    </dd>
+                  </Show>
+                </dl>
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
       <Show when={(browser.file()?.assets.length ?? 0) > 0}>
         <ul data-assets aria-label={m().assets.fileAssetsLabel}>
           <For each={browser.file()?.assets} keyed={({ kind, path }) => `${kind}:${path}`}>
@@ -128,13 +380,14 @@ function Details(props: { browser: AssetBrowser; report: Session["report"] }): J
                   type="button"
                   draggable="true"
                   translate="no"
+                  title={asset().path}
                   onDragStart={(event) => event.dataTransfer?.setData(assetPathType, asset().path)}
                 >
                   {asset().path.includes("#")
                     ? asset().path.slice(asset().path.indexOf("#"))
                     : asset().path}
-                </button>{" "}
-                <code translate="no">{asset().kind}</code>{" "}
+                </button>
+                <code translate="no">{asset().kind}</code>
                 <span data-state translate="no">
                   {asset().state}
                 </span>
