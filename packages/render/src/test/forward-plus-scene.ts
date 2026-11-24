@@ -147,6 +147,7 @@ export async function forwardPlusScene(
     {
       id: "camera-1",
       camera: 1 as CameraView["camera"],
+      window: "main",
       path: forwardPlus.path,
       target,
       order: 0,

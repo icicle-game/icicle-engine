@@ -20,6 +20,7 @@ import {
   schema,
   system,
   type Tuple,
+  type World,
   world,
 } from "@icicle-engine/core";
 import { fromAffine, invert } from "../forward-plus/view-math.ts";
@@ -27,11 +28,11 @@ import { Camera, type CameraView, projectionMatrix, type ViewTargets } from "./c
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
 import { type ViewMode, viewModeOf, viewModes } from "./view-mode.ts";
-import { RenderViews, RenderViewsPlugin, viewsOf } from "./views.ts";
+import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf, windowsOf } from "./views.ts";
 
 /** A View Override: where the overridden View looks from and how it projects. */
 export interface ViewOverride {
-  /** The Camera whose View it replaces; the lowest-order window View's by default. */
+  /** The Camera whose View it replaces; the Window's lowest-order View's by default. */
   readonly camera?: EntityRef | undefined;
   /** World from view; scale is 1. */
   readonly transform: { readonly translation: number[]; readonly rotation: number[] };
@@ -46,9 +47,11 @@ export interface ViewOverride {
   };
 }
 
-/** The View Override in effect, and the Views as Extract last listed them before it. */
+type Override = Omit<ViewOverride, "camera"> & { readonly camera: Entity | undefined };
+
+/** The View Overrides in effect by Window id, and the Views as Extract last listed them before them. */
 interface ViewOverrideState {
-  override: (Omit<ViewOverride, "camera"> & { readonly camera: Entity | undefined }) | null;
+  overrides: Map<string, Override>;
   extracted: readonly CameraView[];
 }
 
@@ -58,20 +61,33 @@ const ViewOverrideState: ObjectResource<ViewOverrideState> = objectResource<View
   { state: false },
 );
 
+/** The View Overrides in effect by Window id, which the owner of the Windows reads and prunes. */
+export function viewOverrides(world: World): Map<string, unknown> {
+  return world.resource(ViewOverrideState)?.overrides ?? new Map();
+}
+
 /** The `camera` of the View a View Override adds when no Camera renders to the window. */
 const noCamera = -1;
 
-/** The window View a View Override adds when no Camera renders there, or undefined without the default 3D Render Path. */
-function cameraless({ window, paths }: ViewTargets): CameraView | undefined {
+/**
+ * The View a View Override adds to Window `window` when no Camera renders there, or undefined
+ * without the default 3D Render Path.
+ */
+function cameraless(
+  window: string,
+  target: GPUTexture,
+  { paths }: ViewTargets,
+): CameraView | undefined {
   const path = paths.find((p) => p.id === "icicle.forwardPlus");
   return (
     path && {
-      id: "view-override",
+      id: window === "main" ? "view-override" : `view-override:${window}`,
       camera: noCamera,
+      window,
       path,
-      target: window,
+      target,
       order: 0,
-      viewport: [0, 0, window.width, window.height],
+      viewport: [0, 0, target.width, target.height],
       clearColor: [0, 0, 0, 1],
       layers: 1,
       projection: [],
@@ -80,22 +96,31 @@ function cameraless({ window, paths }: ViewTargets): CameraView | undefined {
   );
 }
 
-/** The Views with the overridden one's matrices replaced. */
+/** The Views with each overridden one's matrices replaced. */
 function overridden(
-  { override, extracted }: ViewOverrideState,
+  { overrides, extracted }: ViewOverrideState,
   targets: ViewTargets,
 ): readonly CameraView[] {
-  if (!override) return extracted;
-  const { camera, transform, projection: p } = override;
-  let i = extracted.findIndex((v) =>
-    camera === undefined ? v.target === targets.window : v.camera === camera,
-  );
-  let view = extracted[i];
-  if (i < 0 && camera === undefined) {
-    view = cameraless(targets);
-    i = extracted.length;
+  const views = [...extracted];
+  const added: CameraView[] = [];
+  for (const [window, override] of overrides) {
+    const { camera } = override;
+    const i = views.findIndex((v) =>
+      camera === undefined ? v.window === window : v.camera === camera,
+    );
+    const view = views[i];
+    if (view) views[i] = withOverride(view, override);
+    const target = targets.windows.get(window);
+    const made = !view && camera === undefined && target && cameraless(window, target, targets);
+    if (made) added.push(withOverride(made, override));
   }
-  if (!view) return extracted;
+  const order = [...targets.windows.keys()];
+  const rank = (v: CameraView) => order.indexOf(v.window as string);
+  return [...views, ...added.sort((a, b) => rank(a) - rank(b))];
+}
+
+/** `view` with the matrices of `override`. */
+function withOverride(view: CameraView, { transform, projection: p }: Override): CameraView {
   const [, , width, height] = view.viewport;
   const projection = projectionMatrix(
     {
@@ -116,9 +141,7 @@ function overridden(
     rotation: transform.rotation as Tuple<number, 4>,
     scale: [1, 1, 1],
   });
-  const views = [...extracted];
-  views[i] = { ...view, transform: world, projection };
-  return views;
+  return { ...view, transform: world, projection };
 }
 
 const applyOverride = system("icicle.viewOverride.apply", { world: world() }, ({ world }) => {
@@ -131,9 +154,11 @@ const applyOverride = system("icicle.viewOverride.apply", { world: world() }, ({
 /** One View of the last completed Step's frame, for a client that projects and unprojects points. */
 export interface ViewInfo {
   readonly id: string;
-  /** Null for the View a View Override adds when no Camera renders to the window. */
+  /** Null for the View a View Override adds when no Camera renders to its Window. */
   readonly camera: Entity | null;
   readonly target: "window" | "image";
+  /** The Window it renders to; null for a View onto an image. */
+  readonly window: string | null;
   /** The Render Path it runs. */
   readonly path: string;
   /** The target's width and height in pixels. */
@@ -161,10 +186,23 @@ const vector = (length: number): Schema<number[]> =>
         : { path, message: `must be an array of ${length} numbers` },
   );
 
-const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = inspectionMethod({
+/** One Window of the App, as `render.view_info` lists it. */
+export interface WindowInfo {
+  readonly id: string;
+  /** Width and height in pixels. */
+  readonly size: readonly number[];
+  /** As `render.set_enabled {window}` last left it; a disabled Window has no View. */
+  readonly enabled: boolean;
+  /** Whether it presents to a canvas rather than a texture of its own. */
+  readonly presented: boolean;
+}
+
+type ViewInfoResult = { views: ViewInfo[]; windows: WindowInfo[] };
+
+const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspectionMethod({
   id: "render.view_info",
   summary:
-    "Every View of the last completed Step's frame in the order they ran: its Camera, target and its size, Render Path, pixel viewport, view and projection matrices, and View Mode.",
+    "Every View of the last completed Step's frame in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode; and every Window, enabled or not, with its size and whether it presents to a canvas.",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
@@ -173,6 +211,7 @@ const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = 
         id: schema.string(),
         camera: schema.union(schema.integer(), schema.literal(null)),
         target: schema.enum("window", "image"),
+        window: schema.union(schema.string(), schema.literal(null)),
         path: schema.string(),
         size: numbers,
         viewport: numbers,
@@ -182,16 +221,25 @@ const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = 
         mode: schema.enum(...viewModes),
       }),
     ),
+    windows: schema.array(
+      schema.object({
+        id: schema.string(),
+        size: numbers,
+        enabled: schema.boolean(),
+        presented: schema.boolean(),
+      }),
+    ),
   }),
   handle(_, app) {
     const rendered = viewsOf(app);
-    const { views, targets } = rendered;
+    const { views } = rendered;
     const extracted = app.world.resource(ViewOverrideState)?.extracted ?? [];
     return {
       views: views.map((v) => ({
         id: v.id,
         camera: v.camera === noCamera ? null : v.camera,
-        target: v.target === targets.window ? "window" : "image",
+        target: v.window === undefined ? "image" : "window",
+        window: v.window ?? null,
         path: v.path.id,
         size: [v.target.width, v.target.height],
         viewport: [...v.viewport],
@@ -200,11 +248,17 @@ const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = 
         projection: [...v.projection],
         mode: viewModeOf(rendered, v.id),
       })),
+      windows: [...windowsOf(rendered)].map(([id, { size, enabled, presented }]) => ({
+        id,
+        size: [size.width, size.height],
+        enabled,
+        presented: presented !== undefined,
+      })),
     };
   },
 });
 
-type SetViewOverrideParams = { override: ViewOverride | null };
+type SetViewOverrideParams = { window?: string | undefined; override: ViewOverride | null };
 
 const setViewOverride: InspectionMethod<
   SetViewOverrideParams,
@@ -212,9 +266,11 @@ const setViewOverride: InspectionMethod<
 > = inspectionMethod({
   id: "render.set_view_override",
   summary:
-    "Sets or, with null, clears the View Override: one View's pose and projection, the lowest-order window Camera's unless `camera` names another. It applies to the last frame at once and to every later one, and changes neither the World nor any Camera.",
+    "Sets or, with null, clears a Window's View Override, the `main` Window's by default: one View's pose and projection, the Window's lowest-order View's unless `camera` names a Camera, which only the `main` Window has. A Window without Cameras gets a View of its own for it. It applies to the last frame at once and to every later one, and changes neither the World nor any Camera.",
   effect: "control",
   params: schema.object({
+    /** The id of a Window `render.view_info` lists; `main` by default. */
+    window: schema.optional(schema.string()),
     override: schema.union(
       schema.object({
         camera: schema.optional(entityRef),
@@ -231,10 +287,19 @@ const setViewOverride: InspectionMethod<
     ),
   }),
   result: schema.object({}),
-  handle({ override }, app) {
+  handle(params, app) {
+    const { override } = params;
     const views = viewsOf(app);
+    const window = knownWindow(views, params.window ?? "main");
     const state = app.world.resource(ViewOverrideState) as ViewOverrideState;
     let camera: Entity | undefined;
+    if (override?.camera !== undefined && window !== "main") {
+      throw new IcicleError(
+        "icicle.invalid_params",
+        `Window "${window}" has no Cameras; only the main Window does.`,
+        { path: "override.camera" },
+      );
+    }
     if (override?.camera !== undefined) {
       camera = resolveEntity(app.world, override.camera, "override.camera");
       if (app.world.get(camera, Camera) === undefined) {
@@ -248,7 +313,8 @@ const setViewOverride: InspectionMethod<
         path: "override.projection.far",
       });
     }
-    state.override = override && { ...override, camera };
+    if (override) state.overrides.set(window, { ...override, camera });
+    else state.overrides.delete(window);
     views.views = overridden(state, views.targets);
     return {};
   },
@@ -319,13 +385,13 @@ export const ViewOverridePlugin: Plugin = definePlugin({
       .addSystems(Extract, [applyOverride], { after: ["icicle.views.extract"] });
   },
   start({ world }) {
-    world.insertResource(ViewOverrideState, { override: null, extracted: [] });
+    world.insertResource(ViewOverrideState, { overrides: new Map(), extracted: [] });
   },
 });
 
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
-    "render.view_info": { params: Record<never, never>; result: { views: ViewInfo[] } };
+    "render.view_info": { params: Record<never, never>; result: ViewInfoResult };
     "render.set_view_override": { params: SetViewOverrideParams; result: Record<never, never> };
     "render.bounds": { params: { entities: EntityRef[] }; result: Bounds | null };
   }

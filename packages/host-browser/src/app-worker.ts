@@ -71,6 +71,9 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       scope.postMessage({ badExecutor: (e as Error).message });
       return;
     }
+    const targets = new Map<string, GPUCanvasContext>();
+    const context = data.canvas?.getContext("webgpu");
+    if (context) targets.set("main", context);
     const app = createApp({
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
@@ -78,7 +81,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         ...(assets === undefined ? [] : [projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, data.canvas, workerFiles(root), uncaught),
+      host: browserHost(globalThis, targets, workerFiles(root), uncaught),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
       ...(executor && { executor }),

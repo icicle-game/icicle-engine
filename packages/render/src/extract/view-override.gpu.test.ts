@@ -52,6 +52,7 @@ test("render.view_info gives each View its Camera, viewport, and view and projec
         id: `camera-${camera}`,
         camera,
         target: "window",
+        window: "main",
         path: "acme.path",
         size: [4, 2],
         viewport: [0, 0, 4, 2],
@@ -65,6 +66,7 @@ test("render.view_info gives each View its Camera, viewport, and view and projec
         mode: "lit",
       },
     ],
+    windows: [{ id: "main", size: [4, 2], enabled: true, presented: false }],
   });
   await app.dispose();
 });
@@ -97,11 +99,13 @@ test("render.set_view_override replaces the lowest-order window View's matrices 
   };
   expect(await client.call("render.view_info", {})).toEqual({
     views: [overridden, before.views[1]],
+    windows: before.windows,
   });
   expect(worldHash(app.world).hash).toBe(hash);
   app.step(1 / 60);
   expect(await client.call("render.view_info", {})).toEqual({
     views: [overridden, before.views[1]],
+    windows: before.windows,
   });
 
   await client.call("render.set_view_override", { override: null });

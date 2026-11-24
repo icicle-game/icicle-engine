@@ -12,6 +12,15 @@ import type { System } from "./system.ts";
 import type { TaskWorkerLifeline } from "./task-pool.ts";
 import type { World } from "./world.ts";
 
+/**
+ * Where the App presents one Window's frames: configure it with a GPU Session's device, then render
+ * into `getCurrentTexture()` each frame, sized as its `canvas`.
+ */
+export type PresentationTarget = Pick<
+  GPUCanvasContext,
+  "configure" | "unconfigure" | "getCurrentTexture" | "canvas"
+>;
+
 /** What the Host running the App can do; engine code checks these instead of probing globals. */
 export interface Host {
   /** Which Host this is, such as `browser` or `node`; `app.info` reports it. */
@@ -31,14 +40,12 @@ export interface Host {
   /** The WebGPU entry point GPU Sessions are created from, in a Plugin's `start`; absent without a GPU. */
   readonly gpu?: GPU;
   /**
-   * Where the App presents frames: configure it with a GPU Session's device, then render into
-   * `getCurrentTexture()` each frame, sized as its `canvas`. Absent when nothing shows the App's
-   * frames.
+   * Where the App presents each Window's frames, by Window id, `main` the one the App started
+   * with. The Host may add and delete entries while the App runs; render.add_window reads the
+   * entry of the Window it adds. Absent, or without an entry, a Window renders to a texture of its
+   * own.
    */
-  readonly presentationTarget?: Pick<
-    GPUCanvasContext,
-    "configure" | "getCurrentTexture" | "canvas"
-  >;
+  readonly presentationTargets?: ReadonlyMap<string, PresentationTarget>;
   /**
    * Host IO: encodes 8-bit RGBA pixels, row by row from the top, as a PNG file at `path`.
    * Absent when the Host cannot write files.
