@@ -2,7 +2,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
-import type { ElectronApplication, Page } from "playwright";
+import type { ElectronApplication, Locator, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { type EditorUi, editorUi } from "./test/editor-ui.ts";
 import { launchEditor } from "./test/launch-editor.ts";
@@ -85,11 +85,15 @@ function land({ view, projection, viewport: [, , w = 0, h = 0] }: View, point: n
   const [x = 0, y = 0, , clipW = 1] = times(projection, times(view, [...point, 1]));
   return [(x / clipW + 1) * (w / 2), (1 - y / clipW) * (h / 2)];
 }
-/** The page position of a Window pixel in cell `i`. */
-async function onPage(i: number, view: View, [x = 0, y = 0]: number[]): Promise<[number, number]> {
-  const box = await ui.viewportCell(i).boundingBox();
+/** The page position of a Window pixel in `canvas`. */
+async function onPage(
+  canvas: Locator,
+  view: View,
+  [x = 0, y = 0]: number[],
+): Promise<[number, number]> {
+  const box = await canvas.boundingBox();
   const [, , w = 1, h = 1] = view.viewport;
-  if (!box) throw new Error(`Cell ${i} is not shown.`);
+  if (!box) throw new Error(`${canvas} is not shown.`);
   return [box.x + (x * box.width) / w, box.y + (y * box.height) / h];
 }
 /** How many colors the page shows in cell `i`'s canvas. */
@@ -117,10 +121,15 @@ const nextFrame = () => page.evaluate(() => new Promise(requestAnimationFrame));
 const cellLabel = (camera: string) =>
   enUS.viewport.cellLabel({ camera, mode: enUS.commands.viewModeLit });
 
-/** Drags the x handle of the Gizmo on `entity` in cell `i`, as `view` shows it, along x. */
-async function dragAlongX(i: number, view: View, entity: number): Promise<void> {
+/** Drags the x handle of the Gizmo on `entity` in `canvas`, as `view` shows it, along x. */
+async function dragAlongX(
+  canvas: Locator,
+  view: View,
+  entity: number,
+  rpc = editCall,
+): Promise<void> {
   const global = (
-    (await editCall("world.get_components", { entity })) as {
+    (await rpc("world.get_components", { entity })) as {
       components: { "icicle.GlobalTransform": { matrix: number[] } };
     }
   ).components["icicle.GlobalTransform"].matrix;
@@ -131,8 +140,8 @@ async function dragAlongX(i: number, view: View, entity: number): Promise<void> 
   const length = Math.hypot(unit[0] as number, unit[1] as number);
   const step = (pixels: number) =>
     [0, 1].map((i) => (origin[i] as number) + ((unit[i] as number) / length) * pixels);
-  const [fromX, fromY] = await onPage(i, view, step(40));
-  const [toX, toY] = await onPage(i, view, step(140));
+  const [fromX, fromY] = await onPage(canvas, view, step(40));
+  const [toX, toY] = await onPage(canvas, view, step(140));
   await page.mouse.move(fromX, fromY);
   await page.mouse.down();
   for (let frame = 1; frame <= 10; frame++) {
@@ -245,12 +254,12 @@ test("a click in the second cell picks what it shows there, and dragging that ce
     .toEqual(await cellSize());
   const view = await viewOf("viewport-2");
   const { pixel, entity } = await triangleIn(editCall, "viewport-2", view);
-  await page.mouse.click(...(await onPage(1, view, pixel)));
+  await page.mouse.click(...(await onPage(ui.viewportCell(1), view, pixel)));
   await expect.poll(ui.selection).toBe("Body");
   body = entity;
 
   const start = await translation(entity);
-  await dragAlongX(1, view, entity);
+  await dragAlongX(ui.viewportCell(1), view, entity);
   await expect
     .poll(async () => (await translation(entity))[0])
     .toBeGreaterThan((start[0] as number) + 0.01);
@@ -281,7 +290,7 @@ test("7 turns the focused cell's camera straight down, orthographic; there the x
   await expect.poll(async () => (await viewOf("main")).view).not.toEqual(top);
 
   const start = await translation(body);
-  await dragAlongX(0, await viewOf("main"), body);
+  await dragAlongX(ui.viewportCell(0), await viewOf("main"), body);
   await expect
     .poll(async () => (await translation(body))[0])
     .toBeGreaterThan((start[0] as number) + 0.01);
@@ -470,6 +479,136 @@ test("Run brings the Game view forward with the Play App's main Window; the view
   await expect
     .poll(async () => (await readFile(layoutFile, "utf8")).includes('"activeView": "viewport"'))
     .toBe(true);
+});
+
+test("while Play is paused, the viewport picks and outlines what it shows, and an Inspector edit and a Gizmo drag show at once with no Step, one undo taking the drag back; the Game view never picks nor takes a pointer event; Stop leaves the Edit World as it was", async () => {
+  const playInfo = async () =>
+    (await playCall("render.view_info")) as { views: View[]; windows: Window[] };
+  const playView = async () => {
+    const mine = (await playInfo()).views.filter((v) => v.window === "viewport");
+    return (mine.find((v) => v.override) ?? mine[0]) as View;
+  };
+  const playTranslation = async (entity: number) =>
+    (
+      (await playCall("world.get_components", { entity })) as {
+        components: { "icicle.Transform": { translation: number[] } };
+      }
+    ).components["icicle.Transform"].translation;
+  const frame = async () => ((await playCall("world.hash")) as { frame: number }).frame;
+  const paused = async () => ((await playCall("app.info")) as { paused: boolean }).paused;
+  const canvas = ui.viewportCanvas("play");
+  /** The page's picture of the canvas, once two in a row are the same. */
+  const settled = async () => {
+    let last = await canvas.screenshot();
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const shot = await canvas.screenshot();
+      if (shot.equals(last)) return shot;
+      last = shot;
+    }
+  };
+  /** How many pixels of the default Highlight color, orange, the page shows in the canvas. */
+  const outlined = async () => {
+    const shot = decode(await canvas.screenshot());
+    let count = 0;
+    for (let i = 0; i < shot.width * shot.height; i++) {
+      const [r = 0, g = 0, b = 0] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
+      if (r >= 250 && Math.abs(g - 128) <= 6 && b <= 6) count++;
+    }
+    return count;
+  };
+  const before = await translation(body);
+
+  await ui.command(enUS.commands.runToggle({ playing: false })).click();
+  await expect.poll(async () => (await ui.appShown()).mode).toBe("play");
+  await ui.command(enUS.commands.runTogglePause({ paused: false })).click();
+  await expect.poll(ui.appShown).toEqual({ mode: "play", status: "paused" });
+  await ui.tab(enUS.viewport.title).click();
+  await expect
+    .poll(async () => (await playInfo()).windows.find((w) => w.id === "viewport")?.grid?.plane)
+    .toBe("xz");
+  await expect
+    .poll(async () => (await playView()).viewport.slice(2))
+    .toEqual(
+      await canvas.evaluate((c) =>
+        [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
+      ),
+    );
+  const step = await frame();
+
+  // F frames the triangle in the Play World, which stays paused throughout.
+  await ui.treeRow("tri").click();
+  for (let i = 0; i < 6 && (await ui.treeRow("Body").count()) === 0; i++) {
+    await page.keyboard.press("ArrowRight");
+  }
+  await ui.select("Body");
+  const unframed = (await playView()).view;
+  await canvas.focus();
+  await page.keyboard.press("f");
+  await expect.poll(async () => (await playView()).view).not.toEqual(unframed);
+  const view = await playView();
+  let found: { pixel: number[]; entity: number } | undefined;
+  await expect
+    .poll(async () => {
+      found = await triangleIn(playCall, "viewport", view).catch(() => undefined);
+      return found !== undefined;
+    })
+    .toBe(true);
+  const { pixel, entity } = found as { pixel: number[]; entity: number };
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("The Play App's viewport canvas is not shown.");
+  await page.mouse.click(box.x + 2, box.y + 2);
+  await expect.poll(() => ui.selectedTreeRow().count()).toBe(0);
+  await expect.poll(outlined).toBe(0);
+  await page.mouse.click(...(await onPage(canvas, view, pixel)));
+  await expect.poll(ui.selection).toBe("Body");
+  await expect.poll(outlined).toBeGreaterThan(50);
+
+  const picture = await settled();
+  const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
+  const edited = (await playTranslation(entity))[0] as number;
+  await ui.enter(x, String(edited + 0.25));
+  await expect.poll(async () => (await playTranslation(entity))[0]).toBeCloseTo(edited + 0.25, 5);
+  await expect.poll(async () => (await canvas.screenshot()).equals(picture)).toBe(false);
+
+  await canvas.focus();
+  await page.keyboard.press("w");
+  await dragAlongX(canvas, await playView(), entity, playCall);
+  await expect.poll(async () => (await playTranslation(entity))[0]).toBeGreaterThan(edited + 0.26);
+  await ui.menu(enUS.shell.menuEdit, enUS.commands.editUndo);
+  await expect.poll(async () => (await playTranslation(entity))[0]).toBeCloseTo(edited + 0.25, 5);
+  expect(await frame()).toBe(step);
+  expect(await paused()).toBe(true);
+
+  // Paused or running, a click in the Game view is the Game's: the Selection stays.
+  await page.evaluate(() => {
+    const seen: boolean[] = [];
+    Object.assign(window, { prevented: seen });
+    for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "contextmenu"]) {
+      window.addEventListener(type, (e) => seen.push(e.defaultPrevented));
+    }
+  });
+  await ui.tab(enUS.game.title).click();
+  for (const status of ["paused", "running"]) {
+    await expect.poll(ui.appShown).toEqual({ mode: "play", status });
+    for (const button of ["left", "right"] as const) await ui.gameCanvas().click({ button });
+    await nextFrame();
+    await nextFrame();
+    expect(await ui.selection()).toBe("Body");
+    if (status === "paused") {
+      await ui.command(enUS.commands.runTogglePause({ paused: true })).click();
+    }
+  }
+  const prevented = await page.evaluate(
+    () => (window as unknown as { prevented: boolean[] }).prevented,
+  );
+  expect(prevented.length).toBeGreaterThan(0);
+  expect(prevented.every((p) => !p)).toBe(true);
+
+  await ui.command(enUS.commands.runToggle({ playing: true })).click();
+  await expect.poll(async () => (await ui.appShown()).mode).toBe("edit");
+  await expect.poll(() => ui.activeTab(enUS.viewport.title)).toBe(true);
+  expect(await translation(body)).toEqual(before);
 });
 
 test("the split and the cells' camera presets are kept with the Layout and come back on reload", async () => {
