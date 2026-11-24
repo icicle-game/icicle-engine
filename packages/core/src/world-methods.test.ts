@@ -813,7 +813,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
       app.add(ComponentKind, Health);
       app.add(
         AssetSourceKind,
-        memoryAssetSource("game.files", { "crate.scene.json": JSON.stringify(scene) }),
+        memoryAssetSource("game.files", { "crate.iscene": JSON.stringify(scene) }),
       );
     },
   });
@@ -822,7 +822,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.spawn_entity", {
     sceneId: "box",
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
   });
   await app.assets.settled();
   app.step(0);
@@ -834,7 +834,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
       entity: "box-1",
       expect: {
         "icicle.SceneId": "box-1",
-        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" },
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" },
       },
     },
   ]);
@@ -856,7 +856,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
       app.add(ComponentKind, Health);
       app.add(
         AssetSourceKind,
-        memoryAssetSource("game.files", { "crate.scene.json": JSON.stringify(scene) }),
+        memoryAssetSource("game.files", { "crate.iscene": JSON.stringify(scene) }),
       );
     },
   });
@@ -865,7 +865,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.spawn_entity", {
     sceneId: "box",
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
   });
   await app.assets.settled();
   app.step(0);
@@ -878,7 +878,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
       op: "spawn",
       components: {
         "icicle.SceneId": "box",
-        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" },
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" },
       },
     },
   ]);

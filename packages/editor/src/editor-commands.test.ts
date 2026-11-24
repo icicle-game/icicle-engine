@@ -296,7 +296,7 @@ test("a disabled command does not run", async () => {
 
 test("commands reach the World through Inspection Methods alone", async () => {
   const { commands, run, session } = await setUp({
-    pickScene: async () => ({ path: "scenes/a.scene.json" }),
+    pickScene: async () => ({ path: "scenes/a.iscene" }),
   });
   expect(await run("entity.spawn")).toEqual(["world.apply", "world.get_components"]);
   expect(session.inspect.selected()?.sceneId).toBe("Transform-1");
@@ -306,7 +306,7 @@ test("commands reach the World through Inspection Methods alone", async () => {
   expect(await run("edit.redo")).toEqual(["world.apply"]);
   // An untitled Scene asks for a file to save to.
   expect(await run("scene.save")).toEqual(["scene.save", "world.hash"]);
-  expect(session.scene.path()).toBe("scenes/a.scene.json");
+  expect(session.scene.path()).toBe("scenes/a.iscene");
   expect(await run("scene.new")).toEqual(["scene.load", "world.hash"]);
   expect(commands.get("edit.undo").enabled?.()).toBe(false);
 });
@@ -319,12 +319,12 @@ test("Save with no Scene file and no way to pick one is disabled", async () => {
 
 test("a Scene file picked outside the Project is reported, not saved to", async () => {
   const { commands, report, calls } = await setUp({
-    pickScene: async () => ({ outside: "/tmp/a.scene.json" }),
+    pickScene: async () => ({ outside: "/tmp/a.iscene" }),
   });
   calls.length = 0;
   commands.execute("scene.saveAs");
   await vi.waitFor(() =>
-    expect(report).toHaveBeenCalledWith(new Error("/tmp/a.scene.json is outside the Project.")),
+    expect(report).toHaveBeenCalledWith(new Error("/tmp/a.iscene is outside the Project.")),
   );
   expect(calls).toEqual([]);
 });

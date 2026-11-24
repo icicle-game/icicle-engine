@@ -225,8 +225,8 @@ async function write(path: string, text: string) {
 }
 
 test("a page writes files under the Project root through the Relay", async () => {
-  expect(await write("assets/scenes/main.scene.json", "{}")).toEqual({ id: 1 });
-  expect(await readFile(join(root, "assets/scenes/main.scene.json"), "utf8")).toBe("{}");
+  expect(await write("assets/scenes/main.iscene", "{}")).toEqual({ id: 1 });
+  expect(await readFile(join(root, "assets/scenes/main.iscene"), "utf8")).toBe("{}");
 });
 
 test("writes of one file at once through the Relay leave one of them whole, never a mix", async () => {
@@ -250,9 +250,9 @@ async function list(dir: string) {
 }
 
 test("a page lists the files under a directory of the Project root through the Relay", async () => {
-  await write("assets/scenes/main.scene.json", "{}");
+  await write("assets/scenes/main.iscene", "{}");
   await write("assets/a.png", "");
-  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.scene.json"] });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.iscene"] });
   expect(await list("missing")).toEqual({ id: 2, paths: [] });
   await symlink(dir, join(root, "link"));
   for (const path of ["..", dir, "link"]) {

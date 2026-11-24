@@ -102,7 +102,7 @@ ipcMain.handle(
     const options = {
       title: String(text.title),
       defaultPath: project,
-      filters: [{ name: String(text.filter), extensions: ["json"] }],
+      filters: [{ name: String(text.filter), extensions: ["iscene"] }],
     };
     const picked =
       purpose === "open"

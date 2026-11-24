@@ -12,7 +12,7 @@ import { expect, test } from "vitest";
 import type { Material } from "../materials/material.ts";
 import { VrmMaterialsPlugin } from "./vrm-materials.ts";
 
-const skin = "icicle.material:skin.material.json";
+const skin = "icicle.material:skin.imaterial";
 const happy = {
   materialColorBinds: [
     { material: 0, type: "color", targetValue: [0, 0, 0, 1] },
@@ -22,7 +22,7 @@ const happy = {
   ],
 };
 const angry = { materialColorBinds: [{ material: 0, type: "color", targetValue: [1, 1, 1, 1] }] };
-const eyes = "icicle.material:eyes.material.json";
+const eyes = "icicle.material:eyes.imaterial";
 const surprised = {
   textureTransformBinds: [
     { material: 0, scale: [2, 1], offset: [0.5, 0] },
@@ -41,11 +41,11 @@ async function started() {
       nodes: [],
       materials: [skin, eyes],
     }),
-    "skin.material.json": JSON.stringify({
+    "skin.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0.8, 0.6, 1] },
     }),
-    "eyes.material.json": JSON.stringify({
+    "eyes.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@2",
       params: { uvScale: [4, 4], uvOffset: [0.5, 0.5] },
     }),
@@ -68,7 +68,7 @@ const rounded = (v: unknown) => (v as number[]).map((x) => Math.round(x * 1e6) /
 
 test("a VRM root's clone of a Material moves each bound color from the Material's by every Expression's weight, summed", async () => {
   const { app, root, assets } = await started();
-  const clone = `icicle.material:#vrm/${root}/skin.material.json`;
+  const clone = `icicle.material:#vrm/${root}/skin.imaterial`;
   // No Expression moves the skin yet, so nothing is cloned.
   expect(assets.refs()).not.toContain(clone);
 
@@ -95,7 +95,7 @@ test("a VRM root's clone of a Material moves each bound color from the Material'
 
 test("a VRM root's clone of a Material moves its UV scale and offset from the Material's by every Expression's weight, summed", async () => {
   const { app, root, assets } = await started();
-  const clone = (of: string) => `icicle.material:#vrm/${root}/${of}.material.json`;
+  const clone = (of: string) => `icicle.material:#vrm/${root}/${of}.imaterial`;
   const params = (of: string) => (assets.get(assets.load(clone(of))) as Material).params;
   const uv = (of: string) => [rounded(params(of).uvScale), rounded(params(of).uvOffset)];
 
