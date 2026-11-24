@@ -28,6 +28,7 @@ import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import { undoStack } from "./undo-stack.ts";
 import { viewHidingOf } from "./view-hiding.ts";
+import type { ViewMode } from "./viewport.ts";
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
 async function setUp(more: Partial<CommandContext> = {}) {
@@ -82,6 +83,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     },
     axes: state<"world" | "local">("world"),
     stats: state(false),
+    viewMode: state<ViewMode>("lit"),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
@@ -178,7 +180,7 @@ test("each command's title is the message keyed by its id in camelCase, and each
   expect(commands.get("scene.saveAs").title(enUS)).toBe("Save Scene As…");
 });
 
-test("each command id has its command, one per panel shows it, and an id with none does not compile", async () => {
+test("each command id has its command, one per panel shows it, one per View Mode sets it, and an id with none does not compile", async () => {
   const { commands } = await setUp();
   expect(commands.list.map((c) => c.id).sort()).toEqual(
     [
@@ -188,6 +190,14 @@ test("each command id has its command, one per panel shows it, and an id with no
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.mode.lit",
+      "view.mode.unlit",
+      "view.mode.lighting",
+      "view.mode.wireframe",
+      "view.mode.litWireframe",
+      "view.mode.normals",
+      "view.mode.depth",
+      "view.mode.instances",
     ].sort(),
   );
   // @ts-expect-error: no command has this id.

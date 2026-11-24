@@ -6,11 +6,13 @@
 import "./viewport-chrome.css";
 import type { JSX } from "@solidjs/web";
 import { createSignal, Match, Show, Switch } from "solid-js";
+import { viewModeMenu } from "./editor-commands.ts";
 import { fmt, m } from "./i18n/i18n.ts";
-import { CommandButton, type CommandUi } from "./menu.tsx";
-import { Axis3d, Crosshair, Gauge, Pause, Play, X } from "./theme/icons.ts";
+import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import { Axis3d, ChevronDown, Crosshair, Gauge, Pause, Play, X } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button, IconButton } from "./ui/button.tsx";
+import { viewModes, viewModeTitles } from "./viewport.ts";
 import type { ViewportState } from "./viewport-state.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
 
@@ -170,6 +172,54 @@ export function ViewportOverlay(props: {
   );
 }
 
+/** A button showing the View Mode, which opens a menu below it to pick another. */
+function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
+  const [at, setAt] = createSignal<MenuAt>();
+  const lit = () => props.ui.commands.get("view.mode.lit");
+  const mode = () =>
+    viewModes.find((mode) => props.ui.commands.get(`view.mode.${mode}`).checked?.()) ?? "lit";
+  const enabled = () => lit().enabled?.() ?? true;
+  const label = () => m().viewport.viewModeButton({ mode: viewModeTitles[mode()](m()) });
+  const hint = () => {
+    const reason = enabled() ? undefined : lit().disabledReason?.(m());
+    return reason ? m().shell.disabledHint({ hint: label(), reason }) : label();
+  };
+  return (
+    <>
+      <button
+        type="button"
+        class="icicle-button"
+        data-variant="ghost"
+        aria-haspopup="menu"
+        aria-expanded={at() ? "true" : "false"}
+        aria-label={label()}
+        title={hint()}
+        aria-disabled={enabled() ? undefined : "true"}
+        // The focus stays in an open menu, which the click then closes.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          const button = e.currentTarget;
+          const box = button.getBoundingClientRect();
+          setAt(
+            at() || !enabled()
+              ? undefined
+              : { items: viewModeMenu, x: box.left, y: box.bottom, back: button },
+          );
+        }}
+      >
+        {viewModeTitles[mode()](m())}
+        <ChevronDown />
+      </button>
+      <ContextMenu
+        ui={props.ui}
+        label={m().viewport.viewMode}
+        at={at()}
+        onClose={() => setAt(undefined)}
+      />
+    </>
+  );
+}
+
 /**
  * The viewport's actions, in its Dock group's header while it is the group's active panel: tools
  * on the left, display options on the right, the statistics rightmost.
@@ -183,6 +233,7 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
       <CommandButton ui={props.ui} id="view.focusSelection">
         <Crosshair />
       </CommandButton>
+      <ViewModeMenu ui={props.ui} />
       <CommandButton ui={props.ui} id="view.stats">
         <Gauge />
       </CommandButton>
