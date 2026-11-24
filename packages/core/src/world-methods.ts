@@ -241,7 +241,7 @@ type Inverse = (base: number) => WorldOp[];
  * Applies a batch of ops in order, all or nothing, and returns the ops that undo it.
  * `pathOf(i)` is where op `i` sits in the params, for errors.
  */
-function applyOps(
+export function applyOps(
   w: WorldData,
   ops: readonly WorldOp[],
   pathOf: (i: number) => string,
@@ -627,7 +627,7 @@ const opShapes = {
 type OpName = keyof typeof opShapes;
 
 /** One op: picks the op's Schema by its `op`, so errors point into that op. */
-const worldOp: Schema<WorldOp> = (() => {
+export const worldOp: Schema<WorldOp> = (() => {
   const variants = Object.fromEntries(
     Object.entries(opShapes).map(([op, shape]) => [
       op,

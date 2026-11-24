@@ -1,6 +1,7 @@
 import type { App } from "./app.ts";
 import { assetMethods } from "./asset-methods.ts";
 import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
+import { componentSnippetMethods } from "./component-snippet.ts";
 import { pausedOf, RedrawRequest } from "./driver.ts";
 import {
   type AnyMethod,
@@ -57,6 +58,7 @@ export const InspectionPlugin: Plugin = definePlugin({
       unsubscribe,
       ...worldMethods,
       ...sceneMethods,
+      ...componentSnippetMethods,
       ...assetMethods,
     ]) {
       app.add(InspectionMethodKind, m);
