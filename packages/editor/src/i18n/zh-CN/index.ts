@@ -31,6 +31,7 @@
  * | Skeleton / Joint                     | 骨架 / 关节                    |
  * | Rigid body / Collider                | 刚体 / 碰撞体                  |
  * | Animation Clip / Pose Preview        | 动画片段 / 姿势预览            |
+ * | Animation Player / Timeline          | 动画播放器 / 时间轴            |
  * | Statistics                           | 统计（FPS、GPU、CPU 不译）     |
  * | Developer Tools                      | 开发者工具                     |
  *
@@ -48,6 +49,7 @@ import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
 import { shell } from "./shell.ts";
+import { timeline } from "./timeline.ts";
 import { tree } from "./tree.ts";
 import { viewport } from "./viewport.ts";
 
@@ -59,6 +61,7 @@ export const zhCN: Messages = {
   inspector,
   assets,
   console,
+  timeline,
   commands,
   keys,
   keymap,
