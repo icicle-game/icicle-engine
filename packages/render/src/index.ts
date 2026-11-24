@@ -76,6 +76,7 @@ export {
   textureThumbnailer,
 } from "./extract/thumbnails.ts";
 export { ToonFace, ToonLight, ToonPlugin } from "./extract/toon-plugin.ts";
+export { type ViewMode, ViewModePlugin, viewModes } from "./extract/view-mode.ts";
 export {
   type Bounds,
   type ViewInfo,
