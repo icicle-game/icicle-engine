@@ -1,11 +1,12 @@
 /**
  * `pnpm package:editor [--platform linux|win32|all] [--rev HEAD] [--version <v>]`: builds the
- * Editor's artifacts in dist/editor/ from Electron's official prebuilt, with no asar. `resources/app/` holds
- * the engine packages' sources as committed at `--rev` (uncommitted changes stay out) under
- * `packages/`, where Node strips their types, and their third-party production dependencies in a
- * hoisted `node_modules/` with no links, so that a ZIP can hold it too. On Linux `icicle-editor` is
- * a static launcher that starts Electron without Chromium's sandbox; on Windows `icicle-editor.exe`
- * is Electron itself, renamed, with the Editor's icon and version information.
+ * Editor's artifacts (both by default) in dist/editor/ from Electron's official prebuilt, with no
+ * asar. `resources/app/` holds the engine packages' sources as committed at `--rev` (uncommitted
+ * changes stay out) under `packages/`, where Node strips their types, and their third-party
+ * production dependencies in a hoisted `node_modules/` with no links, so that a ZIP can hold it
+ * too. On Linux `icicle-editor` is a static launcher that starts Electron without Chromium's
+ * sandbox; on Windows `icicle-editor.exe` is Electron itself, renamed, with the Editor's icon and
+ * version information.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -397,7 +398,7 @@ const platformChoices: Record<string, Platform[]> = {
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
-      platform: { type: "string", default: "linux" },
+      platform: { type: "string", default: "all" },
       rev: { type: "string", default: "HEAD" },
       version: { type: "string" },
     },
