@@ -1,5 +1,14 @@
+import { readFileSync } from "node:fs";
+import { NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { expect, test } from "vitest";
-import { buildHostProblems, bundledPackages, nativeProblems } from "./package-editor.ts";
+import {
+  buildHostProblems,
+  bundledPackages,
+  nativeProblems,
+  stampExe,
+  windowsFileVersion,
+  zipProblems,
+} from "./package-editor.ts";
 
 /** The first bytes of a 64-bit little-endian ELF file for `machine` (0x3e: x86-64, 0xb7: arm64). */
 function elf(machine: number): Uint8Array {
@@ -118,6 +127,7 @@ test("every missing build tool is listed, not only the first", () => {
     "unzip is not on PATH",
     "tar is not on PATH",
     "xz is not on PATH",
+    "zip is not on PATH",
     "cc has no static glibc (libc6-dev)",
   ]);
 });
@@ -129,5 +139,89 @@ test("the build machine must be Linux x86-64", () => {
   ]);
   expect(buildHostProblems({ ...linuxHost, platform: "win32", onPath })).toEqual([
     "the build machine is win32-x64, not Linux x86-64",
+  ]);
+});
+
+test("the Windows file version is the version's first three numbers and a zero", () => {
+  expect(windowsFileVersion("0.5.0")).toBe("0.5.0.0");
+  expect(windowsFileVersion("1.12.3-14-gabc1234")).toBe("1.12.3.0");
+  expect(windowsFileVersion("2.0.0-rc.1")).toBe("2.0.0.0");
+});
+
+test("a version Windows cannot hold becomes 0.0.0.0", () => {
+  expect(windowsFileVersion("abc1234")).toBe("0.0.0.0");
+  expect(windowsFileVersion("1.2")).toBe("0.0.0.0");
+  expect(windowsFileVersion("70000.0.0")).toBe("0.0.0.0");
+});
+
+/** A PE32+ exe whose version information names Electron, as Electron's own does. */
+function electronLike(): ArrayBuffer {
+  const exe = NtExecutable.createEmpty(false, false);
+  const resources = NtExecutableResource.from(exe);
+  const strings = {
+    CompanyName: "GitHub, Inc.",
+    FileDescription: "Electron",
+    OriginalFilename: "electron.exe",
+    SquirrelAwareVersion: "1",
+  };
+  Resource.VersionInfo.create({
+    lang: 1033,
+    fixedInfo: {},
+    strings: [{ lang: 1033, codepage: 1200, values: strings }],
+  }).outputToResourceEntries(resources.entries);
+  resources.outputResource(exe);
+  return exe.generate();
+}
+
+test("the stamped exe names the Editor, its version and its icon, and not Electron", () => {
+  const icon = readFileSync(new URL("../assets/icon.ico", import.meta.url));
+  const exe = NtExecutable.from(stampExe(electronLike(), "0.5.0-3-gabc1234", icon));
+  const entries = NtExecutableResource.from(exe).entries;
+  const [info] = Resource.VersionInfo.fromEntries(entries);
+  expect(info?.getAllLanguagesForStringValues()).toEqual([{ lang: 1033, codepage: 1200 }]);
+  expect(info?.getStringValues({ lang: 1033, codepage: 1200 })).toEqual({
+    ProductName: "icicle editor",
+    FileDescription: "icicle editor",
+    InternalName: "icicle-editor",
+    OriginalFilename: "icicle-editor.exe",
+    FileVersion: "0.5.0.0",
+    ProductVersion: "0.5.0-3-gabc1234",
+  });
+  expect(info?.fixedInfo).toMatchObject({
+    fileVersionMS: 5,
+    fileVersionLS: 0,
+    productVersionMS: 5,
+    productVersionLS: 0,
+  });
+  const groups = Resource.IconGroupEntry.fromEntries(entries);
+  expect(groups.map((g) => g.icons.map((i) => i.width || 256))).toEqual([[16, 32, 48, 256]]);
+});
+
+test("a stamped Electron exe keeps one icon group: the Editor's replaces Electron's", () => {
+  const icon = readFileSync(new URL("../assets/icon.ico", import.meta.url));
+  const blank = new Uint8Array(NtExecutable.createEmpty(false, false).generate());
+  const twice = stampExe(stampExe(blank, "1.0.0", icon), "1.0.1", icon);
+  const entries = NtExecutableResource.from(NtExecutable.from(twice)).entries;
+  expect(Resource.IconGroupEntry.fromEntries(entries)).toHaveLength(1);
+  expect(Resource.VersionInfo.fromEntries(entries)).toHaveLength(1);
+});
+
+const app = "icicle-editor-0.5.0-win-x64/resources/app";
+const main = "packages/editor-electron/src/electron-main.ts";
+
+test("a zip with one top directory whose app's main is in it has no problems", () => {
+  const entries = ["icicle-editor-0.5.0-win-x64/", `${app}/package.json`, `${app}/${main}`];
+  expect(zipProblems(entries, "icicle-editor-0.5.0-win-x64", { main })).toEqual([]);
+});
+
+test("entries outside the top directory and a main the zip lacks are named", () => {
+  const entries = ["icicle-editor-0.5.0-win-x64/", "stray.txt", "other/a", `${app}/package.json`];
+  expect(zipProblems(entries, "icicle-editor-0.5.0-win-x64", { main })).toEqual([
+    "stray.txt is outside icicle-editor-0.5.0-win-x64/",
+    "other/a is outside icicle-editor-0.5.0-win-x64/",
+    `resources/app/package.json names main ${main}, which the zip lacks`,
+  ]);
+  expect(zipProblems([], "icicle-editor-0.5.0-win-x64", {})).toEqual([
+    "resources/app/package.json names no main",
   ]);
 });

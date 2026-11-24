@@ -23,6 +23,7 @@
     "electron": "catalog:",
     "fast-png": "catalog:",
     "playwright": "catalog:",
+    "resedit": "catalog:",
     "vitest": "catalog:"
   }
 }
