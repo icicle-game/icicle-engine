@@ -25,8 +25,9 @@ export interface PanelDef {
   readonly minHeight: number;
   /**
    * Where it opens, in the default Layout and when opened again: beside, or among the tabs of,
-   * the first of `near` that is open, the viewport when none is; on the Dock's own edge with no
-   * `near`. `size` is its width or height across that split, in CSS px.
+   * the first of `near` that is open, the viewport when none is, though never among the
+   * viewport's tabs: below it instead. On the Dock's own edge with no `near`. `size` is its width
+   * or height across that split, in CSS px.
    */
   readonly home: {
     readonly near: readonly PanelId[];
@@ -38,12 +39,14 @@ export interface PanelDef {
 }
 
 /**
- * The Editor's panels with their views, in the order the default Layout adds them: entities left
- * of the viewport and assets under both, the inspector the Dock's whole height on the right.
+ * The Editor's panels with their views and header actions, in the order the default Layout adds
+ * them: entities left of the viewport and assets under both with the console among their tabs,
+ * the inspector the Dock's whole height on the right.
  */
 export function editorPanels(
-  views: Readonly<Record<"tree" | "viewport" | "inspector" | "assets", () => JSX.Element>> & {
+  views: Readonly<Record<PanelId, () => JSX.Element>> & {
     readonly viewportActions?: () => JSX.Element;
+    readonly consoleActions?: () => JSX.Element;
   },
 ): PanelDef[] {
   return [
@@ -87,6 +90,17 @@ export function editorPanels(
       minWidth: 260,
       minHeight: 96,
       home: { near: [], direction: "right", size: 320 },
+      defaultOpen: true,
+    },
+    {
+      id: "console",
+      title: (msg) => msg.console.title,
+      view: views.console,
+      actions: views.consoleActions,
+      closable: true,
+      minWidth: 160,
+      minHeight: 120,
+      home: { near: ["assets"], direction: "within", size: 220 },
       defaultOpen: true,
     },
   ];

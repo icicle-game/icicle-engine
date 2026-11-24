@@ -17,6 +17,8 @@ import {
 import { appSessions, type Connect } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { CommandPalette } from "./command-palette.tsx";
+import { consoleLog } from "./console-log.ts";
+import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
 import { createEditorCommands } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
@@ -162,9 +164,13 @@ export function startEditor(
   /** Why the Project did not open; none while it opens or once it has. */
   const openError = state<string | undefined>(undefined);
   const problem = state("");
-  const report = (e: Error) => problem.set(e.message);
+  const log = consoleLog();
+  const report = (e: Error) => {
+    problem.set(e.message);
+    log.push({ level: "error", source: "editor", message: e.message });
+  };
   const recovering = state(false);
-  const apps = appSessions(connect, report);
+  const apps = appSessions(connect, report, log);
   // Holds the Apps' canvases. Neither Solid nor the Dock ever makes it again: the viewport panel
   // only shows it, and a canvas the Host has handed to an App cannot be made again.
   const frames = root.ownerDocument.createElement("div");
@@ -188,8 +194,7 @@ export function startEditor(
     },
     axes,
     viewport: () => viewport,
-    // shortcut: no Console yet, so nothing to clear; give it the Console's entries once there is one.
-    console: { entries: () => [], clear: () => {} },
+    console: log,
     palette: { open: () => paletteOpen.set(true) },
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
@@ -295,6 +300,8 @@ export function startEditor(
           {(s) => <AssetsPanel session={s} />}
         </Show>
       ),
+      console: () => <ConsolePanel log={log} />,
+      consoleActions: () => <ConsoleActions log={log} />,
     });
     return (
       <div
@@ -368,6 +375,7 @@ export function startEditor(
           <span role="alert" translate="no">
             {problem.get()}
           </span>
+          <ConsoleCounts log={log} onOpen={showConsole} />
         </footer>
       </div>
     );
@@ -402,7 +410,10 @@ export function startEditor(
     dock = created;
     runWithOwner(owner as Owner, () => onCleanup(() => created.dispose()));
     recovering.set(await apps.open({ path: scene, recover }));
-  })().catch((e: Error) => openError.set(e.message));
+  })().catch((e: Error) => {
+    openError.set(e.message);
+    log.push({ level: "error", source: "editor", message: e.message });
+  });
   return {
     canvas(appId) {
       // Left by an earlier App of that appId, now gone.

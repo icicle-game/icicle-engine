@@ -1267,12 +1267,15 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   await expect.poll(presenting).toBe(true);
 });
 
-test("when the changed Game throws, the old Edit App runs on and the viewport shows the error", async () => {
+test("when the changed Game throws, the old Edit App runs on and the viewport and the Console show the error", async () => {
   const { generation } = await editApp();
   const error = ui.appError();
 
   await writeVersion('export const version = 0;\nthrow new Error("broken build");\n');
   await expect.poll(() => error.textContent()).toContain("broken build");
+  await ui.errorCount().click();
+  await expect.poll(() => ui.consoleMessage("broken build").count()).toBeGreaterThan(0);
+  await ui.tab("Assets").click();
   expect(await editApp()).toMatchObject({ generation, status: "running" });
   expect(await relayCall(editRpc, "fixture.version")).toBe(2);
   expect(await presenting()).toBe(true);

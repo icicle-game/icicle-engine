@@ -6,6 +6,7 @@
  */
 import { assets } from "./assets.ts";
 import { commands } from "./commands.ts";
+import { console } from "./console.ts";
 import { dock } from "./dock.ts";
 import { inspector } from "./inspector.ts";
 import { keys } from "./keys.ts";
@@ -20,8 +21,9 @@ export const enUS: {
   viewport: typeof viewport;
   inspector: typeof inspector;
   assets: typeof assets;
+  console: typeof console;
   commands: typeof commands;
   keys: typeof keys;
-} = { shell, dock, tree, viewport, inspector, assets, commands, keys };
+} = { shell, dock, tree, viewport, inspector, assets, console, commands, keys };
 
 export type Messages = typeof enUS;

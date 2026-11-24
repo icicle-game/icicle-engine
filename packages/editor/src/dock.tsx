@@ -73,6 +73,10 @@ const sides = {
   right: "right",
 } as const satisfies Record<PanelDef["home"]["direction"], Position>;
 
+/** Where `panel` goes beside `reference`: never among the viewport's tabs, below it instead. */
+const homeSide = (panel: PanelDef, reference: string | undefined) =>
+  reference === "viewport" && panel.home.direction === "within" ? "below" : panel.home.direction;
+
 const positions: Readonly<Record<Position, (msg: Messages) => string>> = {
   top: (msg) => msg.dock.a11yTop,
   bottom: (msg) => msg.dock.a11yBottom,
@@ -103,13 +107,13 @@ export async function createDock(
   };
   /** Back into the grid from floating, where the panel goes by default. */
   const dockBack = (panel: IDockviewPanel) => {
-    const { near, direction } = def(panel.id).home;
-    const reference = [...near, "viewport"]
+    const home = def(panel.id);
+    const reference = [...home.home.near, "viewport"]
       .map((id) => api.getPanel(id))
       .find((p) => p && p !== panel && inGrid(p.group));
     const group = reference?.group ?? api.groups.find(inGrid);
     if (!group) return;
-    panel.api.moveTo({ group, position: sides[direction] });
+    panel.api.moveTo({ group, position: sides[homeSide(home, reference?.id)] });
   };
 
   const api = createDockview(element, {
@@ -198,6 +202,7 @@ export async function createDock(
             const [docked, setDocked] = createSignal(inGrid(group));
             const [active, setActive] = createSignal(group.activePanel?.id);
             const subscriptions = [
+              group.api.onDidActivePanelChange((e) => setActive(e.panel?.id)),
               params.containerApi.onDidMaximizedGroupChange(() =>
                 setMaximized(group.api.isMaximized()),
               ),
@@ -260,9 +265,10 @@ export async function createDock(
 
   /** Opens the panel where it goes by default. */
   const add = (panel: PanelDef) => {
-    const { near, direction, size } = panel.home;
+    const { near, size } = panel.home;
     const reference =
       near.find((id) => api.getPanel(id)) ?? (near.length > 0 ? "viewport" : undefined);
+    const direction = homeSide(panel, reference);
     const across = direction === "left" || direction === "right" ? "initialWidth" : "initialHeight";
     api.addPanel({
       id: panel.id,
