@@ -609,6 +609,10 @@ test("while Play is paused, the viewport picks and outlines what it shows, and a
   await expect.poll(async () => (await ui.appShown()).mode).toBe("edit");
   await expect.poll(() => ui.activeTab(enUS.viewport.title)).toBe(true);
   expect(await translation(body)).toEqual(before);
+  // Saved so, for the reload that follows.
+  await expect
+    .poll(async () => (await readFile(layoutFile, "utf8")).includes('"activeView": "viewport"'))
+    .toBe(true);
 });
 
 test("the split and the cells' camera presets are kept with the Layout and come back on reload", async () => {
