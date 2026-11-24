@@ -1,10 +1,18 @@
-import { signal } from "@preact/signals";
+import { createSignal, getObserver } from "solid-js";
 
 /**
  * State the Editor's logic writes and reads back at once; reads in a reactive scope track it.
  *
- * Logic modules keep their observable state in `state()` alone and write derived values as plain
- * functions, so a read right after a write, or a read-modify-write, always sees the latest value.
+ * Rules for the Editor's logic modules (`.ts`, no JSX):
+ * - Observable state is `state()` alone, and derived values are plain functions, never memos: a
+ *   memo holds the value of the last flush, so a read right after a write would see the old one.
+ *   A read right after a write, or a read-modify-write, always sees the latest value.
+ * - Logic methods are called from event handlers, effects' apply functions, after an `await`, or
+ *   outside any owner: a write in a component body or a memo's compute throws. Factories give
+ *   initial values to `state(initial)` and never `set` while they construct.
+ * - A component's own UI state (open or closed, hover, a draft in an input) uses `createSignal`;
+ *   only what the logic reads back is `state()`.
+ * - No async memos or transitions: they rely on committed values, and `state()` reads the latest.
  */
 export interface State<T> {
   readonly get: () => T;
@@ -13,17 +21,17 @@ export interface State<T> {
 
 export function state<T>(initial: T): State<T> {
   let now = initial;
-  const version = signal(0);
+  const [version, bump] = createSignal(0);
   return {
     get: () => {
-      void version.value;
+      // Logic reads its state where nothing tracks, an effect's apply among them, on purpose.
+      if (getObserver()) version();
       return now;
     },
     set(value) {
       if (Object.is(value, now)) return;
       now = value;
-      // `peek`, so a set inside an effect does not subscribe that effect to its own write.
-      version.value = version.peek() + 1;
+      bump((v) => v + 1);
     },
   };
 }

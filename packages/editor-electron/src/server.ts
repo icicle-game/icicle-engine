@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
+import solid from "@solidjs/vite-plugin";
 import {
   createServer,
   normalizePath,
@@ -14,10 +15,17 @@ import {
 export const editorPath = "/__icicle/editor/";
 
 const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
+const editorSrc = normalizePath(
+  dirname(fileURLToPath(import.meta.resolve("@icicle-engine/editor"))),
+);
 
-/** Serves the Editor page at `/__icicle/editor/` from this package, next to the Project's own files. */
-export function editorPage(): Plugin {
-  return {
+/**
+ * Serves the Editor page at `/__icicle/editor/` from this package, next to the Project's own files,
+ * with the Editor's TSX compiled by Solid; the Game's modules and the Project's pages are left as
+ * they are.
+ */
+export function editorPage(): Plugin[] {
+  const page: Plugin = {
     name: "icicle-editor",
     config: (config) => ({
       // The page's modules live in this package, which may sit outside the Project's workspace.
@@ -55,6 +63,11 @@ export function editorPage(): Plugin {
       });
     },
   };
+  return [
+    page,
+    // Performance tracks would go into every page the server serves, the Project's too.
+    ...solid({ include: [`${editorSrc}/**/*.tsx`], performanceTracks: false, refresh: false }),
+  ];
 }
 
 /** Starts a dev server on the Project directory that serves the Editor page; local clients only. */

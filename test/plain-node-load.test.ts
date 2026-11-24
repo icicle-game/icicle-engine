@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
 const packagesDir = fileURLToPath(new URL("../packages", import.meta.url));
-// The Editor's UI is TSX that only the dev server loads; no Headless run or Task Pool Worker imports it.
+// The Editor's TSX needs the Solid compiler, and under Node its logic modules get solid-js's server
+// build, which has no reactivity. Only the dev server loads the Editor; no Headless run or Task Pool
+// Worker does.
 const browserOnly = ["@icicle-engine/editor"];
 const packages = readdirSync(packagesDir)
   .map((dir) => {

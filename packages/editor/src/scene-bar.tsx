@@ -1,6 +1,7 @@
-import type { Signal } from "@preact/signals";
-import type { JSX } from "preact";
+import type { JSX } from "@solidjs/web";
+import { Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
+import type { State } from "./state.ts";
 
 /** Asks the user for a Scene file's Project path, to open or to save to; none if cancelled. */
 export type PickScene = (purpose: "open" | "save") => Promise<string | undefined>;
@@ -9,16 +10,14 @@ export type PickScene = (purpose: "open" | "save") => Promise<string | undefined
  * The toolbar's Scene file and Undo Group commands, and the questions they wait on: a conflict
  * met by an undo or redo, and whether to keep the World recovered after the Editor crashed.
  */
-export function SceneBar({
-  session: { undo, scene, preview, report },
-  pickScene,
-  recovering,
-}: {
+export function SceneBar(props: {
   session: Session;
   /** Without it, there is no opening another file or saving to a new one. */
   pickScene: PickScene | undefined;
-  recovering: Signal<boolean>;
+  recovering: State<boolean>;
 }): JSX.Element {
+  const { session, pickScene, recovering } = props;
+  const { undo, scene, preview, report } = session;
   /** Runs `action` on a click, showing what went wrong. */
   const run = (action: () => Promise<void>) => () => action().catch(report);
   /** Replaces the World, which leaves nothing to undo and ends the Pose Preview. */
@@ -31,7 +30,7 @@ export function SceneBar({
     const path = await pickScene?.(purpose);
     if (path !== undefined) await then(path);
   };
-  const name = scene.path()?.split("/").pop() ?? "untitled";
+  const name = () => scene.path()?.split("/").pop() ?? "untitled";
   return (
     <header>
       <button type="button" onClick={run(() => replace(scene.create))}>
@@ -51,7 +50,7 @@ export function SceneBar({
         Save As…
       </button>
       <span data-unsaved={String(scene.unsaved())}>
-        {name}
+        {name()}
         {scene.unsaved() && " •"}
       </span>
       <button type="button" disabled={!undo.undoable()} onClick={run(undo.undo)}>
@@ -60,32 +59,29 @@ export function SceneBar({
       <button type="button" disabled={!undo.redoable()} onClick={run(undo.redo)}>
         Redo
       </button>
-      {undo.conflict() && (
-        <span role="alertdialog">
-          {undo.conflict()}
-          <button type="button" onClick={run(() => undo.resolve("force"))}>
-            Force
-          </button>
-          <button type="button" onClick={run(() => undo.resolve("discard"))}>
-            Discard
-          </button>
-        </span>
-      )}
-      {recovering.value && (
+      <Show when={undo.conflict()}>
+        {(conflict) => (
+          <span role="alertdialog">
+            {conflict()}
+            <button type="button" onClick={run(() => undo.resolve("force"))}>
+              Force
+            </button>
+            <button type="button" onClick={run(() => undo.resolve("discard"))}>
+              Discard
+            </button>
+          </span>
+        )}
+      </Show>
+      <Show when={recovering.get()}>
         <span role="alertdialog">
           The Editor closed unexpectedly; this is the World it had.
-          <button
-            type="button"
-            onClick={() => {
-              recovering.value = false;
-            }}
-          >
+          <button type="button" onClick={() => recovering.set(false)}>
             Keep
           </button>
           <button
             type="button"
             onClick={run(() => {
-              recovering.value = false;
+              recovering.set(false);
               const path = scene.path();
               return replace(() => (path === undefined ? scene.create() : scene.open(path)));
             })}
@@ -93,7 +89,7 @@ export function SceneBar({
             Revert to File
           </button>
         </span>
-      )}
+      </Show>
     </header>
   );
 }

@@ -1,6 +1,6 @@
 import type { JsonObject } from "@icicle-engine/core/protocol-client";
-import type { JSX } from "preact";
-import { useEffect, useMemo } from "preact/hooks";
+import type { JSX } from "@solidjs/web";
+import { type Accessor, createMemo, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
 import type { TreeEntity } from "./entity-tree.ts";
@@ -18,60 +18,55 @@ const css = `
 `;
 
 const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
+const noFolder: Folder = { folders: new Map(), files: [] };
 
 /** The Project's source files, and the import of the selected one with its Import Settings. */
-export function AssetsPanel({ session }: { session: Session }): JSX.Element {
-  const { assets: browser, subscribe, report } = session;
+export function AssetsPanel(props: { session: Session }): JSX.Element {
+  const { assets: browser, subscribe, report } = props.session;
   // Only the rows in view draw Thumbnails, so a large Project keeps few Assets resident.
-  const rows = useMemo(
-    () =>
-      new IntersectionObserver((entries) => {
-        for (const { target, isIntersecting } of entries) {
-          void browser.view((target as HTMLElement).dataset.path as string, isIntersecting);
-        }
-      }),
-    [browser],
-  );
-  useEffect(() => () => rows.disconnect(), [rows]);
-  useEffect(() => {
+  const rows = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      void browser.view((target as HTMLElement).dataset.path as string, isIntersecting);
+    }
+  });
+  onCleanup(() => rows.disconnect());
+  onSettled(() => {
     browser.load().catch(report);
     subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
-  }, [browser, subscribe, report]);
-  const selected = browser.selected();
-  const thumbnails = browser.thumbnails();
+  });
+  const tree = createMemo(() => folderTree(browser.paths()));
 
-  const folder = ({ folders, files }: Folder): JSX.Element => (
+  const folder = (f: Accessor<Folder>): JSX.Element => (
     <ul>
-      {[...folders].map(([name, sub]) => (
-        <li key={name}>
-          {name}/{folder(sub)}
-        </li>
-      ))}
-      {files.map((path) => (
-        <li
-          key={path}
-          data-path={path}
-          ref={(row) => {
-            if (row) rows.observe(row);
-          }}
-        >
-          <button
-            type="button"
-            draggable
-            aria-current={path === selected}
-            onClick={() => browser.select(path).catch(report)}
-            onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
-          >
-            {thumbnails.has(path) ? (
-              <img data-thumbnail src={thumbnails.get(path)} alt="" />
-            ) : (
-              // Holds the place, so rows keep their height as Thumbnails come and go.
-              <span data-thumbnail />
-            )}
-            {path.slice(path.lastIndexOf("/") + 1)}
-          </button>
-        </li>
-      ))}
+      <For each={[...f().folders.keys()]}>
+        {(name) => (
+          <li>
+            {name}/{folder(() => f().folders.get(name) ?? noFolder)}
+          </li>
+        )}
+      </For>
+      <For each={f().files}>
+        {(path) => (
+          <li data-path={path} ref={(row) => rows.observe(row)}>
+            <button
+              type="button"
+              draggable="true"
+              aria-current={path === browser.selected() ? "true" : "false"}
+              onClick={() => browser.select(path).catch(report)}
+              onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
+            >
+              <Show
+                when={browser.thumbnails().get(path)}
+                // Holds the place, so rows keep their height as Thumbnails come and go.
+                fallback={<span data-thumbnail />}
+              >
+                {(src) => <img data-thumbnail src={src()} alt="" />}
+              </Show>
+              {path.slice(path.lastIndexOf("/") + 1)}
+            </button>
+          </li>
+        )}
+      </For>
     </ul>
   );
 
@@ -88,61 +83,82 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
           ↻
         </button>
       </header>
-      <div data-files>{folder(folderTree(browser.paths()))}</div>
-      <div>{selected !== undefined && <Details browser={browser} report={report} />}</div>
+      <div data-files>{folder(tree)}</div>
+      <div>
+        <Show when={browser.selected() !== undefined}>
+          <Details browser={browser} report={report} />
+        </Show>
+      </div>
     </>
   );
 }
 
-function Details({ browser, report }: { browser: AssetBrowser; report: Session["report"] }) {
-  const importer = browser.importer();
-  const file = browser.file();
-  const rows: [string, string | undefined][] = [
-    ["File", browser.selected()],
-    ["Importer", file?.importer],
-    ["Error", file?.error],
-    ["Reads", file?.dependencies?.join(", ")],
-    ["Warnings", file?.warnings?.join("; ")],
+function Details(props: { browser: AssetBrowser; report: Session["report"] }): JSX.Element {
+  const { browser, report } = props;
+  const rows: [string, () => string | undefined][] = [
+    ["File", browser.selected],
+    ["Importer", () => browser.file()?.importer],
+    ["Error", () => browser.file()?.error],
+    ["Reads", () => browser.file()?.dependencies?.join(", ")],
+    ["Warnings", () => browser.file()?.warnings?.join("; ")],
   ];
-  const settings = (file?.settings ?? importer?.defaults ?? {}) as JsonObject;
   return (
     <>
       <dl>
-        {rows.map(
-          ([term, value]) =>
-            value && [<dt key={`${term}:`}>{term}</dt>, <dd key={term}>{value}</dd>],
-        )}
+        {rows.map(([term, value]) => (
+          <Show when={value()}>
+            {(value) => (
+              <>
+                <dt>{term}</dt>
+                <dd>{value()}</dd>
+              </>
+            )}
+          </Show>
+        ))}
       </dl>
-      {file && file.assets.length > 0 && (
+      <Show when={(browser.file()?.assets.length ?? 0) > 0}>
         <ul data-assets aria-label="Assets of the file">
-          {file.assets.map(({ path, kind, state }) => (
-            <li key={`${kind}:${path}`} data-asset={path}>
-              <button
-                type="button"
-                draggable
-                onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
-              >
-                {path.includes("#") ? path.slice(path.indexOf("#")) : path}
-              </button>{" "}
-              <code>{kind}</code> <span data-state>{state}</span>
-            </li>
-          ))}
+          <For each={browser.file()?.assets} keyed={({ kind, path }) => `${kind}:${path}`}>
+            {(asset) => (
+              <li data-asset={asset().path}>
+                <button
+                  type="button"
+                  draggable="true"
+                  onDragStart={(event) => event.dataTransfer?.setData(assetPathType, asset().path)}
+                >
+                  {asset().path.includes("#")
+                    ? asset().path.slice(asset().path.indexOf("#"))
+                    : asset().path}
+                </button>{" "}
+                <code>{asset().kind}</code> <span data-state>{asset().state}</span>
+              </li>
+            )}
+          </For>
         </ul>
-      )}
-      {importer && file && (
-        <fieldset data-settings>
-          <legend>Import Settings</legend>
-          <Field
-            label=""
-            // Import Settings never refer to Entities.
-            entities={noEntities}
-            editor={fieldEditor(importer.settings)}
-            value={settings}
-            // Only what changed, so an edit not yet read back is not written over.
-            commit={(v) => browser.configure(fieldPatch(settings, v) as JsonObject).catch(report)}
-          />
-        </fieldset>
-      )}
+      </Show>
+      {/* Made afresh for another Importer, whose settings take another form. */}
+      <Show when={browser.file() && browser.importer()} keyed>
+        {(importer) => {
+          const settings = () =>
+            (browser.file()?.settings ?? importer.defaults ?? {}) as JsonObject;
+          return (
+            <fieldset data-settings>
+              <legend>Import Settings</legend>
+              <Field
+                label=""
+                // Import Settings never refer to Entities.
+                entities={noEntities}
+                editor={fieldEditor(importer.settings)}
+                value={settings()}
+                // Only what changed, so an edit not yet read back is not written over.
+                commit={(v) =>
+                  browser.configure(fieldPatch(settings(), v) as JsonObject).catch(report)
+                }
+              />
+            </fieldset>
+          );
+        }}
+      </Show>
     </>
   );
 }

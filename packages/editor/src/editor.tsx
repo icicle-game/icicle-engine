@@ -1,13 +1,14 @@
 /** The Editor: a client of the Inspection Protocol like any agent, with a window onto the Project. */
 
-import { computed, effect, type Signal, signal, untracked } from "@preact/signals";
-import { type JSX, render } from "preact";
-import { type AppSessions, appSessions, type Connect, type Session } from "./app-sessions.ts";
+import { type JSX, render } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, Errored, Show } from "solid-js";
+import { appSessions, type Connect } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import type { EditorCamera } from "./editor-camera.ts";
 import { InspectorPanel, TreePanel } from "./panels.tsx";
 import { RunControls } from "./run-controls.tsx";
 import { type PickScene, SceneBar } from "./scene-bar.tsx";
+import { state } from "./state.ts";
 import { controlViewport, type GizmoAxes } from "./viewport.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
@@ -79,56 +80,123 @@ export function startEditor(
   root: HTMLElement,
   { connect, pickScene, scene, recover = false, sceneChanged }: EditorOptions,
 ): Viewport {
-  const status = signal("opening…");
-  const problem = signal("");
-  const report = (e: Error) => {
-    problem.value = e.message;
-  };
-  const recovering = signal(false);
-  const axes = signal<GizmoAxes>("world");
+  const status = state("opening…");
+  const problem = state("");
+  const report = (e: Error) => problem.set(e.message);
+  const recovering = state(false);
   const apps = appSessions(connect, report);
+
+  function Editor(): JSX.Element {
+    const [axes, setAxes] = createSignal<GizmoAxes>("world");
+    const error = (e: unknown) => report(e as Error);
+    // Changes only when the Edit App's Session does, not with every other App's.
+    const edit = createMemo(apps.edit);
+    const session = createMemo(apps.session);
+    const shown = createMemo(() => apps.apps().find((a) => a.appId === apps.shown()));
+    createEffect(
+      () => {
+        const scene = edit()?.scene;
+        return scene && { path: scene.path() };
+      },
+      {
+        effect: (opened) => {
+          if (opened) sceneChanged?.(opened.path);
+        },
+        error,
+      },
+    );
+    // The viewport shows the canvas of the App shown; a rebuild replaces an App's canvas by a copy.
+    createEffect(() => [apps.apps(), apps.shown()] as const, {
+      effect: ([listed, shown]) => {
+        for (const canvas of root.querySelectorAll<HTMLCanvasElement>("[data-app]")) {
+          canvas.hidden = canvas.dataset.app !== shown || !listed.some((a) => a.appId === shown);
+        }
+      },
+      error,
+    });
+    // The Edit App's viewport, set up again on each of its builds: the old App took its render-side
+    // state (editor camera, Highlight, Gizmo, window size) with it, and its canvas is a new copy.
+    // What a build's viewport watches stops when the next one is set up.
+    let camera: () => EditorCamera | undefined = () => undefined;
+    createMemo(() => {
+      const session = edit();
+      const canvas = root.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
+      if (!session || !canvas) return;
+      camera = controlViewport(session, canvas, axes, camera());
+    });
+    return (
+      <div class="icicle-editor">
+        <style>{css}</style>
+        <div data-panel="toolbar" style={{ "grid-area": "toolbar" }}>
+          <Show when={session()} keyed>
+            {(s) => <SceneBar session={s} pickScene={pickScene} recovering={recovering} />}
+          </Show>
+          <select
+            aria-label="Gizmo axes"
+            value={axes()}
+            onChange={(e) => setAxes(e.currentTarget.value as GizmoAxes)}
+          >
+            <option value="world">World axes</option>
+            <option value="local">Local axes</option>
+          </select>
+          <RunControls apps={apps} report={report} />
+        </div>
+        <section data-panel="tree" style={{ "grid-area": "tree" }}>
+          <Show when={session()} keyed fallback={<h2>Entities</h2>}>
+            {(s) => <TreePanel session={s} />}
+          </Show>
+        </section>
+        <div data-panel="viewport" style={{ "grid-area": "viewport" }}>
+          {/* Holds the Apps' canvases, which Solid leaves alone. */}
+          <div class="frames" />
+          {/* A failed rebuild's, or the Game's own at run time; a good rebuild clears it. */}
+          <Show when={shown()?.lastError !== undefined}>
+            <pre role="alert">
+              The {shown()?.appId} App's last error:{"\n"}
+              {shown()?.lastError}
+            </pre>
+          </Show>
+        </div>
+        <section data-panel="inspector" style={{ "grid-area": "inspector" }}>
+          <Show when={session()} keyed fallback={<h2>Inspector</h2>}>
+            {(s) => <InspectorPanel session={s} />}
+          </Show>
+        </section>
+        <section data-panel="assets" style={{ "grid-area": "assets" }}>
+          <Show when={session()} keyed fallback={<h2>Assets</h2>}>
+            {(s) => <AssetsPanel session={s} />}
+          </Show>
+        </section>
+        <footer
+          data-panel="status"
+          data-app-mode={shown()?.mode}
+          data-app-status={shown()?.status}
+          style={{ "grid-area": "status" }}
+        >
+          {shown() ? `${shown()?.mode} · ${shown()?.status}` : status.get()}
+          {apps.playOutdated() && " · the Game's code changed: Stop and Run again to play it"}
+          <span role="alert">{problem.get()}</span>
+        </footer>
+      </div>
+    );
+  }
+
+  // An error no effect handles would otherwise stop every update on the page.
   render(
-    <Editor
-      apps={apps}
-      status={status}
-      problem={problem}
-      report={report}
-      axes={axes}
-      toolbar={(s) => <SceneBar session={s} pickScene={pickScene} recovering={recovering} />}
-    />,
+    () => (
+      <Errored
+        fallback={(error) => {
+          createEffect(error, (e) => report(e as Error));
+          return <pre role="alert">{String(error())}</pre>;
+        }}
+      >
+        <Editor />
+      </Errored>
+    ),
     root,
   );
-  apps.open({ path: scene, recover }).then(
-    (recovered) => {
-      recovering.value = recovered;
-    },
-    (e: Error) => {
-      status.value = `Opening the Project failed: ${e.message}`;
-    },
-  );
-  // Changes only when the Edit App's Session does, not with every other App's.
-  const edit = computed(() => apps.edit());
-  effect(() => {
-    const scene = edit.value?.scene;
-    if (scene) sceneChanged?.(scene.path());
-  });
-  // The viewport shows the canvas of the App shown; a rebuild replaces an App's canvas by a copy.
-  effect(() => {
-    const listed = apps.apps();
-    const shown = apps.shown();
-    for (const canvas of root.querySelectorAll<HTMLCanvasElement>("[data-app]")) {
-      canvas.hidden = canvas.dataset.app !== shown || !listed.some((a) => a.appId === shown);
-    }
-  });
-  // The Edit App's viewport, set up again on each of its builds: the old App took its render-side
-  // state (editor camera, Highlight, Gizmo, window size) with it, and its canvas is a new copy.
-  let camera: () => EditorCamera | undefined = () => undefined;
-  effect(() => {
-    const session = edit.value;
-    const canvas = root.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
-    if (!session || !canvas) return;
-    const carried = camera();
-    camera = untracked(() => controlViewport(session, canvas, () => axes.value, carried));
+  apps.open({ path: scene, recover }).then(recovering.set, (e: Error) => {
+    status.set(`Opening the Project failed: ${e.message}`);
   });
   return {
     canvas(appId) {
@@ -144,72 +212,4 @@ export function startEditor(
       return canvas;
     },
   };
-}
-
-function Editor({
-  apps,
-  status,
-  problem,
-  report,
-  axes,
-  toolbar,
-}: {
-  apps: AppSessions;
-  status: Signal<string>;
-  problem: Signal<string>;
-  report: (error: Error) => void;
-  axes: Signal<GizmoAxes>;
-  toolbar: (session: Session) => JSX.Element;
-}) {
-  const session = apps.session();
-  const shown = apps.apps().find((a) => a.appId === apps.shown());
-  return (
-    <div class="icicle-editor">
-      <style>{css}</style>
-      <div data-panel="toolbar" style={{ gridArea: "toolbar" }}>
-        {session && toolbar(session)}
-        <select
-          aria-label="Gizmo axes"
-          value={axes.value}
-          onChange={(e) => {
-            axes.value = e.currentTarget.value as GizmoAxes;
-          }}
-        >
-          <option value="world">World axes</option>
-          <option value="local">Local axes</option>
-        </select>
-        <RunControls apps={apps} report={report} />
-      </div>
-      <section data-panel="tree" style={{ gridArea: "tree" }}>
-        {session ? <TreePanel session={session} /> : <h2>Entities</h2>}
-      </section>
-      <div data-panel="viewport" style={{ gridArea: "viewport" }}>
-        {/* Holds the Apps' canvases, which Preact leaves alone. */}
-        <div class="frames" />
-        {/* A failed rebuild's, or the Game's own at run time; a good rebuild clears it. */}
-        {shown?.lastError !== undefined && (
-          <pre role="alert">
-            The {shown.appId} App's last error:{"\n"}
-            {shown.lastError}
-          </pre>
-        )}
-      </div>
-      <section data-panel="inspector" style={{ gridArea: "inspector" }}>
-        {session ? <InspectorPanel session={session} /> : <h2>Inspector</h2>}
-      </section>
-      <section data-panel="assets" style={{ gridArea: "assets" }}>
-        {session ? <AssetsPanel session={session} /> : <h2>Assets</h2>}
-      </section>
-      <footer
-        data-panel="status"
-        data-app-mode={shown?.mode}
-        data-app-status={shown?.status}
-        style={{ gridArea: "status" }}
-      >
-        {shown ? `${shown.mode} · ${shown.status}` : status.value}
-        {apps.playOutdated() && " · the Game's code changed: Stop and Run again to play it"}
-        <span role="alert">{problem.value}</span>
-      </footer>
-    </div>
-  );
 }
