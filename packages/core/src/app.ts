@@ -250,7 +250,10 @@ export function createApp(options: AppOptions): App {
   const appConfig = (resolution.plugins[0] as ResolvedPlugin).config as AppConfig;
   world.insertResource(FixedTime, { step: appConfig.fixedStep, maxSteps: appConfig.maxFixedSteps });
   world.insertResource(Rng, { state: appConfig.seed });
-  const assets = createAssets(registry);
+  const assets = createAssets(registry, {
+    ...(host.files && { files: host.files }),
+    warn: (message) => log.write("warn", "icicle.assets", message),
+  });
   world.insertResource(AssetsResource, assets);
   const stepNumber: StepNumber = { value: -1 };
   world.insertResource(StepNumber, stepNumber);

@@ -18,6 +18,10 @@ export const commands = {
   viewShowPanelGame: "Game",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
+  gizmoNone: "Select",
+  gizmoTranslate: "Move",
+  gizmoRotate: "Rotate",
+  gizmoScale: "Scale",
   viewToggleHidden: (p: { hidden: boolean }): string =>
     p.hidden ? "Show Selection" : "Hide Selection",
   viewToggleIsolate: "Isolate Selection",

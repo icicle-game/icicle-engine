@@ -4,6 +4,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
+import type { GizmoMode } from "./gizmo.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
@@ -159,6 +160,7 @@ function header(listed: HostApp[]) {
     edit: () => ({}) as never,
   };
   const axes = state<"world" | "local">("world");
+  const gizmo = state<GizmoMode>("translate");
   const stats = state(false);
   const viewMode = state<ViewMode>("lit");
   const layout = state<ViewportLayout>(defaultViewportLayout);
@@ -172,6 +174,7 @@ function header(listed: HostApp[]) {
       hasActiveGroup: () => true,
     },
     axes,
+    gizmo,
     stats,
     viewMode,
     viewportLayout: layout,
@@ -190,6 +193,7 @@ function header(listed: HostApp[]) {
     container,
     commands,
     axes,
+    gizmo,
     stats,
     viewMode,
     layout,
@@ -227,6 +231,25 @@ test("the viewport's header toggles the Gizmo's local axes and focuses the Selec
   fireEvent.click(local);
   flush();
   expect(axes.get()).toBe("world");
+});
+
+test("the viewport header's first buttons pick the Gizmo mode, one pressed at a time, in Edit and in Play, then toggle its local axes", () => {
+  const { container, gizmo, setApps } = header([hostApp("edit")]);
+  const names = ["Select", "Move", "Rotate", "Scale", "Local Gizmo Axes"];
+  const buttons = [...container.querySelectorAll("button")].slice(0, 5);
+  expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(names);
+  const pressed = () => buttons.slice(0, 4).map((b) => b.getAttribute("aria-pressed"));
+  expect(pressed()).toEqual(["false", "true", "false", "false"]);
+  fireEvent.click(screen.getByRole("button", { name: "Rotate" }));
+  flush();
+  expect(gizmo.get()).toBe("rotate");
+  expect(pressed()).toEqual(["false", "false", "true", "false"]);
+
+  setApps([hostApp("edit"), hostApp("play")]);
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  flush();
+  expect(gizmo.get()).toBe("none");
+  expect(pressed()).toEqual(["true", "false", "false", "false"]);
 });
 
 test("the viewport header's last button toggles the statistics, in Edit and in Play", () => {

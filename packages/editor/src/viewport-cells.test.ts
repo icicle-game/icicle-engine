@@ -131,6 +131,7 @@ function commandsOn(cells: ReturnType<typeof viewportCells>, shown: "edit" | "pl
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("world"),
+    gizmo: state<"none" | "translate" | "rotate" | "scale">("translate"),
     stats: state(false),
     viewMode: cells.viewMode,
     viewportLayout: cells.layout,
