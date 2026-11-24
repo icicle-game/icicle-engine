@@ -307,8 +307,8 @@ export async function startApp(
     ...(mode && { mode }),
     ...(without && { without }),
   });
+  await app.start();
   try {
-    await app.start();
     if (loaded) loadScene(app.world, loaded);
     return app;
   } catch (e) {

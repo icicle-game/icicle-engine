@@ -119,13 +119,13 @@ export interface App {
   readonly profile: StepProfile;
   /** True while a Step runs. */
   readonly stepping: boolean;
-  /** Runs each Plugin's `start` in Plugin order; the App steps only after this. */
+  /** Starts Plugins in order. A failed start disposes the App before rejecting. */
   start(): Promise<void>;
   /** Advances one frame by `dt` seconds. */
   step(dt: number): void;
   /** Calls `listener` after every Step that completes from now on. */
   onStep(listener: () => void): void;
-  /** Runs `dispose` of each started Plugin in reverse order. */
+  /** Stops startup and disposes started Plugins in reverse order, then the Executor and Task Pool. */
   dispose(): Promise<void>;
   registryReport(): RegistryReport;
   scheduleReport(): ScheduleReport;
@@ -318,8 +318,59 @@ export function createApp(options: AppOptions): App {
   const ctx: PluginContext = { registry, world, host, onStep };
   let state: "created" | "starting" | "started" | "disposed" = "created";
   const started: ResolvedPlugin[] = [];
+  const stopStarting = Promise.withResolvers<void>();
+  let starting: Promise<void> | undefined;
+  let disposing: Promise<void> | undefined;
   let stepping = false;
   let ranStartup = false;
+
+  const assertStarting = () => {
+    if (state === "disposed") throw new Error("The App was disposed during startup.");
+  };
+  async function startApp(): Promise<void> {
+    // Disposing can stop waiting for a Worker to start. Hooks already running must complete.
+    await Promise.race([pool?.ready, stopStarting.promise]);
+    assertStarting();
+    await executor.start();
+    for (const resolved of resolution.plugins) {
+      assertStarting();
+      await resolved.plugin.start?.(ctx, resolved.config);
+      started.push(resolved);
+    }
+    assertStarting();
+    state = "started";
+  }
+  async function disposeStarted(): Promise<void> {
+    await starting?.catch(() => {});
+    const cleanup = [
+      ...started.reverse().map(
+        ({ plugin, config }) =>
+          () =>
+            plugin.dispose?.(ctx, config),
+      ),
+      () => executor.dispose(),
+      () => pool?.terminate(),
+    ];
+    started.length = 0;
+    const errors: unknown[] = [];
+    for (const release of cleanup) {
+      try {
+        await release();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "Multiple App cleanup steps failed.");
+  }
+  function dispose(): Promise<void> {
+    if (disposing === undefined) {
+      state = "disposed";
+      stopStarting.resolve();
+      disposing = disposeStarted();
+    }
+    return disposing;
+  }
 
   return {
     mode,
@@ -357,13 +408,15 @@ export function createApp(options: AppOptions): App {
     async start() {
       if (state !== "created") throw new Error("The App has already been started.");
       state = "starting";
-      await pool?.ready;
-      await executor.start();
-      for (const resolved of resolution.plugins) {
-        await resolved.plugin.start?.(ctx, resolved.config);
-        started.push(resolved);
+      starting = startApp();
+      try {
+        await starting;
+      } catch (error) {
+        await dispose().catch((cleanup) => {
+          log.write("error", "icicle.app", `App cleanup after startup failed: ${cleanup}`);
+        });
+        throw error;
       }
-      state = "started";
     },
     step(dt) {
       if (stepping)
@@ -441,15 +494,7 @@ export function createApp(options: AppOptions): App {
       for (const listener of stepListeners) listener();
     },
     onStep,
-    async dispose() {
-      state = "disposed";
-      for (const resolved of started.reverse()) {
-        await resolved.plugin.dispose?.(ctx, resolved.config);
-      }
-      started.length = 0;
-      executor.dispose();
-      pool?.terminate();
-    },
+    dispose,
     registryReport: () => registryReport,
     scheduleReport: () => report,
   };
