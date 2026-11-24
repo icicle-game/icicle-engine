@@ -198,7 +198,12 @@ function Editor({
       <section data-panel="assets" style={{ gridArea: "assets" }}>
         {session.value ? <AssetsPanel session={session.value} /> : <h2>Assets</h2>}
       </section>
-      <footer data-panel="status" style={{ gridArea: "status" }}>
+      <footer
+        data-panel="status"
+        data-app-mode={shown?.mode}
+        data-app-status={shown?.status}
+        style={{ gridArea: "status" }}
+      >
         {shown ? `${shown.mode} · ${shown.status}` : status.value}
         {apps.playOutdated.value && " · the Game's code changed: Stop and Run again to play it"}
         <span role="alert">{problem.value}</span>

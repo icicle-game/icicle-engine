@@ -141,7 +141,9 @@ export function InspectorPanel({ session }: { session: Session }): JSX.Element {
   const entity = ref(selected);
   return (
     <>
-      <h2>Inspector · {entityName(selected)}</h2>
+      <h2>
+        Inspector · <span data-selection>{entityName(selected)}</span>
+      </h2>
       {Object.entries(values).map(([name, value]) => {
         const schema = schemas[name] ?? {};
         const fields = (schema.properties ?? {}) as Record<string, JsonValue>;

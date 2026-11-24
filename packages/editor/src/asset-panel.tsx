@@ -87,7 +87,7 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
           ↻
         </button>
       </header>
-      <div>{folder(folderTree(browser.paths.value))}</div>
+      <div data-files>{folder(folderTree(browser.paths.value))}</div>
       <div>{selected !== undefined && <Details browser={browser} report={report} />}</div>
     </>
   );
