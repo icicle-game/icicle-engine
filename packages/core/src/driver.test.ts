@@ -1,32 +1,59 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { type DriveOptions, DriverPlugin, drive, FramePacing } from "./driver.ts";
+import { ComponentKind, component, f32 } from "./component.ts";
+import {
+  type DriveOptions,
+  DriverPlugin,
+  drive,
+  FramePacing,
+  RedrawRequest,
+  stopDriver,
+} from "./driver.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { worldHash } from "./scene.ts";
-import { Update } from "./schedule.ts";
+import { Render, Update } from "./schedule.ts";
 import { logger, system } from "./system.ts";
 import { Time } from "./time.ts";
 
-/** A started App on a real-time Driver whose animation frames the test fires by hand. */
+/**
+ * A started App on a real-time Driver whose animation frames the test fires by hand; `runs`
+ * counts its Steps and Redraws.
+ */
 async function driven(options?: DriveOptions, extra = definePlugin({ name: "none", build() {} })) {
-  let pending: ((now: number) => void) | undefined;
+  const pending: ((now: number) => void)[] = [];
   const app = createApp({ plugins: [InspectionPlugin, DriverPlugin, extra] });
   await app.start();
-  drive(
-    app,
-    (callback) => {
-      pending = callback;
-    },
-    options,
-  );
+  let runs = 0;
+  app.onStep(() => runs++);
+  drive(app, (callback) => pending.push(callback), options);
   return {
     app,
     client: createInspectionClient(serveInspection(app)),
-    frame: (now: number) => pending?.(now),
+    /** Calls back every frame request made before it, like an animation frame. */
+    frame: (now: number) => {
+      for (const callback of pending.splice(0)) callback(now);
+    },
+    requested: () => pending.length,
+    runs: () => runs,
     time: () => app.world.resource(Time),
   };
+}
+
+const Mark = component("game.Mark", 1, { x: f32 });
+const marked = definePlugin({ name: "game", build: (b) => void b.add(ComponentKind, Mark) });
+
+/** A paused App on a Driver, after one Step and the Redraw that app.pause asked for, with an Entity to write. */
+async function pausedDriven(extra = marked) {
+  const driver = await driven({}, extra);
+  driver.frame(0);
+  await driver.client.call("app.pause");
+  driver.frame(16);
+  const entity = driver.app.world.spawn([Mark]);
+  const mark = (x: number) =>
+    driver.client.call("world.mutate_components", { entity, components: { "game.Mark": { x } } });
+  return { ...driver, mark };
 }
 
 test("the real-time Driver steps once per animation frame with dt from the frame timestamps", async () => {
@@ -215,4 +242,79 @@ test("FramePacing is not World state: the World Hash is the same with and withou
   const { hash } = worldHash(app.world);
   app.world.insertResource(FramePacing, { ready: () => false });
   expect(worldHash(app.world)).toEqual({ hash, uncovered: [] });
+});
+
+test("a paused Driver asks for a frame only after a method that is not a read, once however many come before it, and Redraws there without a Step", async () => {
+  const { client, frame, requested, runs, time, mark } = await pausedDriven();
+  expect([time().frame, runs(), requested()]).toEqual([1, 2, 0]);
+  await client.call("world.hash");
+  expect(requested()).toBe(0);
+  await mark(1);
+  await mark(2);
+  expect(requested()).toBe(1);
+  frame(32);
+  expect([time().frame, runs(), requested()]).toEqual([1, 3, 0]);
+});
+
+test("a running App's RedrawRequest does nothing: its Steps already render", async () => {
+  const { app, frame, requested, runs } = await driven();
+  frame(0);
+  app.world.resource(RedrawRequest)?.request();
+  expect(requested()).toBe(1);
+  frame(16);
+  expect(runs()).toBe(2);
+});
+
+test("a Redraw frame while FramePacing is not ready asks for another frame and redraws there", async () => {
+  const { app, frame, requested, runs, mark } = await pausedDriven();
+  let ready = false;
+  app.world.insertResource(FramePacing, { ready: () => ready });
+  await mark(1);
+  frame(32);
+  expect([runs(), requested()]).toEqual([2, 1]);
+  ready = true;
+  frame(48);
+  expect([runs(), requested()]).toEqual([3, 0]);
+});
+
+test("a Redraw asked for before app.resume or stopDriver never runs", async () => {
+  const resumed = await pausedDriven();
+  await resumed.mark(1);
+  await resumed.client.call("app.resume");
+  resumed.frame(32);
+  // Only the Step of the resumed Driver ran.
+  expect([resumed.time().frame, resumed.runs()]).toEqual([2, 3]);
+
+  const stopped = await pausedDriven();
+  await stopped.mark(1);
+  stopDriver(stopped.app);
+  stopped.frame(32);
+  expect(stopped.runs()).toBe(2);
+});
+
+test("a Redraw that throws logs the error and leaves the Driver paused; the next request redraws again", async () => {
+  let fail = false;
+  const failing = definePlugin({
+    name: "game",
+    build: (b) =>
+      void b.add(ComponentKind, Mark).addSystems(Render, [
+        system("game.boom", {}, () => {
+          if (fail) throw new Error("boom");
+        }),
+      ]),
+  });
+  const { app, client, frame, runs, mark } = await pausedDriven(failing);
+  fail = true;
+  await mark(1);
+  frame(32);
+  expect(app.log.read().records.at(-1)).toMatchObject({
+    level: "error",
+    source: "host",
+    msg: "The Driver could not redraw the paused App: boom",
+  });
+  expect(await client.call("app.info")).toMatchObject({ paused: true });
+  fail = false;
+  await mark(2);
+  frame(48);
+  expect(runs()).toBe(3);
 });

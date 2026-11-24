@@ -106,6 +106,7 @@ export {
   DriverPlugin,
   drive,
   FramePacing,
+  RedrawRequest,
   stopDriver,
 } from "./driver.ts";
 export {
