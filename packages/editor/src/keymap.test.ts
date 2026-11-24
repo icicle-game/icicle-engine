@@ -1,7 +1,21 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands.ts";
 import { enUS } from "./i18n/en-US/index.ts";
-import { ariaChord, attachKeymap, chordOf, conflicts, formatChord, normalize } from "./keymap.ts";
+import {
+  ariaChord,
+  attachKeymap,
+  bindable,
+  chordOf,
+  chordsOf,
+  clashes,
+  conflicts,
+  formatChord,
+  type KeyOverrides,
+  normalize,
+  parseKeymap,
+  readKeymap,
+} from "./keymap.ts";
+import { userFiles } from "./user-files.ts";
 
 const press = (key: string, code: string, mods: Partial<KeyboardEvent> = {}) =>
   ({ key, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods }) as const;
@@ -94,8 +108,112 @@ test("on macOS a command's mac chords stand in for its keys", () => {
   expect(conflicts(list, true)).toEqual([]);
 });
 
+test("a user's chords replace a command's defaults whole, on macOS too; an empty list leaves it none", () => {
+  const save = command("scene.save", { keys: ["Mod+S"] });
+  const redo = command("edit.redo", { keys: ["Mod+Shift+Z", "Ctrl+Y"], mac: ["Mod+Shift+Z"] });
+  const step = command("run.step", { keys: ["F7"] });
+  const overrides: KeyOverrides = { "scene.save": ["Mod+Alt+S", "F2"], "run.step": [] };
+  expect(chordsOf(save, false, overrides)).toEqual(["Mod+Alt+S", "F2"]);
+  expect(chordsOf(save, true, overrides)).toEqual(["Mod+Alt+S", "F2"]);
+  expect(chordsOf(step, false, overrides)).toEqual([]);
+  expect(chordsOf(redo, false, overrides)).toEqual(["Mod+Shift+Z", "Mod+Y"]);
+  expect(chordsOf(redo, true, overrides)).toEqual(["Mod+Shift+Z"]);
+});
+
+test("keymap.toml's bindings become overrides in one form; ids no command has are kept to no effect", () => {
+  const doc = {
+    bindings: { "scene.save": ["Shift+Alt+Mod+s"], "edit.redo": ["Ctrl+Y"], "no.such": ["Mod+K"] },
+  };
+  expect(parseKeymap(doc, false)).toEqual({
+    overrides: { "scene.save": ["Mod+Alt+Shift+S"], "edit.redo": ["Mod+Y"], "no.such": ["Mod+K"] },
+    invalid: [],
+  });
+  expect(parseKeymap(doc, true).overrides["edit.redo"]).toEqual(["Ctrl+Y"]);
+  expect(parseKeymap({}, false)).toEqual({ overrides: {}, invalid: [] });
+  const list = [command("scene.save", { keys: ["Mod+S"] })];
+  expect(conflicts(list, false, parseKeymap(doc, false).overrides)).toEqual([]);
+});
+
+test("entries of keymap.toml that are no key combinations are left out", () => {
+  const doc = {
+    bindings: {
+      "scene.save": ["Hyper+S", "Shift+Shift+S", "Ctrl+Mod+S", "Mod+Alt", "", "Mod+Alt+S"],
+      "run.step": "F7",
+      "run.toggle": [5],
+    },
+  };
+  expect(parseKeymap(doc, false)).toEqual({
+    overrides: { "scene.save": ["Mod+Alt+S"] },
+    invalid: ["Hyper+S", "Shift+Shift+S", "Ctrl+Mod+S", "Mod+Alt", "", "F7", "5"],
+  });
+  // On macOS Ctrl is a key of its own.
+  expect(parseKeymap({ bindings: { "scene.save": ["Ctrl+Mod+S"] } }, true)).toEqual({
+    overrides: { "scene.save": ["Mod+Ctrl+S"] },
+    invalid: [],
+  });
+});
+
+test("reading keymap.toml reports its entries that are no key combinations once", async () => {
+  const text = '[bindings]\n"scene.save" = ["Hyper+S", "Mod+Alt+S"]\n"run.step" = "F7"\n';
+  const messages: string[] = [];
+  const files = userFiles(
+    { load: async () => text, save: async () => {} },
+    (e) => void messages.push(e.message),
+  );
+  const report = (e: Error) => void messages.push(e.message);
+  expect(await readKeymap(files, false, report)).toEqual({ "scene.save": ["Mod+Alt+S"] });
+  expect(messages).toEqual(["2 entries in keymap.toml aren't key combinations and were left out."]);
+});
+
+test("a chord clashes with the other commands that bind it in a scope overlapping the command's", () => {
+  const list = [
+    command("entity.duplicate", { keys: ["Mod+D"] }),
+    command("a", { keys: ["Mod+D"], scope: ["tree"] }),
+    command("b", { keys: ["Mod+D"], scope: "global" }),
+    command("c", { keys: ["Delete"], scope: ["tree"] }),
+    command("d", { keys: ["Delete"], scope: ["assets"] }),
+    command("e", { keys: ["Mod+E"] }),
+  ];
+  const ids = (found: EditorCommand[]) => found.map((c) => c.id);
+  expect(ids(clashes(list, false, {}, "entity.duplicate", "Ctrl+D"))).toEqual(["a", "b"]);
+  expect(ids(clashes(list, false, {}, "c" as CommandId, "Delete"))).toEqual([]);
+  expect(ids(clashes(list, false, {}, "d" as CommandId, "Mod+D"))).toEqual([
+    "entity.duplicate",
+    "b",
+  ]);
+  expect(ids(clashes(list, false, { a: [] } as KeyOverrides, "entity.duplicate", "Mod+D"))).toEqual(
+    ["b"],
+  );
+  expect(ids(clashes(list, false, { e: ["F9"] } as KeyOverrides, "b" as CommandId, "F9"))).toEqual([
+    "e",
+  ]);
+});
+
+test("the user's chords count in conflicts", () => {
+  const list = [command("a", { keys: ["Mod+D"] }), command("b", { keys: ["Mod+E"] })];
+  expect(conflicts(list, false, { b: ["Ctrl+D"] } as KeyOverrides)).toEqual([
+    { chord: "Mod+D", ids: ["a", "b"] },
+  ]);
+  expect(conflicts(list, false, { a: [] } as KeyOverrides)).toEqual([]);
+});
+
+test("a command that works anywhere binds only chords with Ctrl, Alt or ⌘, or function keys", () => {
+  expect(bindable("S", "global")).toBe(false);
+  expect(bindable("Shift+S", "global")).toBe(false);
+  expect(bindable("Delete", "global")).toBe(false);
+  expect(bindable("F5", "global")).toBe(true);
+  expect(bindable("F24", "global")).toBe(true);
+  expect(bindable("F25", "global")).toBe(false);
+  expect(bindable("Mod+S", "global")).toBe(true);
+  expect(bindable("Ctrl+S", "global")).toBe(true);
+  expect(bindable("Meta+S", "global")).toBe(true);
+  expect(bindable("Alt+S", "global")).toBe(true);
+  expect(bindable("S", ["viewport"])).toBe(true);
+  expect(bindable("S", "editor")).toBe(true);
+});
+
 /** Commands that note each one run, and the page they listen on. */
-function setUp(list: EditorCommand[]) {
+function setUp(list: EditorCommand[], overrides: KeyOverrides = {}) {
   document.body.innerHTML = `
     <section data-panel="tree"><button id="row">crate</button><input id="name" type="text"></section>
     <section data-panel="assets"><button id="asset">a.png</button></section>
@@ -105,6 +223,7 @@ function setUp(list: EditorCommand[]) {
   const commands: EditorCommands = {
     list,
     get: (id) => list.find((c) => c.id === id) as EditorCommand,
+    chords: (id) => chordsOf(list.find((c) => c.id === id) as EditorCommand, false, overrides),
     execute: (id) => void ran.push(id),
   };
   detach = attachKeymap(document, commands, false);
@@ -209,4 +328,14 @@ test("a detached keymap fires nothing", () => {
   detach();
   pressOn("row", "N", { ctrlKey: true, shiftKey: true });
   expect(ran).toEqual([]);
+});
+
+test("a key fires the command the user bound it to, and no longer the one it was bound to before", () => {
+  const ran = setUp([command("scene.save", { keys: ["Mod+S"], scope: "global" })], {
+    "scene.save": ["Mod+Alt+S"],
+  });
+  pressOn("row", "s", { ctrlKey: true });
+  expect(ran).toEqual([]);
+  pressOn("row", "s", { ctrlKey: true, altKey: true });
+  expect(ran).toEqual(["scene.save"]);
 });

@@ -3,6 +3,7 @@ import { type JSX, render } from "@solidjs/web";
 import type { IDockviewPanel } from "dockview-core";
 import { flush, getOwner, type Owner, onCleanup } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
+import { consoleLog } from "./console-log.ts";
 import { createDock, type Dock } from "./dock.tsx";
 import { setLocale } from "./i18n/i18n.ts";
 import {
@@ -84,15 +85,17 @@ async function setUp({
   }, document.body);
   flush();
   const viewport = state<ViewportLayout>(defaultViewportLayout);
+  const log = consoleLog();
   const dock = await createDock(host, owner, {
     panels: editorPanels(views),
     store,
     viewport,
+    console: log.prefs,
     report,
   });
   docks.push({ dock, dispose });
   flush();
-  return { dock, host, saves, report, dispose, viewport };
+  return { dock, host, saves, report, dispose, viewport, log };
 }
 
 /** Each group's panels, the active one starred, and its size. */
@@ -396,6 +399,28 @@ test("the viewport's split comes back with the saved layout, and a new split is 
 
   const { viewport, saves } = await setUp({ saved });
   expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saves).toEqual([]);
+});
+
+test("the Console's kept settings come back with the saved layout and are saved once they have stayed put; From and search are not saved", async () => {
+  vi.useFakeTimers();
+  const first = await setUp();
+  const prefs = {
+    levels: { debug: true, info: true, warn: false, error: true },
+    collapse: false,
+    clearOnPlay: false,
+  };
+  first.log.prefs.set(prefs);
+  flush();
+  await vi.advanceTimersByTimeAsync(600);
+  const saved = first.saves.at(-1) as string;
+  expect(JSON.parse(saved).console).toEqual(prefs);
+
+  const { log, saves } = await setUp({ saved });
+  expect(log.prefs.get()).toEqual(prefs);
+  log.view.set({ ...log.view.get(), search: "slow", from: "app:play" });
+  flush();
   await vi.advanceTimersByTimeAsync(1000);
   expect(saves).toEqual([]);
 });

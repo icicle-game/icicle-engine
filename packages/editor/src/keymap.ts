@@ -2,9 +2,11 @@
  * Key chords of Editor Commands: written `Mod+Alt+Shift+K`, where `Mod` is ⌘ on macOS and Ctrl
  * elsewhere; elsewhere `Ctrl` is `Mod` too, and on macOS it is the Control key.
  */
-import type { EditorCommand, EditorCommands } from "./editor-commands.ts";
+import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
+import { m } from "./i18n/i18n.ts";
 import type { PanelId } from "./layout.ts";
+import type { UserFiles } from "./user-files.ts";
 
 /** Where a key binding fires: anywhere, outside text entry, or with focus inside one of these panels. */
 export type KeyScope = "global" | "editor" | readonly PanelId[];
@@ -85,9 +87,67 @@ export function ariaChord(chord: string, mac: boolean): string {
     .join("+");
 }
 
-/** The command's chords on the platform, the one shown first. */
-export const chordsOf = (c: EditorCommand, mac: boolean): string[] =>
-  ((mac ? (c.mac ?? c.keys) : c.keys) ?? []).map((k) => normalize(k, mac));
+/** The user's chords of the commands they rebound, which replace those commands' defaults whole. */
+export type KeyOverrides = Readonly<Partial<Record<CommandId, readonly string[]>>>;
+
+/** The command's chords on the platform, the one shown first: the user's where they set them, else the defaults. */
+export const chordsOf = (c: EditorCommand, mac: boolean, overrides?: KeyOverrides): string[] =>
+  (overrides?.[c.id] ?? (mac ? (c.mac ?? c.keys) : c.keys) ?? []).map((k) => normalize(k, mac));
+
+/** Whether `chord` has known modifiers, none twice, and a key that is no modifier. */
+function isChord(chord: string, mac: boolean): boolean {
+  const parts = chord.split("+");
+  const key = parts.pop() as string;
+  const mods = parts.map((p) => (!mac && p === "Ctrl" ? "Mod" : p));
+  return (
+    key !== "" &&
+    !modifierOrder.includes(key) &&
+    mods.every((p) => modifierOrder.includes(p)) &&
+    new Set(mods).size === mods.length
+  );
+}
+
+/** The overrides in keymap.toml's table, and the entries left out as not chords. */
+export function parseKeymap(
+  doc: Record<string, unknown>,
+  mac: boolean,
+): { overrides: KeyOverrides; invalid: string[] } {
+  const overrides: Record<string, string[]> = {};
+  const invalid: string[] = [];
+  const bindings = doc.bindings;
+  if (typeof bindings !== "object" || bindings === null) return { overrides, invalid };
+  for (const [id, value] of Object.entries(bindings)) {
+    if (!Array.isArray(value)) {
+      invalid.push(String(value));
+      continue;
+    }
+    const chords = value.filter((c) => typeof c === "string" && isChord(c, mac)) as string[];
+    invalid.push(...value.filter((c) => !chords.includes(c)).map(String));
+    // A list whose every chord was left out keeps the defaults rather than unbinding the command.
+    if (chords.length > 0 || value.length === 0)
+      overrides[id] = chords.map((c) => normalize(c, mac));
+  }
+  return { overrides, invalid };
+}
+
+/** The user's overrides from keymap.toml, reporting once the entries left out as not chords. */
+export async function readKeymap(
+  files: UserFiles,
+  mac: boolean,
+  report: (e: Error) => void,
+): Promise<KeyOverrides> {
+  const { overrides, invalid } = parseKeymap(await files.read("keymap.toml"), mac);
+  if (invalid.length > 0) report(new Error(m().keymap.invalidEntries({ count: invalid.length })));
+  return overrides;
+}
+
+/** Whether `chord` may be bound in `scope`: a global command needs Mod, Ctrl, Alt or Meta, or a key F1–F24. */
+export function bindable(chord: string, scope: KeyScope): boolean {
+  if (scope !== "global") return true;
+  const parts = chord.split("+");
+  const key = parts.pop() as string;
+  return parts.some((p) => p !== "Shift") || /^F(?:[1-9]|1\d|2[0-4])$/.test(key);
+}
 
 const overlap = (a: KeyScope = "editor", b: KeyScope = "editor") =>
   a === "global" ||
@@ -100,17 +160,33 @@ const overlap = (a: KeyScope = "editor", b: KeyScope = "editor") =>
 export function conflicts(
   list: readonly EditorCommand[],
   mac: boolean,
+  overrides: KeyOverrides = {},
 ): { chord: string; ids: [string, string] }[] {
   const found: { chord: string; ids: [string, string] }[] = [];
   for (const [i, a] of list.entries()) {
     for (const b of list.slice(i + 1)) {
       if (!overlap(a.scope, b.scope)) continue;
-      for (const chord of chordsOf(a, mac)) {
-        if (chordsOf(b, mac).includes(chord)) found.push({ chord, ids: [a.id, b.id] });
+      for (const chord of chordsOf(a, mac, overrides)) {
+        if (chordsOf(b, mac, overrides).includes(chord)) found.push({ chord, ids: [a.id, b.id] });
       }
     }
   }
   return found;
+}
+
+/** The other commands that bind `chord` in a scope overlapping `id`'s. */
+export function clashes(
+  list: readonly EditorCommand[],
+  mac: boolean,
+  overrides: KeyOverrides,
+  id: CommandId,
+  chord: string,
+): EditorCommand[] {
+  const scope = list.find((c) => c.id === id)?.scope;
+  const wanted = normalize(chord, mac);
+  return list.filter(
+    (c) => c.id !== id && overlap(scope, c.scope) && chordsOf(c, mac, overrides).includes(wanted),
+  );
 }
 
 const textEntry =
@@ -143,7 +219,7 @@ export function attachKeymap(doc: Document, commands: EditorCommands, mac: boole
       commands.list.find(
         (c) =>
           (c.visible?.() ?? true) &&
-          chordsOf(c, mac).includes(chord) &&
+          commands.chords(c.id).includes(chord) &&
           scopeMatches(c.scope ?? "editor", target),
       );
     if (!found) return;

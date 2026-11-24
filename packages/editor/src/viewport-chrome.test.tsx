@@ -176,9 +176,12 @@ function header(listed: HostApp[]) {
     viewMode,
     viewportLayout: layout,
     viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
   });
   const ui: CommandUi = { commands, mac: false };

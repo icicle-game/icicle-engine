@@ -1,7 +1,7 @@
 /**
  * The source message catalog, one file per section: `shell` for the Editor around its panels,
  * `dock` for the Dock that holds them, one per Dock panel, named by its panel id, `commands` for
- * Editor Commands and `keys` for shortcuts. Every other locale's catalog has exactly its shape.
+ * Editor Commands, `keys` for shortcuts and `keymap` for the user's own chords. Every other locale's catalog has exactly its shape.
  * Catalog files import nothing but `../format.ts`, so Node and the end-to-end tests load them too.
  */
 import { assets } from "./assets.ts";
@@ -10,6 +10,7 @@ import { console } from "./console.ts";
 import { dock } from "./dock.ts";
 import { game } from "./game.ts";
 import { inspector } from "./inspector.ts";
+import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
 import { shell } from "./shell.ts";
 import { tree } from "./tree.ts";
@@ -26,6 +27,7 @@ export const enUS: {
   console: typeof console;
   commands: typeof commands;
   keys: typeof keys;
-} = { shell, dock, tree, viewport, game, inspector, assets, console, commands, keys };
+  keymap: typeof keymap;
+} = { shell, dock, tree, viewport, game, inspector, assets, console, commands, keys, keymap };
 
 export type Messages = typeof enUS;

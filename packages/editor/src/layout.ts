@@ -4,6 +4,7 @@
  */
 import type { JSX } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
+import { type ConsolePrefs, defaultConsolePrefs } from "./console-log.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 
@@ -194,6 +195,22 @@ function parseViewportLayout(value: unknown): ViewportLayout {
   return { split: layout.split, focused: layout.focused, presets: cellPresets };
 }
 
+function parseConsolePrefs(value: unknown): ConsolePrefs {
+  const prefs = (value ?? {}) as ConsolePrefs;
+  const levels = (prefs.levels ?? {}) as Record<string, unknown>;
+  const valid =
+    ["debug", "info", "warn", "error"].every((level) => typeof levels[level] === "boolean") &&
+    typeof prefs.collapse === "boolean" &&
+    typeof prefs.clearOnPlay === "boolean";
+  if (!valid) return defaultConsolePrefs;
+  const { debug, info, warn, error } = prefs.levels;
+  return {
+    levels: { debug, info, warn, error },
+    collapse: prefs.collapse,
+    clearOnPlay: prefs.clearOnPlay,
+  };
+}
+
 export interface LayoutFile {
   readonly version: number;
   /** Every panel the Editor had when it saved, open or not: one missing from it is new since. */
@@ -202,6 +219,8 @@ export interface LayoutFile {
   readonly dock: SerializedDockview;
   /** Optional in the file: one missing or not valid reads as the default. */
   readonly viewport: ViewportLayout;
+  /** Optional in the file, like `viewport`. */
+  readonly console: ConsolePrefs;
 }
 
 /** Where the Layout file is read and written: the Project, through the page that starts the Editor. */
@@ -215,8 +234,9 @@ export function serializeLayout(
   panels: readonly string[],
   dock: SerializedDockview,
   viewport: ViewportLayout = defaultViewportLayout,
+  console: ConsolePrefs = defaultConsolePrefs,
 ): string {
-  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport };
+  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport, console };
   return JSON.stringify(file, null, 2);
 }
 
@@ -240,5 +260,6 @@ export function parseLayout(text: string, panelIds: readonly string[]): LayoutFi
   if (!known) return undefined;
   const { popoutGroups: _, ...dock } = file.dock as SerializedDockview;
   const viewport = parseViewportLayout(file.viewport);
-  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport };
+  const console = parseConsolePrefs(file.console);
+  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport, console };
 }

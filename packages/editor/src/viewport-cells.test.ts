@@ -135,9 +135,12 @@ function commandsOn(cells: ReturnType<typeof viewportCells>, shown: "edit" | "pl
     viewMode: cells.viewMode,
     viewportLayout: cells.layout,
     viewport: cells.control,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
   });
 }

@@ -22,6 +22,7 @@ import {
   type Plugin,
   type PresentationTarget,
   query,
+  RedrawRequest,
   Render,
   ResourceKind,
   read,
@@ -54,6 +55,7 @@ import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
+import { gridFeature, setGrid } from "./grid.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
@@ -381,10 +383,18 @@ const renderFrame = system(
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
     if (down(renderer) || !renderer.enabled) return;
     for (const w of renderer.windows.values()) w.target = views.targets.windows.get(w.id);
-    renderer.graph.render(withImageCopies(views.views, renderer.images), renderer.frameStats);
+    renderer.graph.render(
+      withImageCopies(views.views, renderer.images),
+      renderer.frameStats.frame(-1),
+    );
     renderer.frames++;
     renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
     renderer.snapshot = undefined;
+    // A pipeline this frame first requested draws nothing until compiled, so a paused App redraws then.
+    const { pipelines } = renderer.session;
+    if (pipelines.entries().some(([, p]) => p.status === "pending")) {
+      void pipelines.ready().then(() => world.resource(RedrawRequest)?.request());
+    }
   },
 );
 
@@ -481,7 +491,11 @@ function windowFor(
 function lag(app: App, renderer: Renderer): { stale: true; hint: string } | undefined {
   if (!renderer.stale()) return undefined;
   const { frame } = app.world.resource(Time);
-  return { stale: true, hint: `World changed since frame ${frame}; call app.step to render it.` };
+  // A Driver renders at its next frame: a Step, or a paused App's Redraw.
+  const next = app.world.resource(RedrawRequest)
+    ? "the Driver renders it at the next frame"
+    : "call app.step to render it";
+  return { stale: true, hint: `World changed since frame ${frame}; ${next}.` };
 }
 
 /**
@@ -638,7 +652,7 @@ const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: p
 const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
   id: "render.screenshot",
   summary:
-    'Writes the last completed Step\'s frame as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
+    'Writes the last frame, of a Step or a Redraw, as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
   effect: "read",
   params: schema.object({
     /**
@@ -787,7 +801,7 @@ type PickParams = {
 const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
   id: "render.pick",
   summary:
-    "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target; and, where the View has depth, point: the world-space point hit. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
+    "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last frame, of a Step or a Redraw, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target; and, where the View has depth, point: the world-space point hit. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
   effect: "read",
   params: schema.object({
     x: schema.integer(),
@@ -979,7 +993,7 @@ const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspe
 const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> = inspectionMethod({
   id: "render.remove_window",
   summary:
-    "Removes a Window that render.add_window added, with its View Override and View Mode; the main Window stays. The World is unchanged.",
+    "Removes a Window that render.add_window added, with its View Override, View Mode and ground grid; the main Window stays. The World is unchanged.",
   effect: "control",
   params: schema.object({ window: schema.string() }),
   result: schema.object({}),
@@ -997,6 +1011,7 @@ const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> =
     viewOverrides(app.world).delete(id);
     forgetWindowMode(app.world, id);
     const views = viewsOf(app);
+    views.grids?.delete(id);
     views.views = views.views.filter((v) => v.window !== id);
     return {};
   },
@@ -1017,7 +1032,7 @@ const ready: InspectionMethod<Record<never, never>, Record<never, never>> = insp
 const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
   id: "render.graph_snapshot",
   summary:
-    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, resources, and each pipeline's status with why it failed.",
+    "The Graph Snapshot of the last frame, of a Step or a Redraw: its Views, passes with draw, dispatch and per-Draw-Bucket counts, resources, and each pipeline's status with why it failed.",
   effect: "read",
   params: schema.object({}),
   result: schema.raw<GraphSnapshot>({ type: "object" }),
@@ -1120,6 +1135,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(RenderFeatureKind, outline.feature)
       .add(InspectionMethodKind, outline.method)
       .add(RenderFeatureKind, viewModeFeature)
+      .add(RenderFeatureKind, gridFeature)
+      .add(InspectionMethodKind, setGrid)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)
@@ -1155,7 +1172,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   async start({ registry, world, host, onStep }, { width, height }) {
     const { gpu } = host;
     if (!gpu) return;
-    // Writes between Steps move the Change Feed cursor; a Step's own writes are in its frame.
+    // Writes between frames move the Change Feed cursor; a Step's or Redraw's own writes are in its frame.
     const feed = changeFeed(world);
     let stepped = feed.cursor();
     onStep(() => {
@@ -1216,7 +1233,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         frames: 0,
         draws: 0,
         // biome-ignore lint/style/noRestrictedGlobals: Frame Stats measure the machine, never the World, on the Host clock when it has one.
-        frameStats: createFrameStats(session, () => host.now?.() ?? performance.now()),
+        frameStats: createFrameStats(session, () => host.now?.() ?? performance.now(), {
+          passTiming: () => false,
+          keep() {},
+        }),
         onSession: async (setup) => {
           setups.push(setup);
           await setup(renderer);

@@ -749,7 +749,10 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     };
     const counts = frame.passes.map((): PassCount => ({ draws: 0, dispatches: 0 }));
     const encoder = device.createCommandEncoder({ label: "render graph" });
-    timing?.begin(encoder);
+    timing?.begin(
+      encoder,
+      frame.passes.filter((p, i) => compiled.live[i] && p.kind !== "copy").length,
+    );
     frame.passes.forEach((p, i) => {
       if (!compiled.live[i]) return;
       const count = counts[i] as PassCount;
@@ -757,10 +760,14 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         p.execute(encoder, resourcesFor(p, count));
         return;
       }
+      const tw = timing?.pass({ id: p.id, feature: p.feature, view: p.view });
       const pass =
         p.kind === "raster"
-          ? encoder.beginRenderPass(renderPass(p, frame.resources, objects, compiled.ops[i] ?? []))
-          : encoder.beginComputePass({ label: p.id });
+          ? encoder.beginRenderPass({
+              ...renderPass(p, frame.resources, objects, compiled.ops[i] ?? []),
+              ...(tw && { timestampWrites: tw }),
+            })
+          : encoder.beginComputePass({ label: p.id, ...(tw && { timestampWrites: tw }) });
       p.execute(counting(pass, count), resourcesFor(p, count));
       pass.end();
     });

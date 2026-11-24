@@ -16,6 +16,8 @@ import {
   InspectionMethodKind,
   InspectionPlugin,
   inspectionMethod,
+  type JsonValue,
+  type LogLevel,
   type Send,
   schema,
   serveHost,
@@ -204,9 +206,9 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
     },
     stick: (appId: string) => void stuck.add(appId),
     /** Writes to the log of `appId` and steps it once, as a System would. */
-    log: (appId: string, level: "info" | "warn", msg: string) => {
+    log: (appId: string, level: LogLevel, msg: string, data?: JsonValue) => {
       const app = apps.get(appId)?.app;
-      app?.log.write(level, "fixture.logger", msg);
+      app?.log.write(level, "fixture.logger", msg, data);
       app?.step(0);
     },
     /** Holds back the answers to `method` until the returned function is called. */
@@ -442,20 +444,24 @@ test("when a rebuild fails, the Session stays on the old build and the App's las
   await expect.poll(() => names(sessions)).toContain("lamp");
 });
 
-test("the Console gets the log of each App's builds from info up, and each new last error of an App", async () => {
+test("the Console gets the log of each App's builds from debug up with its data, is cleared as Play starts before the Play App's first, and gets each new last error of an App", async () => {
   const host = await fakeHost();
   const log = consoleLog();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message), log);
   await sessions.open();
   await expect.poll(() => sessions.session()).toBeDefined();
   const messages = () => log.entries().map((e) => `${e.app} ${e.level} ${e.source} ${e.message}`);
+  host.log("edit", "debug", "edit 0", { n: 1 });
   host.log("edit", "info", "edit 1");
-  await expect.poll(messages).toEqual(["edit info fixture.logger edit 1"]);
+  await expect
+    .poll(messages)
+    .toEqual(["edit debug fixture.logger edit 0", "edit info fixture.logger edit 1"]);
+  expect(log.entries()[0]?.data).toEqual({ n: 1 });
 
   await sessions.play();
   await expect.poll(() => sessions.session()?.client).toBeDefined();
   host.log("play", "warn", "play 1");
-  await expect.poll(messages).toContain("play warn fixture.logger play 1");
+  await expect.poll(messages).toEqual(["play warn fixture.logger play 1"]);
 
   // A new build's log starts empty; what came before stays.
   await host.agent().call("host.rebuild_app", { appId: "edit" });
@@ -463,16 +469,27 @@ test("the Console gets the log of each App's builds from info up, and each new l
   host.log("edit", "info", "edit 2");
   await expect
     .poll(messages)
-    .toEqual([
-      "edit info fixture.logger edit 1",
-      "play warn fixture.logger play 1",
-      "edit info fixture.logger edit 2",
-    ]);
+    .toEqual(["play warn fixture.logger play 1", "edit info fixture.logger edit 2"]);
 
   host.breakGame(true);
   await expect(host.agent().call("host.rebuild_app", { appId: "edit" })).rejects.toThrow();
   await expect(host.agent().call("host.rebuild_app", { appId: "edit" })).rejects.toThrow();
   expect(messages().filter((m) => m.includes("host"))).toEqual(["edit error host broken build"]);
+});
+
+test("with Clear on Play off, Play starting keeps the Console's entries", async () => {
+  const host = await fakeHost();
+  const log = consoleLog();
+  log.clearOnPlay.set(false);
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message), log);
+  await sessions.open();
+  await expect.poll(() => sessions.session()).toBeDefined();
+  host.log("edit", "info", "edit 1");
+  await expect.poll(() => log.entries().length).toBe(1);
+  await sessions.play();
+  await expect.poll(() => sessions.session()?.client).toBeDefined();
+  host.log("play", "info", "play 1");
+  await expect.poll(() => log.entries().map((e) => e.message)).toEqual(["edit 1", "play 1"]);
 });
 
 test("the hidden Edit App stops rendering during Play, also on a rebuild then, and renders again on Stop", async () => {

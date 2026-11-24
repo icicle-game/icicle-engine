@@ -320,7 +320,7 @@ function tools(
     "icicle_screenshot",
     {
       description:
-        "Screenshots the last completed Step with render.screenshot: returns a preview at most 256 pixels a side, a link to the full PNG file, and its pixel statistics.",
+        "Screenshots the last frame, of a Step or a Redraw, with render.screenshot: returns a preview at most 256 pixels a side, a link to the full PNG file, and its pixel statistics.",
       annotations: hints("read"),
       inputSchema: fromJsonSchema<{ name?: string; path?: string; view?: string }>({
         type: "object",
