@@ -54,6 +54,7 @@ const config: ViteUserConfig = defineConfig({
           name: "editor",
           environment: "happy-dom",
           include: ["packages/editor/src/**/*.test.{ts,tsx}"],
+          exclude: ["**/*.browser.test.tsx"],
           // Left external, Node would load it and its @solidjs/web with the `node` condition: the
           // server build, whose render() throws.
           server: { deps: { inline: ["@solidjs/testing-library"] } },
@@ -73,8 +74,19 @@ const config: ViteUserConfig = defineConfig({
         },
       },
       {
-        // An App Worker the test page starts imports it; found mid-run, it would reload the page.
-        optimizeDeps: { include: ["@icicle-engine/render > wesl"] },
+        // The Editor's components, laid out for real.
+        plugins: [solid()],
+        // An App Worker the test page starts imports it, and the Editor's component tests the Solid
+        // ones; found mid-run, any of them would reload the page.
+        optimizeDeps: {
+          include: [
+            "@icicle-engine/render > wesl",
+            "@icicle-engine/editor > @solidjs/testing-library",
+            "@icicle-engine/editor > @solidjs/web",
+            "@icicle-engine/editor > solid-js",
+            "@icicle-engine/editor > solid-js/refresh",
+          ],
+        },
         server: {
           headers: {
             "Cross-Origin-Opener-Policy": "same-origin",
@@ -83,7 +95,7 @@ const config: ViteUserConfig = defineConfig({
         },
         test: {
           name: "browser",
-          include: ["packages/*/src/**/*.browser.test.ts", "test/**/*.browser.test.ts"],
+          include: ["packages/*/src/**/*.browser.test.{ts,tsx}", "test/**/*.browser.test.ts"],
           // Tests build Apps in Workers from cold dev servers, and the page, the servers and the
           // runner share the CPU: one that takes 2 s on an idle machine takes 20 s at load 100+.
           testTimeout: 60_000,

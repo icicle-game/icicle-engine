@@ -26,7 +26,7 @@ Test layers, chosen by file suffix:
 - `*.test.ts`: unit, Node, no GPU (outside `packages/editor`).
 - `packages/editor/src/**/*.test.{ts,tsx}`: editor, happy-dom + the Solid plugin (solid-js under plain Node is its server build, with no reactivity). `pnpm test` includes it.
 - `*.gpu.test.ts`: gpu-node, Node + Dawn. `navigator.gpu` is preinstalled and is lavapipe; `ICICLE_GPU=hardware` switches to the real GPU. Needs `mesa-vulkan-drivers`.
-- `*.browser.test.ts`: browser, headless Chromium (`pnpm test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
+- `*.browser.test.ts` (`.tsx` for Editor components): browser, headless Chromium (`pnpm test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
 - `*.electron.test.ts`: electron, the Editor in Electron via Playwright `_electron` (`pnpm test:electron`; not in `pnpm verify`). Headless when `DISPLAY` is unset. Real GPU by default; CI runs it with `WEBGPU_ADAPTER=swiftshader`.
 
 Run the Editor on a Project: `pnpm --filter @icicle-engine/editor-electron dev -- <projectDir> [electron switches]`. On Linux without a setuid `chrome-sandbox`, add `--no-sandbox`.

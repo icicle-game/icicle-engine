@@ -20,8 +20,9 @@ import { AssetsPanel } from "./asset-panel.tsx";
 import { createDock } from "./dock.tsx";
 import type { EditorCamera } from "./editor-camera.ts";
 import { locale, m } from "./i18n/i18n.ts";
+import { InspectorPanel } from "./inspector-panel.tsx";
 import { editorPanels, type LayoutStore, type PanelDef } from "./layout.ts";
-import { InspectorPanel, TreePanel } from "./panels.tsx";
+import { TreePanel } from "./panels.tsx";
 import { RunControls } from "./run-controls.tsx";
 import { type PickScene, SceneBar, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
@@ -99,7 +100,7 @@ const css = `
 .icicle-editor li > button:hover { background: var(--row-bg-hover); }
 .icicle-editor li > button[aria-current=true] { background: var(--selection-bg-unfocused); }
 .icicle-editor [data-panel]:focus-within li > button[aria-current=true] { background: var(--selection-bg-focused); }
-.icicle-editor fieldset:not(.icicle-vector) {
+.icicle-editor fieldset:not(.icicle-vector, .icicle-section) {
   border: 0; border-top: 1px solid var(--border-subtle); margin: var(--space-4) 0;
   padding: var(--space-4) 0; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
 }

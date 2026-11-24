@@ -213,12 +213,15 @@ test("Components are added and removed in the inspector", async () => {
   await ui.treeRow("barrel").click();
   // Selecting is a read away; adding before it lands would add to the Entity selected before.
   await expect.poll(ui.selection).toBe("barrel");
-  await page.getByLabel("Add Component").selectOption("fixture.Spin");
+  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("fixture.Spin");
   await expect
     .poll(async () => (await componentsOf("barrel"))["fixture.Spin"])
     .toEqual({ speed: 0, axis: [0, 0, 0], mode: "loop", label: "" });
 
-  await ui.inspected("fixture.Spin").getByRole("button", { name: "Remove fixture.Spin" }).click();
+  await ui.componentMenu(
+    "fixture.Spin",
+    enUS.inspector.removeComponent({ component: "fixture.Spin" }),
+  );
   await expect
     .poll(async () => Object.keys(await componentsOf("barrel")))
     .not.toContain("fixture.Spin");
@@ -1267,7 +1270,7 @@ describe("the Pose Preview", () => {
 
     await expect
       .poll(() => ui.clipPicker().locator("option").allTextContents())
-      .toEqual(["Pick a Clip…", "animation/Sway", "animation/Hop"]);
+      .toEqual([enUS.inspector.pickClip, "animation/Sway", "animation/Hop"]);
     expect(await ui.timeline().isDisabled()).toBe(true);
     await ui.clipPicker().selectOption(sway);
     await expect.poll(() => ui.timeline().isEnabled()).toBe(true);
@@ -1325,7 +1328,7 @@ describe("the Pose Preview", () => {
     // Another Clip of the same character.
     await ui.clipPicker().selectOption(hop);
     await expect.poll(shownTime).toMatch(/^0\.00 s \/ /);
-    await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
+    await page.getByRole("button", { name: enUS.inspector.clearPosePreview, exact: true }).click();
     await expect.poll(spine).toEqual(rest);
     await expect.poll(shot).toBe(atRest);
     expect(await ui.clipPicker().inputValue()).toBe("");
@@ -1405,7 +1408,7 @@ describe("the Pose Preview", () => {
     await ui.select("still");
     await expect
       .poll(() => ui.clipPicker().locator("option").allTextContents())
-      .toEqual(["No Animation Clips"]);
+      .toEqual([enUS.inspector.noClips]);
     expect(await ui.clipPicker().isDisabled()).toBe(true);
     const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
     await x.fill("3");
@@ -1484,7 +1487,7 @@ describe("the Pose Preview", () => {
     await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
     // The new build poses too.
     await poseSway();
-    await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
+    await page.getByRole("button", { name: enUS.inspector.clearPosePreview, exact: true }).click();
     await expect.poll(spine).toEqual(rest);
   });
 });
