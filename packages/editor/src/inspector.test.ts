@@ -3,6 +3,7 @@ import {
   AssetSourceKind,
   type Changes,
   ComponentKind,
+  type ComponentValues,
   component,
   createApp,
   createInspectionClient,
@@ -162,4 +163,80 @@ test("a Scene Instance's subtree spawned again by a reload keeps the Selection o
   expect(entity).not.toBe(before);
   expect(inspect.selected()).toEqual({ entity, sceneId: "left/Crate" });
   expect(inspect.components()["game.Health"]).toEqual({ hp: 9 });
+});
+
+test("the Selection keeps the order it was made in, and its last Entity is the Active Entity", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const spawn = async (sceneId: string, x: number) =>
+    (
+      await client.call("world.spawn_entity", {
+        components: { "icicle.Transform": { translation: [x, 0, 0] } },
+        sceneId,
+      })
+    ).entity;
+  const [a, b, c] = [await spawn("a", 1), await spawn("b", 2), await spawn("c", 3)];
+  const inspect = inspector(client);
+
+  await inspect.select(["c", a, b]);
+
+  expect(inspect.selection()).toEqual([
+    { entity: c, sceneId: "c" },
+    { entity: a, sceneId: "a" },
+    { entity: b, sceneId: "b" },
+  ]);
+  expect(inspect.selected()).toEqual({ entity: b, sceneId: "b" });
+  expect(inspect.components()["icicle.Transform"]).toMatchObject({ translation: [2, 0, 0] });
+  expect([a, b, c].map((e) => inspect.values().get(e)?.["icicle.Transform"])).toMatchObject([
+    { translation: [1, 0, 0] },
+    { translation: [2, 0, 0] },
+    { translation: [3, 0, 0] },
+  ]);
+
+  await inspect.select(undefined);
+  expect(inspect.selection()).toEqual([]);
+  expect(inspect.values().size).toBe(0);
+});
+
+test("the Change Feed rereads the selected Entities it touches and drops those despawned for good", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const agent = createInspectionClient(serveInspection(app));
+  const updates: Promise<void>[] = [];
+  const editor = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(inspect.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  const inspect = inspector(editor);
+  await editor.call("rpc.subscribe", { method: "world.changes" });
+  const settled = () => Promise.all(updates.splice(0));
+  const spawn = async (sceneId: string, components: ComponentValues = { "icicle.Transform": {} }) =>
+    (await agent.call("world.spawn_entity", { components, sceneId })).entity;
+  const [a, b, c] = [await spawn("a", {}), await spawn("b"), await spawn("c")];
+  // A Step ends the Change Feed's report of the spawns.
+  app.step(0);
+  await settled();
+  await inspect.select([a, b, c]);
+  const untouched = inspect.values().get(a);
+
+  await agent.call("world.apply", {
+    ops: [
+      { op: "mutate", entity: "b", components: { "icicle.Transform": { translation: [7, 0, 0] } } },
+      { op: "despawn", entity: "c" },
+    ],
+  });
+  await settled();
+
+  expect(inspect.selection()).toEqual([
+    { entity: a, sceneId: "a" },
+    { entity: b, sceneId: "b" },
+  ]);
+  expect(inspect.selected()?.entity).toBe(b);
+  expect(inspect.components()["icicle.Transform"]).toMatchObject({ translation: [7, 0, 0] });
+  expect(inspect.values().get(a)).toBe(untouched);
+  expect(inspect.values().has(c)).toBe(false);
 });
