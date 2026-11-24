@@ -122,7 +122,8 @@ async function whileAnswering(client: InspectionClient, done: Promise<void>): Pr
 /**
  * The Editor's Apps, each with a Session of its own that follows it through rebuilds; every
  * change to them comes from the Host's `host.apps_changed`, so what agents do shows too. Each
- * build's log from debug up, and each new last error of an App, go to `log`, which Play's start may clear.
+ * build's log from debug up, and each new last error of an App, go to `log`, which Play's start
+ * may clear.
  */
 export function appSessions(
   connect: Connect,
