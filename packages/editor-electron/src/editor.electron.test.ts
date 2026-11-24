@@ -434,6 +434,9 @@ describe("the viewport", () => {
       },
       sceneId: "tile",
     });
+    // The pixels these tests count are the scene's, the Highlight's and the Gizmo's alone: the
+    // ground grid's x axis is the Gizmo's red.
+    await ui.command(enUS.commands.viewGrid).click();
   });
 
   test("clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined", async () => {
