@@ -31,8 +31,11 @@ import {
   world,
 } from "@icicle-engine/core";
 import {
+  createFrameStats,
   createGpuSession,
   createRenderGraph,
+  type FrameStats,
+  type FrameStatsCollector,
   type GpuSession,
   type GraphSnapshot,
   type GraphTexture,
@@ -96,6 +99,10 @@ export interface Renderer {
   enabled: boolean;
   /** How many frames Steps have rendered, as the perf counter `icicle.render.frames` reads. */
   frames: number;
+  /** The draws of the last frame a Step rendered, as the perf counter `icicle.render.draws` reads. */
+  draws: number;
+  /** Frame Stats of the frames Steps render on this GPU Session. */
+  readonly frameStats: FrameStatsCollector;
   /**
    * Adds a Session Setup: runs `setup` with this Renderer, and after each device loss with the new
    * one before it renders a frame, in the order setups were added. Render-side state made from the
@@ -232,8 +239,9 @@ const renderFrame = system(
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
     if (down(renderer) || !renderer.enabled) return;
     renderer.target = views.targets.window;
-    renderer.graph.render(withImageCopies(views.views, renderer.images));
+    renderer.graph.render(withImageCopies(views.views, renderer.images), renderer.frameStats);
     renderer.frames++;
+    renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
     renderer.snapshot = undefined;
   },
 );
@@ -685,6 +693,16 @@ const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = ins
   },
 });
 
+const frameStats: InspectionMethod<Record<never, never>, FrameStats> = inspectionMethod({
+  id: "render.frame_stats",
+  summary:
+    "Frame rate and GPU frame time over the last second of window frames: frames completed per second by the GPU, frames in flight, and the mean GPU time of a frame when the device can time it.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.raw<FrameStats>({ type: "object" }),
+  handle: (_, app) => liveRenderer(app).frameStats.read(),
+});
+
 const pathSchema = {
   id: schema.string(),
   features: schema.array(schema.string()),
@@ -769,6 +787,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)
       .add(InspectionMethodKind, graphSnapshot)
+      .add(InspectionMethodKind, frameStats)
       .add(InspectionMethodKind, thumbnailMethod)
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
@@ -786,6 +805,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(PerfCounterKind, {
         id: "icicle.render.frames",
         read: (app) => app.world.resource(Renderer)?.frames ?? 0,
+      })
+      .add(PerfCounterKind, {
+        id: "icicle.render.draws",
+        read: (app) => app.world.resource(Renderer)?.draws ?? 0,
       })
       .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
       .addSystems(Render, [renderFrame]);
@@ -847,6 +870,9 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         failed: undefined,
         enabled: true,
         frames: 0,
+        draws: 0,
+        // biome-ignore lint/style/noRestrictedGlobals: Frame Stats measure the machine, never the World, on the Host clock when it has one.
+        frameStats: createFrameStats(session, () => host.now?.() ?? performance.now()),
         onSession: async (setup) => {
           setups.push(setup);
           await setup(renderer);
@@ -972,6 +998,7 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.pick": { params: PickParams; result: Pick };
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
+    "render.frame_stats": { params: Record<never, never>; result: FrameStats };
     "render.get_path": { params: { id: string }; result: PathParams };
     "render.set_path": { params: PathParams; result: PathParams };
     "render.set_window_size": { params: WindowSize; result: Record<never, never> };

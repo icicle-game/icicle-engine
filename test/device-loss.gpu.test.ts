@@ -208,6 +208,7 @@ test("after the GPU device is lost the App keeps stepping, rebuilds the render s
     client.call("render.screenshot", {}),
     client.call("render.pick", { x: 1, y: 1 }),
     client.call("render.graph_snapshot"),
+    client.call("render.frame_stats"),
     client.call("render.residency", {}),
   ];
   for (const call of calls) await expect(call).rejects.toMatchObject(rebuilding);
