@@ -18,6 +18,7 @@
     "@lucide/solid": "catalog:",
     "dockview-core": "catalog:",
     "@solidjs/web": "catalog:",
+    "smol-toml": "catalog:",
     "solid-js": "catalog:"
   },
   "devDependencies": {

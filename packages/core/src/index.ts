@@ -326,6 +326,7 @@ export {
 export { type TaskWorkerLifeline, taskWorkerDied } from "./task-pool.ts";
 export { serveTaskWorker } from "./task-worker.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
+export { parseDocument, parseToml, TomlSyntaxError, TomlValueError, tomlText } from "./toml.ts";
 export {
   angle2d,
   GlobalTransform,
