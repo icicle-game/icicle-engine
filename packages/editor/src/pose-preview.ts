@@ -5,7 +5,7 @@ import {
   type InspectionMethods,
   type PosePreviewState,
 } from "@icicle-engine/core/protocol-client";
-import { batch, computed, type ReadonlySignal, signal } from "@preact/signals";
+import { state } from "./state.ts";
 
 const CLIP_KIND = "icicle.animationClip";
 
@@ -16,16 +16,16 @@ type Subscribe = (
 
 /** The Pose Preview of the selected Scene Instance in the Edit App. */
 export interface PosePreview {
-  readonly clips: ReadonlySignal<readonly string[]>;
-  readonly clip: ReadonlySignal<string | undefined>;
-  readonly duration: ReadonlySignal<number | undefined>;
-  readonly time: ReadonlySignal<number | undefined>;
+  readonly clips: () => readonly string[];
+  readonly clip: () => string | undefined;
+  readonly duration: () => number | undefined;
+  readonly time: () => number | undefined;
   /** The native slider follows the latest input until the App replies. */
-  readonly sliderTime: ReadonlySignal<number | undefined>;
-  readonly ready: ReadonlySignal<boolean>;
-  readonly supported: ReadonlySignal<boolean>;
+  readonly sliderTime: () => number | undefined;
+  readonly ready: () => boolean;
+  readonly supported: () => boolean;
   /** What the preview waits for, or what went wrong. */
-  readonly status: ReadonlySignal<string>;
+  readonly status: () => string;
   target(entity: EntityRef | undefined, scene?: string): Promise<void>;
   pick(clip: string): Promise<void>;
   scrub(time: number): Promise<void>;
@@ -52,19 +52,19 @@ export function posePreview(
   subscribe: Subscribe,
   instance?: string,
 ): PosePreview {
-  const availableClips = signal<readonly string[]>([]);
-  const snapshot = signal<PosePreviewState | undefined>(undefined);
-  const problem = signal("");
-  const subscriptionError = signal("");
-  const picking = signal<string | undefined>(undefined);
-  const sliding = signal<number | undefined>(undefined);
-  const pose = computed(() => {
-    const state = snapshot.value;
+  const availableClips = state<readonly string[]>([]);
+  const snapshot = state<PosePreviewState | undefined>(undefined);
+  const problem = state("");
+  const subscriptionError = state("");
+  const picking = state<string | undefined>(undefined);
+  const sliding = state<number | undefined>(undefined);
+  const pose = () => {
+    const state = snapshot.get();
     if (state?.preview?.entity === state?.instance?.entity) return state?.preview ?? undefined;
-  });
-  const clip = computed(() => picking.value ?? pose.value?.clip);
-  const ready = computed(() => snapshot.value?.instance?.state === "ready");
-  const time = computed(() => (picking.value === undefined ? pose.value?.time : undefined));
+  };
+  const clip = () => picking.get() ?? pose()?.clip;
+  const ready = () => snapshot.get()?.instance?.state === "ready";
+  const time = () => (picking.get() === undefined ? pose()?.time : undefined);
   let entity: EntityRef | undefined;
   let stop: (() => void) | undefined;
   let selection = 0;
@@ -73,22 +73,19 @@ export function posePreview(
 
   function cancel(): void {
     request++;
-    batch(() => {
-      picking.value = sliding.value = undefined;
-      problem.value = "";
-    });
+    picking.set(undefined);
+    sliding.set(undefined);
+    problem.set("");
   }
 
   function detach(): void {
     selection++;
     stop?.();
     stop = undefined;
-    batch(() => {
-      cancel();
-      snapshot.value = undefined;
-      availableClips.value = [];
-      subscriptionError.value = "";
-    });
+    cancel();
+    snapshot.set(undefined);
+    availableClips.set([]);
+    subscriptionError.set("");
   }
 
   async function clear(): Promise<void> {
@@ -99,7 +96,7 @@ export function posePreview(
 
   async function target(target: EntityRef | undefined, scene?: string): Promise<void> {
     if (disposed) return;
-    const previous = typeof entity === "number" ? entity : snapshot.value?.instance?.entity;
+    const previous = typeof entity === "number" ? entity : snapshot.get()?.instance?.entity;
     const changedEntity = target !== entity;
     detach();
     entity = target;
@@ -116,7 +113,7 @@ export function posePreview(
     }
     if (mine !== selection || target === undefined) return;
     const listening = subscribe(target, ({ updates }) => {
-      if (mine === selection && updates[0]) snapshot.value = updates[0];
+      if (mine === selection && updates[0]) snapshot.set(updates[0]);
     }).then(
       (end) => {
         if (mine === selection) stop = end;
@@ -124,19 +121,20 @@ export function posePreview(
       },
       (e) => {
         if (mine !== selection) return;
-        subscriptionError.value =
+        subscriptionError.set(
           e instanceof IcicleError && e.kind === "icicle.invalid_params" && e.path === "method"
             ? "Pose Preview is unavailable in this App."
-            : (e as Error).message;
+            : (e as Error).message,
+        );
       },
     );
     if (scene !== undefined) {
       try {
         const { assets } = await client.call("asset.file", { path: sourceOf(scene) });
         if (mine === selection)
-          availableClips.value = assets
-            .filter((a) => a.kind === CLIP_KIND)
-            .map((a) => `${a.kind}:${a.path}`);
+          availableClips.set(
+            assets.filter((a) => a.kind === CLIP_KIND).map((a) => `${a.kind}:${a.path}`),
+          );
       } catch (e) {
         if (mine === selection) throw e;
       }
@@ -146,49 +144,46 @@ export function posePreview(
 
   async function sample(ref: string, at: number, mine: number): Promise<void> {
     if (entity === undefined || mine !== request) return;
-    sliding.value = at;
+    sliding.set(at);
     try {
       await client.call("animation.preview", { entity, clip: ref, time: at });
     } catch (e) {
-      if (mine === request) problem.value = (e as Error).message;
+      if (mine === request) problem.set((e as Error).message);
     } finally {
       if (mine === request) {
-        batch(() => {
-          picking.value = sliding.value = undefined;
-        });
+        picking.set(undefined);
+        sliding.set(undefined);
       }
     }
   }
 
   return {
-    clips: computed(() => {
-      const clips = availableClips.value;
-      const ref = pose.value?.clip;
+    clips: () => {
+      const clips = availableClips.get();
+      const ref = pose()?.clip;
       return ref === undefined || clips.includes(ref) ? clips : [...clips, ref];
-    }),
+    },
     clip,
     ready,
-    supported: computed(() => !subscriptionError.value),
+    supported: () => !subscriptionError.get(),
     time,
-    duration: computed(() => (picking.value === undefined ? pose.value?.duration : undefined)),
-    sliderTime: computed(() => sliding.value ?? time.value),
-    status: computed(() => {
-      const instance = snapshot.value?.instance;
+    duration: () => (picking.get() === undefined ? pose()?.duration : undefined),
+    sliderTime: () => sliding.get() ?? time(),
+    status: () => {
+      const instance = snapshot.get()?.instance;
       return (
-        problem.value ||
-        subscriptionError.value ||
+        problem.get() ||
+        subscriptionError.get() ||
         (instance?.state === "unavailable" ? (instance.reason ?? "The Scene is unavailable.") : "")
       );
-    }),
+    },
     target,
     async pick(ref) {
-      if (disposed || entity === undefined || subscriptionError.value) return;
+      if (disposed || entity === undefined || subscriptionError.get()) return;
       const mine = ++request;
-      batch(() => {
-        picking.value = ref;
-        sliding.value = undefined;
-        problem.value = "Loading the Clip…";
-      });
+      picking.set(ref);
+      sliding.set(undefined);
+      problem.set("Loading the Clip…");
       try {
         await client.call("asset.load", { ref });
         while (mine === request) {
@@ -200,24 +195,24 @@ export function posePreview(
           await after(16);
         }
         while (mine === request) {
-          const state = snapshot.value;
-          if (subscriptionError.value || (state && state.instance?.state !== "loading")) break;
-          problem.value = "Waiting for the Scene…";
+          const state = snapshot.get();
+          if (subscriptionError.get() || (state && state.instance?.state !== "loading")) break;
+          problem.set("Waiting for the Scene…");
           await after(16);
         }
         if (mine !== request) return;
-        problem.value = "";
-        if (ready.value) await sample(ref, 0, mine);
+        problem.set("");
+        if (ready()) await sample(ref, 0, mine);
       } catch (e) {
-        if (mine === request) problem.value = (e as Error).message;
+        if (mine === request) problem.set((e as Error).message);
       } finally {
-        if (mine === request) picking.value = undefined;
+        if (mine === request) picking.set(undefined);
       }
     },
     async scrub(at) {
-      const ref = pose.value?.clip;
-      if (disposed || !ready.value || ref === undefined || picking.value !== undefined) return;
-      problem.value = "";
+      const ref = pose()?.clip;
+      if (disposed || !ready() || ref === undefined || picking.get() !== undefined) return;
+      problem.set("");
       await sample(ref, at, ++request);
     },
     clear,

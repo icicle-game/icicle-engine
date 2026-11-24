@@ -131,10 +131,10 @@ test("a Scene Instance's Animation Clips are those its source file imports to, i
   const preview = makePreview();
 
   await preview.target("hero", "icicle.scene:hero.rig#scene");
-  expect(preview.clips.value).toEqual([WALK, RUN, BROKEN]);
+  expect(preview.clips()).toEqual([WALK, RUN, BROKEN]);
 
   await preview.target("plain", "icicle.scene:plain.scene.json");
-  expect(preview.clips.value).toEqual([]);
+  expect(preview.clips()).toEqual([]);
 });
 
 test("a selection cleared while finding its Clips does not repopulate them", async () => {
@@ -145,7 +145,7 @@ test("a selection cleared while finding its Clips does not repopulate them", asy
   await preview.target(undefined);
   await finding;
 
-  expect(preview.clips.value).toEqual([]);
+  expect(preview.clips()).toEqual([]);
 });
 
 /** The hero's Hips translation, as an agent reads it. */
@@ -163,16 +163,16 @@ test("a picked Clip shows it is loading until it is ready, then poses its start,
   await preview.target("hero", "icicle.scene:hero.rig#scene");
 
   const picking = preview.pick(RUN);
-  expect(preview.status.value).toBe("Loading the Clip…");
-  expect(preview.duration.value).toBeUndefined();
+  expect(preview.status()).toBe("Loading the Clip…");
+  expect(preview.duration()).toBeUndefined();
   await picking;
-  expect(preview.status.value).toBe("");
-  expect(preview.clip.value).toBe(RUN);
-  expect(preview.duration.value).toBe(2);
-  expect(preview.time.value).toBe(0);
+  expect(preview.status()).toBe("");
+  expect(preview.clip()).toBe(RUN);
+  expect(preview.duration()).toBe(2);
+  expect(preview.time()).toBe(0);
 
   await preview.scrub(1);
-  expect(preview.time.value).toBe(1);
+  expect(preview.time()).toBe(1);
   expect((await hips(client)).translation).toEqual([2, 1, 0]);
 });
 
@@ -201,7 +201,7 @@ test("a Clip already ready waits for the selected Scene to load before posing it
 
   const picking = preview.pick(clip);
   try {
-    await expect.poll(() => preview.status.value).toBe("Waiting for the Scene…");
+    await expect.poll(() => preview.status()).toBe("Waiting for the Scene…");
     expect(await client.call("asset.info", { ref: clip })).toMatchObject({ state: "ready" });
     expect(await client.call("asset.info", { ref: scene })).toMatchObject({ state: "loading" });
   } finally {
@@ -209,8 +209,8 @@ test("a Clip already ready waits for the selected Scene to load before posing it
     await picking;
   }
 
-  expect(preview.status.value).toBe("");
-  expect(preview.time.value).toBe(0);
+  expect(preview.status()).toBe("");
+  expect(preview.time()).toBe(0);
 });
 
 test("of rapid scrubs, the pose and the time shown are the last one asked for, even when an earlier reply comes later", async () => {
@@ -234,19 +234,22 @@ test("of rapid scrubs, the pose and the time shown are the last one asked for, e
   const preview = makePreview(slow);
   await preview.target("hero", "icicle.scene:hero.rig#scene");
   await preview.pick(WALK);
-  const thumb: (number | undefined)[] = [];
-  onTestFinished(preview.sliderTime.subscribe((time) => thumb.push(time)));
+  expect(preview.sliderTime()).toBe(0);
 
-  const drags = [0.1, 0.4, 1.7, 0.9, 1.3].map((t) => preview.scrub(t));
+  const drags = [0.1, 0.4, 1.7, 0.9, 1.3].map((t) => {
+    const drag = preview.scrub(t);
+    // The slider follows each input at once.
+    expect(preview.sliderTime()).toBe(t);
+    return drag;
+  });
   await Promise.all(drags.slice(1, -1));
-  expect(preview.sliderTime.value).toBe(1.3);
-  expect(thumb).toEqual([0, 0.1, 0.4, 1.7, 0.9, 1.3]);
+  expect(preview.sliderTime()).toBe(1.3);
   last.resolve();
   await drags.at(-1);
   first.resolve();
   await Promise.all(drags);
 
-  expect(preview.time.value).toBeCloseTo(1.3, 6);
+  expect(preview.time()).toBeCloseTo(1.3, 6);
   expect((await hips(client)).translation[0]).toBeCloseTo(1.3, 6);
 });
 
@@ -271,12 +274,12 @@ test("clearing, or targeting another Scene Instance, puts the pose back and forg
 
   await preview.clear();
   expect((await hips(client)).translation).toEqual([0, 1, 0]);
-  expect([preview.clip.value, preview.duration.value, preview.time.value]).toEqual([
+  expect([preview.clip(), preview.duration(), preview.time()]).toEqual([
     undefined,
     undefined,
     undefined,
   ]);
-  expect(preview.clips.value).toEqual([WALK, RUN, BROKEN]);
+  expect(preview.clips()).toEqual([WALK, RUN, BROKEN]);
 
   await preview.pick(RUN);
   await preview.scrub(1);
@@ -289,8 +292,8 @@ test("clearing, or targeting another Scene Instance, puts the pose back and forg
     components: ["icicle.Transform"],
   });
   expect(twin.components["icicle.Transform"]).toMatchObject({ translation: [0, 1, 0] });
-  expect(preview.clip.value).toBeUndefined();
-  expect(preview.status.value).toBe("");
+  expect(preview.clip()).toBeUndefined();
+  expect(preview.status()).toBe("");
 });
 
 test("a Clip that fails to load shows why and keeps the earlier pose, which clearing still puts back", async () => {
@@ -301,13 +304,13 @@ test("a Clip that fails to load shows why and keeps the earlier pose, which clea
   await preview.scrub(1);
 
   await preview.pick(BROKEN);
-  expect(preview.status.value).toMatch(/^The Clip failed to load: ./);
-  expect([preview.clip.value, preview.time.value, preview.duration.value]).toEqual([WALK, 1, 2]);
+  expect(preview.status()).toMatch(/^The Clip failed to load: ./);
+  expect([preview.clip(), preview.time(), preview.duration()]).toEqual([WALK, 1, 2]);
   expect((await hips(client)).translation).toEqual([1, 1, 0]);
 
   await preview.clear();
   expect((await hips(client)).translation).toEqual([0, 1, 0]);
-  expect(preview.status.value).toBe("");
+  expect(preview.status()).toBe("");
 });
 
 test("an App without AnimationPlugin keeps its Scene Instance inspector working", async () => {
@@ -315,13 +318,13 @@ test("an App without AnimationPlugin keeps its Scene Instance inspector working"
   const preview = makePreview();
   await preview.target("hero", "icicle.scene:hero.rig#scene");
 
-  expect(preview.status.value).toBe("Pose Preview is unavailable in this App.");
+  expect(preview.status()).toBe("Pose Preview is unavailable in this App.");
   await preview.pick(WALK);
-  expect(preview.duration.value).toBeUndefined();
-  expect(preview.supported.value).toBe(false);
+  expect(preview.duration()).toBeUndefined();
+  expect(preview.supported()).toBe(false);
   await preview.clear();
   await preview.target(undefined);
-  expect(preview.status.value).toBe("");
+  expect(preview.status()).toBe("");
 });
 
 test("a Clip picked while another is loading is the one posed", async () => {
@@ -332,7 +335,7 @@ test("a Clip picked while another is loading is the one posed", async () => {
   const first = preview.pick(WALK);
   await preview.pick(RUN);
   await first;
-  expect([preview.clip.value, preview.time.value, preview.status.value]).toEqual([RUN, 0, ""]);
+  expect([preview.clip(), preview.time(), preview.status()]).toEqual([RUN, 0, ""]);
   await preview.scrub(1);
   expect((await hips(client)).translation).toEqual([2, 1, 0]);
 });
@@ -351,11 +354,11 @@ test("the selected instance follows the pose, clear and reload from another Insp
   app.step(0);
   await agent.call("animation.preview", { entity: "hero", clip: RUN, time: 1 });
   expect((await hips(client)).translation).toEqual([2, 1, 0]);
-  expect([editor.clip.value, editor.time.value, editor.duration.value]).toEqual([RUN, 1, 2]);
+  expect([editor.clip(), editor.time(), editor.duration()]).toEqual([RUN, 1, 2]);
 
   await agent.call("animation.clear_preview", {});
   expect((await hips(client)).translation).toEqual([0, 1, 0]);
-  expect([editor.clip.value, editor.time.value]).toEqual([undefined, undefined]);
+  expect([editor.clip(), editor.time()]).toEqual([undefined, undefined]);
 
   await agent.call("animation.preview", { entity: "hero", clip: RUN, time: 1 });
   const previous = await client.call("world.get_components", { entity: "hero/Hips" });
@@ -365,7 +368,7 @@ test("the selected instance follows the pose, clear and reload from another Insp
   const current = await client.call("world.get_components", { entity: "hero/Hips" });
   expect(current.entity).not.toBe(previous.entity);
   expect((await hips(client)).translation).toEqual([0, 1, 0]);
-  expect([editor.clip.value, editor.time.value]).toEqual([undefined, undefined]);
+  expect([editor.clip(), editor.time()]).toEqual([undefined, undefined]);
 });
 
 test("a ready Scene Asset that failed to spawn its subtree shows the instance's failure", async () => {
@@ -381,11 +384,11 @@ test("a ready Scene Asset that failed to spawn its subtree shows the instance's 
 
   const preview = makePreview();
   await preview.target(entity, scene);
-  expect(preview.status.value).toContain(`Spawning Scene ${scene} failed`);
-  expect(preview.ready.value).toBe(false);
+  expect(preview.status()).toContain(`Spawning Scene ${scene} failed`);
+  expect(preview.ready()).toBe(false);
   await preview.pick(clip);
-  expect(preview.status.value).toContain(`Spawning Scene ${scene} failed`);
-  expect(preview.time.value).toBeUndefined();
+  expect(preview.status()).toContain(`Spawning Scene ${scene} failed`);
+  expect(preview.time()).toBeUndefined();
 });
 
 test("switching away from a Scene Instance leaves a different instance's external pose in place", async () => {
@@ -403,7 +406,7 @@ test("switching away from a Scene Instance leaves a different instance's externa
   const agent = createInspectionClient(serveInspection(app));
   await agent.call("animation.preview", { entity: twin, clip: WALK, time: 1 });
   await preview.target(twin, scene);
-  expect(preview.time.value).toBe(1);
+  expect(preview.time()).toBe(1);
   expect((await agent.call("animation.preview_state")).updates[0]?.preview).toMatchObject({
     entity: twin,
     time: 1,
@@ -469,7 +472,7 @@ test.each(["another client samples B", "the Editor selects C"])(
     const { updates } = await client.call("animation.preview_state");
     if (during === "another client samples B") {
       expect(updates[0]?.preview).toMatchObject({ entity: b, time: 1.5 });
-      expect(preview.time.value).toBe(1.5);
+      expect(preview.time()).toBe(1.5);
     } else {
       expect(updates[0]?.preview).toBeNull();
       expect((await hips(client)).translation).toEqual([0, 1, 0]);
@@ -505,12 +508,12 @@ test("an external preview lasts while the selected instance's next Scene is load
       components: { "icicle.SceneInstance": { scene } },
     });
     await preview.target(entity, scene);
-    expect(preview.time.value).toBe(1);
-    expect(preview.ready.value).toBe(false);
+    expect(preview.time()).toBe(1);
+    expect(preview.ready()).toBe(false);
     expect((await hips(client)).translation).toEqual([1, 1, 0]);
   } finally {
     decoder.resolve();
   }
-  await expect.poll(() => preview.ready.value).toBe(true);
-  expect(preview.time.value).toBeUndefined();
+  await expect.poll(() => preview.ready()).toBe(true);
+  expect(preview.time()).toBeUndefined();
 });

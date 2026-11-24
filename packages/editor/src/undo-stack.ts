@@ -5,14 +5,14 @@ import {
   type JsonValue,
   type WorldOp,
 } from "@icicle-engine/core/protocol-client";
-import { computed, type ReadonlySignal, type Signal, signal } from "@preact/signals";
+import { type State, state } from "./state.ts";
 
 /** The Editor's own writes and how to take them back; other clients' writes are not on it. */
 export interface UndoStack {
-  readonly undoable: ReadonlySignal<boolean>;
-  readonly redoable: ReadonlySignal<boolean>;
+  readonly undoable: () => boolean;
+  readonly redoable: () => boolean;
   /** Why the last undo or redo is waiting for `resolve`: another client changed what it expects. */
-  readonly conflict: ReadonlySignal<string | undefined>;
+  readonly conflict: () => string | undefined;
   /**
    * Writes `ops` in one `world.apply` as a new Undo Group; writes of the same `gesture` as the
    * last one join its Undo Group instead.
@@ -34,45 +34,44 @@ interface Group {
   readonly ops: readonly WorldOp[];
   readonly gesture?: object | undefined;
 }
-type Stack = Signal<readonly Group[]>;
+type Stack = State<readonly Group[]>;
 
 export function undoStack(client: InspectionClient): UndoStack {
-  const done: Stack = signal([]);
-  const undone: Stack = signal([]);
-  const conflict = signal<string | undefined>(undefined);
+  const done: Stack = state<readonly Group[]>([]);
+  const undone: Stack = state<readonly Group[]>([]);
+  const conflict = state<string | undefined>(undefined);
   /** The step that met the conflict. */
   let blocked: { from: Stack; to: Stack } | undefined;
 
   /** Applies the top Group of `from` and moves it to `to` as the ops that reverse that. */
   async function move(from: Stack, to: Stack, force = false): Promise<void> {
-    const group = from.value.at(-1);
-    if (!group || conflict.value) return;
+    const group = from.get().at(-1);
+    if (!group || conflict.get()) return;
     const ops = force
       ? group.ops.map(({ expect: _, ...op }: WorldOp & { expect?: unknown }) => op as WorldOp)
       : group.ops;
     try {
       const { inverse } = await client.call("world.apply", { ops });
-      from.value = from.value.slice(0, -1);
-      to.value = [...to.value, { ops: inverse }];
+      from.set(from.get().slice(0, -1));
+      to.set([...to.get(), { ops: inverse }]);
     } catch (e) {
       if (!(e instanceof IcicleError && e.kind === "icicle.conflict")) throw e;
       blocked = { from, to };
-      conflict.value = conflictMessage(ops, e);
+      conflict.set(conflictMessage(ops, e));
     }
   }
 
   return {
-    undoable: computed(() => done.value.length > 0),
-    redoable: computed(() => undone.value.length > 0),
-    conflict,
+    undoable: () => done.get().length > 0,
+    redoable: () => undone.get().length > 0,
+    conflict: conflict.get,
     async apply(ops, gesture) {
       const applied = await client.call("world.apply", { ops });
-      const last = done.value.at(-1);
+      const last = done.get().at(-1);
       const joins = gesture !== undefined && last?.gesture === gesture;
       const group = { ops: joins ? merge(last.ops, applied.inverse) : applied.inverse, gesture };
-      if (group.ops.length > 0)
-        done.value = [...done.value.slice(0, joins ? -1 : undefined), group];
-      undone.value = [];
+      if (group.ops.length > 0) done.set([...done.get().slice(0, joins ? -1 : undefined), group]);
+      undone.set([]);
       return applied;
     },
     undo: () => move(done, undone),
@@ -81,14 +80,16 @@ export function undoStack(client: InspectionClient): UndoStack {
       if (!blocked) return;
       const { from, to } = blocked;
       blocked = undefined;
-      conflict.value = undefined;
+      conflict.set(undefined);
       if (choice === "force") return move(from, to, true);
-      from.value = from.value.slice(0, -1);
+      from.set(from.get().slice(0, -1));
       if (from === done) await move(done, undone);
     },
     clear() {
-      done.value = undone.value = [];
-      blocked = conflict.value = undefined;
+      done.set([]);
+      undone.set([]);
+      blocked = undefined;
+      conflict.set(undefined);
     },
   };
 }

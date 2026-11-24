@@ -1,6 +1,6 @@
 import type { Signal } from "@preact/signals";
 import type { JSX } from "preact";
-import type { Session } from "./panels.tsx";
+import type { Session } from "./app-sessions.ts";
 
 /** Asks the user for a Scene file's Project path, to open or to save to; none if cancelled. */
 export type PickScene = (purpose: "open" | "save") => Promise<string | undefined>;
@@ -31,7 +31,7 @@ export function SceneBar({
     const path = await pickScene?.(purpose);
     if (path !== undefined) await then(path);
   };
-  const name = scene.path.value?.split("/").pop() ?? "untitled";
+  const name = scene.path()?.split("/").pop() ?? "untitled";
   return (
     <header>
       <button type="button" onClick={run(() => replace(scene.create))}>
@@ -44,25 +44,25 @@ export function SceneBar({
       >
         Open…
       </button>
-      <button type="button" disabled={!scene.path.value} onClick={run(() => scene.save())}>
+      <button type="button" disabled={!scene.path()} onClick={run(() => scene.save())}>
         Save
       </button>
       <button type="button" disabled={!pickScene} onClick={run(() => pick("save", scene.save))}>
         Save As…
       </button>
-      <span data-unsaved={String(scene.unsaved.value)}>
+      <span data-unsaved={String(scene.unsaved())}>
         {name}
-        {scene.unsaved.value && " •"}
+        {scene.unsaved() && " •"}
       </span>
-      <button type="button" disabled={!undo.undoable.value} onClick={run(undo.undo)}>
+      <button type="button" disabled={!undo.undoable()} onClick={run(undo.undo)}>
         Undo
       </button>
-      <button type="button" disabled={!undo.redoable.value} onClick={run(undo.redo)}>
+      <button type="button" disabled={!undo.redoable()} onClick={run(undo.redo)}>
         Redo
       </button>
-      {undo.conflict.value && (
+      {undo.conflict() && (
         <span role="alertdialog">
-          {undo.conflict.value}
+          {undo.conflict()}
           <button type="button" onClick={run(() => undo.resolve("force"))}>
             Force
           </button>
@@ -86,7 +86,7 @@ export function SceneBar({
             type="button"
             onClick={run(() => {
               recovering.value = false;
-              const path = scene.path.value;
+              const path = scene.path();
               return replace(() => (path === undefined ? scene.create() : scene.open(path)));
             })}
           >

@@ -38,20 +38,20 @@ test("the inspector shows the selected Entity's Components and follows other cli
   });
   await settled();
   await inspect.select(entity);
-  expect(inspect.selected.value).toEqual({ entity, sceneId: "crate" });
-  expect(inspect.components.value["icicle.Transform"]).toMatchObject({ translation: [1, 2, 3] });
+  expect(inspect.selected()).toEqual({ entity, sceneId: "crate" });
+  expect(inspect.components()["icicle.Transform"]).toMatchObject({ translation: [1, 2, 3] });
 
   await agent.call("world.mutate_components", {
     entity: "crate",
     components: { "icicle.Transform": { translation: [4, 5, 6] } },
   });
   await settled();
-  expect(inspect.components.value["icicle.Transform"]).toMatchObject({ translation: [4, 5, 6] });
+  expect(inspect.components()["icicle.Transform"]).toMatchObject({ translation: [4, 5, 6] });
 
   await agent.call("world.despawn_entity", { entity: "crate" });
   await settled();
-  expect(inspect.selected.value).toBeUndefined();
-  expect(inspect.components.value).toEqual({});
+  expect(inspect.selected()).toBeUndefined();
+  expect(inspect.components()).toEqual({});
 });
 
 test("selecting an Entity that is gone leaves nothing selected", async () => {
@@ -59,7 +59,7 @@ test("selecting an Entity that is gone leaves nothing selected", async () => {
   await app.start();
   const inspect = inspector(createInspectionClient(serveInspection(app)));
   await inspect.select(42);
-  expect(inspect.selected.value).toBeUndefined();
+  expect(inspect.selected()).toBeUndefined();
 });
 
 test("a change to the Entity selected before does not take the Selection back from one still being read", async () => {
@@ -82,7 +82,7 @@ test("a change to the Entity selected before does not take the Selection back fr
   };
   await Promise.all([selecting, inspect.apply(changes)]);
 
-  expect(inspect.selected.value).toEqual({ entity: second, sceneId: "second" });
+  expect(inspect.selected()).toEqual({ entity: second, sceneId: "second" });
 });
 
 test("the Selection changes only when another Entity is selected, not when the selected one is read again", async () => {
@@ -94,10 +94,9 @@ test("the Selection changes only when another Entity is selected, not when the s
     sceneId: "crate",
   });
   const inspect = inspector(client);
-  const selections: unknown[] = [];
-  inspect.selected.subscribe((s) => selections.push(s));
 
   await inspect.select(entity);
+  const selection = inspect.selected();
   await client.call("world.mutate_components", {
     entity,
     components: { "icicle.Transform": { translation: [1, 0, 0] } },
@@ -109,8 +108,9 @@ test("the Selection changes only when another Entity is selected, not when the s
   });
   await inspect.select("crate");
 
-  expect(inspect.components.value["icicle.Transform"]).toMatchObject({ translation: [1, 0, 0] });
-  expect(selections).toEqual([undefined, { entity, sceneId: "crate" }]);
+  expect(inspect.components()["icicle.Transform"]).toMatchObject({ translation: [1, 0, 0] });
+  expect(selection).toEqual({ entity, sceneId: "crate" });
+  expect(inspect.selected()).toBe(selection);
 });
 
 test("a Scene Instance's subtree spawned again by a reload keeps the Selection on the Entity of the same Scene Id", async () => {
@@ -150,7 +150,7 @@ test("a Scene Instance's subtree spawned again by a reload keeps the Selection o
   app.step(0);
   await Promise.all(updates.splice(0));
   await inspect.select("left/Crate");
-  const before = inspect.selected.value?.entity;
+  const before = inspect.selected()?.entity;
 
   await files.write?.("crate.scene.json", crate(9));
   await client.call("asset.reload", { ref: "icicle.scene:crate.scene.json" });
@@ -160,6 +160,6 @@ test("a Scene Instance's subtree spawned again by a reload keeps the Selection o
 
   const { entity } = await client.call("world.get_components", { entity: "left/Crate" });
   expect(entity).not.toBe(before);
-  expect(inspect.selected.value).toEqual({ entity, sceneId: "left/Crate" });
-  expect(inspect.components.value["game.Health"]).toEqual({ hp: 9 });
+  expect(inspect.selected()).toEqual({ entity, sceneId: "left/Crate" });
+  expect(inspect.components()["game.Health"]).toEqual({ hp: 9 });
 });

@@ -214,15 +214,15 @@ test("the asset browser lists the source files, not their Import Settings files"
     "notes/a.txt.import.json": "{}",
     "scenes/main.scene.json": "{}",
   });
-  expect(browser.paths.value).toEqual(["notes/a.txt", "scenes/main.scene.json"]);
+  expect(browser.paths()).toEqual(["notes/a.txt", "scenes/main.scene.json"]);
 });
 
 test("selecting a file an Importer claims shows its import without requesting its Asset", async () => {
   const { client, browser } = await browse({ "a.txt": "ab" });
   await browser.select("a.txt");
-  expect(browser.selected.value).toBe("a.txt");
-  expect(browser.importer.value?.id).toBe("game.upper");
-  expect(browser.file.value).toEqual({
+  expect(browser.selected()).toBe("a.txt");
+  expect(browser.importer()?.id).toBe("game.upper");
+  expect(browser.file()).toEqual({
     path: "a.txt",
     importer: "game.upper@1",
     settings: { suffix: "", loud: true },
@@ -237,11 +237,11 @@ test("the selected file's Assets show each load and release of theirs that takes
   await browser.select("a.txt");
   await client.call("asset.load", { ref: "game.text:a.txt" });
   await expect
-    .poll(() => browser.file.value?.assets)
+    .poll(() => browser.file()?.assets)
     .toEqual([{ path: "a.txt", kind: "game.text", state: "ready" }]);
   await client.call("asset.release", { ref: "game.text:a.txt" });
   await expect
-    .poll(() => browser.file.value?.assets)
+    .poll(() => browser.file()?.assets)
     .toEqual([{ path: "a.txt", kind: "game.text", state: "released" }]);
 });
 
@@ -250,7 +250,7 @@ test("changing an Import Setting writes the file's Import Settings and imports t
   const a = app.assets.load("game.text:a.txt");
   await browser.select("a.txt");
   await browser.configure({ suffix: "!" });
-  expect(browser.file.value).toMatchObject({
+  expect(browser.file()).toMatchObject({
     settings: { suffix: "!", loud: true },
     assets: [{ path: "a.txt", kind: "game.text", state: "ready" }],
   });
@@ -261,7 +261,7 @@ test("an Import Setting changed before the last change's import finished keeps t
   const { browser } = await browse({ "a.txt": "ab" });
   await browser.select("a.txt");
   await Promise.all([browser.configure({ suffix: "!" }), browser.configure({ loud: false })]);
-  expect(browser.file.value).toMatchObject({ settings: { suffix: "!", loud: false } });
+  expect(browser.file()).toMatchObject({ settings: { suffix: "!", loud: false } });
 });
 
 /** Appends its `marks` to a text file. */
@@ -291,17 +291,17 @@ test("an Import Setting the Importer rejects shows as the import error until a v
   app.assets.load("game.text:a.txt");
   await browser.select("a.txt");
   await browser.configure({ suffix: 3 });
-  expect(browser.file.value).toMatchObject({
+  expect(browser.file()).toMatchObject({
     settings: { suffix: 3 },
     error: expect.stringContaining("suffix"),
     assets: [{ path: "a.txt", kind: "game.text", state: "failed" }],
   });
   await browser.configure({ suffix: "?" });
-  expect(browser.file.value).toMatchObject({
+  expect(browser.file()).toMatchObject({
     settings: { suffix: "?" },
     assets: [{ path: "a.txt", kind: "game.text", state: "ready" }],
   });
-  expect(browser.file.value?.error).toBeUndefined();
+  expect(browser.file()?.error).toBeUndefined();
 });
 
 test("a file that imports to several kinds lists each of its Assets with its kind; a file no Importer claims has no import", async () => {
@@ -315,14 +315,14 @@ test("a file that imports to several kinds lists each of its Assets with its kin
   };
   const { browser } = await browse({ "main.scene.json": "{}", "a.both": "ab" }, [both]);
   await browser.select("a.both");
-  expect(browser.importer.value?.id).toBe("game.both");
-  expect(browser.file.value?.assets).toEqual([
+  expect(browser.importer()?.id).toBe("game.both");
+  expect(browser.file()?.assets).toEqual([
     { path: "a.both", kind: "game.text" },
     { path: "a.both#count", kind: "game.count" },
   ]);
   await browser.select("main.scene.json");
-  expect(browser.importer.value).toBeUndefined();
-  expect(browser.file.value).toEqual({ path: "main.scene.json", assets: [] });
+  expect(browser.importer()).toBeUndefined();
+  expect(browser.file()).toEqual({ path: "main.scene.json", assets: [] });
 });
 
 test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requesting it first, and again after it reloads", async () => {
@@ -339,9 +339,9 @@ test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requ
     [both],
     [Thumbnails, TextThumbnailer],
   );
-  for (const path of browser.paths.value) void browser.view(path, true);
+  for (const path of browser.paths()) void browser.view(path, true);
   await expect
-    .poll(() => browser.thumbnails.value)
+    .poll(() => browser.thumbnails())
     .toEqual(
       new Map([
         ["a.txt", "data:image/png;base64,AB"],
@@ -354,7 +354,7 @@ test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requ
     new TextEncoder().encode("cd"),
   );
   await client.call("asset.reload", { ref: "game.text:a.txt" });
-  await expect.poll(() => browser.thumbnails.value.get("a.txt")).toBe("data:image/png;base64,CD");
+  await expect.poll(() => browser.thumbnails().get("a.txt")).toBe("data:image/png;base64,CD");
 });
 
 test("a Thumbnail drawn as an Import Setting changes waits for the reload to take effect, so no call fails", async () => {
@@ -383,7 +383,7 @@ test("a Thumbnail drawn as an Import Setting changes waits for the reload to tak
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
   await configuring;
-  await expect.poll(() => browser.thumbnails.value.get("a.txt")).toBe("data:image/png;base64,AB!");
+  await expect.poll(() => browser.thumbnails().get("a.txt")).toBe("data:image/png;base64,AB!");
   expect(failed).toEqual([]);
 });
 
@@ -416,7 +416,7 @@ test("an import still waiting on the old App when it is rebuilt stops waiting, s
   app.assets.load("game.text:a.txt");
   await stepped(app);
   await browser.select("a.txt");
-  await expect.poll(() => browser.file.value?.assets).toMatchObject([{ state: "ready" }]);
+  await expect.poll(() => browser.file()?.assets).toMatchObject([{ state: "ready" }]);
   // The old App never steps again, so this reload never takes effect there.
   const stranded = browser.configure({ suffix: "?" });
   for (let i = 0; i < 5; i++) await tick();
@@ -473,7 +473,7 @@ test("only the files in view request their Assets and show Thumbnails", async ()
   void browser.view("t03.txt", true);
   void browser.view("t04.txt", true);
   await expect
-    .poll(() => browser.thumbnails.value)
+    .poll(() => browser.thumbnails())
     .toEqual(
       new Map([
         ["t03.txt", "data:image/png;base64,T3"],
@@ -482,6 +482,23 @@ test("only the files in view request their Assets and show Thumbnails", async ()
     );
   const store = app.world.resource(AssetsResource) as AssetStore;
   expect(store.refs()).toEqual(["game.text:t03.txt", "game.text:t04.txt"]);
+});
+
+test("Thumbnails that change in the same read of the asset changes all change", async () => {
+  const { browser } = await browse(
+    { "a.txt": "a", "b.txt": "b", "c.txt": "c" },
+    [],
+    [Thumbnails, TextThumbnailer],
+  );
+  for (const path of browser.paths()) void browser.view(path, true);
+  await expect.poll(() => browser.thumbnails().size).toBe(3);
+
+  browser.changed([
+    { ref: "game.text:a.txt", handle: 1, generation: 9, event: "failed" },
+    { ref: "game.text:b.txt", handle: 2, generation: 9, event: "failed" },
+  ]);
+
+  expect(browser.thumbnails()).toEqual(new Map([["c.txt", "data:image/png;base64,C"]]));
 });
 
 const Label = component("game.Label", 1, { text: asset("game.text") });
@@ -500,7 +517,7 @@ test("a file leaving view releases the Asset the browser requested for it, unles
   await client.call("asset.load", { ref: "game.text:b.txt" });
   const paths = ["a.txt", "b.txt", "c.txt"];
   await Promise.all(paths.map((path) => browser.view(path, true)));
-  expect(browser.thumbnails.value.size).toBe(3);
+  expect(browser.thumbnails().size).toBe(3);
   // An Entity refers to c.txt.
   app.world.spawn([Label, { text: app.assets.load("game.text:c.txt") }]);
 
@@ -546,7 +563,7 @@ test("a file leaving view also releases what only its Asset loaded, but not the 
     [Thumbnails, TextThumbnailer, Lists],
   );
   await Promise.all([browser.view("x.list", true), browser.view("a.txt", true)]);
-  expect([...browser.thumbnails.value.keys()].sort()).toEqual(["a.txt", "x.list"]);
+  expect([...browser.thumbnails().keys()].sort()).toEqual(["a.txt", "x.list"]);
 
   await browser.view("x.list", false);
   const info = (ref: string) => client.call("asset.info", { ref });
@@ -563,7 +580,7 @@ test("a file that left view hears its Asset reload without requesting it again, 
     false,
   );
   const viewing = browser.view("a.txt", true);
-  while (!browser.thumbnails.value.has("a.txt")) {
+  while (!browser.thumbnails().has("a.txt")) {
     await stepped(app);
     await tick();
   }
@@ -588,13 +605,13 @@ test("a file in view whose Asset loaded a reloaded Asset, directly or through ot
     [Thumbnails, TextThumbnailer, Lists],
   );
   await browser.view("y.list", true);
-  await expect.poll(() => browser.thumbnails.value.get("y.list")).toBe("data:image/png;base64,A");
+  await expect.poll(() => browser.thumbnails().get("y.list")).toBe("data:image/png;base64,A");
   await (app.world.resource(AssetsResource) as AssetStore).write(
     "a.txt",
     new TextEncoder().encode("b"),
   );
   await client.call("asset.reload", { ref: "game.text:a.txt" });
-  await expect.poll(() => browser.thumbnails.value.get("y.list")).toBe("data:image/png;base64,B");
+  await expect.poll(() => browser.thumbnails().get("y.list")).toBe("data:image/png;base64,B");
 });
 
 test("a file in view whose Asset loaded another shows its Thumbnail drawn again once that one loads", async () => {
@@ -616,9 +633,9 @@ test("a file in view whose Asset loaded another shows its Thumbnail drawn again 
     [Thumbnails, TextThumbnailer, Lists, Slow],
   );
   await browser.view("x.list", true);
-  expect(browser.thumbnails.value.get("x.list")).toBe("data:image/png;base64,_");
+  expect(browser.thumbnails().get("x.list")).toBe("data:image/png;base64,_");
   decoded.resolve();
-  await expect.poll(() => browser.thumbnails.value.get("x.list")).toBe("data:image/png;base64,A");
+  await expect.poll(() => browser.thumbnails().get("x.list")).toBe("data:image/png;base64,A");
 });
 
 test("after the App is rebuilt, a file leaving view keeps the Asset another client requested of the new App", async () => {

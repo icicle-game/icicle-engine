@@ -1,11 +1,11 @@
 /** The Editor: a client of the Inspection Protocol like any agent, with a window onto the Project. */
 
-import { effect, type Signal, signal, untracked } from "@preact/signals";
+import { computed, effect, type Signal, signal, untracked } from "@preact/signals";
 import { type JSX, render } from "preact";
-import { type AppSessions, appSessions, type Connect } from "./app-sessions.ts";
+import { type AppSessions, appSessions, type Connect, type Session } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import type { EditorCamera } from "./editor-camera.ts";
-import { InspectorPanel, type Session, TreePanel } from "./panels.tsx";
+import { InspectorPanel, TreePanel } from "./panels.tsx";
 import { RunControls } from "./run-controls.tsx";
 import { type PickScene, SceneBar } from "./scene-bar.tsx";
 import { controlViewport, type GizmoAxes } from "./viewport.ts";
@@ -106,14 +106,16 @@ export function startEditor(
       status.value = `Opening the Project failed: ${e.message}`;
     },
   );
+  // Changes only when the Edit App's Session does, not with every other App's.
+  const edit = computed(() => apps.edit());
   effect(() => {
-    const scene = apps.edit.value?.scene;
-    if (scene) sceneChanged?.(scene.path.value);
+    const scene = edit.value?.scene;
+    if (scene) sceneChanged?.(scene.path());
   });
   // The viewport shows the canvas of the App shown; a rebuild replaces an App's canvas by a copy.
   effect(() => {
-    const listed = apps.apps.value;
-    const shown = apps.shown.value;
+    const listed = apps.apps();
+    const shown = apps.shown();
     for (const canvas of root.querySelectorAll<HTMLCanvasElement>("[data-app]")) {
       canvas.hidden = canvas.dataset.app !== shown || !listed.some((a) => a.appId === shown);
     }
@@ -122,11 +124,11 @@ export function startEditor(
   // state (editor camera, Highlight, Gizmo, window size) with it, and its canvas is a new copy.
   let camera: () => EditorCamera | undefined = () => undefined;
   effect(() => {
-    const edit = apps.edit.value;
+    const session = edit.value;
     const canvas = root.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
-    if (!edit || !canvas) return;
+    if (!session || !canvas) return;
     const carried = camera();
-    camera = untracked(() => controlViewport(edit, canvas, axes, carried));
+    camera = untracked(() => controlViewport(session, canvas, () => axes.value, carried));
   });
   return {
     canvas(appId) {
@@ -159,13 +161,13 @@ function Editor({
   axes: Signal<GizmoAxes>;
   toolbar: (session: Session) => JSX.Element;
 }) {
-  const session = apps.session;
-  const shown = apps.apps.value.find((a) => a.appId === apps.shown.value);
+  const session = apps.session();
+  const shown = apps.apps().find((a) => a.appId === apps.shown());
   return (
     <div class="icicle-editor">
       <style>{css}</style>
       <div data-panel="toolbar" style={{ gridArea: "toolbar" }}>
-        {session.value && toolbar(session.value)}
+        {session && toolbar(session)}
         <select
           aria-label="Gizmo axes"
           value={axes.value}
@@ -179,7 +181,7 @@ function Editor({
         <RunControls apps={apps} report={report} />
       </div>
       <section data-panel="tree" style={{ gridArea: "tree" }}>
-        {session.value ? <TreePanel session={session.value} /> : <h2>Entities</h2>}
+        {session ? <TreePanel session={session} /> : <h2>Entities</h2>}
       </section>
       <div data-panel="viewport" style={{ gridArea: "viewport" }}>
         {/* Holds the Apps' canvases, which Preact leaves alone. */}
@@ -193,14 +195,14 @@ function Editor({
         )}
       </div>
       <section data-panel="inspector" style={{ gridArea: "inspector" }}>
-        {session.value ? <InspectorPanel session={session.value} /> : <h2>Inspector</h2>}
+        {session ? <InspectorPanel session={session} /> : <h2>Inspector</h2>}
       </section>
       <section data-panel="assets" style={{ gridArea: "assets" }}>
-        {session.value ? <AssetsPanel session={session.value} /> : <h2>Assets</h2>}
+        {session ? <AssetsPanel session={session} /> : <h2>Assets</h2>}
       </section>
       <footer data-panel="status" style={{ gridArea: "status" }}>
         {shown ? `${shown.mode} · ${shown.status}` : status.value}
-        {apps.playOutdated.value && " · the Game's code changed: Stop and Run again to play it"}
+        {apps.playOutdated() && " · the Game's code changed: Stop and Run again to play it"}
         <span role="alert">{problem.value}</span>
       </footer>
     </div>
