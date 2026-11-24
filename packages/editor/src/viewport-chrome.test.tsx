@@ -1,13 +1,15 @@
 import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
+import { attachKeymap } from "./keymap.ts";
 import type { CommandUi } from "./menu.tsx";
 import { state } from "./state.ts";
+import type { ViewMode } from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import type { ViewportState } from "./viewport-state.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
@@ -157,6 +159,7 @@ function header(listed: HostApp[]) {
   };
   const axes = state<"world" | "local">("world");
   const stats = state(false);
+  const viewMode = state<ViewMode>("lit");
   const commands = createEditorCommands({
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
     dock: {
@@ -168,6 +171,7 @@ function header(listed: HostApp[]) {
     },
     axes,
     stats,
+    viewMode,
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
@@ -178,8 +182,10 @@ function header(listed: HostApp[]) {
   const { container } = render(() => <ViewportHeaderActions ui={ui} />);
   return {
     container,
+    commands,
     axes,
     stats,
+    viewMode,
     setApps: (a: HostApp[]) => {
       setApps(a);
       flush();
@@ -229,6 +235,79 @@ test("the viewport header's last button toggles the statistics, in Edit and in P
   expect(toggle.getAttribute("aria-disabled")).toBeNull();
 });
 
+test("the viewport header's View Mode menu, before the statistics, shows the mode and sets another", () => {
+  const { container, viewMode } = header([hostApp("edit")]);
+  const button = screen.getByRole("button", { name: "View Mode: Lit" });
+  const buttons = [...container.querySelectorAll("button")];
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 2);
+  expect(button.getAttribute("aria-haspopup")).toBe("menu");
+  expect(button.textContent).toBe("Lit");
+
+  fireEvent.click(button);
+  flush();
+  const menu = screen.getByRole("menu", { name: "View Mode" });
+  const items = screen.getAllByRole("menuitemradio");
+  expect(items.map((i) => [i.getAttribute("aria-label"), i.getAttribute("aria-checked")])).toEqual([
+    ["Lit", "true"],
+    ["Unlit", "false"],
+    ["Lighting Only", "false"],
+    ["Wireframe", "false"],
+    ["Lit Wireframe", "false"],
+    ["Normals", "false"],
+    ["Depth", "false"],
+    ["Instances", "false"],
+  ]);
+  expect(menu.querySelectorAll("hr")).toHaveLength(2);
+  expect(items[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+1");
+  const normals = screen.getByRole("menuitemradio", { name: "Normals" });
+  expect(normals.title).toBe("Vertex normals, without normal maps");
+
+  fireEvent.click(normals);
+  flush();
+  expect(viewMode.get()).toBe("normals");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(button.getAttribute("aria-label")).toBe("View Mode: Normals");
+  fireEvent.click(button);
+  flush();
+  expect(screen.getByRole("menuitemradio", { name: "Normals" }).getAttribute("aria-checked")).toBe(
+    "true",
+  );
+});
+
+test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit alone, which the menu's button says", () => {
+  const { commands, viewMode, setApps } = header([hostApp("edit")]);
+  const panel = document.createElement("div");
+  panel.dataset.panel = "viewport";
+  const canvas = panel.appendChild(document.createElement("canvas"));
+  canvas.tabIndex = 0;
+  document.body.append(panel);
+  const shown = () => (commands.get("view.mode.lit").enabled?.() ? "edit" : "play");
+  const detach = attachKeymap(document, commands, false, shown);
+  onTestFinished(() => {
+    detach();
+    panel.remove();
+  });
+  const press = (target: HTMLElement, digit: number) =>
+    fireEvent.keyDown(target, { key: String(digit), code: `Digit${digit}`, altKey: true });
+
+  press(document.body, 4);
+  expect(viewMode.get()).toBe("lit");
+  press(canvas, 4);
+  expect(viewMode.get()).toBe("wireframe");
+  press(canvas, 8);
+  expect(viewMode.get()).toBe("instances");
+
+  setApps([hostApp("edit"), hostApp("play")]);
+  press(canvas, 1);
+  expect(viewMode.get()).toBe("instances");
+  const button = screen.getByRole("button", { name: "View Mode: Instances" });
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.title).toBe("View Mode: Instances — Available in Edit mode");
+  fireEvent.click(button);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
 test("in the pseudo locale the viewport's chrome has no text left untranslated", async () => {
   await setLocale("en-XA");
   const play = overlay({ kind: "play", status: "paused" }, { appId: "play", message: "a\nb\nc" });
@@ -240,5 +319,9 @@ test("in the pseudo locale the viewport's chrome has no text left untranslated",
   const stats = overlay({ kind: "edit" }, undefined, { fps: 25, requestedFps: 60, gpuMs: 4 });
   expect(untranslated(stats.container)).toEqual([]);
   cleanup();
-  expect(untranslated(header([hostApp("edit")]).container)).toEqual([]);
+  const { container } = header([hostApp("edit")]);
+  expect(untranslated(container)).toEqual([]);
+  fireEvent.click(container.querySelector("[aria-haspopup=menu]") as HTMLElement);
+  flush();
+  expect(untranslated(screen.getByRole("menu"))).toEqual([]);
 });

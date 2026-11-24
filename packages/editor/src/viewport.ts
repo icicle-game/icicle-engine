@@ -1,4 +1,8 @@
-import type { EntityRef, InspectionClient } from "@icicle-engine/core/protocol-client";
+import {
+  type EntityRef,
+  IcicleError,
+  type InspectionClient,
+} from "@icicle-engine/core/protocol-client";
 import { createEffect, onCleanup } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import {
@@ -21,11 +25,30 @@ import {
   parentDelta,
   translateGizmo,
 } from "./gizmo.ts";
+import type { Messages } from "./i18n/en-US/index.ts";
+import { viewHidingOf } from "./view-hiding.ts";
 
 type View = ViewInfo & { readonly target: "window" | "image"; readonly override: boolean };
 
 /** Whether the Gizmo's handles run along the world's axes or the Selection's own. */
 export type GizmoAxes = "world" | "local";
+
+/** Each View Mode's title, in the order `render.set_view_mode` lists them. */
+export const viewModeTitles = {
+  lit: (msg: Messages): string => msg.commands.viewModeLit,
+  unlit: (msg: Messages): string => msg.commands.viewModeUnlit,
+  lighting: (msg: Messages): string => msg.commands.viewModeLighting,
+  wireframe: (msg: Messages): string => msg.commands.viewModeWireframe,
+  litWireframe: (msg: Messages): string => msg.commands.viewModeLitWireframe,
+  normals: (msg: Messages): string => msg.commands.viewModeNormals,
+  depth: (msg: Messages): string => msg.commands.viewModeDepth,
+  instances: (msg: Messages): string => msg.commands.viewModeInstances,
+};
+
+/** What the viewport's View renders instead of its lit image; `lit` is the normal image. */
+export type ViewMode = keyof typeof viewModeTitles;
+
+export const viewModes = Object.keys(viewModeTitles) as ViewMode[];
 
 export interface ViewportControl {
   /** The editor camera, none until the user first moves it. */
@@ -76,19 +99,21 @@ const turn = 0.01;
  * alone. A click picks the Selection, which is outlined and carries the translate Gizmo; dragging a
  * Gizmo handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles
  * run along the world's axes or the Selection's own. The right button orbits the editor camera, the
- * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection. With
- * no Camera rendering to the window, the editor camera starts from a default one. On a new build of
- * the App, set it up again with its editor `camera`, to send that camera and the rest of the
- * render-side state to the new App.
+ * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection. The
+ * App's Render Hiding follows what the Editor hides in the viewport and the tree it applies to. With
+ * no Camera rendering to the window, the editor camera starts from a default one. The View the
+ * editor camera looks through renders in `viewMode`. On a new build of the App, set it up again
+ * with its editor `camera`, to send that camera and the rest of the render-side state to the new App.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
 export function controlViewport(
   session: Session,
   canvas: HTMLCanvasElement,
   axes: () => GizmoAxes,
+  viewMode: () => ViewMode,
   carried?: EditorCamera,
 ): ViewportControl {
-  const { client, inspect, undo, report } = session;
+  const { client, inspect, undo, tree, report } = session;
   /** The View the editor camera looks through, as the last read of `render.view_info` had it. */
   let view: View | undefined;
   let camera = carried;
@@ -191,6 +216,20 @@ export function controlViewport(
     },
     error,
   });
+  const hiding = viewHidingOf(undo);
+  let hidden = "";
+  createEffect(() => hiding.payload(tree.entities()), {
+    effect: (payload) => {
+      const sent = JSON.stringify(payload);
+      if (sent === hidden) return;
+      hidden = sent;
+      client.call("render.set_hidden", payload).catch((e) => {
+        // An Entity despawned before the tree heard of it: the tree's change sends again.
+        if (!(e instanceof IcicleError && e.kind === "icicle.no_entity")) report(e);
+      });
+    },
+    error,
+  });
   createEffect(
     () => {
       inspect.components();
@@ -198,6 +237,14 @@ export function controlViewport(
     },
     { effect: drawGizmo, error },
   );
+  // shortcut: the Editor's View Mode wins; one an agent sets on the Edit App shows in the menu only
+  // after the user next picks one. Read render.view_info's mode if that starts to matter.
+  createEffect(viewMode, {
+    effect: (mode) => {
+      client.call("render.set_view_mode", { mode }).catch(report);
+    },
+    error,
+  });
   let redrawing: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(redrawing));
 

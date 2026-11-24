@@ -5,6 +5,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   onSettled,
   Show,
@@ -12,10 +13,10 @@ import {
 import type { Session } from "./app-sessions.ts";
 import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
 import { type EntityKind, entityKinds, kindOf } from "./entity-kind.ts";
-import { entityName, entityRef, type TreeEntity } from "./entity-tree.ts";
+import { entityName, entityRef, runtimeHidden, type TreeEntity } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
-import { type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
 import { keptWith, type State, state } from "./state.ts";
 import {
   Bone,
@@ -25,10 +26,13 @@ import {
   Circle,
   CircleDot,
   Clapperboard,
+  Eye,
+  EyeOff,
   Image,
   ListFilter,
   Package,
   PersonStanding,
+  ScanEye,
   SquareDashed,
   Video,
   Weight,
@@ -37,6 +41,7 @@ import { matches, parseFilter, toggleWord } from "./tree-filter.ts";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
 import type { UndoStack } from "./undo-stack.ts";
+import type { ViewHiding } from "./view-hiding.ts";
 import "./tree-panel.css";
 
 /** How a row shows each kind of Entity: its icon and its name. */
@@ -77,8 +82,13 @@ const viewOf = keptWith<UndoStack, View>(() => ({
 /**
  * The Entities of the App shown, each under its parent. ↑ ↓ Home End move the focus along the
  * rows, → opens a row then goes into it, ← closes it then goes up to its parent, Enter selects.
+ * Rows the Game hides are dimmed; with `hiding`, each row has an eye that hides it in the viewport.
  */
-export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Element {
+export function TreePanel(props: {
+  session: Session;
+  ui: CommandUi;
+  hiding?: ViewHiding | undefined;
+}): JSX.Element {
   const { undo, tree, inspect, report } = props.session;
   const view = viewOf(undo);
   const children = createMemo(() => {
@@ -248,6 +258,7 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
     const kids = () => kidsOf(e().entity);
     const open = () => isOpen(e());
     const kind = createMemo(() => kinds[kindOf(e().components)]);
+    const nameId = createUniqueId();
     return (
       <li data-entity={e().entity}>
         {/* biome-ignore lint/a11y/useFocusableInteractive: each row has a tabindex, 0 on the one that takes the Tab */}
@@ -256,7 +267,9 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
           class="icicle-tree-row"
           style={{ "--level": level - 1 }}
           aria-level={level}
+          aria-labelledby={nameId}
           aria-description={kind().name(m())}
+          data-runtime-hidden={runtimeHidden(e(), tree.entities()) ? "" : undefined}
           aria-expanded={kids() ? (open() ? "true" : "false") : undefined}
           aria-selected={e().entity === inspect.selected()?.entity ? "true" : "false"}
           tabindex={e().entity === tabStop() ? 0 : -1}
@@ -281,9 +294,30 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
           <span class="icicle-tree-kind" aria-hidden="true" title={kind().name(m())}>
             {kind().icon()}
           </span>
-          <span class="icicle-tree-name" translate="no">
+          <span id={nameId} class="icicle-tree-name" translate="no">
             {entityName(e())}
           </span>
+          <Show when={props.hiding}>
+            {(hiding) => {
+              const how = () => hiding().how(e(), tree.entities());
+              return (
+                <button
+                  type="button"
+                  class="icicle-tree-eye"
+                  tabindex={-1}
+                  data-hidden={how()}
+                  aria-label={how() === "self" ? m().tree.showInViewport : m().tree.hideInViewport}
+                  onClick={(event) => {
+                    // The row's click would select it.
+                    event.stopPropagation();
+                    hiding().toggle(entityRef(e()));
+                  }}
+                >
+                  {how() ? <EyeOff /> : <Eye />}
+                </button>
+              );
+            }}
+          </Show>
         </div>
         <Show when={open() && kids()}>
           {(kids) => (
@@ -334,6 +368,9 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
         >
           <ListFilter />
         </button>
+        <CommandButton ui={props.ui} id="view.toggleIsolate">
+          <ScanEye />
+        </CommandButton>
       </div>
       {/* Dropping outside every row detaches the Entity from its parent. */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: what a pointer does past the rows; keys act on the rows */}

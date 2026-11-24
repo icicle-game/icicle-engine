@@ -393,6 +393,7 @@ describe("the viewport", () => {
   interface View {
     target: string;
     override: boolean;
+    mode: string;
     viewport: number[];
     view: number[];
     projection: number[];
@@ -635,6 +636,75 @@ describe("the viewport", () => {
     // The resize waits for the panel to settle, then takes a Step.
     await expect.poll(async () => (await sizes()).window).toEqual(panel);
   });
+
+  test("a View Mode picked in the header's menu is the mode render.view_info reports, and the picture changes; Alt+1 brings Lit back", async () => {
+    /** A pixel of the Sprite off the Gizmo's handles, as render.screenshot has it. */
+    const sprite = async () => {
+      await relayCall("/__icicle/rpc/edit", "render.screenshot", { path: ".icicle/out/mode.png" });
+      const shot = decode(await readFile(`${project}/.icicle/out/mode.png`));
+      const [x = 0, y = 0] = land(await windowView(), [2.5, 0.5, 0]).pixel.map(Math.floor);
+      const i = shot.channels * (y * shot.width + x);
+      return [...shot.data.subarray(i, i + 3)];
+    };
+    expect((await windowView()).mode).toBe("lit");
+    const lit = await sprite();
+
+    await ui.viewMode(enUS.commands.viewModeInstances);
+    await expect.poll(async () => (await windowView()).mode).toBe("instances");
+    await expect.poll(sprite).not.toEqual(lit);
+
+    await canvas().focus();
+    await page.keyboard.press("Alt+1");
+    await expect.poll(async () => (await windowView()).mode).toBe("lit");
+    await expect.poll(sprite).toEqual(lit);
+  });
+
+  test("a row's eye hides its Entity in the viewport alone, where a click then picks nothing; H, Shift+H and Alt+H in the tree work it too; the World, Scene and Undo stay as they were", async () => {
+    await ui.select("tile");
+    const { translation } = (await componentsOf("tile"))["icicle.Transform"] as {
+      translation: number[];
+    };
+    const [hash, unsaved, undoable] = [
+      await worldHash(),
+      await ui.unsaved(),
+      await ui.command("Undo").isEnabled(),
+    ];
+    /** The Entity `render.pick` finds at the tile's center, if any. */
+    const picked = async () => {
+      const [x = 0, y = 0] = land(await windowView(), translation).pixel;
+      const hit = (await relayCall("/__icicle/rpc/edit", "render.pick", {
+        x: Math.floor(x),
+        y: Math.floor(y),
+      })) as { entity: number } | null;
+      return hit?.entity ?? null;
+    };
+    const { entity: tile } = (await relayCall("/__icicle/rpc/edit", "world.get_components", {
+      entity: "tile",
+    })) as { entity: number };
+    const isolate = ui.command(enUS.commands.viewToggleIsolate);
+    expect(await picked()).toBe(tile);
+
+    await ui.treeEye("tile").click();
+    await expect.poll(picked).toBe(null);
+    await expect.poll(ui.selection).toBe("tile");
+    await page.mouse.click(...(await onPage(land(await windowView(), translation).pixel)));
+    await expect.poll(() => ui.selectedTreeRow().count()).toBe(0);
+
+    await ui.select("tile");
+    await page.keyboard.press("h");
+    await expect.poll(picked).toBe(tile);
+    await page.keyboard.press("Shift+H");
+    await expect.poll(isolate.pressed).toBe("true");
+    await page.keyboard.press("h");
+    await expect.poll(picked).toBe(null);
+    await page.keyboard.press("Alt+H");
+    await expect.poll(isolate.pressed).toBe("false");
+    await expect.poll(picked).toBe(tile);
+
+    expect(await worldHash()).toBe(hash);
+    expect(await ui.unsaved()).toBe(unsaved);
+    expect(await ui.command("Undo").isEnabled()).toBe(undoable);
+  });
 });
 
 const saved = ".icicle/test/saved.scene.json";
@@ -738,8 +808,9 @@ test("one edit by the keyboard alone: an Entity picked in the tree, a field chan
     expect(await focused()).toBe(name);
   };
   await page.keyboard.press("Control+1");
-  // Past the filter and its type menu to the row that takes the Tab, then up to the first row.
-  await pressTo("Tab", enUS.tree.filterByType);
+  // Past the filter, its type menu and the isolate button to the row that takes the Tab, then up
+  // to the first row.
+  await pressTo("Tab", enUS.commands.viewToggleIsolate);
   await page.keyboard.press("Tab");
   await page.keyboard.press("Home");
   await pressTo("ArrowDown", "post");
@@ -1177,7 +1248,7 @@ const framesOfEdit = async () =>
 const windowView = async () =>
   (
     (await relayCall(editRpc, "render.view_info")) as {
-      views: { target: string; override: boolean; view: number[] }[];
+      views: { target: string; override: boolean; mode: string; view: number[] }[];
     }
   ).views.find((v) => v.target === "window");
 /** Whether the viewport shows a frame: a canvas no App presents to stays one flat color. */
@@ -1363,6 +1434,8 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   });
   await ui.treeRow("lamp").click();
   const before = await relayCall(editRpc, "world.hash");
+  await ui.viewMode(enUS.commands.viewModeInstances);
+  await expect.poll(async () => (await windowView())?.mode).toBe("instances");
   // The viewport tests above left an editor camera on.
   const camera = await windowView();
   expect(camera?.override).toBe(true);
@@ -1380,9 +1453,11 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   await expect.poll(() => ui.treeRow("lamp-2").count()).toBe(1);
   expect(await ui.selectedTreeRow().textContent()).toBe("lamp");
   expect(await ui.inspected("icicle.Transform").count()).toBe(1);
-  // The Editor sends its render-side state to the new build.
+  // The Editor sends its render-side state, View Mode included, to the new build.
   await expect.poll(windowView).toEqual(camera);
   await expect.poll(presenting).toBe(true);
+  await ui.viewMode(enUS.commands.viewModeLit);
+  await expect.poll(async () => (await windowView())?.mode).toBe("lit");
 });
 
 test("when the changed Game throws, the old Edit App runs on and the viewport and the Console show the error", async () => {

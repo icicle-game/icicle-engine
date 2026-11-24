@@ -31,7 +31,14 @@ import { state } from "./state.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
-import { controlViewport, fitWindow, type GizmoAxes, type ViewportControl } from "./viewport.ts";
+import { viewHidingOf } from "./view-hiding.ts";
+import {
+  controlViewport,
+  fitWindow,
+  type GizmoAxes,
+  type ViewMode,
+  type ViewportControl,
+} from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { shownError, viewportState } from "./viewport-state.ts";
 import { pollStats, type ViewportStats } from "./viewport-stats.ts";
@@ -188,6 +195,7 @@ export function startEditor(
   let viewport: ViewportControl | undefined;
   const axes = state<GizmoAxes>("world");
   const stats = state(false);
+  const viewMode = state<ViewMode>("lit");
   /** The shown App's statistics while they are on. */
   const shownStats = state<ViewportStats | undefined>(undefined);
   const paletteOpen = state(false);
@@ -203,6 +211,7 @@ export function startEditor(
     },
     axes,
     stats,
+    viewMode,
     viewport: () => viewport,
     console: log,
     palette: { open: () => paletteOpen.set(true) },
@@ -287,7 +296,7 @@ export function startEditor(
       const session = edit();
       const canvas = frames.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
       if (!session || !canvas) return;
-      viewport = controlViewport(session, canvas, axes.get, viewport?.camera());
+      viewport = controlViewport(session, canvas, axes.get, viewMode.get, viewport?.camera());
       fitWindow(session.client, canvas, report, viewport.resized);
     });
     // The statistics follow the App shown: a new Session, as Play starts or the App rebuilds,
@@ -308,7 +317,13 @@ export function startEditor(
     panels = editorPanels({
       tree: () => (
         <Show when={session()} keyed>
-          {(s) => <TreePanel session={s} ui={ui} />}
+          {(s) => (
+            <TreePanel
+              session={s}
+              ui={ui}
+              hiding={s === edit() ? viewHidingOf(s.undo) : undefined}
+            />
+          )}
         </Show>
       ),
       viewport: () => (

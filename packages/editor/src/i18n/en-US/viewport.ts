@@ -10,6 +10,9 @@ export const viewport = {
   expand: "Expand",
   collapse: "Collapse",
   dismiss: "Dismiss",
+  viewMode: "View Mode",
+  viewModeButton: (p: { mode: string }): string => `View Mode: ${p.mode}`,
+  viewModeNormalsHint: "Vertex normals, without normal maps",
   stats: {
     title: "Statistics",
     fps: "FPS",
