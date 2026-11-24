@@ -1,0 +1,79 @@
+/* Over the canvas: corners and edges alone, and no pointer events but its buttons'. */
+.icicle-viewport-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.icicle-viewport-overlay button {
+  pointer-events: auto;
+}
+.icicle-mode-badge {
+  position: absolute;
+  top: var(--space-8);
+  left: var(--space-8);
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-control);
+  background: var(--play-bg);
+  color: var(--play-fg);
+  font-size: var(--font-xs);
+  line-height: var(--size-control);
+}
+.icicle-viewport-message {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: var(--space-16);
+  color: var(--text-muted);
+  text-align: center;
+}
+.icicle-viewport-message p {
+  margin: 0;
+}
+.icicle-viewport-message pre {
+  max-width: 100%;
+  max-height: calc(6 * var(--line-sm));
+  overflow: auto;
+  margin: 0;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  color: var(--text-secondary);
+}
+.icicle-viewport-overlay > .icicle-banner {
+  position: absolute;
+  inset: auto 0 0;
+  max-height: 50%;
+  border-radius: 0;
+  align-items: flex-start;
+}
+.icicle-viewport-overlay > .icicle-banner .icicle-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 100%;
+}
+.icicle-viewport-overlay > .icicle-banner strong {
+  color: var(--error-fg);
+  font-weight: var(--weight-medium);
+}
+.icicle-viewport-overlay > .icicle-banner pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.icicle-viewport-overlay > .icicle-banner pre[data-expanded] {
+  display: block;
+  overflow: auto;
+}

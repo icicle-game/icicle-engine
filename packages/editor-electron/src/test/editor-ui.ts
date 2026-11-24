@@ -7,7 +7,7 @@ import { expect } from "vitest";
  * so a change to the UI's markup changes this file and leaves what the tests assert as it is.
  */
 export interface EditorUi {
-  /** A command by its name, as a toolbar button or a menu's item runs it. */
+  /** A command by its name, as a toolbar or panel header button or a menu's item runs it. */
   command(name: string): { click(): Promise<void>; isEnabled(): Promise<boolean> };
   /** Runs an item of a menu of the menu bar, both by their titles. */
   menu(menu: string, item: string): Promise<void>;
@@ -36,6 +36,13 @@ export interface EditorUi {
   unsaved(): Promise<string | null>;
   /** The mode and status of the App the viewport shows, as the protocol names them. */
   appShown(): Promise<{ mode: string | undefined; status: string | undefined }>;
+  /**
+   * The Editor's mode and the Play App's status, as the protocol names them, and the viewport
+   * frame's line style and color.
+   */
+  mode(): Promise<{ mode: string | undefined; status: string | undefined; frame: string }>;
+  /** The badge on the viewport that says whether the Game is playing or paused. */
+  modeBadge(): Locator;
   /** The canvas of the App `appId`, or of the App shown. */
   viewportCanvas(appId?: string): Locator;
   /** The last error of the App shown. */
@@ -71,6 +78,7 @@ export function editorUi(page: Page): EditorUi {
   const assets = page.locator("[data-panel=assets]");
   const viewport = page.locator("[data-panel=viewport]");
   const toolbar = page.locator("[data-region=toolbar]");
+  const commandButtons = page.locator("button[data-command]");
   const menuItem = (item: string) => page.locator(`[role=menu]:visible [aria-label="${item}"]`);
   const openMenu = (menu: string) =>
     toolbar.getByRole("menubar").getByRole("menuitem", { name: menu, exact: true }).click();
@@ -78,7 +86,7 @@ export function editorUi(page: Page): EditorUi {
     command(name) {
       const route = inMenus[name];
       if (!route) {
-        const button = toolbar.getByRole("button", { name, exact: true });
+        const button = page.getByRole("button", { name, exact: true }).and(commandButtons);
         return { click: () => button.click(), isEnabled: () => button.isEnabled() };
       }
       const [menu, item] = route;
@@ -122,6 +130,16 @@ export function editorUi(page: Page): EditorUi {
         mode: bar.dataset.appMode,
         status: bar.dataset.appStatus,
       })),
+    mode: () =>
+      page.locator(".icicle-editor").evaluate((root: HTMLElement) => {
+        const frame = getComputedStyle(root.querySelector(".icicle-viewport") as Element);
+        return {
+          mode: root.dataset.mode,
+          status: root.dataset.playStatus,
+          frame: `${frame.borderTopStyle} ${frame.borderTopColor}`,
+        };
+      }),
+    modeBadge: () => viewport.locator("[role=status]"),
     viewportCanvas: (appId) =>
       viewport.locator(appId ? `canvas[data-app="${appId}"]` : "canvas:not([hidden])"),
     appError: () => viewport.locator("[role=alert]"),

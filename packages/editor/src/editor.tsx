@@ -29,9 +29,9 @@ import { state } from "./state.ts";
 import { Pause, Play, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
-import { Banner } from "./ui/banner.tsx";
-import { Select } from "./ui/select.tsx";
-import { controlViewport, type GizmoAxes, type ViewportControl } from "./viewport.ts";
+import { controlViewport, fitWindow, type GizmoAxes, type ViewportControl } from "./viewport.ts";
+import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
+import { shownError, viewportState } from "./viewport-state.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
@@ -77,14 +77,20 @@ const css = `
   box-sizing: border-box; height: 100%; overflow: auto; padding: var(--space-4) var(--space-8);
   background: var(--bg-panel); outline: none;
 }
-.icicle-editor .icicle-panel[data-panel=viewport] { padding: 0; overflow: hidden; position: relative; }
+.icicle-editor .icicle-panel[data-panel=viewport] { padding: 0; overflow: hidden; }
+/* The frame is always 2px wide, so a change of mode never resizes the canvas inside it. */
+.icicle-editor .icicle-viewport {
+  position: relative; box-sizing: border-box; height: 100%; border: 2px solid transparent;
+}
+.icicle-editor[data-mode=play] .icicle-viewport { border-color: var(--play-fg); }
+.icicle-editor[data-play-status=paused] .icicle-viewport { border-style: dashed; }
+.icicle-editor[data-mode=play] .icicle-tab[data-tab=viewport] .icicle-tab-title::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-end: var(--space-4);
+  border-radius: 50%; background: var(--play-fg); vertical-align: middle;
+}
 .icicle-editor .frames { width: 100%; height: 100%; }
 .icicle-editor .frames canvas { display: block; width: 100%; height: 100%; }
 .icicle-editor .frames canvas[hidden] { display: none; }
-.icicle-editor [data-panel=viewport] .icicle-banner {
-  position: absolute; inset: auto var(--space-8) var(--space-8); max-height: 50%; overflow: auto;
-}
-.icicle-editor [data-panel=viewport] pre { margin: 0; white-space: pre-wrap; }
 .icicle-editor [data-region=toolbar] {
   grid-row: 1; display: flex; gap: var(--space-4); align-items: center; background: var(--bg-header);
   position: relative;
@@ -92,17 +98,25 @@ const css = `
 .icicle-editor .icicle-run-controls {
   position: absolute; left: 50%; translate: -50% 0; display: flex; gap: var(--space-2);
 }
-.icicle-editor .icicle-run-controls[data-playing] [data-command="run.toggle"] {
+.icicle-editor[data-mode=play] [data-region=toolbar] { box-shadow: inset 0 -2px var(--play-fg); }
+.icicle-editor[data-mode=play] .icicle-run-controls [data-command="run.toggle"] {
   background: var(--play-bg); color: var(--play-fg);
 }
 .icicle-editor .icicle-scene-name { padding: 0 var(--space-8); color: var(--text-secondary); white-space: nowrap; }
 .icicle-editor [data-region=prompts] { grid-row: 2; display: flex; flex-direction: column; gap: 1px; }
+.icicle-editor [data-region=prompts] .icicle-banner { border-radius: 0; padding-block: var(--space-4); }
 .icicle-editor .icicle-dock { grid-row: 3; min-height: 0; }
 .icicle-editor [data-region=status] {
   grid-row: 4; display: flex; gap: var(--space-12); align-items: center; background: var(--bg-frame);
   color: var(--text-secondary); font-size: var(--font-xs); line-height: var(--line-xs);
 }
-.icicle-editor [data-region=status] [role=alert] { color: var(--error-fg); }
+.icicle-editor [data-region=status] [role=alert] {
+  min-width: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--error-fg);
+}
+.icicle-editor .icicle-app-state { padding: 0 var(--space-8); border-radius: var(--radius-full); }
+.icicle-editor[data-mode=play] .icicle-app-state { background: var(--play-bg); color: var(--play-fg); }
+.icicle-editor [data-region=status] .icicle-warning { color: var(--warning-fg); }
 .icicle-editor header { display: flex; gap: var(--space-4); align-items: center; }
 .icicle-editor header h2, .icicle-editor .grow { flex: 1; min-width: 0; }
 .icicle-editor ul { list-style: none; margin: 0; padding-inline-start: var(--size-indent); }
@@ -197,7 +211,20 @@ export function startEditor(
     const session = createMemo(apps.session);
     const shown = createMemo(() => apps.apps().find((a) => a.appId === apps.shown()));
     const play = createMemo(() => apps.apps().find((a) => a.appId === "play"));
-    const playing = () => play() !== undefined;
+    /** Whether the Edit App has been listed yet: once it is, its leaving the list means it is gone. */
+    let listed = false;
+    const shownState = createMemo(() => {
+      const list = apps.apps();
+      listed ||= list.some((a) => a.appId === "edit");
+      const failed = openError.get();
+      const opening = failed !== undefined ? { failed } : listed ? "opened" : "opening";
+      return viewportState(opening, list, apps.shown());
+    });
+    const playStatus = () => {
+      const s = shownState();
+      return s.kind === "play" ? s.status : undefined;
+    };
+    const showConsole = () => commands.execute("view.showPanel.console");
     createEffect(locale, (lang) => {
       const html = root.ownerDocument.documentElement;
       html.lang = lang;
@@ -232,6 +259,13 @@ export function startEditor(
       const canvas = frames.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
       if (!session || !canvas) return;
       viewport = controlViewport(session, canvas, axes.get, viewport?.camera());
+      fitWindow(session.client, canvas, report, viewport.resized);
+    });
+    // The Play App's window follows the viewport too.
+    createMemo(() => {
+      const session = apps.shown() === "play" ? apps.session() : undefined;
+      const canvas = frames.querySelector<HTMLCanvasElement>('canvas[data-app="play"]');
+      if (session && canvas) fitWindow(session.client, canvas, report);
     });
     panels = editorPanels({
       tree: () => (
@@ -240,20 +274,17 @@ export function startEditor(
         </Show>
       ),
       viewport: () => (
-        <>
+        <div class="icicle-viewport">
           {frames}
-          {/* A failed rebuild's, or the Game's own at run time; a good rebuild clears it. */}
-          <Show when={shown()?.lastError !== undefined}>
-            <Banner tone="error">
-              <pre>
-                <span>{m().viewport.lastError({ appId: shown()?.appId ?? "" })}</span>
-                {"\n"}
-                <span translate="no">{shown()?.lastError}</span>
-              </pre>
-            </Banner>
-          </Show>
-        </>
+          {/* A failed rebuild's error, or the Game's own at run time; a good rebuild clears it. */}
+          <ViewportOverlay
+            state={shownState()}
+            error={shownError(apps.apps(), apps.shown())}
+            onShowConsole={showConsole}
+          />
+        </div>
       ),
+      viewportActions: () => <ViewportHeaderActions ui={ui} />,
       inspector: () => (
         <Show when={session()} keyed fallback={<h2>{m().inspector.title}</h2>}>
           {(s) => <InspectorPanel session={s} ui={ui} />}
@@ -266,7 +297,11 @@ export function startEditor(
       ),
     });
     return (
-      <div class="icicle-editor">
+      <div
+        class="icicle-editor"
+        data-mode={shownState().kind === "play" ? "play" : "edit"}
+        data-play-status={playStatus()}
+      >
         <style>
           {themeCss()}
           {css}
@@ -277,14 +312,9 @@ export function startEditor(
           <Show when={edit()} keyed>
             {(s) => <SceneName session={s} />}
           </Show>
-          <div
-            role="toolbar"
-            class="icicle-run-controls"
-            aria-label={m().shell.runControlsLabel}
-            data-playing={playing() ? "" : undefined}
-          >
+          <div role="toolbar" class="icicle-run-controls" aria-label={m().shell.runControlsLabel}>
             <CommandButton ui={ui} id="run.toggle">
-              {playing() ? <Square /> : <Play />}
+              {play() ? <Square /> : <Play />}
             </CommandButton>
             <CommandButton ui={ui} id="run.togglePause">
               {play()?.status === "paused" ? <Play /> : <Pause />}
@@ -294,14 +324,6 @@ export function startEditor(
             </CommandButton>
           </div>
           <span class="grow" />
-          <Select
-            label={m().shell.gizmoAxesLabel}
-            value={axes.get()}
-            onChange={(v) => axes.set(v as GizmoAxes)}
-          >
-            <option value="world">{m().shell.worldAxes}</option>
-            <option value="local">{m().shell.localAxes}</option>
-          </Select>
           <CommandButton ui={ui} id="palette.open">
             <Search />
           </CommandButton>
@@ -330,11 +352,17 @@ export function startEditor(
               </span>
             }
           >
-            {(app) => <span translate="no">{`${app().mode} · ${app().status}`}</span>}
+            {(app) => (
+              <span class="icicle-app-state">
+                {m().shell.appState({
+                  play: app().mode === "play",
+                  paused: app().status === "paused",
+                })}
+              </span>
+            )}
           </Show>
           <Show when={apps.playOutdated()}>
-            {" · "}
-            <span>{m().shell.playOutdated}</span>
+            <span class="icicle-warning">{m().shell.playOutdated}</span>
           </Show>
           {/* Mostly the engine's own errors, which are data. */}
           <span role="alert" translate="no">
