@@ -2,7 +2,13 @@ import type { AppSessions, Session } from "./app-sessions.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { m } from "./i18n/i18n.ts";
+import {
+  type LanguagePreference,
+  languagePreferences,
+  m,
+  matchLocale,
+  setLocale,
+} from "./i18n/i18n.ts";
 import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
 import {
   type PanelId,
@@ -95,7 +101,10 @@ export type CommandId =
   | `view.mode.${ViewMode}`
   | `view.split.${Split}`
   | `view.camera.${Preset}`
-  | `theme.${Theme}`;
+  | `theme.${Theme}`
+  | "language.system"
+  | "language.enUS"
+  | "language.zhCN";
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -130,6 +139,15 @@ export interface CommandContext {
   readonly palette: { open(): void };
   readonly menuBar: { focus(): void };
   readonly theme: EditorTheme;
+  /** The user's language preference and where it is kept; without it the language commands are hidden. */
+  readonly language?:
+    | {
+        readonly preference: LanguagePreference;
+        /** The system's languages in order, as `navigator.languages` gives them. */
+        readonly system: readonly string[];
+        save(preference: LanguagePreference): Promise<void>;
+      }
+    | undefined;
   /** Without it, there is no opening another file or saving to a new one. */
   readonly pickScene?: PickScene | undefined;
   readonly shell?: { toggleDevTools(): void } | undefined;
@@ -156,6 +174,16 @@ const themeTitles: Readonly<Record<Theme, (msg: Messages) => string>> = {
   system: (msg) => msg.commands.themeSystem,
   dark: (msg) => msg.commands.themeDark,
   light: (msg) => msg.commands.themeLight,
+};
+const languageIds: Readonly<Record<LanguagePreference, CommandId>> = {
+  system: "language.system",
+  "en-US": "language.enUS",
+  "zh-CN": "language.zhCN",
+};
+const languageTitles: Readonly<Record<LanguagePreference, (msg: Messages) => string>> = {
+  system: (msg) => msg.commands.languageSystem,
+  "en-US": (msg) => msg.commands.languageEnUS,
+  "zh-CN": (msg) => msg.commands.languageZhCN,
 };
 const splitId = (split: Split): CommandId => `view.split.${split}`;
 const splitTitles: Readonly<Record<Split, (msg: Messages) => string>> = {
@@ -198,6 +226,8 @@ export const menus: readonly Menu[] = [
       "view.resetLayout",
       "-",
       ...themes.map(themeId),
+      "-",
+      ...languagePreferences.map((p) => languageIds[p]),
     ],
   },
   {
@@ -356,6 +386,22 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     checked: () => ctx.theme.get() === theme,
     radio: true,
     run: () => ctx.theme.choose(theme),
+  });
+
+  const { language } = ctx;
+  const preference = state(language?.preference ?? "system");
+  const setLanguage = (choice: LanguagePreference): EditorCommand => ({
+    id: languageIds[choice],
+    title: languageTitles[choice],
+    visible: () => language !== undefined,
+    checked: () => preference.get() === choice,
+    radio: true,
+    async run() {
+      if (!language) return;
+      preference.set(choice);
+      await setLocale(choice === "system" ? matchLocale(language.system) : choice);
+      await language.save(choice);
+    },
   });
 
   const list: EditorCommand[] = [
@@ -548,6 +594,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: () => dock.resetLayout(),
     },
     ...themes.map(setTheme),
+    ...languagePreferences.map(setLanguage),
     {
       id: "run.toggle",
       title: (msg) => msg.commands.runToggle({ playing: play() !== undefined }),

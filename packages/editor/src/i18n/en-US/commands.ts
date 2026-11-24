@@ -42,6 +42,10 @@ export const commands = {
   themeSystem: "Follow System Theme",
   themeDark: "Dark Theme",
   themeLight: "Light Theme",
+  // Each language in its own words: one who can't read the UI's language still finds theirs.
+  languageSystem: "Language: System Default",
+  languageEnUS: "Language: English",
+  languageZhCN: "Language: 简体中文",
   runToggle: (p: { playing: boolean }): string => (p.playing ? "Stop" : "Run"),
   runTogglePause: (p: { paused: boolean }): string => (p.paused ? "Resume" : "Pause"),
   runStep: "Step",
