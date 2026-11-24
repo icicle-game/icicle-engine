@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import {
   type AnyComponent,
+  bounds,
   ComponentKind,
   component,
   type Entity,
@@ -482,6 +483,35 @@ test("a fixed-length string field saves as its text and loads back to the same W
   });
   expect(await load(42)).toMatchObject(at);
   expect(await other.call("world.hash")).toEqual(saved);
+});
+
+test("a Scene with a number outside its field's hard range fails to load at that field's path", async () => {
+  const Bouncy = component("game.Bouncy", 1, { restitution: bounds(f32, { min: 0, max: 1 }) });
+  const client = serve(Bouncy);
+  const before = await client.call("world.hash");
+  const load = (restitution: number) =>
+    client.call("scene.load", {
+      scene: {
+        format: "icicle.scene@1",
+        components: { "game.Bouncy": 1 },
+        entities: [{ id: "ball", components: { "game.Bouncy": { restitution } } }],
+      },
+      mode: "replace",
+    });
+  expect(await load(1.5).catch((e: unknown) => e)).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "scene.entities[0].components.game.Bouncy.restitution",
+    message: expect.stringMatching(/must be a number from 0 to 1/),
+  });
+  expect(await client.call("world.hash")).toEqual(before);
+  await load(1);
+
+  const s = (await client.call("scene.schema")) as {
+    properties: { entities: { items: { properties: { components: { properties: object } } } } };
+  };
+  expect(s.properties.entities.items.properties.components.properties).toMatchObject({
+    "game.Bouncy": { properties: { restitution: { type: "number", minimum: 0, maximum: 1 } } },
+  });
 });
 
 test("scene.schema describes this App's Scene files, with Entities as Scene Ids", async () => {

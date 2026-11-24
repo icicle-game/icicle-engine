@@ -6,10 +6,12 @@ import {
   commands,
   definePlugin,
   type Entity,
+  ExpressionPreview,
   Expressions,
   evaluateExpressions,
   hierarchy,
   opt,
+  type ParamValues,
   type Plugin,
   POSE,
   PostUpdate,
@@ -75,80 +77,127 @@ function blend(base: Material, binds: readonly Bind[]): Material {
   return { ...base, params };
 }
 
+/** What blending a VRM root's Materials needs, beside the roots. */
+const blending = () => ({
+  renderers: query([read(MeshRenderer), opt(MaterialOverrides)]),
+  hierarchy: hierarchy(),
+  assets: resMut(AssetsResource),
+  events: writeMessages(AssetEvent),
+  commands: commands(),
+});
+
+type Blending = ParamValues<ReturnType<typeof blending>>;
+
+/** This App's clones, after releasing those of every root `isVrm` no longer holds. */
+function clonesIn(assets: AssetStore, isVrm: (root: Entity) => boolean) {
+  const clones = clonesOf.get(assets) ?? new Map<Entity, Map<AssetHandle, AssetHandle>>();
+  clonesOf.set(assets, clones);
+  // A root despawned, or no longer a VRM, releases its clones.
+  for (const [root, of] of clones) {
+    if (isVrm(root)) continue;
+    for (const clone of of.values()) assets.release(assets.info(clone).ref);
+    clones.delete(root);
+  }
+  return clones;
+}
+
+/**
+ * Blends `root`'s clones by Expression input weights `input` and swaps them in on the
+ * MeshRenderers at and under `from`.
+ */
+function blendRoot(
+  { renderers, hierarchy, assets, events, commands }: Blending,
+  clones: Map<Entity, Map<AssetHandle, AssetHandle>>,
+  root: Entity,
+  vrm: AssetHandle,
+  input: readonly number[],
+  from: readonly Entity[],
+): void {
+  const data = vrm === 0 ? undefined : (assets.get(vrm) as Vrm | undefined);
+  if (!data) return;
+  const weights = evaluateExpressions(data, input);
+  const binds = new Map<string, Bind[]>();
+  data.expressions.forEach((e, i) => {
+    const weight = weights[i] as number;
+    if (weight === 0) return;
+    for (const b of movesOf(e)) {
+      binds.set(b.material, [...(binds.get(b.material) ?? []), { ...b, weight }]);
+    }
+  });
+  const of = clones.get(root) ?? new Map<AssetHandle, AssetHandle>();
+  for (const ref of new Set(data.expressions.flatMap((e) => movesOf(e).map((b) => b.material)))) {
+    const material = assets.load(ref);
+    const base = assets.get(material) as Material | undefined;
+    if (!base) continue;
+    const next = blend(base, binds.get(ref) ?? []);
+    const clone = of.get(material);
+    // Cloned on demand: a Material no Expression moves stays shared.
+    if (clone === undefined) {
+      if (!binds.has(ref)) continue;
+      const name = ref.slice(ref.indexOf(":") + 1).replace("#", "/");
+      of.set(material, assets.create(`icicle.material:#vrm/${root}/${name}`, next));
+      clones.set(root, of);
+      continue;
+    }
+    const now = assets.get(clone) as Material | undefined;
+    if (!now || JSON.stringify(now) === JSON.stringify(next)) continue;
+    // In place, so what draws with the clone changes this Step.
+    assets.replace(clone, next);
+    events.write({ asset: clone, event: "reloaded" });
+  }
+  if (of.size === 0) return;
+  const visit = (e: Entity) => {
+    const row = renderers.get(e);
+    if (row) {
+      const [{ mesh, material }, overrides] = row;
+      const uses = mesh === 0 ? [] : assets.dependsOn(mesh);
+      const swaps = [...of].filter(([m]) => m === material || uses.includes(m));
+      // shortcut: an Entity swaps at most 8 Materials; widen MaterialOverrides if a model binds more.
+      const [from, to] = [0, 1].map((k) =>
+        Array.from({ length: 8 }, (_, i) => swaps[i]?.[k] ?? 0),
+      ) as [number[], number[]];
+      const same = overrides && `${overrides.from}|${overrides.to}` === `${from}|${to}`;
+      if (swaps.length > 0 && !same) commands.insert(e, MaterialOverrides, { from, to });
+    }
+    for (const child of hierarchy.children(e)) visit(child);
+  };
+  for (const e of from) visit(e);
+}
+
 const vrmMaterials: System = system(
   "icicle.vrm.materials",
-  {
-    roots: query([read(VrmModel), read(Expressions)]),
-    renderers: query([read(MeshRenderer), opt(MaterialOverrides)]),
-    hierarchy: hierarchy(),
-    assets: resMut(AssetsResource),
-    events: writeMessages(AssetEvent),
-    commands: commands(),
-  },
-  ({ roots, renderers, hierarchy, assets, events, commands }) => {
-    const clones = clonesOf.get(assets) ?? new Map<Entity, Map<AssetHandle, AssetHandle>>();
-    clonesOf.set(assets, clones);
-    // A root despawned, or no longer a VRM, releases its clones.
-    for (const [root, of] of clones) {
-      if (roots.get(root)) continue;
-      for (const clone of of.values()) assets.release(assets.info(clone).ref);
-      clones.delete(root);
-    }
+  { roots: query([read(VrmModel), read(Expressions)]), ...blending() },
+  (params) => {
+    const { roots, assets } = params;
+    const clones = clonesIn(assets, (root) => roots.get(root) !== undefined);
     roots.forEach((model, expressions, root) => {
-      const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Vrm | undefined);
-      if (!data) return;
-      const weights = evaluateExpressions(data, expressions.weights);
-      const binds = new Map<string, Bind[]>();
-      data.expressions.forEach((e, i) => {
-        const weight = weights[i] as number;
-        if (weight === 0) return;
-        for (const b of movesOf(e)) {
-          binds.set(b.material, [...(binds.get(b.material) ?? []), { ...b, weight }]);
-        }
-      });
-      const of = clones.get(root) ?? new Map<AssetHandle, AssetHandle>();
-      for (const ref of new Set(
-        data.expressions.flatMap((e) => movesOf(e).map((b) => b.material)),
-      )) {
-        const material = assets.load(ref);
-        const base = assets.get(material) as Material | undefined;
-        if (!base) continue;
-        const next = blend(base, binds.get(ref) ?? []);
-        const clone = of.get(material);
-        // Cloned on demand: a Material no Expression moves stays shared.
-        if (clone === undefined) {
-          if (!binds.has(ref)) continue;
-          const name = ref.slice(ref.indexOf(":") + 1).replace("#", "/");
-          of.set(material, assets.create(`icicle.material:#vrm/${root}/${name}`, next));
-          clones.set(root, of);
-          continue;
-        }
-        const now = assets.get(clone) as Material | undefined;
-        if (!now || JSON.stringify(now) === JSON.stringify(next)) continue;
-        // In place, so what draws with the clone changes this Step.
-        assets.replace(clone, next);
-        events.write({ asset: clone, event: "reloaded" });
-      }
-      if (of.size === 0) return;
-      const visit = (e: Entity) => {
-        const row = renderers.get(e);
-        if (row) {
-          const [{ mesh, material }, overrides] = row;
-          const uses = mesh === 0 ? [] : assets.dependsOn(mesh);
-          const swaps = [...of].filter(([m]) => m === material || uses.includes(m));
-          // shortcut: an Entity swaps at most 8 Materials; widen MaterialOverrides if a model binds more.
-          const [from, to] = [0, 1].map((k) =>
-            Array.from({ length: 8 }, (_, i) => swaps[i]?.[k] ?? 0),
-          ) as [number[], number[]];
-          const same = overrides && `${overrides.from}|${overrides.to}` === `${from}|${to}`;
-          if (swaps.length > 0 && !same) commands.insert(e, MaterialOverrides, { from, to });
-        }
-        for (const child of hierarchy.children(e)) visit(child);
-      };
-      visit(root);
+      blendRoot(params, clones, root, model.vrm, expressions.weights, [root]);
     });
   },
   { edit: "skip" },
+);
+
+/** Each App's VRM roots the Edit Mode preview blended last Step. */
+const previewedOf = new WeakMap<AssetStore, Set<Entity>>();
+
+const vrmMaterialsPreview: System = system(
+  "icicle.vrm.materials.preview",
+  { roots: query([read(VrmModel), opt(ExpressionPreview)]), ...blending() },
+  (params) => {
+    const { roots, assets, hierarchy } = params;
+    const clones = clonesIn(assets, (root) => roots.get(root) !== undefined);
+    const previewed = previewedOf.get(assets) ?? new Set<Entity>();
+    previewedOf.set(assets, previewed);
+    for (const root of previewed) if (!roots.get(root)) previewed.delete(root);
+    roots.forEach((model, preview, root) => {
+      if (!preview && !previewed.has(root)) return;
+      // The derived subtree only, so nothing the Scene or the World Hash holds changes.
+      blendRoot(params, clones, root, model.vrm, preview?.weights ?? [], hierarchy.children(root));
+      if (preview) previewed.add(root);
+      else previewed.delete(root);
+    });
+  },
+  { edit: "run" },
 );
 
 /**
@@ -156,12 +205,14 @@ const vrmMaterials: System = system(
  * once an Expression moves a Material of a VRM root, the root gets an
  * anonymous clone of it to change, `icicle.material:#vrm/<root>/<path>`, which the MeshRenderers
  * under the root draw with through MaterialOverrides; the clone is released with the root.
+ * In Edit Mode the same blend follows a root's ExpressionPreview on its derived subtree instead,
+ * and goes back to the Materials' own params the Step after the preview ends.
  */
 export const VrmMaterialsPlugin: Plugin = definePlugin({
   name: "icicle.vrm.materials",
   requires: [MeshRendererPlugin],
   build(app) {
     // After Look At, which writes the look Expressions.
-    app.addSystems(PostUpdate, [vrmMaterials], { after: [POSE] });
+    app.addSystems(PostUpdate, [vrmMaterials, vrmMaterialsPreview], { after: [POSE] });
   },
 });
