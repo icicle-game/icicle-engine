@@ -47,12 +47,14 @@ import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
+import { debugViewFeature } from "./debug-view.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { fnv1a, pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import { SpritePool } from "./sprites.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
+import { ViewModePlugin } from "./view-mode.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
 import { RenderViews, RenderViewsPlugin } from "./views.ts";
 
@@ -754,7 +756,7 @@ export type RenderConfig = { readonly width: number; readonly height: number };
  */
 export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   name: "icicle.render",
-  requires: [RenderViewsPlugin, ViewOverridePlugin],
+  requires: [RenderViewsPlugin, ViewOverridePlugin, ViewModePlugin],
   defaults: { width: 1280, height: 720 },
   build(app) {
     const debug = debugDraw(rendererOf);
@@ -765,6 +767,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, debug.method)
       .add(RenderFeatureKind, outline.feature)
       .add(InspectionMethodKind, outline.method)
+      .add(RenderFeatureKind, debugViewFeature)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)

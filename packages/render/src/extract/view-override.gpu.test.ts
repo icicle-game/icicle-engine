@@ -62,6 +62,7 @@ test("render.view_info gives each View its Camera, viewport, and view and projec
         projection: near([
           1.2071068, 0, 0, 0, 0, 2.4142136, 0, 0, 0, 0, 0.00010001, -1, 0, 0, 0.10001, 0,
         ]),
+        mode: "lit",
       },
     ],
   });
