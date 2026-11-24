@@ -123,6 +123,8 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state({}),
     report: vi.fn(),
   });
   await commands.get("view.split.2").run();
