@@ -180,6 +180,29 @@ test("undo and redo of a batch round-trip any number of times, Entities with or 
   }
 });
 
+test("undoing a despawn whose subtree points at Entities further down it round-trips any number of times", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "crate", components: {} },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~1" } } },
+      { op: "insert", entity: "~0", components: { "game.Target": { of: "~2" } } },
+      { op: "insert", entity: "~1", components: { "game.Target": { of: "~2" } } },
+    ],
+  });
+  const full = await client.call("world.hash");
+
+  let { inverse } = await client.call("world.despawn_entity", { entity: "crate" });
+  const empty = await client.call("world.hash");
+  for (let round = 0; round < 3; round++) {
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(full);
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(empty);
+  }
+});
+
 test("an op whose expect does not hold fails with icicle.conflict and the whole batch leaves no trace", async () => {
   const { client } = connect();
   const { entity, inverse } = await client.call("world.spawn_entity", {

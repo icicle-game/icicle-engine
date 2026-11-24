@@ -344,9 +344,29 @@ function applyOps(
         }
         const values = doomed.map((d) => snapshot(w, d));
         const info = describe(w, e);
-        const spawns = deferred((to) =>
-          values.map((v) => ({ op: "spawn", components: encodeState(v, to) })),
-        );
+        // A field pointing at an Entity respawned later goes in after every spawn.
+        const spawns = deferred((to) => {
+          const ops: WorldOp[] = [];
+          const inserts: WorldOp[] = [];
+          for (const [n, v] of values.entries()) {
+            const components: Record<string, JsonValue> = {};
+            const ahead: Record<string, JsonValue> = {};
+            for (const [c, value] of v) {
+              if (!restorable(c)) continue;
+              let later = false;
+              const json = encode(w, c, value, (x) => {
+                if (doomed.indexOf(x) >= n) later = true;
+                return to(x);
+              });
+              (later ? ahead : components)[c.id] = json;
+            }
+            ops.push({ op: "spawn", components });
+            if (Object.keys(ahead).length > 0) {
+              inserts.push({ op: "insert", entity: to(doomed[n] as Entity), components: ahead });
+            }
+          }
+          return [...ops, ...inserts];
+        });
         w.despawn(e);
         const inverse: Inverse = (base) => {
           for (const [n, d] of doomed.entries()) respawns.set(d, base + n);
