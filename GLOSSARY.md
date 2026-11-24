@@ -149,7 +149,7 @@ _Avoid_: Event, Signal
 _Avoid_: Hook, Observer, Trigger
 
 **Hierarchy**:
-由 ChildOf Component 和它的反向 Children 索引构成的父子关系；销毁父 Entity 时连同其后代一起销毁。
+由 ChildOf Component 和它的反向 Children 索引构成的父子关系，带层级顺序：每个父的子 Entity 有同级顺序，根 Entity 有根顺序；顺序属于状态，进 Scene 和 World Hash。销毁父 Entity 时连同其后代一起销毁。
 _Avoid_: Scene graph, Parenting, Tree
 
 **System**:
@@ -205,7 +205,7 @@ _Avoid_: Schedule graph, Schedule dump, Plan
 _Avoid_: Trace（Trace 指空间查询）, Timeline, Flame graph
 
 **World Hash**:
-对 World 中属于状态的部分所做的规范化 hash；只取决于内容，与 Entity 的编号和分配历史无关，也不包含派生数据。
+对 World 中属于状态的部分所做的规范化 hash；只取决于内容（包括层级顺序），与 Entity 的编号和分配历史无关，也不包含派生数据。
 _Avoid_: Checksum, State hash, Snapshot hash
 
 ### 游戏内容
