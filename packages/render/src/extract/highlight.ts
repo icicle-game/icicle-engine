@@ -13,9 +13,13 @@ import { type CameraView, clipFromWorld } from "./camera.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
-import { RenderViews } from "./views.ts";
+import { knownWindow, RenderViews, viewsOf } from "./views.ts";
 
-type HighlightParams = { entities: Entity[]; color?: number[] | undefined };
+type HighlightParams = {
+  entities: Entity[];
+  color?: number[] | undefined;
+  windows?: string[] | undefined;
+};
 
 const spriteBit = 0x80000000;
 const orange = [1, 0.5, 0, 1];
@@ -160,6 +164,8 @@ export function highlight(check: (app: App) => unknown): {
 } {
   let entities: readonly Entity[] = [];
   let color = orange;
+  /** The Windows whose Views outline; every View's, an image's too, when undefined. */
+  let windows: ReadonlySet<string> | undefined;
 
   const create = ({ session, world }: RenderFeatureContext) =>
     ({
@@ -171,6 +177,7 @@ export function highlight(check: (app: App) => unknown): {
         const sprites = optional(world, SpritePool);
         const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
         if (!view) return;
+        if (windows && !(view.window !== undefined && windows.has(view.window))) return;
         const ids: number[] = [];
         /**
          * World-space corners of what the highlighted Entities draw, Hull Outlines in meters included;
@@ -273,7 +280,7 @@ export function highlight(check: (app: App) => unknown): {
   const method: InspectionMethod<HighlightParams, Record<never, never>> = inspectionMethod({
     id: "render.set_highlight",
     summary:
-      "Sets the Highlight: the Entities every View whose Render Path runs icicle.highlight outlines from the next frame on, a screenshot's included; [] clears it. The World is unchanged.",
+      "Sets the Highlight: the Entities every View whose Render Path runs icicle.highlight outlines from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do, an image's never; [] clears it. Each call replaces the entities, color and windows. The World is unchanged.",
     effect: "control",
     params: schema.object({
       entities: schema.array(schema.integer()),
@@ -287,12 +294,16 @@ export function highlight(check: (app: App) => unknown): {
               : { path, message: "must be an array of 4 numbers" },
         ),
       ),
+      /** Ids of Windows `render.view_info` lists; every View, an image's too, outlines without. */
+      windows: schema.optional(schema.array(schema.string())),
     }),
     result: schema.object({}),
     handle(params, app) {
       check(app);
+      params.windows?.forEach((w, i) => void knownWindow(viewsOf(app), w, `windows.${i}`));
       entities = params.entities;
       color = params.color ?? orange;
+      windows = params.windows && new Set(params.windows);
       return {};
     },
   });
