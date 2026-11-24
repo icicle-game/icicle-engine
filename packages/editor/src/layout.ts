@@ -6,6 +6,7 @@ import type { JSX } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
 import { type ConsolePrefs, defaultConsolePrefs } from "./console-log.ts";
 import { type Preset, presets } from "./editor-camera.ts";
+import { defaultGameSettings, type GameSettings, gameScales } from "./game-view.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 
 /**
@@ -63,6 +64,7 @@ export function editorPanels(
   views: Readonly<Record<PanelId, () => JSX.Element>> & {
     readonly treeActions?: () => JSX.Element;
     readonly viewportActions?: () => JSX.Element;
+    readonly gameActions?: () => JSX.Element;
     readonly assetsActions?: () => JSX.Element;
     readonly consoleActions?: () => JSX.Element;
   },
@@ -84,6 +86,7 @@ export function editorPanels(
       id: "game",
       title: (msg) => msg.game.title,
       view: views.game,
+      actions: views.gameActions,
       closable: true,
       renderer: "always",
       minWidth: 240,
@@ -211,6 +214,17 @@ function parseConsolePrefs(value: unknown): ConsolePrefs {
   };
 }
 
+function parseGameSettings(value: unknown): GameSettings {
+  const settings = (value ?? {}) as GameSettings;
+  const parts = /^(?:free|(\d{1,5})[:x](\d{1,5}))$/.exec(String(settings.size));
+  const valid =
+    typeof settings.size === "string" &&
+    parts !== null &&
+    (parts[1] === undefined || (Number(parts[1]) >= 1 && Number(parts[2]) >= 1)) &&
+    gameScales.includes(settings.scale);
+  return valid ? { size: settings.size, scale: settings.scale } : defaultGameSettings;
+}
+
 export interface LayoutFile {
   readonly version: number;
   /** Every panel the Editor had when it saved, open or not: one missing from it is new since. */
@@ -221,6 +235,8 @@ export interface LayoutFile {
   readonly viewport: ViewportLayout;
   /** Optional in the file, like `viewport`. */
   readonly console: ConsolePrefs;
+  /** Optional in the file, like `viewport`. */
+  readonly game: GameSettings;
 }
 
 /** Where the Layout file is read and written: the Project, through the page that starts the Editor. */
@@ -235,8 +251,9 @@ export function serializeLayout(
   dock: SerializedDockview,
   viewport: ViewportLayout = defaultViewportLayout,
   console: ConsolePrefs = defaultConsolePrefs,
+  game: GameSettings = defaultGameSettings,
 ): string {
-  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport, console };
+  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport, console, game };
   return JSON.stringify(file, null, 2);
 }
 
@@ -261,5 +278,6 @@ export function parseLayout(text: string, panelIds: readonly string[]): LayoutFi
   const { popoutGroups: _, ...dock } = file.dock as SerializedDockview;
   const viewport = parseViewportLayout(file.viewport);
   const console = parseConsolePrefs(file.console);
-  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport, console };
+  const game = parseGameSettings(file.game);
+  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport, console, game };
 }

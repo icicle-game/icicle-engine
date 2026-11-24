@@ -5,6 +5,7 @@ import { flush, getOwner, type Owner, onCleanup } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { consoleLog } from "./console-log.ts";
 import { createDock, type Dock } from "./dock.tsx";
+import { defaultGameSettings, type GameSettings } from "./game-view.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import {
   defaultViewportLayout,
@@ -86,16 +87,18 @@ async function setUp({
   flush();
   const viewport = state<ViewportLayout>(defaultViewportLayout);
   const log = consoleLog();
+  const game = state<GameSettings>(defaultGameSettings);
   const dock = await createDock(host, owner, {
     panels: editorPanels(views),
     store,
     viewport,
     console: log.prefs,
+    game,
     report,
   });
   docks.push({ dock, dispose });
   flush();
-  return { dock, host, saves, report, dispose, viewport, log };
+  return { dock, host, saves, report, dispose, viewport, log, game };
 }
 
 /** Each group's panels, the active one starred, and its size. */
@@ -444,6 +447,21 @@ test("the Console's kept settings come back with the saved layout and are saved 
   expect(log.prefs.get()).toEqual(prefs);
   log.view.set({ ...log.view.get(), search: "slow", from: "app:play" });
   flush();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saves).toEqual([]);
+});
+
+test("the Game view's size and scale come back with the saved layout, and are saved once they have stayed put", async () => {
+  vi.useFakeTimers();
+  const first = await setUp();
+  first.game.set({ size: "1920x1080", scale: "0.5" });
+  flush();
+  await vi.advanceTimersByTimeAsync(600);
+  const saved = first.saves.at(-1) as string;
+  expect(JSON.parse(saved).game).toEqual({ size: "1920x1080", scale: "0.5" });
+
+  const { game, saves } = await setUp({ saved });
+  expect(game.get()).toEqual({ size: "1920x1080", scale: "0.5" });
   await vi.advanceTimersByTimeAsync(1000);
   expect(saves).toEqual([]);
 });
