@@ -115,8 +115,10 @@ export const scale = {
   "ease.standard": "cubic-bezier(0.2, 0, 0, 1)",
   "ease.exit": "cubic-bezier(0.4, 0, 1, 1)",
   "delay.tooltip": "600ms",
-  "font.ui": `"Inter Variable", system-ui, "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif`,
-  "font.mono": `"JetBrains Mono Variable", ui-monospace, "Cascadia Mono", Menlo, "Noto Sans Mono CJK SC", monospace`,
+  // System CJK fonts first, the bundled Noto Sans SC when there is none; system-ui after them, so
+  // Linux never picks a system-ui font without Han glyphs.
+  "font.ui": `"Inter Variable", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans SC Variable", system-ui, sans-serif`,
+  "font.mono": `"JetBrains Mono Variable", ui-monospace, "Cascadia Mono", Menlo, "Noto Sans Mono CJK SC", "Noto Sans SC Variable", monospace`,
 } as const;
 
 /** `:root` with every token as a variable, and no motion where the OS asks for less. */

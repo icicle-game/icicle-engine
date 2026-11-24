@@ -3,7 +3,13 @@ const accented = [..."àƀçðéƒĝĥîĵķĺɱñöƥǫŕšţûṽŵẋýžÀƁ
 const accents = new Map([...plain].map((c, i) => [c, accented[i] as string]));
 
 const accent = (text: string) => [...text].map((c) => accents.get(c) ?? c).join("");
-const padding = (text: string) => "~".repeat(Math.max(1, Math.ceil(text.length * 0.4)));
+// Han characters, so the pseudo locale also shows CJK font fallback and line height.
+const han = "一二三四五六七八九十";
+const padding = (text: string) =>
+  Array.from(
+    { length: Math.max(1, Math.ceil(text.length * 0.4)) },
+    (_, i) => han[i % han.length],
+  ).join("");
 
 /** Marks a string parameter's place in a message, so the parameter comes back as given. */
 const slot = (i: number) => `\uE000${i}\uE000`;
@@ -33,7 +39,7 @@ function pseudoValue(value: unknown, restore: (text: string) => string = (t) => 
   if (Array.isArray(value)) {
     // Rich text: brackets around the whole message, accents on its text parts only.
     const parts = value.map((part) => (typeof part === "string" ? restore(accent(part)) : part));
-    return ["[", ...parts, " ~~~]"];
+    return ["[", ...parts, " 一二三]"];
   }
   if (typeof value === "function") {
     return (...args: unknown[]) => {
