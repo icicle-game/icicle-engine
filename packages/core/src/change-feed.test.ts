@@ -138,6 +138,34 @@ test("moving an Entity among its siblings shows in the Change Feed as a reorder 
   ]);
 });
 
+test("world.reparent_entity moving an Entity among the same siblings reads back as a reorder, changes the World Hash, and its inverse brings the hash back", async () => {
+  const { client } = await connect();
+  const names = (await client.call("rpc.discover")).methods.map((m) => m.name);
+  expect(names).toContain("world.reparent_entity");
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "a", components: { "game.Health": {} } },
+      { op: "spawn", sceneId: "b", components: { "game.Health": {} } },
+    ],
+  });
+  const before = await client.call("world.hash");
+  const start = await client.call("world.changes", {});
+
+  const moved = await client.call("world.reparent_entity", {
+    entity: "b",
+    parent: null,
+    before: "a",
+  });
+  const { structural } = await client.call("world.changes", { since: start.cursor });
+  expect(structural).toEqual([
+    { kind: "reorder", entity: moved.entity, components: ["icicle.ChildOf"] },
+  ]);
+  expect((await client.call("world.hash")).hash).not.toBe(before.hash);
+
+  await client.call("world.apply", { ops: moved.inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
 test("a cursor from elsewhere fails with icicle.invalid_params", async () => {
   const { client } = await connect();
   const error = await client.call("world.changes", { since: "nope" }).catch((e: unknown) => e);
