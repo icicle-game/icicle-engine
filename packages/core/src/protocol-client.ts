@@ -53,6 +53,10 @@ export interface InspectionMethods {
     result: HostApp;
   };
   "host.project": { params: Record<never, never>; result: ProjectManifest };
+  /** Hands the App a canvas on the page as Window `window`, then adds it as render.add_window does. */
+  "host.add_window": { params: { appId: string; window: string }; result: null };
+  /** Removes Window `window` as render.remove_window does, then frees its canvas. */
+  "host.remove_window": { params: { appId: string; window: string }; result: null };
   // A real-time Driver adds the next three.
   "app.pause": { params: Record<never, never>; result: { frame: number } };
   "app.resume": { params: Record<never, never>; result: { frame: number } };

@@ -44,6 +44,8 @@ export interface HostHandlers {
   readonly createApp?: Call<"host.create_app">;
   readonly disposeApp?: Call<"host.dispose_app">;
   readonly rebuildApp?: Call<"host.rebuild_app">;
+  readonly addWindow?: Call<"host.add_window">;
+  readonly removeWindow?: Call<"host.remove_window">;
 }
 
 const hostApp = schema.raw<HostApp>({
@@ -61,6 +63,8 @@ const hostApp = schema.raw<HostApp>({
   required: ["appId", "mode", "game", "executor", "generation", "instance", "status"],
 });
 const appId = schema.object({ appId: schema.string() });
+const appWindow = schema.object({ appId: schema.string(), window: schema.string() });
+const none = schema.raw<null>({ type: "null" });
 const executor = schema.optional(
   schema.union(
     schema.enum("auto", "single", "parallel"),
@@ -70,7 +74,7 @@ const executor = schema.optional(
 
 /** The standard Host Methods, with the Host's `handlers`. */
 export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
-  const { apps, project, createApp, disposeApp, rebuildApp } = handlers;
+  const { apps, project, createApp, disposeApp, rebuildApp, addWindow, removeWindow } = handlers;
   const methods: AnyHostMethod[] = [
     hostMethod({
       id: "host.apps",
@@ -116,7 +120,7 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
         summary: "Stops and drops an App, even one stuck in a Step.",
         effect: "control",
         params: appId,
-        result: schema.raw<null>({ type: "null" }),
+        result: none,
         handle: disposeApp,
       }),
     );
@@ -131,6 +135,32 @@ export function hostMethods(handlers: HostHandlers): AnyHostMethod[] {
         params: schema.object({ appId: schema.string(), executor }),
         result: hostApp,
         handle: rebuildApp,
+      }),
+    );
+  }
+  if (addWindow) {
+    methods.push(
+      hostMethod({
+        id: "host.add_window",
+        summary:
+          "Gives the App a Window that presents to a new canvas on the page, as render.add_window adds it; does nothing when it has one by that id. A rebuild of the App keeps its Windows.",
+        effect: "control",
+        params: appWindow,
+        result: none,
+        handle: addWindow,
+      }),
+    );
+  }
+  if (removeWindow) {
+    methods.push(
+      hostMethod({
+        id: "host.remove_window",
+        summary:
+          "Removes a Window from the App as render.remove_window does, and frees its canvas, leaving a blank copy in its place on the page.",
+        effect: "control",
+        params: appWindow,
+        result: none,
+        handle: removeWindow,
       }),
     );
   }

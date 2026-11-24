@@ -134,3 +134,46 @@ test("host.create_app and host.rebuild_app take an executor: auto, single, paral
     ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "executor" });
   }
 });
+
+test("host.add_window and host.remove_window are control methods taking an appId and a Window id; a read-only endpoint refuses them", async () => {
+  const asked: unknown[] = [];
+  const windows = hostMethods({
+    apps: () => [],
+    project: () => {
+      throw new IcicleError("icicle.bad_state", "No Project.");
+    },
+    addWindow: (params) => {
+      asked.push(["add", params]);
+      return null;
+    },
+    removeWindow: (params) => {
+      asked.push(["remove", params]);
+      return null;
+    },
+  });
+  const client = createInspectionClient(serveHost(windows));
+  const described = (await client.call("rpc.discover")).methods.filter((m) =>
+    m.name.endsWith("_window"),
+  );
+  expect(described.map((m) => [m.name, m["x-icicle-effect"]])).toEqual([
+    ["host.add_window", "control"],
+    ["host.remove_window", "control"],
+  ]);
+  expect(await client.call("host.add_window", { appId: "edit", window: "b" })).toBe(null);
+  expect(await client.call("host.remove_window", { appId: "edit", window: "b" })).toBe(null);
+  expect(asked).toEqual([
+    ["add", { appId: "edit", window: "b" }],
+    ["remove", { appId: "edit", window: "b" }],
+  ]);
+  const readOnly = createInspectionClient(serveHost(windows, undefined, { readOnly: true }));
+  for (const method of ["host.add_window", "host.remove_window"] as const) {
+    await expect(client.call(method, { appId: "edit" } as never)).rejects.toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "window",
+    });
+    await expect(readOnly.call(method, { appId: "edit", window: "b" })).rejects.toMatchObject({
+      kind: "icicle.forbidden",
+    });
+  }
+  expect(asked).toHaveLength(2);
+});

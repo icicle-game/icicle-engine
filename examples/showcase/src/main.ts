@@ -9,7 +9,9 @@ const show = (text: string) => {
 
 // Hosts the Project and runs its Game on the start Scene; agents reach it through the Relay.
 try {
-  const { startScene } = await openProject({ canvas: () => canvas });
+  const { startScene } = await openProject({
+    canvas: (_, window) => (window === "main" ? canvas : undefined),
+  });
   await createInspectionClient(connect()).call("host.create_app", {
     appId: "main",
     mode: "play",

@@ -196,6 +196,31 @@ test("render.set_window_size through the Relay resizes an App Worker's canvas fr
   });
 });
 
+test("an agent outside the browser adds a Window to an App in the page with host.add_window and removes it with host.remove_window", async () => {
+  const rpc = async (method: string, params: object = {}) =>
+    (
+      await commands.relayCall(`${base}/__icicle/rpc/render`, {
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params,
+      })
+    ).body;
+  const windows = async () =>
+    ((await rpc("render.view_info")).result as { windows: { id: string }[] }).windows.map(
+      (w) => w.id,
+    );
+  const side = { appId: "render", window: "side" };
+  expect(await rpc("host.add_window", side)).toEqual({ jsonrpc: "2.0", id: 1, result: null });
+  expect(await rpc("host.add_window", side)).toMatchObject({ result: null });
+  expect(await windows()).toEqual(["main", "side"]);
+  expect(await rpc("host.remove_window", side)).toMatchObject({ result: null });
+  expect(await windows()).toEqual(["main"]);
+  expect(await rpc("host.remove_window", side)).toMatchObject({
+    error: { data: { kind: "icicle.unknown_name" } },
+  });
+});
+
 describe("errors nothing catches in an App's Workers", () => {
   // biome-ignore lint/suspicious/noExplicitAny: each test knows the result it asked for.
   const rpc = async (method: string, params: object = {}): Promise<any> =>
