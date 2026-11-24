@@ -381,7 +381,10 @@ const renderFrame = system(
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
     if (down(renderer) || !renderer.enabled) return;
     for (const w of renderer.windows.values()) w.target = views.targets.windows.get(w.id);
-    renderer.graph.render(withImageCopies(views.views, renderer.images), renderer.frameStats);
+    renderer.graph.render(
+      withImageCopies(views.views, renderer.images),
+      renderer.frameStats.frame(-1),
+    );
     renderer.frames++;
     renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
     renderer.snapshot = undefined;
@@ -1216,7 +1219,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         frames: 0,
         draws: 0,
         // biome-ignore lint/style/noRestrictedGlobals: Frame Stats measure the machine, never the World, on the Host clock when it has one.
-        frameStats: createFrameStats(session, () => host.now?.() ?? performance.now()),
+        frameStats: createFrameStats(session, () => host.now?.() ?? performance.now(), {
+          passTiming: () => false,
+          keep() {},
+        }),
         onSession: async (setup) => {
           setups.push(setup);
           await setup(renderer);
