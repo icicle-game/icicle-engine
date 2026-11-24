@@ -112,10 +112,10 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
   const methods = hostMethods({
     apps: list,
     project: () => ({
-      format: "icicle.project@1",
+      format: "icicle.project@2",
       game: "src/game.ts",
       assets: "assets",
-      startScene: "main.iscene",
+      startScene: "icicle.scene:scenes/main.iscene",
     }),
     async createApp({ appId, mode, scene }) {
       const app = await build(mode);
@@ -191,7 +191,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
     components: { "icicle.Transform": {} },
     sceneId: "crate",
   });
-  await clientOf(seed).call("scene.save", { path: "main.iscene" });
+  await clientOf(seed).call("scene.save", { path: "assets/scenes/main.iscene" });
   return {
     connect,
     /** The Project's files by path. */

@@ -33,6 +33,7 @@ import {
   saveScene,
   sceneText,
   serveInspection,
+  startScenePath,
   Time,
   type WorldDifference,
   worldDetail,
@@ -239,7 +240,8 @@ export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> 
   const project = typeof inputs.game === "string" ? await openProject(inputs.game) : undefined;
   if (!project) return inputs;
   const { root, manifest } = project;
-  const scene = inputs.scene ?? (manifest.startScene && join(root, manifest.startScene));
+  const start = startScenePath(manifest);
+  const scene = inputs.scene ?? (start && join(root, start));
   return {
     ...inputs,
     game: join(root, manifest.game),

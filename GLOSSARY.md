@@ -303,7 +303,7 @@ Editor 和 CLI 打开游戏的单位：一个目录，包含 Game 模块、资�
 _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 
 **Project Manifest**:
-Project 根目录下的清单文件，声明 Game 模块、资产根目录、起始 Scene 和项目级设置。
+Project 根目录下固定名字的清单文件，声明 Game 模块、资产根目录、起始 Scene（Asset 引用）和项目级设置。
 _Avoid_: Config, Project settings file, package.json
 
 **Bundled Engine**:

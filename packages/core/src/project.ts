@@ -1,3 +1,4 @@
+import { assetPath } from "./asset.ts";
 import type { JsonObject } from "./component.ts";
 import { IcicleError, type ProjectManifest } from "./protocol-client.ts";
 import { schema } from "./schema.ts";
@@ -20,11 +21,24 @@ const inside = () =>
         : undefined,
   );
 
+/** An `icicle.scene:` reference to an `.iscene` file: an imported Scene has no file to load. */
+const sceneFileRef = () =>
+  schema.raw<string>({ type: "string" }, (value, path) => {
+    const ref = typeof value === "string" && /^icicle\.scene:([^#]+\.iscene)$/.exec(value);
+    if (!ref) return { path, message: 'must be an "icicle.scene:" reference to an .iscene file' };
+    try {
+      assetPath(ref[1] as string);
+    } catch (e) {
+      return { path, message: `names a bad file: ${(e as Error).message.slice(0, -1)}` };
+    }
+    return undefined;
+  });
+
 const manifestSchema = schema.object({
-  format: schema.literal("icicle.project@1"),
+  format: schema.literal("icicle.project@2"),
   game: inside(),
   assets: inside(),
-  startScene: schema.optional(inside()),
+  startScene: schema.optional(sceneFileRef()),
   settings: schema.optional(
     schema.raw<JsonObject>({ type: "object" }, (value, path) =>
       typeof value === "object" && value !== null && !Array.isArray(value)
@@ -36,6 +50,11 @@ const manifestSchema = schema.object({
 
 /** Checks a parsed Project Manifest; fails with `icicle.invalid_input` at the first bad field. */
 export function parseProjectManifest(json: unknown): ProjectManifest {
+  const format = (json as { format?: unknown } | null)?.format;
+  if (format === "icicle.project@1") {
+    const message = `Project Manifest format "${format}" is older than this engine's; convert the Project with \`icicle migrate <dir>\`.`;
+    throw new IcicleError("icicle.invalid_input", message, { path: "format" });
+  }
   const mismatch = manifestSchema.check(json, "");
   if (mismatch) {
     const where = mismatch.path ? `"${mismatch.path}"` : "it";
