@@ -39,6 +39,7 @@ import {
   type FrameStats,
   type FrameStatsCollector,
   type GpuSession,
+  type GraphBuilder,
   type GraphSnapshot,
   type GraphTexture,
   type RenderFeature,
@@ -48,6 +49,7 @@ import {
   type ViewFeature,
 } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
+import { fromAffine, invert, multiply, project } from "../forward-plus/view-math.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
@@ -145,7 +147,10 @@ export interface Renderer {
   readonly features: readonly string[];
   /** Registered Render Features that publish `icicle.sceneId`, known once `graph` is built. */
   readonly sceneIdFeatures: ReadonlySet<string>;
-  /** While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each. */
+  /**
+   * While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each,
+   * then out of their `icicle.sceneDepth` where they publish one, 4 bytes each after those.
+   */
   pick: { readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] } | undefined;
 }
 
@@ -208,30 +213,111 @@ declare module "@icicle-engine/gpu" {
 
 const spriteBit = 0x80000000;
 
-/** Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`. */
+/** A texture View `view` published as `name`, or undefined when it has none. */
+function publishedIn(graph: GraphBuilder, name: string, view: string): GraphTexture | undefined {
+  try {
+    return graph.published(name, view) as GraphTexture;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The texel of `texture`, which a View renders over its whole size, under a pick's window pixel. */
+function texelOf(texture: GPUTexture, { view, x, y }: PickTexel): [number, number] {
+  const [vx, vy, vw, vh] = view.viewport;
+  return [
+    Math.floor(((x - vx + 0.5) / vw) * texture.width),
+    Math.floor(((y - vy + 0.5) / vh) * texture.height),
+  ];
+}
+
+// A depth texture copies out only whole, so a draw loads the one texel into a color target. The
+// texel rides in the draw's firstInstance (x) and firstVertex / 3 (y).
+const depthTexelShader = /* wgsl */ `
+@group(0) @binding(0) var depth: texture_depth_2d;
+
+struct Texel {
+  @builtin(position) position: vec4f,
+  @location(0) @interpolate(flat) at: vec2u,
+}
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) x: u32) -> Texel {
+  let k = v % 3u;
+  let p = vec2f(f32((k << 1u) & 2u), f32(k & 2u)) * 2.0 - 1.0;
+  return Texel(vec4f(p, 0.0, 1.0), vec2u(x, v / 3u));
+}
+
+@fragment fn fs(t: Texel) -> @location(0) vec4f {
+  return vec4f(textureLoad(depth, t.at, 0), 0.0, 0.0, 0.0);
+}
+`;
+
+const depthTexelPipelines = new WeakMap<GPUDevice, GPURenderPipeline>();
+
+function depthTexelPipeline(device: GPUDevice): GPURenderPipeline {
+  let pipeline = depthTexelPipelines.get(device);
+  if (!pipeline) {
+    const module = device.createShaderModule({ label: "pick depth", code: depthTexelShader });
+    pipeline = device.createRenderPipeline({
+      label: "pick depth",
+      layout: "auto",
+      vertex: { module },
+      fragment: { module, targets: [{ format: "r32float" }] },
+    });
+    depthTexelPipelines.set(device, pipeline);
+  }
+  return pipeline;
+}
+
+/**
+ * Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`, then out of its
+ * `icicle.sceneDepth` where it has one, 0 where it has none.
+ */
 const pickFeature = (renderer: () => Renderer | undefined): ViewFeature => ({
   id: "icicle.pick",
   setup(graph) {
     const pick = renderer()?.pick;
     if (!pick) return;
-    const ids = pick.texels.map((t) => graph.published("icicle.sceneId", t.view.id));
+    const { texels } = pick;
+    const ids = texels.map((t) => graph.published("icicle.sceneId", t.view.id));
+    const depths = texels.map((t) => publishedIn(graph, "icicle.sceneDepth", t.view.id));
+    const sampled = depths.filter((t) => t !== undefined);
     const out = graph.importBuffer("pick", pick.buffer);
-    const reads = ids.map((t) => [t, "copy-src"] as const);
-    graph.copyPass("pick", { reads, writes: [[out, "copy-dst"]] }, (encoder, r) => {
-      pick.texels.forEach(({ view, x, y }, i) => {
-        const texture = r.texture(ids[i] as GraphTexture);
-        const [vx, vy, vw, vh] = view.viewport;
-        // Each View renders over its whole target size, then lands in its viewport.
-        const origin = [
-          Math.floor(((x - vx + 0.5) / vw) * texture.width),
-          Math.floor(((y - vy + 0.5) / vh) * texture.height),
-        ];
-        encoder.copyTextureToBuffer(
-          { texture, origin },
-          { buffer: r.buffer(out), offset: 4 * i },
-          [1, 1],
-        );
+    // Texel i holds the depth under texel i of the pick; cleared to 0 where no draw loads one.
+    const row =
+      sampled.length > 0
+        ? graph.createTexture("pick depth", { format: "r32float", size: [texels.length, 1] })
+        : undefined;
+    if (row) {
+      const reads = sampled.map((t) => [t, "sampled"] as const);
+      graph.rasterPass("pick depth", { color: [row], reads }, (pass, r) => {
+        const pipeline = depthTexelPipeline(r.device);
+        const layout = pipeline.getBindGroupLayout(0);
+        pass.setPipeline(pipeline);
+        texels.forEach((texel, i) => {
+          const depth = depths[i];
+          if (!depth) return;
+          const texture = r.texture(depth);
+          const [x, y] = texelOf(texture, texel);
+          const entries = [{ binding: 0, resource: texture.createView() }];
+          pass.setBindGroup(0, r.device.createBindGroup({ layout, entries }));
+          pass.setViewport(i, 0, 1, 1, 0, 1);
+          pass.draw(3, 1, 3 * y, x);
+        });
       });
+    }
+    const reads = [...ids, ...(row ? [row] : [])].map((t) => [t, "copy-src"] as const);
+    graph.copyPass("pick", { reads, writes: [[out, "copy-dst"]] }, (encoder, r) => {
+      const buffer = r.buffer(out);
+      texels.forEach((texel, i) => {
+        const texture = r.texture(ids[i] as GraphTexture);
+        const origin = texelOf(texture, texel);
+        encoder.copyTextureToBuffer({ texture, origin }, { buffer, offset: 4 * i }, [1, 1]);
+      });
+      if (row) {
+        const destination = { buffer, offset: 4 * texels.length };
+        encoder.copyTextureToBuffer({ texture: r.texture(row) }, destination, [texels.length, 1]);
+      }
     });
     graph.output(out);
   },
@@ -648,16 +734,21 @@ async function preview(image: Rgba): Promise<NonNullable<Screenshot["preview"]>>
   return { width: small.width, height: small.height, base64: await pngBase64(small) };
 }
 
-/** The Entity a Pick ID points to, and its Scene Id if it has one. */
+/**
+ * The Entity a Pick ID points to, its Scene Id if it has one, and the world-space point hit where
+ * the View has depth.
+ */
 export interface Picked {
   readonly entity: Entity;
   readonly sceneId?: string | undefined;
+  readonly point?: [number, number, number] | undefined;
 }
 
 /** A pick on a frame the World changed since: what the frame shows, `entity` null for nothing. */
 export interface StalePick {
   readonly entity: Entity | null;
   readonly sceneId?: string | undefined;
+  readonly point?: [number, number, number] | undefined;
   readonly stale: true;
   readonly hint: string;
 }
@@ -676,6 +767,16 @@ function pickedEntity(world: World, id: number): Picked | null {
 
 type Pick = Picked | StalePick | null;
 
+/** x, y and z in meters, world space. */
+const hitPoint = schema.optional(
+  schema.raw<[number, number, number]>({
+    type: "array",
+    items: { type: "number" },
+    minItems: 3,
+    maxItems: 3,
+  }),
+);
+
 type PickParams = {
   x: number;
   y: number;
@@ -686,7 +787,7 @@ type PickParams = {
 const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
   id: "render.pick",
   summary:
-    "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
+    "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target; and, where the View has depth, point: the world-space point hit. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
   effect: "read",
   params: schema.object({
     x: schema.integer(),
@@ -697,10 +798,15 @@ const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
     view: schema.optional(schema.string()),
   }),
   result: schema.union(
-    schema.object({ entity: schema.integer(), sceneId: schema.optional(schema.string()) }),
+    schema.object({
+      entity: schema.integer(),
+      sceneId: schema.optional(schema.string()),
+      point: hitPoint,
+    }),
     schema.object({
       entity: schema.union(schema.integer(), schema.literal(null)),
       sceneId: schema.optional(schema.string()),
+      point: hitPoint,
       stale: schema.literal(true),
       hint: schema.string(),
     }),
@@ -746,14 +852,27 @@ async function pickAt(app: App, renderer: Renderer, { x, y, view, ...params }: P
   if (texels.length === 0) return null;
   const buffer = renderer.session.device.createBuffer({
     label: "pick readback",
-    size: 4 * texels.length,
+    size: 8 * texels.length,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   (await capture(renderer, window, { buffer, texels })).destroy();
   await mapped(buffer);
-  const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
+  const range = buffer.getMappedRange();
+  const ids = new Uint32Array(range, 0, texels.length);
+  const i = ids.findIndex((v) => v !== 0);
+  const depth = new Float32Array(range, 4 * texels.length)[i] ?? 0;
+  const picked = i < 0 ? null : pickedEntity(app.world, ids[i] as number);
   buffer.destroy();
-  return id === undefined ? null : pickedEntity(app.world, id);
+  const texel = texels[i];
+  // Reverse Z clears depth to 0, the far plane, where nothing was drawn.
+  return picked && texel && depth > 0 ? { ...picked, point: unproject(texel, depth) } : picked;
+}
+
+/** The world-space point at a pick's window pixel, `depth` deep in its View's clip space. */
+function unproject({ view, x, y }: PickTexel, depth: number): [number, number, number] {
+  const [vx, vy, vw, vh] = view.viewport;
+  const ndc = [((x - vx + 0.5) / vw) * 2 - 1, 1 - ((y - vy + 0.5) / vh) * 2, depth] as const;
+  return project(multiply(fromAffine(view.transform), invert(view.projection)), ndc);
 }
 
 type WindowSize = { width: number; height: number };

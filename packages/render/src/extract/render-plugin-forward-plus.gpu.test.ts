@@ -61,10 +61,10 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(lit, 1.0); 
 });
 
 /**
- * An 8x8 App of forward+ with MeshRenderers of the square: `crate` at the origin and `barrel` 10 m
- * along +X. It also reads a Material of the broken Shading Model.
+ * A `size`-pixel square App of forward+ with MeshRenderers of the square: `crate` at the origin and
+ * `barrel` 10 m along +X. It also reads a Material of the broken Shading Model.
  */
-async function start() {
+async function start(size = 8) {
   const Scene = definePlugin({
     name: "acme",
     requires: [ForwardPlusPlugin],
@@ -92,7 +92,7 @@ async function start() {
       gpu: navigator.gpu,
       writeImage: async () => {},
     },
-    configure: { "icicle.render": { width: 8, height: 8 } },
+    configure: { "icicle.render": { width: size, height: size } },
   });
   await app.start();
   const { world } = app;
@@ -115,11 +115,68 @@ test("render.pick on a forward+ frame returns the Entity whose Instance Pool slo
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   await render();
 
-  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({
     entity: crate,
     sceneId: "crate",
   });
   expect(await client.call("render.pick", { x: 0, y: 0 })).toBeNull();
+  await app.dispose();
+});
+
+/** Each square laid flat at y = 0 facing up, 1 m across, seen from 2 m up and 5 m back on +Z. */
+async function flat() {
+  const scene = await start(9);
+  const { world } = scene.app;
+  const down = Math.atan2(2, 5);
+  const level: [number, number, number, number] = [-Math.SQRT1_2, 0, 0, Math.SQRT1_2];
+  for (const [e, x] of [
+    [scene.crate, 0],
+    [scene.barrel, 10],
+  ] as const) {
+    world.insert(e, Transform, { translation: [x, 0, 0], rotation: level, scale: [0.5, 0.5, 0.5] });
+  }
+  const looking = (
+    x: number,
+  ): { translation: [number, number, number]; rotation: [number, number, number, number] } => ({
+    translation: [x, 2, 5],
+    rotation: [-Math.sin(down / 2), 0, 0, Math.cos(down / 2)],
+  });
+  return { ...scene, looking };
+}
+
+test("render.pick on a forward+ frame also returns the world-space point of the surface hit", async () => {
+  const { app, crate, render, client, looking } = await flat();
+  app.world.spawn(...camera3d(), [Transform, looking(0)]);
+  await render();
+
+  const hit = await client.call("render.pick", { x: 4, y: 4 });
+  expect(hit).toMatchObject({ entity: crate, sceneId: "crate" });
+  expect(Math.hypot(...(hit?.point ?? [1, 1, 1]))).toBeLessThan(0.05);
+  expect(await client.call("render.pick", { x: 0, y: 0 })).toBeNull();
+  await app.dispose();
+});
+
+test("render.pick with window or view takes the point from that View", async () => {
+  const { app, barrel, render, client, looking } = await flat();
+  app.world.spawn(...camera3d(), [Transform, looking(0)]);
+  await client.call("render.add_window", { window: "side" });
+  await client.call("render.set_view_override", {
+    window: "side",
+    override: {
+      transform: looking(10),
+      projection: { kind: "perspective", fovY: Math.PI / 4, near: 0.1, far: 100 },
+    },
+  });
+  await render();
+  const { views } = await client.call("render.view_info", {});
+  const side = views.find((v) => v.window === "side");
+
+  for (const params of [{ window: "side" }, { view: side?.id }]) {
+    const hit = await client.call("render.pick", { x: 4, y: 4, ...params });
+    expect(hit).toMatchObject({ entity: barrel, sceneId: "barrel" });
+    const [x = 0, y = 0, z = 0] = hit?.point ?? [];
+    expect(Math.hypot(x - 10, y, z)).toBeLessThan(0.05);
+  }
   await app.dispose();
 });
 
@@ -141,7 +198,7 @@ test("after render.set_view_override, screenshot and pick see the overridden Vie
   const after = await client.call("render.screenshot", {});
   expect([before.likelyBlank, after.likelyBlank]).toEqual([false, false]);
   expect(after.pixelHash).not.toBe(before.pixelHash);
-  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({
     entity: barrel,
     sceneId: "barrel",
   });
@@ -162,7 +219,7 @@ test("with no Camera, render.set_view_override renders a View of the default 3D 
   expect((await client.call("render.view_info", {})).views).toMatchObject([
     { camera: null, target: "window", path: "icicle.forwardPlus", viewport: [0, 0, 8, 8] },
   ]);
-  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({
     entity: crate,
     sceneId: "crate",
   });
@@ -277,7 +334,7 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
   await app.assets.settled();
   app.step(1 / 60);
 
-  expect(await client.call("render.pick", { x: 24, y: 16 })).toEqual({
+  expect(await client.call("render.pick", { x: 24, y: 16 })).toMatchObject({
     entity: ball,
     sceneId: "ball",
   });
