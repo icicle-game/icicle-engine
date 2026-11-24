@@ -184,6 +184,26 @@ export interface InspectionMethods {
     params: { entity?: EntityRef | undefined; since?: string | undefined };
     result: { cursor: string; updates: PosePreviewState[] };
   };
+  "animation.clip_keys": {
+    /** A ready Animation Clip. */
+    params: { clip: string };
+    result: {
+      /** The clip's canonical reference. */
+      clip: string;
+      /** Seconds. */
+      duration: number;
+      /** By Target Id, ascending. */
+      targets: readonly {
+        target: number;
+        /** The Animation Target's name path in the imported scene, when the clip records it. */
+        targetPath?: string | undefined;
+        /** The Property Paths its Channels drive, sorted. */
+        paths: readonly string[];
+        /** Every key time of its Channels, ascending, without repeats, in seconds. */
+        times: readonly number[];
+      }[];
+    };
+  };
   "registry.schema": {
     params: Record<never, never>;
     /** JSON Schemas by registered name, with engine metadata under `x-icicle`. */
