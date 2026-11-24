@@ -4,12 +4,14 @@
  */
 
 export { default as Activity } from "@lucide/solid/icons/activity";
+export { default as Axis3d } from "@lucide/solid/icons/axis-3d";
 export { default as Box } from "@lucide/solid/icons/box";
 export { default as Check } from "@lucide/solid/icons/check";
 export { default as ChevronDown } from "@lucide/solid/icons/chevron-down";
 export { default as ChevronRight } from "@lucide/solid/icons/chevron-right";
 export { default as CircleCheck } from "@lucide/solid/icons/circle-check";
 export { default as CircleX } from "@lucide/solid/icons/circle-x";
+export { default as Crosshair } from "@lucide/solid/icons/crosshair";
 export { default as Ellipsis } from "@lucide/solid/icons/ellipsis";
 export { default as File } from "@lucide/solid/icons/file";
 export { default as Folder } from "@lucide/solid/icons/folder";

@@ -2,6 +2,9 @@
 export const shell = {
   opening: "opening…",
   openFailed: (p: { error: string }): string => `Opening the Project failed: ${p.error}`,
+  /** The mode and status of the App shown, in the status bar. */
+  appState: (p: { play: boolean; paused: boolean }): string =>
+    `${p.play ? "Play" : "Edit"} · ${p.paused ? "Paused" : "Running"}`,
   playOutdated: "the Game's code changed: Stop and Run again to play it",
   appNotRespondingError: (p: { appId: string }): string =>
     `The App "${p.appId}" is not responding.`,
@@ -18,9 +21,6 @@ export const shell = {
   recovered: "The Editor closed unexpectedly; this is the World it had.",
   keep: "Keep",
   revertToFile: "Revert to File",
-  gizmoAxesLabel: "Gizmo axes",
-  worldAxes: "World axes",
-  localAxes: "Local axes",
   menuFile: "File",
   menuEdit: "Edit",
   menuView: "View",

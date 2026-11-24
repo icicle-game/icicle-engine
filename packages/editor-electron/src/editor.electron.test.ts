@@ -552,7 +552,7 @@ describe("the viewport", () => {
 
   test("on local axes, the child's handles run along its own axes, and dragging one moves it along that axis", async () => {
     await ui.select("rider");
-    await page.getByLabel("Gizmo axes").selectOption("local");
+    await ui.command("Local Gizmo Axes").click();
     const view = await windowView();
     // The rider's own x, a quarter turn on from its parent's, points along world -x: its handle runs left.
     const [x, y] = land(view, [-2, 1, 0]).pixel as [number, number];
@@ -1150,6 +1150,69 @@ test("Pause, then Step: one Step advances the Play App by one frame", async () =
   await expect.poll(frameOfPlay).toBe(frame + 1);
   await ui.command("Stop").click();
   await untilStopped();
+});
+
+test("during Play the viewport has a frame in the Play color, solid while running and dashed while paused, and a badge saying which; Stop brings back Edit", async () => {
+  const play = "rgb(183, 140, 255)";
+  await ui.command("Run").click();
+  await expect.poll(ui.mode).toEqual({ mode: "play", status: "running", frame: `solid ${play}` });
+  expect(await ui.modeBadge().textContent()).toBe("Playing");
+  await ui.command("Pause").click();
+  await expect.poll(ui.mode).toEqual({ mode: "play", status: "paused", frame: `dashed ${play}` });
+  expect(await ui.modeBadge().textContent()).toBe("Paused");
+  await ui.command("Stop").click();
+  await untilStopped();
+  await expect
+    .poll(ui.mode)
+    .toEqual({ mode: "edit", status: undefined, frame: "solid rgba(0, 0, 0, 0)" });
+  expect(await ui.modeBadge().count()).toBe(0);
+});
+
+test("during Play the Play App's window follows the viewport's size, so its picture is not stretched", async () => {
+  /** The Play canvas's size in device pixels, and the size of the Play App's window. */
+  const sizes = async () => ({
+    panel: await ui
+      .viewportCanvas("play")
+      .evaluate((c) =>
+        [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
+      ),
+    window: (
+      (await relayCall(playRpc, "render.view_info")) as {
+        views: { target: string; size: number[] }[];
+      }
+    ).views.find((v) => v.target === "window")?.size,
+  });
+  const resizeBy = (dw: number, dh: number) =>
+    editor.evaluate(
+      ({ BrowserWindow }, [dw, dh]) => {
+        const [window] = BrowserWindow.getAllWindows();
+        const [width = 0, height = 0] = window?.getSize() ?? [];
+        window?.setSize(width + dw, height + dh);
+      },
+      [dw, dh] as const,
+    );
+  await ui.command("Run").click();
+  try {
+    await expect
+      .poll(async () => {
+        const { panel, window } = await sizes().catch(() => ({ panel: [], window: undefined }));
+        return panel.length > 0 && panel.join() === window?.join();
+      })
+      .toBe(true);
+    const before = (await sizes()).panel;
+
+    await resizeBy(-200, -100);
+    try {
+      await expect.poll(async () => (await sizes()).panel).not.toEqual(before);
+      const { panel } = await sizes();
+      await expect.poll(async () => (await sizes()).window).toEqual(panel);
+    } finally {
+      await resizeBy(200, 100);
+    }
+  } finally {
+    await ui.command("Stop").click();
+    await untilStopped();
+  }
 });
 
 test("Stop ends a Play App stuck in a Step within 2 s", async () => {

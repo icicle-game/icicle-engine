@@ -36,8 +36,8 @@ const views = {
   inspector: view("inspector"),
   assets: view("assets"),
   console: view("console"),
+  viewportActions: () => <button type="button">viewport action</button>,
 };
-const actions = { console: () => <button type="button">console action</button> };
 
 /** A Dock of the Editor's panels in a host of `width` × `height` CSS px. */
 async function setUp({
@@ -76,7 +76,7 @@ async function setUp({
   }, document.body);
   flush();
   const dock = await createDock(host, owner, {
-    panels: editorPanels({ ...views, actions }),
+    panels: editorPanels(views),
     store,
     report,
   });
@@ -162,6 +162,19 @@ test("the viewport has no close button and no Close in its tab's menu; other pan
   };
   expect(menu("viewport")).toEqual(["Maximize", "Float"]);
   expect(menu("inspector")).toEqual(["Close", "Maximize", "Float"]);
+});
+
+test("a group's header holds its active panel's actions; the viewport's tab says which panel it is", async () => {
+  const { dock } = await setUp();
+  const header = () => panel(dock, "viewport").group.element;
+  within(header()).getByRole("button", { name: "viewport action" });
+  panel(dock, "tree").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
+  flush();
+  expect(within(header()).queryByRole("button", { name: "viewport action" })).toBeNull();
+  panel(dock, "viewport").api.setActive();
+  flush();
+  within(header()).getByRole("button", { name: "viewport action" });
+  expect(panel(dock, "viewport").view.tab.element.dataset.tab).toBe("viewport");
 });
 
 test("the active group maximizes and restores; a floating one does not", async () => {
@@ -324,19 +337,4 @@ test("the Console opens among the assets' tabs, or under the viewport with the a
       { panels: ["console*"], size: [720, 220] },
     ]),
   );
-});
-
-test("a group's header shows the actions of its active panel alone", async () => {
-  const { dock } = await setUp();
-  const header = () =>
-    panel(dock, "assets").group.element.querySelector(
-      ".dv-tabs-and-actions-container",
-    ) as HTMLElement;
-  expect(within(header()).queryByRole("button", { name: "console action" })).toBeNull();
-  panel(dock, "console").api.setActive();
-  flush();
-  expect(within(header()).getByRole("button", { name: "console action" })).toBeTruthy();
-  panel(dock, "assets").api.setActive();
-  flush();
-  expect(within(header()).queryByRole("button", { name: "console action" })).toBeNull();
 });

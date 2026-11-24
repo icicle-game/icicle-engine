@@ -161,6 +161,7 @@ export async function createDock(
       const panel = def(id);
       const tab = element.ownerDocument.createElement("div");
       tab.className = "icicle-tab";
+      tab.dataset.tab = id;
       let unmount: (() => void) | undefined;
       return {
         element: tab,
@@ -206,16 +207,17 @@ export async function createDock(
                 setMaximized(group.api.isMaximized()),
               ),
               group.api.onDidLocationChange((e) => setDocked(e.location.type === "grid")),
+              group.api.onDidActivePanelChange((e) => setActive(e.panel?.id)),
             ];
             onCleanup(() => {
               for (const s of subscriptions) s.dispose();
             });
+            const actions = () => byId.get(active() as PanelId)?.actions;
             return (
               <>
-                {(() => {
-                  const id = active();
-                  return id === undefined ? undefined : byId.get(id as PanelId)?.actions?.();
-                })()}
+                <Show when={actions()} keyed>
+                  {(view) => view()}
+                </Show>
                 <Show when={docked()}>
                   <IconButton
                     label={isMaximized() ? m().dock.restore : m().dock.maximize}

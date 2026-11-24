@@ -15,7 +15,7 @@ export interface PanelDef {
   readonly id: PanelId;
   readonly title: (msg: Messages) => string;
   readonly view: () => JSX.Element;
-  /** What its group's header shows while it is the active panel there. */
+  /** What its Dock group's header holds while it is the group's active panel. */
   readonly actions?: (() => JSX.Element) | undefined;
   readonly closable: boolean;
   /** For a panel holding an App's canvas, which must stay in the page while hidden. */
@@ -45,7 +45,8 @@ export interface PanelDef {
  */
 export function editorPanels(
   views: Readonly<Record<PanelId, () => JSX.Element>> & {
-    readonly actions?: Readonly<Partial<Record<PanelId, () => JSX.Element>>>;
+    readonly viewportActions?: () => JSX.Element;
+    readonly consoleActions?: () => JSX.Element;
   },
 ): PanelDef[] {
   return [
@@ -53,6 +54,7 @@ export function editorPanels(
       id: "viewport",
       title: (msg) => msg.viewport.title,
       view: views.viewport,
+      actions: views.viewportActions,
       closable: false,
       renderer: "always",
       minWidth: 320,
@@ -94,7 +96,7 @@ export function editorPanels(
       id: "console",
       title: (msg) => msg.console.title,
       view: views.console,
-      actions: views.actions?.console,
+      actions: views.consoleActions,
       closable: true,
       minWidth: 160,
       minHeight: 120,

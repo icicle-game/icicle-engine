@@ -1,8 +1,9 @@
-import type { EntityRef } from "@icicle-engine/core/protocol-client";
+import type { EntityRef, InspectionClient } from "@icicle-engine/core/protocol-client";
 import { createEffect, onCleanup } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import {
   cameraFromView,
+  defaultCamera,
   type EditorCamera,
   focus,
   orbit,
@@ -30,6 +31,41 @@ export interface ViewportControl {
   /** The editor camera, none until the user first moves it. */
   camera(): EditorCamera | undefined;
   focusSelection(): Promise<void>;
+  /** Hears that the window is now `size` pixels. */
+  resized(size: readonly number[]): void;
+}
+
+/**
+ * Keeps the window of the App `client` reaches as many device pixels as `canvas` shows, once the
+ * canvas has stayed one size for 100 ms; `resized` hears each size sent.
+ * Call it under a reactive owner: it stops with that owner.
+ */
+export function fitWindow(
+  client: Pick<InspectionClient, "call">,
+  canvas: HTMLCanvasElement,
+  report: (error: Error) => void,
+  resized?: (size: readonly number[]) => void,
+): void {
+  let resizing: ReturnType<typeof setTimeout> | undefined;
+  // The canvas's own window, which a panel moved out to a window of its own would change.
+  const win = canvas.ownerDocument.defaultView as typeof globalThis;
+  const resizes = new win.ResizeObserver(() => {
+    clearTimeout(resizing);
+    resizing = setTimeout(() => resize().catch(report), 100);
+  });
+  resizes.observe(canvas);
+  onCleanup(() => {
+    clearTimeout(resizing);
+    resizes.disconnect();
+  });
+  async function resize(): Promise<void> {
+    const size = [canvas.clientWidth, canvas.clientHeight].map((v) =>
+      Math.round(v * win.devicePixelRatio),
+    ) as [number, number];
+    if (size[0] < 1 || size[1] < 1) return;
+    await client.call("render.set_window_size", { width: size[0], height: size[1] });
+    resized?.(size);
+  }
 }
 
 /** Radians the camera turns for a pointer moved one pixel. */
@@ -40,9 +76,10 @@ const turn = 0.01;
  * alone. A click picks the Selection, which is outlined and carries the translate Gizmo; dragging a
  * Gizmo handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles
  * run along the world's axes or the Selection's own. The right button orbits the editor camera, the
- * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection.
- * The window is sized to the canvas. On a new build of the App, set it up again with its editor
- * `camera`, to send that camera and the rest of the render-side state to the new App.
+ * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection. With
+ * no Camera rendering to the window, the editor camera starts from a default one. On a new build of
+ * the App, set it up again with its editor `camera`, to send that camera and the rest of the
+ * render-side state to the new App.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
 export function controlViewport(
@@ -56,7 +93,7 @@ export function controlViewport(
   let view: View | undefined;
   let camera = carried;
   /** The window size in pixels. */
-  let size = [canvas.width, canvas.height];
+  let size: number[] = [canvas.width, canvas.height];
 
   const selectedRef = (): EntityRef | undefined => {
     const s = inspect.selected();
@@ -123,6 +160,12 @@ export function controlViewport(
   const drawGizmo = latest(async () => {
     const { views } = (await client.call("render.view_info")) as { views: View[] };
     view = views.find((v) => v.override) ?? views.find((v) => v.target === "window");
+    if (!view && !camera) {
+      // Nothing renders to the window until an editor camera does.
+      camera = defaultCamera;
+      sendCamera();
+      return;
+    }
     const g = gizmo();
     await client.call("render.debug_draw", {
       layer: "editor.gizmo",
@@ -134,8 +177,9 @@ export function controlViewport(
     drawGizmo();
   });
   const moveCamera = (move: (camera: EditorCamera) => EditorCamera) => {
-    if (!view) return;
-    camera = move(camera ?? cameraFromView(view));
+    const from = camera ?? (view && cameraFromView(view));
+    if (!from) return;
+    camera = move(from);
     sendCamera();
   };
 
@@ -154,25 +198,8 @@ export function controlViewport(
     },
     { effect: drawGizmo, error },
   );
-  let resizing: ReturnType<typeof setTimeout> | undefined;
-  // The canvas's own window, which a panel moved out to a window of its own would change.
-  const win = canvas.ownerDocument.defaultView as typeof globalThis;
-  const resizes = new win.ResizeObserver(() => {
-    clearTimeout(resizing);
-    resizing = setTimeout(() => resize().catch(report), 100);
-  });
-  resizes.observe(canvas);
-  onCleanup(() => resizes.disconnect());
-  async function resize(): Promise<void> {
-    const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((v) =>
-      Math.round(v * win.devicePixelRatio),
-    ) as [number, number];
-    if (width < 1 || height < 1) return;
-    await client.call("render.set_window_size", { width, height });
-    size = [width, height];
-    // The next Step resizes the View, and the Gizmo's handles must keep their length in it.
-    setTimeout(drawGizmo, 100);
-  }
+  let redrawing: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(redrawing));
 
   /** The window pixel under a pointer. */
   const pixel = (e: MouseEvent) => [
@@ -241,7 +268,16 @@ export function controlViewport(
     { passive: false },
   );
 
-  return { camera: () => camera, focusSelection };
+  return {
+    camera: () => camera,
+    focusSelection,
+    resized(to) {
+      size = [...to];
+      // The next Step resizes the View, and the Gizmo's handles must keep their length in it.
+      clearTimeout(redrawing);
+      redrawing = setTimeout(drawGizmo, 100);
+    },
+  };
 
   async function pick([x, y]: number[]): Promise<void> {
     const picked = (await client.call("render.pick", {

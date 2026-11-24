@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
@@ -146,4 +146,33 @@ test("the Inspector closed and opened again from the View menu is back on the ri
       document.activeElement?.closest("[data-panel]")?.getAttribute("data-panel"),
     );
   expect(await focused()).toBe("inspector");
+});
+
+test("a Scene with no Camera shows through a default editor camera, which the wheel zooms", async () => {
+  const scene = ".icicle/test/no-camera.scene.json";
+  await mkdir(`${project}/.icicle/test`, { recursive: true });
+  await writeFile(
+    `${project}/${scene}`,
+    JSON.stringify({ format: "icicle.scene@1", components: {}, entities: [] }),
+  );
+  const url = new URL(page.url());
+  url.searchParams.set("scene", scene);
+  await page.goto(url.href);
+  /** The View on the window, as an agent reads it. */
+  const windowView = async () =>
+    (
+      (await editCall("render.view_info").catch(() => ({ views: [] }))) as {
+        views: { target: string; override: boolean; camera: number | null; view: number[] }[];
+      }
+    ).views.find((v) => v.target === "window");
+  await expect
+    .poll(windowView, { timeout: 60_000 })
+    .toMatchObject({ override: true, camera: null });
+  const before = (await windowView())?.view;
+
+  const box = await ui.viewportCanvas().boundingBox();
+  if (!box) throw new Error("The viewport is not shown.");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 200);
+  await expect.poll(async () => (await windowView())?.view).not.toEqual(before);
 });
