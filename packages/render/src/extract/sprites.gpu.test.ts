@@ -1,7 +1,16 @@
-import { createApp, Transform } from "@icicle-engine/core";
+import {
+  createApp,
+  createInspectionClient,
+  InspectionPlugin,
+  SceneId,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
 import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test, vi } from "vitest";
 import { readWords as read } from "../test/decode.ts";
+import { camera2d } from "./camera.ts";
+import { RenderPlugins } from "./render-plugins.ts";
 import { Sprite, SpritePlugin, SpritePool } from "./sprites.ts";
 
 test("upload sends the changed records, and the sorted slots and segments only when they change", async () => {
@@ -50,4 +59,31 @@ test("upload sends the changed records, and the sorted slots and segments only w
   expect(await read(session, moved.sorted, 3)).toEqual([slot(a), slot(b), slot(c)]);
   expect(await read(session, moved.segments, 4)).toEqual([0, 2, 2, 1]);
   session.device.destroy();
+});
+
+test("render.pick on a Sprite of the 2D Render Path returns its Entity and no point, as the View has no depth", async () => {
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      writeImage: async () => {},
+    },
+    configure: { "icicle.render": { width: 8, height: 8 } },
+  });
+  await app.start();
+  app.world.spawn(...camera2d());
+  const hero = app.world.spawn([Sprite, { size: [1, 1] }], [Transform, {}], [SceneId, "hero"]);
+  const client = createInspectionClient(serveInspection(app));
+  await app.assets.settled();
+  app.step(1 / 60);
+
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+    entity: hero,
+    sceneId: "hero",
+  });
+  await app.dispose();
 });

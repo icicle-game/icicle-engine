@@ -130,7 +130,7 @@ async function start(morph = false) {
 test("an instance whose bind pose is outside the frustum is drawn where its joints pose it", async () => {
   const { app, body, client } = await start();
   await client.call("render.ready", {});
-  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({
     entity: body,
     sceneId: "body",
   });
@@ -140,7 +140,7 @@ test("an instance whose bind pose is outside the frustum is drawn where its join
 test("an instance its Morph Targets move into the frustum is drawn there", async () => {
   const { app, body, client } = await start(true);
   await client.call("render.ready", {});
-  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({
     entity: body,
     sceneId: "body",
   });
