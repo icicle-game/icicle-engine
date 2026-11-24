@@ -14,6 +14,8 @@ export interface EditorUi {
   selectedTreeRow(): Locator;
   /** The inspector's form of one Component. */
   inspected(component: string): Locator;
+  /** Runs one item of the menu of an inspected Component. */
+  componentMenu(component: string, item: string): Promise<void>;
   /** The name of the Entity the inspector shows. */
   selection(): Promise<string | null>;
   /** The asset browser's row of a source file, by its Asset Path. */
@@ -60,6 +62,12 @@ export function editorUi(page: Page): EditorUi {
     treeRow: (name) => tree.locator("li > button", { hasText: new RegExp(`^${name}$`) }),
     selectedTreeRow: () => tree.locator("[aria-current=true]"),
     inspected: (component) => inspector.locator(`[data-component="${component}"]`),
+    async componentMenu(component, item) {
+      await inspector
+        .getByRole("button", { name: enUS.inspector.componentMenu({ component }), exact: true })
+        .click();
+      await inspector.getByRole("menuitem", { name: item, exact: true }).click();
+    },
     selection: () => inspector.locator("[data-selection]").textContent(),
     assetRow: (path) => assets.locator(`li[data-path="${path}"] > button`),
     fileList: () => assets.locator("[data-files]"),

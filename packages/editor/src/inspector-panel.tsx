@@ -1,0 +1,398 @@
+import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
+import type { JSX } from "@solidjs/web";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Show,
+  untrack,
+} from "solid-js";
+import type { Session } from "./app-sessions.ts";
+import { entityName } from "./entity-tree.ts";
+import { fieldEditor, fieldPatch } from "./field-editor.ts";
+import type { Messages } from "./i18n/en-US/index.ts";
+import { m } from "./i18n/i18n.ts";
+import { Field, nameDrag, SCENE_IDS } from "./panels.tsx";
+import type { PosePreview, PoseStatus } from "./pose-preview.ts";
+import {
+  Activity,
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Ellipsis,
+  SquareMousePointer,
+  X,
+} from "./theme/icons.ts";
+import { IconButton } from "./ui/button.tsx";
+import { EmptyState } from "./ui/empty-state.tsx";
+import { PropertyRow } from "./ui/property-row.tsx";
+import { Select } from "./ui/select.tsx";
+import "./inspector-panel.css";
+
+/** Entities are named by Scene Id where they have one. */
+const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
+  sceneId ?? entity;
+
+const meta = (schema: JsonObject) =>
+  (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
+
+/** The selected Entity's Components, each a section of its fields, then its Pose Preview. */
+export function InspectorPanel(props: { session: Session }): JSX.Element {
+  const { undo, tree, inspect, schemas, preview, report } = props.session;
+  const values = inspect.components;
+  const instance = () => values()["icicle.SceneInstance"] as { scene?: string | null } | undefined;
+  // Each its own memo, so the Pose Preview is retargeted only when one of them changes.
+  const selectedInstance = createMemo(() => (instance() ? inspect.selected()?.entity : undefined));
+  const scene = createMemo(() => instance()?.scene ?? undefined);
+  createEffect(() => [selectedInstance(), scene()] as const, {
+    effect: ([entity, scene]) => {
+      preview?.target(entity, scene).catch(report);
+    },
+    error: (e) => report(e as Error),
+  });
+  const entity = () => {
+    const selected = inspect.selected();
+    return selected && ref(selected);
+  };
+  return (
+    <div class="icicle-inspector">
+      <Show
+        when={inspect.selected()}
+        fallback={<EmptyState icon={<SquareMousePointer />} title={m().inspector.empty} />}
+      >
+        {(selected) => (
+          <>
+            <h2 data-selection translate="no" title={entityName(selected())}>
+              {entityName(selected())}
+            </h2>
+            <For each={Object.keys(values())}>
+              {(name) => {
+                const schema = schemas[name] ?? {};
+                const fields = Object.entries(
+                  (schema.properties ?? {}) as Record<string, JsonValue>,
+                );
+                const value = () => (values()[name] ?? {}) as JsonObject;
+                const mutate = (field: string, v: JsonValue, gesture?: object) =>
+                  undo
+                    .apply(
+                      [
+                        {
+                          op: "mutate",
+                          entity: entity() as EntityRef,
+                          components: { [name]: { [field]: v } },
+                        },
+                      ],
+                      gesture,
+                    )
+                    .catch(report);
+                return (
+                  <Section
+                    name={name}
+                    data
+                    attrs={{ "data-component": name }}
+                    disabled={meta(schema).derived}
+                    menu={
+                      <Menu label={m().inspector.componentMenu({ component: name })}>
+                        <MenuItem
+                          onClick={() =>
+                            undo
+                              .apply([
+                                { op: "remove", entity: entity() as EntityRef, components: [name] },
+                              ])
+                              .catch(report)
+                          }
+                        >
+                          {m().inspector.removeComponent({ component: name })}
+                        </MenuItem>
+                      </Menu>
+                    }
+                  >
+                    {meta(schema).object ? (
+                      <code translate="no">{JSON.stringify(value())}</code>
+                    ) : (
+                      fields.map(([field, s]) => {
+                        const id = createUniqueId();
+                        const editor = fieldEditor(s);
+                        // Only what changed, so an edit not yet read back is not written over.
+                        const commit = (v: JsonValue, gesture?: object) =>
+                          mutate(field, fieldPatch(value()[field] ?? null, v), gesture);
+                        return (
+                          <PropertyRow
+                            label={field}
+                            for={editor.kind === "number" ? id : undefined}
+                            translate="no"
+                            drag={
+                              meta(schema).derived
+                                ? undefined
+                                : nameDrag(editor, id, () => value()[field] ?? null, commit)
+                            }
+                          >
+                            <Field
+                              id={id}
+                              path={field}
+                              entities={tree.entities()}
+                              editor={editor}
+                              value={value()[field] ?? null}
+                              commit={commit}
+                            />
+                          </PropertyRow>
+                        );
+                      })
+                    )}
+                  </Section>
+                );
+              }}
+            </For>
+            <Show when={preview && instance()}>
+              <PosePreviewSection preview={preview as PosePreview} report={report} />
+            </Show>
+            <select
+              class="icicle-select icicle-add-component"
+              aria-label={m().inspector.addComponentLabel}
+              value=""
+              onChange={(event) => {
+                const name = event.currentTarget.value;
+                event.currentTarget.value = "";
+                // Omitted fields take their schema default.
+                undo
+                  .apply([
+                    { op: "insert", entity: entity() as EntityRef, components: { [name]: {} } },
+                  ])
+                  .catch(report);
+              }}
+            >
+              <option value="">{m().inspector.addComponent}</option>
+              <For
+                each={Object.entries(schemas).filter(
+                  ([name, s]) => !(name in values()) && !meta(s).derived && !meta(s).object,
+                )}
+              >
+                {([name]) => <option translate="no">{name}</option>}
+              </For>
+            </select>
+            <datalist id={SCENE_IDS}>
+              <For
+                each={[...tree.entities().values()].flatMap(({ sceneId }) =>
+                  sceneId === undefined ? [] : [sceneId],
+                )}
+              >
+                {(sceneId) => <option value={sceneId} />}
+              </For>
+            </datalist>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/**
+ * A section that folds away under its header, which names it; `data` where the name is Project
+ * data. Its header stays usable when `disabled` turns off the fields under it.
+ */
+function Section(props: {
+  name: string;
+  data?: boolean;
+  icon?: JSX.Element;
+  attrs?: Record<string, string>;
+  disabled?: boolean | undefined;
+  /** What sits at the header's end: its menu or actions. */
+  menu?: JSX.Element;
+  children: JSX.Element;
+}): JSX.Element {
+  const [open, setOpen] = createSignal(true);
+  const nameId = createUniqueId();
+  return (
+    <fieldset
+      class="icicle-section"
+      aria-labelledby={nameId}
+      disabled={props.disabled}
+      {...props.attrs}
+    >
+      {/* A fieldset's first legend is not disabled with it. */}
+      <legend>
+        <button
+          type="button"
+          class="icicle-section-toggle"
+          aria-expanded={open() ? "true" : "false"}
+          onClick={() => setOpen(!open())}
+        >
+          {open() ? <ChevronDown /> : <ChevronRight />}
+          {props.icon ?? <Box />}
+          <span id={nameId} translate={props.data ? "no" : undefined}>
+            {props.name}
+          </span>
+        </button>
+        {props.menu}
+      </legend>
+      <Show when={open()}>{props.children}</Show>
+    </fieldset>
+  );
+}
+
+/** An Ellipsis button whose menu of `MenuItem`s opens below it. */
+function Menu(props: { label: string; children: JSX.Element }): JSX.Element {
+  const id = createUniqueId();
+  return (
+    <>
+      <button
+        type="button"
+        class="icicle-button"
+        data-variant="ghost"
+        data-icon
+        aria-label={props.label}
+        title={props.label}
+        aria-haspopup="menu"
+        popovertarget={id}
+        style={{ "anchor-name": `--${id}` }}
+      >
+        <Ellipsis />
+      </button>
+      <div
+        id={id}
+        popover
+        role="menu"
+        class="icicle-menu"
+        style={{ "position-anchor": `--${id}` }}
+        onToggle={(event) => {
+          if (event.newState === "open") event.currentTarget.querySelector("button")?.focus();
+        }}
+      >
+        {props.children}
+      </div>
+    </>
+  );
+}
+
+function MenuItem(props: { onClick: () => void; children: JSX.Element }): JSX.Element {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={(event) => {
+        event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover?.();
+        props.onClick();
+      }}
+    >
+      {props.children}
+    </button>
+  );
+}
+
+/** The selected Scene Instance's Animation Clips and timeline in seconds. */
+function PosePreviewSection(props: {
+  preview: PosePreview;
+  report: (error: Error) => void;
+}): JSX.Element {
+  const { preview, report } = props;
+  const sliderTime = createMemo(() => preview.sliderTime() ?? 0);
+  const duration = createMemo(preview.duration);
+  // Read with the options, so a Clip picked before they arrive shows once they do. A memo, so the
+  // select is set only when this changes, not over the user's pick on every update of the preview.
+  const picked = createMemo(() => {
+    const clip = preview.clip() ?? "";
+    return preview.clips().includes(clip) ? clip : "";
+  });
+  let slider: HTMLInputElement | undefined;
+  createEffect(() => [sliderTime(), duration()] as const, {
+    effect: ([time]) => {
+      // Keep the native input's precision when the App confirms the same f32 sample.
+      if (slider && Math.fround(slider.valueAsNumber) !== Math.fround(time)) {
+        slider.valueAsNumber = time;
+      }
+    },
+    error: (e) => report(e as Error),
+  });
+  return (
+    <Section
+      name={m().inspector.posePreview}
+      icon={<Activity />}
+      attrs={{ "data-pose-preview": "" }}
+      menu={
+        <IconButton
+          label={m().inspector.clearPosePreview}
+          disabled={!preview.supported()}
+          onClick={() => preview.clear().catch(report)}
+        >
+          <X />
+        </IconButton>
+      }
+    >
+      <PropertyRow label={m().inspector.clip}>
+        <Select
+          label={m().inspector.animationClipLabel}
+          disabled={!preview.supported() || preview.clips().length === 0}
+          value={picked()}
+          onChange={(value) => (value === "" ? preview.clear() : preview.pick(value)).catch(report)}
+        >
+          <option value="">
+            {preview.clips().length > 0 ? m().inspector.pickClip : m().inspector.noClips}
+          </option>
+          <For each={preview.clips()}>
+            {(c) => (
+              <option value={c} translate="no">
+                {c.slice(c.indexOf("#") + 1)}
+              </option>
+            )}
+          </For>
+        </Select>
+      </PropertyRow>
+      <PropertyRow label={m().inspector.time}>
+        <input
+          class="icicle-range"
+          style={{ "--fill": `${(sliderTime() / (duration() || 1)) * 100}%` }}
+          type="range"
+          aria-label={m().inspector.animationTimeLabel}
+          min={0}
+          max={duration() ?? 0}
+          step="any"
+          ref={(el) => {
+            slider = el;
+            el.valueAsNumber = untrack(sliderTime);
+          }}
+          disabled={!preview.ready() || duration() === undefined}
+          aria-valuetext={
+            preview.time() === undefined
+              ? undefined
+              : m().inspector.timeValue({ seconds: preview.time() ?? 0 })
+          }
+          onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
+        />
+      </PropertyRow>
+      <Show when={preview.time() !== undefined && duration() !== undefined}>
+        <output aria-live="off">
+          {m().inspector.timeOfDuration({ time: preview.time() ?? 0, duration: duration() ?? 0 })}
+        </output>
+      </Show>
+      <Show when={preview.status()}>
+        {(status) => (
+          // The engine's own error is data.
+          <p role="status" translate={"error" in status() ? "no" : undefined}>
+            {poseStatusText(m(), status())}
+          </p>
+        )}
+      </Show>
+    </Section>
+  );
+}
+
+function poseStatusText(msg: Messages, status: PoseStatus): string {
+  switch (status.kind) {
+    case "loading":
+      return msg.inspector.poseLoading;
+    case "waitingForScene":
+      return msg.inspector.poseWaitingForScene;
+    case "unsupported":
+      return msg.inspector.poseUnsupported;
+    case "sceneUnavailable":
+      return msg.inspector.poseSceneUnavailable;
+    case "clipReleased":
+      return msg.inspector.poseClipReleased;
+    case "clipFailed":
+      return msg.inspector.poseClipFailed({ error: status.error });
+    case "failed":
+      return status.error;
+  }
+}
