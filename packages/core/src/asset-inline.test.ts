@@ -285,7 +285,7 @@ test("scene.schema lets an asset field hold its Asset inline only when its kind 
     };
   };
   const { components } = schema.properties.entities.items.properties;
-  const ref = (kind: string) => ({ type: ["string", "null"], pattern: `^game\\.${kind}:` });
+  const ref = (kind: string) => ({ type: ["string", "null"], pattern: `^(game\\.${kind}:|$)` });
   expect(components.properties["game.Note"]?.properties.more).toMatchObject({
     items: { anyOf: [ref("note"), { type: "object" }] },
   });
