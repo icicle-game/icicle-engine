@@ -5,6 +5,7 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  enumOf,
   InspectionPlugin,
   serveInspection,
   TransformPlugin,
@@ -22,18 +23,23 @@ import { inspector } from "./inspector.ts";
 import type { CommandUi } from "./menu.tsx";
 import { TreePanel } from "./tree-panel.tsx";
 import { undoStack } from "./undo-stack.ts";
+import { viewHidingOf } from "./view-hiding.ts";
 
 afterEach(async () => {
   cleanup();
   await setLocale("en-US");
 });
 
-/** Stands in for the Plugins that own Cameras and meshes. */
+/** Stands in for the Plugins that own Cameras, meshes and Visibility. */
 const Kinds = definePlugin({
   name: "icicle.kinds",
   build(app) {
     app.add(ComponentKind, component("icicle.Camera", 1, {}));
     app.add(ComponentKind, component("icicle.MeshRenderer", 1, {}));
+    app.add(
+      ComponentKind,
+      component("icicle.Visibility", 1, { mode: enumOf("inherited", "hidden") }),
+    );
   },
 });
 
@@ -59,7 +65,7 @@ async function showTree(kinds = true) {
   });
   const session = {
     client,
-    tree: entityTree(client),
+    tree: entityTree(client, { visibility: true }),
     inspect: inspector(client),
     undo: undoStack(client),
     report: (e: Error) => {
@@ -73,12 +79,20 @@ async function showTree(kinds = true) {
     report: session.report,
   } as unknown as CommandContext);
   const ui: CommandUi = { commands, mac: false };
-  const { container, unmount } = render(() => <TreePanel session={session} ui={ui} />);
-  return { session, container, unmount, ui };
+  const hiding = viewHidingOf(session.undo);
+  const { container, unmount } = render(() => (
+    <TreePanel session={session} ui={ui} hiding={hiding} />
+  ));
+  return { session, container, unmount, ui, hiding, client };
 }
 
 const row = (name: string) => screen.getByRole("treeitem", { name });
 const names = () => screen.queryAllByRole("treeitem").map((r) => r.textContent);
+/** A row's eye button. */
+const eye = (name: string) => within(row(name)).getByRole("button");
+/** How each row's eye shows its Entity hidden in the viewport: "shown", "self" or "inherited". */
+const eyes = () =>
+  ["shelf", "box", "nail", "barrel"].map((n) => eye(n).getAttribute("data-hidden") ?? "shown");
 const key = (key: string, init: KeyboardEventInit = {}) => {
   fireEvent.keyDown(document.activeElement as Element, { key, ...init });
   flush();
@@ -246,6 +260,9 @@ test("in the pseudo locale every text of the tree comes from its messages", asyn
   await setLocale("en-XA");
   flush();
   expect(untranslated(container)).toEqual([]);
+  fireEvent.click(eye("box"));
+  flush();
+  expect(untranslated(container)).toEqual([]);
   fireEvent.input(screen.getByRole("searchbox"), { target: { value: "lid" } });
   flush();
   expect(untranslated(container)).toEqual([]);
@@ -269,4 +286,75 @@ test("Shift+F10 on a row selects its Entity and opens its menu there; Esc gives 
   key("Escape");
   expect(screen.queryByRole("menu")).toBeNull();
   expect(document.activeElement).toBe(row("box"));
+});
+
+test("a row's eye hides its Entity and subtree in the viewport, and takes its own mark off again; the Selection stays", async () => {
+  const { session, hiding } = await showTree();
+  await session.inspect.select("barrel");
+  flush();
+  expect(eyes()).toEqual(["shown", "shown", "shown", "shown"]);
+  expect(eye("box").getAttribute("aria-label")).toBe(enUS.tree.hideInViewport);
+  expect(eye("box").tabIndex).toBe(-1);
+
+  fireEvent.click(eye("box"));
+  flush();
+  expect(eyes()).toEqual(["shown", "self", "inherited", "shown"]);
+  expect(eye("box").getAttribute("aria-label")).toBe(enUS.tree.showInViewport);
+  expect(hiding.payload(session.tree.entities()).entities).toHaveLength(2);
+  // A click on the nail's eye marks the nail itself, which its parent hides already.
+  fireEvent.click(eye("nail"));
+  fireEvent.click(eye("box"));
+  flush();
+  expect(eyes()).toEqual(["shown", "shown", "self", "shown"]);
+  await Promise.resolve();
+  expect(session.inspect.selected()?.sceneId).toBe("barrel");
+});
+
+test("the header's isolate button shows the Selection's subtree alone, pressed until pressed again; Show All shows everything", async () => {
+  const { session, ui } = await showTree();
+  const isolate = screen.getByRole("button", { name: enUS.commands.viewToggleIsolate });
+  expect(isolate.getAttribute("aria-pressed")).toBe("false");
+  await session.inspect.select("box");
+  flush();
+  fireEvent.click(isolate);
+  flush();
+  expect(isolate.getAttribute("aria-pressed")).toBe("true");
+  expect(eyes()).toEqual(["inherited", "shown", "shown", "inherited"]);
+  fireEvent.click(eye("nail"));
+  flush();
+  expect(eyes()).toEqual(["inherited", "shown", "self", "inherited"]);
+  fireEvent.click(isolate);
+  flush();
+  expect(isolate.getAttribute("aria-pressed")).toBe("false");
+  expect(eyes()).toEqual(["shown", "shown", "self", "shown"]);
+
+  fireEvent.click(isolate);
+  ui.commands.execute("view.showAll");
+  flush();
+  expect(isolate.getAttribute("aria-pressed")).toBe("false");
+  expect(eyes()).toEqual(["shown", "shown", "shown", "shown"]);
+});
+
+test("a row the Game hides, by its Visibility or an ancestor's, is dimmed whatever its eye says", async () => {
+  const { session, client } = await showTree();
+  const dimmed = () =>
+    ["shelf", "box", "nail", "barrel"].filter((n) => row(n).hasAttribute("data-runtime-hidden"));
+  expect(dimmed()).toEqual([]);
+  fireEvent.click(eye("barrel"));
+  await client.call("world.insert_components", {
+    entity: "box",
+    components: { "icicle.Visibility": { mode: "hidden" } },
+  });
+  await session.tree.load();
+  flush();
+  expect(dimmed()).toEqual(["box", "nail"]);
+  expect(eyes()).toEqual(["shown", "shown", "shown", "self"]);
+});
+
+test("without the Edit App's hiding, as in Play, rows have no eye", async () => {
+  const { session, ui, unmount } = await showTree();
+  unmount();
+  render(() => <TreePanel session={session} ui={ui} />);
+  flush();
+  expect(within(row("box")).queryByRole("button")).toBeNull();
 });
