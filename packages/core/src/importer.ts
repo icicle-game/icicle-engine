@@ -1,12 +1,6 @@
 import { createHasher } from "./hash.ts";
 import type { JsonObject } from "./protocol-client.ts";
-import {
-  AppBuildError,
-  type BuildIssue,
-  defineKind,
-  type Kind,
-  type Registry,
-} from "./registry.ts";
+import { defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
 
 /** Everything an Importer may read. */
@@ -77,32 +71,6 @@ export const ImporterKind: Kind<Importer<unknown>> = defineKind<Importer<unknown
         : `it must produce the same Asset Kinds (${old.produces.join(", ")})`,
   },
 );
-
-/** The enabled Importers; throws AppBuildError when two claim one extension. */
-export function claimedImporters(registry: Registry): Importer<unknown>[] {
-  const enabled = registry.entries(ImporterKind).filter((e) => e.enabled);
-  const claims = new Map<string, (typeof enabled)[number]>();
-  const issues: BuildIssue[] = [];
-  for (const e of enabled) {
-    for (const ext of e.value.extensions) {
-      const first = claims.get(ext);
-      if (!first) {
-        claims.set(ext, e);
-        continue;
-      }
-      issues.push({
-        code: "asset/extension-claimed",
-        kind: ImporterKind.id,
-        id: e.id,
-        plugins: [first.plugin, e.plugin],
-        message: `Importers "${first.id}" (Plugin "${first.plugin}") and "${e.id}" (Plugin "${e.plugin}") both claim "${ext}".`,
-        hint: "Replace or disable one of them in a Plugin that requires the other.",
-      });
-    }
-  }
-  if (issues.length > 0) throw new AppBuildError(issues);
-  return enabled.map((e) => e.value);
-}
 
 export interface ImportResult {
   /** Changes whenever the Importer's id or version, the Import Settings or any file read changes. */

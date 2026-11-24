@@ -218,6 +218,9 @@ test("rpc.discover describes the asset methods", async () => {
               "importer": {
                 "type": "string",
               },
+              "kind": {
+                "type": "string",
+              },
               "path": {
                 "type": "string",
               },
@@ -236,7 +239,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state.",
+        "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state. For a file an Asset Kind claims, that kind, and the file as its Asset.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -372,6 +375,48 @@ test("rpc.discover describes the asset methods", async () => {
           },
         },
         "summary": "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.kinds",
+        "paramStructure": "by-name",
+        "params": [],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "kinds": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "extensions": {
+                      "items": {
+                        "type": "string",
+                      },
+                      "type": "array",
+                    },
+                    "id": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "id",
+                    "extensions",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "kinds",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Lists the Asset Kinds and the file endings of the authored files each claims.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -703,6 +748,28 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
     "textures/a.png",
     "textures/a.png.import.json",
     "textures/b.png",
+  ]);
+});
+
+test("asset.kinds lists each Asset Kind with the file endings it claims", async () => {
+  const { client } = await connect({});
+  const { kinds } = await client.call("asset.kinds");
+  expect(kinds).toContainEqual({ id: "icicle.scene", extensions: [".iscene"] });
+  expect(kinds).toContainEqual({ id: "game.text", extensions: [] });
+});
+
+test("asset.file gives the kind of a file an Asset Kind claims, and lists the file as its Asset", async () => {
+  const { app, client } = await connect({ "s.iscene": "{}" });
+  expect(await client.call("asset.file", { path: "s.iscene" })).toEqual({
+    path: "s.iscene",
+    kind: "icicle.scene",
+    assets: [{ path: "s.iscene", kind: "icicle.scene" }],
+  });
+  app.assets.load("icicle.scene:s.iscene");
+  await app.assets.settled();
+  app.step(0);
+  expect((await client.call("asset.file", { path: "s.iscene" })).assets).toEqual([
+    { path: "s.iscene", kind: "icicle.scene", state: "ready" },
   ]);
 });
 
