@@ -225,6 +225,7 @@ export {
   type StepProfile,
   type StepProfileEntry,
   type StepProfileSpan,
+  startScenePath,
   type WorldDetail,
   type WorldDifference,
   type WorldOp,
