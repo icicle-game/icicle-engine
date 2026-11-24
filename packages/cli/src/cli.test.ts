@@ -728,7 +728,7 @@ test("migrate turns .import.json files into canonical .iimport ones by the claim
   const settings = { anchor: [0, 1], pixelsPerUnit: 32, colorSpace: "linear" };
   await writeFile(join(dir, "assets", "sprites", "m.png.import.json"), JSON.stringify(settings));
   await writeFile(join(dir, "assets", "notes.txt.import.json"), '{ "b": 1, "a": [2] }');
-  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" } as const;
+  const manifest = { format: "icicle.project@2", game: "src/game.ts", assets: "assets" } as const;
   await writeFile(join(dir, "project.iproject"), projectText(manifest));
 
   const { code, stdout } = await icicle("migrate", dir);

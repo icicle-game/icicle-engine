@@ -36,10 +36,10 @@ const scene = (...refs: string[]) =>
 /** Writes a Project at `root` whose Game is the bake test Game, with these files under `assets/`. */
 async function project(root: string, assets: Record<string, string> = {}) {
   const manifest = {
-    format: "icicle.project@1",
+    format: "icicle.project@2",
     game: "src/game.ts",
     assets: "assets",
-    startScene: "assets/scenes/main.iscene",
+    startScene: "icicle.scene:scenes/main.iscene",
   } as const;
   const files = {
     "project.iproject": projectText(manifest),
@@ -54,7 +54,7 @@ async function project(root: string, assets: Record<string, string> = {}) {
 
 const assets = {
   "words.pair": "hello|world",
-  [`words.pair${importSettingsSuffix}`]: '{ "fail": false }',
+  [`words.pair${importSettingsSuffix}`]: "fail = false\n",
   "notes.txt": "plain",
   "scenes/main.iscene": scene(
     "game.text:words.pair#left",
@@ -140,7 +140,11 @@ test.each([
   },
   {
     what: "a failed import",
-    files: { "bad.pair": "a|b", [`bad.pair${importSettingsSuffix}`]: '{ "fail": true }' },
+    files: {
+      "scenes/main.iscene": scene(),
+      "bad.pair": "a|b",
+      [`bad.pair${importSettingsSuffix}`]: "fail = true\n",
+    },
     problem: '"bad.pair" failed to import: This pair is set to fail.',
   },
 ])("bake lists $what as a problem and writes no Asset Manifest", async ({ files, problem }) => {
