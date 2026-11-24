@@ -22,6 +22,7 @@ import { untranslated } from "./i18n/untranslated.ts";
 import { inspector } from "./inspector.ts";
 import type { CommandUi } from "./menu.tsx";
 import { renderHidingOf } from "./render-hiding.ts";
+import { state } from "./state.ts";
 import { TreePanel } from "./tree-panel.tsx";
 import { undoStack } from "./undo-stack.ts";
 
@@ -76,6 +77,8 @@ async function showTree(kinds = true) {
   const commands = createEditorCommands({
     apps: { session: () => session, edit: () => session, shown: () => "edit", apps: () => [] },
     dock: {},
+    mac: false,
+    keyOverrides: state({}),
     report: session.report,
   } as unknown as CommandContext);
   const ui: CommandUi = { commands, mac: false };
