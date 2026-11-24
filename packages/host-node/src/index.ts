@@ -23,6 +23,7 @@ export {
   runHeadless,
   toRunError,
 } from "./headless.ts";
+export { type Mention, type Migration, migrateProject } from "./migrate.ts";
 export { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 export { type NodeHostOptions, nodeHost } from "./node-host.ts";
 export { decodePng, encodePng, type RgbaImage } from "./png.ts";

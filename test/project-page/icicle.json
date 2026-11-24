@@ -1,6 +1,0 @@
-{
-  "format": "icicle.project@1",
-  "game": "src/game-drift.ts",
-  "assets": "assets",
-  "startScene": "assets/scenes/main.scene.json"
-}

@@ -7,6 +7,8 @@ import {
   drive,
   hostMethods,
   IcicleError,
+  noProjectManifestHint,
+  projectManifestFile,
   type Send,
   serveHost,
   serveInspection,
@@ -81,7 +83,7 @@ export async function serve(options: ServeOptions): Promise<Serving> {
     project: () => {
       if (project) return project.manifest;
       throw new IcicleError("icicle.bad_state", "The App was served from a Game, not a Project.", {
-        hint: "Serve a Project directory, one with icicle.json, to have a Project.",
+        hint: `Serve a Project directory, one with ${projectManifestFile}, to have a Project. ${noProjectManifestHint}`,
       });
     },
   });

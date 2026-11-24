@@ -213,7 +213,10 @@ test("serve answers the Host Methods host.apps and host.project for its one App"
   ]);
   await client.call("app.resume");
   expect(await client.call("host.apps")).toMatchObject([{ status: "running" }]);
-  await expect(client.call("host.project")).rejects.toMatchObject({ kind: "icicle.bad_state" });
+  await expect(client.call("host.project")).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+    hint: expect.stringContaining("icicle migrate"),
+  });
   const names = (await client.call("rpc.discover")).methods.map((m) => m.name);
   expect(names).toEqual(expect.arrayContaining(["host.apps", "host.project", "game.poke"]));
 });
@@ -223,8 +226,8 @@ async function project(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "icicle-serve-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
-  const manifest = { format: "icicle.project@1", game: "game.js", assets: "assets" };
-  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  const manifest = 'format = "icicle.project@1"\ngame = "game.js"\nassets = "assets"\n';
+  await writeFile(join(root, "project.iproject"), manifest);
   return root;
 }
 
