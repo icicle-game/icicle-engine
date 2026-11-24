@@ -159,7 +159,7 @@ const applyOverride = system("icicle.viewOverride.apply", { world: world() }, ({
   views.views = overridden(state, views.targets);
 });
 
-/** One View of the last completed Step's frame, for a client that projects and unprojects points. */
+/** One View of the last frame, of a Step or a Redraw, for a client that projects and unprojects points. */
 export interface ViewInfo {
   readonly id: string;
   /** Null for the View a View Override adds when no Camera renders to its Window. */
@@ -210,7 +210,7 @@ type ViewInfoResult = { views: ViewInfo[]; windows: WindowInfo[] };
 const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspectionMethod({
   id: "render.view_info",
   summary:
-    "Every View of the last completed Step's frame in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode; and every Window, enabled or not, with its size and whether it presents to a canvas.",
+    "Every View of the last frame, of a Step or a Redraw, in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode; and every Window, enabled or not, with its size and whether it presents to a canvas.",
   effect: "read",
   params: schema.object({}),
   result: schema.object({

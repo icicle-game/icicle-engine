@@ -4,12 +4,14 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  drive,
   type Entity,
   f32,
   InspectionPlugin,
   memoryAssetSource,
   SceneId,
   serveInspection,
+  stopDriver,
   Transform,
   worldHash,
 } from "@icicle-engine/core";
@@ -20,6 +22,7 @@ import { sphere } from "../test/forward-plus-scene.ts";
 import { camera3d } from "./camera.ts";
 import { ForwardPlus, ForwardPlusPlugin } from "./forward-plus-plugin.ts";
 import { MeshRenderer } from "./mesh-renderer.ts";
+import { Renderer } from "./render-plugin.ts";
 import { ToonPlugin } from "./toon-plugin.ts";
 
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a glowing PBR Material. */
@@ -282,5 +285,81 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
     sceneId: "ball",
   });
   expect(await client.call("render.pick", { x: 28, y: 16 })).toBeNull();
+  await app.dispose();
+});
+
+/**
+ * Pauses the App under a Driver whose frames are timers, as a Node Host drives it, once every
+ * pipeline its frames request has compiled. Returns how many frames it has rendered so far.
+ */
+async function pauseDriven(app: App): Promise<() => number> {
+  await app.assets.settled();
+  app.step(1 / 60);
+  await app.world.resource(Renderer)?.session.pipelines.ready();
+  app.step(1 / 60);
+  drive(app, (frame) => setTimeout(() => frame(performance.now()), 1), { paused: true });
+  return () => app.world.resource(Renderer)?.frames ?? 0;
+}
+
+/** Lets a timer Driver run its frames for a while. */
+const frames = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("a paused, driven App redraws after world.mutate_components: render.pick finds the moved Entity where it now is, not stale, without app.step", async () => {
+  const { app, client } = await start();
+  // From 10 m each pixel is about 1 m, so the 2 m crate covers the middle two columns.
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 10] }]);
+  const rendered = await pauseDriven(app);
+  const frame = rendered();
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({ sceneId: "crate" });
+  expect(await client.call("render.pick", { x: 1, y: 4 })).toBeNull();
+
+  await client.call("world.mutate_components", {
+    entity: "crate",
+    components: { "icicle.Transform": { translation: [-3, 0, 0] } },
+  });
+  await expect.poll(rendered, { timeout: 20_000 }).toBe(frame + 1);
+
+  expect(await client.call("render.pick", { x: 1, y: 4 })).toMatchObject({ sceneId: "crate" });
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toBeNull();
+  stopDriver(app);
+  await app.dispose();
+});
+
+test("a paused, driven App redraws once after render.set_highlight and once more when the Highlight's pipelines have compiled, then stops", async () => {
+  const { app, crate, client } = await start();
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  const rendered = await pauseDriven(app);
+  const frame = rendered();
+  await frames();
+  expect(rendered()).toBe(frame);
+
+  await client.call("render.set_highlight", { entities: [crate] });
+  await expect.poll(rendered, { timeout: 20_000 }).toBe(frame + 2);
+  await frames();
+  expect(rendered()).toBe(frame + 2);
+  stopDriver(app);
+  await app.dispose();
+});
+
+test("a paused, driven App redraws after render.set_view_override: render.view_info reports the new View, the World Hash holds", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
+  const rendered = await pauseDriven(app);
+  const frame = rendered();
+  const hash = worldHash(app.world).hash;
+
+  await client.call("render.set_view_override", {
+    override: {
+      transform: { translation: [10, 0, 6], rotation: [0, 0, 0, 1] },
+      projection: { kind: "perspective", fovY: Math.PI / 4, near: 0.1, far: 100 },
+    },
+  });
+  await expect.poll(rendered, { timeout: 20_000 }).toBe(frame + 1);
+
+  const [view] = (await client.call("render.view_info", {})).views;
+  // The view matrix moves the eye at (10, 0, 6) to the origin.
+  expect(view?.view.slice(12, 15)).toEqual([-10, 0, -6]);
+  expect(worldHash(app.world).hash).toBe(hash);
+  stopDriver(app);
   await app.dispose();
 });
