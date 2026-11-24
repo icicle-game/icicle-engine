@@ -22,6 +22,10 @@ _Avoid_: Tick, Update
 决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
 
+**Redraw**:
+暂停的 App 不 Step、只按 Edit Mode 的规则运行派生、Extract 与渲染的一次运行，把渲染侧状态和 World 的当前样子画上屏；不推进时间和帧号，不轮转 Message。由 Driver 在每个非读取的 Inspection 调用之后的下一帧做。
+_Avoid_: Re-render, Refresh, Repaint
+
 **Frame Pacing**:
 实时 Driver 在 GPU 还有 2 帧没做完时，让这一帧不 Step 的节流。只作用于实时 Driver。
 _Avoid_: Throttle, Frame limiter

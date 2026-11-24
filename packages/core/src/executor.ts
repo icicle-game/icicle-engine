@@ -28,7 +28,8 @@ export interface ExecutorContext {
   readonly profile: StepProfile;
   /**
    * Opens the Schedule Run requested by the App, once per call to run(): fixes every
-   * System Run's tick from its position. Edit Mode and disabled Systems are already left out.
+   * System Run's tick from its position. Edit Mode and disabled Systems are already left out, and
+   * so are the Systems a Redraw skips.
    */
   begin(schedule: string): ScheduleRun;
   /** The App's Single-Thread Executor, for Executors that wrap it. */
@@ -142,8 +143,16 @@ export interface ScheduleRunOptions {
 /** The engine's side of Schedule Runs: opens them, and runs Slices on a Task Pool. */
 export interface ScheduleRuns {
   begin(schedule: string): ScheduleRun;
-  /** Has the Executor run the Schedule; throws unless it began and ended exactly one Schedule Run of it. */
-  run(executor: Executor, schedule: string, recording?: ScheduleRecording): void;
+  /**
+   * Has the Executor run the Schedule; throws unless it began and ended exactly one Schedule Run of
+   * it. With `editOnly`, the Schedule Run leaves out every System that Edit Mode skips.
+   */
+  run(
+    executor: Executor,
+    schedule: string,
+    recording?: ScheduleRecording,
+    editOnly?: boolean,
+  ): void;
   /** `pool` gives the Task Pool once the App made it. */
   pool(pool: () => TaskPool, workers: number): TaskPoolRunner;
 }
@@ -188,23 +197,33 @@ class Run implements SystemRun {
   readonly params: BoundParams;
   readonly position: number;
   readonly access: Access;
-  readonly after: readonly number[];
+  readonly editRuns: boolean;
+  /** `after` among every System Run, and among only those Edit Mode runs. */
+  readonly afterAll: readonly number[];
+  readonly afterEdit: readonly number[];
   constructor(
     owner: Schedule,
     system: System,
     params: BoundParams,
     position: number,
     access: Access,
-    after: readonly number[],
+    editRuns: boolean,
   ) {
     this.owner = owner;
     this.system = system;
     this.params = params;
     this.position = position;
     this.access = access;
-    this.after = after;
+    this.editRuns = editRuns;
+    const indices = (runs: readonly Run[]) =>
+      runs.flatMap((r, i) => (conflicts(r.access, access) ? [i] : []));
+    this.afterAll = indices(owner.all);
+    this.afterEdit = editRuns ? indices(owner.edit) : [];
     this.id = system.id;
     this.sliced = system.parallel !== undefined;
+  }
+  get after(): readonly number[] {
+    return this.owner.editOnly ? this.afterEdit : this.afterAll;
   }
   start(): number {
     const { world, systems, options } = this.owner;
@@ -307,7 +326,11 @@ class Run implements SystemRun {
 }
 
 class Schedule implements ScheduleRun {
-  readonly systems: Run[] = [];
+  /** Every System Run, and those Edit Mode runs; `systems` is the list this Schedule Run runs. */
+  readonly all: Run[] = [];
+  readonly edit: Run[] = [];
+  systems: Run[] = this.all;
+  editOnly = false;
   recording: ScheduleRecording | undefined;
   base = 0;
   began = false;
@@ -331,7 +354,7 @@ class Schedule implements ScheduleRun {
   /** Replays every System Run's Commands in linear order, then slice order. */
   sync(): void {
     this.shape.structure++;
-    for (const { params } of this.systems)
+    for (const { params } of this.all)
       for (const buffer of params.commands) buffer.replay(this.world);
   }
   open(): this {
@@ -339,10 +362,12 @@ class Schedule implements ScheduleRun {
     this.shape.structure++;
     this.base = this.world.tick;
     // Never while System Runs run: its ticks, the end's included, reach the next boundary.
-    if ((this.base % CLAMP_EVERY) + this.systems.length + 1 >= CLAMP_EVERY) {
+    if ((this.base % CLAMP_EVERY) + this.all.length + 1 >= CLAMP_EVERY) {
       clampTicks(this.world, (this.base + 1) >>> 0);
     }
-    this.systems.forEach((r, i) => {
+    // Ticks stay by position in the full list; a skipped System keeps its last run's tick.
+    this.systems = this.editOnly ? this.edit : this.all;
+    this.all.forEach((r, i) => {
       r.tick = (this.base + i + 1) >>> 0;
       r.state = "ready";
       r.next = r.covered = r.out = 0;
@@ -365,7 +390,7 @@ class Schedule implements ScheduleRun {
       );
     }
     // Commands, and writes until the next System Run, get a tick newer than every System's last run.
-    this.world.tick = (this.base + this.systems.length + 1) >>> 0;
+    this.world.tick = (this.base + this.all.length + 1) >>> 0;
     this.sync();
     this.flushLogs();
     this.ended = true;
@@ -379,11 +404,11 @@ class Schedule implements ScheduleRun {
   }
   abort(): void {
     this.flushLogs();
-    for (const { params } of this.systems) params.commands.length = 0;
+    for (const { params } of this.all) params.commands.length = 0;
   }
   /** Writes the log records buffered so far by position, Slice, record, and forgets them. */
   flushLogs(): void {
-    for (const { id, params, results } of this.systems) {
+    for (const { id, params, results } of this.all) {
       // Results not handed back are what Workers delivered before the Step failed; flatMap skips
       // the Slices they did not.
       for (const records of [...params.logs, ...results.flatMap((r) => [r.logs])]) {
@@ -426,9 +451,10 @@ export function createScheduleRuns(
       const run = new Schedule(s.id, world, options, shape);
       s.systems.forEach(({ entry, access, enabled, edit: policy }, position) => {
         if (!enabled || (edit && policy !== "run")) return;
-        const after = run.systems.flatMap((r, i) => (conflicts(r.access, access) ? [i] : []));
         const params = bindParams(entry.value, world);
-        run.systems.push(new Run(run, entry.value, params, position, access, after));
+        const r = new Run(run, entry.value, params, position, access, policy === "run");
+        run.all.push(r);
+        if (r.editRuns) run.edit.push(r);
       });
       return [s.id, run] as const;
     }),
@@ -466,10 +492,11 @@ export function createScheduleRuns(
       active.began = true;
       return active.open();
     },
-    run(executor, schedule, recording) {
+    run(executor, schedule, recording, editOnly = false) {
       const run = named(schedule);
       active = run;
       run.recording = recording;
+      run.editOnly = editOnly;
       try {
         executor.run(schedule);
         if (!run.ended) {
