@@ -285,6 +285,26 @@ test("Run plays the Edit World and stops it again, its title following", async (
   expect(ctx.apps.stop).toHaveBeenCalledOnce();
 });
 
+test("while Run or Stop is under way, Run is busy and every run command is disabled", async () => {
+  const { commands, ctx, playing } = await setUp();
+  let started!: () => void;
+  vi.mocked(ctx.apps.play).mockReturnValue(new Promise<void>((resolve) => (started = resolve)));
+  const ids = ["run.toggle", "run.togglePause", "run.step"];
+  const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
+  const toggle = commands.get("run.toggle");
+  expect(toggle.busy?.()).toBe(false);
+  commands.execute("run.toggle");
+  playing("paused");
+  expect(toggle.busy?.()).toBe(true);
+  expect(enabled()).toEqual([false, false, false]);
+  commands.execute("run.toggle");
+  expect(ctx.apps.play).toHaveBeenCalledOnce();
+  expect(ctx.apps.stop).not.toHaveBeenCalled();
+  started();
+  await vi.waitFor(() => expect(toggle.busy?.()).toBe(false));
+  expect(enabled()).toEqual([true, true, true]);
+});
+
 test("Pause pauses the Play App's Driver and resumes it; Step steps it only while paused", async () => {
   const { commands, ctx, playing } = await setUp();
   const pause = commands.get("run.togglePause");

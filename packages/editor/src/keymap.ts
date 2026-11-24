@@ -85,8 +85,8 @@ export function ariaChord(chord: string, mac: boolean): string {
     .join("+");
 }
 
-/** The command's chords on the platform. */
-const chordsOf = (c: EditorCommand, mac: boolean): string[] =>
+/** The command's chords on the platform, the one shown first. */
+export const chordsOf = (c: EditorCommand, mac: boolean): string[] =>
   ((mac ? (c.mac ?? c.keys) : c.keys) ?? []).map((k) => normalize(k, mac));
 
 const overlap = (a: KeyScope = "editor", b: KeyScope = "editor") =>

@@ -1,12 +1,14 @@
 import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createEffect, createMemo, For, Show } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { assetPathType } from "./asset-browser.ts";
+import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
 import { entityName, type TreeEntity } from "./entity-tree.ts";
 import { blank, type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
+import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
 import type { PosePreview, PoseStatus } from "./pose-preview.ts";
 import { Minus, Plus, X } from "./theme/icons.ts";
 import { IconButton } from "./ui/button.tsx";
@@ -23,7 +25,7 @@ const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityR
 /** A row of a list, kept for as long as its Entity is. */
 const byEntity = (e: TreeEntity) => e.entity;
 
-export function TreePanel(props: { session: Session }): JSX.Element {
+export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Element {
   const { undo, tree, inspect, report } = props.session;
   const children = createMemo(() => {
     const entities = tree.entities();
@@ -37,12 +39,11 @@ export function TreePanel(props: { session: Session }): JSX.Element {
     return children;
   });
 
-  const spawn = async () => {
-    const sceneId = tree.freshSceneId("icicle.Transform");
-    const { results } = await undo.apply([
-      { op: "spawn", components: { "icicle.Transform": {} }, sceneId },
-    ]);
-    await inspect.select(results[0]?.entity);
+  const [menu, setMenu] = createSignal<MenuAt>();
+  /** Opens the row's context menu on its Entity, made the Selection first. */
+  const rowMenu = async (e: TreeEntity, x: number, y: number, back: HTMLElement) => {
+    await inspect.select(e.entity);
+    setMenu({ items: treeRowMenu, x, y, back });
   };
   /** Makes `child` a child of `parent`, or a root without one. */
   const reparent = (child: TreeEntity, parent?: TreeEntity) =>
@@ -70,6 +71,18 @@ export function TreePanel(props: { session: Session }): JSX.Element {
         translate="no"
         aria-current={e().entity === inspect.selected()?.entity ? "true" : "false"}
         onClick={() => inspect.select(e().entity).catch(report)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          rowMenu(e(), event.clientX, event.clientY, event.currentTarget).catch(report);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+          event.preventDefault();
+          const row = event.currentTarget;
+          const box = row.getBoundingClientRect();
+          rowMenu(e(), box.left, box.bottom, row).catch(report);
+        }}
         onDragStart={(event) => event.dataTransfer?.setData("text/plain", String(e().entity))}
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => dropOn(e())(event)}
@@ -92,26 +105,33 @@ export function TreePanel(props: { session: Session }): JSX.Element {
     <>
       <header>
         <h2>{m().tree.title}</h2>
-        <IconButton label={m().tree.spawnEntity} onClick={() => spawn().catch(report)}>
+        <CommandButton ui={props.ui} id="entity.spawn">
           <Plus />
-        </IconButton>
-        <IconButton
-          label={m().tree.despawnEntity}
-          disabled={inspect.selected() === undefined}
-          onClick={() => {
-            const selected = inspect.selected();
-            if (selected) undo.apply([{ op: "despawn", entity: ref(selected) }]).catch(report);
-          }}
-        >
+        </CommandButton>
+        <CommandButton ui={props.ui} id="entity.despawn">
           <Minus />
-        </IconButton>
+        </CommandButton>
       </header>
       {/* Dropping outside every row detaches the Entity from its parent. */}
-      <ul class="roots" onDragOver={(event) => event.preventDefault()} onDrop={dropOn()}>
+      <ul
+        class="roots"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={dropOn()}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMenu({ items: treeBackgroundMenu, x: event.clientX, y: event.clientY });
+        }}
+      >
         <For each={children().get(undefined)} keyed={byEntity}>
           {node}
         </For>
       </ul>
+      <ContextMenu
+        ui={props.ui}
+        label={m().tree.actionsLabel}
+        at={menu()}
+        onClose={() => setMenu(undefined)}
+      />
     </>
   );
 }

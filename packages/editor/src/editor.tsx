@@ -6,7 +6,6 @@ import { type JSX, render } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
-  createSignal,
   Errored,
   flush,
   getOwner,
@@ -17,18 +16,21 @@ import {
 } from "solid-js";
 import { appSessions, type Connect } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
-import { createDock } from "./dock.tsx";
-import type { EditorCamera } from "./editor-camera.ts";
+import { CommandPalette } from "./command-palette.tsx";
+import { createDock, type Dock } from "./dock.tsx";
+import { createEditorCommands } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
+import { attachKeymap } from "./keymap.ts";
 import { editorPanels, type LayoutStore, type PanelDef } from "./layout.ts";
+import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { InspectorPanel, TreePanel } from "./panels.tsx";
-import { RunControls } from "./run-controls.tsx";
-import { type PickScene, SceneBar, ScenePrompts } from "./scene-bar.tsx";
+import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
+import { Pause, Play, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Select } from "./ui/select.tsx";
-import { controlViewport, type GizmoAxes } from "./viewport.ts";
+import { controlViewport, type GizmoAxes, type ViewportControl } from "./viewport.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
@@ -41,6 +43,10 @@ export interface EditorOptions {
   readonly layout: LayoutStore;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
+  /** The Shell's developer tools, where the Editor has them. */
+  readonly toggleDevTools?: (() => void) | undefined;
+  /** Which platform's key chords the Editor takes and shows: ⌘ on macOS, Ctrl elsewhere. */
+  readonly platform?: "mac" | "other" | undefined;
   /** The Scene file to open instead of the start Scene, as on a reload. */
   readonly scene?: string | undefined;
   /** Whether to open the Scene's recovery Scene, if it has one, as after a crash. */
@@ -80,7 +86,15 @@ const css = `
 .icicle-editor [data-panel=viewport] pre { margin: 0; white-space: pre-wrap; }
 .icicle-editor [data-region=toolbar] {
   grid-row: 1; display: flex; gap: var(--space-4); align-items: center; background: var(--bg-header);
+  position: relative;
 }
+.icicle-editor .icicle-run-controls {
+  position: absolute; left: 50%; translate: -50% 0; display: flex; gap: var(--space-2);
+}
+.icicle-editor .icicle-run-controls[data-playing] [data-command="run.toggle"] {
+  background: var(--play-bg); color: var(--play-fg);
+}
+.icicle-editor .icicle-scene-name { padding: 0 var(--space-8); color: var(--text-secondary); white-space: nowrap; }
 .icicle-editor [data-region=prompts] { grid-row: 2; display: flex; flex-direction: column; gap: 1px; }
 .icicle-editor .icicle-dock { grid-row: 3; min-height: 0; }
 .icicle-editor [data-region=status] {
@@ -120,7 +134,16 @@ const css = `
  */
 export function startEditor(
   root: HTMLElement,
-  { connect, layout, pickScene, scene, recover = false, sceneChanged }: EditorOptions,
+  {
+    connect,
+    layout,
+    pickScene,
+    toggleDevTools,
+    platform = "other",
+    scene,
+    recover = false,
+    sceneChanged,
+  }: EditorOptions,
 ): Viewport {
   /** Why the Project did not open; none while it opens or once it has. */
   const openError = state<string | undefined>(undefined);
@@ -135,15 +158,46 @@ export function startEditor(
   let owner: Owner | undefined;
   let dockHost: HTMLDivElement | undefined;
   let panels: PanelDef[] = [];
+  let dock: Dock | undefined;
+  let viewport: ViewportControl | undefined;
+  const axes = state<GizmoAxes>("world");
+  const paletteOpen = state(false);
+  const commands = createEditorCommands({
+    apps,
+    // The commands that work the Dock do nothing until it is laid out.
+    layout: {
+      showPanel: (id) => dock?.showPanel(id),
+      resetLayout: () => dock?.resetLayout(),
+      toggleMaximize: () => dock?.toggleMaximize(),
+      maximized: () => dock?.maximized() ?? false,
+      hasActiveGroup: () => dock?.hasActiveGroup() ?? false,
+    },
+    axes,
+    viewport: () => viewport,
+    // shortcut: no Console yet, so nothing to clear; give it the Console's entries once there is one.
+    console: { entries: () => [], clear: () => {} },
+    palette: { open: () => paletteOpen.set(true) },
+    menuBar: {
+      focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
+    },
+    pickScene,
+    shell: toggleDevTools && { toggleDevTools },
+    report,
+  });
+  const ui: CommandUi = { commands, mac: platform === "mac" };
+  attachKeymap(root.ownerDocument, commands, ui.mac, () =>
+    apps.shown() === "play" ? "play" : "edit",
+  );
 
   function Editor(): JSX.Element {
     owner = getOwner() ?? undefined;
-    const [axes, setAxes] = createSignal<GizmoAxes>("world");
     const error = (e: unknown) => report(e as Error);
     // Changes only when the Edit App's Session does, not with every other App's.
     const edit = createMemo(apps.edit);
     const session = createMemo(apps.session);
     const shown = createMemo(() => apps.apps().find((a) => a.appId === apps.shown()));
+    const play = createMemo(() => apps.apps().find((a) => a.appId === "play"));
+    const playing = () => play() !== undefined;
     createEffect(locale, (lang) => {
       const html = root.ownerDocument.documentElement;
       html.lang = lang;
@@ -173,17 +227,16 @@ export function startEditor(
     // The Edit App's viewport, set up again on each of its builds: the old App took its render-side
     // state (editor camera, Highlight, Gizmo, window size) with it, and its canvas is a new copy.
     // What a build's viewport watches stops when the next one is set up.
-    let camera: () => EditorCamera | undefined = () => undefined;
     createMemo(() => {
       const session = edit();
       const canvas = frames.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
       if (!session || !canvas) return;
-      camera = controlViewport(session, canvas, axes, camera());
+      viewport = controlViewport(session, canvas, axes.get, viewport?.camera());
     });
     panels = editorPanels({
       tree: () => (
         <Show when={session()} keyed fallback={<h2>{m().tree.title}</h2>}>
-          {(s) => <TreePanel session={s} />}
+          {(s) => <TreePanel session={s} ui={ui} />}
         </Show>
       ),
       viewport: () => (
@@ -219,19 +272,43 @@ export function startEditor(
           {css}
         </style>
         <div data-region="toolbar">
-          <Show when={session()} keyed>
-            {(s) => <SceneBar session={s} pickScene={pickScene} />}
+          <MenuBar ui={ui} />
+          {/* The Scene file commands act on the Edit App's, during Play too. */}
+          <Show when={edit()} keyed>
+            {(s) => <SceneName session={s} />}
           </Show>
+          <div
+            role="toolbar"
+            class="icicle-run-controls"
+            aria-label={m().shell.runControlsLabel}
+            data-playing={playing() ? "" : undefined}
+          >
+            <CommandButton ui={ui} id="run.toggle">
+              {playing() ? <Square /> : <Play />}
+            </CommandButton>
+            <CommandButton ui={ui} id="run.togglePause">
+              {play()?.status === "paused" ? <Play /> : <Pause />}
+            </CommandButton>
+            <CommandButton ui={ui} id="run.step">
+              <StepForward />
+            </CommandButton>
+          </div>
+          <span class="grow" />
           <Select
             label={m().shell.gizmoAxesLabel}
-            value={axes()}
-            onChange={(v) => setAxes(v as GizmoAxes)}
+            value={axes.get()}
+            onChange={(v) => axes.set(v as GizmoAxes)}
           >
             <option value="world">{m().shell.worldAxes}</option>
             <option value="local">{m().shell.localAxes}</option>
           </Select>
-          <RunControls apps={apps} report={report} />
+          <CommandButton ui={ui} id="palette.open">
+            <Search />
+          </CommandButton>
         </div>
+        <Show when={paletteOpen.get()}>
+          <CommandPalette ui={ui} onClose={() => paletteOpen.set(false)} />
+        </Show>
         <div data-region="prompts">
           <Show when={session()} keyed>
             {(s) => <ScenePrompts session={s} recovering={recovering} />}
@@ -289,12 +366,13 @@ export function startEditor(
   // The Dock lays out in the page, so the first canvas is made at the viewport's size.
   flush();
   (async () => {
-    const dock = await createDock(dockHost as HTMLDivElement, owner as Owner, {
+    const created = await createDock(dockHost as HTMLDivElement, owner as Owner, {
       panels,
       store: layout,
       report,
     });
-    runWithOwner(owner as Owner, () => onCleanup(() => dock.dispose()));
+    dock = created;
+    runWithOwner(owner as Owner, () => onCleanup(() => created.dispose()));
     recovering.set(await apps.open({ path: scene, recover }));
   })().catch((e: Error) => openError.set(e.message));
   return {

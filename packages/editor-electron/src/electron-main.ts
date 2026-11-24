@@ -1,12 +1,12 @@
 /**
  * The Electron main process: one window on the Editor page of a Project's dev server, and the
- * native dialogs that pick its Scene files. It holds no World, speaks no protocol and reads or
- * writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
+ * native dialogs that pick its Scene files, and its developer tools. It holds no World, speaks no
+ * protocol and reads or writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
  * the Project directory in ICICLE_EDITOR_PROJECT (the current directory by default).
  */
 import { isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme } from "electron";
 
 const url = new URL(process.argv.at(-1) ?? "");
 const project = process.env.ICICLE_EDITOR_PROJECT ?? process.cwd();
@@ -42,6 +42,18 @@ ipcMain.handle(
     return { path: path.split("\\").join("/") };
   },
 );
+
+ipcMain.on("icicle-editor:toggle-dev-tools", (event) => event.sender.toggleDevTools());
+
+// The page has its own menus and key chords. macOS keeps the system's App, Edit and Window menus:
+// copy and paste in text fields and the system's own chords go through them.
+Menu.setApplicationMenu(
+  process.platform === "darwin"
+    ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }])
+    : null,
+);
+// The native title bar, dark like the page.
+nativeTheme.themeSource = "dark";
 
 app.on("window-all-closed", () => app.quit());
 // Not a top-level await: Electron becomes ready only after the main module has finished loading.

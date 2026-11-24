@@ -7,8 +7,14 @@ import { expect } from "vitest";
  * so a change to the UI's markup changes this file and leaves what the tests assert as it is.
  */
 export interface EditorUi {
-  /** What runs a command by its name: a toolbar button now. */
-  command(name: string): Locator;
+  /** A command by its name, as a toolbar button or a menu's item runs it. */
+  command(name: string): { click(): Promise<void>; isEnabled(): Promise<boolean> };
+  /** Runs an item of a menu of the menu bar, both by their titles. */
+  menu(menu: string, item: string): Promise<void>;
+  /** Runs an item of a tree row's context menu. */
+  treeMenu(name: string, item: string): Promise<void>;
+  /** The menu open now, of the menu bar or a context menu. */
+  openMenu(): Locator;
   /** The tree's row of an Entity, by the name it shows. */
   treeRow(name: string): Locator;
   selectedTreeRow(): Locator;
@@ -49,14 +55,50 @@ export interface EditorUi {
   enter(field: Locator, value: string): Promise<void>;
 }
 
+/** The commands the tests name that run from a menu: the menu's title and the item's. */
+const inMenus: Readonly<Record<string, readonly [string, string]>> = {
+  Undo: [enUS.shell.menuEdit, enUS.commands.editUndo],
+  Redo: [enUS.shell.menuEdit, enUS.commands.editRedo],
+  "Open…": [enUS.shell.menuFile, enUS.commands.sceneOpen],
+  "Save As…": [enUS.shell.menuFile, enUS.commands.sceneSaveAs],
+};
+
 export function editorUi(page: Page): EditorUi {
   const tree = page.locator("[data-panel=tree]");
   const inspector = page.locator("[data-panel=inspector]");
   const assets = page.locator("[data-panel=assets]");
   const viewport = page.locator("[data-panel=viewport]");
+  const toolbar = page.locator("[data-region=toolbar]");
+  const menuItem = (item: string) => page.locator(`[role=menu] [aria-label="${item}"]`);
+  const openMenu = (menu: string) =>
+    toolbar.getByRole("menubar").getByRole("menuitem", { name: menu, exact: true }).click();
   const ui: EditorUi = {
-    command: (name) =>
-      page.locator("[data-region=toolbar]").getByRole("button", { name, exact: true }),
+    command(name) {
+      const route = inMenus[name];
+      if (!route) {
+        const button = toolbar.getByRole("button", { name, exact: true });
+        return { click: () => button.click(), isEnabled: () => button.isEnabled() };
+      }
+      const [menu, item] = route;
+      return {
+        click: () => ui.menu(menu, item),
+        async isEnabled() {
+          await openMenu(menu);
+          const enabled = await menuItem(item).isEnabled();
+          await page.keyboard.press("Escape");
+          return enabled;
+        },
+      };
+    },
+    async menu(menu, item) {
+      await openMenu(menu);
+      await menuItem(item).click();
+    },
+    openMenu: () => page.locator("[role=menu]"),
+    async treeMenu(name, item) {
+      await ui.treeRow(name).click({ button: "right" });
+      await menuItem(item).click();
+    },
     treeRow: (name) => tree.locator("li > button", { hasText: new RegExp(`^${name}$`) }),
     selectedTreeRow: () => tree.locator("[aria-current=true]"),
     inspected: (component) => inspector.locator(`[data-component="${component}"]`),
