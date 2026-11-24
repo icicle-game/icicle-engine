@@ -1,3 +1,4 @@
+import solid from "@solidjs/vite-plugin";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import { runPhysicsPage } from "./test/physics-commands.ts";
@@ -34,10 +35,36 @@ const config: ViteUserConfig = defineConfig({
           name: "unit",
           environment: "node",
           include: ["packages/*/src/**/*.test.ts", "test/**/*.test.ts"],
-          exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts", "**/*.electron.test.ts"],
+          exclude: [
+            "**/*.gpu.test.ts",
+            "**/*.browser.test.ts",
+            "**/*.electron.test.ts",
+            "packages/solid-spike/**",
+          ],
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
           // takes 1 s of CPU takes 5 s at load 80 on 16 cores.
           testTimeout: 30_000,
+        },
+      },
+      {
+        // Spike: Solid components and signals, in a DOM environment so solid-js resolves to its
+        // browser build.
+        plugins: [solid()],
+        test: {
+          name: "solid-spike",
+          environment: "happy-dom",
+          include: ["packages/solid-spike/src/**/*.test.{ts,tsx}"],
+          exclude: ["**/*.node.test.ts"],
+          // Left external, Node would load it and its @solidjs/web with the `node` condition: the
+          // server build, whose render() throws.
+          server: { deps: { inline: ["@solidjs/testing-library"] } },
+        },
+      },
+      {
+        test: {
+          name: "solid-spike-node",
+          environment: "node",
+          include: ["packages/solid-spike/src/**/*.node.test.ts"],
         },
       },
       {

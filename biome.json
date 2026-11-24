@@ -13,7 +13,13 @@
         "noUndeclaredDependencies": {
           "level": "error",
           "options": {
-            "devDependencies": ["**/*.test.ts", "**/*.config.ts", "**/test/**", "**/scripts/**"]
+            "devDependencies": [
+              "**/*.test.ts",
+              "**/*.test.tsx",
+              "**/*.config.ts",
+              "**/test/**",
+              "**/scripts/**"
+            ]
           }
         }
       },

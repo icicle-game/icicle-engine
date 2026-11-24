@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 
 const packagesDir = fileURLToPath(new URL("../packages", import.meta.url));
 // The Editor's UI is TSX that only the dev server loads; no Headless run or Task Pool Worker imports it.
-const browserOnly = ["@icicle-engine/editor"];
+const browserOnly = ["@icicle-engine/editor", "@icicle-engine/solid-spike"];
 const packages = readdirSync(packagesDir)
   .map((dir) => {
     const cwd = resolve(packagesDir, dir);

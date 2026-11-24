@@ -14,6 +14,7 @@
     { "path": "packages/vite" },
     { "path": "packages/editor" },
     { "path": "packages/editor-electron" },
+    { "path": "packages/solid-spike" },
     { "path": "examples/hello" },
     { "path": "examples/showcase" },
     { "path": "test" }

@@ -18,6 +18,7 @@ const allowedEdges: Record<string, readonly string[]> = {
   vite: ["core"],
   editor: ["core"],
   "editor-electron": ["core", "host-browser", "vite", "editor"],
+  "solid-spike": ["vite"],
 };
 const examplesMayNotUseAtRuntime = ["host-node", "cli", "mcp"];
 const scope = "@icicle-engine/";
