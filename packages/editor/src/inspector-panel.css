@@ -55,11 +55,6 @@
   white-space: nowrap;
 }
 
-.icicle-inspector .icicle-add-component {
-  width: 100%;
-  margin-top: var(--space-8);
-}
-
 /* Too narrow for a vector's numbers beside its name: they go under it, never cut short. */
 @container (max-width: 400px) {
   .icicle-inspector .icicle-property:has(> .icicle-property-field > .icicle-vector) {
