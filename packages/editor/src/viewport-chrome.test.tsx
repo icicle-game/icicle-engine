@@ -10,6 +10,7 @@ import type { CommandUi } from "./menu.tsx";
 import { state } from "./state.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import type { ViewportState } from "./viewport-state.ts";
+import type { ViewportStats } from "./viewport-stats.ts";
 
 afterEach(async () => {
   cleanup();
@@ -18,16 +19,26 @@ afterEach(async () => {
 
 type Shown = { appId: string; message: string } | undefined;
 
-function overlay(initial: ViewportState, error?: Shown) {
+function overlay(initial: ViewportState, error?: Shown, stats?: ViewportStats) {
   const [viewport, setViewport] = createSignal<ViewportState>(initial);
   const [shownError, setError] = createSignal<Shown>(error);
+  const [shownStats, setStats] = createSignal<ViewportStats | undefined>(stats);
   const showConsole = vi.fn();
   const { container } = render(() => (
-    <ViewportOverlay state={viewport()} error={shownError()} onShowConsole={showConsole} />
+    <ViewportOverlay
+      state={viewport()}
+      error={shownError()}
+      stats={shownStats()}
+      onShowConsole={showConsole}
+    />
   ));
   return {
     container,
     showConsole,
+    setStats: (s: ViewportStats | undefined) => {
+      setStats(() => s);
+      flush();
+    },
     setViewport: (s: ViewportState) => {
       setViewport(s);
       flush();
@@ -94,6 +105,46 @@ test("a Play App's error is titled as the Play App's", () => {
   expect(screen.getByRole("alert").textContent).toContain("Play App error");
 });
 
+/** The statistics' rows as label and value. */
+const statRows = () =>
+  [...screen.getByLabelText("Statistics").querySelectorAll("dt")].map((dt) => [
+    dt.textContent,
+    dt.nextElementSibling?.textContent,
+  ]);
+
+test("the statistics show the frame rate, GPU and CPU time, draws and Entities in the locale's format", () => {
+  const { setStats } = overlay({ kind: "edit" });
+  expect(screen.queryByLabelText("Statistics")).toBeNull();
+  setStats({ fps: 59.6, gpuMs: 4.25, cpuMs: 12, draws: 1234, entities: 56789 });
+  expect(statRows()).toEqual([
+    ["FPS", "60"],
+    ["GPU", "4.3 ms"],
+    ["CPU", "12.0 ms"],
+    ["Draws", "1,234"],
+    ["Entities", "56,789"],
+  ]);
+  setStats(undefined);
+  expect(screen.queryByLabelText("Statistics")).toBeNull();
+});
+
+test("a statistic the App could not give shows a dash", () => {
+  overlay({ kind: "edit" }, undefined, { fps: 30, draws: 2 });
+  expect(statRows()).toEqual([
+    ["FPS", "30"],
+    ["GPU", "—"],
+    ["CPU", "—"],
+    ["Draws", "2"],
+    ["Entities", "—"],
+  ]);
+});
+
+test("the frame rate shows the rate the Driver asked for only while the GPU falls behind it", () => {
+  const { setStats } = overlay({ kind: "edit" }, undefined, { fps: 25, requestedFps: 60 });
+  expect(statRows()[0]).toEqual(["FPS", "25 / 60"]);
+  setStats({ fps: 58, requestedFps: 60 });
+  expect(statRows()[0]).toEqual(["FPS", "58"]);
+});
+
 /** The viewport's header actions over Apps listed as `listed`, with the Edit App's Session open. */
 function header(listed: HostApp[]) {
   const [apps, setApps] = createSignal(listed);
@@ -105,6 +156,7 @@ function header(listed: HostApp[]) {
     edit: () => ({}) as never,
   };
   const axes = state<"world" | "local">("world");
+  const stats = state(false);
   const commands = createEditorCommands({
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
     dock: {
@@ -115,6 +167,7 @@ function header(listed: HostApp[]) {
       hasActiveGroup: () => true,
     },
     axes,
+    stats,
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
@@ -126,6 +179,7 @@ function header(listed: HostApp[]) {
   return {
     container,
     axes,
+    stats,
     setApps: (a: HostApp[]) => {
       setApps(a);
       flush();
@@ -162,6 +216,19 @@ test("the viewport's header toggles the Gizmo's local axes and focuses the Selec
   expect(axes.get()).toBe("local");
 });
 
+test("the viewport header's last button toggles the statistics, in Edit and in Play", () => {
+  const { container, stats, setApps } = header([hostApp("edit")]);
+  const toggle = screen.getByRole("button", { name: "Statistics" });
+  expect([...container.querySelectorAll("button")].at(-1)).toBe(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(toggle);
+  flush();
+  expect(stats.get()).toBe(true);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  setApps([hostApp("edit"), hostApp("play")]);
+  expect(toggle.getAttribute("aria-disabled")).toBeNull();
+});
+
 test("in the pseudo locale the viewport's chrome has no text left untranslated", async () => {
   await setLocale("en-XA");
   const play = overlay({ kind: "play", status: "paused" }, { appId: "play", message: "a\nb\nc" });
@@ -169,6 +236,9 @@ test("in the pseudo locale the viewport's chrome has no text left untranslated",
   cleanup();
   const failed = overlay({ kind: "failed", message: "no icicle.json" });
   expect(untranslated(failed.container)).toEqual([]);
+  cleanup();
+  const stats = overlay({ kind: "edit" }, undefined, { fps: 25, requestedFps: 60, gpuMs: 4 });
+  expect(untranslated(stats.container)).toEqual([]);
   cleanup();
   expect(untranslated(header([hostApp("edit")]).container)).toEqual([]);
 });

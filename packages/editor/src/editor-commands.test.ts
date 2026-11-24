@@ -80,6 +80,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("world"),
+    stats: state(false),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
@@ -369,4 +370,17 @@ test("the panel and layout commands work the Dock, the Gizmo axes and the Consol
   expect(ctx.console.clear).toHaveBeenCalledOnce();
   commands.execute("palette.open");
   expect(ctx.palette.open).toHaveBeenCalledOnce();
+});
+
+test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {
+  const { commands, ctx, playing } = await setUp();
+  const stats = commands.get("view.stats");
+  expect(stats.checked?.()).toBe(false);
+  commands.execute("view.stats");
+  expect(ctx.stats.get()).toBe(true);
+  expect(stats.checked?.()).toBe(true);
+  playing("running");
+  expect(stats.enabled?.() ?? true).toBe(true);
+  commands.execute("view.stats");
+  expect(ctx.stats.get()).toBe(false);
 });
