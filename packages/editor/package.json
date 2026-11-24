@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/editor.tsx",
     "./messages": "./src/i18n/en-US/index.ts",
+    "./messages/zh-CN": "./src/i18n/zh-CN/index.ts",
     "./untranslated": "./src/i18n/untranslated.ts",
     "./clipped": "./src/i18n/clipped.ts"
   },
