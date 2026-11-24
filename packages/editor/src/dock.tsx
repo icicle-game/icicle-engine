@@ -21,6 +21,7 @@ import {
   runWithOwner,
   Show,
 } from "solid-js";
+import type { ConsolePrefs } from "./console-log.ts";
 import type { DockControl } from "./editor-commands.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
@@ -42,6 +43,8 @@ export interface DockOptions {
   readonly store: LayoutStore;
   /** Kept in the Layout file with the Dock's own layout: set from it on load, saved with it. */
   readonly viewport: State<ViewportLayout>;
+  /** Kept like `viewport`. */
+  readonly console: State<ConsolePrefs>;
   readonly report: (error: Error) => void;
 }
 
@@ -97,7 +100,7 @@ const positions: Readonly<Record<Position, (msg: Messages) => string>> = {
 export async function createDock(
   element: HTMLElement,
   owner: Owner,
-  { panels, store, viewport, report }: DockOptions,
+  { panels, store, viewport, console, report }: DockOptions,
 ): Promise<Dock> {
   const byId = new Map(panels.map((def) => [def.id, def]));
   const def = (id: string) => byId.get(id as PanelId) as PanelDef;
@@ -122,7 +125,7 @@ export async function createDock(
   };
 
   const api = createDockview(element, {
-    theme: { name: "icicle", className: "dockview-theme-icicle", colorScheme: "dark" },
+    theme: { name: "icicle", className: "dockview-theme-icicle" },
     singleTabMode: "default",
     floatingGroupBounds: "boundedWithinViewport",
     defaultTabComponent: "tab",
@@ -324,7 +327,10 @@ export async function createDock(
       file = undefined;
     }
   }
-  if (file) viewport.set(file.viewport);
+  if (file) {
+    viewport.set(file.viewport);
+    console.set(file.console);
+  }
   if (!file) {
     applyDefault();
     if (text !== undefined) report(new Error(m().dock.layoutReset));
@@ -338,7 +344,7 @@ export async function createDock(
 
   let failed = false;
   const save = () => {
-    store.save(serializeLayout([...byId.keys()], api.toJSON(), viewport.get())).then(
+    store.save(serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get())).then(
       () => {
         failed = false;
       },
@@ -366,12 +372,16 @@ export async function createDock(
           });
         },
       );
-      // As loaded is no change to save.
-      let loaded = true;
-      createEffect(viewport.get, () => {
-        if (!loaded) changed();
-        loaded = false;
-      });
+      // Compared as text, as loaded first: the Console's settings are made anew on each read and
+      // change with what is not kept.
+      let kept: string | undefined;
+      createEffect(
+        () => JSON.stringify([viewport.get(), console.get()]),
+        (text) => {
+          if (kept !== undefined && text !== kept) changed();
+          kept = text;
+        },
+      );
       return dispose;
     }),
   );
