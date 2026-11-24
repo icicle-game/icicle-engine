@@ -7,7 +7,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
@@ -122,6 +122,37 @@ ipcMain.handle(
   },
 );
 
+// A Project picked by its Project Manifest, as the directory it is in.
+ipcMain.handle(
+  "icicle-editor:pick-project",
+  async (event, text: { title: string; filterName: string }) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) return undefined;
+    const { filePaths } = await dialog.showOpenDialog(window, {
+      title: String(text.title),
+      properties: ["openFile"],
+      filters: [{ name: String(text.filterName), extensions: ["iproject"] }],
+    });
+    return filePaths[0] && dirname(filePaths[0]);
+  },
+);
+
+ipcMain.handle("icicle-editor:pick-folder", async (event, text: { title: string }) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window) return undefined;
+  const { filePaths } = await dialog.showOpenDialog(window, {
+    title: String(text.title),
+    properties: ["openDirectory", "createDirectory"],
+  });
+  return filePaths[0];
+});
+
+// Another Project, or the start screen without one; anything else from the page is ignored. Not
+// awaited: the page that asked is replaced.
+ipcMain.handle("icicle-editor:open-project", (_, dir: unknown) => {
+  if (dir === undefined || (typeof dir === "string" && isAbsolute(dir))) void openProject(dir);
+});
+
 ipcMain.on("icicle-editor:toggle-dev-tools", (event) => event.sender.toggleDevTools());
 
 // The page has its own menus and key chords. macOS keeps the system's App, Edit and Window menus:
@@ -154,6 +185,8 @@ void app.whenReady().then(() => {
     minWidth: 960,
     minHeight: 600,
     title: "icicle editor",
+    // Linux shows it on the window and in the taskbar; Windows takes the exe's own.
+    icon: fileURLToPath(new URL("../assets/icon.png", import.meta.url)),
     webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
   });
   const { webContents } = window;

@@ -86,10 +86,12 @@ export interface EditorUi {
   statusError(): Locator;
   /** The id of the Dock panel the focus is in, if any. */
   focusedPanel(): Promise<string | null>;
-  posePreview(): Locator;
+  /** The Timeline panel; its tab must be the one shown. */
+  timelinePanel(): Locator;
   clipPicker(): Locator;
+  /** The timeline's ruler, a slider of the time. */
   timeline(): Locator;
-  /** The Pose Preview's time and the Clip's duration. */
+  /** The timeline's time and the Clip's duration. */
   shownTime(): Locator;
   /** The Dock's tab of a panel, by the title it shows. */
   tab(title: string): Locator;
@@ -138,6 +140,7 @@ export function editorUi(page: Page): EditorUi {
   const inspector = page.locator("[data-panel=inspector]");
   const assets = page.locator("[data-panel=assets]");
   const viewport = page.locator("[data-panel=viewport]");
+  const timeline = page.locator("[data-panel=timeline]");
   const toolbar = page.locator("[data-region=toolbar]");
   const status = page.locator("[data-region=status]");
   const commandButtons = page.locator("button[data-command]");
@@ -256,10 +259,10 @@ export function editorUi(page: Page): EditorUi {
       page.evaluate(
         () => document.activeElement?.closest("[data-panel]")?.getAttribute("data-panel") ?? null,
       ),
-    posePreview: () => inspector.locator("[data-pose-preview]"),
-    clipPicker: () => inspector.getByRole("combobox", { name: enUS.inspector.animationClipLabel }),
-    timeline: () => inspector.getByRole("slider", { name: enUS.inspector.animationTimeLabel }),
-    shownTime: () => inspector.locator("output"),
+    timelinePanel: () => timeline,
+    clipPicker: () => timeline.getByRole("combobox", { name: enUS.timeline.clipLabel }),
+    timeline: () => timeline.getByRole("slider", { name: enUS.timeline.timeLabel }),
+    shownTime: () => timeline.locator(".icicle-timeline-readout"),
     tab: (title) =>
       page.locator(".dv-tab", {
         has: page.locator(".icicle-tab-title", { hasText: new RegExp(`^${title}$`) }),

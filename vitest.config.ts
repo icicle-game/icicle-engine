@@ -62,7 +62,11 @@ const config: ViteUserConfig = defineConfig({
         test: {
           name: "unit",
           environment: "node",
-          include: ["packages/*/src/**/*.test.ts", "test/**/*.test.ts"],
+          include: [
+            "packages/*/src/**/*.test.ts",
+            "packages/*/scripts/**/*.test.ts",
+            "test/**/*.test.ts",
+          ],
           exclude: [
             "**/*.gpu.test.ts",
             "**/*.browser.test.ts",
