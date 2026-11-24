@@ -222,7 +222,6 @@ export function appSessions(
         if (current()) client.call("rpc.unsubscribe", { subscription }).catch(report);
       };
     };
-    const tree = entityTree(client);
     const inspect = inspector(client);
     const earlier = sessions.get().get(appId);
     const edit = sessions.get().get("edit");
@@ -253,6 +252,7 @@ export function appSessions(
         );
       }
       const { components: schemas } = await client.call("registry.schema");
+      const tree = entityTree(client, { visibility: "icicle.Visibility" in schemas });
       // The Edit App's Scene file, kept across its rebuilds; a Play App plays that Scene, and
       // its changes are not the file's.
       const scene =

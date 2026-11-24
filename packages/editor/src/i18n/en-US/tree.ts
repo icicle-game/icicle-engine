@@ -18,4 +18,6 @@ export const tree = {
   kindBody: "Rigid body",
   kindCollider: "Collider",
   kindEntity: "Entity",
+  hideInViewport: "Hide in viewport",
+  showInViewport: "Show in viewport",
 };
