@@ -84,11 +84,13 @@ export function editorUi(page: Page): EditorUi {
         has: page.locator(".icicle-tab-title", { hasText: new RegExp(`^${title}$`) }),
       }),
     groupOf: (title) =>
-      ui.tab(title).evaluate((tab) =>
-        [...(tab.closest(".dv-groupview")?.querySelectorAll(".icicle-tab-title") ?? [])].map(
-          (t) => t.textContent ?? "",
+      ui
+        .tab(title)
+        .evaluate((tab) =>
+          [...(tab.closest(".dv-groupview")?.querySelectorAll(".icicle-tab-title") ?? [])].map(
+            (t) => t.textContent ?? "",
+          ),
         ),
-      ),
     async tabMenu(title, item) {
       await ui.tab(title).click({ button: "right" });
       await page.locator(".dv-context-menu-item", { hasText: new RegExp(`^${item}$`) }).click();

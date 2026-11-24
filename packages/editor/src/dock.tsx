@@ -21,6 +21,7 @@ import {
   runWithOwner,
   Show,
 } from "solid-js";
+import type { DockControl } from "./editor-commands.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import {
@@ -41,16 +42,9 @@ export interface DockOptions {
   readonly report: (error: Error) => void;
 }
 
-export interface Dock {
+/** What the commands work, and the Reset Layout among them saves the default Layout at once. */
+export interface Dock extends DockControl {
   readonly api: DockviewApi;
-  /** Activates the panel and focuses it, opening it where it goes by default if it is closed. */
-  showPanel(id: PanelId): void;
-  /** The default Layout, saved at once. */
-  resetLayout(): void;
-  /** Maximizes the active group, or restores it. */
-  toggleMaximize(): void;
-  readonly maximized: () => boolean;
-  readonly hasActiveGroup: () => boolean;
   dispose(): void;
 }
 
