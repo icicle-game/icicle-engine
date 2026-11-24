@@ -52,6 +52,33 @@ test("the Game and Editor resolve the same Core when the Project has its own cop
   }
 });
 
+test("the Editor's fonts and icons load on a Project outside the engine's workspace", async () => {
+  const external = await mkdtemp(join(tmpdir(), "icicle-editor-project-"));
+  onTestFinished(() => rm(external, { recursive: true, force: true }));
+  const server = await serveProject(external);
+  onTestFinished(() => server.close());
+  const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
+  const get = async (path: string) => {
+    const response = await fetch(`${base}${path}`);
+    expect(response.status, path).toBe(200);
+    return response;
+  };
+  const editor = `/@fs${normalizePath(fileURLToPath(import.meta.resolve("@icicle-engine/editor")))}`;
+
+  const theme = await (await get(editor.replace("editor.tsx", "theme/theme.css?direct"))).text();
+  expect(theme).toContain("font-family: 'Inter Variable'");
+  expect(theme).toContain("font-family: 'JetBrains Mono Variable'");
+  const font = /url\(([^)]+\.woff2)\)/.exec(theme)?.[1] ?? "";
+  expect((await get(font)).headers.get("content-type")).toBe("font/woff2");
+
+  const icons = await (await get(editor.replace("editor.tsx", "theme/icons.ts"))).text();
+  const icon = /from "([^"]+\/check\.jsx[^"]*)"/.exec(icons)?.[1] ?? "";
+  const compiled = await (await get(icon)).text();
+  // Compiled by Solid, not by Vite's own JSX transform, which would call React.
+  expect(compiled).not.toContain("react");
+  expect(compiled).toContain("solid");
+});
+
 test("a cold dev server pre-bundles the Editor page's dependencies, though the page is outside the Project", {
   timeout: 30_000,
 }, async () => {

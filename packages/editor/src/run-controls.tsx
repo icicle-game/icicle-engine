@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import type { AppSessions } from "./app-sessions.ts";
 import { m } from "./i18n/i18n.ts";
+import { Pause, Play, Square, StepForward } from "./theme/icons.ts";
+import { IconButton } from "./ui/button.tsx";
 
 /** Run, Pause, Resume, Step and Stop: Host Methods and the Play App's Driver methods. */
 export function RunControls(props: {
@@ -12,33 +14,33 @@ export function RunControls(props: {
   const act = (action: () => Promise<void>) => () => action().catch(report);
   return (
     <>
-      <button type="button" disabled={play() !== undefined} onClick={act(apps.play)}>
-        {m().shell.run}
-      </button>
-      <button
-        type="button"
+      <IconButton label={m().shell.run} disabled={play() !== undefined} onClick={act(apps.play)}>
+        <Play />
+      </IconButton>
+      <IconButton
+        label={m().shell.pause}
         disabled={play()?.status !== "running"}
         onClick={act(() => apps.control("app.pause"))}
       >
-        {m().shell.pause}
-      </button>
-      <button
-        type="button"
+        <Pause />
+      </IconButton>
+      <IconButton
+        label={m().shell.resume}
         disabled={play()?.status !== "paused"}
         onClick={act(() => apps.control("app.resume"))}
       >
-        {m().shell.resume}
-      </button>
-      <button
-        type="button"
+        <Play />
+      </IconButton>
+      <IconButton
+        label={m().shell.step}
         disabled={play()?.status !== "paused"}
         onClick={act(() => apps.control("app.step"))}
       >
-        {m().shell.step}
-      </button>
-      <button type="button" disabled={play() === undefined} onClick={act(apps.stop)}>
-        {m().shell.stop}
-      </button>
+        <StepForward />
+      </IconButton>
+      <IconButton label={m().shell.stop} disabled={play() === undefined} onClick={act(apps.stop)}>
+        <Square />
+      </IconButton>
     </>
   );
 }

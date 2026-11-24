@@ -3,12 +3,18 @@ import type { JSX } from "@solidjs/web";
 import { type Accessor, createEffect, createMemo, For, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { assetPathType } from "./asset-browser.ts";
-import { dragNumber } from "./drag-number.ts";
 import { entityName, type TreeEntity } from "./entity-tree.ts";
 import { blank, type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { PosePreview, PoseStatus } from "./pose-preview.ts";
+import { Minus, Plus, X } from "./theme/icons.ts";
+import { IconButton } from "./ui/button.tsx";
+import { Checkbox } from "./ui/checkbox.tsx";
+import { NumberField } from "./ui/number-field.tsx";
+import { PropertyRow } from "./ui/property-row.tsx";
+import { Select } from "./ui/select.tsx";
+import { VectorField } from "./ui/vector-field.tsx";
 
 /** Entities are named by Scene Id where they have one. */
 const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
@@ -86,24 +92,19 @@ export function TreePanel(props: { session: Session }): JSX.Element {
     <>
       <header>
         <h2>{m().tree.title}</h2>
-        <button
-          type="button"
-          aria-label={m().tree.spawnEntity}
-          onClick={() => spawn().catch(report)}
-        >
-          +
-        </button>
-        <button
-          type="button"
-          aria-label={m().tree.despawnEntity}
+        <IconButton label={m().tree.spawnEntity} onClick={() => spawn().catch(report)}>
+          <Plus />
+        </IconButton>
+        <IconButton
+          label={m().tree.despawnEntity}
           disabled={inspect.selected() === undefined}
           onClick={() => {
             const selected = inspect.selected();
             if (selected) undo.apply([{ op: "despawn", entity: ref(selected) }]).catch(report);
           }}
         >
-          −
-        </button>
+          <Minus />
+        </IconButton>
       </header>
       {/* Dropping outside every row detaches the Entity from its parent. */}
       <ul class="roots" onDragOver={(event) => event.preventDefault()} onDrop={dropOn()}>
@@ -163,10 +164,11 @@ export function InspectorPanel(props: { session: Session }): JSX.Element {
               return (
                 <fieldset data-component={name} disabled={meta(schema).derived}>
                   <legend>
-                    <span translate="no">{name}</span>
-                    <button
-                      type="button"
-                      aria-label={m().inspector.removeComponent({ component: name })}
+                    <span class="grow" translate="no">
+                      {name}
+                    </span>
+                    <IconButton
+                      label={m().inspector.removeComponent({ component: name })}
                       onClick={() =>
                         undo
                           .apply([
@@ -175,15 +177,14 @@ export function InspectorPanel(props: { session: Session }): JSX.Element {
                           .catch(report)
                       }
                     >
-                      ×
-                    </button>
+                      <X />
+                    </IconButton>
                   </legend>
                   {meta(schema).object ? (
                     <code translate="no">{JSON.stringify(value())}</code>
                   ) : (
                     fields.map(([field, s]) => (
-                      <div class="field">
-                        <span translate="no">{field}</span>
+                      <PropertyRow label={field} translate="no">
                         <Field
                           path={field}
                           entities={tree.entities()}
@@ -194,7 +195,7 @@ export function InspectorPanel(props: { session: Session }): JSX.Element {
                             mutate(field, fieldPatch(value()[field] ?? null, v), gesture)
                           }
                         />
-                      </div>
+                      </PropertyRow>
                     ))
                   )}
                 </fieldset>
@@ -205,6 +206,7 @@ export function InspectorPanel(props: { session: Session }): JSX.Element {
             <PosePreviewPanel preview={preview as PosePreview} report={report} />
           </Show>
           <select
+            class="icicle-select"
             aria-label={m().inspector.addComponentLabel}
             value=""
             onChange={(event) => {
@@ -267,25 +269,21 @@ function PosePreviewPanel(props: {
   return (
     <fieldset data-pose-preview>
       <legend>
-        <span>{m().inspector.posePreview}</span>
-        <button
-          type="button"
-          aria-label={m().inspector.clearPosePreview}
+        <span class="grow">{m().inspector.posePreview}</span>
+        <IconButton
+          label={m().inspector.clearPosePreview}
           disabled={!preview.supported()}
           onClick={() => preview.clear().catch(report)}
         >
-          ×
-        </button>
+          <X />
+        </IconButton>
       </legend>
-      <div class="field">
-        <span>{m().inspector.clip}</span>
-        <select
-          aria-label={m().inspector.animationClipLabel}
+      <PropertyRow label={m().inspector.clip}>
+        <Select
+          label={m().inspector.animationClipLabel}
           disabled={!preview.supported() || preview.clips().length === 0}
           value={picked()}
-          onChange={({ currentTarget: { value } }) =>
-            (value === "" ? preview.clear() : preview.pick(value)).catch(report)
-          }
+          onChange={(value) => (value === "" ? preview.clear() : preview.pick(value)).catch(report)}
         >
           <option value="">
             {preview.clips().length > 0 ? m().inspector.pickClip : m().inspector.noClips}
@@ -297,11 +295,12 @@ function PosePreviewPanel(props: {
               </option>
             )}
           </For>
-        </select>
-      </div>
-      <div class="field">
-        <span>{m().inspector.time}</span>
+        </Select>
+      </PropertyRow>
+      <PropertyRow label={m().inspector.time}>
         <input
+          class="icicle-range"
+          style={{ "--fill": `${(sliderTime() / (duration() || 1)) * 100}%` }}
           type="range"
           aria-label={m().inspector.animationTimeLabel}
           min={0}
@@ -317,7 +316,7 @@ function PosePreviewPanel(props: {
           }
           onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
         />
-      </div>
+      </PropertyRow>
       <Show when={preview.time() !== undefined && duration() !== undefined}>
         <output aria-live="off">
           {m().inspector.timeOfDuration({ time: preview.time() ?? 0, duration: duration() ?? 0 })}
@@ -387,37 +386,22 @@ export function Field(props: {
   switch (editor.kind) {
     case "number":
       return (
-        <Keyed by={props.value}>
-          <input
-            type="number"
-            step={editor.integer ? 1 : "any"}
-            aria-label={props.path}
-            translate="no"
-            defaultValue={String(props.value)}
-            onChange={(event) => props.commit(Number(event.currentTarget.value))}
-            onPointerDown={(down) =>
-              dragNumber(props.value as number, editor.integer ? 1 : 0.1, props.commit)(down)
-            }
-          />
-        </Keyed>
-      );
-    case "boolean":
-      return (
-        <input
-          type="checkbox"
-          aria-label={props.path}
-          translate="no"
-          checked={value() as boolean}
-          onChange={(event) => props.commit(event.currentTarget.checked)}
+        <NumberField
+          label={props.path}
+          integer={editor.integer}
+          value={props.value as number}
+          commit={props.commit}
         />
       );
+    case "boolean":
+      return <Checkbox label={props.path} checked={value() as boolean} onChange={props.commit} />;
     case "enum":
       return (
-        <select
-          aria-label={props.path}
+        <Select
+          label={props.path}
           translate="no"
           value={(value() as string | null) ?? ""}
-          onChange={(event) => props.commit(event.currentTarget.value)}
+          onChange={(v) => props.commit(v)}
         >
           {/* An optional setting left unset. */}
           <Show when={props.value === null}>
@@ -426,12 +410,13 @@ export function Field(props: {
           {editor.options.map((option) => (
             <option>{option}</option>
           ))}
-        </select>
+        </Select>
       );
     case "string":
       return (
         <Keyed by={props.value}>
           <input
+            class="icicle-input"
             type="text"
             aria-label={props.path}
             translate="no"
@@ -450,6 +435,7 @@ export function Field(props: {
       return (
         <Keyed by={props.value}>
           <input
+            class="icicle-input"
             type="text"
             aria-label={props.path}
             translate="no"
@@ -487,7 +473,18 @@ export function Field(props: {
           }
         />
       );
-      if (editor.length !== undefined) {
+      const { items: of, length } = editor;
+      if (of.kind === "number" && length !== undefined && length >= 2 && length <= 4) {
+        return (
+          <VectorField
+            label={props.path}
+            integer={of.integer}
+            value={items() as number[]}
+            commit={props.commit}
+          />
+        );
+      }
+      if (length !== undefined) {
         return (
           <span class="items">
             <For each={items()} keyed={false}>
@@ -503,23 +500,21 @@ export function Field(props: {
             {(value, i) => (
               <div class="items">
                 {item(value, i)}
-                <button
-                  type="button"
-                  aria-label={m().inspector.removeField({ field: `${props.path}[${i}]` })}
+                <IconButton
+                  label={m().inspector.removeField({ field: `${props.path}[${i}]` })}
                   onClick={() => props.commit(items().filter((_, j) => j !== i))}
                 >
-                  ×
-                </button>
+                  <X />
+                </IconButton>
               </div>
             )}
           </For>
-          <button
-            type="button"
-            aria-label={m().inspector.appendToField({ field: props.path })}
+          <IconButton
+            label={m().inspector.appendToField({ field: props.path })}
             onClick={() => props.commit([...items(), blank(editor.items)])}
           >
-            +
-          </button>
+            <Plus />
+          </IconButton>
         </div>
       );
     }
@@ -544,36 +539,33 @@ export function Field(props: {
               />
             );
             return (
-              <div class="field">
-                <span translate="no">{key}</span>
+              <PropertyRow label={key} translate="no">
                 <Show
                   when={key in object()}
                   fallback={
-                    <button
-                      type="button"
-                      aria-label={m().inspector.addField({ field: name() })}
+                    <IconButton
+                      label={m().inspector.addField({ field: name() })}
                       onClick={() => set(blank(field))}
                     >
-                      +
-                    </button>
+                      <Plus />
+                    </IconButton>
                   }
                 >
                   {editor.optional.includes(key) ? (
                     <div class="items">
                       {input()}
-                      <button
-                        type="button"
-                        aria-label={m().inspector.removeField({ field: name() })}
+                      <IconButton
+                        label={m().inspector.removeField({ field: name() })}
                         onClick={() => set(undefined)}
                       >
-                        ×
-                      </button>
+                        <X />
+                      </IconButton>
                     </div>
                   ) : (
                     input()
                   )}
                 </Show>
-              </div>
+              </PropertyRow>
             );
           })}
         </div>
@@ -585,6 +577,7 @@ export function Field(props: {
       return (
         <Keyed by={`${props.value}:${target()?.sceneId}`}>
           <input
+            class="icicle-input"
             type="text"
             aria-label={props.path}
             translate="no"
