@@ -68,7 +68,7 @@ test("undoing a write another client has since changed asks first; forcing it re
   });
 
   await history.undo();
-  expect(history.conflict()).toBe("crate's icicle.Transform was changed by another client.");
+  expect(history.conflict()).toEqual({ entity: "crate", component: "icicle.Transform" });
   expect(await x()).toBe(7);
 
   await history.resolve("force");
@@ -90,7 +90,7 @@ test("discarding a step that meets a conflict drops it and undoes the one before
   await agent.call("world.remove_components", { entity: "crate", components: ["icicle.ChildOf"] });
 
   await history.undo();
-  expect(history.conflict()).toBe("crate's icicle.ChildOf was changed by another client.");
+  expect(history.conflict()).toEqual({ entity: "crate", component: "icicle.ChildOf" });
 
   await history.resolve("discard");
   expect(history.conflict()).toBeUndefined();

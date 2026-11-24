@@ -47,7 +47,7 @@ beforeAll(async () => {
   server = await serveProject(project);
   base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
   editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?record`],
+    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?record&locale=en-US`],
     env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
   });
   page = await editor.firstWindow();

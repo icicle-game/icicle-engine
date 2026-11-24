@@ -9,6 +9,7 @@ import {
 } from "@icicle-engine/core/protocol-client";
 import { type AssetBrowser, assetBrowser } from "./asset-browser.ts";
 import { type EntityTree, entityTree } from "./entity-tree.ts";
+import { m } from "./i18n/i18n.ts";
 import { type Inspector, inspector } from "./inspector.ts";
 import { clearPosePreview, type PosePreview, posePreview } from "./pose-preview.ts";
 import { recoveryPath, type SceneFile, sceneFile } from "./scene-file.ts";
@@ -219,7 +220,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     earlier?.preview?.dispose();
     // A Game stuck in a Step answers nothing; the Host still disposes its App at once.
     const stuck = setTimeout(() => {
-      if (feeds.get(appId) === feed) report(new Error(`The App "${appId}" is not responding.`));
+      if (feeds.get(appId) === feed) report(new Error(m().shell.appNotRespondingError({ appId })));
     }, notResponding);
     try {
       const { components: schemas } = await client.call("registry.schema");

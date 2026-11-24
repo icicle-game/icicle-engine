@@ -163,10 +163,10 @@ test("a picked Clip shows it is loading until it is ready, then poses its start,
   await preview.target("hero", "icicle.scene:hero.rig#scene");
 
   const picking = preview.pick(RUN);
-  expect(preview.status()).toBe("Loading the Clip…");
+  expect(preview.status()).toEqual({ kind: "loading" });
   expect(preview.duration()).toBeUndefined();
   await picking;
-  expect(preview.status()).toBe("");
+  expect(preview.status()).toBeUndefined();
   expect(preview.clip()).toBe(RUN);
   expect(preview.duration()).toBe(2);
   expect(preview.time()).toBe(0);
@@ -201,7 +201,7 @@ test("a Clip already ready waits for the selected Scene to load before posing it
 
   const picking = preview.pick(clip);
   try {
-    await expect.poll(() => preview.status()).toBe("Waiting for the Scene…");
+    await expect.poll(() => preview.status()).toEqual({ kind: "waitingForScene" });
     expect(await client.call("asset.info", { ref: clip })).toMatchObject({ state: "ready" });
     expect(await client.call("asset.info", { ref: scene })).toMatchObject({ state: "loading" });
   } finally {
@@ -209,7 +209,7 @@ test("a Clip already ready waits for the selected Scene to load before posing it
     await picking;
   }
 
-  expect(preview.status()).toBe("");
+  expect(preview.status()).toBeUndefined();
   expect(preview.time()).toBe(0);
 });
 
@@ -293,7 +293,7 @@ test("clearing, or targeting another Scene Instance, puts the pose back and forg
   });
   expect(twin.components["icicle.Transform"]).toMatchObject({ translation: [0, 1, 0] });
   expect(preview.clip()).toBeUndefined();
-  expect(preview.status()).toBe("");
+  expect(preview.status()).toBeUndefined();
 });
 
 test("a Clip that fails to load shows why and keeps the earlier pose, which clearing still puts back", async () => {
@@ -304,13 +304,13 @@ test("a Clip that fails to load shows why and keeps the earlier pose, which clea
   await preview.scrub(1);
 
   await preview.pick(BROKEN);
-  expect(preview.status()).toMatch(/^The Clip failed to load: ./);
+  expect(preview.status()).toEqual({ kind: "clipFailed", error: expect.any(String) });
   expect([preview.clip(), preview.time(), preview.duration()]).toEqual([WALK, 1, 2]);
   expect((await hips(client)).translation).toEqual([1, 1, 0]);
 
   await preview.clear();
   expect((await hips(client)).translation).toEqual([0, 1, 0]);
-  expect(preview.status()).toBe("");
+  expect(preview.status()).toBeUndefined();
 });
 
 test("an App without AnimationPlugin keeps its Scene Instance inspector working", async () => {
@@ -318,13 +318,13 @@ test("an App without AnimationPlugin keeps its Scene Instance inspector working"
   const preview = makePreview();
   await preview.target("hero", "icicle.scene:hero.rig#scene");
 
-  expect(preview.status()).toBe("Pose Preview is unavailable in this App.");
+  expect(preview.status()).toEqual({ kind: "unsupported" });
   await preview.pick(WALK);
   expect(preview.duration()).toBeUndefined();
   expect(preview.supported()).toBe(false);
   await preview.clear();
   await preview.target(undefined);
-  expect(preview.status()).toBe("");
+  expect(preview.status()).toBeUndefined();
 });
 
 test("a Clip picked while another is loading is the one posed", async () => {
@@ -335,7 +335,7 @@ test("a Clip picked while another is loading is the one posed", async () => {
   const first = preview.pick(WALK);
   await preview.pick(RUN);
   await first;
-  expect([preview.clip(), preview.time(), preview.status()]).toEqual([RUN, 0, ""]);
+  expect([preview.clip(), preview.time(), preview.status()]).toEqual([RUN, 0, undefined]);
   await preview.scrub(1);
   expect((await hips(client)).translation).toEqual([2, 1, 0]);
 });
@@ -384,10 +384,16 @@ test("a ready Scene Asset that failed to spawn its subtree shows the instance's 
 
   const preview = makePreview();
   await preview.target(entity, scene);
-  expect(preview.status()).toContain(`Spawning Scene ${scene} failed`);
+  expect(preview.status()).toEqual({
+    kind: "failed",
+    error: expect.stringContaining(`Spawning Scene ${scene} failed`),
+  });
   expect(preview.ready()).toBe(false);
   await preview.pick(clip);
-  expect(preview.status()).toContain(`Spawning Scene ${scene} failed`);
+  expect(preview.status()).toEqual({
+    kind: "failed",
+    error: expect.stringContaining(`Spawning Scene ${scene} failed`),
+  });
   expect(preview.time()).toBeUndefined();
 });
 

@@ -1,3 +1,4 @@
+import { enUS } from "@icicle-engine/editor/messages";
 import type { Locator, Page } from "playwright";
 import { expect } from "vitest";
 
@@ -69,8 +70,8 @@ export function editorUi(page: Page): EditorUi {
       viewport.locator(appId ? `canvas[data-app="${appId}"]` : "canvas:not([hidden])"),
     appError: () => viewport.locator("[role=alert]"),
     posePreview: () => inspector.locator("[data-pose-preview]"),
-    clipPicker: () => inspector.getByRole("combobox", { name: "Animation Clip" }),
-    timeline: () => inspector.getByRole("slider", { name: "Animation time" }),
+    clipPicker: () => inspector.getByRole("combobox", { name: enUS.inspector.animationClipLabel }),
+    timeline: () => inspector.getByRole("slider", { name: enUS.inspector.animationTimeLabel }),
     shownTime: () => inspector.locator("output"),
     async select(name) {
       await ui.treeRow(name).click();

@@ -1,4 +1,5 @@
 import type { InspectionClient, Scene } from "@icicle-engine/core/protocol-client";
+import { m } from "./i18n/i18n.ts";
 import { state } from "./state.ts";
 
 /** The Scene file the Edit App's World was opened from and is saved to. */
@@ -57,7 +58,7 @@ export async function sceneFile(
     open: (path) => load({ path }, path),
     create: () => load({ scene: { format: "icicle.scene@1", components: {}, entities: [] } }),
     async save(to = at.get()) {
-      if (to === undefined) throw new Error("The Scene has no file to save to yet.");
+      if (to === undefined) throw new Error(m().shell.noSceneFileError);
       await client.call("scene.save", { path: to });
       at.set(to);
       const now = await hash();

@@ -5,6 +5,8 @@ import type { Session } from "./app-sessions.ts";
 import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
+import type { Messages } from "./i18n/en-US/index.ts";
+import { m } from "./i18n/i18n.ts";
 import { Field } from "./panels.tsx";
 
 const css = `
@@ -41,7 +43,8 @@ export function AssetsPanel(props: { session: Session }): JSX.Element {
       <For each={[...f().folders.keys()]}>
         {(name) => (
           <li>
-            {name}/{folder(() => f().folders.get(name) ?? noFolder)}
+            <span translate="no">{name}/</span>
+            {folder(() => f().folders.get(name) ?? noFolder)}
           </li>
         )}
       </For>
@@ -51,6 +54,7 @@ export function AssetsPanel(props: { session: Session }): JSX.Element {
             <button
               type="button"
               draggable="true"
+              translate="no"
               aria-current={path === browser.selected() ? "true" : "false"}
               onClick={() => browser.select(path).catch(report)}
               onDragStart={(event) => event.dataTransfer?.setData(assetPathType, path)}
@@ -74,10 +78,10 @@ export function AssetsPanel(props: { session: Session }): JSX.Element {
     <>
       <style>{css}</style>
       <header>
-        <h2>Assets</h2>
+        <h2>{m().assets.title}</h2>
         <button
           type="button"
-          aria-label="Refresh Assets"
+          aria-label={m().assets.refresh}
           onClick={() => browser.load().catch(report)}
         >
           ↻
@@ -95,12 +99,12 @@ export function AssetsPanel(props: { session: Session }): JSX.Element {
 
 function Details(props: { browser: AssetBrowser; report: Session["report"] }): JSX.Element {
   const { browser, report } = props;
-  const rows: [string, () => string | undefined][] = [
-    ["File", browser.selected],
-    ["Importer", () => browser.file()?.importer],
-    ["Error", () => browser.file()?.error],
-    ["Reads", () => browser.file()?.dependencies?.join(", ")],
-    ["Warnings", () => browser.file()?.warnings?.join("; ")],
+  const rows: [(msg: Messages) => string, () => string | undefined][] = [
+    [(msg) => msg.assets.file, browser.selected],
+    [(msg) => msg.assets.importer, () => browser.file()?.importer],
+    [(msg) => msg.assets.error, () => browser.file()?.error],
+    [(msg) => msg.assets.reads, () => browser.file()?.dependencies?.join(", ")],
+    [(msg) => msg.assets.warnings, () => browser.file()?.warnings?.join("; ")],
   ];
   return (
     <>
@@ -109,28 +113,32 @@ function Details(props: { browser: AssetBrowser; report: Session["report"] }): J
           <Show when={value()}>
             {(value) => (
               <>
-                <dt>{term}</dt>
-                <dd>{value()}</dd>
+                <dt>{term(m())}</dt>
+                <dd translate="no">{value()}</dd>
               </>
             )}
           </Show>
         ))}
       </dl>
       <Show when={(browser.file()?.assets.length ?? 0) > 0}>
-        <ul data-assets aria-label="Assets of the file">
+        <ul data-assets aria-label={m().assets.fileAssetsLabel}>
           <For each={browser.file()?.assets} keyed={({ kind, path }) => `${kind}:${path}`}>
             {(asset) => (
               <li data-asset={asset().path}>
                 <button
                   type="button"
                   draggable="true"
+                  translate="no"
                   onDragStart={(event) => event.dataTransfer?.setData(assetPathType, asset().path)}
                 >
                   {asset().path.includes("#")
                     ? asset().path.slice(asset().path.indexOf("#"))
                     : asset().path}
                 </button>{" "}
-                <code>{asset().kind}</code> <span data-state>{asset().state}</span>
+                <code translate="no">{asset().kind}</code>{" "}
+                <span data-state translate="no">
+                  {asset().state}
+                </span>
               </li>
             )}
           </For>
@@ -143,9 +151,9 @@ function Details(props: { browser: AssetBrowser; report: Session["report"] }): J
             (browser.file()?.settings ?? importer.defaults ?? {}) as JsonObject;
           return (
             <fieldset data-settings>
-              <legend>Import Settings</legend>
+              <legend>{m().assets.importSettings}</legend>
               <Field
-                label=""
+                path=""
                 // Import Settings never refer to Entities.
                 entities={noEntities}
                 editor={fieldEditor(importer.settings)}
