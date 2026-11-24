@@ -1,5 +1,4 @@
 import {
-  type App,
   ComponentKind,
   definePlugin,
   type Entity,
@@ -27,7 +26,8 @@ import { fromAffine, invert } from "../forward-plus/view-math.ts";
 import { Camera, type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
-import { RenderViews, RenderViewsPlugin } from "./views.ts";
+import { type ViewMode, viewModeOf, viewModes } from "./view-mode.ts";
+import { RenderViews, RenderViewsPlugin, viewsOf } from "./views.ts";
 
 /** A View Override: where the overridden View looks from and how it projects. */
 export interface ViewOverride {
@@ -128,14 +128,6 @@ const applyOverride = system("icicle.viewOverride.apply", { world: world() }, ({
   views.views = overridden(state, views.targets);
 });
 
-function viewsOf(app: App): RenderViews {
-  const views = app.world.resource(RenderViews);
-  if (!views) {
-    throw new IcicleError("icicle.bad_state", "The App renders nothing: its Host has no GPU.");
-  }
-  return views;
-}
-
 /** One View of the last completed Step's frame, for a client that projects and unprojects points. */
 export interface ViewInfo {
   readonly id: string;
@@ -154,6 +146,8 @@ export interface ViewInfo {
   readonly view: readonly number[];
   /** Clip from view, column-major. */
   readonly projection: readonly number[];
+  /** The View Mode it renders in. */
+  readonly mode: ViewMode;
 }
 
 const numbers = schema.array(schema.number());
@@ -170,7 +164,7 @@ const vector = (length: number): Schema<number[]> =>
 const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = inspectionMethod({
   id: "render.view_info",
   summary:
-    "Every View of the last completed Step's frame in the order they ran: its Camera, target and its size, Render Path, pixel viewport, and view and projection matrices.",
+    "Every View of the last completed Step's frame in the order they ran: its Camera, target and its size, Render Path, pixel viewport, view and projection matrices, and View Mode.",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
@@ -185,11 +179,13 @@ const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = 
         override: schema.boolean(),
         view: numbers,
         projection: numbers,
+        mode: schema.enum(...viewModes),
       }),
     ),
   }),
   handle(_, app) {
-    const { views, targets } = viewsOf(app);
+    const rendered = viewsOf(app);
+    const { views, targets } = rendered;
     const extracted = app.world.resource(ViewOverrideState)?.extracted ?? [];
     return {
       views: views.map((v) => ({
@@ -202,6 +198,7 @@ const viewInfo: InspectionMethod<Record<never, never>, { views: ViewInfo[] }> = 
         override: !extracted.includes(v),
         view: invert(fromAffine(v.transform)),
         projection: [...v.projection],
+        mode: viewModeOf(rendered, v.id),
       })),
     };
   },
