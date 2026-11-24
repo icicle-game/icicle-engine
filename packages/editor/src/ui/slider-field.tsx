@@ -20,6 +20,8 @@ export function SliderField(props: {
   min?: number | undefined;
   max?: number | undefined;
   disabled?: boolean | undefined;
+  /** What the slider's value reads as, such as a percentage. */
+  valueText?: ((value: number) => string) | undefined;
 }): JSX.Element {
   let range!: HTMLInputElement;
   let gesture: object | undefined;
@@ -39,6 +41,7 @@ export function SliderField(props: {
         class="icicle-range"
         type="range"
         aria-label={props.sliderLabel}
+        aria-valuetext={props.valueText?.(props.value)}
         min={props.slider.min}
         max={props.slider.max}
         step={props.integer ? 1 : (props.slider.step ?? "any")}
