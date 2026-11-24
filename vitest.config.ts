@@ -71,6 +71,7 @@ const config: ViteUserConfig = defineConfig({
             "**/*.gpu.test.ts",
             "**/*.browser.test.ts",
             "**/*.electron.test.ts",
+            "**/*.artifact.test.ts",
             "packages/editor/**",
           ],
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
@@ -168,6 +169,19 @@ const config: ViteUserConfig = defineConfig({
           hookTimeout: 60_000,
           // The Editor, its App Workers and the dev server share the CPU with whatever else the
           // machine runs: a rebuild or a Play App start that takes 2 s idle takes 10–15 s at load 80.
+          testTimeout: 60_000,
+          expect: { poll: { timeout: 30_000 } },
+        },
+      },
+      {
+        // The packaged Editor in dist/editor/, which `pnpm package:editor` builds first.
+        test: {
+          name: "artifact",
+          environment: "node",
+          include: ["packages/*/scripts/**/*.artifact.test.ts"],
+          setupFiles: ["packages/editor-electron/src/test/user-config.ts"],
+          fileParallelism: false,
+          hookTimeout: 60_000,
           testTimeout: 60_000,
           expect: { poll: { timeout: 30_000 } },
         },
