@@ -68,6 +68,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     ),
     clipboard: {} as never,
     focusedComponent: () => undefined,
+    focusedMaterial: () => undefined,
     report: vi.fn(),
     ...more,
   };

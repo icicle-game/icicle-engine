@@ -32,6 +32,7 @@ import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap, userKeymap } from "./keymap.ts";
 import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
+import { focusedMaterialEditor } from "./material-panel.tsx";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { namedLayouts } from "./named-layouts.ts";
 import { renderHidingOf } from "./render-hiding.ts";
@@ -352,6 +353,7 @@ export function startEditor(
     keyOverrides: keymap.overrides,
     clipboard,
     focusedComponent: () => focusedComponent(root.ownerDocument),
+    focusedMaterial: () => focusedMaterialEditor(root.ownerDocument),
     report,
   });
   const ui: CommandUi = { commands, mac };
@@ -375,6 +377,14 @@ export function startEditor(
     const error = (e: unknown) => report(e as Error);
     // Changes only when the Edit App's Session does, not with every other App's.
     const edit = createMemo(apps.edit);
+    /** Material edits are written by the Edit App and previewed in the Play App too. */
+    const materials = {
+      edit: apps.edit,
+      others: () => {
+        const shown = apps.session();
+        return shown && shown !== apps.edit() ? [shown] : [];
+      },
+    };
     const session = createMemo(apps.session);
     const shown = createMemo(() => apps.apps().find((a) => a.appId === apps.shown()));
     const play = createMemo(() => apps.apps().find((a) => a.appId === "play"));
@@ -699,7 +709,7 @@ export function startEditor(
       ),
       assets: () => (
         <Show when={session()} keyed>
-          {(s) => <AssetsPanel session={s} ui={ui} />}
+          {(s) => <AssetsPanel session={s} ui={ui} materials={materials} />}
         </Show>
       ),
       assetsActions: () => (

@@ -40,4 +40,9 @@ export const assets = {
   cancel: "Cancel",
   stopPlayToChange: "Stop Play to change files.",
   openSceneUndeletable: "The open Scene cannot be deleted.",
+  shadingModel: "Shading Model",
+  params: "Params",
+  renderState: "Render State",
+  switches: "Switches",
+  materialPreview: (p: { name: string }): string => `Preview of ${p.name}`,
 };

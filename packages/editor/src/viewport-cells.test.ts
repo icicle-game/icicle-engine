@@ -159,6 +159,7 @@ function commandsOn(cells: ReturnType<typeof viewportCells>, shown: "edit" | "pl
     ),
     clipboard: {} as never,
     focusedComponent: () => undefined,
+    focusedMaterial: () => undefined,
     report: vi.fn(),
   });
 }

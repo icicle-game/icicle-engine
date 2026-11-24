@@ -202,6 +202,7 @@ function header(listed: HostApp[]) {
     viewportSettings: settings,
     clipboard: {} as never,
     focusedComponent: () => undefined,
+    focusedMaterial: () => undefined,
     report: vi.fn(),
   });
   const ui: CommandUi = { commands, mac: false };
