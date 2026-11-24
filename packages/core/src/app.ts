@@ -7,7 +7,7 @@ import {
   createAssets,
 } from "./asset.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
-import { FramePacing } from "./driver.ts";
+import { FramePacing, RedrawRequest } from "./driver.ts";
 import {
   builtInExecutor,
   createScheduleRuns,
@@ -132,7 +132,13 @@ export interface App {
   start(): Promise<void>;
   /** Advances one frame by `dt` seconds. */
   step(dt: number): void;
-  /** Calls `listener` after every Step that completes from now on. */
+  /**
+   * Redraws without a Step: runs once the Systems an Edit Mode Step runs, startup aside, leaving
+   * Time, fixed update, Messages and the Step Profile alone. False, running nothing, before the
+   * first Step.
+   */
+  redraw(): boolean;
+  /** Calls `listener` after every Step or Redraw that completes from now on. */
   onStep(listener: () => void): void;
   /** Stops startup and disposes started Plugins in reverse order, then the Executor and Task Pool. */
   dispose(): Promise<void>;
@@ -154,7 +160,10 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
       if (previous) app.order(ScheduleKind, id, { after: [previous] });
     });
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
-    app.add(ResourceKind, FramePacing).add(ResourceKind, StepNumber);
+    app
+      .add(ResourceKind, FramePacing)
+      .add(ResourceKind, StepNumber)
+      .add(ResourceKind, RedrawRequest);
     app.add(ComponentKind, ChildOf).add(ComponentKind, SceneId);
     app.add(ResourceKind, AssetsResource).add(MessageKind, AssetEvent);
     app.add(AssetKindKind, SceneAssetKind);
@@ -323,8 +332,8 @@ export function createApp(options: AppOptions): App {
       )
     : undefined;
   let scheduleMs: Record<string, number> = {};
-  const run = (id: string, recording?: ScheduleRecording): void =>
-    runs.run(executor, id, recording);
+  const run = (id: string, recording?: ScheduleRecording, editOnly?: boolean): void =>
+    runs.run(executor, id, recording, editOnly);
 
   const stepListeners: (() => void)[] = [];
   const onStep = (listener: () => void): void => void stepListeners.push(listener);
@@ -336,6 +345,9 @@ export function createApp(options: AppOptions): App {
   let disposing: Promise<void> | undefined;
   let stepping = false;
   let ranStartup = false;
+  const assertNotStepping = () => {
+    if (stepping) throw new Error("A Step is already running; Systems cannot step their own App.");
+  };
 
   const assertStarting = () => {
     if (state === "disposed") throw new Error("The App was disposed during startup.");
@@ -433,8 +445,7 @@ export function createApp(options: AppOptions): App {
       }
     },
     step(dt) {
-      if (stepping)
-        throw new Error("A Step is already running; Systems cannot step their own App.");
+      assertNotStepping();
       if (state !== "started") throw new Error(`The App cannot step: it is ${state}, not started.`);
       if (!(Number.isFinite(dt) && dt >= 0)) {
         throw new RangeError(`dt must be a finite number of seconds >= 0, not ${dt}.`);
@@ -516,6 +527,24 @@ export function createApp(options: AppOptions): App {
         stepping = false;
       }
       for (const listener of stepListeners) listener();
+    },
+    redraw() {
+      assertNotStepping();
+      if (state !== "started" || !ranStartup) return false;
+      stepping = true;
+      // System milliseconds stay those of the last Step.
+      const stepSystemMs = systemMs;
+      systemMs = {};
+      try {
+        for (const { id } of schedules) {
+          if (id !== Startup && id !== FixedUpdate) run(id, undefined, true);
+        }
+      } finally {
+        systemMs = stepSystemMs;
+        stepping = false;
+      }
+      for (const listener of stepListeners) listener();
+      return true;
     },
     onStep,
     dispose,
