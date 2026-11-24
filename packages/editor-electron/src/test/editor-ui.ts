@@ -13,6 +13,8 @@ export interface EditorUi {
   menu(menu: string, item: string): Promise<void>;
   /** Runs an item of a tree row's context menu. */
   treeMenu(name: string, item: string): Promise<void>;
+  /** Picks a kind of Entity in the tree's type menu, by its name. */
+  filterTreeByType(kind: string): Promise<void>;
   /** The menu open now, of the menu bar or a context menu. */
   openMenu(): Locator;
   /** The tree's row of an Entity, by the name it shows. */
@@ -143,6 +145,10 @@ export function editorUi(page: Page): EditorUi {
     async treeMenu(name, item) {
       await ui.treeRow(name).click({ button: "right" });
       await menuItem(item).click();
+    },
+    async filterTreeByType(kind) {
+      await tree.getByRole("button", { name: enUS.tree.filterByType, exact: true }).click();
+      await ui.openMenu().getByRole("menuitem", { name: kind, exact: true }).click();
     },
     treeRow: (name) => tree.locator("[role=treeitem]", { hasText: new RegExp(`^${name}$`) }),
     treeEntity: (entity) => tree.locator(`[data-entity="${entity}"]`),

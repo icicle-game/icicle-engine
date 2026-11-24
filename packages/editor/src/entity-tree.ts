@@ -8,9 +8,10 @@ import {
 } from "@icicle-engine/core/protocol-client";
 import { state } from "./state.ts";
 
-/** One Entity of the tree: its Scene Id and parent, if it has them. */
+/** One Entity of the tree: its Scene Id and parent, if it has them, and its Components' names, sorted. */
 export interface TreeEntity extends EntityInfo {
   readonly parent?: number;
+  readonly components: readonly string[];
 }
 
 /** The last segment of the Scene Id, or `#<entity>` without one. */
@@ -40,14 +41,21 @@ const select = ["icicle.ChildOf"];
 const shown = (components: readonly string[]) =>
   components.includes("icicle.ChildOf") || components.includes("icicle.SceneId");
 
-const node = ({ entity, sceneId, components }: EntityInfo & { components: ComponentValues }) => {
+const node = (
+  { entity, sceneId, components }: EntityInfo & { components: ComponentValues },
+  names: readonly string[],
+): TreeEntity => {
   const parent = (components["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
   return {
     entity,
     ...(sceneId !== undefined && { sceneId }),
     ...(parent !== undefined && { parent }),
+    components: names,
   };
 };
+
+/** Sorted by code point, as `world.query` sorts its names. */
+const sorted = (names: Iterable<string>) => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
 /** The Entities of the World `client` inspects, kept in sync by the Change Feed reads it is given. */
 export function entityTree(client: InspectionClient): EntityTree {
@@ -62,7 +70,8 @@ export function entityTree(client: InspectionClient): EntityTree {
     try {
       const read = await client.call("world.get_components", { entity, components: select });
       // A despawn may have come in while the read was on its way.
-      if (entities.get().has(entity)) edit((next) => next.set(entity, node(read)));
+      const was = entities.get().get(entity);
+      if (was) edit((next) => next.set(entity, node(read, was.components)));
     } catch (e) {
       if (!(e instanceof IcicleError && e.kind === "icicle.no_entity")) throw e;
     }
@@ -83,23 +92,38 @@ export function entityTree(client: InspectionClient): EntityTree {
       const found = new Map<number, TreeEntity>();
       let cursor: string | undefined;
       do {
-        const page = await client.call("world.query", { with: [], select, cursor });
-        for (const e of page.entities) found.set(e.entity, node(e));
+        const page = await client.call("world.query", { with: [], select, cursor, names: true });
+        for (const e of page.entities) found.set(e.entity, node(e, e.names ?? []));
         cursor = page.next;
       } while (cursor !== undefined);
       entities.set(found);
     },
     async apply({ structural, changed }) {
       const stale = new Set<number>();
+      // Component names follow the structural changes alone, which hold every one only while the
+      // Editor's subscription to the Change Feed filters no Component out.
       edit((next) => {
         for (const { kind, entity, components } of structural) {
           if (kind === "despawn") {
             next.delete(entity);
             stale.delete(entity);
-          } else if (kind === "spawn") {
-            next.set(entity, { entity });
+            continue;
+          }
+          if (kind === "spawn") {
+            next.set(entity, { entity, components: sorted(components) });
             stale.add(entity);
-          } else if (shown(components)) stale.add(entity);
+            continue;
+          }
+          const was = next.get(entity);
+          if (was) {
+            const names = new Set(was.components);
+            for (const name of components) {
+              if (kind === "insert") names.add(name);
+              else names.delete(name);
+            }
+            next.set(entity, { ...was, components: sorted(names) });
+          }
+          if (shown(components)) stale.add(entity);
         }
       });
       for (const { entity, components } of changed) if (shown(components)) stale.add(entity);
