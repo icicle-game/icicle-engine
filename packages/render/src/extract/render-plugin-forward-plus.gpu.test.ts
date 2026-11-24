@@ -28,7 +28,7 @@ import { ToonPlugin } from "./toon-plugin.ts";
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a glowing PBR Material. */
 const square: BakedMesh = {
   bounds: new Float32Array([-1, -1, 0, 1, 1, 0]),
-  sections: [{ material: "icicle.material:grey.material.json", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:grey.imaterial", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -74,11 +74,11 @@ async function start(size = 8) {
     build(app) {
       const files = {
         "square.mesh": encodeBakedMesh(square),
-        "grey.material.json": JSON.stringify({
+        "grey.imaterial": JSON.stringify({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
         }),
-        "broken.material.json": JSON.stringify({ shadingModel: "acme.broken@1" }),
+        "broken.imaterial": JSON.stringify({ shadingModel: "acme.broken@1" }),
       };
       app
         .add(AssetSourceKind, memoryAssetSource("acme.files", files))
@@ -231,7 +231,7 @@ test("with no Camera, render.set_view_override renders a View of the default 3D 
 
 test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shading Model's pipeline failed", async () => {
   const { app, mesh, render, client } = await start();
-  const material = app.assets.load("icicle.material:broken.material.json");
+  const material = app.assets.load("icicle.material:broken.imaterial");
   app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   await render();
@@ -260,7 +260,7 @@ test("render.graph_snapshot counts each Draw Bucket's draws and says why a Shadi
 
 test("render.screenshot of a paused frame whose pipeline fails still returns, naming the pipeline and why it failed", async () => {
   const { app, mesh, render, client } = await start();
-  const material = app.assets.load("icicle.material:broken.material.json");
+  const material = app.assets.load("icicle.material:broken.imaterial");
   app.world.spawn([MeshRenderer, { mesh, material }], [Transform, { translation: [0.5, 0, -1] }]);
   app.world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);
   await render();
@@ -303,10 +303,10 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
         "ball.mesh": encodeBakedMesh({
           ...sphere,
           sections: [
-            { material: "icicle.material:inked.material.json", firstCluster: 0, clusterCount: 1 },
+            { material: "icicle.material:inked.imaterial", firstCluster: 0, clusterCount: 1 },
           ],
         }),
-        "inked.material.json": JSON.stringify({
+        "inked.imaterial": JSON.stringify({
           shadingModel: "icicle.toon@1",
           params: { outlineWidthMode: "screenCoordinates", outlineWidthFactor: 0.1 },
         }),

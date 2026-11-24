@@ -1,6 +1,7 @@
 /** The Page Bridge: the page main thread's side of every App Worker on the page, and their Host. */
 import {
   type AppMode,
+  type AssetManifest,
   createInspectionClient,
   type ExecutorAddress,
   type HostApp,
@@ -16,6 +17,7 @@ import {
   serveHost,
 } from "@icicle-engine/core";
 import { located } from "./errors.ts";
+import { fetchFile } from "./fetch-asset-source.ts";
 import { type FileRequest, toBase64 } from "./files.ts";
 
 export interface MountOptions {
@@ -91,7 +93,13 @@ const listeners = new Set<(message: string) => void>();
 /** Each canvas an App Worker has taken over, and the copy that later took its place on the page. */
 const replacedBy = new WeakMap<HTMLCanvasElement, HTMLCanvasElement | undefined>();
 let project:
-  | { readonly root: URL; readonly manifest: ProjectManifest; readonly options: ProjectOptions }
+  | {
+      readonly root: URL;
+      readonly manifest: ProjectManifest;
+      readonly options: ProjectOptions;
+      /** The Asset Manifest's files by Asset Path, when `icicle bake` baked the Project. */
+      readonly baked: AssetManifest["assets"] | undefined;
+    }
   | undefined;
 
 /** Vite's HMR channel to the dev server, where the Relay is; absent in production builds. */
@@ -225,7 +233,8 @@ export interface ProjectOptions {
 /**
  * Opens the Project the dev server serves: reads its Project Manifest, and makes this page its
  * Host, where `host.create_app` builds Apps from its Game module and a change to the Game's code
- * rebuilds its Edit Apps.
+ * rebuilds its Edit Apps. A Project with `baked/manifest.json`, as `icicle bake` writes it, loads
+ * its Assets from `baked/` instead of its asset root.
  */
 export async function openProject(options: ProjectOptions = {}): Promise<ProjectManifest> {
   const root = new URL(options.root ?? "/", location.href);
@@ -237,7 +246,11 @@ export async function openProject(options: ProjectOptions = {}): Promise<Project
     });
   }
   const manifest = projectManifestOf(await response.text());
-  project = { root, manifest, options };
+  const baked = await fetchFile(new URL("baked/manifest.json", root), "baked/manifest.json").then(
+    (bytes) => (JSON.parse(new TextDecoder().decode(bytes)) as AssetManifest).assets,
+    () => undefined,
+  );
+  project = { root, manifest, options, baked };
   announce();
   return manifest;
 }
@@ -285,7 +298,7 @@ async function startWorker(
     const offscreen = canvas?.transferControlToOffscreen();
     if (canvas) replacedBy.set(canvas, undefined);
     worker.postMessage(
-      { game: url, root, ...start, canvas: offscreen },
+      { game: url, root, ...start, ...(project?.baked && { baked: true }), canvas: offscreen },
       offscreen ? [offscreen] : [],
     );
   });
@@ -670,8 +683,17 @@ const noProject = () =>
     hint: "Call openProject on the page first.",
   });
 
+/** The file of a baked Project holding the file at `path`, both relative to the root. */
+function bakedFile(path: string): string {
+  if (!project?.baked) return path;
+  const assets = new URL(`${project.manifest.assets}/`, project.root).href;
+  const url = new URL(path, project.root).href;
+  const asset = url.startsWith(assets) ? decodeURIComponent(url.slice(assets.length)) : "";
+  return Object.hasOwn(project.baked, asset) ? `baked/${project.baked[asset]}` : path;
+}
+
 async function readScene(path: string, root: URL): Promise<unknown> {
-  const response = await fetch(new URL(path, root));
+  const response = await fetch(new URL(bakedFile(path), root));
   const fail = (why: string) =>
     new IcicleError("icicle.invalid_params", `Cannot read the Scene "${path}"${why}.`, {
       path: "scene",

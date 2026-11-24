@@ -63,21 +63,35 @@ export function rewriteRefs(
   text: string,
   moved: (file: string) => string | undefined,
 ): string | undefined {
+  return rewriteStrings(text, (s) => {
+    const ref = refParts(s);
+    const file = ref && moved(ref.file);
+    return ref && file !== undefined ? `${ref.kind}:${file}${ref.name}` : undefined;
+  });
+}
+
+/**
+ * The document with each string value that `to` maps replaced, as {@link rewriteRefs} replaces
+ * references; undefined when none changed.
+ */
+export function rewriteStrings(
+  text: string,
+  to: (s: string) => string | undefined,
+): string | undefined {
   const before = parseDocument(text);
   const found = new Set<string>();
   strings(before, found);
-  const to = new Map<string, string>();
+  const map = new Map<string, string>();
   for (const s of found) {
-    const ref = refParts(s);
-    const file = ref && moved(ref.file);
-    if (ref && file !== undefined) to.set(s, `${ref.kind}:${file}${ref.name}`);
+    const into = to(s);
+    if (into !== undefined && into !== s) map.set(s, into);
   }
-  if (to.size === 0) return undefined;
+  if (map.size === 0) return undefined;
   let after = text;
-  for (const [from, into] of to) {
+  for (const [from, into] of map) {
     for (const q of ['"', "'"]) after = after.split(`${q}${from}${q}`).join(`${q}${into}${q}`);
   }
-  const expected = JSON.stringify(mapStrings(before, to));
+  const expected = JSON.stringify(mapStrings(before, map));
   if (JSON.stringify(parseDocument(after)) !== expected) {
     throw new Error("replacing its references would change other values");
   }

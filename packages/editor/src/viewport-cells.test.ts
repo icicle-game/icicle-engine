@@ -150,6 +150,8 @@ function commandsOn(cells: ReturnType<typeof viewportCells>, shown: "edit" | "pl
     viewportSettings: viewportSettings(
       userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
     ),
+    clipboard: {} as never,
+    focusedComponent: () => undefined,
     report: vi.fn(),
   });
 }

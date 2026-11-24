@@ -19,8 +19,8 @@ function session(path: string, conflict: string) {
 }
 
 test("during Play the recovery prompt reverts the Edit App's World, and the undo conflict is the Play App's", async () => {
-  const edit = session("main.scene.json", "edit conflict");
-  const play = session("play.scene.json", "play conflict");
+  const edit = session("main.iscene", "edit conflict");
+  const play = session("play.iscene", "play conflict");
   const recovering = state(true);
   render(() => (
     <ScenePrompts apps={{ session: () => play.s, edit: () => edit.s }} recovering={recovering} />
@@ -29,7 +29,7 @@ test("during Play the recovery prompt reverts the Edit App's World, and the undo
   expect(screen.queryByText("edit conflict")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Revert to File" }));
-  await vi.waitFor(() => expect(edit.open).toHaveBeenCalledWith("main.scene.json"));
+  await vi.waitFor(() => expect(edit.open).toHaveBeenCalledWith("main.iscene"));
   expect(play.open).not.toHaveBeenCalled();
   flush();
   expect(recovering.get()).toBe(false);
