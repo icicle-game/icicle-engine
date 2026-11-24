@@ -10,7 +10,7 @@ import {
 } from "./animation.ts";
 import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
-import type { Entity, Tuple } from "./component.ts";
+import { type Entity, jsonSchema, type Tuple } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
@@ -294,6 +294,15 @@ test("a bone Look At turns each eye Joint by its own range maps, and the eyes' s
     [-forward(leftEye)[0]!, forward(leftEye)[1]!, -forward(leftEye)[2]!],
   );
   expect(app.world.get(root, Expressions)?.weights.slice(13, 17)).toEqual([0, 0, 0, 0]);
+});
+
+test("each Expression weight is from 0 to 1, edited with a slider", () => {
+  expect(jsonSchema(Expressions).properties).toMatchObject({
+    weights: {
+      items: { minimum: 0, maximum: 1, "x-icicle": { slider: { min: 0, max: 1 } } },
+      "x-icicle": { animatable: true },
+    },
+  });
 });
 
 test("an agent writes Expression weights and the Look At target with world.apply, reads the result with world.query, and asset.info lists the Expressions", async () => {

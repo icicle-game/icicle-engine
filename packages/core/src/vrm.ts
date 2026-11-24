@@ -10,6 +10,7 @@ import {
 import {
   animatable,
   array,
+  bounds,
   type Component,
   ComponentKind,
   component,
@@ -18,6 +19,7 @@ import {
   enumOf,
   type Field,
   f32,
+  slider,
   type Tuple,
   vec3f,
 } from "./component.ts";
@@ -300,7 +302,11 @@ export const VrmKind: AssetKind<Vrm> = {
 export const Expressions: Component<{ readonly weights: Field<Tuple<number, 128>> }> = component(
   "icicle.vrm.Expressions",
   1,
-  { weights: animatable(array(f32, MAX_EXPRESSIONS)) },
+  {
+    weights: animatable(
+      array(slider(bounds(f32, { min: 0, max: 1 }), { min: 0, max: 1 }), MAX_EXPRESSIONS),
+    ),
+  },
 );
 
 /** Makes its Entity the root of a VRM model: Expressions and Look At find its nodes in its subtree by Target Id. */

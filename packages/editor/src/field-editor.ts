@@ -2,7 +2,21 @@ import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client"
 
 /** How the inspector edits one field, read off the field's JSON Schema alone. */
 export type FieldEditor =
-  | { readonly kind: "number"; readonly integer: boolean }
+  /** `min` and `max` are its hard range; `slider` the range it is usually edited in, outside which values stay valid. */
+  | {
+      readonly kind: "number";
+      readonly integer: boolean;
+      readonly min?: number;
+      readonly max?: number;
+      readonly slider?: { readonly min: number; readonly max: number; readonly step?: number };
+    }
+  /** An RGB, or with `alpha` RGBA, color stored in `space`. */
+  | {
+      readonly kind: "color";
+      readonly alpha: boolean;
+      readonly space: "linear" | "srgb";
+      readonly premultiplied: boolean;
+    }
   | { readonly kind: "boolean" }
   | { readonly kind: "enum"; readonly options: readonly string[] }
   /** A fixed-length string holds up to `maxBytes` of UTF-8. */
@@ -24,12 +38,25 @@ export type FieldEditor =
 
 export function fieldEditor(schema: unknown): FieldEditor {
   const s = (schema ?? {}) as Record<string, unknown>;
-  const meta = (s["x-icicle"] ?? {}) as { maxBytes?: number; entity?: boolean };
+  const meta = (s["x-icicle"] ?? {}) as {
+    maxBytes?: number;
+    entity?: boolean;
+    slider?: { min: number; max: number; step?: number };
+    color?: { space: "linear" | "srgb"; premultiplied: boolean };
+  };
   if (meta.entity) return { kind: "entity" };
+  if (meta.color) return { kind: "color", alpha: s.minItems === 4, ...meta.color };
   if (Array.isArray(s.enum)) return { kind: "enum", options: s.enum as string[] };
   const types = Array.isArray(s.type) ? s.type : [s.type];
-  if (types.includes("number")) return { kind: "number", integer: false };
-  if (types.includes("integer")) return { kind: "number", integer: true };
+  if (types.includes("number") || types.includes("integer")) {
+    return {
+      kind: "number",
+      integer: !types.includes("number"),
+      ...(typeof s.minimum === "number" && { min: s.minimum }),
+      ...(typeof s.maximum === "number" && { max: s.maximum }),
+      ...(meta.slider && { slider: meta.slider }),
+    };
+  }
   if (types.includes("boolean")) return { kind: "boolean" };
   // An Asset field's pattern is `^<Asset Kind, regex-escaped>:`.
   const asset = typeof s.pattern === "string" && /^\^(.+):$/.exec(s.pattern)?.[1];
@@ -66,6 +93,8 @@ export function blank(editor: FieldEditor): JsonValue {
       return 0;
     case "boolean":
       return false;
+    case "color":
+      return editor.alpha ? [0, 0, 0, 1] : [0, 0, 0];
     case "enum":
       return editor.options[0] ?? null;
     case "string":

@@ -15,6 +15,8 @@ test("numbers, integers, booleans, enums and strings each get their own editor",
   expect(fieldEditor({ type: "integer", minimum: 0, maximum: 4294967295, default: 0 })).toEqual({
     kind: "number",
     integer: true,
+    min: 0,
+    max: 4294967295,
   });
   expect(fieldEditor({ type: "boolean", default: false })).toEqual({ kind: "boolean" });
   expect(fieldEditor({ enum: ["window", "image"], default: "window" })).toEqual({
@@ -23,6 +25,67 @@ test("numbers, integers, booleans, enums and strings each get their own editor",
   });
   const fixedString = { type: "string", maxLength: 64, "x-icicle": { maxBytes: 64 }, default: "" };
   expect(fieldEditor(fixedString)).toEqual({ kind: "string", nullable: false, maxBytes: 64 });
+});
+
+test("a number field carries its hard range and slider", () => {
+  const friction = {
+    type: "number",
+    minimum: 0,
+    default: 0.2,
+    "x-icicle": { slider: { min: 0, max: 1 } },
+  };
+  expect(fieldEditor(friction)).toEqual({
+    kind: "number",
+    integer: false,
+    min: 0,
+    slider: { min: 0, max: 1 },
+  });
+  const weights = {
+    type: "array",
+    items: {
+      type: "number",
+      minimum: 0,
+      maximum: 1,
+      "x-icicle": { slider: { min: 0, max: 1, step: 0.1 } },
+    },
+    minItems: 2,
+    maxItems: 2,
+    "x-icicle": { animatable: true },
+  };
+  expect(fieldEditor(weights)).toEqual({
+    kind: "array",
+    length: 2,
+    items: {
+      kind: "number",
+      integer: false,
+      min: 0,
+      max: 1,
+      slider: { min: 0, max: 1, step: 0.1 },
+    },
+  });
+});
+
+test("a color field is edited as a color, not as numbers; it starts black and opaque", () => {
+  const clearColor = {
+    type: "array",
+    items: { type: "number" },
+    minItems: 4,
+    maxItems: 4,
+    default: [0, 0, 0, 1],
+    "x-icicle": { color: { space: "linear", premultiplied: true } },
+  };
+  expect(fieldEditor(clearColor)).toEqual({
+    kind: "color",
+    alpha: true,
+    space: "linear",
+    premultiplied: true,
+  });
+  const rgb = { ...clearColor, minItems: 3, maxItems: 3 };
+  rgb["x-icicle"] = { color: { space: "srgb", premultiplied: false } };
+  const editor = fieldEditor(rgb);
+  expect(editor).toEqual({ kind: "color", alpha: false, space: "srgb", premultiplied: false });
+  expect(blank(editor)).toEqual([0, 0, 0]);
+  expect(blank(fieldEditor(clearColor))).toEqual([0, 0, 0, 1]);
 });
 
 test("an Asset field edits a reference to an Asset of the kind its pattern names", () => {
