@@ -320,7 +320,10 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
         await read(path);
       });
     },
-    changed(events) {
+    changed(all) {
+      // A rename changes no data; the reload asset.move queues with it follows.
+      type Took = AssetChange & { event: Exclude<AssetChange["event"], "renamed"> };
+      const events = all.filter((e): e is Took => e.event !== "renamed");
       for (const e of events) applied.set(e.ref, Math.max(applied.get(e.ref) ?? 0, e.generation));
       for (const check of [...waiting]) check();
       retryDraws();

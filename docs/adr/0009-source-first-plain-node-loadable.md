@@ -19,6 +19,6 @@ workspace 内各包的 `exports` 直接指向 `src/*.ts`，开发期没有构建
 
 ## Consequences
 
-- 外部项目从 `node_modules` 里消费 `.ts` 源码时，Node 会拒绝做 type stripping，所以外部使用必须等发布构建。仓库内的 examples 不受影响。
+- 外部项目从 `node_modules` 里消费 `.ts` 源码时，Node 会拒绝做 type stripping，所以从 npm 消费必须等发布构建；这是"外部使用必须等发布构建"仅剩的情形。Editor 打开的外部 Project 经自带引擎和解析器使用源码直出的包（ADR-0045）。仓库内的 examples 不受影响。
 - 只依赖 TypeScript JS API 的工具（例如 TypeDoc 0.28）在 TS 7 下用不了，不引入。
 - 唯一的例外是 `packages/editor`：它的 TSX 由 Solid 编译器编译，并可以 import Vite 原生处理的 `.css`，因为没有 Headless run 或 Task Pool Worker 会加载它（ADR-0034）。

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -261,6 +261,44 @@ test("a page lists the files under a directory of the Project root through the R
       error: expect.stringContaining("outside the Project root"),
     });
   }
+});
+
+async function move(from: string, to: string) {
+  const p = await page();
+  p.send("icicle:move", { id: 3, from, to });
+  return p.next("icicle:move");
+}
+
+test("a page moves a file under the Project root through the Relay, which removes the directories it leaves empty", async () => {
+  await write("assets/models/kit/a.png", "a");
+  await write("assets/models/b.png", "b");
+  expect(await move("assets/models/kit/a.png", "assets/chars/a.png")).toEqual({ id: 3 });
+  expect(await readFile(join(root, "assets/chars/a.png"), "utf8")).toBe("a");
+  expect(await list("assets")).toEqual({ id: 2, paths: ["chars/a.png", "models/b.png"] });
+  expect(await move("assets/models/b.png", "assets/chars/a.png")).toEqual({
+    id: 3,
+    error: '"assets/chars/a.png" already exists.',
+  });
+  expect(await move("assets/models/b.png", "assets/b.png")).toEqual({ id: 3 });
+  expect(await readdir(join(root, "assets"))).toEqual(["b.png", "chars"]);
+});
+
+test("a move from or to outside the Project root is refused and moves nothing", async () => {
+  await write("a.txt", "a");
+  await symlink(dir, join(root, "link"));
+  for (const [from, to] of [
+    ["a.txt", "../moved.txt"],
+    ["a.txt", "link/moved.txt"],
+    ["../outside.txt", "b.txt"],
+    ["link/outside.txt", "b.txt"],
+  ]) {
+    expect(await move(from as string, to as string)).toEqual({
+      id: 3,
+      error: expect.stringContaining("outside the Project root"),
+    });
+  }
+  expect(await readFile(join(root, "a.txt"), "utf8")).toBe("a");
+  expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
 });
 
 test("a write that would leave the Project root is refused and writes nothing", async () => {

@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -211,6 +221,15 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         }
       });
 
+      server.ws.on("icicle:move", async ({ id, from, to }: MoveRequest, page: PageClient) => {
+        try {
+          await moveInside(root, from, to);
+          page.send("icicle:move", { id });
+        } catch (e) {
+          page.send("icicle:move", { id, error: (e as Error).message });
+        }
+      });
+
       server.ws.on("icicle:list", async ({ id, dir }: ListRequest, page: PageClient) => {
         try {
           page.send("icicle:list", { id, paths: await listInside(root, dir) });
@@ -385,6 +404,13 @@ interface WriteRequest {
   readonly base64: string;
 }
 
+interface MoveRequest {
+  readonly id: number;
+  /** Both relative to the Project root. */
+  readonly from: string;
+  readonly to: string;
+}
+
 interface ListRequest {
   readonly id: number;
   /** Relative to the Project root; `""` is the root itself. */
@@ -429,8 +455,8 @@ const within = (root: string, path: string) => {
   return r !== ".." && !r.startsWith(`..${sep}`) && !isAbsolute(r);
 };
 
-/** Writes `path` (relative to `root`) unless it, or a symlink on the way, leads outside `root`. */
-async function writeInside(root: string, path: string, bytes: Uint8Array): Promise<void> {
+/** `path` (relative to `root`) resolved, unless it, or a symlink on the way, leads outside `root`. */
+async function inside(root: string, path: string): Promise<string> {
   const target = resolve(root, path);
   const outside = new Error(`"${path}" is outside the Project root.`);
   if (target === root || !within(root, target)) throw outside;
@@ -439,6 +465,34 @@ async function writeInside(root: string, path: string, bytes: Uint8Array): Promi
   while (!(await lstat(existing).catch(() => undefined))) existing = dirname(existing);
   const real = await realpath(existing).catch(() => undefined);
   if (real === undefined || !within(await realpath(root), real)) throw outside;
+  return target;
+}
+
+/**
+ * Moves the file `from` to `to` (both relative to `root`, which neither may leave), creating
+ * directories on the way and removing those it leaves empty; fails when `to` exists.
+ */
+async function moveInside(root: string, from: string, to: string): Promise<void> {
+  const [source, target] = [await inside(root, from), await inside(root, to)];
+  // shortcut: a file made at `to` between this check and the rename is replaced; link + unlink if that race matters.
+  if (await lstat(target).catch(() => undefined)) throw new Error(`"${to}" already exists.`);
+  await mkdir(dirname(target), { recursive: true });
+  await rename(source, target);
+  const top = resolve(root);
+  for (let d = dirname(source); d !== top && within(top, d); d = dirname(d)) {
+    if (
+      !(await rmdir(d).then(
+        () => true,
+        () => false,
+      ))
+    )
+      break;
+  }
+}
+
+/** Writes `path` (relative to `root`) unless it, or a symlink on the way, leads outside `root`. */
+async function writeInside(root: string, path: string, bytes: Uint8Array): Promise<void> {
+  const target = await inside(root, path);
   await mkdir(dirname(target), { recursive: true });
   // Whole or not at all, so writes of one file at once never mix: a temporary file, then renamed.
   const temp = `${target}.${randomUUID()}.tmp`;

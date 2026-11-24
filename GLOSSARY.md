@@ -426,6 +426,10 @@ _Avoid_: Frame capture, Graph dump, Debug view
 渲染侧最近 1 秒窗口帧的统计，包括完成帧率、请求帧率、在途帧数和整帧 GPU 时间。取决于机器，不进 World Hash，也不进 Graph Snapshot。
 _Avoid_: Perf counters（那是确定性计数）, Profile
 
+**GPU Frame Profile**:
+一个窗口帧的 GPU 计时：整帧 GPU 时间，开启逐 Pass 计时时还有每个 raster 和 compute Pass 的起点与耗时。按 Step Number 对应 Step Profile，比它晚到。取决于机器，不进 Graph Snapshot。
+_Avoid_: Frame Stats（那是 1 秒窗口的统计）, GPU trace（Trace 指空间查询）
+
 ### GPU-driven 渲染
 
 **Shading Model**:

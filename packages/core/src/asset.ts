@@ -79,6 +79,11 @@ export interface AssetSource {
   write?(path: string, bytes: Uint8Array): Promise<void>;
   /** Every file's path, relative to the prefix. */
   list?(): Promise<string[]>;
+  /**
+   * Moves a file, creating directories as needed and removing those it leaves empty; fails when
+   * `to` exists, and with NotFoundError when `from` does not.
+   */
+  move?(from: string, to: string): Promise<void>;
 }
 
 /** What an Asset Source's `read` rejects with for a file that does not exist; known by its name. */
@@ -252,6 +257,13 @@ export function memoryAssetSource(
     },
     write: async (path, bytes) => void held.set(path, bytes.slice()),
     list: async () => [...held.keys()],
+    move: async (from, to) => {
+      const file = held.get(from);
+      if (file === undefined) throw new NotFoundError(`No file "${from}".`);
+      if (held.has(to)) throw new Error(`"${to}" already exists.`);
+      held.delete(from);
+      held.set(to, file);
+    },
   };
 }
 
@@ -323,6 +335,15 @@ export interface AssetStore extends Assets {
   refs(): readonly string[];
   /** The Asset Paths of the source files under `prefix`, sorted. */
   list(prefix: string): Promise<string[]>;
+  /** Reads a file through the Asset Source that mounts it. */
+  read(path: string): Promise<Uint8Array>;
+  /** The Asset Source that mounts the file: the one of the longest matching prefix. */
+  mount(file: string): AssetSource | undefined;
+  /**
+   * Gives each Asset of the file `from`, its `#` names included, the reference of the file `to`,
+   * keeping its Handle and data, records it as renamed, and reloads it.
+   */
+  rename(from: string, to: string): void;
   /** Writes a source file through the Asset Source that mounts it; a RangeError when none can. */
   write(path: string, bytes: Uint8Array): Promise<void>;
   /** The enabled Importers. */
@@ -364,13 +385,17 @@ export interface AssetStore extends Assets {
   changes(since: number): { events: AssetChange[]; cursor: number };
 }
 
-/** A request that took effect: the request of `generation` made the Asset `ref` loaded, failed, reloaded or released. */
+/**
+ * A request that took effect: the request of `generation` made the Asset `ref` loaded, failed,
+ * reloaded or released; or the Asset was renamed to `ref` from `from`.
+ */
 export interface AssetChange {
   readonly ref: string;
   readonly handle: AssetHandle;
   readonly generation: number;
-  readonly event: AssetEventKind;
+  readonly event: AssetEventKind | "renamed";
   readonly error?: string;
+  readonly from?: string;
 }
 
 // shortcut: keeps only the newest 1k to 2k changes; a client further behind reads asset.info instead.
@@ -378,9 +403,9 @@ const CHANGES_KEPT = 1000;
 
 interface Entry {
   readonly handle: AssetHandle;
-  readonly ref: string;
+  ref: string;
   readonly kind: AssetKind;
-  readonly path: string;
+  path: string;
   state: AssetState;
   data: unknown;
   error: string | undefined;
@@ -407,7 +432,7 @@ interface Request {
 }
 
 /** The one of `claimants` claiming the file's longest ending. */
-function longestClaim<T extends { readonly extensions?: readonly string[] | undefined }>(
+export function longestClaim<T extends { readonly extensions?: readonly string[] | undefined }>(
   claimants: readonly T[],
   file: string,
 ): T | undefined {
@@ -715,6 +740,24 @@ export function createAssets(
       return lists
         .flatMap((paths, i) => paths.filter((p) => p.startsWith(prefix) && mount(p) === sources[i]))
         .sort();
+    },
+    read: readFile,
+    mount,
+    rename(from, to) {
+      for (const entry of entries) {
+        const [file, name] = entry.path.split("#") as [string, string?];
+        if (file !== from) continue;
+        const old = entry.ref;
+        entry.path = name === undefined ? to : `${to}#${name}`;
+        entry.ref = `${entry.kind.id}:${entry.path}`;
+        byRef.delete(old);
+        byRef.set(entry.ref, entry);
+        const { ref, handle, generation } = entry;
+        changes.push({ ref, handle, generation, event: "renamed", from: old });
+        // Imported data may hold its own path, like a model's Scene its Materials' references.
+        if (!entry.releasing && (entry.state !== "released" || entry.pending))
+          store.reload(entry.ref);
+      }
     },
     async write(path, bytes) {
       const source = mount(path);

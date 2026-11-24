@@ -476,9 +476,6 @@ importers:
       '@solidjs/vite-plugin':
         specifier: 'catalog:'
         version: 3.0.1(@solidjs/web@2.0.3(solid-js@2.0.3))(solid-js@2.0.3)(vite@8.3.8(@types/node@24.19.2))
-      electron:
-        specifier: 'catalog:'
-        version: 45.4.1
       vite:
         specifier: 'catalog:'
         version: 8.3.8(@types/node@24.19.2)
@@ -486,6 +483,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
+      electron:
+        specifier: 'catalog:'
+        version: 45.4.1
       fast-png:
         specifier: 'catalog:'
         version: 8.0.0

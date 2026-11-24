@@ -1,0 +1,77 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { expect, onTestFinished, test } from "vitest";
+import { launchEditor } from "./test/launch-editor.ts";
+import { testProject } from "./test/outside-project.ts";
+
+const run = promisify(execFile);
+const endpointFile = join(testProject, ".icicle", "endpoint.json");
+
+/** The pids of the Editor's dev server processes, by the main process's own count. */
+const serverPids = (editor: Awaited<ReturnType<typeof launchEditor>>["editor"]) =>
+  editor.evaluate(({ app }) =>
+    app
+      .getAppMetrics()
+      .filter((m) => m.name === "icicle-dev-server")
+      .map((m) => m.pid),
+  );
+
+test("the Editor serves the Project from a utility process of its own, and its Endpoint File goes when it closes", async () => {
+  await rm(join(testProject, ".icicle"), { recursive: true, force: true });
+  const { editor, base } = await launchEditor({ project: testProject, pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  const [pid, ...more] = await serverPids(editor);
+  expect(more).toEqual([]);
+  // The process listening on the dev server's port is that utility process, not a Node of its own.
+  const { stdout } = await run("ss", ["-ltnpH", `sport = :${new URL(base).port}`]);
+  expect(stdout).toContain(`pid=${pid},`);
+
+  // Written once the page has announced its Apps.
+  await expect.poll(() => existsSync(endpointFile), { timeout: 60_000 }).toBe(true);
+  await editor.close();
+  expect(existsSync(endpointFile)).toBe(false);
+});
+
+test("the main process turns on Vulkan, joined to the features Playwright gives, and Dawn's unrounded GPU timestamps", async () => {
+  const { editor } = await launchEditor();
+  onTestFinished(() => editor.close());
+  const [features = "", dawn] = await editor.evaluate(({ app }) => [
+    app.commandLine.getSwitchValue("enable-features"),
+    app.commandLine.getSwitchValue("disable-dawn-features"),
+  ]);
+  expect(features.split(",")).toContain("Vulkan");
+  expect(features.split(",").length).toBeGreaterThan(1);
+  expect(dawn).toBe("timestamp_quantization");
+});
+
+test("a directory that is no Project opens the start screen, which says so, and no dev server on it", async () => {
+  const empty = await mkdtemp(join(tmpdir(), "icicle-not-a-project-"));
+  onTestFinished(() => rm(empty, { recursive: true, force: true }));
+  const { editor, page, base } = await launchEditor({ project: empty });
+  onTestFinished(() => editor.close());
+
+  expect(page.url()).toBe(
+    `${base}/__icicle/editor/?start&error=not-a-project&path=${encodeURIComponent(empty)}`,
+  );
+  // The start screen's server serves an empty directory in the user's config directory.
+  expect(existsSync(join(process.env.ICICLE_CONFIG_DIR ?? "", "editor", "start"))).toBe(true);
+  expect(existsSync(join(empty, ".icicle"))).toBe(false);
+});
+
+test("when the Project's dev server exits unasked, the window goes back to the start screen and says so", async () => {
+  const { editor, page } = await launchEditor({ project: testProject });
+  onTestFinished(() => editor.close());
+  // The Endpoint File a killed server leaves.
+  onTestFinished(() => rm(join(testProject, ".icicle"), { recursive: true, force: true }));
+
+  const [pid] = await serverPids(editor);
+  process.kill(pid ?? 0, "SIGKILL");
+  await expect
+    .poll(() => page.url())
+    .toMatch(/\/__icicle\/editor\/\?start&error=server-exited&code=-?\d+$/);
+});

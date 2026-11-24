@@ -25,7 +25,9 @@
               "**/*.test.tsx",
               "**/*.config.ts",
               "**/test/**",
-              "**/scripts/**"
+              "**/scripts/**",
+              "**/electron-main.ts",
+              "**/preload.cjs"
             ]
           }
         }
