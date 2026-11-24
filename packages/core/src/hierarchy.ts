@@ -13,6 +13,6 @@ export const ChildOf: Component<{ readonly parent: Field<Entity> }> = component(
 
 /** The children of each parent, kept up to date on every structural change. */
 export interface Hierarchy {
-  /** In the order they were attached; none for an Entity that is not alive. */
+  /** In sibling order; none for an Entity that is not alive. */
   children(parent: Entity): readonly Entity[];
 }

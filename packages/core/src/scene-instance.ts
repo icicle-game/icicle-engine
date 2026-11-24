@@ -8,6 +8,7 @@ import {
   type JsonObject,
   u32,
 } from "./component.ts";
+import { ChildOf } from "./hierarchy.ts";
 import { isObject, loadScene, type Scene } from "./scene.ts";
 import { logger, readMessages, type System, system, world } from "./system.ts";
 import type { WorldData } from "./world.ts";
@@ -82,6 +83,14 @@ export const SpawnedScene: Component<{
 /** Each World's count of the subtrees it spawned. */
 const spawns = new WeakMap<WorldData, number>();
 
+/** Whether an ancestor of `e` is a Scene Instance of `scene`, which spawning would nest without end. */
+const insideSame = (w: WorldData, e: Entity, scene: number): boolean => {
+  for (let a = w.get(e, ChildOf)?.parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
+    if (w.get(a, SceneInstance)?.scene === scene) return true;
+  }
+  return false;
+};
+
 /**
  * Spawns each Scene Instance's subtree once its Scene is ready, and again when it refers to another
  * Scene or its Scene's data takes effect anew. A failed reload or a Release keeps the subtree.
@@ -112,6 +121,13 @@ export const spawnSceneInstances: System = system(
       const spawn = ready ? (spawns.get(data) ?? 0) + 1 : 0;
       data.insert(e, SpawnedScene, { scene, spawn });
       if (!ready) continue;
+      if (insideSame(data, e, scene)) {
+        data.insert(e, SpawnedScene, { scene, spawn: 0 });
+        log.error(
+          `Scene Instance ${e} cannot spawn ${assets?.info(scene).ref}: it is inside an instance of the same Scene.`,
+        );
+        continue;
+      }
       spawns.set(data, spawn);
       try {
         loadScene(data, assets?.get(scene) as Scene, "additive", e);

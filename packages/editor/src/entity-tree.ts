@@ -150,6 +150,7 @@ export function entityTree(
             stale.add(entity);
             continue;
           }
+          if (kind === "reorder") continue;
           const was = next.get(entity);
           if (was) {
             const names = new Set(was.components);

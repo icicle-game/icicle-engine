@@ -833,7 +833,7 @@ const worldChanges: InspectionMethod<Params<"world.changes">, Result<"world.chan
     cursor: schema.string(),
     structural: schema.array(
       schema.object({
-        kind: schema.enum("spawn", "despawn", "insert", "remove"),
+        kind: schema.enum("spawn", "despawn", "insert", "remove", "reorder"),
         entity: schema.integer(),
         sceneId: schema.optional(schema.string()),
         components: names,

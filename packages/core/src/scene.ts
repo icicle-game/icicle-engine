@@ -76,24 +76,32 @@ function coverage(registry: Registry) {
   };
 }
 
-/** The Entities the World Hash and Scenes cover, ascending. */
-function covered(world: WorldData): Entity[] {
-  const all: Entity[] = [];
-  const instances = new Set<Entity>();
-  for (const archetype of world.archetypes) {
-    const instance = archetype.components.some((c) => c.sceneInstance);
-    for (const chunk of archetype.chunks) {
-      const rows = chunk.entities.subarray(0, chunk.length);
-      all.push(...rows);
-      if (instance) for (const e of rows) instances.add(e);
+/**
+ * The Entities the World Hash and Scenes cover, in Hierarchy pre-order: each root in root order,
+ * then its subtree, children in sibling order; a Scene Instance's subtree is left out. `ranks[i]`
+ * is the place of `entities[i]` among its siblings, or among the roots.
+ */
+function covered(world: WorldData): { entities: Entity[]; ranks: number[] } {
+  const entities: Entity[] = [];
+  const ranks: number[] = [];
+  // A stack of sibling lists and the next place in each, so a deep Hierarchy cannot overflow.
+  const stack: [readonly Entity[], number][] = [[world.roots(), 0]];
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1] as [readonly Entity[], number];
+    const [siblings, rank] = top;
+    if (rank === siblings.length) {
+      stack.pop();
+      continue;
+    }
+    top[1]++;
+    const e = siblings[rank] as Entity;
+    entities.push(e);
+    ranks.push(rank);
+    if (!world.locate(e)[0].components.some((c) => c.sceneInstance)) {
+      stack.push([world.children(e), 0]);
     }
   }
-  const parentOf = (e: Entity) => (world.get(e, ChildOf) as { parent: Entity } | undefined)?.parent;
-  const inInstance = (e: Entity): boolean => {
-    for (let p = parentOf(e); p !== undefined; p = parentOf(p)) if (instances.has(p)) return true;
-    return false;
-  };
-  return all.filter((e) => instances.size === 0 || !inInstance(e)).sort((a, b) => a - b);
+  return { entities, ranks };
 }
 
 const zeroWords = (bytes: number): Words => {
@@ -309,12 +317,12 @@ function canonicalOrder(
 /** The covered Entities with their words and Entity leaves, and the canonical order of them. */
 function canonical(w: WorldData) {
   const { components, resources, uncovered } = coverage(w.registry);
-  const entities = covered(w);
+  const { entities, ranks } = covered(w);
   const index = new Map(entities.map((e, i) => [e, i]));
   const out = wordWriter(w);
   // Each Entity's words, its Entity leaves zero; what those leaves refer to goes in `targets`.
   const targets: number[][] = [];
-  const records = entities.map((e) => {
+  const records = entities.map((e, i) => {
     const [archetype] = w.locate(e);
     const own = components.filter((c) => archetype.has(c));
     const to: number[] = [];
@@ -328,6 +336,8 @@ function canonical(w: WorldData) {
       out.number(components.indexOf(c));
       out.value(c, w.get(e, c as never), ref);
     }
+    // Last, so Entities still order by their Components first.
+    out.number(ranks[i] as number);
     targets.push(to);
     return out.since(from);
   });
@@ -337,9 +347,9 @@ function canonical(w: WorldData) {
 }
 
 /**
- * A canonical hash of the World's state. It depends only on content, never on how Entities were
- * allocated: Entities count in an order of their content, and each Entity leaf by the position
- * of the Entity it refers to.
+ * A canonical hash of the World's state. It depends only on content, Hierarchy order included,
+ * never on how Entities were allocated: Entities count in an order of their content and their
+ * place among their siblings, and each Entity leaf by the position of the Entity it refers to.
  */
 export function worldHash(world: World): WorldHash {
   const w = world as WorldData;
@@ -467,10 +477,10 @@ const requiredBy = (c: AnyComponent, into = new Set<AnyComponent>()): Set<AnyCom
 export function saveScene(world: World): { scene: Scene; uncovered: readonly string[] } {
   const w = world as WorldData;
   const { components, resources, uncovered } = coverage(w.registry);
-  const entities = covered(w);
-  const ranks = new Map(entities.map((e, i) => [e, i]));
+  const { entities } = covered(w);
+  const positions = new Map(entities.map((e, i) => [e, i]));
   const idOf = (e: Entity): string | null => {
-    const rank = ranks.get(e);
+    const rank = positions.get(e);
     if (rank === undefined) return null;
     return w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : `~${rank}`;
   };
