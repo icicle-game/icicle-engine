@@ -33,7 +33,7 @@ import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
 import type { Timeline } from "./timeline.ts";
-import { derived } from "./tree-drop.ts";
+import { derived, type Move, moveOps } from "./tree-drop.ts";
 import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 import { type SnapKind, snapPresets, type ViewportSettings } from "./viewport-settings.ts";
@@ -88,6 +88,10 @@ export const commandIds = [
   "entity.spawn",
   "entity.duplicate",
   "entity.despawn",
+  "entity.moveUp",
+  "entity.moveDown",
+  "entity.indent",
+  "entity.outdent",
   "inspector.copyComponents",
   "inspector.pasteComponents",
   "palette.open",
@@ -374,6 +378,34 @@ export const viewModeMenu: readonly MenuItemId[] = [
   "view.mode.instances",
 ];
 
+/** The commands moving the Selection in the tree, keyed as VS Code moves lines and Godot nodes. */
+const moves: readonly {
+  how: Move;
+  id: CommandId;
+  key: string;
+  title: (msg: Messages) => string;
+}[] = [
+  { how: "up", id: "entity.moveUp", key: "Alt+ArrowUp", title: (msg) => msg.commands.entityMoveUp },
+  {
+    how: "down",
+    id: "entity.moveDown",
+    key: "Alt+ArrowDown",
+    title: (msg) => msg.commands.entityMoveDown,
+  },
+  {
+    how: "indent",
+    id: "entity.indent",
+    key: "Alt+ArrowRight",
+    title: (msg) => msg.commands.entityIndent,
+  },
+  {
+    how: "outdent",
+    id: "entity.outdent",
+    key: "Alt+ArrowLeft",
+    title: (msg) => msg.commands.entityOutdent,
+  },
+];
+
 /** The context menu of a row of the Entity tree, which selects its Entity first. */
 export const treeRowMenu: readonly MenuItemId[] = [
   "view.focusSelection",
@@ -382,6 +414,11 @@ export const treeRowMenu: readonly MenuItemId[] = [
   "-",
   "entity.duplicate",
   "entity.despawn",
+  "-",
+  "entity.moveUp",
+  "entity.moveDown",
+  "entity.indent",
+  "entity.outdent",
 ];
 /** The context menu of the Entity tree outside its rows. */
 export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
@@ -552,6 +589,22 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     radio: true,
     run: () => ctx.theme.choose(theme),
   });
+  /** The ops moving the Selection of the Session shown by `how`; none when nothing moves. */
+  const moveOpsOf = (how: Move) => {
+    const s = apps.session();
+    return s && moveOps(how, s.inspect.selection(), s.tree.entities(), s.tree.order());
+  };
+  const moveSelection = ({ how, id, key, title }: (typeof moves)[number]): EditorCommand => ({
+    id,
+    title,
+    keys: [key],
+    scope: ["tree"],
+    enabled: () => moveOpsOf(how) !== undefined,
+    run: shown(async ({ undo }) => {
+      const ops = moveOpsOf(how);
+      if (ops) await undo.apply(ops);
+    }),
+  });
 
   const { language } = ctx;
   const preference = state(language?.preference ?? "system");
@@ -672,6 +725,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
           await undo.apply(roots.map((e) => ({ op: "despawn", entity: entityRef(e) })));
       }),
     },
+    ...moves.map(moveSelection),
     // Only in the inspector, so Mod+C and Mod+V copy and paste text everywhere else.
     {
       id: "inspector.copyComponents",

@@ -12,12 +12,14 @@ export interface DroppedAsset {
 /**
  * What is being dragged inside the Editor, for drop targets to judge during dragover, when the
  * browser hides what a drag carries; the Editor's windows share it. `asset` is none for a file
- * that drops nothing.
+ * that drops nothing; `entities` are the rows dragged in the Entity tree, by number.
  */
-export type Dragged = {
-  readonly kind: "asset";
-  readonly path: string;
-  readonly asset: Promise<DroppedAsset | undefined>;
-};
+export type Dragged =
+  | {
+      readonly kind: "asset";
+      readonly path: string;
+      readonly asset: Promise<DroppedAsset | undefined>;
+    }
+  | { readonly kind: "entities"; readonly entities: readonly number[] };
 
 export const dragged: State<Dragged | undefined> = state(undefined);

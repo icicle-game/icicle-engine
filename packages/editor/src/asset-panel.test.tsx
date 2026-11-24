@@ -9,6 +9,12 @@ import { dragged } from "./drag.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 
+/** The Asset dragged, while one is. */
+const draggedAsset = () => {
+  const drag = dragged.get();
+  return drag?.kind === "asset" ? drag : undefined;
+};
+
 const png: ImporterInfo = {
   id: "icicle.png",
   version: 1,
@@ -327,8 +333,8 @@ test("a file row dragged shares what it drops until the drag ends: a model its S
   await showPanel(session(projectPaths, { [crate.path]: crate, [tri.path]: tri }));
   const row = document.querySelector('[data-path="models/tri.glb"] > button') as HTMLElement;
   fireEvent.dragStart(row);
-  expect(dragged.get()?.path).toBe("models/tri.glb");
-  expect(await dragged.get()?.asset).toEqual({
+  expect(draggedAsset()?.path).toBe("models/tri.glb");
+  expect(await draggedAsset()?.asset).toEqual({
     ref: "icicle.scene:models/tri.glb#scene",
     kind: "icicle.scene",
     name: "tri",
@@ -340,7 +346,7 @@ test("a file row dragged shares what it drops until the drag ends: a model its S
   await settle();
   const frame = document.querySelector('[data-asset="sprites/crate.png#frame/left"] > button');
   fireEvent.dragStart(frame as HTMLElement);
-  expect(await dragged.get()?.asset).toEqual({
+  expect(await draggedAsset()?.asset).toEqual({
     ref: "icicle.sprite:sprites/crate.png#frame/left",
     kind: "icicle.sprite",
     name: "left",
