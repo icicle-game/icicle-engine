@@ -19,6 +19,7 @@ export { default as Crosshair } from "@lucide/solid/icons/crosshair";
 export { default as Ellipsis } from "@lucide/solid/icons/ellipsis";
 export { default as File } from "@lucide/solid/icons/file";
 export { default as Folder } from "@lucide/solid/icons/folder";
+export { default as Gauge } from "@lucide/solid/icons/gauge";
 export { default as Image } from "@lucide/solid/icons/image";
 export { default as Info } from "@lucide/solid/icons/info";
 export { default as LayoutGrid } from "@lucide/solid/icons/layout-grid";

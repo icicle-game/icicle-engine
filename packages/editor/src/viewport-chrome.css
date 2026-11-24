@@ -77,3 +77,26 @@
   display: block;
   overflow: auto;
 }
+.icicle-viewport-stats {
+  position: absolute;
+  top: var(--space-8);
+  right: var(--space-8);
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: var(--space-8);
+  margin: 0;
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-control);
+  background: var(--scrim);
+  color: var(--text-primary);
+  font: var(--font-xs) / var(--line-xs) var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.icicle-viewport-stats dt,
+.icicle-viewport-stats-muted {
+  color: var(--text-muted);
+}
+.icicle-viewport-stats dd {
+  margin: 0;
+  text-align: right;
+}

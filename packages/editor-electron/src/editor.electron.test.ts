@@ -1233,6 +1233,43 @@ test("Pause, then Step: one Step advances the Play App by one frame", async () =
   await untilStopped();
 });
 
+test("the viewport's statistics show render.frame_stats of the App shown, through Play, and stop asking once off", async () => {
+  /** The Apps the Editor has asked for Frame Stats, one entry per call. */
+  const asked = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { icicleEditorCalls: { appId?: string; method: string }[] }
+      ).icicleEditorCalls.flatMap(({ appId, method }) =>
+        method === "render.frame_stats" ? [appId] : [],
+      ),
+    );
+  /** A row's first number; NaN for a dash. */
+  const number = async (label: string) =>
+    Number.parseFloat((await ui.stat(label).textContent())?.replaceAll(",", "") ?? "");
+  const before = (await asked()).length;
+  await ui.menu(enUS.shell.menuView, enUS.commands.viewStats);
+  await expect.poll(() => number("FPS"), { timeout: 5000 }).toBeGreaterThan(0);
+  expect((await asked()).slice(before)).toContain("edit");
+  const { gpuUnavailable } = (await relayCall(editRpc, "render.frame_stats")) as {
+    gpuUnavailable?: string;
+  };
+  if (gpuUnavailable === "unsupported") expect(await ui.stat("GPU").textContent()).toBe("—");
+  else await expect.poll(() => ui.stat("GPU").textContent()).toMatch(/ms$/);
+  await expect.poll(() => number("Entities")).toBeGreaterThan(0);
+
+  await ui.command("Run").click();
+  await expect.poll(async () => (await asked()).slice(before)).toContain("play");
+  expect(await ui.stats().isVisible()).toBe(true);
+  await ui.command("Stop").click();
+  await untilStopped();
+
+  await ui.menu(enUS.shell.menuView, enUS.commands.viewStats);
+  await expect.poll(() => ui.stats().count()).toBe(0);
+  const off = (await asked()).length;
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect((await asked()).length).toBe(off);
+});
+
 test("during Play the viewport has a frame in the Play color, solid while running and dashed while paused, and a badge saying which; Stop brings back Edit", async () => {
   const play = "rgb(183, 140, 255)";
   await ui.command("Run").click();
