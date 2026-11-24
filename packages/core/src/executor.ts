@@ -365,7 +365,7 @@ class Schedule implements ScheduleRun {
     if ((this.base % CLAMP_EVERY) + this.all.length + 1 >= CLAMP_EVERY) {
       clampTicks(this.world, (this.base + 1) >>> 0);
     }
-    // Ticks stay by position in the full list; a skipped System keeps its last run's tick.
+    // Ticks go by position among every System Run, so a Redraw's runs get the ticks a Step's would.
     this.systems = this.editOnly ? this.edit : this.all;
     this.all.forEach((r, i) => {
       r.tick = (this.base + i + 1) >>> 0;
