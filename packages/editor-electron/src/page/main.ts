@@ -25,6 +25,7 @@ const shell = (window as { icicleShell?: { pickScene: PickScene; toggleDevTools(
   .icicleShell;
 // Kept with the Project, on this machine, like the Editor's other files under `.icicle/`.
 const layoutFile = ".icicle/editor/layout.json";
+const userFile = (name: string) => new URL(`/__icicle/editor/user/${name}`, location.origin);
 viewport = startEditor(document.body, {
   connect: calls ? logCalls(connect, calls) : connect,
   layout: {
@@ -35,6 +36,20 @@ viewport = startEditor(document.body, {
       return response.ok && !html ? response.text() : undefined;
     },
     save: (text) => writeProjectFile(layoutFile, text),
+  },
+  // The dev server keeps them in the user's config directory.
+  userFiles: {
+    async load(name) {
+      const response = await fetch(userFile(name), { cache: "no-store" });
+      if (response.status === 404) return undefined;
+      // A file there but not read must not be taken for none, and written over.
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      return response.text();
+    },
+    async save(name, text) {
+      const response = await fetch(userFile(name), { method: "PUT", body: text });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    },
   },
   pickScene: shell?.pickScene,
   toggleDevTools: shell?.toggleDevTools,
