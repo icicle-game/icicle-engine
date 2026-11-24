@@ -268,6 +268,8 @@ export {
   SceneId,
   saveScene,
   sceneSchema,
+  sceneText,
+  sceneValueSchema,
   shortestF32,
   type WorldHash,
   worldDetail,

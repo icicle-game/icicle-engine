@@ -722,7 +722,7 @@ test("rpc.discover describes the asset methods", async () => {
             "const": null,
           },
         },
-        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path.",
+        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },

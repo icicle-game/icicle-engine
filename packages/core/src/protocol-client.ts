@@ -373,7 +373,11 @@ export interface InspectionMethods {
     result: { refs: string[] };
   };
   "asset.write": {
-    /** A file's Asset Path, and its contents: JSON, written indented, or base64 bytes. */
+    /**
+     * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
+     * authors, such as a `.iscene` or `.imaterial`, is written as that kind's canonical text,
+     * unchecked; other JSON is written indented.
+     */
     params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };
     result: null;
   };

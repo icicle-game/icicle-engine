@@ -58,6 +58,8 @@ export interface AssetKind<T = unknown> {
   inline?(data: T, registry: Registry): JsonObject;
   /** File endings of this kind's authored files, like [".iscene"]; such a file is an Asset of this kind. */
   readonly extensions?: readonly string[];
+  /** The canonical authored file of its JSON form: the shape `decode` reads as JSON. */
+  author?(json: JsonValue, registry: Registry): Uint8Array;
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
@@ -183,7 +185,7 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function asset(kind: string): Field<AssetHandle> {
   return {
     ...u32,
-    json: { type: ["string", "null"], pattern: `^${escapeRegExp(kind)}:` },
+    json: { type: ["string", "null"], pattern: `^(${escapeRegExp(kind)}:|$)` },
     asset: kind,
   };
 }

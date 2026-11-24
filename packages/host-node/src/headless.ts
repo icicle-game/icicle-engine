@@ -21,6 +21,7 @@ import {
   loadScene,
   type PluginRef,
   type ProjectManifest,
+  parseDocument,
   parseProjectManifest,
   projectManifestFile,
   type RunScript,
@@ -29,6 +30,7 @@ import {
   SceneError,
   type StepOutcome,
   saveScene,
+  sceneText,
   serveInspection,
   Time,
   type WorldDifference,
@@ -184,10 +186,14 @@ export function toRunError(e: unknown): RunError {
   return JSON.parse(JSON.stringify({ code, kind, message, hint, path, candidates, details }));
 }
 
-async function readJson<T>(source: T | string, what: string): Promise<T> {
+async function readJson<T>(
+  source: T | string,
+  what: string,
+  parse: (text: string) => unknown = JSON.parse,
+): Promise<T> {
   if (typeof source !== "string") return source;
   try {
-    return JSON.parse(await readFile(source, "utf8"));
+    return parse(await readFile(source, "utf8")) as T;
   } catch (e) {
     throw new IcicleError(
       "icicle.invalid_input",
@@ -277,7 +283,7 @@ export async function startApp(
     root,
   } = await projectInputs(inputs);
   const plugin = await loadGame(game);
-  const loaded = scene && (await readJson(scene, "Scene"));
+  const loaded = scene && (await readJson(scene, "Scene", parseDocument));
   // Task Pool Workers import the roots again, so the Parallel Executor and a third-party one, which
   // may take the Task Pool, get them by address. The Game is addressed only then, so `auto` keeps a
   // Headless run on the App Thread.
@@ -405,7 +411,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     }
     if (options.save) {
       await mkdir(dirname(options.save), { recursive: true });
-      const text = `${JSON.stringify(saveScene(app.world).scene, null, 2)}\n`;
+      const text = sceneText(saveScene(app.world).scene, app.registry);
       await writeWhole(options.save, new TextEncoder().encode(text));
     }
   } catch (e) {
