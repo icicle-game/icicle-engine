@@ -247,7 +247,10 @@ test.each([false, true])("the default chords leave text editing alone (macOS: %s
     for (const chord of commands.chords(c.id)) {
       // The timeline's transport keys are its own while it has the focus, as in a media player.
       if (c.id.startsWith("timeline.") && String(c.scope) === "timeline") continue;
-      expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
+      // F2 edits the focused row's name, as in file managers: renaming is what the asset panel binds.
+      if (!(c.id === "assets.rename" && chord === "F2")) {
+        expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
+      }
       if (c.scope !== "global") continue;
       expect(chord, c.id).toMatch(/^(?:(?:Mod|Ctrl|Alt)\+.*|F(?:[1-9]|1[0-2]))$/);
       expect(textEditing(mac), `${c.id} ${chord}`).not.toContain(chord);

@@ -1,14 +1,25 @@
-import type { InspectionClient, JsonObject } from "@icicle-engine/core/protocol-client";
+import {
+  IcicleError,
+  type InspectionClient,
+  type InspectionMethods,
+  type JsonObject,
+} from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Session } from "./app-sessions.ts";
 import { type AssetFile, assetBrowser, assetPathType, type ImporterInfo } from "./asset-browser.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { PanelWindow } from "./dock.tsx";
 import { dragged } from "./drag.ts";
+import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { mergePatch } from "./field-editor.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
+import { attachKeymap } from "./keymap.ts";
+import type { CommandUi } from "./menu.tsx";
+import type { SceneFile } from "./scene-file.ts";
+import { state } from "./state.ts";
 
 /** The Asset dragged, while one is. */
 const draggedAsset = () => {
@@ -149,58 +160,147 @@ async function settle() {
   flush();
 }
 
-/** The methods and params of the calls a fake App was sent. */
-type Calls = [string, unknown][];
+/** The calls a fake App was sent that change files. */
+type Calls = { method: string; params: unknown }[];
+
+/** What a deletion of `path` lists, by path, as asset.delete answers it. */
+type Deletions = Record<string, Omit<InspectionMethods["asset.delete"]["result"], "reloaded">>;
 
 /**
- * A fake App whose asset root holds `paths`, reading `files` of them; asset.configure changes
- * them. Its calls go to `calls`.
+ * A fake App whose asset root holds `paths`, reading `files` of them; its file changes change
+ * `paths`, asset.configure changes `files`, and `calls` lists the calls that change files.
  */
-function fakeApp(paths: readonly string[], files: Record<string, AssetFile>, calls: Calls) {
+function fakeApp(
+  paths: string[],
+  files: Record<string, AssetFile>,
+  calls: Calls,
+  deletions: Deletions = {},
+) {
+  type Params = { path: string; from: string; to: string; dryRun?: true; patch?: JsonObject };
   return {
-    async call(method: string, params?: { path: string; patch?: JsonObject }) {
-      calls.push([method, params]);
+    async call(method: string, p: Params = {} as Params) {
       switch (method) {
         case "asset.list":
-          return { paths };
+          return { paths: [...paths].sort() };
         case "asset.importers":
           return { importers: [png, gltf, sheet] };
+        case "asset.kinds":
+          return {
+            kinds: [
+              { id: "icicle.scene", extensions: [".iscene"] },
+              { id: "icicle.material", extensions: [".imaterial"] },
+            ],
+          };
         case "registry.report":
           return { entries: [] };
         case "app.info":
           return { instance: "build-1" };
         case "asset.file":
-          return files[params?.path ?? ""] ?? { path: params?.path, assets: [] };
+          return files[p.path ?? ""] ?? { path: p.path, assets: [] };
+        case "render.shading_models":
+          return { models: [], default: "icicle.pbr@2" };
+      }
+      calls.push({ method, params: p });
+      switch (method) {
         case "asset.configure": {
-          const file = files[params?.path ?? ""] as AssetFile;
-          const settings = mergePatch(file.settings ?? {}, params?.patch ?? {});
+          const file = files[p.path] as AssetFile;
+          const settings = mergePatch(file.settings ?? {}, p.patch ?? {});
           files[file.path] = { ...file, settings };
           return { settings, reloaded: [] };
+        }
+        case "asset.write":
+          if (paths.includes(p.path)) throw new IcicleError("icicle.invalid_params", "exists");
+          paths.push(p.path);
+          return { reloaded: [] };
+        case "asset.read":
+          return { json: { shadingModel: "icicle.unlit@1" } };
+        case "asset.move": {
+          const moved = paths
+            .filter((x) => x === p.from || x.startsWith(`${p.from}/`))
+            .map((x) => ({ from: x, to: p.to + x.slice(p.from.length) }));
+          for (const { from, to } of moved) paths.splice(paths.indexOf(from), 1, to);
+          return { moved, rewritten: [], project: false, mentions: [] };
+        }
+        case "asset.delete": {
+          const listed = deletions[p.path] ?? { deleted: [p.path], broken: [], mentions: [] };
+          if (!p.dryRun) {
+            const kept = paths.filter((x) => !listed.deleted.includes(x));
+            paths.splice(0, paths.length, ...kept);
+          }
+          return { ...listed, reloaded: [] };
         }
       }
       throw new Error(`No ${method} in this test.`);
     },
-  } as InspectionClient;
+  } as unknown as InspectionClient;
 }
 
 /**
- * A browser of an App whose asset root holds `paths`, reading `files` of them, with the calls it
- * sends; given `edit`, the calls of an Edit App beside it, which writes files.
+ * A browser of an App whose asset root holds `paths`, reading `files` of them; its file changes
+ * change `paths`, and `calls` lists the calls that change files. Given `edit`, the calls of an
+ * Edit App beside it, which writes files.
  */
 function session(
   paths = projectPaths,
   files: Record<string, AssetFile> = { [crate.path]: crate },
+  deletions: Deletions = {},
   edit?: Calls,
 ) {
+  // Its own copy: file changes change it.
+  const listedPaths = [...paths];
   const calls: Calls = [];
-  const writer = edit && fakeApp(paths, { ...files }, edit);
-  const client = fakeApp(paths, { ...files }, calls);
+  const writer = edit && fakeApp(listedPaths, { ...files }, edit);
+  const client = fakeApp(listedPaths, { ...files }, calls, deletions);
   const assets = assetBrowser(client, writer && (() => writer));
-  return { client, assets, subscribe: async () => () => {}, report: vi.fn(), calls };
+  /** The listener of each subscription by method. */
+  const listeners = new Map<string, (result: unknown) => void>();
+  const scene = {
+    path: (): string | undefined => "scenes/main.iscene",
+    unsaved: () => false,
+    moved: vi.fn(async () => {}),
+  } as unknown as SceneFile;
+  return {
+    assets,
+    subscribe: (async (method: string, listener: (result: unknown) => void) => {
+      listeners.set(method, listener);
+      return () => {};
+    }) as unknown as Session["subscribe"],
+    report: vi.fn(),
+    scene,
+    client,
+    calls,
+    listeners,
+    addPaths: (...more: string[]) => listedPaths.push(...more),
+  };
 }
 
-async function showPanel(of = session()) {
-  const shown = render(() => <AssetsPanel session={of} />);
+type Of = ReturnType<typeof session>;
+
+/** The commands of an Editor showing `of`, in Edit unless `play`. */
+function commandsOf(of: Of, play = false): CommandUi {
+  const s = of as unknown as Session;
+  const commands = createEditorCommands({
+    apps: {
+      session: () => s,
+      edit: () => s,
+      shown: () => (play ? "play" : "edit"),
+      apps: () => [],
+    },
+    dock: {},
+    mac: false,
+    keyOverrides: state({}),
+    report: of.report,
+  } as unknown as CommandContext);
+  return { commands, mac: false };
+}
+
+async function showPanel(of = session(), ui = commandsOf(of)) {
+  // Inside the panel the Dock gives it, where its key chords apply.
+  const shown = render(() => (
+    <section data-panel="assets">
+      <AssetsPanel session={of} ui={ui} />
+    </section>
+  ));
   await settle();
   return shown;
 }
@@ -287,7 +387,7 @@ test("moved into another window, the panel watches its size and rows from that w
   const view = vi.spyOn(of.assets, "view");
   render(() => (
     <PanelWindow value={win}>
-      <AssetsPanel session={of} />
+      <AssetsPanel session={of} ui={commandsOf(of)} />
     </PanelWindow>
   ));
   await settle();
@@ -441,7 +541,8 @@ test("a file row dragged shares what it drops until the drag ends: a model its S
 const rowButton = (path: string) =>
   document.querySelector(`[data-files] li[data-path="${path}"] > button`) as HTMLElement;
 const settingsBox = () => document.querySelector("[data-settings]") as HTMLElement;
-const configures = (calls: Calls) => calls.filter(([method]) => method === "asset.configure");
+const configures = (calls: Calls) =>
+  calls.filter((c) => c.method === "asset.configure").map((c) => [c.method, c.params]);
 const unapplied = (path: string) =>
   within(rowButton(path)).queryByRole("img", { name: "Unapplied changes" });
 
@@ -558,7 +659,7 @@ test("a model's Material remaps list a row for each Material it imports, and tho
 
 test("in Play, Apply sends asset.configure to the Edit App", async () => {
   const edit: Calls = [];
-  const of = session(projectPaths, { [crate.path]: crate }, edit);
+  const of = session(projectPaths, { [crate.path]: crate }, {}, edit);
   await showPanel(of);
   await selectFile("sprites/crate.png");
   changeCrate();
@@ -591,4 +692,252 @@ test("fields of one array item changed at once, before the form is drawn again, 
   expect(configures(of.calls)).toEqual([
     ["asset.configure", { path, patch: { slices: { 0: { name: "b", size: 2 } } } }],
   ]);
+});
+
+const fileRow = (path: string) =>
+  document.querySelector(`[data-files] li[data-path="${path}"] > button`) as HTMLElement;
+/** Opens the context menu of `on`, the files' empty space by default. */
+const contextMenu = (on: Element = document.querySelector("[data-files]") as Element) => {
+  fireEvent.contextMenu(on, { clientX: 5, clientY: 5 });
+  flush();
+  return screen.getByRole("menu", { name: "Asset actions" });
+};
+const renameBox = () => screen.queryByRole("textbox", { name: /^Rename / }) as HTMLInputElement;
+/** Types `text` into the rename box and presses `key` there. */
+const renameTo = async (text: string, key = "Enter") => {
+  const box = renameBox();
+  box.value = text;
+  fireEvent.input(box);
+  fireEvent.keyDown(box, { key });
+  await settle();
+};
+/** Presses `key` where the focus is, as the Editor's key chords hear it. */
+const press = async (key: string) => {
+  fireEvent.keyDown(document.activeElement as Element, { key });
+  flush();
+  await settle();
+};
+
+test("New Material from the files' context menu writes a Material of the default Shading Model, selects it and edits its name, its stem selected; the next is numbered", async () => {
+  const of = session();
+  await showPanel(of);
+  click(within(contextMenu()).getByRole("menuitem", { name: "New Material" }));
+  await settle();
+  expect(of.calls).toEqual([
+    {
+      method: "asset.write",
+      params: {
+        path: "New Material.imaterial",
+        json: { shadingModel: "icicle.pbr@2" },
+        create: true,
+      },
+    },
+  ]);
+  expect(of.assets.selected()).toBe("New Material.imaterial");
+  const box = renameBox();
+  expect(box.value).toBe("New Material.imaterial");
+  expect(document.activeElement).toBe(box);
+  expect([box.selectionStart, box.selectionEnd]).toEqual([0, "New Material".length]);
+  await renameTo("New Material.imaterial", "Escape");
+  expect(renameBox()).toBeNull();
+
+  click(within(contextMenu()).getByRole("menuitem", { name: "New Material" }));
+  await settle();
+  expect(of.calls.at(-1)?.params).toMatchObject({ path: "New Material 2.imaterial" });
+});
+
+test("New Scene from a folder's context menu writes an empty Scene in that folder", async () => {
+  const of = session();
+  await showPanel(of);
+  click(within(contextMenu(folderRow("models"))).getByRole("menuitem", { name: "New Scene" }));
+  await settle();
+  expect(of.calls).toEqual([
+    {
+      method: "asset.write",
+      params: {
+        path: "models/New Scene.iscene",
+        json: { format: "icicle.scene@1", entities: [] },
+        create: true,
+      },
+    },
+  ]);
+  expect(listed()).toContain("models/New Scene.iscene");
+});
+
+test("a name with / or #, an empty one or one taken is refused, saying why, and moves nothing; Enter moves the file, Esc does not", async () => {
+  const of = session();
+  const ui = commandsOf(of);
+  await showPanel(of, ui);
+  const detach = attachKeymap(document, ui.commands, false);
+  try {
+    fileRow("sprites/crate.png").focus();
+    await press("F2");
+    expect(renameBox().getAttribute("aria-label")).toBe("Rename crate.png");
+    const refused = async (text: string, why: string) => {
+      await renameTo(text);
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toBe(why);
+      expect(renameBox().getAttribute("aria-describedby")).toBe(alert.id);
+    };
+    await refused("a/b", 'A name cannot contain / \\ : " #.');
+    await refused("a#b", 'A name cannot contain / \\ : " #.');
+    await refused("  ", "Enter a name.");
+    await refused("ui", "Something here already has this name.");
+    // The Delete key in the box deletes text, not the file.
+    fireEvent.keyDown(renameBox(), { key: "Delete" });
+    await settle();
+    expect(of.calls).toEqual([]);
+
+    await renameTo("rock.imaterial", "Escape");
+    expect(of.calls).toEqual([]);
+    fileRow("sprites/crate.png").focus();
+    await press("F2");
+    await renameTo("rock.imaterial");
+    expect(of.calls).toEqual([
+      { method: "asset.move", params: { from: "sprites/crate.png", to: "sprites/rock.imaterial" } },
+    ]);
+    expect(of.scene.moved).toHaveBeenCalledWith(
+      [{ from: "sprites/crate.png", to: "sprites/rock.imaterial" }],
+      false,
+    );
+    expect(listed()).toContain("sprites/rock.imaterial");
+    expect(renameBox()).toBeNull();
+  } finally {
+    detach();
+  }
+});
+
+test("Delete asks first, listing what breaks with the dry run, the focus on Cancel; confirmed, it deletes", async () => {
+  const broken = Array.from({ length: 7 }, (_, i) => ({
+    file: `scenes/s${i}.iscene`,
+    ref: "icicle.texture:sprites/crate.png",
+  }));
+  const of = session(
+    projectPaths,
+    {},
+    {
+      "sprites/crate.png": {
+        deleted: ["sprites/crate.png", "sprites/crate.png.iimport"],
+        broken,
+        mentions: [{ file: "src/game.ts", line: 4 }],
+      },
+    },
+  );
+  const ui = commandsOf(of);
+  await showPanel(of, ui);
+  const detach = attachKeymap(document, ui.commands, false);
+  try {
+    fileRow("sprites/crate.png").focus();
+    await press("Delete");
+    expect(of.calls).toEqual([
+      { method: "asset.delete", params: { path: "sprites/crate.png", dryRun: true } },
+    ]);
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).toContain("Delete crate.png? This cannot be undone.");
+    expect(dialog.textContent).toContain("7 references will break:");
+    expect(dialog.textContent).toContain("scenes/s4.iscene → icicle.texture:sprites/crate.png");
+    expect(dialog.textContent).not.toContain("scenes/s5.iscene");
+    expect(dialog.textContent).toContain("and 2 more");
+    expect(dialog.textContent).toContain("1 lines of game code mention it:");
+    expect(dialog.textContent).toContain("src/game.ts:4");
+    expect(document.activeElement?.textContent).toBe("Cancel");
+
+    click(within(dialog).getByRole("button", { name: "Delete" }));
+    await settle();
+    expect(of.calls.at(-1)).toEqual({
+      method: "asset.delete",
+      params: { path: "sprites/crate.png" },
+    });
+    expect(listed()).not.toContain("sprites/crate.png");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  } finally {
+    detach();
+  }
+});
+
+test("the open Scene file, or a folder holding it, cannot be deleted, and the menu says why", async () => {
+  const of = session([...projectPaths, "scenes/main.iscene"]);
+  await showPanel(of);
+  const item = within(contextMenu(fileRow("scenes/main.iscene"))).getByRole("menuitem", {
+    name: "Delete",
+  });
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  expect(item.title).toBe("The open Scene cannot be deleted.");
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  const folderItem = within(contextMenu(folderRow("scenes"))).getByRole("menuitem", {
+    name: "Delete",
+  });
+  expect(folderItem.getAttribute("aria-disabled")).toBe("true");
+});
+
+test("during Play the file commands are disabled, saying to stop Play first", async () => {
+  const of = session();
+  await showPanel(of, commandsOf(of, true));
+  const menu = contextMenu(folderRow("models"));
+  for (const name of ["New Material", "New Scene", "New Folder", "Rename", "Delete"]) {
+    const item = within(menu).getByRole("menuitem", { name });
+    expect(item.getAttribute("aria-disabled"), name).toBe("true");
+    expect(item.title, name).toBe("Stop Play to change files.");
+  }
+});
+
+test("Duplicate shows for an authored file alone, and copies it beside it", async () => {
+  const of = session([...projectPaths, "m/rock.imaterial"]);
+  await showPanel(of);
+  expect(within(contextMenu(fileRow("sprites/crate.png"))).queryByText("Duplicate")).toBeNull();
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  click(
+    within(contextMenu(fileRow("m/rock.imaterial"))).getByRole("menuitem", { name: "Duplicate" }),
+  );
+  await settle();
+  expect(of.calls).toEqual([
+    { method: "asset.read", params: { path: "m/rock.imaterial" } },
+    {
+      method: "asset.write",
+      params: {
+        path: "m/rock 2.imaterial",
+        json: { shadingModel: "icicle.unlit@1" },
+        create: true,
+      },
+    },
+  ]);
+  expect(of.assets.selected()).toBe("m/rock 2.imaterial");
+});
+
+test("a new folder shows at once and takes its name without touching a file, until a file goes in it", async () => {
+  const of = session();
+  await showPanel(of);
+  click(within(contextMenu()).getByRole("menuitem", { name: "New Folder" }));
+  await settle();
+  expect(renameBox().value).toBe("New Folder");
+  await renameTo("props");
+  expect(folderRow("props")).not.toBeNull();
+  expect(of.calls).toEqual([]);
+  click(within(contextMenu(folderRow("props"))).getByRole("menuitem", { name: "New Material" }));
+  await settle();
+  expect(of.calls.at(-1)?.params).toMatchObject({ path: "props/New Material.imaterial" });
+});
+
+test("files the App tells of as changed are listed without a refresh, their Import Settings files not", async () => {
+  const of = session();
+  await showPanel(of);
+  of.addPaths("sprites/new.png", "sprites/new.png.iimport");
+  of.listeners.get("asset.file_changes")?.({
+    paths: ["sprites/new.png", "sprites/new.png.iimport"],
+    cursor: 2,
+  });
+  await settle();
+  expect(listed()).toContain("sprites/new.png");
+  expect(listed()).not.toContain("sprites/new.png.iimport");
+});
+
+test("rows with no Thumbnail show an icon of what their file is", async () => {
+  await showPanel(session(["a.iscene", "b.imaterial", "c.png", "d.txt", "f/e.png"]));
+  const icon = (selector: string) =>
+    document.querySelector(`${selector} > button [data-thumbnail] svg`)?.getAttribute("class");
+  expect(icon('li[data-path="a.iscene"]')).toContain("clapperboard");
+  expect(icon('li[data-path="b.imaterial"]')).toContain("circle");
+  expect(icon('li[data-path="c.png"]')).toContain("image");
+  expect(icon('li[data-path="d.txt"]')).toContain("lucide-file");
+  expect(icon('li[data-folder="f"]')).toContain("folder");
 });

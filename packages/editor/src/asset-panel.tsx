@@ -1,10 +1,15 @@
-import type { JsonObject } from "@icicle-engine/core/protocol-client";
+import {
+  IcicleError,
+  importSettingsSuffix,
+  type JsonObject,
+} from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import {
   type Accessor,
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   onCleanup,
   onSettled,
@@ -12,19 +17,35 @@ import {
   useContext,
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
-import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
+import {
+  type AssetBrowser,
+  type AssetTarget,
+  assetPathType,
+  assetView,
+  type DeleteResult,
+  type Folder,
+  folderTree,
+  forbiddenChars,
+  nameProblem,
+  namesIn,
+} from "./asset-browser.ts";
 import { droppedAsset, fileAsset } from "./asset-drop.ts";
 import { PanelWindow } from "./dock.tsx";
 import { type DroppedAsset, dragged } from "./drag.ts";
+import { assetBackgroundMenu, assetFileMenu, assetFolderMenu } from "./editor-commands.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch, mergePatch } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
+import { type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
 import { Field } from "./panels.tsx";
-import { keptWith, type State, state } from "./state.ts";
 import {
+  Box,
   ChevronRight,
+  Circle,
+  Clapperboard,
   File as FileIcon,
   Folder as FolderIcon,
+  Image as ImageIcon,
   LayoutGrid,
   List,
 } from "./theme/icons.ts";
@@ -53,6 +74,12 @@ const css = `
 .icicle-assets li > button { display: flex; align-items: center; gap: var(--space-6); width: 100%; min-width: 0; text-align: start; }
 .icicle-assets li > button > [data-name] { overflow: hidden; text-overflow: ellipsis; }
 .icicle-assets [data-unapplied] { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-fg); }
+.icicle-assets li > [data-renaming] { display: flex; align-items: flex-start; gap: var(--space-6); min-width: 0; }
+.icicle-assets-rename { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.icicle-assets-rename > [role=alert] { color: var(--error-fg); font-size: var(--font-xs); line-height: var(--line-xs); }
+.icicle-assets [data-display=grid] li > [data-renaming] { flex-direction: column; align-items: center; }
+.icicle-assets-details [data-deleting] ul { margin: var(--space-2) 0; padding-inline-start: var(--space-12); word-break: break-all; }
+.icicle-assets-details [data-deleting] p { margin: 0; }
 .icicle-assets [data-thumbnail] {
   flex: none; display: grid; place-items: center; width: 20px; height: 20px;
   object-fit: contain; image-rendering: pixelated; color: var(--icon-default);
@@ -84,23 +111,6 @@ const css = `
 const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
 const noFolder: Folder = { folders: new Map(), files: [] };
 
-/** How the panel shows the files: the folder open, the filter, list or grid, and how far scrolled. */
-interface View {
-  readonly folder: State<string>;
-  readonly query: State<string>;
-  readonly display: State<"list" | "grid">;
-  scroll: number;
-}
-
-// Kept with the browser, so the panel made again after the App's rebuild, or reopened, shows the
-// files as it left them.
-const viewOf = keptWith<AssetBrowser, View>(() => ({
-  folder: state(""),
-  query: state(""),
-  display: state("list"),
-  scroll: 0,
-}));
-
 /** The folder at `path` ("a/b", "" for the root), none if there is none. */
 const folderAt = (root: Folder, path: string): Folder | undefined =>
   path === ""
@@ -114,6 +124,154 @@ const filesIn = (folder: Folder): string[] => [
 ];
 
 const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+/** The folder holding the file or folder at `path`, "" for the root. */
+const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+
+/** The icon of a file with no Thumbnail, by what claims it. */
+function FileKindIcon(props: { browser: AssetBrowser; path: string }): JSX.Element {
+  const claim = props.browser.claim(props.path);
+  const kind = claim && "kind" in claim ? claim.kind : undefined;
+  const produces = claim && "importer" in claim ? claim.importer.produces : [];
+  const Icon =
+    kind === "icicle.scene"
+      ? Clapperboard
+      : kind === "icicle.material"
+        ? Circle
+        : produces.includes("icicle.mesh")
+          ? Box
+          : produces.includes("icicle.texture")
+            ? ImageIcon
+            : FileIcon;
+  return <Icon />;
+}
+
+/**
+ * Edits a file's or folder's name in place: Enter or leaving commits it, Esc gives up. A name
+ * refused keeps the box open, saying why under it.
+ */
+function RenameBox(props: {
+  target: AssetTarget;
+  /** Resolves to why the name was refused, if it was. */
+  commit: (name: string) => Promise<string | undefined>;
+  cancel: () => void;
+}): JSX.Element {
+  const name = fileName(props.target.path);
+  const [error, setError] = createSignal<string>();
+  const errorId = createUniqueId();
+  let input!: HTMLInputElement;
+  let done = false;
+  let busy = false;
+  onSettled(() => {
+    input.focus();
+    // The name without its extension, ready to type over.
+    const dot = name.lastIndexOf(".");
+    input.setSelectionRange(0, props.target.kind === "file" && dot > 0 ? dot : name.length);
+  });
+  const commit = async () => {
+    if (done || busy) return;
+    busy = true;
+    try {
+      const refused = await props.commit(input.value);
+      done = refused === undefined;
+      setError(refused);
+    } finally {
+      busy = false;
+    }
+  };
+  return (
+    <span class="icicle-assets-rename">
+      <input
+        ref={input}
+        class="icicle-input"
+        value={name}
+        translate="no"
+        aria-label={m().assets.renameLabel({ name })}
+        aria-invalid={error() ? "true" : undefined}
+        aria-describedby={error() ? errorId : undefined}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void commit();
+          else if (e.key === "Escape") {
+            done = true;
+            props.cancel();
+          } else return;
+          e.preventDefault();
+        }}
+        onBlur={() => void commit()}
+      />
+      <Show when={error()}>
+        {(text) => (
+          <span id={errorId} role="alert" translate="no">
+            {text()}
+          </span>
+        )}
+      </Show>
+    </span>
+  );
+}
+
+/** Asks to confirm a deletion its dry run listed, with the references it breaks; Esc cancels. */
+function DeleteBanner(props: {
+  deleting: AssetTarget & DeleteResult;
+  confirm: () => void;
+  cancel: () => void;
+}): JSX.Element {
+  const shown = 5;
+  const d = () => props.deleting;
+  const files = () => d().deleted.filter((p) => !p.endsWith(importSettingsSuffix)).length;
+  let box!: HTMLDivElement;
+  onSettled(() => box.querySelector<HTMLElement>("[data-cancel] > button")?.focus());
+  const list = (lines: readonly string[]) => (
+    <>
+      <ul translate="no">
+        <For each={lines.slice(0, shown)}>{(line) => <li>{line}</li>}</For>
+      </ul>
+      <Show when={lines.length > shown}>
+        <p>{m().assets.andMore({ count: lines.length - shown })}</p>
+      </Show>
+    </>
+  );
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: Esc reaches it from the banner's buttons
+    <div
+      ref={box}
+      data-deleting
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        props.cancel();
+      }}
+    >
+      <Banner
+        tone="warning"
+        role="alertdialog"
+        actions={
+          <>
+            <Button variant="danger" onClick={props.confirm}>
+              {m().assets.delete}
+            </Button>
+            <span data-cancel>
+              <Button onClick={props.cancel}>{m().assets.cancel}</Button>
+            </span>
+          </>
+        }
+      >
+        <p>
+          {d().kind === "folder"
+            ? m().assets.deleteFolder({ name: fileName(d().path), count: files() })
+            : m().assets.deleteFile({ name: fileName(d().path) })}
+        </p>
+        <Show when={d().broken.length > 0}>
+          <p>{m().assets.deleteBreaks({ count: d().broken.length })}</p>
+          {list(d().broken.map((b) => `${b.file} → ${b.ref}`))}
+        </Show>
+        <Show when={d().mentions.length > 0}>
+          <p>{m().assets.deleteMentions({ count: d().mentions.length })}</p>
+          {list(d().mentions.map((l) => `${l.file}:${l.line}`))}
+        </Show>
+      </Banner>
+    </div>
+  );
+}
 
 /** Starts a drag of the Asset Path `path`, which drops `asset`; it ends with the drag. */
 const dragFrom = (event: DragEvent, path: string, asset: Promise<DroppedAsset | undefined>) => {
@@ -127,10 +285,11 @@ const BESIDE = 560;
 
 /** The Project's source files, and the import of the selected one with its Import Settings. */
 export function AssetsPanel(props: {
-  session: Pick<Session, "client" | "assets" | "subscribe" | "report">;
+  session: Pick<Session, "client" | "assets" | "subscribe" | "report" | "scene">;
+  ui: CommandUi;
 }): JSX.Element {
-  const { client, assets: browser, subscribe, report } = props.session;
-  const view = viewOf(browser);
+  const { client, assets: browser, subscribe, report, scene } = props.session;
+  const view = assetView(browser);
   const [arrange, setArrange] = createSignal<"beside" | "stacked">("beside");
   /** The panel's size and its rows in view, watched from the window it is in. */
   const watch = (win: Window & typeof globalThis) => ({
@@ -166,9 +325,12 @@ export function AssetsPanel(props: {
     files.scrollTop = view.scroll;
     browser.load().catch(report);
     subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
+    subscribe("asset.file_changes", ({ paths }) => {
+      browser.filesChanged(paths).catch(report);
+    }).catch(report);
   });
 
-  const tree = createMemo(() => folderTree(browser.paths()));
+  const tree = createMemo(() => folderTree(browser.paths(), view.folders.get()));
   /** The open folder; the root once the open one is gone. */
   const folder = () => (folderAt(tree(), view.folder.get()) ? view.folder.get() : "");
   const here = () => folderAt(tree(), folder()) ?? tree();
@@ -197,9 +359,105 @@ export function AssetsPanel(props: {
     files.scrollTop = 0;
   };
 
+  const [menu, setMenu] = createSignal<MenuAt>();
+  const menus = { file: assetFileMenu, folder: assetFolderMenu, background: assetBackgroundMenu };
+  /** Opens the context menu of the row, which the commands then act on. */
+  const openMenu = (target: AssetTarget, x: number, y: number, back?: HTMLElement) => {
+    view.target.set(target);
+    setMenu({ items: menus[target.kind], x, y, back });
+  };
+  /** What a row does with the keys that open its context menu, and with a context click. */
+  const rowMenu = (target: () => AssetTarget) => ({
+    onFocus: () => view.target.set(target()),
+    onContextMenu: (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openMenu(target(), event.clientX, event.clientY, event.currentTarget as HTMLElement);
+    },
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+      event.preventDefault();
+      const row = event.currentTarget as HTMLElement;
+      const box = row.getBoundingClientRect();
+      openMenu(target(), box.left, box.bottom, row);
+    },
+  });
+  const isRenaming = (kind: AssetTarget["kind"], path: string) => {
+    const r = view.renaming.get();
+    return r?.kind === kind && r.path === path;
+  };
+  /** Ends editing a name, giving the focus back to the row. */
+  const endRename = (target: AssetTarget) => {
+    view.renaming.set(undefined);
+    focusRow(target);
+  };
+  const focusRow = (target: AssetTarget) => {
+    view.target.set(target);
+    const selector =
+      target.kind === "file" ? `li[data-path="${target.path}"]` : `li[data-dir="${target.path}"]`;
+    // Once the row is in the page again.
+    files.ownerDocument.defaultView?.requestAnimationFrame(() =>
+      files.querySelector<HTMLElement>(`${selector} > button`)?.focus(),
+    );
+  };
+  /** Renames the file or folder; resolves to why the name was refused, if it was. */
+  const rename = async (target: AssetTarget, typed: string): Promise<string | undefined> => {
+    const name = typed.trim();
+    const at = parentOf(target.path);
+    if (name === fileName(target.path)) return void endRename(target);
+    const problem = nameProblem(name, namesIn([...browser.paths(), ...view.folders.get()], at));
+    if (problem === "empty") return m().assets.nameEmpty;
+    if (problem === "invalid") return m().assets.nameInvalid({ chars: forbiddenChars });
+    if (problem === "taken") return m().assets.nameTaken;
+    const to = at === "" ? name : `${at}/${name}`;
+    const under = `${target.path}/`;
+    const follow = (path: string) =>
+      path === target.path
+        ? to
+        : path.startsWith(under)
+          ? to + path.slice(target.path.length)
+          : path;
+    // A folder no file is in yet is the panel's alone.
+    if (target.kind === "file" || browser.paths().some((p) => p.startsWith(under))) {
+      const unsaved = scene.unsaved();
+      try {
+        const { moved } = await browser.move(target.path, to);
+        await scene.moved(moved, unsaved);
+      } catch (error) {
+        if (error instanceof IcicleError) return error.message;
+        throw error;
+      }
+    }
+    view.folders.set(new Set([...view.folders.get()].map(follow)));
+    view.folder.set(follow(view.folder.get()));
+    endRename({ kind: target.kind, path: to });
+  };
+  const confirmDelete = async (deleting: AssetTarget) => {
+    view.deleting.set(undefined);
+    await browser.remove(deleting.path);
+    const under = `${deleting.path}/`;
+    view.folders.set(
+      new Set([...view.folders.get()].filter((f) => f !== deleting.path && !f.startsWith(under))),
+    );
+  };
+
   function FileRow(row: { path: string; label: string }): JSX.Element {
     let li!: HTMLLIElement;
     onCleanup(() => watching.rows.unobserve(li));
+    const target = (): AssetTarget => ({ kind: "file", path: row.path });
+    const icon = () => (
+      <Show
+        when={browser.thumbnails().get(row.path)}
+        // Holds the place, so rows keep their size as Thumbnails come and go.
+        fallback={
+          <span data-thumbnail>
+            <FileKindIcon browser={browser} path={row.path} />
+          </span>
+        }
+      >
+        {(src) => <img data-thumbnail src={src()} alt="" />}
+      </Show>
+    );
     return (
       <li
         data-path={row.path}
@@ -208,40 +466,45 @@ export function AssetsPanel(props: {
           watching.rows.observe(element);
         }}
       >
-        <button
-          type="button"
-          draggable="true"
-          translate="no"
-          title={row.path}
-          aria-current={row.path === browser.selected() ? "true" : "false"}
-          onClick={() => browser.select(row.path).catch(report)}
-          onDragStart={(event) => {
-            const file = client.call("asset.file", { path: row.path });
-            // A file that cannot be read drops nothing.
-            dragFrom(
-              event,
-              row.path,
-              file.then(fileAsset, () => undefined),
-            );
-          }}
-          onDragEnd={dragEnd}
+        <Show
+          when={isRenaming("file", row.path)}
+          fallback={
+            <button
+              type="button"
+              draggable="true"
+              translate="no"
+              title={row.path}
+              aria-current={row.path === browser.selected() ? "true" : "false"}
+              onClick={() => browser.select(row.path).catch(report)}
+              onDragStart={(event) => {
+                const file = client.call("asset.file", { path: row.path });
+                // A file that cannot be read drops nothing.
+                dragFrom(
+                  event,
+                  row.path,
+                  file.then(fileAsset, () => undefined),
+                );
+              }}
+              onDragEnd={dragEnd}
+              {...rowMenu(target)}
+            >
+              {icon()}
+              <span data-name>{row.label}</span>
+              <Show when={browser.pending().has(row.path)}>
+                <span data-unapplied role="img" aria-label={m().assets.unapplied} />
+              </Show>
+            </button>
+          }
         >
-          <Show
-            when={browser.thumbnails().get(row.path)}
-            // Holds the place, so rows keep their size as Thumbnails come and go.
-            fallback={
-              <span data-thumbnail>
-                <FileIcon />
-              </span>
-            }
-          >
-            {(src) => <img data-thumbnail src={src()} alt="" />}
-          </Show>
-          <span data-name>{row.label}</span>
-          <Show when={browser.pending().has(row.path)}>
-            <span data-unapplied role="img" aria-label={m().assets.unapplied} />
-          </Show>
-        </button>
+          <div data-renaming>
+            {icon()}
+            <RenameBox
+              target={target()}
+              commit={(name) => rename(target(), name)}
+              cancel={() => endRename(target())}
+            />
+          </div>
+        </Show>
       </li>
     );
   }
@@ -250,22 +513,47 @@ export function AssetsPanel(props: {
   const folderList = (f: Accessor<Folder>, at: Accessor<string>): JSX.Element => (
     <ul>
       <For each={[...f().folders.keys()]}>
-        {(name) => (
-          <li data-folder={name}>
-            <button type="button" translate="no" onClick={() => open(`${at()}${name}`)}>
-              <span data-thumbnail>
-                <FolderIcon />
-              </span>
-              <span data-name>{name}</span>
-            </button>
-            <Show when={view.display.get() === "list"}>
-              {folderList(
-                () => f().folders.get(name) ?? noFolder,
-                () => `${at()}${name}/`,
-              )}
-            </Show>
-          </li>
-        )}
+        {(name) => {
+          const target = (): AssetTarget => ({ kind: "folder", path: `${at()}${name}` });
+          const icon = (
+            <span data-thumbnail>
+              <FolderIcon />
+            </span>
+          );
+          return (
+            <li data-folder={name} data-dir={target().path}>
+              <Show
+                when={isRenaming("folder", target().path)}
+                fallback={
+                  <button
+                    type="button"
+                    translate="no"
+                    onClick={() => open(target().path)}
+                    {...rowMenu(target)}
+                  >
+                    {icon}
+                    <span data-name>{name}</span>
+                  </button>
+                }
+              >
+                <div data-renaming>
+                  {icon}
+                  <RenameBox
+                    target={target()}
+                    commit={(typed) => rename(target(), typed)}
+                    cancel={() => endRename(target())}
+                  />
+                </div>
+              </Show>
+              <Show when={view.display.get() === "list"}>
+                {folderList(
+                  () => f().folders.get(name) ?? noFolder,
+                  () => `${at()}${name}/`,
+                )}
+              </Show>
+            </li>
+          );
+        }}
       </For>
       <For each={f().files}>{(path) => <FileRow path={path} label={fileName(path)} />}</For>
     </ul>
@@ -333,6 +621,7 @@ export function AssetsPanel(props: {
             <LayoutGrid />
           </IconButton>
         </div>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: a context click past the rows; keys act on the rows */}
         <div
           data-files
           data-display={view.display.get()}
@@ -340,6 +629,10 @@ export function AssetsPanel(props: {
           ref={files}
           onScroll={() => {
             view.scroll = files.scrollTop;
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            openMenu({ kind: "background", path: folder() }, event.clientX, event.clientY);
           }}
         >
           <Show
@@ -362,10 +655,28 @@ export function AssetsPanel(props: {
         </div>
       </div>
       <div class="icicle-assets-details">
+        <Show when={view.deleting.get()} keyed>
+          {(deleting) => (
+            <DeleteBanner
+              deleting={deleting}
+              confirm={() => confirmDelete(deleting).catch(report)}
+              cancel={() => {
+                view.deleting.set(undefined);
+                focusRow(deleting);
+              }}
+            />
+          )}
+        </Show>
         <Show when={browser.selected()} fallback={<EmptyLine>{m().assets.noSelection}</EmptyLine>}>
           {(path) => <Details path={path()} browser={browser} report={report} />}
         </Show>
       </div>
+      <ContextMenu
+        ui={props.ui}
+        label={m().assets.actionsLabel}
+        at={menu()}
+        onClose={() => setMenu(undefined)}
+      />
     </div>
   );
 }

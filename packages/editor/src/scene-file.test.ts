@@ -1,8 +1,15 @@
 // The test stands in for the Host: it builds an App with files in memory and serves it.
 import {
+  AssetKindKind,
+  AssetSourceKind,
+  asset,
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
+  definePlugin,
   InspectionPlugin,
+  memoryAssetSource,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
@@ -104,4 +111,51 @@ test("reads of the Change Feed that leave the World Hash as it was, like a Step 
     await scene.changed();
   }
   expect(files.has(recoveryPath("assets/main.iscene"))).toBe(true);
+});
+
+const Label = component("game.Label", 1, { text: asset("game.text") });
+const Texts = definePlugin({
+  name: "game.texts",
+  build: (app) =>
+    void app
+      .add(AssetKindKind, { id: "game.text", decode: (bytes) => new TextDecoder().decode(bytes) })
+      .add(AssetSourceKind, memoryAssetSource("game.files", { "models/a.txt": "a" }))
+      .add(ComponentKind, Label),
+});
+
+test("a Scene with no unsaved change stays saved as the files it refers to move; one with changes stays unsaved", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, Texts] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.spawn_entity", {
+    components: { "game.Label": { text: "game.text:models/a.txt" } },
+  });
+  const scene = await sceneFile(client, "main.iscene");
+  const hash = async () => (await client.call("world.hash")).hash;
+  const before = await hash();
+
+  const { moved } = await client.call("asset.move", { from: "models", to: "props" });
+  // The World refers to the file at its new path now.
+  expect(await hash()).not.toBe(before);
+  await scene.changed();
+  await scene.moved(moved, false);
+  expect(scene.unsaved()).toBe(false);
+
+  await client.call("world.spawn_entity", { components: {} });
+  await scene.changed();
+  const back = await client.call("asset.move", { from: "props", to: "models" });
+  await scene.changed();
+  await scene.moved(back.moved, scene.unsaved());
+  expect(scene.unsaved()).toBe(true);
+});
+
+test("the open Scene file moved, alone or with its folder, is saved to its new path", async () => {
+  const { client, files } = await setup();
+  const scene = await sceneFile(client, "assets/main.iscene");
+  await scene.moved([{ from: "assets/main.iscene", to: "assets/hall.iscene" }], false);
+  expect(scene.path()).toBe("assets/hall.iscene");
+  await scene.moved([{ from: "assets/other.iscene", to: "x/other.iscene" }], false);
+  expect(scene.path()).toBe("assets/hall.iscene");
+  await scene.save();
+  expect(files.has("assets/hall.iscene")).toBe(true);
 });
