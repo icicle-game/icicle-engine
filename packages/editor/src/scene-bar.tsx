@@ -3,6 +3,9 @@ import { Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { m } from "./i18n/i18n.ts";
 import type { State } from "./state.ts";
+import { Redo2, Undo2 } from "./theme/icons.ts";
+import { Banner } from "./ui/banner.tsx";
+import { Button, IconButton } from "./ui/button.tsx";
 import type { UndoConflict } from "./undo-stack.ts";
 
 const conflictText = (c: UndoConflict) => ("error" in c ? c.error : m().shell.undoConflict(c));
@@ -46,67 +49,71 @@ export function SceneBar(props: {
   };
   return (
     <header>
-      <button type="button" onClick={run(() => replace(scene.create))}>
-        {m().shell.newScene}
-      </button>
-      <button
-        type="button"
+      <Button onClick={run(() => replace(scene.create))}>{m().shell.newScene}</Button>
+      <Button
         disabled={!pickScene}
         onClick={run(() => pick("open", (path) => replace(() => scene.open(path))))}
       >
         {m().shell.openScene}
-      </button>
-      <button type="button" disabled={!scene.path()} onClick={run(() => scene.save())}>
+      </Button>
+      <Button disabled={!scene.path()} onClick={run(() => scene.save())}>
         {m().shell.saveScene}
-      </button>
-      <button type="button" disabled={!pickScene} onClick={run(() => pick("save", scene.save))}>
+      </Button>
+      <Button disabled={!pickScene} onClick={run(() => pick("save", scene.save))}>
         {m().shell.saveSceneAs}
-      </button>
+      </Button>
       <span data-unsaved={String(scene.unsaved())}>
         <Show when={scene.path()} fallback={<span>{m().shell.untitled}</span>}>
           {(path) => <span translate="no">{path().split("/").pop()}</span>}
         </Show>
         {scene.unsaved() && " •"}
       </span>
-      <button type="button" disabled={!undo.undoable()} onClick={run(undo.undo)}>
-        {m().shell.undo}
-      </button>
-      <button type="button" disabled={!undo.redoable()} onClick={run(undo.redo)}>
-        {m().shell.redo}
-      </button>
+      <IconButton label={m().shell.undo} disabled={!undo.undoable()} onClick={run(undo.undo)}>
+        <Undo2 />
+      </IconButton>
+      <IconButton label={m().shell.redo} disabled={!undo.redoable()} onClick={run(undo.redo)}>
+        <Redo2 />
+      </IconButton>
       <Show when={undo.conflict()}>
         {(conflict) => (
-          <span role="alertdialog">
+          <Banner
+            tone="warning"
+            role="alertdialog"
+            actions={
+              <>
+                <Button onClick={run(() => undo.resolve("force"))}>{m().shell.force}</Button>
+                <Button onClick={run(() => undo.resolve("discard"))}>{m().shell.discard}</Button>
+              </>
+            }
+          >
             {/* The engine's own error, where it does not say which Component. */}
             <span translate={"error" in conflict() ? "no" : undefined}>
               {conflictText(conflict())}
             </span>
-            <button type="button" onClick={run(() => undo.resolve("force"))}>
-              {m().shell.force}
-            </button>
-            <button type="button" onClick={run(() => undo.resolve("discard"))}>
-              {m().shell.discard}
-            </button>
-          </span>
+          </Banner>
         )}
       </Show>
       <Show when={recovering.get()}>
-        <span role="alertdialog">
+        <Banner
+          tone="warning"
+          role="alertdialog"
+          actions={
+            <>
+              <Button onClick={() => recovering.set(false)}>{m().shell.keep}</Button>
+              <Button
+                onClick={run(() => {
+                  recovering.set(false);
+                  const path = scene.path();
+                  return replace(() => (path === undefined ? scene.create() : scene.open(path)));
+                })}
+              >
+                {m().shell.revertToFile}
+              </Button>
+            </>
+          }
+        >
           <span>{m().shell.recovered}</span>
-          <button type="button" onClick={() => recovering.set(false)}>
-            {m().shell.keep}
-          </button>
-          <button
-            type="button"
-            onClick={run(() => {
-              recovering.set(false);
-              const path = scene.path();
-              return replace(() => (path === undefined ? scene.create() : scene.open(path)));
-            })}
-          >
-            {m().shell.revertToFile}
-          </button>
-        </span>
+        </Banner>
       </Show>
     </header>
   );

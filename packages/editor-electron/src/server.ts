@@ -66,7 +66,12 @@ export function editorPage(): Plugin[] {
   return [
     page,
     // Performance tracks would go into every page the server serves, the Project's too.
-    ...solid({ include: [`${editorSrc}/**/*.tsx`], performanceTracks: false, refresh: false }),
+    ...solid({
+      // @lucide/solid is published as uncompiled JSX for Solid to compile.
+      include: [`${editorSrc}/**/*.tsx`, "**/node_modules/@lucide/solid/dist/source/**/*.jsx"],
+      performanceTracks: false,
+      refresh: false,
+    }),
   ];
 }
 

@@ -1,0 +1,80 @@
+.icicle-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
+  flex: none;
+  height: var(--size-control);
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.icicle-button:hover {
+  background: var(--control-bg-hover);
+}
+.icicle-button:active {
+  background: var(--control-bg-active);
+}
+.icicle-button[data-size="lg"] {
+  height: var(--size-control-lg);
+  padding: 0 var(--space-12);
+}
+.icicle-button[data-variant="primary"] {
+  background: var(--accent-bg);
+  color: var(--text-on-accent);
+}
+.icicle-button[data-variant="primary"]:hover {
+  background: var(--accent-bg-hover);
+}
+.icicle-button[data-variant="primary"]:active {
+  background: var(--accent-bg-active);
+}
+.icicle-button[data-variant="danger"] {
+  background: var(--danger-bg);
+  color: var(--text-on-accent);
+}
+.icicle-button[data-variant="danger"]:hover {
+  background: var(--danger-bg-hover);
+}
+.icicle-button[data-variant="ghost"] {
+  background: transparent;
+  color: var(--icon-default);
+}
+.icicle-button[data-variant="ghost"]:hover {
+  background: var(--control-bg-hover);
+  color: var(--text-primary);
+}
+.icicle-button[data-variant="ghost"]:active {
+  background: var(--control-bg-active);
+}
+.icicle-button[data-icon] {
+  width: var(--size-control);
+  padding: 0;
+}
+.icicle-button[data-icon][data-size="lg"] {
+  width: var(--size-control-lg);
+}
+.icicle-button[aria-pressed="true"] {
+  background: var(--selection-bg-focused);
+  color: var(--icon-active);
+}
+.icicle-button[aria-disabled="true"],
+.icicle-button:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.icicle-button[data-variant="ghost"][aria-disabled="true"],
+.icicle-button[data-variant="ghost"]:disabled {
+  background: transparent;
+}
+.icicle-button[data-variant="default"][aria-disabled="true"],
+.icicle-button[data-variant="default"]:disabled {
+  background: var(--control-bg);
+}

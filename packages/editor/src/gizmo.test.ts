@@ -70,6 +70,15 @@ test("the Gizmo draws each handle as a line from its origin, red x, green y, blu
   expect(z?.[2]).toBeGreaterThan(Math.max(z?.[0] ?? 1, z?.[1] ?? 1));
 });
 
+test("the Gizmo's handles are the axis colors the inspector's fields use, opaque", () => {
+  const shapes = gizmoShapes(translateGizmo(perspectiveView, [0, 0, 0]));
+  expect(shapes.map((s) => s.color.map((c) => Math.round(c * 255)))).toEqual([
+    [0xff, 0x5a, 0x5f, 255],
+    [0x7e, 0xd3, 0x21, 255],
+    [0x4c, 0x9c, 0xff, 255],
+  ]);
+});
+
 test("a pixel within a few pixels of a handle hits that handle's axis; one away from all of them hits none", () => {
   // The origin is at (200, 150); x runs right to (280, 150), y up to (200, 70).
   const gizmo = translateGizmo(perspectiveView, [0, 0, 0]);

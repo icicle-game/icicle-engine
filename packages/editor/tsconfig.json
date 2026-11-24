@@ -4,7 +4,8 @@
     "rootDir": "src",
     "outDir": ".tsbuild",
     "jsx": "preserve",
-    "jsxImportSource": "@solidjs/web"
+    "jsxImportSource": "@solidjs/web",
+    "types": ["@webgpu/types", "node"]
   },
   "include": ["src"],
   "references": [{ "path": "../core" }]

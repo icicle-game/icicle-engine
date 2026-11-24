@@ -9,12 +9,16 @@
     "./untranslated": "./src/i18n/untranslated.ts"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "catalog:",
+    "@fontsource-variable/jetbrains-mono": "catalog:",
     "@icicle-engine/core": "workspace:^",
+    "@lucide/solid": "catalog:",
     "@solidjs/web": "catalog:",
     "solid-js": "catalog:"
   },
   "devDependencies": {
     "@solidjs/testing-library": "catalog:",
+    "@types/node": "catalog:",
     "vitest": "catalog:"
   }
 }

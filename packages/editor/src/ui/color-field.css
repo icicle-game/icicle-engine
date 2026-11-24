@@ -1,0 +1,28 @@
+.icicle-color {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+}
+.icicle-color-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+.icicle-color .icicle-input {
+  font-family: var(--font-mono);
+}
+/* The color as it is, over a checkerboard that shows its alpha; no theme or mode tints it. */
+.icicle-swatch {
+  flex: none;
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background:
+    linear-gradient(var(--swatch), var(--swatch)),
+    repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px;
+  outline-offset: 1px;
+}

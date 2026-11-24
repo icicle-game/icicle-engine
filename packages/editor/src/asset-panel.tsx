@@ -8,15 +8,18 @@ import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import { Field } from "./panels.tsx";
+import { RotateCw } from "./theme/icons.ts";
+import { IconButton } from "./ui/button.tsx";
 
 const css = `
 .icicle-editor [data-panel=assets] { display: grid; grid-template: auto 1fr / 240px 1fr; gap: 0 8px; }
 .icicle-editor [data-panel=assets] > header { grid-column: 1 / -1; }
 .icicle-editor [data-panel=assets] > * { overflow: auto; min-height: 0; }
-.icicle-editor [data-panel=assets] dl { display: grid; grid-template-columns: 80px 1fr; margin: 4px 0; }
+.icicle-editor [data-panel=assets] fieldset { margin: 0; }
+.icicle-editor [data-panel=assets] dl { display: grid; grid-template-columns: 80px 1fr; gap: var(--space-2) var(--space-8); margin: var(--space-4) 0; }
 .icicle-editor [data-panel=assets] dd { margin: 0; word-break: break-all; }
-.icicle-editor [data-panel=assets] dt { color: var(--muted); }
-.icicle-editor [data-panel=assets] [data-thumbnail] { display: inline-block; width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; vertical-align: middle; margin-right: 4px; }
+.icicle-editor [data-panel=assets] dt { color: var(--text-secondary); }
+.icicle-editor [data-panel=assets] [data-thumbnail] { display: inline-block; width: 32px; height: 32px; object-fit: contain; image-rendering: pixelated; vertical-align: middle; margin-inline-end: var(--space-4); }
 `;
 
 const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
@@ -79,13 +82,9 @@ export function AssetsPanel(props: { session: Session }): JSX.Element {
       <style>{css}</style>
       <header>
         <h2>{m().assets.title}</h2>
-        <button
-          type="button"
-          aria-label={m().assets.refresh}
-          onClick={() => browser.load().catch(report)}
-        >
-          ↻
-        </button>
+        <IconButton label={m().assets.refresh} onClick={() => browser.load().catch(report)}>
+          <RotateCw />
+        </IconButton>
       </header>
       <div data-files>{folder(tree)}</div>
       <div>
