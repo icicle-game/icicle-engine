@@ -248,6 +248,38 @@ export interface InspectionMethods {
     /** The spawned Entities in file order. */
     result: { entities: number[] };
   };
+  /**
+   * Writes the Entity's Components as a Component Snippet: Scene-encoded text. Without
+   * `components`, every Component a Scene saves except icicle.SceneId and icicle.ChildOf.
+   */
+  "scene.copy_components": {
+    params: { entity: EntityRef; components?: readonly string[] | undefined };
+    result: {
+      text: string;
+      /** The Component ids in the snippet, sorted. */
+      components: readonly string[];
+      /** Paths in the snippet of Entity fields left without a target, as theirs has no Scene Id. */
+      unresolved: readonly string[];
+    };
+  };
+  /**
+   * Inserts a Component Snippet's Components, or only `components` of them, into every Entity
+   * in one all-or-nothing write: each replaces the whole value, so fields it leaves out go back
+   * to their default.
+   */
+  "scene.paste_components": {
+    params: {
+      entities: readonly EntityRef[];
+      text: string;
+      components?: readonly string[] | undefined;
+    };
+    result: {
+      inverse: readonly WorldOp[];
+      cursor: string;
+      /** Paths in the snippet of Entity fields left without a target, as no Entity here has their Scene Id. */
+      unresolved: readonly string[];
+    };
+  };
   "asset.list": {
     /** Lists every file by default. */
     params: { prefix?: string | undefined };
