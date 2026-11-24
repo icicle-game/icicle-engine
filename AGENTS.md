@@ -16,14 +16,15 @@ All coding tasks follow TDD.
 
 pnpm 12.21.0 is required (`engines.pnpm` makes older pnpm fail). Get it with `corepack enable pnpm` (set `COREPACK_ENABLE_DOWNLOAD_PROMPT=0` when not on a TTY) or `npm i -g pnpm@12.21.0`. Inside the repo run tools with `pnpm exec` / `pnpm dlx`; `npx` is rejected.
 
-- TDD loop: `pnpm test` (unit + gpu-node, no browser). One file: `pnpm vitest run <file>`. Watch: `pnpm vitest --project unit`. Rerun failures: `pnpm vitest run --last-failed`.
+- TDD loop: `pnpm test` (unit + gpu-node + editor, no browser). One file: `pnpm vitest run <file>`. Watch: `pnpm vitest --project unit` (Editor: `--project editor`). Rerun failures: `pnpm vitest run --last-failed`.
 - `pnpm typecheck` (incremental `tsc -b`), `pnpm check --reporter=concise` (Biome), `pnpm fix` (apply Biome fixes and formatting).
 - Before committing: `pnpm verify` (check + typecheck + test + test:browser).
 - MCP server for a Project: `node packages/mcp/src/bin.ts <projectDir> [--read-only] [icicle serve's App flags]` (stdio), or for a running App (page, Editor, `icicle serve --http`): `node packages/mcp/src/bin.ts --url <endpoint> [projectDir]`, where `--url auto[/<appId>] <projectDir>` reads the endpoint from the Project's `.icicle/endpoint.json` (also `icicle rpc --url auto --project <dir>`); hooking it into Claude Code and other clients is in `packages/mcp/README.md`.
 
 Test layers, chosen by file suffix:
 
-- `*.test.ts`: unit, Node, no GPU.
+- `*.test.ts`: unit, Node, no GPU (outside `packages/editor`).
+- `packages/editor/src/**/*.test.{ts,tsx}`: editor, happy-dom + the Solid plugin (solid-js under plain Node is its server build, with no reactivity). `pnpm test` includes it.
 - `*.gpu.test.ts`: gpu-node, Node + Dawn. `navigator.gpu` is preinstalled and is lavapipe; `ICICLE_GPU=hardware` switches to the real GPU. Needs `mesa-vulkan-drivers`.
 - `*.browser.test.ts`: browser, headless Chromium (`pnpm test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
 - `*.electron.test.ts`: electron, the Editor in Electron via Playwright `_electron` (`pnpm test:electron`; not in `pnpm verify`). Headless when `DISPLAY` is unset. Real GPU by default; CI runs it with `WEBGPU_ADAPTER=swiftshader`.
