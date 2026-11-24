@@ -43,6 +43,8 @@ export const commands = {
   viewCameraRight: "Right",
   viewMaximizePanel: "Maximize Panel",
   viewResetLayout: "Reset Layout",
+  viewPopOut: (p: { popped: boolean }): string =>
+    p.popped ? "Return to Main Window" : "Pop Out to New Window",
   themeSystem: "Follow System Theme",
   themeDark: "Dark Theme",
   themeLight: "Light Theme",

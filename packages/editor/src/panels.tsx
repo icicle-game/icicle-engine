@@ -75,6 +75,16 @@ export function Field(props: {
           commit={props.commit}
         />
       );
+    case "color":
+      // Its channels as stored, until a color picker edits it.
+      return (
+        <VectorField
+          label={props.path}
+          integer={false}
+          value={props.value as number[]}
+          commit={props.commit}
+        />
+      );
     case "boolean":
       return <Checkbox label={props.path} checked={value() as boolean} onChange={props.commit} />;
     case "enum":

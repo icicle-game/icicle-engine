@@ -362,6 +362,10 @@ _Avoid_: Action, Command（Commands 是 ECS 概念）, Menu item, Shortcut
 按标题、所在菜单或 id 搜索并运行可见 Editor Command 的弹出列表。
 _Avoid_: Quick open, Command bar, Omnibox, Launcher
 
+**Field Hint**:
+Component Schema 字段上给编辑客户端的显示提示，如颜色空间、滑条区间；不改变存储，也不参与校验。
+_Avoid_: Attribute, Decorator, Annotation
+
 ### GPU 访问
 
 **GPU Session**:

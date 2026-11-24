@@ -1,5 +1,6 @@
 import {
   animatable,
+  bounds,
   type Component,
   ComponentKind,
   component,
@@ -9,6 +10,7 @@ import {
   type Field,
   f32,
   type Plugin,
+  slider,
   type Tuple,
   vec3f,
   zeroReadsAs,
@@ -39,7 +41,7 @@ export const ToonLight: Component<{ direction: Vec3; weight: Field<number> }> = 
     /** World space, toward the light. */
     direction: animatable(zeroReadsAs(vec3f, [0, 1, 0])),
     /** 0 keeps the scene's light, 1 uses `direction` alone. */
-    weight: animatable(f32),
+    weight: animatable(slider(bounds(f32, { min: 0, max: 1 }), { min: 0, max: 1 })),
   },
 );
 

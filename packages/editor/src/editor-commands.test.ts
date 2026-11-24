@@ -86,6 +86,9 @@ async function setUp(more: Partial<CommandContext> = {}) {
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
+      togglePopout: vi.fn(),
+      popped: () => false,
+      canPopOut: () => true,
     },
     axes: state<"world" | "local">("world"),
     gizmo: state<GizmoMode>("translate"),
@@ -287,6 +290,9 @@ test("a disabled command does not run", async () => {
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => false,
+      togglePopout: vi.fn(),
+      popped: () => false,
+      canPopOut: () => false,
     },
   });
   expect(commands.get("view.maximizePanel").enabled?.()).toBe(false);
@@ -469,6 +475,28 @@ test("the panel and layout commands work the Dock, the Gizmo axes and the Consol
   expect(ctx.console.clear).toHaveBeenCalledOnce();
   commands.execute("palette.open");
   expect(ctx.palette.open).toHaveBeenCalledOnce();
+});
+
+test("Pop Out pops the active group out or returns it, and says why a group with a viewport stays", async () => {
+  const popped = state(false);
+  const canvas = state(false);
+  const { commands, ctx } = await setUp();
+  const { commands: popout } = await setUp({
+    dock: { ...ctx.dock, popped: popped.get, canPopOut: () => !canvas.get() },
+  });
+  const command = popout.get("view.popOut");
+  expect(command.title(enUS)).toBe("Pop Out to New Window");
+  popout.execute("view.popOut");
+  expect(ctx.dock.togglePopout).toHaveBeenCalledOnce();
+  popped.set(true);
+  expect(command.title(enUS)).toBe("Return to Main Window");
+
+  canvas.set(true);
+  expect(command.enabled?.()).toBe(false);
+  expect(command.disabledReason?.(enUS)).toBe("Panels showing a viewport stay in the main window.");
+  popout.execute("view.popOut");
+  expect(ctx.dock.togglePopout).toHaveBeenCalledOnce();
+  expect(commands.get("view.popOut").enabled?.()).toBe(true);
 });
 
 test("the theme commands choose the theme, one checked at a time, from the View menu", async () => {
