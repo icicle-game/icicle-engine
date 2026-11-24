@@ -13,6 +13,15 @@ import { type State, state } from "./state.ts";
 const CLIP_KIND = "icicle.animationClip";
 const SCENE_INSTANCE = "icicle.SceneInstance";
 
+/** A Clip's key times: each Animation Target's, and `summary`, all of them, ascending, once each. */
+export interface TimelineKeys {
+  readonly summary: readonly number[];
+  readonly targets: InspectionMethods["animation.clip_keys"]["result"]["targets"];
+}
+
+export const summaryOf = (targets: TimelineKeys["targets"]): number[] =>
+  [...new Set(targets.flatMap((t) => t.times))].sort((a, b) => a - b);
+
 /** The frame rate the timeline counts and steps frames at. */
 export const FPS = 30;
 
@@ -70,6 +79,8 @@ export interface Timeline {
   readonly playable: () => boolean;
   /** What the preview waits for, or what went wrong. */
   readonly status: () => PoseStatus | undefined;
+  /** The posed Clip's key times, once the App has given them. */
+  readonly keys: () => TimelineKeys | undefined;
   /** Without `scene`, reads the instance's own. The same instance and Scene again changes nothing. */
   target(entity: EntityRef | undefined, scene?: string): Promise<void>;
   pick(clip: string): Promise<void>;
@@ -82,6 +93,9 @@ export interface Timeline {
   /** Goes to the Clip's start or end, playing on from there if playing. */
   toStart(): Promise<void>;
   toEnd(): Promise<void>;
+  /** Goes to the nearest summary key after or before the time shown; past the last or first, stays. */
+  nextKey(): Promise<void>;
+  previousKey(): Promise<void>;
   clear(): Promise<void>;
   /** Cancels pending Editor input and playing when leaving Edit Mode. */
   cancelPending(): void;
@@ -165,6 +179,9 @@ export function timeline(
   const sliding = state<number | undefined>(undefined);
   const playing = state(false);
   const playTime = state(0);
+  const keys = state<TimelineKeys | undefined>(undefined);
+  /** The Clip whose keys are asked for or shown: a reply for another is dropped. */
+  let keyed: string | undefined;
   const pose = () => {
     const state = snapshot.get();
     if (state?.preview?.entity === state?.instance?.entity) return state?.preview ?? undefined;
@@ -209,6 +226,8 @@ export function timeline(
     cancel();
     snapshot.set(undefined);
     availableClips.set([]);
+    keyed = undefined;
+    keys.set(undefined);
     subscriptionError.set(undefined);
   }
 
@@ -252,7 +271,9 @@ export function timeline(
     }
     if (current !== selection || target === undefined) return;
     const listening = subscribe(target, ({ updates }) => {
-      if (current === selection && updates[0]) snapshot.set(updates[0]);
+      if (current !== selection || !updates[0]) return;
+      snapshot.set(updates[0]);
+      readKeys(pose()?.clip);
     }).then(
       (end) => {
         if (current === selection) stop = end;
@@ -279,6 +300,29 @@ export function timeline(
       }
     }
     await listening;
+  }
+
+  function readKeys(ref: string | undefined): void {
+    if (ref === keyed) return;
+    keyed = ref;
+    keys.set(undefined);
+    if (ref === undefined) return;
+    client.call("animation.clip_keys", { clip: ref }).then(
+      ({ targets }) => {
+        if (keyed === ref) keys.set({ summary: summaryOf(targets), targets });
+      },
+      (e) => {
+        if (keyed === ref) problem.set(failed(e));
+      },
+    );
+  }
+
+  /** Goes to the summary key nearest the time shown in `direction`, if there is one. */
+  async function toKey(direction: 1 | -1): Promise<void> {
+    const from = sliderTime() ?? 0;
+    const summary = keys.get()?.summary ?? [];
+    const key = direction > 0 ? summary.find((t) => t > from) : summary.findLast((t) => t < from);
+    if (key !== undefined) await seek(key);
   }
 
   /** Samples `at`, or, with a sample in flight, sends the latest asked for once it is answered. */
@@ -362,6 +406,7 @@ export function timeline(
     sliderTime,
     playing: playing.get,
     playable,
+    keys: keys.get,
     status: () => {
       const instance = snapshot.get()?.instance;
       const problems = problem.get() ?? subscriptionError.get();
@@ -423,6 +468,8 @@ export function timeline(
       const end = duration();
       if (end !== undefined) await seek(end);
     },
+    nextKey: () => toKey(1),
+    previousKey: () => toKey(-1),
     clear,
     cancelPending: cancel,
     dispose() {

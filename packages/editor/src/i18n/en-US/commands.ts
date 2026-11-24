@@ -63,6 +63,8 @@ export const commands = {
   timelinePlayPause: "Play",
   timelineStepBack: "Previous Frame",
   timelineStepForward: "Next Frame",
+  timelinePreviousKey: "Previous Keyframe",
+  timelineNextKey: "Next Keyframe",
   timelineToStart: "Go to Start",
   timelineToEnd: "Go to End",
   timelineToggleLoop: "Loop",

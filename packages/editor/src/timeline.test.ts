@@ -20,7 +20,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { TreeEntity } from "./entity-tree.ts";
-import { type FrameRequest, frameOf, timeline, timelineTarget } from "./timeline.ts";
+import { type FrameRequest, frameOf, summaryOf, timeline, timelineTarget } from "./timeline.ts";
 
 const HIPS = targetId("Hips");
 
@@ -552,8 +552,13 @@ function fakeFrames() {
   };
 }
 
-/** Hero posed with Walk, 2 s long, at its start; frames are fake and the times sampled recorded. */
-async function walking() {
+type ClipKeys = InspectionMethods["animation.clip_keys"]["result"];
+
+/**
+ * Hero posed with Walk, 2 s long, at its start; frames are fake and the times sampled recorded.
+ * `clipKeys`, when given, answers `animation.clip_keys` in the App's place.
+ */
+async function walking(clipKeys?: (clip: string) => Promise<ClipKeys>) {
   const { client, preview: makePreview } = await heroApp();
   const times: number[] = [];
   let inFlight = 0;
@@ -562,6 +567,8 @@ async function walking() {
   const recorded: typeof client = {
     async call(method, params) {
       methods.push(method);
+      if (method === "animation.clip_keys" && clipKeys)
+        return clipKeys((params as { clip: string }).clip) as never;
       if (method !== "animation.preview") return client.call(method, params);
       times.push((params as { time: number }).time);
       most = Math.max(most, ++inFlight);
@@ -709,4 +716,94 @@ test("the timeline's target is the selected Scene Instance, or else the nearest 
   expect(timelineTarget({ entity: 3 }, {}, entities)).toEqual({ entity: 1 });
   expect(timelineTarget({ entity: 4 }, {}, entities)).toBeUndefined();
   expect(timelineTarget(undefined, {}, entities)).toBeUndefined();
+});
+
+/** Keys of Walk as if it moved Hips and Spine, at times that partly coincide. */
+const twoTargets = async (clip: string): Promise<ClipKeys> => ({
+  clip,
+  duration: 2,
+  targets: [
+    { target: 1, targetPath: "Rig/Hips", paths: ["rotation", "translation"], times: [0, 0.5, 1] },
+    { target: 2, targetPath: "Rig/Hips/Spine", paths: ["rotation"], times: [0.5, 1.5] },
+  ],
+});
+
+test("the posed Clip's key times are read once from the App, by Animation Target", async () => {
+  const { preview, methods } = await walking();
+  await expect
+    .poll(() => preview.keys())
+    .toEqual({
+      summary: [0, 2],
+      targets: [{ target: HIPS, paths: ["translation"], times: [0, 2] }],
+    });
+  await preview.scrub(1);
+  await preview.scrub(1.5);
+  expect(methods.filter((m) => m === "animation.clip_keys")).toHaveLength(1);
+});
+
+test("the summary row's times are every Animation Target's, once each, in order", async () => {
+  expect(summaryOf((await twoTargets(WALK)).targets)).toEqual([0, 0.5, 1, 1.5]);
+  const { preview } = await walking(twoTargets);
+  await expect.poll(() => preview.keys()?.summary).toEqual([0, 0.5, 1, 1.5]);
+});
+
+test("the next and previous key are the nearest summary key strictly after or before the time shown; past the last or first nothing moves", async () => {
+  const { preview, times, sampled } = await walking(twoTargets);
+  await expect.poll(() => preview.keys()).toBeDefined();
+  await preview.scrub(0.7);
+  await sampled(0.7);
+  await preview.nextKey();
+  await sampled(1);
+  await preview.nextKey();
+  await sampled(1.5);
+  const sent = times.length;
+  await preview.nextKey();
+  expect(times).toHaveLength(sent);
+
+  await preview.previousKey();
+  await sampled(1);
+  await preview.previousKey();
+  await preview.previousKey();
+  await sampled(0);
+  const back = times.length;
+  await preview.previousKey();
+  expect(times).toHaveLength(back);
+});
+
+test("another Clip, or the Session's new timeline, asks for its keys again; an earlier Clip's late answer is dropped", async () => {
+  const asked: { clip: string; answer: () => void }[] = [];
+  const { preview, client } = await walking(
+    (clip) =>
+      new Promise((resolve) =>
+        asked.push({ clip, answer: () => void twoTargets(clip).then(resolve) }),
+      ),
+  );
+  await expect.poll(() => asked.map((a) => a.clip)).toEqual([WALK]);
+  await preview.pick(RUN);
+  await expect.poll(() => asked.map((a) => a.clip)).toEqual([WALK, RUN]);
+  asked[1]?.answer();
+  await expect.poll(() => preview.keys()).toBeDefined();
+  const run = preview.keys();
+  asked[0]?.answer();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(preview.keys()).toBe(run);
+
+  // The App rebuilt: its Session's new timeline reads the keys of the Clip posed.
+  preview.dispose();
+  const methods: string[] = [];
+  const next = timeline(
+    {
+      call: (method, params) => {
+        methods.push(method);
+        return client.call(method, params);
+      },
+    } as typeof client,
+    async (_entity, receive) => {
+      receive(await client.call("animation.preview_state", { entity: "hero" }));
+      return () => {};
+    },
+  );
+  await next.target("hero", "icicle.scene:hero.rig#scene");
+  await expect.poll(() => next.keys()?.summary).toEqual([0, 2]);
+  expect(methods.filter((m) => m === "animation.clip_keys")).toHaveLength(1);
 });

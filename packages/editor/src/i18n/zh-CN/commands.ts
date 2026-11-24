@@ -62,6 +62,8 @@ export const commands: Messages["commands"] = {
   timelinePlayPause: "播放",
   timelineStepBack: "上一帧",
   timelineStepForward: "下一帧",
+  timelinePreviousKey: "上一关键帧",
+  timelineNextKey: "下一关键帧",
   timelineToStart: "转到开头",
   timelineToEnd: "转到结尾",
   timelineToggleLoop: "循环",

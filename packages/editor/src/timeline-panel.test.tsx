@@ -24,11 +24,23 @@ afterEach(async () => {
   await setLocale("en-US");
 });
 
+/** Walk's keys: the Hips' with their path in the Scene, and a Target's the Clip has no path for. */
+const walkKeys = {
+  summary: [0, 1, 2],
+  targets: [
+    { target: 1, targetPath: "Rig/Hips", paths: ["translation"], times: [0, 2] },
+    { target: 7, paths: ["rotation"], times: [1] },
+  ],
+};
+
 /** A timeline with Walk, 2 s long, posed at 0.5 s; its moves are recorded. */
 function posed() {
   const playing = state(false);
   const time = state<number | undefined>(0.5);
   return {
+    keys: () => walkKeys,
+    previousKey: vi.fn(async () => {}),
+    nextKey: vi.fn(async () => {}),
     settings: timelineSettings(),
     targeted: () => true,
     clips: () => [WALK],
@@ -95,6 +107,10 @@ test("every transport button has a name, and Play says whether it is playing", a
   for (const name of [titles.timelineToStart, titles.timelineToEnd, titles.timelineToggleLoop]) {
     expect(button(name)).toBeTruthy();
   }
+  fireEvent.click(button(titles.timelinePreviousKey));
+  fireEvent.click(button(titles.timelineNextKey));
+  await vi.waitFor(() => expect(timeline.nextKey).toHaveBeenCalledOnce());
+  expect(timeline.previousKey).toHaveBeenCalledOnce();
   expect(button(titles.timelineToggleLoop).getAttribute("aria-pressed")).toBe("true");
   const play = button(titles.timelinePlayPause);
   expect(play.getAttribute("aria-pressed")).toBe("false");
@@ -109,18 +125,22 @@ test("every transport button has a name, and Play says whether it is playing", a
 test("Space, the arrows, Home and End work the timeline only while the focus is in its panel", async () => {
   const timeline = posed();
   show(editSession(timeline));
-  const press = (key: string) => {
+  const press = (key: string, shiftKey = false) => {
     fireEvent.keyDown(document.activeElement as Element, {
       key,
       code: key === " " ? "Space" : key,
+      shiftKey,
     });
     flush();
   };
   button("outside").focus();
   for (const key of [" ", "ArrowLeft", "ArrowRight", "Home", "End"]) press(key);
+  press("ArrowLeft", true);
+  press("ArrowRight", true);
   expect(timeline.play).not.toHaveBeenCalled();
   expect(timeline.step).not.toHaveBeenCalled();
   expect(timeline.toStart).not.toHaveBeenCalled();
+  expect(timeline.nextKey).not.toHaveBeenCalled();
 
   ruler().focus();
   press(" ");
@@ -136,6 +156,12 @@ test("Space, the arrows, Home and End work the timeline only while the focus is 
   press("End");
   await vi.waitFor(() => expect(timeline.toStart).toHaveBeenCalledOnce());
   expect(timeline.toEnd).toHaveBeenCalledOnce();
+  // Shift with an arrow: the summary's keys, not a frame.
+  press("ArrowLeft", true);
+  press("ArrowRight", true);
+  await vi.waitFor(() => expect(timeline.nextKey).toHaveBeenCalledOnce());
+  expect(timeline.previousKey).toHaveBeenCalledOnce();
+  expect(timeline.step).toHaveBeenCalledTimes(4);
 });
 
 test("the playhead shows the time, in seconds or frames at 30 a second, and dragging along the ruler scrubs", async () => {
@@ -150,11 +176,39 @@ test("the playhead shows the time, in seconds or frames at 30 a second, and drag
   flush();
   expect(button("15 / 60").title).toBe(msg.showSeconds);
 
-  ruler().getBoundingClientRect = () => ({ left: 10, width: 200 }) as DOMRect;
+  // Seconds: no snapping. The Clip spans the ruler but for 6 px at each end, from x = 10 to 210.
+  fireEvent.click(button("15 / 60"));
+  flush();
+  ruler().getBoundingClientRect = () => ({ left: 4, width: 212 }) as DOMRect;
   fireEvent.pointerDown(ruler(), { clientX: 60, button: 0 });
   fireEvent.pointerMove(ruler(), { clientX: 110 });
-  fireEvent.pointerUp(ruler(), { clientX: 110 });
-  expect(timeline.scrub.mock.calls).toEqual([[0.5], [1]]);
+  fireEvent.pointerMove(ruler(), { clientX: 111 });
+  fireEvent.pointerUp(ruler(), { clientX: 111 });
+  expect(timeline.scrub.mock.calls).toEqual([[0.5], [1], [1.01]]);
+});
+
+test("in frames, dragging the playhead snaps it to whole frames of 1/30 s, within the Clip", async () => {
+  const timeline = { ...posed(), duration: () => 1.99 };
+  timeline.settings.unit.set("frames");
+  show(editSession(timeline));
+  ruler().getBoundingClientRect = () => ({ left: 4, width: 212 }) as DOMRect;
+  fireEvent.pointerDown(ruler(), { clientX: 13, button: 0 });
+  for (const x of [57.3, 101, 149.9, 209, 400]) fireEvent.pointerMove(ruler(), { clientX: x });
+  fireEvent.pointerUp(ruler(), { clientX: 400 });
+  const times = timeline.scrub.mock.calls.map(([t]) => t);
+  expect(times).toHaveLength(6);
+  for (const t of times) expect(t * 30).toBeCloseTo(Math.round(t * 30), 9);
+  expect(times.map((t) => Math.round(t * 30))).toEqual([1, 14, 27, 42, 59, 59]);
+});
+
+test("the dopesheet's rows are the summary, then each Animation Target by the last part of its path, the whole path its title", () => {
+  show(editSession(posed()));
+  const rows = screen.getAllByRole("listitem");
+  expect(rows.map((r) => [r.textContent, r.title, r.getAttribute("translate")])).toEqual([
+    [msg.summaryRow, "", null],
+    ["Hips", "Rig/Hips", "no"],
+    ["#7", "", "no"],
+  ]);
 });
 
 test("with nothing targeted, the panel asks for a Scene Instance", async () => {
@@ -169,7 +223,7 @@ test("in Play the timeline follows the selected Animation Player's heaviest Clip
     weight: [0, 0.75, 0.25, 0],
   };
   const values = state<Record<string, unknown>>({ "icicle.AnimationPlayer": player });
-  const client = { call: vi.fn(async () => ({ details: { duration: 2 } })) };
+  const client = { call: vi.fn(async () => ({ clip: WALK, duration: 2, ...walkKeys })) };
   const session = {
     client,
     inspect: { selected: () => ({ entity: 1 }), components: values.get },
@@ -182,8 +236,15 @@ test("in Play the timeline follows the selected Animation Player's heaviest Clip
   for (const name of [titles.timelinePlayPause, titles.timelineToStart, titles.timelineToEnd]) {
     expect(button(name).getAttribute("aria-disabled")).toBe("true");
   }
-  await vi.waitFor(() => expect(client.call).toHaveBeenCalledWith("asset.info", { ref: WALK }));
+  await vi.waitFor(() =>
+    expect(client.call).toHaveBeenCalledWith("animation.clip_keys", { clip: WALK }),
+  );
   await vi.waitFor(() => expect(ruler().getAttribute("aria-valuemax")).toBe("2"));
+  expect(screen.getAllByRole("listitem").map((r) => r.textContent)).toEqual([
+    msg.summaryRow,
+    "Hips",
+    "#7",
+  ]);
   expect(ruler().getAttribute("aria-valuenow")).toBe("0.5");
   expect(ruler().getAttribute("aria-disabled")).toBe("true");
 
