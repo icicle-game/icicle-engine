@@ -55,7 +55,7 @@ const walk: AnimationClipData = {
 /** An App with Scene Instances "a" and "b" of the puppet, spawned, and a client to it; "a" has an Animation Player. */
 async function puppets(mode: AppMode = "edit", files: Record<string, Uint8Array | string> = {}) {
   const source = memoryAssetSource("game.files", {
-    "puppet.scene.json": JSON.stringify(puppet),
+    "puppet.iscene": JSON.stringify(puppet),
     "walk.clip": encodeAnimationClip(walk),
     ...files,
   });
@@ -66,7 +66,7 @@ async function puppets(mode: AppMode = "edit", files: Record<string, Uint8Array 
   const app = createApp({ plugins: [AnimationPlugin, InspectionPlugin, game], mode });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
-  const instance = { "icicle.SceneInstance": { scene: "icicle.scene:puppet.scene.json" } };
+  const instance = { "icicle.SceneInstance": { scene: "icicle.scene:puppet.iscene" } };
   await client.call("world.apply", {
     ops: [
       {
@@ -205,8 +205,8 @@ test("after the Scene reloads under a preview, clearing it leaves the instance's
       ...puppet.entities.slice(1),
     ],
   };
-  await source.write?.("puppet.scene.json", new TextEncoder().encode(JSON.stringify(raised)));
-  app.assets.reload("icicle.scene:puppet.scene.json");
+  await source.write?.("puppet.iscene", new TextEncoder().encode(JSON.stringify(raised)));
+  app.assets.reload("icicle.scene:puppet.iscene");
   await app.assets.settled();
   app.step(0);
 
@@ -226,7 +226,7 @@ async function previewed() {
       {
         op: "spawn",
         sceneId: "c",
-        components: { "icicle.SceneInstance": { scene: "icicle.scene:missing.scene.json" } },
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:missing.iscene" } },
       },
     ],
   });
@@ -255,7 +255,7 @@ test.each([
   ["a bad reference", { entity: "a", clip: "walk", time: 1 }, "icicle.invalid_params", "clip"],
   [
     "another Asset Kind",
-    { entity: "a", clip: "icicle.scene:puppet.scene.json", time: 1 },
+    { entity: "a", clip: "icicle.scene:puppet.iscene", time: 1 },
     "icicle.invalid_params",
     "clip",
   ],
@@ -419,8 +419,8 @@ test("a failed reload of the Scene keeps the preview, and the subtree spawned ag
   const { app, client, source } = await puppets();
   const a = await idOf(client, "a");
   const reload = async (text: string) => {
-    await source.write?.("puppet.scene.json", new TextEncoder().encode(text));
-    app.assets.reload("icicle.scene:puppet.scene.json");
+    await source.write?.("puppet.iscene", new TextEncoder().encode(text));
+    app.assets.reload("icicle.scene:puppet.iscene");
     await app.assets.settled();
     app.step(0);
     return (await client.call("animation.preview_state", { entity: "a" })).updates;
@@ -436,15 +436,15 @@ test("a failed reload of the Scene keeps the preview, and the subtree spawned ag
 test.each([0, 1])(
   "a nested Scene Instance must spawn before sampling and ends a sample at %i s when it respawns",
   async (time) => {
-    const outerRef = "icicle.scene:outer.scene.json";
-    const innerRef = "icicle.scene:inner.scene.json";
+    const outerRef = "icicle.scene:outer.iscene";
+    const innerRef = "icicle.scene:inner.iscene";
     const { app, client } = await puppets("edit", {
-      "outer.scene.json": JSON.stringify({
+      "outer.iscene": JSON.stringify({
         format: "icicle.scene@1",
         components: { "icicle.SceneInstance": 1 },
         entities: [{ id: "inner", components: { "icicle.SceneInstance": { scene: innerRef } } }],
       }),
-      "inner.scene.json": JSON.stringify(puppet),
+      "inner.iscene": JSON.stringify(puppet),
     });
     const { entity } = await client.call("world.spawn_entity", {
       sceneId: "root",
@@ -505,8 +505,8 @@ test("removing the previewed SceneInstance restores its live descendants before 
 });
 
 test("a Scene Instance is ready only once it spawned its Scene, and unavailable with why when it has none, the Scene failed, or spawning failed", async () => {
-  const { app, client } = await puppets("edit", { "broken.scene.json": "{}" });
-  const scenes = { c: "missing.scene.json", d: "broken.scene.json", e: "puppet.scene.json" };
+  const { app, client } = await puppets("edit", { "broken.iscene": "{}" });
+  const scenes = { c: "missing.iscene", d: "broken.iscene", e: "puppet.iscene" };
   await client.call("world.apply", {
     ops: [
       ...Object.entries(scenes).map(([sceneId, path]) => ({
@@ -526,16 +526,16 @@ test("a Scene Instance is ready only once it spawned its Scene, and unavailable 
     }
     return out;
   };
-  await client.call("asset.load", { ref: "icicle.scene:missing.scene.json" });
-  await client.call("asset.load", { ref: "icicle.scene:broken.scene.json" });
+  await client.call("asset.load", { ref: "icicle.scene:missing.iscene" });
+  await client.call("asset.load", { ref: "icicle.scene:broken.iscene" });
 
   expect(await states()).toMatchObject({ c: { state: "loading" }, d: { state: "loading" } });
   await app.assets.settled();
   expect(await states()).toMatchObject({ d: { state: "loading" }, e: { state: "loading" } });
   app.step(0);
   expect(await states()).toEqual({
-    c: { state: "unavailable", reason: expect.stringContaining("missing.scene.json") },
-    d: { state: "unavailable", reason: expect.stringContaining("broken.scene.json") },
+    c: { state: "unavailable", reason: expect.stringContaining("missing.iscene") },
+    d: { state: "unavailable", reason: expect.stringContaining("broken.iscene") },
     e: { state: "ready" },
     f: { state: "unavailable", reason: expect.any(String) },
     "a/Hips": null,
@@ -546,13 +546,13 @@ test("a Scene Instance is ready only once it spawned its Scene, and unavailable 
 
 test("a preview lasts while the instance's next Scene loads and ends when it spawns, and replacing the Scene ends it while the gone instance still reads", async () => {
   const { app, client, source } = await puppets("edit", {
-    "other.scene.json": JSON.stringify(puppet),
+    "other.iscene": JSON.stringify(puppet),
   });
   const [a, b] = [await idOf(client, "a"), await idOf(client, "b")];
   const { promise: gate, resolve: open } = Promise.withResolvers<void>();
   const original = source.read.bind(source);
   source.read = async (path) => {
-    if (path === "other.scene.json") await gate;
+    if (path === "other.iscene") await gate;
     return original(path);
   };
   const read = async (entity: number) =>
@@ -562,7 +562,7 @@ test("a preview lasts while the instance's next Scene loads and ends when it spa
 
   await client.call("world.mutate_components", {
     entity: "a",
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:other.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:other.iscene" } },
   });
   app.step(0);
   expect(await read(a)).toEqual([{ preview, instance: { entity: a, state: "loading" } }]);
@@ -636,7 +636,7 @@ test("animation.clip_keys reads in Play Mode and on a read-only connection, and 
 
 test.each([
   ["a bad reference", "walk", "icicle.invalid_params", undefined],
-  ["another Asset Kind", "icicle.scene:puppet.scene.json", "icicle.invalid_params", undefined],
+  ["another Asset Kind", "icicle.scene:puppet.iscene", "icicle.invalid_params", undefined],
   [
     "a loading clip",
     "icicle.animationClip:later.clip",

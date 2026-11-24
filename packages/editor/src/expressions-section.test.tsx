@@ -15,6 +15,7 @@ import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-lib
 import { flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test } from "vitest";
 import type { Session } from "./app-sessions.ts";
+import { componentClipboard } from "./component-clipboard.ts";
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
@@ -112,7 +113,11 @@ async function inspectFaces(mode: AppMode) {
       throw e;
     },
   } as unknown as Session;
-  render(() => <InspectorPanel session={session} ui={noCommands} />);
+  const clipboard = componentClipboard(
+    { readText: async () => "", writeText: async () => {} },
+    () => {},
+  );
+  render(() => <InspectorPanel session={session} ui={noCommands} clipboard={clipboard} />);
   const inputs = async (entity: string) =>
     Object.fromEntries(
       (await client.call("vrm.expression_state", { entity })).updates[0]?.expressions.map((e) => [

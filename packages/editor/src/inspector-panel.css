@@ -4,6 +4,16 @@
   padding-bottom: var(--space-16);
 }
 
+.icicle-inspector-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.icicle-inspector-header > h2 {
+  flex: 1;
+  min-width: 0;
+}
+
 .icicle-inspector .icicle-section {
   display: flex;
   flex-direction: column;

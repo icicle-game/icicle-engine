@@ -315,7 +315,7 @@ test("undoing a field another client has changed since asks; Force sets the undo
 });
 
 test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tree on the same Scene Id; undo and redo act on its new Entity", async () => {
-  const file = `${project}/assets/scenes/bulb.scene.json`;
+  const file = `${project}/assets/scenes/bulb.iscene`;
   const writeScene = (components: object) =>
     writeFile(
       file,
@@ -328,7 +328,7 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
   await writeScene({ "icicle.Transform": { translation: [1, 0, 0] } });
   onTestFinished(() => rm(file, { force: true }));
   const { entity: instance } = (await relayCall(editRpc, "world.spawn_entity", {
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:scenes/bulb.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:scenes/bulb.iscene" } },
     sceneId: "fixtures",
   })) as { entity: number };
   onTestFinished(async () => {
@@ -351,7 +351,7 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
 
   // The edit goes into the Scene file, with a Component more, and the file takes effect anew.
   await writeScene({ "icicle.Transform": { translation: [4, 0, 0] }, "fixture.Spin": {} });
-  await relayCall(editRpc, "asset.reload", { ref: "icicle.scene:scenes/bulb.scene.json" });
+  await relayCall(editRpc, "asset.reload", { ref: "icicle.scene:scenes/bulb.iscene" });
   await expect.poll(async () => (await bulb()).entity).not.toBe(before);
   const { entity } = await bulb();
   await expect.poll(() => ui.inspected("fixture.Spin").count()).toBe(1);
@@ -859,7 +859,7 @@ describe("the viewport", () => {
   });
 });
 
-const saved = ".icicle/test/saved.scene.json";
+const saved = ".icicle/test/saved.iscene";
 
 /** The title of the Editor's window, as the OS shows it. */
 const windowTitle = () =>
@@ -867,12 +867,18 @@ const windowTitle = () =>
 
 test("a Scene saved as a file runs headless to the same World Hash, and undoing to the save point leaves nothing unsaved; the window's title follows its name and changes", async () => {
   await editor.evaluate(({ dialog }, filePath) => {
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    dialog.showSaveDialog = (async (_: unknown, options: { filters?: unknown }) => {
+      (globalThis as { filters?: unknown }).filters = options.filters;
+      return { canceled: false, filePath };
+    }) as typeof dialog.showSaveDialog;
   }, `${project}/${saved}`);
   await expect.poll(ui.unsaved).toBe("true");
   await ui.command("Save As…").click();
   await expect.poll(ui.unsaved).toBe("false");
-  await expect.poll(windowTitle).toBe("saved.scene.json — icicle editor");
+  expect(await editor.evaluate(() => (globalThis as { filters?: unknown }).filters)).toEqual([
+    { name: "Scene", extensions: ["iscene"] },
+  ]);
+  await expect.poll(windowTitle).toBe("saved.iscene — icicle editor");
   const { stdout } = await run(process.execPath, [
     ...[cli, "run", project, "--scene", `${project}/${saved}`, "--frames", "0"],
   ]);
@@ -883,13 +889,13 @@ test("a Scene saved as a file runs headless to the same World Hash, and undoing 
   await x.fill("2");
   await x.press("Enter");
   await expect.poll(ui.unsaved).toBe("true");
-  await expect.poll(windowTitle).toBe("saved.scene.json • — icicle editor");
+  await expect.poll(windowTitle).toBe("saved.iscene • — icicle editor");
   await ui.command("Undo").click();
   await expect.poll(ui.unsaved).toBe("false");
 });
 
 test("a command that fails shows its error in the status bar, which opens the Console on the same message", async () => {
-  const outside = "/elsewhere/lost.scene.json";
+  const outside = "/elsewhere/lost.iscene";
   await editor.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
   }, outside);
@@ -1454,6 +1460,46 @@ test("Pause, then Step: one Step advances the Play App by one frame", async () =
   await expect.poll(frameOfPlay).toBe(frame + 1);
   await ui.command("Stop").click();
   await untilStopped();
+});
+
+test("a Transform copied in the Play App's inspector goes through the system clipboard and pastes into the Edit World after Stop", async () => {
+  await relayCall(editRpc, "world.apply", {
+    ops: ["tuned", "untuned"].map((sceneId) => ({
+      op: "spawn",
+      components: { "icicle.Transform": {} },
+      sceneId,
+    })),
+  });
+  await ui.command("Run").click();
+  await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
+  await relayCall(playRpc, "world.apply", {
+    ops: [
+      {
+        op: "mutate",
+        entity: "tuned",
+        components: { "icicle.Transform": { translation: [4, 5, 6] } },
+      },
+    ],
+  });
+  await ui.select("tuned");
+  const transform = { component: "icicle.Transform" };
+  await ui.componentMenu("icicle.Transform", enUS.inspector.copyComponent(transform));
+  await expect
+    .poll(() => editor.evaluate(({ clipboard }) => clipboard.readText()))
+    .toContain('[components."icicle.Transform"]');
+
+  await ui.command("Stop").click();
+  await untilStopped();
+  await ui.select("untuned");
+  await ui.componentMenu("icicle.Transform", enUS.inspector.pasteComponentValues(transform));
+  await expect
+    .poll(async () => {
+      const { components } = (await relayCall(editRpc, "world.get_components", {
+        entity: "untuned",
+      })) as { components: Record<string, { translation: number[] }> };
+      return components["icicle.Transform"]?.translation;
+    })
+    .toEqual([4, 5, 6]);
 });
 
 test("the viewport's statistics show render.frame_stats of the App shown, through Play, and stop asking once off", async () => {
@@ -2129,9 +2175,7 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
   const before = await worldHash();
   // The Scene saved last was the file saved as, so its recovery Scene is named after that file.
   await expect
-    .poll(() =>
-      readFile(`${project}/.icicle/editor/recovery/saved.scene.json`, "utf8").catch(() => ""),
-    )
+    .poll(() => readFile(`${project}/.icicle/editor/recovery/saved.iscene`, "utf8").catch(() => ""))
     .toContain("survivor");
 
   // Killed: a crash dumps core first, and where a pipe such as systemd-coredump takes the dump it

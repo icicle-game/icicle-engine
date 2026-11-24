@@ -61,7 +61,7 @@ const talk: AnimationClipData = {
 };
 
 const instance = (vrm = "face.vrm") => ({
-  "icicle.SceneInstance": { scene: "icicle.scene:face.scene.json" },
+  "icicle.SceneInstance": { scene: "icicle.scene:face.iscene" },
   "icicle.vrm.Model": { vrm: `icicle.vrm:${vrm}` },
 });
 
@@ -69,7 +69,7 @@ const instance = (vrm = "face.vrm") => ({
 async function faces(mode: AppMode = "edit", files: Record<string, string> = {}) {
   const source = memoryAssetSource("game.files", {
     "face.vrm": faceVrm,
-    "face.scene.json": JSON.stringify(faceScene),
+    "face.iscene": JSON.stringify(faceScene),
     "talk.clip": encodeAnimationClip(talk),
     ...files,
   });
@@ -202,8 +202,8 @@ test.each([
   } else if (how === "pose b") {
     await client.call("animation.preview", { entity: "b", clip: CLIP, time: 0 });
   } else if (how === "reload") {
-    await source.write?.("face.scene.json", new TextEncoder().encode(JSON.stringify(faceScene)));
-    app.assets.reload("icicle.scene:face.scene.json");
+    await source.write?.("face.iscene", new TextEncoder().encode(JSON.stringify(faceScene)));
+    app.assets.reload("icicle.scene:face.iscene");
     await app.assets.settled();
   } else {
     await client.call("world.despawn_entity", { entity: "a/Face" });

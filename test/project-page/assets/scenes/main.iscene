@@ -1,0 +1,10 @@
+format = "icicle.scene@1"
+
+[components]
+"icicle.Transform" = 1
+
+[[entities]]
+id = "drifter"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]

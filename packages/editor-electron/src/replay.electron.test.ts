@@ -217,7 +217,7 @@ async function editorSession(): Promise<void> {
   await expect.poll(async () => (await windowView()).override).toBe(true);
 
   // Saved as a file, changed, and the file opened again.
-  const saved = ".icicle/test/replay.scene.json";
+  const saved = ".icicle/test/replay.iscene";
   await editor.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });

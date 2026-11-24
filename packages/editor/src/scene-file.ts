@@ -23,7 +23,7 @@ export interface SceneFile {
 
 /** Where the World of the Scene file at `path` is saved to recover it after a crash. */
 export const recoveryPath = (path: string | undefined): string =>
-  `.icicle/editor/recovery/${path?.split("/").pop() ?? "untitled.scene.json"}`;
+  `.icicle/editor/recovery/${path?.split("/").pop() ?? "untitled.iscene"}`;
 
 /**
  * The Scene at `path` the World holds now: as saved, or `recovered` from its recovery Scene and

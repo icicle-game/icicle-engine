@@ -72,7 +72,7 @@ async function heroApp(plugins = [AnimationPlugin]) {
   const source = memoryAssetSource("game.files", {
     "hero.rig": "rig",
     "slow.rig": "rig",
-    "plain.scene.json": JSON.stringify(rig),
+    "plain.iscene": JSON.stringify(rig),
     "broken.rig": "rig",
   });
   const game = definePlugin({
@@ -138,7 +138,7 @@ test("a Scene Instance's Animation Clips are those its source file imports to, i
   await preview.target("hero", "icicle.scene:hero.rig#scene");
   expect(preview.clips()).toEqual([WALK, RUN, BROKEN]);
 
-  await preview.target("plain", "icicle.scene:plain.scene.json");
+  await preview.target("plain", "icicle.scene:plain.iscene");
   expect(preview.clips()).toEqual([]);
 });
 

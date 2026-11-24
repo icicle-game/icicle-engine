@@ -28,10 +28,10 @@ async function start(width = 8, height = 8) {
         "ball.mesh": encodeBakedMesh({
           ...sphere,
           sections: [
-            { material: "icicle.material:grey.material.json", firstCluster: 0, clusterCount: 1 },
+            { material: "icicle.material:grey.imaterial", firstCluster: 0, clusterCount: 1 },
           ],
         }),
-        "grey.material.json": JSON.stringify({
+        "grey.imaterial": JSON.stringify({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [0.2, 0.2, 0.2] },
         }),

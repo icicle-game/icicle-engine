@@ -20,6 +20,7 @@ import { flush } from "solid-js";
 import { afterEach, expect, test } from "vitest";
 import { commands } from "vitest/browser";
 import type { Session } from "./app-sessions.ts";
+import { componentClipboard } from "./component-clipboard.ts";
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
@@ -63,7 +64,11 @@ async function inspectAt(width: number) {
   await session.inspect.select("crate");
   render(() => (
     <div style={{ width: `${width}px` }}>
-      <InspectorPanel session={session} ui={{ mac: false } as CommandUi} />
+      <InspectorPanel
+        session={session}
+        ui={{ mac: false } as CommandUi}
+        clipboard={componentClipboard(navigator.clipboard, () => {})}
+      />
     </div>
   ));
   const name = screen.getByText("rotation").getBoundingClientRect();
@@ -130,7 +135,11 @@ async function inspectBall() {
       ref={panel}
       style={{ width: "320px", height: "200px", overflow: "auto", contain: "paint" }}
     >
-      <InspectorPanel session={session} ui={{ mac: false } as CommandUi} />
+      <InspectorPanel
+        session={session}
+        ui={{ mac: false } as CommandUi}
+        clipboard={componentClipboard(navigator.clipboard, () => {})}
+      />
     </div>
   ));
   const ball = async () =>
