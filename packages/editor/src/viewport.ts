@@ -26,6 +26,12 @@ type View = ViewInfo & { readonly target: "window" | "image"; readonly override:
 /** Whether the Gizmo's handles run along the world's axes or the Selection's own. */
 export type GizmoAxes = "world" | "local";
 
+export interface ViewportControl {
+  /** The editor camera, none until the user first moves it. */
+  camera(): EditorCamera | undefined;
+  focusSelection(): Promise<void>;
+}
+
 /** Radians the camera turns for a pointer moved one pixel. */
 const turn = 0.01;
 
@@ -34,9 +40,9 @@ const turn = 0.01;
  * alone. A click picks the Selection, which is outlined and carries the translate Gizmo; dragging a
  * Gizmo handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles
  * run along the world's axes or the Selection's own. The right button orbits the editor camera, the
- * middle button pans it, the wheel zooms it and F focuses it on the Selection.
- * The window is sized to the canvas. On a new build of the App, set it up again with the editor
- * camera it returns, to send that camera and the rest of the render-side state to the new App.
+ * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection.
+ * The window is sized to the canvas. On a new build of the App, set it up again with its editor
+ * `camera`, to send that camera and the rest of the render-side state to the new App.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
 export function controlViewport(
@@ -44,7 +50,7 @@ export function controlViewport(
   canvas: HTMLCanvasElement,
   axes: () => GizmoAxes,
   carried?: EditorCamera,
-): () => EditorCamera | undefined {
+): ViewportControl {
   const { client, inspect, undo, report } = session;
   /** The View the editor camera looks through, as the last read of `render.view_info` had it. */
   let view: View | undefined;
@@ -234,11 +240,8 @@ export function controlViewport(
     },
     { passive: false },
   );
-  canvas.addEventListener("keydown", (e) => {
-    if (e.key === "f") focusSelection().catch(report);
-  });
 
-  return () => camera;
+  return { camera: () => camera, focusSelection };
 
   async function pick([x, y]: number[]): Promise<void> {
     const picked = (await client.call("render.pick", {

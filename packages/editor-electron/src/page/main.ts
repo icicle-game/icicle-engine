@@ -20,7 +20,8 @@ Object.assign(window, { icicleEditorCalls: calls });
 // The UI's language: `?locale=` (en-XA for the pseudo locale), or else the browser's.
 await setLocale(matchLocale([url.searchParams.get("locale"), ...navigator.languages]));
 // The preload's Shell channel; absent in a plain browser.
-const shell = (window as { icicleShell?: { pickScene: PickScene } }).icicleShell;
+const shell = (window as { icicleShell?: { pickScene: PickScene; toggleDevTools(): void } })
+  .icicleShell;
 // Kept with the Project, on this machine, like the Editor's other files under `.icicle/`.
 const layoutFile = ".icicle/editor/layout.json";
 viewport = startEditor(document.body, {
@@ -35,6 +36,9 @@ viewport = startEditor(document.body, {
     save: (text) => writeProjectFile(layoutFile, text),
   },
   pickScene: shell?.pickScene,
+  toggleDevTools: shell?.toggleDevTools,
+  // The editor package reads no `navigator`: the page says which platform it runs on.
+  platform: /^Mac/.test(navigator.platform) ? "mac" : "other",
   scene: url.searchParams.get("scene") ?? undefined,
   recover: url.searchParams.has("recover"),
   sceneChanged(path) {

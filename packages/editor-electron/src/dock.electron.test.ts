@@ -126,3 +126,24 @@ test("the layout is kept with the Project and comes back on reload", async () =>
   expect(await ui.groupOf(viewport)).toEqual(saved);
   await expect.poll(leftQuarter, { timeout: 60_000 }).toEqual([255, 0, 255]);
 });
+
+test("View › Reset Layout brings back the default layout", async () => {
+  await ui.menu(enUS.shell.menuView, enUS.commands.viewResetLayout);
+  for (const title of [tree, viewport, assets, inspector]) {
+    await expect.poll(() => ui.groupOf(title)).toEqual([title]);
+  }
+});
+
+test("the Inspector closed and opened again from the View menu is back on the right, focused", async () => {
+  await ui.tabMenu(inspector, enUS.dock.close);
+  await expect.poll(() => ui.tab(inspector).count()).toBe(0);
+  await ui.menu(enUS.shell.menuView, enUS.commands.viewShowPanelInspector);
+  await expect.poll(() => ui.groupOf(inspector)).toEqual([inspector]);
+  const left = async (title: string) => (await ui.tab(title).boundingBox())?.x ?? 0;
+  expect(await left(inspector)).toBeGreaterThan(await left(viewport));
+  const focused = () =>
+    page.evaluate(() =>
+      document.activeElement?.closest("[data-panel]")?.getAttribute("data-panel"),
+    );
+  expect(await focused()).toBe("inspector");
+});
