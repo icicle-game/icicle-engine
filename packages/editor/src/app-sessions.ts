@@ -232,7 +232,9 @@ export function appSessions(
     const earlier = sessions.get().get(appId);
     const edit = sessions.get().get("edit");
     // The Selection, by Scene Id: from the App's earlier build, or from the Edit App into Play.
-    const selected = (earlier ?? edit)?.inspect.selected()?.sceneId;
+    const selected = (earlier ?? edit)?.inspect
+      .selection()
+      .flatMap((e) => (e.sceneId === undefined ? [] : [e.sceneId]));
     feeds.set(appId, feed);
     earlier?.preview?.dispose();
     // A Game stuck in a Step answers nothing; the Host still disposes its App at once.
@@ -275,7 +277,7 @@ export function appSessions(
       // A change to this build before the subscription is in no feed; the World Hash shows it.
       if (appId === "edit") await scene.changed();
       await tree.load();
-      if (selected !== undefined) await inspect.select(selected);
+      if (selected?.length) await inspect.select(selected);
       if (feeds.get(appId) !== feed) return;
       // A Play App's own Undo stack goes with it; the Edit App's lasts through its rebuilds.
       const undo = earlier?.undo ?? undoStack(client);

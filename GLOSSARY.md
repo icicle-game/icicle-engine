@@ -311,8 +311,12 @@ _Avoid_: Runtime mode, Game mode, PIE
 _Avoid_: Gameplay system, Logic system, Runtime system
 
 **Selection**:
-Editor 里当前选中的 Entity 集合，是客户端的界面状态，不属于 World。
+Editor 里当前选中的 Entity 的有序集合，是客户端的界面状态，不属于 World。
 _Avoid_: Highlight（高亮是渲染侧状态）, Focus, Active object
+
+**Active Entity**:
+Selection 里最后选中的那个 Entity；只对单个 Entity 起作用的操作（Gizmo、聚焦、复制组件）以它为准。
+_Avoid_: Primary selection, Lead, Focus（焦点是键盘的）
 
 **Undo Group**:
 客户端撤销栈里的一项：一次用户手势产生的写操作，连同引擎返回的逆操作。

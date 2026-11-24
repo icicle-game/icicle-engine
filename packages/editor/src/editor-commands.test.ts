@@ -379,6 +379,60 @@ test("Duplicate copies the Selection's subtree as one Undo Group and selects the
   await expect(client.call("world.get_components", { entity: "lid-1" })).rejects.toThrow();
 });
 
+test("Duplicate copies each selected subtree as one Undo Group and selects the copies", async () => {
+  const { client, session, run } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "crate" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "crate" } }, sceneId: "lid" },
+      { op: "spawn", components: {}, sceneId: "barrel" },
+      { op: "spawn", components: {}, sceneId: "lamp" },
+    ],
+  });
+  await session.tree.load();
+  await session.inspect.select(["crate", "lid", "barrel", "lamp"]);
+
+  const methods = await run("entity.duplicate");
+  // The lid is copied with the crate, not again on its own.
+  expect(methods.filter((m) => m === "world.duplicate")).toHaveLength(3);
+  expect(session.inspect.selection().map((e) => e.sceneId)).toEqual([
+    "crate-1",
+    "barrel-1",
+    "lamp-1",
+  ]);
+  expect(session.inspect.selected()?.sceneId).toBe("lamp-1");
+
+  await session.undo.undo();
+  for (const copy of ["crate-1", "lid-1", "barrel-1", "lamp-1"])
+    await expect(client.call("world.get_components", { entity: copy })).rejects.toThrow();
+  expect(session.undo.undoable()).toBe(false);
+});
+
+test("Delete despawns only the selected Entities no selected ancestor takes with it, as one Undo Group", async () => {
+  const { client, session, run, calls } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "crate" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "crate" } }, sceneId: "lid" },
+      { op: "spawn", components: {}, sceneId: "barrel" },
+    ],
+  });
+  await session.tree.load();
+  await session.inspect.select(["lid", "crate", "barrel"]);
+  const before = await client.call("world.hash");
+
+  expect(await run("entity.despawn")).toEqual(["world.apply"]);
+  expect(calls[0]?.params).toEqual({
+    ops: [
+      { op: "despawn", entity: "crate" },
+      { op: "despawn", entity: "barrel" },
+    ],
+  });
+
+  await session.undo.undo();
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
 test("the panel and layout commands work the Dock, the Gizmo axes and the Console", async () => {
   const { commands, ctx } = await setUp({ console: { entries: () => ["a"], clear: vi.fn() } });
   commands.execute("view.showPanel.inspector");
@@ -434,7 +488,7 @@ test("H hides the Selection and shows it again, Shift+H isolates it until presse
 
   expect(isolate?.checked?.()).toBe(false);
   commands.execute("view.toggleIsolate");
-  expect(hiding.isolated()).toBe("crate");
+  expect([...(hiding.isolated() ?? [])]).toEqual(["crate"]);
   expect(isolate?.checked?.()).toBe(true);
   // Pressed again, it ends the isolation whatever is selected.
   await session.inspect.select(undefined);
@@ -456,11 +510,35 @@ test("H hides the Selection and shows it again, Shift+H isolates it until presse
   expect(hide?.disabledReason?.(enUS)).toBe(enUS.shell.editModeOnly);
 });
 
+test("H hides every selected Entity, or shows them all once all are hidden; Shift+H isolates them together", async () => {
+  const { client, session, commands } = await setUp();
+  await client.call("world.apply", {
+    ops: ["crate", "barrel", "lamp"].map((sceneId) => ({
+      op: "spawn" as const,
+      components: {},
+      sceneId,
+    })),
+  });
+  const hiding = renderHidingOf(session.undo);
+  hiding.toggle("barrel");
+  await session.inspect.select(["crate", "barrel"]);
+  expect(commands.get("view.toggleHidden").title(enUS)).toBe("Hide Selection");
+
+  commands.execute("view.toggleHidden");
+  expect([...hiding.hidden()].sort()).toEqual(["barrel", "crate"]);
+  expect(commands.get("view.toggleHidden").title(enUS)).toBe("Show Selection");
+  commands.execute("view.toggleHidden");
+  expect(hiding.hidden().size).toBe(0);
+
+  commands.execute("view.toggleIsolate");
+  expect([...(hiding.isolated() ?? [])]).toEqual(["crate", "barrel"]);
+});
+
 test("a new Scene shows every Entity again", async () => {
   const { session, run } = await setUp();
   const hiding = renderHidingOf(session.undo);
   hiding.toggle("crate");
-  hiding.isolate("barrel");
+  hiding.isolate(["barrel"]);
   await run("scene.new");
   expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
 });
