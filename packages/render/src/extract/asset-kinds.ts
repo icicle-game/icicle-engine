@@ -48,6 +48,7 @@ const shadingModels = (registry: Registry): ShadingModel[] =>
  */
 export const MaterialAssetKind: AssetKind<Material> = {
   id: "icicle.material",
+  extensions: [".imaterial"],
   inline: (material, registry) => writeMaterial(material, shadingModels(registry)),
   decode(bytes, ctx) {
     const models = shadingModels(ctx.registry);

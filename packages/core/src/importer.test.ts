@@ -197,6 +197,35 @@ test("two Plugins that do not require each other cannot claim one extension", ()
   );
 });
 
+test("an Asset Kind cannot claim an extension an Importer or another Asset Kind of an unrelated Plugin claims", () => {
+  const notes = (id: string) => ({ ...text, id, extensions: [".txt"] });
+  const acme = definePlugin({
+    name: "acme",
+    build: (app) => app.add(AssetKindKind, notes("acme.note")),
+  });
+  const error = (() => {
+    try {
+      createApp({ plugins: [game, acme] });
+    } catch (e) {
+      return e;
+    }
+  })();
+  expect(error).toMatchObject({
+    issues: [{ code: "asset/extension-claimed", plugins: ["acme", "game"] }],
+  });
+  expect(String(error)).toContain(
+    'Asset Kind "acme.note" (Plugin "acme") and Importer "game.upper" (Plugin "game") both claim ".txt".',
+  );
+
+  const other = definePlugin({
+    name: "other",
+    build: (app) => app.add(AssetKindKind, notes("other.note")),
+  });
+  expect(() => createApp({ plugins: [acme, other] })).toThrow(
+    'Asset Kinds "acme.note" (Plugin "acme") and "other.note" (Plugin "other") both claim ".txt".',
+  );
+});
+
 test("an outer Plugin replaces an Importer, but only with one producing the same Asset Kinds", async () => {
   const outer = (value: Importer<{ suffix: string }>) =>
     definePlugin({

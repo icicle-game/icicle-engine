@@ -1,5 +1,7 @@
 # 资产：源文件是唯一事实来源，Importer 是确定性纯函数；身份是 Asset Path；加载结果只在 Step 开头生效
 
+> 已被 ADR-0041 取代。其骨架（源文件为准、确定性 Importer、Asset Path 身份、Step 开头生效）由 ADR-0041 重申；格式、缓存、重新导入、移动与发行部分以 ADR-0041 为准。
+
 资产的事实来源是 Asset Source 里的源文件（glTF、VRM、PNG、JPEG、Material JSON、Scene JSON，以后加 KTX2 等），加上源文件旁可选的 Import Settings（`<文件名>.import.json`）。Importer 是一个纯函数：输入是源文件字节、Import Settings 和它经由上下文读到的依赖文件，输出是一个或多个 Asset 的 Baked Data；它不碰 World、不碰 GPU，同样的输入必须得到逐字节相同的输出。Baked Data 只是缓存，随时可以从源文件重建，所以它的格式可以随引擎版本自由改变，不需要迁移。同一个 Importer 在三处运行，结果相同：开发期在 App 加载资产时直接运行（浏览器和 Node 都一样，不需要构建步骤）；`icicle bake` 离线运行，产出 Baked Data 文件和 Asset Manifest；发行版只加载 Baked Data，不注册 Importer，于是 meshoptimizer、glTF 解析和图像解码都不进发行 bundle。这样选，是因为 agent 的循环是"放一个文件、改一行 JSON、跑起来截图"，中间不能夹一个容易忘、容易过期的构建步骤；而发行期又不能把导入代码和导入耗时带给玩家。
 
 Asset Kind、Importer、Asset Source 和 Material Mapper 都是资产 Plugin 定义的 Registry 种类（ADR-0017），新增、替换、停用和冲突规则与其他 Registry Entry 相同。Importer 声明它认领的文件扩展名和它产出的 Asset Kind，替换它时产出的 Asset Kind 不能变；两个互不依赖的 Plugin 认领同一个扩展名时按平级冲突报错。Asset Source 按路径前缀挂载：Host 的文件 IO 挂在根上（Node Host 用文件系统；Browser Host 读走 `fetch`，开发期的写入和变更通知经 Relay 转给 dev server；Editor 的 Asset Source 经 Electron 主进程读写项目目录）；Plugin 自带的内置资产挂在 `@<Namespace>/` 下，例如 `@icicle/textures/white.png`。

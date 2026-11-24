@@ -24,6 +24,7 @@ export const sceneInlineAsset = (json: JsonObject): AssetHandle | undefined =>
  */
 export const SceneAssetKind: AssetKind<Scene> = {
   id: "icicle.scene",
+  extensions: [".iscene"],
   decode(bytes, ctx) {
     const scene = JSON.parse(new TextDecoder().decode(bytes)) as Scene;
     const components = new Map(ctx.registry.entries(ComponentKind).map((e) => [e.id, e.value]));
