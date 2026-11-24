@@ -184,6 +184,26 @@ export interface InspectionMethods {
     params: { entity?: EntityRef | undefined; since?: string | undefined };
     result: { cursor: string; updates: PosePreviewState[] };
   };
+  "animation.clip_keys": {
+    /** A ready Animation Clip. */
+    params: { clip: string };
+    result: {
+      /** The clip's canonical reference. */
+      clip: string;
+      /** Seconds. */
+      duration: number;
+      /** By Target Id, ascending. */
+      targets: readonly {
+        target: number;
+        /** The Animation Target's name path in the imported scene, when the clip records it. */
+        targetPath?: string | undefined;
+        /** The Property Paths its Channels drive, sorted. */
+        paths: readonly string[];
+        /** Every key time of its Channels, ascending, without repeats, in seconds. */
+        times: readonly number[];
+      }[];
+    };
+  };
   "registry.schema": {
     params: Record<never, never>;
     /** JSON Schemas by registered name, with engine metadata under `x-icicle`. */
@@ -264,6 +284,8 @@ export interface InspectionMethods {
     /** No `importer` and no import when no Importer claims the file. */
     result: {
       path: string;
+      /** The Asset Kind that claims it, whose Asset the file itself is. */
+      kind?: string | undefined;
       /** The `id@version` of the Importer that claims it. */
       importer?: string | undefined;
       /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.json`, even ones the Importer rejects. */
@@ -298,6 +320,13 @@ export interface InspectionMethods {
         settings: JsonValue;
         defaults: JsonValue;
       }[];
+    };
+  };
+  "asset.kinds": {
+    params: Record<never, never>;
+    result: {
+      /** Every Asset Kind, with the file endings of its authored files, like `[".iscene"]`. */
+      kinds: { id: string; extensions: string[] }[];
     };
   };
   "asset.load": {

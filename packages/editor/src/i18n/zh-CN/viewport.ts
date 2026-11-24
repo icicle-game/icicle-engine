@@ -1,0 +1,33 @@
+import type { Messages } from "../en-US/index.ts";
+
+export const viewport: Messages["viewport"] = {
+  title: "视口",
+  opening: "正在打开项目…",
+  openFailed: "无法打开项目。",
+  gone: "编辑应用已停止。重新打开项目才能继续编辑。",
+  showInConsole: "在控制台中显示",
+  playing: "运行中",
+  paused: "已暂停",
+  lastError: (p) => (p.play ? "运行应用错误" : "编辑应用错误"),
+  expand: "展开",
+  collapse: "收起",
+  dismiss: "关闭",
+  layout: "视口布局",
+  layoutButton: (p) => `视口布局：${p.layout}`,
+  camera: "相机",
+  cameraButton: (p) => `相机：${p.camera}`,
+  cellLabel: (p) => `${p.camera} · ${p.mode}`,
+  viewMode: "视图模式",
+  viewModeButton: (p) => `视图模式：${p.mode}`,
+  viewModeNormalsHint: "顶点法线，不含法线贴图",
+  stats: {
+    title: "统计",
+    fps: "FPS",
+    gpu: "GPU",
+    cpu: "CPU",
+    draws: "绘制调用",
+    entities: "实体",
+    unavailable: "—",
+    requested: (p) => `/ ${p.fps}`,
+  },
+};
