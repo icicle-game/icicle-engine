@@ -18,6 +18,7 @@ export const commands = {
   viewShowPanelAssets: "Assets",
   viewShowPanelConsole: "Console",
   viewShowPanelTimeline: "Timeline",
+  viewShowPanelKeymap: "Keyboard Shortcuts",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
   gizmoNone: "Select",

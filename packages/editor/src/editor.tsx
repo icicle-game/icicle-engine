@@ -28,7 +28,8 @@ import { createEditorCommands, presetTitles } from "./editor-commands.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
-import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
+import { attachKeymap, userKeymap } from "./keymap.ts";
+import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { namedLayouts } from "./named-layouts.ts";
@@ -265,9 +266,9 @@ export function startEditor(
   /** The document of the window the focus was last in: the page's or a popout window's. */
   let activeDocument = root.ownerDocument;
   const mac = platform === "mac";
-  /** The defaults until keymap.toml is read. */
-  const keyOverrides = state<KeyOverrides>({});
-  void readKeymap(prefs, mac, report).then(keyOverrides.set);
+  const keymap = userKeymap(prefs, mac, report);
+  /** Whether Reset All of the Keyboard Shortcuts waits on the user's answer. */
+  const confirmingKeys = state(false);
   const win = root.ownerDocument.defaultView as Window;
   const clipboard = componentClipboard(win.navigator.clipboard, (message) =>
     log.push({ level: "warn", source: "editor", message }),
@@ -306,7 +307,7 @@ export function startEditor(
     pickScene,
     shell: toggleDevTools && { toggleDevTools },
     mac,
-    keyOverrides,
+    keyOverrides: keymap.overrides,
     clipboard,
     focusedComponent: () => focusedComponent(root.ownerDocument),
     report,
@@ -587,6 +588,8 @@ export function startEditor(
           {(s) => <TimelinePanel session={s} timeline={edit()?.timeline} ui={ui} />}
         </Show>
       ),
+      keymap: () => <KeymapPanel ui={ui} keymap={keymap} confirming={confirmingKeys} />,
+      keymapActions: () => <KeymapActions confirming={confirmingKeys} />,
     });
     return (
       <div

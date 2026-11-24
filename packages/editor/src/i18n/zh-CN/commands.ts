@@ -19,6 +19,7 @@ export const commands: Messages["commands"] = {
   viewShowPanelAssets: "资产",
   viewShowPanelConsole: "控制台",
   viewShowPanelTimeline: "时间轴",
+  viewShowPanelKeymap: "键盘快捷键",
   viewFocusSelection: "聚焦所选",
   viewLocalAxes: "Gizmo 使用局部坐标轴",
   gizmoNone: "选择",

@@ -1,3 +1,4 @@
+import { parse } from "smol-toml";
 import { afterEach, expect, test, vi } from "vitest";
 import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands.ts";
 import { enUS } from "./i18n/en-US/index.ts";
@@ -14,6 +15,7 @@ import {
   normalize,
   parseKeymap,
   readKeymap,
+  userKeymap,
 } from "./keymap.ts";
 import { userFiles } from "./user-files.ts";
 
@@ -163,6 +165,65 @@ test("reading keymap.toml reports its entries that are no key combinations once"
   const report = (e: Error) => void messages.push(e.message);
   expect(await readKeymap(files, false, report)).toEqual({ "scene.save": ["Mod+Alt+S"] });
   expect(messages).toEqual(["2 entries in keymap.toml aren't key combinations and were left out."]);
+});
+
+/** keymap.toml in memory; a load while `gate` is set gives the text of then once it opens. */
+function keymapFile(text: string | undefined) {
+  const file = {
+    text,
+    gate: undefined as Promise<void> | undefined,
+    store: {
+      load: async () => {
+        const then = file.text;
+        await file.gate;
+        return then;
+      },
+      save: async (_: string, text: string) => {
+        file.text = text;
+      },
+    },
+  };
+  return file;
+}
+
+test("a change to the user's chords writes only those commands' entries, keeping ids no command has", async () => {
+  const file = keymapFile('[bindings]\n"no.such" = ["Mod+K"]\n"run.step" = []\n');
+  const keymap = userKeymap(userFiles(file.store, vi.fn()), false, vi.fn());
+  await keymap.set({ "scene.save": ["Mod+Alt+S"], "run.step": undefined });
+  expect(parseKeymap(parse(file.text as string), false).overrides).toEqual({
+    "no.such": ["Mod+K"],
+    "scene.save": ["Mod+Alt+S"],
+  });
+  expect(keymap.overrides.get()).toEqual({ "no.such": ["Mod+K"], "scene.save": ["Mod+Alt+S"] });
+});
+
+test("resetting every command leaves keymap.toml no bindings", async () => {
+  const file = keymapFile('theme = 1\n[bindings]\n"scene.save" = ["Mod+Alt+S"]\n');
+  const keymap = userKeymap(userFiles(file.store, vi.fn()), false, vi.fn());
+  await keymap.resetAll();
+  expect(file.text).toBe("theme = 1\n");
+  expect(keymap.overrides.get()).toEqual({});
+});
+
+test("keymap.toml read late at start does not undo a change the user made meanwhile", async () => {
+  const file = keymapFile('[bindings]\n"scene.save" = ["Mod+Alt+S"]\n');
+  let open = () => {};
+  file.gate = new Promise((resolve) => (open = resolve));
+  const keymap = userKeymap(userFiles(file.store, vi.fn()), false, vi.fn());
+  file.gate = undefined;
+  await keymap.set({ "entity.duplicate": ["Mod+J"] });
+  open();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(keymap.overrides.get()).toEqual({
+    "scene.save": ["Mod+Alt+S"],
+    "entity.duplicate": ["Mod+J"],
+  });
+});
+
+test("a change shows at once, before keymap.toml is written", () => {
+  const keymap = userKeymap(userFiles(keymapFile(undefined).store, vi.fn()), false, vi.fn());
+  void keymap.set({ "scene.save": ["Mod+Alt+S"] });
+  expect(keymap.overrides.get()).toEqual({ "scene.save": ["Mod+Alt+S"] });
 });
 
 test("a chord clashes with the other commands that bind it in a scope overlapping the command's", () => {

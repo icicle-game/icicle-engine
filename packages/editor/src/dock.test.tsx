@@ -49,6 +49,7 @@ const views = {
   assets: view("assets"),
   console: view("console"),
   timeline: view("timeline"),
+  keymap: view("keymap"),
   viewportActions: () => <button type="button">viewport action</button>,
 };
 
@@ -287,7 +288,12 @@ test("a preset opens the panels it picks, each where it goes by default", async 
   const { dock } = await setUp();
   dock.applyPreset({ id: "bare", title: () => "Bare", open: (p) => p.id !== "console" });
   expect(groups(dock).map((g) => g.panels)).toEqual(
-    expect.arrayContaining([["tree*"], ["viewport*"], ["assets*", "timeline"], ["inspector*"]]),
+    expect.arrayContaining([
+      ["tree*"],
+      ["viewport*"],
+      ["assets*", "timeline"],
+      ["inspector*", "keymap"],
+    ]),
   );
   expect(dock.api.getPanel("console")).toBeUndefined();
 });
@@ -354,7 +360,7 @@ test("the layout is saved once it has stayed put for half a second", async () =>
   expect(saves).toHaveLength(1);
   expect(read(saves[0])).toMatchObject({
     version: 2,
-    panels: ["viewport", "assets", "tree", "inspector", "console", "timeline"],
+    panels: ["viewport", "assets", "tree", "inspector", "console", "timeline", "keymap"],
   });
   expect(Object.keys(read(saves[0]).dock.panels).sort()).toEqual([
     "console",
