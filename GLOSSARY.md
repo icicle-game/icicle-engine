@@ -264,6 +264,10 @@ _Avoid_: Snapshot, Reference image, Baseline
 客户端设置的、替换某个 View 的相机位姿和投影的渲染侧状态；不改变 World，也不改变任何 Camera。
 _Avoid_: Editor camera, Free camera, Scene camera
 
+**View Mode**:
+某个 View 改画成的调试画面（如无光照、线框、法线、深度、实例着色），按 View 设置的渲染侧状态；不改变 Render Path，不属于 World。默认是正常着色。
+_Avoid_: Debug View, Draw Mode, Shading Mode, Debug Draw（那是叠加的线条形状）
+
 **Highlight**:
 渲染侧记着的一组要描边强调的 Entity；不属于 World。
 _Avoid_: Selection（选择是客户端状态）, Outline（那是 Hull Outline）

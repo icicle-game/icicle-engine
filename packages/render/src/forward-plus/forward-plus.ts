@@ -13,6 +13,7 @@ import type {
 } from "@icicle-engine/gpu";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
+import { type ViewMode, viewModeOf, viewModes } from "../extract/view-mode.ts";
 import type { MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
@@ -72,10 +73,11 @@ export interface ForwardPlusOptions {
   readonly textures: TextureTable;
   /** Built with `bindGroup: 1`. */
   readonly pages: TexturePages;
-  /** The frame's Views, each feature finding its View here by id, and the images they render to. */
+  /** The frame's Views, each feature finding its View here by id, the images they render to, and their View Modes. */
   readonly views: {
     readonly views: readonly CameraView[];
     readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
+    readonly modes?: ReadonlyMap<string, ViewMode> | undefined;
   };
   /** Edge of the square shadow map, in texels; 2048 by default. */
   readonly shadowMapSize?: number;
@@ -95,7 +97,7 @@ export interface DrawBucketState {
 export interface ForwardPlus {
   /** The Material Table the path draws; its headers list each Material's prepass, shadow, opaque and outline Draw Bucket. */
   readonly materials: MaterialTable;
-  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, outline, then the shared `icicle.tonemap` and `icicle.debug_draw`. */
+  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, outline, then the shared `icicle.tonemap`, `icicle.debug_view`, `icicle.highlight` and `icicle.debug_draw`. */
   readonly path: RenderPath;
   /** Every feature of the path except `icicle.tonemap` and `icicle.debug_draw`, which Render Paths share. */
   readonly features: readonly ViewFeature[];
@@ -137,7 +139,7 @@ struct View {
   shadow: vec4f,
   camera_planes: array<vec4f, 6>,
   shadow_planes: array<vec4f, 6>,
-  /** x: Instance Pool slots, y: Draw Buckets. */
+  /** x: Instance Pool slots, y: Draw Buckets, z: View Mode. */
   counts: vec4u,
   /** x: icicle::frame::time, y: viewport width over height. */
   frame: vec4f,
@@ -299,6 +301,32 @@ fn inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
 }
 `;
 
+/** View Mode numbers as `counts.z` holds them, and the surfaces the modes other than lit shade. */
+const viewMode = /* wgsl */ `
+import icicle_forward_plus::draw::{view, sun_shadow};
+import icicle::shading::{SurfaceInput, LightSample, light_directional};
+import icicle::gi::set_hemisphere;
+import icicle::pbr::{Surface, direct, indirect};
+
+${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n")}
+
+/** The Wireframe mode's dark base color, linear. */
+const wireframe_base = vec3f(0.05);
+
+/** A neutral surface's lit color: matte gray PBR under the hemisphere and the shadowed sun. */
+fn neutral_lit(input: SurfaceInput, v: vec3f) -> vec3f {
+  let s = Surface(vec3f(0.6), 1.0, normalize(input.normal), 0.0, 0.8, vec3f(0.0), 1.0);
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  let sun = LightSample(
+    normalize(view.sun_direction.xyz),
+    view.sun_color.rgb,
+    sun_shadow(input.position, input.normal),
+    light_directional,
+  );
+  return indirect(s, v) + direct(s, sun, v);
+}
+`;
+
 // Each Material Pass entry module starts with `import <Shading Model module> as model;` and
 // `import <params library> as params;`.
 const alphaTest = /* wgsl */ `
@@ -363,6 +391,7 @@ import icicle_forward_plus::draw::{view, materials, vertex, surface_input, sun_s
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::set_hemisphere;
+import icicle_forward_plus::view_mode::{mode_unlit, mode_lighting, mode_wireframe, wireframe_base, neutral_lit};
 ${shade}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.clip_from_world);
@@ -372,6 +401,14 @@ ${shade}
   let input = surface_input(in, front);
   let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
+  // One View Mode for the whole draw, so the branches are uniform.
+  let mode = view.counts.z;
+  if (mode == mode_unlit) {
+    set_hemisphere(vec3f(1.0), vec3f(1.0));
+    return vec4f(model::resolve(s, model::indirect(s, v), v).rgb, 1.0);
+  }
+  if (mode == mode_lighting) { return vec4f(neutral_lit(input, v), 1.0); }
+  if (mode == mode_wireframe) { return vec4f(wireframe_base, 1.0); }
   return vec4f(model::resolve(s, shade(s, input, v), v).rgb, 1.0);
 }
 `,
@@ -380,6 +417,7 @@ import icicle_forward_plus::draw::{view, materials, vertex, outward, surface_inp
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
 import icicle::gi::set_hemisphere;
+import icicle_forward_plus::view_mode::{mode_unlit, mode_lighting, mode_wireframe, wireframe_base, neutral_lit};
 ${alphaTest}
 ${shade}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
@@ -416,7 +454,18 @@ struct Outline {
   alpha_test(input, in.material);
   let s = model::surface(params::load(&materials, header(&materials, in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
-  return Outline(vec4f(model::outline_color(s, shade(s, input, v), v).rgb, 1.0), in.slot + 1u);
+  let mode = view.counts.z;
+  var color: vec3f;
+  if (mode == mode_unlit) {
+    color = model::outline_color(s, vec3f(1.0), v).rgb;
+  } else if (mode == mode_lighting) {
+    color = neutral_lit(input, v);
+  } else if (mode == mode_wireframe) {
+    color = wireframe_base;
+  } else {
+    color = model::outline_color(s, shade(s, input, v), v).rgb;
+  }
+  return Outline(vec4f(color, 1.0), in.slot + 1u);
 }
 `,
 };
@@ -432,7 +481,11 @@ const passName = (pass: MaterialPass): string => pass.id.slice("icicle.".length)
 
 /** The forward+ Shader Library: shared draw and cull modules, and each Material Pass's entry module per Shading Model. */
 function forwardPlusLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
-  const modules: Record<string, string> = { "./draw.wesl": draw, "./cull.wesl": cull };
+  const modules: Record<string, string> = {
+    "./draw.wesl": draw,
+    "./cull.wesl": cull,
+    "./view_mode.wesl": viewMode,
+  };
   for (const model of models) {
     for (const pass of materialPasses) {
       if (pass.requires?.some((name) => !model.functions.includes(name))) continue;
@@ -464,6 +517,7 @@ export const forwardPlusPath: RenderPath = {
     "icicle.opaque",
     "icicle.outline",
     "icicle.tonemap",
+    "icicle.debug_view",
     "icicle.highlight",
     "icicle.debug_draw",
   ],
@@ -671,7 +725,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     words.set([...sunDirection, 0, ...sunColor, 0, ...sky, 0, ...ground, 0], 52);
     words.set([1.5 * cascade.texel, cascade.texel * cascade.depthPerMeter, 0, 0], 68);
     words.set([...frustumPlanes(clipFromWorld), ...frustumPlanes(cascade.clipFromWorld)], 72);
-    new Uint32Array(words.buffer).set([instances.length, buckets, 0, 0], 120);
+    const mode = viewModes.indexOf(viewModeOf(views, view.id));
+    new Uint32Array(words.buffer).set([instances.length, buckets, mode, 0], 120);
     words[124] = forwardPlus.time;
     words[125] = view.viewport[2] / view.viewport[3];
     device.queue.writeBuffer(buffer, 0, words);
