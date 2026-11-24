@@ -11,6 +11,7 @@ import {
   type MaterialMapper,
   MaterialMapperKind,
   memoryAssetSource,
+  parseDocument,
   SceneInstance,
   serveInspection,
   Transform,
@@ -169,4 +170,88 @@ test("asset.file lists a glTF whose Scene draws no Mesh with its Materials first
     { path: "paint.glb#material/Paint", kind: "icicle.material" },
     { path: "paint.glb#scene", kind: "icicle.scene" },
   ]);
+});
+
+/** A triangle, its Body node drawing the Tri Mesh with the Red Material. */
+async function redTriangle(): Promise<Uint8Array> {
+  const doc = new Document();
+  const positions = doc
+    .createAccessor()
+    .setType("VEC3")
+    .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+    .setBuffer(doc.createBuffer());
+  const red = doc.createMaterial("Red").setBaseColorFactor([1, 0, 0, 1]);
+  const mesh = doc
+    .createMesh("Tri")
+    .addPrimitive(doc.createPrimitive().setAttribute("POSITION", positions).setMaterial(red));
+  doc.createScene().addChild(doc.createNode("Body").setMesh(mesh).setTranslation([1, 0, 0]));
+  return new WebIO().writeBinary(doc);
+}
+
+/** An App over files in memory, which are its Asset Source and its Host's files alike. */
+async function extractApp(files: Record<string, Uint8Array | string>) {
+  const source = memoryAssetSource("icicle.testFiles", files);
+  const game = definePlugin({
+    name: "icicle.testExtract",
+    requires: [InspectionPlugin, ImportersPlugin, MeshRendererPlugin],
+    build: (app) => void app.add(AssetSourceKind, source),
+  });
+  const hostFiles = {
+    read: source.read,
+    write: source.write as NonNullable<typeof source.write>,
+    list: async () => [],
+  };
+  const app = createApp({
+    plugins: [game],
+    host: { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1, files: hostFiles },
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  return { app, client, text: async (path: string) => utf8(await source.read(path)) };
+}
+
+test("extracting a glTF's Material writes canonical TOML that loads to the imported data, and the model imported again draws with it", async () => {
+  const { app, client, text } = await extractApp({ "tri.glb": await redTriangle() });
+  const result = await client.call("asset.extract", {
+    ref: "icicle.material:tri.glb#material/Red",
+    to: "materials/red.imaterial",
+  });
+  expect(result).toEqual({
+    path: "materials/red.imaterial",
+    rewritten: [],
+    settings: { materials: { Red: "icicle.material:materials/red.imaterial" } },
+  });
+  expect(await text("materials/red.imaterial")).toMatch(/^shadingModel = "icicle\.pbr@1"\n/);
+  expect(parseDocument(await text("tri.glb.iimport"))).toEqual({
+    materials: { Red: "icicle.material:materials/red.imaterial" },
+  });
+
+  const imported = app.assets.load("icicle.material:tri.glb#material/Red");
+  const extracted = app.assets.load("icicle.material:materials/red.imaterial");
+  const mesh = app.assets.load("icicle.mesh:tri.glb#mesh/Tri");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.info(extracted).state).toBe("ready");
+  expect(app.assets.get(extracted)).toEqual(app.assets.get(imported));
+  // The Mesh's Section draws with the extracted file now.
+  expect(app.assets.dependsOn(mesh)).toEqual([extracted]);
+});
+
+test("a glTF's #scene extracted to a .iscene loads to the World the imported Scene makes", async () => {
+  const model = await redTriangle();
+  const { client, text } = await extractApp({ "tri.glb": model });
+  expect(
+    await client.call("asset.extract", { ref: "icicle.scene:tri.glb#scene", to: "tri.iscene" }),
+  ).toEqual({ path: "tri.iscene", rewritten: [] });
+  expect((await text("tri.iscene")).startsWith("{")).toBe(false);
+  const loaded = await client.call("scene.load", { path: "tri.iscene", mode: "replace" });
+  expect(loaded.entities).toHaveLength(1);
+  const fromFile = await client.call("world.hash", {});
+
+  const { client: other } = await extractApp({ "tri.glb": model });
+  const { read } = memoryAssetSource("t", { "tri.glb": model });
+  const imported = await importAsset(gltfImporter, "tri.glb", read, [gltfPbrMapper]);
+  const scene = JSON.parse(utf8(imported.assets.scene as Uint8Array));
+  await other.call("scene.load", { scene, mode: "replace" });
+  expect(fromFile.hash).toBe((await other.call("world.hash", {})).hash);
 });
