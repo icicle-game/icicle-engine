@@ -36,6 +36,8 @@
  * | Statistics                           | 统计（FPS、GPU、CPU 不译）     |
  * | Developer Tools                      | 开发者工具                     |
  * | Profiler                             | 性能分析                       |
+ * | Timeline (Profiler tab)              | 时间线                         |
+ * | App Thread / Worker                  | 应用线程 / 工作线程            |
  * | Step (its number) / System / Schedule / Pass | 不译                   |
  *
  * Style: full-width punctuation within sentences (，。：；“”) and `…` for an ellipsis; a half-width

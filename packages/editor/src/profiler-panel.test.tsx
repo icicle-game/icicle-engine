@@ -227,6 +227,38 @@ test("the GPU Passes tab asks for pass timing, says when a frame was not timed, 
   expect(screen.getByRole("status").textContent).toContain("rounds its timestamps");
 });
 
+test("the Timeline tab comes first and names a track for each thread of the selected frame and one for the GPU, which says where its times start", async () => {
+  const { p, record, cpu, tab, container } = await setUp();
+  await record();
+  cpu(frames);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+    "Timeline",
+    "Systems",
+    "GPU Passes",
+  ]);
+  fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
+  flush();
+  expect(tab.get()).toBe("timeline");
+  const tracks = () =>
+    [...container.querySelectorAll(".icicle-profiler-track")].map((t) => t.textContent);
+  expect(tracks()).toEqual(["App Thread", "GPU"]);
+  p.select(0);
+  flush();
+  expect(tracks()).toEqual(["App Thread", "Worker 1", "GPU"]);
+  screen.getByTitle(
+    "GPU times run on the GPU's clock; the GPU track starts where the frame was submitted.",
+  );
+});
+
+test("the header's Export Chrome Trace button is there once frames are", async () => {
+  const { record, cpu, actions } = await setUp();
+  const button = () => actions.getByRole("button", { name: "Export Chrome Trace…" });
+  expect(button().getAttribute("aria-disabled")).toBe("true");
+  await record();
+  cpu(frames);
+  expect(button().getAttribute("aria-disabled")).toBeNull();
+});
+
 test("the GPU Passes tab says so where the App has no GPU, or one that cannot time its work", async () => {
   const none = await setUp({ gpuError: new IcicleError("icicle.bad_state", "No GPU.") });
   await none.record();
@@ -268,6 +300,10 @@ test("in another locale the panel's own words change and the Systems' names stay
   flush();
   expect(untranslated(container)).toEqual([]);
   expect(container.textContent).toContain("icicle.forward");
+  p.select(0);
+  tab.set("timeline");
+  flush();
+  expect(untranslated(container)).toEqual([]);
 });
 
 test("the history shows the newest frames while live, and otherwise keeps the selected frame in view, moving only as far as it must", () => {

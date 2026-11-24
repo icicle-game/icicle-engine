@@ -182,13 +182,16 @@ export function cpuGroups(entry: StepProfileEntry): {
   render: number;
 } {
   const groups = { fixed: 0, simulation: 0, render: 0 };
-  for (const { schedule, wallMs } of entry.schedules) {
-    if (schedule === "icicle.fixedUpdate") groups.fixed += wallMs;
-    else if (schedule === "icicle.extract" || schedule === "icicle.render") groups.render += wallMs;
-    else groups.simulation += wallMs;
-  }
+  for (const { schedule, wallMs } of entry.schedules) groups[groupOf(schedule)] += wallMs;
   return groups;
 }
+
+const groupOf = (schedule: string): "fixed" | "simulation" | "render" =>
+  schedule === "icicle.fixedUpdate"
+    ? "fixed"
+    : schedule === "icicle.extract" || schedule === "icicle.render"
+      ? "render"
+      : "simulation";
 
 /**
  * Each System's runs over `frames`, by Schedule, most total time first. A run may leave spans on
@@ -303,3 +306,127 @@ export function chromeTrace(frames: readonly ProfiledFrame[], app: "edit" | "pla
   }
   return { displayTimeUnit: "ms", traceEvents: events };
 }
+
+/** The file an exported trace is saved as: its App, and the local time to the second. */
+// biome-ignore lint/style/noRestrictedGlobals: a file is named by when the user saved it.
+export function traceFileName(app: "edit" | "play", at: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  const day = `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}`;
+  const time = `${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}`;
+  return `icicle-profile-${app}-${day}-${time}.json`;
+}
+
+/** A Timeline track's thread: the App Thread, a Worker by number, or the GPU. */
+export type TimelineThread = "app" | number | "gpu";
+
+/** How far the Timeline is zoomed in, 1 to 1000 times, and the ms from the Step's start at its left edge. */
+export interface TimelineView {
+  readonly zoom: number;
+  readonly startMs: number;
+}
+
+/** The whole frame across the Timeline's width. */
+export const fitView: TimelineView = { zoom: 1, startMs: 0 };
+
+/** A span, the GPU frame or a GPU pass, in px across the Timeline and by row down it. */
+export interface TimelineBar {
+  readonly row: number;
+  readonly x: number;
+  readonly width: number;
+  readonly group: "fixed" | "simulation" | "render" | "gpu";
+  /** A span's System or a pass's id; none for the GPU frame. */
+  readonly name: string | undefined;
+  /** A span's Schedule or a pass's Render Feature. */
+  readonly detail: string | undefined;
+  readonly thread: TimelineThread;
+  readonly ms: number;
+  /** Whether it is wide enough to have its name drawn in it. */
+  readonly label: boolean;
+}
+
+export interface TimelineLayout {
+  /** The App Thread, the Workers that ran in the frame, then the GPU: two rows with passes. */
+  readonly tracks: readonly { thread: TimelineThread; row: number; rows: number }[];
+  readonly rows: number;
+  /** The ms the fitted Timeline spans: the Step, or to the GPU frame's end where that is later. */
+  readonly totalMs: number;
+  /** Those at least partly within the width. */
+  readonly bars: readonly TimelineBar[];
+}
+
+/** `frame` laid out over `width` px as `view` shows it. */
+export function timelineLayout(
+  frame: ProfiledFrame,
+  width: number,
+  view: TimelineView,
+): TimelineLayout {
+  const spans = frame.spans ?? [];
+  const workers = [...new Set(spans.flatMap((s) => (s.thread === "app" ? [] : [s.thread])))];
+  const threads: TimelineThread[] = [
+    ...(spans.some((s) => s.thread === "app") ? (["app"] as const) : []),
+    ...workers.sort((a, b) => a - b),
+  ];
+  const tracks = threads.map((thread, row) => ({ thread, row, rows: 1 }));
+  const gpuRow = tracks.length;
+  const passes = frame.gpu?.passes ?? [];
+  const gpuRows = passes.length > 0 ? 2 : 1;
+  tracks.push({ thread: "gpu", row: gpuRow, rows: gpuRows });
+  const gpuStart = gpuStartMs(frame) - frame.startMs;
+  const totalMs = Math.max(frame.wallMs, frame.gpu ? gpuStart + frame.gpu.ms : 0);
+  const perMs = (width * view.zoom) / (totalMs || 1);
+  const bars: TimelineBar[] = [];
+  const add = (
+    row: number,
+    fromMs: number,
+    ms: number,
+    bar: Pick<TimelineBar, "group" | "name" | "detail" | "thread">,
+  ) => {
+    const x = (fromMs - view.startMs) * perMs;
+    const w = ms * perMs;
+    if (x + w > 0 && x < width) bars.push({ row, x, width: w, ...bar, ms, label: w >= 40 });
+  };
+  for (const s of spans) {
+    add(threads.indexOf(s.thread), s.startMs - frame.startMs, s.endMs - s.startMs, {
+      group: groupOf(s.schedule),
+      name: s.system,
+      detail: s.schedule,
+      thread: s.thread,
+    });
+  }
+  if (frame.gpu) {
+    const gpu = { group: "gpu", thread: "gpu" } as const;
+    add(gpuRow, gpuStart, frame.gpu.ms, { ...gpu, name: undefined, detail: undefined });
+    for (const p of passes) {
+      add(gpuRow + 1, gpuStart + p.startMs, p.ms, { ...gpu, name: p.id, detail: p.feature });
+    }
+  }
+  return { tracks, rows: gpuRow + gpuRows, totalMs, bars };
+}
+
+/** `view` zoomed `by` times about the point `at` px across `width` px, a Timeline of `totalMs`. */
+export function zoomView(
+  view: TimelineView,
+  totalMs: number,
+  width: number,
+  at: number,
+  by: number,
+): TimelineView {
+  const zoom = Math.min(1000, Math.max(1, view.zoom * by));
+  const ms = (px: number, z: number) => (px / width) * (totalMs / z);
+  return within({ zoom, startMs: view.startMs + ms(at, view.zoom) - ms(at, zoom) }, totalMs);
+}
+
+/** `view` dragged `dx` px across `width` px, a Timeline of `totalMs`. */
+export function panView(
+  view: TimelineView,
+  totalMs: number,
+  width: number,
+  dx: number,
+): TimelineView {
+  return within({ ...view, startMs: view.startMs - (dx / width) * (totalMs / view.zoom) }, totalMs);
+}
+
+const within = (view: TimelineView, totalMs: number): TimelineView => ({
+  zoom: view.zoom,
+  startMs: Math.min(Math.max(0, view.startMs), totalMs - totalMs / view.zoom),
+});

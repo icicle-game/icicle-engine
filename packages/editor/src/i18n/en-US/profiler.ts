@@ -19,7 +19,19 @@ export const profiler = {
   /** Beside the history's guide lines. */
   fps: (p: { fps: number }): string => `${number(p.fps)} FPS`,
   tabsLabel: "Profiler views",
-  tabs: { systems: "Systems", gpu: "GPU Passes" },
+  tabs: { timeline: "Timeline", systems: "Systems", gpu: "GPU Passes" },
+  timelineLabel: "The selected frame's timeline",
+  threads: {
+    app: "App Thread",
+    worker: (p: { n: number }): string => `Worker ${number(p.n)}`,
+    gpu: "GPU",
+  },
+  gpuAligned:
+    "GPU times run on the GPU's clock; the GPU track starts where the frame was submitted.",
+  /** A span or GPU pass on the timeline: its System or pass, Schedule or Render Feature, thread and time. */
+  spanTooltip: (p: { system: string; schedule: string; thread: string; ms: string }): string =>
+    `${p.system} · ${p.schedule} · ${p.thread} · ${p.ms}`,
+  gpuFrameTooltip: (p: { ms: string }): string => `GPU frame · ${p.ms}`,
   scopeLabel: "Over",
   scopeFrame: "Selected Frame",
   scopeAll: "All Recorded Frames",

@@ -102,6 +102,7 @@ export const commands: Messages["commands"] = {
   profilerNextFrame: "下一帧",
   profilerLatestFrame: "最新帧",
   profilerClear: "清空性能分析",
+  profilerExport: "导出 Chrome Trace…",
   helpToggleDevTools: "切换开发者工具",
   shellFocusMenuBar: "聚焦菜单栏",
 };

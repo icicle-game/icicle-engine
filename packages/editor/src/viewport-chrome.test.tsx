@@ -193,6 +193,7 @@ function header(listed: HostApp[]) {
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     profiler: createRoot(() => profiler(() => undefined)),
+    saveFile: vi.fn(),
     palette: { open: vi.fn() },
     quickPick: { open: vi.fn() },
     layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),

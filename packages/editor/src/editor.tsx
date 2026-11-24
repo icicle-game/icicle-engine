@@ -25,7 +25,7 @@ import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
 import { presetCamera } from "./editor-camera.ts";
-import { createEditorCommands, presetTitles } from "./editor-commands.ts";
+import { createEditorCommands, download, presetTitles } from "./editor-commands.ts";
 import { GameActions } from "./game-panel.tsx";
 import { defaultGameSettings, fitGame, gameView } from "./game-view.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
@@ -278,7 +278,7 @@ export function startEditor(
   const apps = appSessions(connect, report, log);
   // It watches the shown App for as long as the page lasts.
   const profiling = createRoot(() => profiler(apps.session));
-  const profilerTab = state<ProfilerTab>("systems");
+  const profilerTab = state<ProfilerTab>("timeline");
   const game = gameView(root.ownerDocument);
   const gameSettings = state(defaultGameSettings);
   /** The scale the Game view's Fit comes to, in percent. */
@@ -347,6 +347,7 @@ export function startEditor(
     quickPick: { open: (pick) => paletteOpen.set({ doc: activeDocument, pick }) },
     layouts,
     notify,
+    saveFile: (name, data) => download(root.ownerDocument, name, data),
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
     },

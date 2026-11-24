@@ -30,7 +30,7 @@ import {
 } from "./layout.ts";
 import type { MaterialEditor } from "./material-editor.ts";
 import { layoutName, type NamedLayouts } from "./named-layouts.ts";
-import type { Profiler } from "./profiler.ts";
+import { chromeTrace, type Profiler, traceFileName } from "./profiler.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
@@ -137,6 +137,7 @@ export const commandIds = [
   "profiler.nextFrame",
   "profiler.latestFrame",
   "profiler.clear",
+  "profiler.export",
   "console.clearOnPlay",
   "timeline.playPause",
   "timeline.stepBack",
@@ -214,6 +215,8 @@ export interface CommandContext {
   };
   /** The shown App's frames, which the Profiler panel shows. */
   readonly profiler: Profiler;
+  /** Hands `data` to the browser as a download named `name`: see `download`. */
+  readonly saveFile: (name: string, data: Blob) => void;
   readonly palette: { open(): void };
   /** Opens a Quick Pick where the Command Palette opens. */
   readonly quickPick: { open(pick: QuickPickSpec): void };
@@ -247,6 +250,17 @@ export interface CommandContext {
   /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
   readonly focusedMaterial: () => MaterialEditor | undefined;
   readonly report: (error: Error) => void;
+}
+
+/** Saves `data` as `name` by the browser's own download, which in Electron asks where to save it. */
+export function download(doc: Document, name: string, data: Blob): void {
+  const a = doc.createElement("a");
+  a.href = URL.createObjectURL(data);
+  a.download = name;
+  doc.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href));
 }
 
 /** A menu of the menu bar: command ids, and "-" between groups. */
@@ -1394,6 +1408,18 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.profilerClear,
       enabled: hasFrames,
       run: () => profiler.clear(),
+    },
+    {
+      id: "profiler.export",
+      title: (msg) => msg.commands.profilerExport,
+      enabled: hasFrames,
+      run: () => {
+        const app = apps.shown() === "play" ? "play" : "edit";
+        const json = JSON.stringify(chromeTrace(profiler.frames(), app));
+        // biome-ignore lint/style/noRestrictedGlobals: the file is named by when the user saved it.
+        const name = traceFileName(app, new Date());
+        ctx.saveFile(name, new Blob([json], { type: "application/json" }));
+      },
     },
     {
       id: "console.clearOnPlay",

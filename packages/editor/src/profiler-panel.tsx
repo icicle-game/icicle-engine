@@ -1,4 +1,4 @@
-/** The Profiler panel: the shown App's frame history, the selected frame's summary, and its tables. */
+/** The Profiler panel: the shown App's frame history, the selected frame's summary, its timeline and its tables. */
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import "./profiler-panel.css";
@@ -7,20 +7,35 @@ import { fmt, m } from "./i18n/i18n.ts";
 import { CommandButton, type CommandUi } from "./menu.tsx";
 import {
   cpuGroups,
+  fitView,
   type ProfiledFrame,
   type Profiler,
+  panView,
   type SystemRow,
   systemRows,
+  type TimelineLayout,
+  type TimelineThread,
+  type TimelineView,
+  timelineLayout,
+  zoomView,
 } from "./profiler.ts";
 import type { State } from "./state.ts";
-import { Activity, ArrowRightToLine, Circle, Layers, Trash2 } from "./theme/icons.ts";
+import {
+  Activity,
+  ArrowRightToLine,
+  Circle,
+  Download,
+  Info,
+  Layers,
+  Trash2,
+} from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button } from "./ui/button.tsx";
 import { EmptyLine, EmptyState } from "./ui/empty-state.tsx";
 import { Select } from "./ui/select.tsx";
 
 /** The panel's tab shown; the Editor keeps it while it runs. */
-export type ProfilerTab = "systems" | "gpu";
+export type ProfilerTab = "timeline" | "systems" | "gpu";
 
 const ms = (value: number, digits: number) =>
   fmt().unit(value, "millisecond", {
@@ -65,20 +80,75 @@ const groups = [
   ["render", "chart-render"],
 ] as const;
 
+/**
+ * A canvas drawn at its box's width in the theme's colors: both watched as signals, and its draws
+ * made at most once a display frame. Call it in a component.
+ */
+function canvasSurface(box: () => HTMLElement, canvas: () => HTMLCanvasElement) {
+  const [width, setWidth] = createSignal(0);
+  const [theme, setTheme] = createSignal(0);
+  /** Cancels the draw asked for and not yet made. */
+  let cancelDraw: (() => void) | undefined;
+  /** The window the canvas is in now: the Editor's, or a popout's. */
+  const win = () => (canvas().isConnected ? canvas().ownerDocument.defaultView : null);
+  // Watches the box's width, and the theme's colors: a chosen theme, or the OS's.
+  onSettled(() => {
+    const doc = box().ownerDocument;
+    const resized = new ResizeObserver(() => setWidth(box().clientWidth));
+    resized.observe(box());
+    const recolor = () => setTheme((n) => n + 1);
+    const chosen = new MutationObserver(recolor);
+    chosen.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const scheme = doc.defaultView?.matchMedia("(prefers-color-scheme: light)");
+    scheme?.addEventListener("change", recolor);
+    return () => {
+      cancelDraw?.();
+      resized.disconnect();
+      chosen.disconnect();
+      scheme?.removeEventListener("change", recolor);
+    };
+  });
+  return {
+    width,
+    theme,
+    /** Draws when the next display frame comes, in place of a draw asked for before. */
+    later(draw: () => void) {
+      cancelDraw?.();
+      const view = win();
+      const frame = view?.requestAnimationFrame(draw);
+      cancelDraw = frame === undefined ? undefined : () => view?.cancelAnimationFrame(frame);
+    },
+    /** The cleared canvas sized `width` by `height` CSS px, and the theme's tokens by name. */
+    begin(width: number, height: number) {
+      const ctx = canvas().getContext("2d");
+      // A hidden panel's canvas is out of the page: it draws once back, at its size then.
+      const view = win();
+      if (!view || !ctx || width === 0) return undefined;
+      const ratio = view.devicePixelRatio || 1;
+      canvas().width = Math.round(width * ratio);
+      canvas().height = Math.round(height * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const style = view.getComputedStyle(canvas());
+      const token = (name: string) => style.getPropertyValue(`--${name}`).trim();
+      return { ctx, token };
+    },
+  };
+}
+
 /** A bar per frame, newest right, stacked by CPU group with a GPU mark; a click selects one. */
 function FrameHistory(props: { profiler: Profiler }): JSX.Element {
   const p = props.profiler;
   let box!: HTMLDivElement;
   let canvas!: HTMLCanvasElement;
-  /** The window the history is in now: the Editor's, or a popout's. */
-  const win = () => (canvas.isConnected ? canvas.ownerDocument.defaultView : null);
-  const [width, setWidth] = createSignal(0);
-  const [theme, setTheme] = createSignal(0);
+  const surface = canvasSurface(
+    () => box,
+    () => canvas,
+  );
+  const width = surface.width;
   const [tooltip, setTooltip] = createSignal<string>();
   /** The frames drawn last. */
   let shown = { start: 0, end: 0 };
-  /** Cancels the draw asked for and not yet made. */
-  let cancelDraw: (() => void) | undefined;
 
   const draw = (d: {
     frames: readonly ProfiledFrame[];
@@ -87,17 +157,9 @@ function FrameHistory(props: { profiler: Profiler }): JSX.Element {
     width: number;
     guides: readonly (readonly [string, number])[];
   }) => {
-    const ctx = canvas.getContext("2d");
-    // A hidden panel's canvas is out of the page: it draws once back, at its size then.
-    const view = win();
-    if (!view || !ctx || d.width === 0) return;
-    const ratio = view.devicePixelRatio || 1;
-    canvas.width = Math.round(d.width * ratio);
-    canvas.height = HEIGHT * ratio;
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, d.width, HEIGHT);
-    const style = view.getComputedStyle(canvas);
-    const token = (name: string) => style.getPropertyValue(`--${name}`).trim();
+    const drawn = surface.begin(d.width, HEIGHT);
+    if (!drawn) return;
+    const { ctx, token } = drawn;
     const selected = d.frames.findIndex((f) => f.step === d.selected);
     shown = historyWindow({
       count: d.frames.length,
@@ -154,36 +216,14 @@ function FrameHistory(props: { profiler: Profiler }): JSX.Element {
       selected: p.selected(),
       live: p.live.get(),
       width: width(),
-      theme: theme(),
+      theme: surface.theme(),
       guides: [
         [m().profiler.fps({ fps: 60 }), 1000 / 60],
         [m().profiler.fps({ fps: 30 }), 1000 / 30],
       ] as const,
     }),
-    (d) => {
-      cancelDraw?.();
-      const view = win();
-      const frame = view?.requestAnimationFrame(() => draw(d));
-      cancelDraw = frame === undefined ? undefined : () => view?.cancelAnimationFrame(frame);
-    },
+    (d) => surface.later(() => draw(d)),
   );
-  // Watches the history's width, and the theme's colors: a chosen theme, or the OS's.
-  onSettled(() => {
-    const doc = box.ownerDocument;
-    const resized = new ResizeObserver(() => setWidth(box.clientWidth));
-    resized.observe(box);
-    const recolor = () => setTheme((n) => n + 1);
-    const chosen = new MutationObserver(recolor);
-    chosen.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const scheme = doc.defaultView?.matchMedia("(prefers-color-scheme: light)");
-    scheme?.addEventListener("change", recolor);
-    return () => {
-      cancelDraw?.();
-      resized.disconnect();
-      chosen.disconnect();
-      scheme?.removeEventListener("change", recolor);
-    };
-  });
 
   /** The frame whose bar is at `offsetX`, if any. */
   const frameAt = (offsetX: number) => {
@@ -222,6 +262,146 @@ function FrameHistory(props: { profiler: Profiler }): JSX.Element {
         }}
         onMouseLeave={() => setTooltip(undefined)}
       />
+    </div>
+  );
+}
+
+/** CSS px a Timeline row takes. */
+const ROW = 18;
+
+const threadName = (thread: TimelineThread) =>
+  thread === "app"
+    ? m().profiler.threads.app
+    : thread === "gpu"
+      ? m().profiler.threads.gpu
+      : m().profiler.threads.worker({ n: thread });
+
+/** `text` cut with an ellipsis to fit `width` px, or nothing where not even that fits. */
+function fitText(ctx: CanvasRenderingContext2D, text: string, width: number): string {
+  if (ctx.measureText(text).width <= width) return text;
+  for (let n = text.length - 1; n > 0; n--) {
+    const cut = `${text.slice(0, n)}…`;
+    if (ctx.measureText(cut).width <= width) return cut;
+  }
+  return "";
+}
+
+/**
+ * The frame's spans by thread and its GPU work after them, from where it was submitted: the wheel
+ * zooms about the cursor, a drag pans, a double-click fits it again, and so does another frame.
+ */
+function Timeline(props: { frame: ProfiledFrame }): JSX.Element {
+  let box!: HTMLDivElement;
+  let canvas!: HTMLCanvasElement;
+  const surface = canvasSurface(
+    () => box,
+    () => canvas,
+  );
+  const [zoomed, setZoomed] = createSignal<{ step: number; view: TimelineView }>();
+  const view = () => {
+    const z = zoomed();
+    return z?.step === props.frame.step ? z.view : fitView;
+  };
+  const setView = (v: TimelineView) => setZoomed({ step: props.frame.step, view: v });
+  const layout = createMemo(() => timelineLayout(props.frame, surface.width(), view()));
+  const [tooltip, setTooltip] = createSignal<string>();
+  /** Where the drag was last, while one is on. */
+  let dragX: number | undefined;
+
+  const draw = (l: TimelineLayout, width: number) => {
+    const drawn = surface.begin(width, l.rows * ROW);
+    if (!drawn) return;
+    const { ctx, token } = drawn;
+    ctx.fillStyle = token("border-subtle");
+    for (const t of l.tracks.slice(1)) ctx.fillRect(0, t.row * ROW, width, 1);
+    ctx.font = `10px ${token("font-ui")}`;
+    for (const bar of l.bars) {
+      const y = bar.row * ROW + 2;
+      ctx.fillStyle = token(`chart-${bar.group}`);
+      ctx.fillRect(bar.x, y, Math.max(1, bar.width), ROW - 3);
+      if (!bar.label || !bar.name) continue;
+      // Its visible part, so a bar half off the left edge shows its name too.
+      const left = Math.max(bar.x, 0);
+      ctx.fillStyle = token("bg-panel");
+      ctx.fillText(fitText(ctx, bar.name, bar.x + bar.width - left - 6), left + 3, y + 11);
+    }
+  };
+  createEffect(
+    () => ({ layout: layout(), width: surface.width(), theme: surface.theme() }),
+    (d) => surface.later(() => draw(d.layout, d.width)),
+  );
+
+  const barAt = (x: number, y: number) =>
+    layout().bars.findLast(
+      (b) => b.row === Math.floor(y / ROW) && x >= b.x && x < b.x + Math.max(1, b.width),
+    );
+  const ms2 = (value: number) => ms(value, 2);
+
+  return (
+    <div class="icicle-profiler-timeline">
+      <div class="icicle-profiler-tracks">
+        <For each={layout().tracks}>
+          {(track) => (
+            <div class="icicle-profiler-track" style={{ height: `${track.rows * ROW}px` }}>
+              {threadName(track.thread)}
+              <Show when={track.thread === "gpu"}>
+                <span
+                  role="img"
+                  title={m().profiler.gpuAligned}
+                  aria-label={m().profiler.gpuAligned}
+                >
+                  <Info />
+                </span>
+              </Show>
+            </div>
+          )}
+        </For>
+      </div>
+      <div class="icicle-profiler-lanes" ref={box} title={tooltip()}>
+        <canvas
+          ref={canvas}
+          role="img"
+          aria-label={m().profiler.timelineLabel}
+          style={{ height: `${layout().rows * ROW}px` }}
+          onWheel={(e) => {
+            e.preventDefault();
+            const by = Math.exp(-e.deltaY * 0.002);
+            setView(zoomView(view(), layout().totalMs, surface.width(), e.offsetX, by));
+          }}
+          onPointerDown={(e) => {
+            if (e.button === 0) dragX = e.clientX;
+          }}
+          onPointerUp={() => {
+            dragX = undefined;
+          }}
+          onPointerMove={(e) => {
+            if (dragX !== undefined && e.buttons & 1) {
+              const dx = e.clientX - dragX;
+              dragX = e.clientX;
+              setView(panView(view(), layout().totalMs, surface.width(), dx));
+              return;
+            }
+            dragX = undefined;
+            const bar = barAt(e.offsetX, e.offsetY);
+            setTooltip(
+              bar &&
+                (bar.name
+                  ? m().profiler.spanTooltip({
+                      system: bar.name,
+                      schedule: bar.detail ?? "",
+                      thread: threadName(bar.thread),
+                      ms: ms2(bar.ms),
+                    })
+                  : m().profiler.gpuFrameTooltip({ ms: ms2(bar.ms) })),
+            );
+          }}
+          onPointerLeave={() => {
+            dragX = undefined;
+            setTooltip(undefined);
+          }}
+          onDblClick={() => setView(fitView)}
+        />
+      </div>
     </div>
   );
 }
@@ -391,6 +571,7 @@ function GpuPassesTable(props: { profiler: Profiler; ui: CommandUi }): JSX.Eleme
 }
 
 const tabTitles: Readonly<Record<ProfilerTab, (msg: Messages) => string>> = {
+  timeline: (msg) => msg.profiler.tabs.timeline,
   systems: (msg) => msg.profiler.tabs.systems,
   gpu: (msg) => msg.profiler.tabs.gpu,
 };
@@ -431,7 +612,7 @@ export function ProfilerPanel(props: {
         <FrameHistory profiler={p} />
         <p class="icicle-profiler-summary">{summary()}</p>
         <div role="tablist" aria-label={m().profiler.tabsLabel}>
-          <For each={["systems", "gpu"] as const}>
+          <For each={["timeline", "systems", "gpu"] as const}>
             {(tab) => (
               <button
                 type="button"
@@ -445,7 +626,13 @@ export function ProfilerPanel(props: {
           </For>
         </div>
         <div role="tabpanel" aria-label={tabTitles[props.tab.get()](m())}>
-          <Show when={props.tab.get() === "gpu"} fallback={<SystemsTable profiler={p} />}>
+          <Show when={props.tab.get() === "timeline"}>
+            <Show when={selectedFrame(p)}>{(frame) => <Timeline frame={frame()} />}</Show>
+          </Show>
+          <Show when={props.tab.get() === "systems"}>
+            <SystemsTable profiler={p} />
+          </Show>
+          <Show when={props.tab.get() === "gpu"}>
             <GpuPassesTable profiler={p} ui={props.ui} />
           </Show>
         </div>
@@ -454,7 +641,7 @@ export function ProfilerPanel(props: {
   );
 }
 
-/** The Profiler's group header: which App, then recording, following, pass timing and clearing. */
+/** The Profiler's group header: which App, then recording, following, pass timing, clearing and export. */
 export function ProfilerActions(props: {
   profiler: Profiler;
   ui: CommandUi;
@@ -480,6 +667,9 @@ export function ProfilerActions(props: {
       </CommandButton>
       <CommandButton ui={props.ui} id="profiler.clear">
         <Trash2 />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="profiler.export">
+        <Download />
       </CommandButton>
     </>
   );

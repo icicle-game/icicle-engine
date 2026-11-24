@@ -21,6 +21,7 @@ export { default as CircleX } from "@lucide/solid/icons/circle-x";
 export { default as Clapperboard } from "@lucide/solid/icons/clapperboard";
 export { default as Columns2 } from "@lucide/solid/icons/columns-2";
 export { default as Crosshair } from "@lucide/solid/icons/crosshair";
+export { default as Download } from "@lucide/solid/icons/download";
 export { default as Ellipsis } from "@lucide/solid/icons/ellipsis";
 export { default as Eye } from "@lucide/solid/icons/eye";
 export { default as EyeOff } from "@lucide/solid/icons/eye-off";
