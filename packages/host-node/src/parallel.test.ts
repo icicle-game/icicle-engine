@@ -824,6 +824,40 @@ test("a Task Pool Worker whose thread exits during one of two tasks out fails th
   }
 });
 
+test("a Step waits for tasks already submitted when an Executor returns without ending its Schedule Run", async () => {
+  const faults = await importPlugin({
+    module: new URL("./fixtures/faults.ts", import.meta.url).href,
+    export: "SlowFaultsPlugin",
+  });
+  const app = createApp({
+    plugins: [faults],
+    host: nodeHost(),
+    workers: 1,
+    executor(ctx) {
+      const single = ctx.single();
+      const pool = ctx.taskPool();
+      return {
+        ...single,
+        kind: "test.earlyReturn",
+        run(schedule) {
+          if (schedule !== Update) return single.run(schedule);
+          const run = ctx.begin(schedule).systems.find((r) => r.id === "faults.slow") as SystemRun;
+          run.start();
+          pool.submit(run);
+        },
+      };
+    },
+  });
+  await app.start();
+  try {
+    app.world.spawn([SlowFault]);
+    expect(() => app.step(0)).toThrow(/must begin and end exactly one/);
+    expect(app.world.resource(Slowed).count).toBe(1);
+  } finally {
+    await app.dispose();
+  }
+});
+
 test("a Task Pool Worker gets the World's layout with its first task after the structure may have changed, not with every task", {
   timeout: 10_000,
 }, async () => {

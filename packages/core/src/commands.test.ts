@@ -138,6 +138,24 @@ test("an Exclusive System has a Sync Point before and after it", async () => {
   expect(seen).toEqual(["game.before: ", "game.exclusive: 1", "game.after: 1,2"]);
 });
 
+test("the next Step does not replay Commands left by a failed Schedule Run", async () => {
+  const count: number[] = [];
+  const exclusive = system("game.exclusive", { w: world() }, ({ w }) => {
+    count.push(positions(w.query(query([read(Position)]))).length);
+  });
+  let first = true;
+  const flaky = system("game.flaky", { cmd: commands() }, ({ cmd }) => {
+    if (!first) return;
+    first = false;
+    cmd.spawn([Position, { x: 1 }]);
+    throw new Error("System interrupted");
+  });
+  const app = await appWith({ [Update]: [exclusive, flaky] });
+  expect(() => app.step(0)).toThrow("System interrupted");
+  app.step(0);
+  expect(count).toEqual([0, 0]);
+});
+
 test("an unknown temporary Entity fails replay", async () => {
   const bad = system("game.bad", { cmd: commands() }, ({ cmd }) => {
     cmd.despawn(-5);
