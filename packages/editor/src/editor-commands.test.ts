@@ -28,11 +28,13 @@ import type { GizmoMode } from "./gizmo.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
 import { attachKeymap, conflicts, type KeyOverrides, normalize } from "./keymap.ts";
-import { defaultViewportLayout } from "./layout.ts";
+import { defaultViewportLayout, layoutPresets } from "./layout.ts";
+import { namedLayouts } from "./named-layouts.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import type { Theme } from "./theme/choice.ts";
+import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { undoStack } from "./undo-stack.ts";
 import { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
@@ -91,11 +93,21 @@ async function setUp(more: Partial<CommandContext> = {}) {
     addWindow: vi.fn(),
   };
   const theme = state<Theme>("dark");
+  /** layouts.toml's text, none while there is no file. */
+  const layouts: { text?: string | undefined } = {};
+  const layoutsFile: UserFileStore = {
+    load: async () => layouts.text,
+    save: async (_name, text) => {
+      layouts.text = text;
+    },
+  };
   const ctx: CommandContext = {
     apps,
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
@@ -111,6 +123,9 @@ async function setUp(more: Partial<CommandContext> = {}) {
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
+    quickPick: { open: vi.fn() },
+    layouts: namedLayouts(userFiles(layoutsFile, report)),
+    notify: vi.fn(),
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
@@ -140,7 +155,20 @@ async function setUp(more: Partial<CommandContext> = {}) {
       instance: "p",
       status,
     });
-  return { app, client, session, ctx, commands, calls, run, report, playing, system, warn };
+  return {
+    app,
+    client,
+    session,
+    ctx,
+    commands,
+    calls,
+    run,
+    report,
+    playing,
+    system,
+    warn,
+    layouts,
+  };
 }
 
 /** A snap step's title is its kind's, the step its parameter. */
@@ -302,7 +330,7 @@ test("a command runs only while it is enabled, and what goes wrong is reported",
     throw new Error("no layout");
   });
   const { commands: broken, report: reported } = await setUp({
-    dock: { ...ctx.dock, resetLayout: failing },
+    dock: { ...ctx.dock, applyPreset: failing },
   });
   broken.execute("view.resetLayout");
   await vi.waitFor(() => expect(reported).toHaveBeenCalledWith(new Error("no layout")));
@@ -312,7 +340,9 @@ test("a disabled command does not run", async () => {
   const { commands, ctx } = await setUp({
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => false,
@@ -876,4 +906,93 @@ test("Copy and Paste Components need a Selection, show in the palette with their
   ]);
   expect(menus.flatMap((m) => m.items)).not.toContain("inspector.copyComponents");
   expect(menus.flatMap((m) => m.items)).not.toContain("inspector.pasteComponents");
+});
+
+/** The Quick Pick the command opened: each item's label and detail for a query, and picking one. */
+async function picked(
+  ctx: CommandContext,
+  commands: { get(id: CommandId): { run(): unknown } },
+  id: CommandId,
+) {
+  vi.mocked(ctx.quickPick.open).mockClear();
+  await commands.get(id).run();
+  const spec = vi.mocked(ctx.quickPick.open).mock.lastCall?.[0] as QuickPickSpec;
+  const shown = (query: string) => spec.items(query).map((i) => [i.label, i.detail]);
+  const pick = (query: string, label: string) => {
+    const item = spec.items(query).find((i) => i.label === label) as QuickPickItem;
+    spec.onPick(item, query);
+  };
+  return { spec, shown, pick };
+}
+
+test("Save Layout As saves the Dock's Layout under the name typed, trimmed, or replaces the one of that name; an empty or too long name can't be saved", async () => {
+  const { commands, ctx, layouts } = await setUp();
+  Object.assign(ctx.dock, { layout: () => 'version = 2\npanels = ["viewport"]\n' });
+  const save = await picked(ctx, commands, "layout.save");
+  expect(save.spec.placeholder).toBe("Name this layout");
+  expect(save.shown("")).toEqual([]);
+  expect(save.shown("a".repeat(65))).toEqual([]);
+  expect(save.shown(" 动画 ")).toEqual([["Save as “动画”", undefined]]);
+  save.pick(" 动画 ", "Save as “动画”");
+  await vi.waitFor(() =>
+    expect(parse(layouts.text ?? "")).toEqual({
+      layouts: [{ name: "动画", version: 2, panels: ["viewport"] }],
+    }),
+  );
+  const again = await picked(ctx, commands, "layout.save");
+  expect(again.shown("动画")).toEqual([["Replace “动画”", undefined]]);
+});
+
+test("Apply Layout lists the built-in presets, so marked, then the user's Layouts as layouts.toml has them now, and applies the one picked", async () => {
+  const { commands, ctx, layouts, report } = await setUp();
+  layouts.text = 'layouts = [{ name = "动画", version = 2 }, { name = "Old", version = 1 }]\n';
+  const apply = await picked(ctx, commands, "layout.apply");
+  expect(apply.spec.placeholder).toBe("Pick a layout to apply");
+  expect(apply.shown("")).toEqual([
+    ["Default", "Built-in"],
+    ["动画", undefined],
+    ["Old", undefined],
+  ]);
+  expect(apply.shown("def")).toEqual([["Default", "Built-in"]]);
+  apply.pick("", "Default");
+  expect(ctx.dock.applyPreset).toHaveBeenCalledWith(layoutPresets[0]);
+  apply.pick("", "动画");
+  expect(parse(vi.mocked(ctx.dock.restore).mock.lastCall?.[0] ?? "")).toEqual({
+    name: "动画",
+    version: 2,
+  });
+  expect(report).not.toHaveBeenCalled();
+
+  vi.mocked(ctx.dock.restore).mockReturnValue(false);
+  apply.pick("", "Old");
+  expect(report).toHaveBeenCalledWith(
+    new Error("Layout “Old” can't be applied: it was saved by another version of the Editor."),
+  );
+});
+
+test("Delete Layout lists the user's Layouts alone and deletes the one picked, saying so; with none it is disabled", async () => {
+  const { commands, ctx, layouts } = await setUp();
+  layouts.text = 'layouts = [{ name = "A" }, { name = "B" }]\n';
+  const remove = await picked(ctx, commands, "layout.delete");
+  expect(remove.shown("")).toEqual([
+    ["A", undefined],
+    ["B", undefined],
+  ]);
+  expect(commands.get("layout.delete").enabled?.()).toBe(true);
+  remove.pick("", "A");
+  await vi.waitFor(() => expect(ctx.notify).toHaveBeenCalledWith("Layout “A” deleted"));
+  expect(parse(layouts.text ?? "")).toEqual({ layouts: [{ name: "B" }] });
+  remove.pick("", "B");
+  await vi.waitFor(() => expect(commands.get("layout.delete").enabled?.()).toBe(false));
+});
+
+test("the Layout commands sit with Reset Layout in the View menu", () => {
+  const view = menus.find((m) => m.id === "view")?.items ?? [];
+  const at = view.indexOf("view.resetLayout");
+  expect(view.slice(at - 3, at + 1)).toEqual([
+    "layout.apply",
+    "layout.save",
+    "layout.delete",
+    "view.resetLayout",
+  ]);
 });

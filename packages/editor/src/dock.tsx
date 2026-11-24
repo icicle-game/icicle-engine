@@ -29,7 +29,10 @@ import type { DockControl } from "./editor-commands.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import {
+  type LayoutFile,
+  type LayoutPreset,
   type LayoutStore,
+  layoutPresets,
   type PanelDef,
   type PanelId,
   parseLayout,
@@ -66,9 +69,10 @@ export const PanelWindow: Context<Accessor<Window & typeof globalThis>> = create
 /** The root's attributes a popout window's root copies, as they change: language and theme. */
 const mirrored = ["lang", "dir", "data-theme"];
 
-/** What the commands work, and the Reset Layout among them saves the default Layout at once. */
+/** What the commands work: applying a preset saves the Layout at once. */
 export interface Dock extends DockControl {
   readonly api: DockviewApi;
+  layout(): string;
   /** Reactive; whether the viewport is its group's active tab and no other group is maximized. */
   readonly viewportShown: () => boolean;
   dispose(): void;
@@ -354,10 +358,10 @@ export async function createDock(
     });
   };
 
-  /** The default Layout, sized from the Dock's edge inwards: a split sizes in proportion before. */
-  const applyDefault = () => {
+  /** The preset's Layout, sized from the Dock's edge inwards: a split sizes in proportion before. */
+  const applyPreset = (preset: LayoutPreset = layoutPresets[0] as LayoutPreset) => {
     api.clear();
-    for (const panel of panels) if (panel.defaultOpen) add(panel);
+    for (const panel of panels) if (preset.open(panel)) add(panel);
     if (element.clientWidth > 0) api.layout(element.clientWidth, element.clientHeight);
     for (const panel of [...panels].reverse()) {
       const { direction, size } = panel.home;
@@ -372,6 +376,66 @@ export async function createDock(
     for (const panel of [...panels].reverse()) api.getPanel(panel.id)?.api.setActive();
   };
 
+  // Before loading, which reopens the popout windows the Layout has.
+  let restoring = true;
+  let blockedOnRestore = false;
+  const popoutSubscriptions = [
+    // A group holding a canvas does not go into a popout window, nor does a panel holding one.
+    api.onWillShowOverlay((e) => {
+      if (e.group?.api.location.type !== "popout") return;
+      const data = e.getData();
+      const dragged = data?.panelId
+        ? [data.panelId]
+        : (api.getGroup(data?.groupId ?? "")?.panels.map((p) => p.id) ?? []);
+      if (canvasIn(dragged)) e.preventDefault();
+    }),
+    api.onDidAddPopoutGroup(({ window }) => {
+      const doc = window.document;
+      const root = element.ownerDocument.documentElement;
+      // Solid listens for the events it delegates on each document's root of its own.
+      registerDelegatedRoot(doc.body);
+      const mirror = () => {
+        for (const name of mirrored) {
+          const value = root.getAttribute(name);
+          if (value === null) doc.documentElement.removeAttribute(name);
+          else doc.documentElement.setAttribute(name, value);
+        }
+      };
+      mirror();
+      const watch = new MutationObserver(mirror);
+      watch.observe(root, { attributeFilter: mirrored });
+      const undo = popout?.(doc);
+      popouts.set(window, () => {
+        undo?.();
+        watch.disconnect();
+        unregisterDelegatedRoot(doc.body);
+      });
+      activeGroupChanged();
+    }),
+    api.onWillClosePopoutWindow(({ window }) => {
+      popouts.get(window)?.();
+      popouts.delete(window);
+    }),
+    api.onDidRemovePopoutGroup(activeGroupChanged),
+    api.onDidOpenPopoutWindowFail(({ reason }) => {
+      if (reason !== "blocked") return;
+      // A browser blocks every window a Layout reopens: said once for all of them.
+      if (restoring) blockedOnRestore = true;
+      else report(new Error(m().dock.popoutBlocked));
+    }),
+  ];
+
+  // Unloading, dockview closes the popout windows, a change not to save: this runs before its own
+  // listener, added as each window opens.
+  let closing = false;
+  let saving: ReturnType<typeof setTimeout> | undefined;
+  const unloading = () => {
+    closing = true;
+    clearTimeout(saving);
+  };
+  const win = element.ownerDocument.defaultView as Window;
+  win.addEventListener("beforeunload", unloading);
+
   const text = await store.load().catch((e: Error) => {
     report(e);
     return undefined;
@@ -384,24 +448,32 @@ export async function createDock(
       file = undefined;
     }
   }
-  if (file) {
+  // A window that does not open returns its group to the grid.
+  await api.popoutRestorationPromise;
+  restoring = false;
+  if (blockedOnRestore) report(new Error(m().dock.popoutBlocked));
+  /** What the Layout file has besides dockview's own, once dockview has restored that. */
+  const settle = (file: LayoutFile) => {
     viewport.set(file.viewport);
     console.set(file.console);
-  }
-  if (!file) {
-    applyDefault();
-    if (text !== undefined) report(new Error(m().dock.layoutReset));
-  } else {
     // Maximizing is for the moment, not kept.
     api.exitMaximizedGroup();
     for (const panel of panels) {
       if (panel.defaultOpen && !file.panels.includes(panel.id)) add(panel);
     }
+  };
+  if (file) settle(file);
+  else {
+    applyPreset();
+    if (text !== undefined) report(new Error(m().dock.layoutReset));
   }
 
   let failed = false;
+  const layout = () =>
+    serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get());
   const save = () => {
-    store.save(serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get())).then(
+    if (closing) return;
+    store.save(layout()).then(
       () => {
         failed = false;
       },
@@ -412,8 +484,8 @@ export async function createDock(
       },
     );
   };
-  let saving: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
+    if (closing) return;
     clearTimeout(saving);
     saving = setTimeout(save, SAVE_DELAY_MS);
   };
@@ -462,46 +534,6 @@ export async function createDock(
     api.onDidMaximizedGroupChange(() => maximized.set(api.hasMaximizedGroup())),
     api.onDidActiveGroupChange(activeGroupChanged),
     api.onDidLayoutChange(activeGroupChanged),
-    // A group holding a canvas does not go into a popout window, nor does a panel holding one.
-    api.onWillShowOverlay((e) => {
-      if (e.group?.api.location.type !== "popout") return;
-      const data = e.getData();
-      const dragged = data?.panelId
-        ? [data.panelId]
-        : (api.getGroup(data?.groupId ?? "")?.panels.map((p) => p.id) ?? []);
-      if (canvasIn(dragged)) e.preventDefault();
-    }),
-    api.onDidAddPopoutGroup(({ window }) => {
-      const doc = window.document;
-      const root = element.ownerDocument.documentElement;
-      // Solid listens for the events it delegates on each document's root of its own.
-      registerDelegatedRoot(doc.body);
-      const mirror = () => {
-        for (const name of mirrored) {
-          const value = root.getAttribute(name);
-          if (value === null) doc.documentElement.removeAttribute(name);
-          else doc.documentElement.setAttribute(name, value);
-        }
-      };
-      mirror();
-      const watch = new MutationObserver(mirror);
-      watch.observe(root, { attributeFilter: mirrored });
-      const undo = popout?.(doc);
-      popouts.set(window, () => {
-        undo?.();
-        watch.disconnect();
-        unregisterDelegatedRoot(doc.body);
-      });
-      activeGroupChanged();
-    }),
-    api.onWillClosePopoutWindow(({ window }) => {
-      popouts.get(window)?.();
-      popouts.delete(window);
-    }),
-    api.onDidRemovePopoutGroup(activeGroupChanged),
-    api.onDidOpenPopoutWindowFail(({ reason }) => {
-      if (reason === "blocked") report(new Error(m().dock.popoutBlocked));
-    }),
   ];
   activeGroupChanged();
 
@@ -515,10 +547,25 @@ export async function createDock(
       panel?.api.setActive();
       (panel?.view.content.element as HTMLElement | undefined)?.focus();
     },
-    resetLayout() {
-      applyDefault();
+    applyPreset(preset) {
+      applyPreset(preset);
       clearTimeout(saving);
       save();
+    },
+    layout,
+    restore(text) {
+      const file = parseLayout(text, [...byId.keys()]);
+      if (!file) return false;
+      const before = api.toJSON();
+      try {
+        api.fromJSON(file.dock);
+      } catch {
+        // dockview has cleared the Dock by then.
+        api.fromJSON(before);
+        return false;
+      }
+      settle(file);
+      return true;
     },
     toggleMaximize: () => toggleMaximize(api.activeGroup),
     maximized: maximized.get,
@@ -529,7 +576,8 @@ export async function createDock(
     viewportShown: viewportShown.get,
     dispose() {
       clearTimeout(saving);
-      for (const s of subscriptions) s.dispose();
+      win.removeEventListener("beforeunload", unloading);
+      for (const s of [...subscriptions, ...popoutSubscriptions]) s.dispose();
       for (const undo of popouts.values()) undo();
       disposeEffects();
       api.dispose();

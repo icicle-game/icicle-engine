@@ -95,6 +95,8 @@ export interface EditorUi {
   groupOf(title: string): Promise<string[]>;
   /** Runs one item of a tab's context menu. */
   tabMenu(title: string, item: string): Promise<void>;
+  /** Types `text` into the Quick Pick open now, by its title, and picks its first item. */
+  quickPick(title: string, text: string): Promise<void>;
   /** Selects an Entity in the tree and waits for the inspector to show it. */
   select(name: string): Promise<void>;
   /** Types a new `value` into an inspector field and commits it. */
@@ -264,6 +266,11 @@ export function editorUi(page: Page): EditorUi {
     async tabMenu(title, item) {
       await ui.tab(title).click({ button: "right" });
       await page.locator(".dv-context-menu-item", { hasText: new RegExp(`^${item}$`) }).click();
+    },
+    async quickPick(title, text) {
+      const input = page.getByRole("dialog", { name: title }).getByRole("combobox");
+      await input.fill(text);
+      await input.press("Enter");
     },
     async select(name) {
       await ui.treeRow(name).click();

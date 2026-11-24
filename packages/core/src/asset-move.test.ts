@@ -51,7 +51,7 @@ components."game.Label" = { text = 'game.text:models/hero.vrm' }
 `;
 
 const project = {
-  "project.iproject": `format = "icicle.project@1"
+  "project.iproject": `format = "icicle.project@2"
 game = "src/main.ts"
 assets = "assets"
 
@@ -79,9 +79,13 @@ function memoryFiles(files: Record<string, string>): HostFiles & { text(path: st
   };
 }
 
-async function connect(assets: Record<string, string>, source?: AssetSource) {
+async function connect(
+  assets: Record<string, string>,
+  source?: AssetSource,
+  manifest = project["project.iproject"],
+) {
   const files = source ?? memoryAssetSource("game.files", assets);
-  const host = memoryFiles(project);
+  const host = memoryFiles({ ...project, "project.iproject": manifest });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -181,6 +185,21 @@ test("asset.move of a directory moves every file under it and rewrites the refer
     "modelsX/x.imaterial",
     "scenes/a.iscene",
   ]);
+});
+
+test("asset.move of the start Scene rewrites the Project Manifest's reference to it", async () => {
+  const manifest = `format = "icicle.project@2"
+game = "src/main.ts"
+assets = "assets"
+startScene = "icicle.scene:scenes/a.iscene"   # where the Editor opens
+`;
+  const { client, host } = await connect(heroFiles, undefined, manifest);
+  expect(
+    await client.call("asset.move", { from: "scenes/a.iscene", to: "levels/first.iscene" }),
+  ).toMatchObject({ project: true });
+  expect(host.text("project.iproject")).toBe(
+    manifest.replace("scenes/a.iscene", "levels/first.iscene"),
+  );
 });
 
 test("a running Asset of a moved file keeps its Handle under the new reference, and asset.changes says it was renamed", async () => {

@@ -54,8 +54,9 @@ export interface Migration {
 
 /**
  * Converts the Project at `dir` from its JSON files to TOML ones, renaming the references to the
- * old files in each file it writes. Each new file is read back and compared before its old file
- * goes; the first file that fails throws, keeping its old file.
+ * old files in each file it writes, and its Project Manifest to the current format. Each new file
+ * is read back and compared before its old file goes; the first file that fails throws, keeping
+ * its old file.
  */
 export async function migrateProject(dir: string): Promise<Migration> {
   const moved: [string, string][] = [];
@@ -65,11 +66,13 @@ export async function migrateProject(dir: string): Promise<Migration> {
     const text = await readFile(join(dir, projectManifestFile), "utf8").catch(() => undefined);
     if (text === undefined)
       throw new Error(`"${dir}" has neither ${projectManifestFile} nor ${oldManifestFile}.`);
-    manifest = projectManifestOf(text);
     const rewritten = rewriteStrings(text, renamed);
-    if (rewritten !== undefined) {
-      // In place, so its comments and layout stay.
-      await writeFile(join(dir, projectManifestFile), rewritten);
+    const upgraded = upgradeManifest(rewritten ?? text, parseToml);
+    manifest = upgraded ?? projectManifestOf(text);
+    // Only renamed references are rewritten in place, so its comments and layout stay.
+    const out = upgraded ? projectText(upgraded) : rewritten;
+    if (out !== undefined) {
+      await writeFile(join(dir, projectManifestFile), out);
       moved.push([projectManifestFile, projectManifestFile]);
     }
   } else {
@@ -104,13 +107,54 @@ async function gameRegistry(game: string): Promise<Registry> {
 async function convertManifest(dir: string, old: string): Promise<ProjectManifest> {
   let manifest: ProjectManifest;
   try {
-    manifest = parseProjectManifest(JSON.parse(rewriteStrings(old, renamed) ?? old));
+    const text = rewriteStrings(old, renamed) ?? old;
+    manifest = upgradeManifest(text, JSON.parse) ?? parseProjectManifest(JSON.parse(text));
   } catch (e) {
     throw new Error(`Cannot convert ${oldManifestFile}: ${(e as Error).message}`);
   }
   const text = projectText(manifest);
   await replace(dir, oldManifestFile, projectManifestFile, text, manifest, projectManifestOf);
   return manifest;
+}
+
+/**
+ * The Project Manifest in `text` in the current format when it is in the older one, whose start
+ * Scene is a Project path: that path, under the asset root, becomes an Asset reference. Undefined
+ * for any other `text`, also one that does not parse.
+ */
+function upgradeManifest(
+  text: string,
+  parse: (text: string) => unknown,
+): ProjectManifest | undefined {
+  let json: { format?: unknown; assets?: unknown; startScene?: unknown };
+  try {
+    json = parse(text) as typeof json;
+  } catch {
+    return undefined;
+  }
+  if (json?.format !== "icicle.project@1") return undefined;
+  const { startScene, ...rest } = json;
+  const under = `${json.assets}/`;
+  if (
+    startScene !== undefined &&
+    !(
+      typeof startScene === "string" &&
+      startScene.startsWith(under) &&
+      startScene.endsWith(".iscene")
+    )
+  ) {
+    const why = `is not an .iscene file under the asset root ${JSON.stringify(json.assets)}`;
+    throw new Error(
+      `"startScene" ${JSON.stringify(startScene)} ${why}; move it there or remove the field.`,
+    );
+  }
+  return parseProjectManifest({
+    ...rest,
+    format: "icicle.project@2",
+    ...(startScene !== undefined && {
+      startScene: `icicle.scene:${startScene.slice(under.length)}`,
+    }),
+  });
 }
 
 /** Converts a Scene or Material file, written as the Asset Kind that claims its new name writes. */

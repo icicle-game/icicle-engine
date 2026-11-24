@@ -9,6 +9,8 @@ import type { Messages } from "./i18n/en-US/index.ts";
 import { fmt, m } from "./i18n/i18n.ts";
 import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
 import {
+  type LayoutPreset,
+  layoutPresets,
   type PanelId,
   panelIds,
   panelShowTitles,
@@ -17,10 +19,12 @@ import {
   splitTo,
   type ViewportLayout,
 } from "./layout.ts";
+import { layoutName, type NamedLayouts } from "./named-layouts.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
+import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 import { type SnapKind, snapPresets, type ViewportSettings } from "./viewport-settings.ts";
 
@@ -87,6 +91,9 @@ export const commandIds = [
   "view.stats",
   "view.maximizePanel",
   "view.resetLayout",
+  "layout.apply",
+  "layout.save",
+  "layout.delete",
   "view.popOut",
   "run.toggle",
   "run.togglePause",
@@ -119,7 +126,15 @@ export type CommandId =
 export interface DockControl {
   /** Opens the panel where it goes by default, or activates it, and focuses it. */
   showPanel(id: PanelId): void;
-  resetLayout(): void;
+  /** Lays the Dock out as the preset does, and saves it at once. */
+  applyPreset(preset: LayoutPreset): void;
+  /** The Layout file's text for the Dock as it is now; none before it is laid out. */
+  layout(): string | undefined;
+  /**
+   * Lays the Dock out as a Layout file's text has it, saved once it stays put; false, leaving the
+   * Dock as it was, where it cannot be restored.
+   */
+  restore(text: string): boolean;
   /** Maximizes the active group, or restores it. */
   toggleMaximize(): void;
   readonly maximized: () => boolean;
@@ -154,6 +169,12 @@ export interface CommandContext {
     readonly clearOnPlay: State<boolean>;
   };
   readonly palette: { open(): void };
+  /** Opens a Quick Pick where the Command Palette opens. */
+  readonly quickPick: { open(pick: QuickPickSpec): void };
+  /** The user's named Layouts. */
+  readonly layouts: NamedLayouts;
+  /** Tells the user what a command did, where it does not show. */
+  readonly notify: (message: string) => void;
   readonly menuBar: { focus(): void };
   readonly theme: EditorTheme;
   /** The ground grid and snapping, kept in the user's settings. */
@@ -227,6 +248,10 @@ export const menus: readonly Menu[] = [
       "-",
       "view.maximizePanel",
       "view.popOut",
+      "-",
+      "layout.apply",
+      "layout.save",
+      "layout.delete",
       "view.resetLayout",
       "-",
       ...themes.map(themeId),
@@ -342,7 +367,15 @@ export const assetBackgroundMenu: readonly MenuItemId[] = [
  * Session of the App shown.
  */
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
+  const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell, layouts } =
+    ctx;
+  /** The items whose label holds what is typed, whatever its case. */
+  const matching = (query: string, items: readonly QuickPickItem[]) => {
+    const typed = query.trim().toLocaleLowerCase();
+    return items.filter((item) => item.label.toLocaleLowerCase().includes(typed));
+  };
+  const userLayouts = (): QuickPickItem[] =>
+    layouts.names().map((name) => ({ id: `user:${name}`, label: name }));
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
@@ -738,7 +771,75 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     {
       id: "view.resetLayout",
       title: (msg) => msg.commands.viewResetLayout,
-      run: () => dock.resetLayout(),
+      run: () => dock.applyPreset(layoutPresets[0] as LayoutPreset),
+    },
+    {
+      id: "layout.apply",
+      title: (msg) => msg.commands.layoutApply,
+      run: async () => {
+        // Another Editor may have saved one since.
+        await layouts.load();
+        ctx.quickPick.open({
+          label: m().commands.layoutApply,
+          placeholder: m().dock.layoutApplyPlaceholder,
+          items: (query) =>
+            matching(query, [
+              ...layoutPresets.map((p) => ({
+                id: `preset:${p.id}`,
+                label: p.title(m()),
+                detail: m().dock.layoutBuiltIn,
+              })),
+              ...userLayouts(),
+            ]),
+          onPick: ({ id, label }) => {
+            const preset = layoutPresets.find((p) => `preset:${p.id}` === id);
+            if (preset) dock.applyPreset(preset);
+            else if (!dock.restore(layouts.get(label) ?? "")) {
+              ctx.report(new Error(m().dock.layoutNotRestorable({ name: label })));
+            }
+          },
+        });
+      },
+    },
+    {
+      id: "layout.save",
+      title: (msg) => msg.commands.layoutSave,
+      run: async () => {
+        await layouts.load();
+        ctx.quickPick.open({
+          label: m().commands.layoutSave,
+          placeholder: m().dock.layoutSavePlaceholder,
+          items: (query) => {
+            const name = layoutName(query);
+            if (name === undefined) return [];
+            const title = layouts.names().includes(name)
+              ? m().dock.layoutReplace
+              : m().dock.layoutSaveNew;
+            return [{ id: "save", label: title({ name }) }];
+          },
+          onPick: (_, query) => {
+            const name = layoutName(query);
+            const text = dock.layout();
+            if (name !== undefined && text !== undefined) void layouts.save(name, text);
+          },
+        });
+      },
+    },
+    {
+      id: "layout.delete",
+      title: (msg) => msg.commands.layoutDelete,
+      enabled: () => layouts.names().length > 0,
+      run: async () => {
+        await layouts.load();
+        ctx.quickPick.open({
+          label: m().commands.layoutDelete,
+          placeholder: m().dock.layoutDeletePlaceholder,
+          items: (query) => matching(query, userLayouts()),
+          onPick: ({ label: name }) => {
+            void layouts.remove(name).then(() => ctx.notify(m().dock.layoutDeleted({ name })));
+          },
+        });
+      },
     },
     ...themes.map(setTheme),
     {
