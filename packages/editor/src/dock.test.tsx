@@ -1,6 +1,7 @@
 import { within } from "@solidjs/testing-library";
 import { type JSX, render } from "@solidjs/web";
 import type { IDockviewPanel } from "dockview-core";
+import { parse, stringify } from "smol-toml";
 import { flush, getOwner, type Owner, onCleanup } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { consoleLog } from "./console-log.ts";
@@ -96,6 +97,10 @@ async function setUp({
   flush();
   return { dock, host, saves, report, dispose, viewport, log };
 }
+
+/** A saved Layout file's content, untyped as JSON.parse's. */
+const read: (text: string | undefined) => ReturnType<typeof JSON.parse> = (text) =>
+  parse(text ?? "");
 
 /** Each group's panels, the active one starred, and its size. */
 const groups = (dock: Dock) =>
@@ -259,7 +264,7 @@ test("Reset Layout brings back the default layout and saves it at once", async (
   );
   expect(dock.api.groups).toHaveLength(4);
   expect(saves).toHaveLength(1);
-  expect(JSON.parse(saves[0] as string).dock).toEqual(dock.api.toJSON());
+  expect(read(saves[0]).dock).toEqual(dock.api.toJSON());
 });
 
 test("tabs follow the locale", async () => {
@@ -284,15 +289,26 @@ test("the layout is saved once it has stayed put for half a second", async () =>
   expect(saves).toEqual([]);
   await vi.advanceTimersByTimeAsync(300);
   expect(saves).toHaveLength(1);
-  expect(JSON.parse(saves[0] as string)).toMatchObject({
-    version: 1,
+  expect(read(saves[0])).toMatchObject({
+    version: 2,
     panels: ["viewport", "assets", "tree", "inspector", "console"],
   });
-  expect(Object.keys(JSON.parse(saves[0] as string).dock.panels).sort()).toEqual([
+  expect(Object.keys(read(saves[0]).dock.panels).sort()).toEqual([
     "console",
     "inspector",
     "viewport",
   ]);
+});
+
+test("once the page starts to unload, the layout is no longer saved: closing popout windows then is not the user's change", async () => {
+  vi.useFakeTimers();
+  const { dock, saves } = await setUp();
+  panel(dock, "tree").api.close();
+  window.dispatchEvent(new Event("beforeunload"));
+  panel(dock, "assets").api.close();
+  dock.resetLayout();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saves).toEqual([]);
 });
 
 test("a layout that cannot be saved is said once, not on every change after", async () => {
@@ -337,7 +353,7 @@ test("a saved layout comes back as it was, not maximized, with panels the user c
 test("a panel the saved layout did not know of yet opens where it goes by default", async () => {
   const { dock, saves } = await setUp();
   dock.resetLayout();
-  const file = JSON.parse(saves[0] as string);
+  const file = read(saves[0]);
   delete file.dock.panels.tree;
   file.panels = ["viewport", "assets", "inspector", "console"];
   const grid = JSON.stringify(file.dock.grid).replace(
@@ -346,7 +362,7 @@ test("a panel the saved layout did not know of yet opens where it goes by defaul
   );
   file.dock.grid = JSON.parse(grid);
 
-  const reopened = await setUp({ saved: JSON.stringify(file) });
+  const reopened = await setUp({ saved: stringify(file) });
   expect(reopened.dock.api.getPanel("tree")).toBeDefined();
 });
 
@@ -399,7 +415,7 @@ test("the viewport's split comes back with the saved layout, and a new split is 
   expect(first.saves).toEqual([]);
   await vi.advanceTimersByTimeAsync(300);
   const saved = first.saves.at(-1) as string;
-  expect(JSON.parse(saved).viewport).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
+  expect(read(saved).viewport).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
 
   const { viewport, saves } = await setUp({ saved });
   expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
@@ -419,7 +435,7 @@ test("the Console's kept settings come back with the saved layout and are saved 
   flush();
   await vi.advanceTimersByTimeAsync(600);
   const saved = first.saves.at(-1) as string;
-  expect(JSON.parse(saved).console).toEqual(prefs);
+  expect(read(saved).console).toEqual(prefs);
 
   const { log, saves } = await setUp({ saved });
   expect(log.prefs.get()).toEqual(prefs);

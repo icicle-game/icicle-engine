@@ -9,7 +9,7 @@ import { launchEditor } from "./test/launch-editor.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const layoutFile = `${project}/.icicle/editor/layout.json`;
+const layoutFile = `${project}/.icicle/editor/layout.toml`;
 const { viewport, inspector, assets, tree, console } = {
   viewport: enUS.viewport.title,
   inspector: enUS.inspector.title,
@@ -107,7 +107,7 @@ test("the layout is kept with the Project and comes back on reload", async () =>
   // Written once the layout has stayed put for half a second.
   await expect
     .poll(() => readFile(layoutFile, "utf8").catch(() => ""))
-    .toMatch(/"views": \[\s*"assets",\s*"console",\s*"tree"\s*\]/);
+    .toMatch(/views = \[\s*"assets",\s*"console",\s*"tree"\s*\]/);
   const saved = await ui.groupOf(viewport);
 
   await page.reload();

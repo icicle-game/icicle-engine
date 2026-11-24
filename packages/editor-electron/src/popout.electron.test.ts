@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { enUS } from "@icicle-engine/editor/messages";
 import type { ElectronApplication, Page } from "playwright";
@@ -151,6 +151,42 @@ test("a popout window's root takes the main window's language and theme, as they
   await expect.poll(() => root(popout)).toEqual(["en-US", undefined]);
   await popout.close();
   await expect.poll(() => ui.groupOf(inspector)).toEqual([inspector]);
+});
+
+test("a popped-out group opens again in its window's place after the Editor quits and starts again; one the user closed first does not", async () => {
+  const layoutFile = `${project}/.icicle/editor/layout.toml`;
+  const restart = async () => {
+    await editor.close();
+    ({ editor, page, base } = await launchEditor({ project, pageQuery: "locale=en-US" }));
+    ui = editorUi(page);
+  };
+  const place = (p: Page) =>
+    p.evaluate(() => [window.screenX, window.screenY, window.innerWidth, window.innerHeight]);
+  const popouts = () => editor.windows().filter((w) => w.url().endsWith("/popout.html"));
+
+  const popout = await popOut(inspector);
+  const where = await place(popout);
+  // Written once the layout has stayed put for half a second.
+  await expect
+    .poll(() => readFile(layoutFile, "utf8").catch(() => ""))
+    .toMatch(/^\[\[dock\.popoutGroups\]\]$/m);
+  await restart();
+  await expect.poll(() => popouts().length, { timeout: 60_000 }).toBe(1);
+  const reopened = popouts()[0] as Page;
+  await expect.poll(() => editorUi(reopened).groupOf(inspector)).toEqual([inspector]);
+  expect(await ui.tab(inspector).count()).toBe(0);
+  expect(await place(reopened)).toEqual(where);
+  // Readied as one the user pops out.
+  expect(await reopened.evaluate(() => document.documentElement.lang)).toBe("en-US");
+
+  await reopened.close();
+  await expect.poll(() => ui.groupOf(inspector)).toEqual([inspector]);
+  await expect
+    .poll(() => readFile(layoutFile, "utf8").catch(() => ""))
+    .not.toContain("popoutGroups");
+  await restart();
+  await expect.poll(() => ui.groupOf(inspector), { timeout: 60_000 }).toEqual([inspector]);
+  expect(popouts()).toEqual([]);
 });
 
 test("the viewport's tab dragged over a popout window shows no drop zone there; another tab does", async () => {

@@ -372,6 +372,66 @@ export async function createDock(
     for (const panel of [...panels].reverse()) api.getPanel(panel.id)?.api.setActive();
   };
 
+  // Before loading, which reopens the popout windows the Layout has.
+  let restoring = true;
+  let blockedOnRestore = false;
+  const popoutSubscriptions = [
+    // A group holding a canvas does not go into a popout window, nor does a panel holding one.
+    api.onWillShowOverlay((e) => {
+      if (e.group?.api.location.type !== "popout") return;
+      const data = e.getData();
+      const dragged = data?.panelId
+        ? [data.panelId]
+        : (api.getGroup(data?.groupId ?? "")?.panels.map((p) => p.id) ?? []);
+      if (canvasIn(dragged)) e.preventDefault();
+    }),
+    api.onDidAddPopoutGroup(({ window }) => {
+      const doc = window.document;
+      const root = element.ownerDocument.documentElement;
+      // Solid listens for the events it delegates on each document's root of its own.
+      registerDelegatedRoot(doc.body);
+      const mirror = () => {
+        for (const name of mirrored) {
+          const value = root.getAttribute(name);
+          if (value === null) doc.documentElement.removeAttribute(name);
+          else doc.documentElement.setAttribute(name, value);
+        }
+      };
+      mirror();
+      const watch = new MutationObserver(mirror);
+      watch.observe(root, { attributeFilter: mirrored });
+      const undo = popout?.(doc);
+      popouts.set(window, () => {
+        undo?.();
+        watch.disconnect();
+        unregisterDelegatedRoot(doc.body);
+      });
+      activeGroupChanged();
+    }),
+    api.onWillClosePopoutWindow(({ window }) => {
+      popouts.get(window)?.();
+      popouts.delete(window);
+    }),
+    api.onDidRemovePopoutGroup(activeGroupChanged),
+    api.onDidOpenPopoutWindowFail(({ reason }) => {
+      if (reason !== "blocked") return;
+      // A browser blocks every window a Layout reopens: said once for all of them.
+      if (restoring) blockedOnRestore = true;
+      else report(new Error(m().dock.popoutBlocked));
+    }),
+  ];
+
+  // Unloading, dockview closes the popout windows, a change not to save: this runs before its own
+  // listener, added as each window opens.
+  let closing = false;
+  let saving: ReturnType<typeof setTimeout> | undefined;
+  const unloading = () => {
+    closing = true;
+    clearTimeout(saving);
+  };
+  const win = element.ownerDocument.defaultView as Window;
+  win.addEventListener("beforeunload", unloading);
+
   const text = await store.load().catch((e: Error) => {
     report(e);
     return undefined;
@@ -384,6 +444,10 @@ export async function createDock(
       file = undefined;
     }
   }
+  // A window that does not open returns its group to the grid.
+  await api.popoutRestorationPromise;
+  restoring = false;
+  if (blockedOnRestore) report(new Error(m().dock.popoutBlocked));
   if (file) {
     viewport.set(file.viewport);
     console.set(file.console);
@@ -401,6 +465,7 @@ export async function createDock(
 
   let failed = false;
   const save = () => {
+    if (closing) return;
     store.save(serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get())).then(
       () => {
         failed = false;
@@ -412,8 +477,8 @@ export async function createDock(
       },
     );
   };
-  let saving: ReturnType<typeof setTimeout> | undefined;
   const changed = () => {
+    if (closing) return;
     clearTimeout(saving);
     saving = setTimeout(save, SAVE_DELAY_MS);
   };
@@ -462,46 +527,6 @@ export async function createDock(
     api.onDidMaximizedGroupChange(() => maximized.set(api.hasMaximizedGroup())),
     api.onDidActiveGroupChange(activeGroupChanged),
     api.onDidLayoutChange(activeGroupChanged),
-    // A group holding a canvas does not go into a popout window, nor does a panel holding one.
-    api.onWillShowOverlay((e) => {
-      if (e.group?.api.location.type !== "popout") return;
-      const data = e.getData();
-      const dragged = data?.panelId
-        ? [data.panelId]
-        : (api.getGroup(data?.groupId ?? "")?.panels.map((p) => p.id) ?? []);
-      if (canvasIn(dragged)) e.preventDefault();
-    }),
-    api.onDidAddPopoutGroup(({ window }) => {
-      const doc = window.document;
-      const root = element.ownerDocument.documentElement;
-      // Solid listens for the events it delegates on each document's root of its own.
-      registerDelegatedRoot(doc.body);
-      const mirror = () => {
-        for (const name of mirrored) {
-          const value = root.getAttribute(name);
-          if (value === null) doc.documentElement.removeAttribute(name);
-          else doc.documentElement.setAttribute(name, value);
-        }
-      };
-      mirror();
-      const watch = new MutationObserver(mirror);
-      watch.observe(root, { attributeFilter: mirrored });
-      const undo = popout?.(doc);
-      popouts.set(window, () => {
-        undo?.();
-        watch.disconnect();
-        unregisterDelegatedRoot(doc.body);
-      });
-      activeGroupChanged();
-    }),
-    api.onWillClosePopoutWindow(({ window }) => {
-      popouts.get(window)?.();
-      popouts.delete(window);
-    }),
-    api.onDidRemovePopoutGroup(activeGroupChanged),
-    api.onDidOpenPopoutWindowFail(({ reason }) => {
-      if (reason === "blocked") report(new Error(m().dock.popoutBlocked));
-    }),
   ];
   activeGroupChanged();
 
@@ -529,7 +554,8 @@ export async function createDock(
     viewportShown: viewportShown.get,
     dispose() {
       clearTimeout(saving);
-      for (const s of subscriptions) s.dispose();
+      win.removeEventListener("beforeunload", unloading);
+      for (const s of [...subscriptions, ...popoutSubscriptions]) s.dispose();
       for (const undo of popouts.values()) undo();
       disposeEffects();
       api.dispose();
