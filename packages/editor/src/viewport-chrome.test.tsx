@@ -68,9 +68,9 @@ test("during Play the viewport's badge says whether the Game is playing or pause
 test("the viewport says it is opening, why the Project failed to open, or that the Edit App is gone", () => {
   const { setViewport, showConsole } = overlay({ kind: "opening" });
   expect(screen.getByRole("status").textContent).toBe("Opening the Project…");
-  setViewport({ kind: "failed", message: "no icicle.json" });
+  setViewport({ kind: "failed", message: "no project.iproject" });
   screen.getByText("The Project couldn't be opened.");
-  screen.getByText("no icicle.json");
+  screen.getByText("no project.iproject");
   fireEvent.click(screen.getByRole("button", { name: "Show in Console" }));
   expect(showConsole).toHaveBeenCalled();
   setViewport({ kind: "gone" });
@@ -488,7 +488,7 @@ test("in the pseudo locale the viewport's chrome has no text left untranslated",
   const play = overlay({ kind: "play", status: "paused" }, { appId: "play", message: "a\nb\nc" });
   expect(untranslated(play.container)).toEqual([]);
   cleanup();
-  const failed = overlay({ kind: "failed", message: "no icicle.json" });
+  const failed = overlay({ kind: "failed", message: "no project.iproject" });
   expect(untranslated(failed.container)).toEqual([]);
   cleanup();
   const stats = overlay({ kind: "edit" }, undefined, { fps: 25, requestedFps: 60, gpuMs: 4 });

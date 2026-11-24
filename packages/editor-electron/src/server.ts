@@ -202,12 +202,13 @@ function dockviewCss(): Plugin {
 }
 
 /**
- * What `dir` holds: a Project, a Project in an older format `icicle migrate` converts, or neither.
- * Only whether its manifest file is there; the Editor opens no dev server on a directory that is
- * no Project. No older format exists yet, so none is "old".
+ * What `dir` holds: a Project, a Project in an older format `icicle migrate` converts (one with
+ * `icicle.json`), or neither. Only whether its manifest file is there; the Editor opens no dev
+ * server on a directory that is no Project.
  */
 export function projectDirState(dir: string): "project" | "old" | "none" {
-  return existsSync(join(dir, projectManifestFile)) ? "project" : "none";
+  if (existsSync(join(dir, projectManifestFile))) return "project";
+  return existsSync(join(dir, "icicle.json")) ? "old" : "none";
 }
 
 /** Starts a dev server on the Project directory that serves the Editor page; local clients only. */

@@ -2,8 +2,11 @@ import {
   AssetSourceKind,
   assetReferrers,
   createApp,
+  createInspectionClient,
   definePlugin,
+  InspectionPlugin,
   memoryAssetSource,
+  serveInspection,
   vec3f,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -102,4 +105,73 @@ test("a Material refers to the textures it loads, and a Mesh to its Sections' de
   ]);
   const rusty = app.assets.load("icicle.material:rusty.material.json");
   expect(assetReferrers(app.world, rusty)).toEqual([{ asset: "icicle.mesh:crate.mesh" }]);
+});
+
+test("a Material asset reads the same data from TOML as from JSON", async () => {
+  const material = {
+    shadingModel: "acme.flat@1",
+    params: { color: [1, 0.5, 0], albedo: "icicle.texture:rust.png" },
+    renderState: { doubleSided: true },
+  };
+  const app = await appWith({
+    "a.imaterial": JSON.stringify(material),
+    "b.imaterial": [
+      'shadingModel = "acme.flat@1"',
+      "",
+      "[params]",
+      "color = [1.0, 0.5, 0.0]",
+      'albedo = "icicle.texture:rust.png"',
+      "",
+      "[renderState]",
+      "doubleSided = true",
+      "",
+    ].join("\n"),
+  });
+  const a = app.assets.load("icicle.material:a.imaterial");
+  const b = app.assets.load("icicle.material:b.imaterial");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.info(b).state).toBe("ready");
+  expect(app.assets.get(b)).toEqual(app.assets.get(a));
+});
+
+test("asset.write of a .imaterial writes the canonical TOML of its Shading Model's Material Schema; other JSON stays JSON", async () => {
+  const files = memoryAssetSource("acme.files", {});
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "acme",
+        requires: [RenderAssetsPlugin],
+        build: (app) => void app.add(AssetSourceKind, files),
+      }),
+    ],
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const read = async (path: string) => new TextDecoder().decode(await files.read(path));
+
+  await client.call("asset.write", {
+    path: "m.imaterial",
+    json: {
+      renderState: { alphaMode: "mask" },
+      params: { baseColorFactor: [0.6, 0.62, 0.6, 1] },
+      shadingModel: "icicle.pbr@1",
+    },
+  });
+  expect(await read("m.imaterial")).toBe(
+    [
+      'shadingModel = "icicle.pbr@1"',
+      "",
+      "[params]",
+      "baseColorFactor = [0.6, 0.62, 0.6, 1.0]",
+      "",
+      "[renderState]",
+      'alphaMode = "mask"',
+      "",
+    ].join("\n"),
+  );
+
+  await client.call("asset.write", { path: "d.json", json: { a: [1] } });
+  expect(await read("d.json")).toBe('{\n  "a": [\n    1\n  ]\n}\n');
 });

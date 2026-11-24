@@ -6,9 +6,11 @@ import {
   type HostApp,
   hostMethods,
   IcicleError,
+  noProjectManifestHint,
   type ProjectManifest,
-  parseProjectManifest,
+  parseDocument,
   projectManifestFile,
+  projectManifestOf,
   type Scene,
   type Send,
   serveHost,
@@ -226,10 +228,10 @@ export async function openProject(options: ProjectOptions = {}): Promise<Project
   const response = await fetch(url);
   if (!response.ok) {
     throw new IcicleError("icicle.invalid_input", `No Project Manifest at ${url}.`, {
-      hint: `Serve a Project directory, one with ${projectManifestFile}, from the dev server.`,
+      hint: `Serve a Project directory, one with ${projectManifestFile}, from the dev server. ${noProjectManifestHint}`,
     });
   }
-  const manifest = parseProjectManifest(await response.json());
+  const manifest = projectManifestOf(await response.text());
   project = { root, manifest, options };
   announce();
   return manifest;
@@ -665,12 +667,17 @@ const noProject = () =>
 
 async function readScene(path: string, root: URL): Promise<unknown> {
   const response = await fetch(new URL(path, root));
-  if (!response.ok) {
-    throw new IcicleError("icicle.invalid_params", `Cannot read the Scene "${path}".`, {
+  const fail = (why: string) =>
+    new IcicleError("icicle.invalid_params", `Cannot read the Scene "${path}"${why}.`, {
       path: "scene",
     });
+  if (!response.ok) throw fail("");
+  const text = await response.text();
+  try {
+    return parseDocument(text);
+  } catch (e) {
+    throw fail(`: ${(e as Error).message}`);
   }
-  return response.json();
 }
 
 const methods = hostMethods({

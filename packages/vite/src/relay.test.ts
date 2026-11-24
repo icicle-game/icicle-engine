@@ -122,6 +122,9 @@ test("the Relay routes a request to the App named in the path, or else the lates
   expect((await (await rpc("/__icicle/rpc")).json()).result).toBe("play");
 });
 
+/** The Project Manifest of a Project whose Game is `src/game.ts`. */
+const manifest = 'format = "icicle.project@1"\ngame = "src/game.ts"\nassets = "assets"\n';
+
 test("with no App open, a request without appId goes to the page that hosts the Project", async () => {
   expect((await rpc("/__icicle/rpc")).status).toBe(404);
   await pageWithApps([], true);
@@ -130,8 +133,7 @@ test("with no App open, a request without appId goes to the page that hosts the 
 });
 
 test("the dev server of a Project keeps its Endpoint File: the Relay's url and the Apps open to it, latest last, until it closes", async () => {
-  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
-  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "project.iproject"), manifest);
   await serve();
   const file = join(root, ".icicle", "endpoint.json");
   const endpoint = async () => JSON.parse(await readFile(file, "utf8").catch(() => "null"));
@@ -148,8 +150,7 @@ test("the dev server of a Project keeps its Endpoint File: the Relay's url and t
 });
 
 test("a dev server that closes leaves the Endpoint File another server of the Project has written since", async () => {
-  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
-  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "project.iproject"), manifest);
   const file = join(root, ".icicle", "endpoint.json");
   const url = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}")).url;
   await serve();
@@ -167,8 +168,7 @@ test("a change to code the Project's Game module imports reaches pages as icicle
   await writeFile(join(root, "src", "game.ts"), 'import { n } from "./n.ts";\nexport default n;\n');
   await writeFile(join(root, "src", "n.ts"), "export const n = 1;\n");
   await writeFile(join(root, "src", "other.ts"), "export const m = 1;\n");
-  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
-  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "project.iproject"), manifest);
   const p = await page();
   // Loading the Game, as an App Worker does, puts it and its imports in the module graph.
   expect((await fetch(`${base}/src/game.ts`)).ok).toBe(true);
