@@ -7,7 +7,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { blank, fieldEditor, fieldPatch } from "./field-editor.ts";
+import { blank, fieldEditor, fieldPatch, MIXED, mergeShown } from "./field-editor.ts";
 
 // Field schemas as registry.schema returns them.
 test("numbers, integers, booleans, enums and strings each get their own editor", () => {
@@ -228,4 +228,33 @@ test("a field patch names only the properties that changed, and null for one lef
     { name: "b", rect: [1, 0, 1, 1] },
   ];
   expect(fieldPatch(shown, next)).toEqual({ 0: { rect: { 2: 2 } }, 1: { anchor: null } });
+});
+
+test("values merged for display stay where every selected Entity agrees and are mixed where they differ", () => {
+  expect(mergeShown([2, 2, 2])).toBe(2);
+  expect(mergeShown([2, 3])).toBe(MIXED);
+  expect(
+    mergeShown([
+      [1, 2, 3],
+      [1, 5, 3],
+    ]),
+  ).toEqual([1, MIXED, 3]);
+  expect(
+    mergeShown([
+      { name: "a", rect: [0, 0, 1, 1] },
+      { name: "b", rect: [0, 0, 2, 1], anchor: [0, 0] },
+    ]),
+  ).toEqual({ name: MIXED, rect: [0, 0, MIXED, 1], anchor: MIXED });
+  // Of different lengths or kinds: nothing in common to show.
+  expect(mergeShown([[1], [1, 2]])).toBe(MIXED);
+  expect(mergeShown([null, [1]])).toBe(MIXED);
+});
+
+test("a field patch leaves out what is still mixed, writing only what was set", () => {
+  expect(fieldPatch([1, MIXED, 3], [4, MIXED, 3])).toEqual({ 0: 4 });
+  expect(fieldPatch(MIXED, 4)).toBe(4);
+  // A mixed item set to null is set, not left as it was.
+  expect(fieldPatch([1, MIXED], [1, null])).toEqual({ 1: null });
+  expect(fieldPatch([[1, MIXED]], [[1, null]])).toEqual({ 0: { 1: null } });
+  expect(fieldPatch({ a: MIXED, b: [MIXED, 1] }, { a: MIXED, b: [2, 1] })).toEqual({ b: { 0: 2 } });
 });

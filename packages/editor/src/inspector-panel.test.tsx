@@ -7,12 +7,15 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  enumOf,
   f32,
+  fixedString,
   InspectionPlugin,
   serveInspection,
   slider,
   Transform,
   TransformPlugin,
+  vec3f,
   vec4f,
 } from "@icicle-engine/core";
 import type { JsonObject } from "@icicle-engine/core/protocol-client";
@@ -21,12 +24,14 @@ import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
 import { entityTree } from "./entity-tree.ts";
+import { MIXED } from "./field-editor.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { inspector } from "./inspector.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
 import type { CommandUi } from "./menu.tsx";
+import { Field } from "./panels.tsx";
 import { undoStack } from "./undo-stack.ts";
 
 afterEach(async () => {
@@ -225,7 +230,9 @@ function openAddComponent() {
     flush();
   };
   const options = () =>
-    screen.queryAllByRole("option").map((o) => (o as HTMLElement).dataset.choice);
+    [...(screen.queryByRole("listbox")?.querySelectorAll("[role=option]") ?? [])].map(
+      (o) => (o as HTMLElement).dataset.choice,
+    );
   const open = () => screen.queryByRole("listbox") !== null;
   return { button, input, key, type, options, open };
 }
@@ -467,6 +474,227 @@ test("the color picker picks from the screen only where the browser can", async 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+/**
+ * The inspector on Entities `a`, `b` and `c`, selected in that order, so `c` is the Active Entity:
+ * each with a Transform at x 1 and y 2, 3 and 4, and a `game.Look` whose `speed`, `mode`,
+ * `name`, `fade` (slid from 0 to 1) and `tint` (sRGB) are the same on `a` and `b` and differ on
+ * `c`; only `c` has a `game.Spin`.
+ */
+async function inspectThree() {
+  const game = definePlugin({
+    name: "game",
+    build: (app) => {
+      app.add(ComponentKind, component("game.Spin", 1, { speed: f32 }));
+      app.add(
+        ComponentKind,
+        component("game.Look", 1, {
+          speed: f32,
+          mode: enumOf("calm", "angry"),
+          name: fixedString(8),
+          fade: slider(f32, { min: 0, max: 1 }),
+          tint: color(vec3f, { space: "srgb" }),
+        }),
+      );
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const { components: schemas } = await client.call("registry.schema");
+  const look = { speed: 1, mode: "calm", name: "ab", fade: 0.2, tint: [1, 0, 0] };
+  for (const [sceneId, y] of [
+    ["a", 2],
+    ["b", 3],
+    ["c", 4],
+  ] as const) {
+    await client.call("world.spawn_entity", {
+      sceneId,
+      components: {
+        "icicle.Transform": { translation: [1, y, 0] },
+        "game.Look":
+          sceneId === "c"
+            ? { speed: 3, mode: "angry", name: "c", fade: 0.6, tint: [0, 1, 0] }
+            : look,
+        ...(sceneId === "c" && { "game.Spin": { speed: 1 } }),
+      },
+    });
+  }
+  const session = {
+    client,
+    schemas,
+    tree: entityTree(client),
+    inspect: inspector(client),
+    undo: undoStack(client),
+    report: (e: Error) => {
+      throw e;
+    },
+  } as unknown as Session;
+  const all = ["a", "b", "c"];
+  await session.inspect.select(all);
+  const call = vi.spyOn(client, "call");
+  const { container } = render(() => <InspectorPanel session={session} ui={noCommands} />);
+  const components = (entity: string) =>
+    client.call("world.get_components", { entity }).then((r) => r.components);
+  const translations = () =>
+    Promise.all(
+      all.map(
+        async (e) =>
+          ((await components(e))["icicle.Transform"] as { translation: number[] }).translation,
+      ),
+    );
+  const applied = () =>
+    call.mock.calls.flatMap(([method, params]) =>
+      method === "world.apply" ? [(params as { ops: unknown[] }).ops] : [],
+    );
+  return { session, container, components, translations, applied, all };
+}
+
+const mixed = (label: string) => enUS.inspector.mixedLabel({ label });
+
+test("several selected show the Components they all have, under their count and the Active Entity's name", async () => {
+  const { container } = await inspectThree();
+  expect(screen.getByRole("heading").textContent).toBe(enUS.inspector.selectionCount({ count: 3 }));
+  expect(container.querySelector("p[data-selection]")?.textContent).toBe("c");
+  const shown = [...container.querySelectorAll("[data-component]")].map(
+    (e) => (e as HTMLElement).dataset.component,
+  );
+  expect(shown).toContain("game.Look");
+  expect(shown).toContain("icicle.Transform");
+  // On the Active Entity alone.
+  expect(shown).not.toContain("game.Spin");
+});
+
+test("a field the selected Entities differ in shows mixed, and an edit of another writes only that item to each, one Undo Group", async () => {
+  const { session, translations, applied } = await inspectThree();
+  const y = screen.getByLabelText(mixed("translation[1]")) as HTMLInputElement;
+  expect(y.value).toBe("");
+  expect(y.placeholder).toBe("—");
+  const x = screen.getByLabelText("translation[0]") as HTMLInputElement;
+  x.value = "5";
+  fireEvent.change(x);
+  await vi.waitFor(async () =>
+    expect(await translations()).toEqual([
+      [5, 2, 0],
+      [5, 3, 0],
+      [5, 4, 0],
+    ]),
+  );
+  expect(applied()).toEqual([
+    ["a", "b", "c"].map((entity) => ({
+      op: "mutate",
+      entity,
+      components: { "icicle.Transform": { translation: { 0: 5 } } },
+    })),
+  ]);
+  await session.undo.undo();
+  expect(await translations()).toEqual([
+    [1, 2, 0],
+    [1, 3, 0],
+    [1, 4, 0],
+  ]);
+});
+
+test("dragging a mixed number starts from the Active Entity's and writes it to every one, one drag one Undo Group", async () => {
+  const { session, components, all } = await inspectThree();
+  const speeds = () =>
+    Promise.all(
+      all.map(async (e) => ((await components(e))["game.Look"] as { speed: number }).speed),
+    );
+  const name = screen
+    .getAllByText("speed")
+    .find((e) => e.closest("[data-component='game.Look']")) as Element;
+  drag(name, 20);
+  release();
+  await vi.waitFor(async () => {
+    const [a, b, c] = await speeds();
+    expect(a).toBeCloseTo(5);
+    expect(b).toBeCloseTo(5);
+    expect(c).toBeCloseTo(5);
+  });
+  await session.undo.undo();
+  expect(await speeds()).toEqual([1, 1, 3]);
+  expect(session.undo.undoable()).toBe(false);
+});
+
+test("mixed choices, texts, sliders and colors show it, named as mixed", async () => {
+  const { container } = await inspectThree();
+  expect((screen.getByLabelText(mixed("mode")) as HTMLSelectElement).value).toBe("");
+  expect((screen.getByLabelText(mixed("name")) as HTMLInputElement).placeholder).toBe("—");
+  expect(screen.getByLabelText(mixed("fade"))).toBeTruthy();
+  const range = screen.getByRole("slider", {
+    name: mixed(enUS.inspector.sliderLabel({ field: "fade" })),
+  }) as HTMLInputElement;
+  // At the Active Entity's value.
+  expect(range.valueAsNumber).toBeCloseTo(0.6);
+  const swatch = screen.getByRole("button", {
+    name: mixed(enUS.inspector.colorLabel({ field: "tint" })),
+  });
+  expect(swatch.dataset.mixed).toBe("");
+  expect((screen.getByLabelText(mixed("tint")) as HTMLInputElement).placeholder).toBe("—");
+  await setLocale("en-XA");
+  flush();
+  expect(untranslated(container)).toEqual([]);
+});
+
+test("a mixed boolean is an indeterminate checkbox, which sets every one", () => {
+  const commit = vi.fn();
+  render(() => (
+    <Field
+      path="on"
+      entities={new Map()}
+      editor={{ kind: "boolean" }}
+      value={MIXED}
+      active={false}
+      commit={commit}
+    />
+  ));
+  const box = screen.getByLabelText(mixed("on")) as HTMLInputElement;
+  expect(box.indeterminate).toBe(true);
+  fireEvent.click(box);
+  expect(commit).toHaveBeenCalledWith(true);
+});
+
+test("a mixed field set to the Active Entity's value is written to every one", async () => {
+  const { components, all } = await inspectThree();
+  const mode = screen.getByLabelText(mixed("mode")) as HTMLSelectElement;
+  mode.value = "angry";
+  fireEvent.change(mode);
+  await vi.waitFor(async () => {
+    for (const e of all) {
+      expect(((await components(e))["game.Look"] as { mode: string }).mode).toBe("angry");
+    }
+  });
+});
+
+test("with several selected, Add Component inserts only where it is missing and Remove takes it off every one, each one Undo Group", async () => {
+  const { session, components, applied, all } = await inspectThree();
+  const { type, key, options } = openAddComponent();
+  type("spin");
+  expect(options()).toEqual(["game.Spin"]);
+  key("Enter");
+  await vi.waitFor(async () => expect(Object.keys(await components("a"))).toContain("game.Spin"));
+  expect(applied().at(-1)).toEqual([
+    { op: "insert", entity: "a", components: { "game.Spin": {} } },
+    { op: "insert", entity: "b", components: { "game.Spin": {} } },
+  ]);
+  await session.inspect.select(all);
+  flush();
+  fireEvent.click(
+    screen.getByRole("button", { name: enUS.inspector.componentMenu({ component: "game.Spin" }) }),
+  );
+  flush();
+  fireEvent.click(
+    screen.getByRole("menuitem", {
+      name: enUS.inspector.removeComponent({ component: "game.Spin" }),
+    }),
+  );
+  await vi.waitFor(async () => {
+    for (const e of all) expect(Object.keys(await components(e))).not.toContain("game.Spin");
+  });
+  await session.undo.undo();
+  for (const e of all) expect(Object.keys(await components(e))).toContain("game.Spin");
 });
 
 test("in the pseudo locale every text of the inspector comes from its messages", async () => {

@@ -1,4 +1,9 @@
-import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
+import type {
+  EntityInfo,
+  JsonObject,
+  JsonValue,
+  WorldOp,
+} from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import {
   createEffect,
@@ -13,7 +18,7 @@ import { requiredBy } from "./add-component.ts";
 import { AddComponent } from "./add-component-button.tsx";
 import type { Session } from "./app-sessions.ts";
 import { entityName, entityRef } from "./entity-tree.ts";
-import { fieldEditor, fieldPatch } from "./field-editor.ts";
+import { fieldEditor, fieldPatch, mergeShown, type Shown } from "./field-editor.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import { type CommandUi, ContextMenu, type MenuAction, type MenuAt } from "./menu.tsx";
@@ -38,10 +43,24 @@ import "./ui/range.css";
 const meta = (schema: JsonObject) =>
   (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
 
-/** The selected Entity's Components, each a section of its fields, then its Pose Preview. */
+/**
+ * The Components every selected Entity has, each a section of its fields, then the Pose Preview of
+ * an Entity selected alone. A field the Entities differ in shows as mixed; an edit writes what it
+ * sets to each of them, one Undo Group.
+ */
 export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.Element {
   const { undo, tree, inspect, schemas, preview, report } = props.session;
   const values = inspect.components;
+  const all = () => [...inspect.values().values()];
+  // In the Active Entity's order; Object Components, shown as JSON, only for an Entity alone.
+  const names = createMemo(() =>
+    Object.keys(values()).filter((name) =>
+      all().length > 1 ? !meta(schemas[name] ?? {}).object && all().every((v) => name in v) : true,
+    ),
+  );
+  /** One write to each selected Entity, as one Undo Group. */
+  const each = (op: (entity: EntityInfo) => WorldOp, gesture?: object) =>
+    undo.apply(inspect.selection().map(op), gesture).catch(report);
   // The Pose Preview is the Active Entity's while it is selected alone.
   const instance = () =>
     inspect.selection().length === 1
@@ -56,10 +75,6 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
     },
     error: (e) => report(e as Error),
   });
-  const entity = () => {
-    const selected = inspect.selected();
-    return selected && entityRef(selected);
-  };
   return (
     <div class="icicle-inspector">
       <Show
@@ -68,10 +83,20 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
       >
         {(selected) => (
           <>
-            <h2 data-selection translate="no" title={entityName(selected())}>
-              {entityName(selected())}
-            </h2>
-            <For each={Object.keys(values())}>
+            <Show
+              when={inspect.selection().length > 1}
+              fallback={
+                <h2 data-selection translate="no" title={entityName(selected())}>
+                  {entityName(selected())}
+                </h2>
+              }
+            >
+              <h2>{m().inspector.selectionCount({ count: inspect.selection().length })}</h2>
+              <p class="icicle-inspector-active" data-selection translate="no">
+                {entityName(selected())}
+              </p>
+            </Show>
+            <For each={names()}>
               {(name) => {
                 const schema = schemas[name] ?? {};
                 const fields = Object.entries(
@@ -79,20 +104,18 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
                 );
                 const value = () => (values()[name] ?? {}) as JsonObject;
                 // The engine would remove it; only the Editor keeps what another one requires.
-                const by = () => requiredBy(schemas, Object.keys(values()), name);
+                const by = () => [
+                  ...new Set(all().flatMap((v) => requiredBy(schemas, Object.keys(v), name))),
+                ];
                 const mutate = (field: string, v: JsonValue, gesture?: object) =>
-                  undo
-                    .apply(
-                      [
-                        {
-                          op: "mutate",
-                          entity: entity() as EntityRef,
-                          components: { [name]: { [field]: v } },
-                        },
-                      ],
-                      gesture,
-                    )
-                    .catch(report);
+                  each(
+                    (e) => ({
+                      op: "mutate",
+                      entity: entityRef(e),
+                      components: { [name]: { [field]: v } },
+                    }),
+                    gesture,
+                  );
                 return (
                   <Section
                     name={name}
@@ -110,15 +133,11 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
                               : m().inspector.removeComponent({ component: name }),
                             disabled: by().length > 0,
                             run: () =>
-                              undo
-                                .apply([
-                                  {
-                                    op: "remove",
-                                    entity: entity() as EntityRef,
-                                    components: [name],
-                                  },
-                                ])
-                                .catch(report),
+                              each((e) => ({
+                                op: "remove",
+                                entity: entityRef(e),
+                                components: [name],
+                              })),
                           },
                         ]}
                       />
@@ -130,9 +149,14 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
                       fields.map(([field, s]) => {
                         const id = createUniqueId();
                         const editor = fieldEditor(s);
+                        const shown = createMemo<Shown>(() =>
+                          mergeShown(
+                            all().map((v) => ((v[name] ?? {}) as JsonObject)[field] ?? null),
+                          ),
+                        );
                         // Only what changed, so an edit not yet read back is not written over.
-                        const commit = (v: JsonValue, gesture?: object) =>
-                          mutate(field, fieldPatch(value()[field] ?? null, v), gesture);
+                        const commit = (v: Shown, gesture?: object) =>
+                          mutate(field, fieldPatch(shown(), v), gesture);
                         return (
                           <PropertyRow
                             label={field}
@@ -149,7 +173,8 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
                               path={field}
                               entities={tree.entities()}
                               editor={editor}
-                              value={value()[field] ?? null}
+                              value={shown()}
+                              active={value()[field] ?? null}
                               commit={commit}
                             />
                           </PropertyRow>
@@ -165,13 +190,20 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
             </Show>
             <AddComponent
               schemas={schemas}
-              targets={[Object.keys(values())]}
+              targets={all().map((v) => Object.keys(v))}
               onAdd={(name) =>
-                // Omitted fields take their schema default.
+                // Only to those that lack it; omitted fields take their schema default.
                 undo
-                  .apply([
-                    { op: "insert", entity: entity() as EntityRef, components: { [name]: {} } },
-                  ])
+                  .apply(
+                    inspect
+                      .selection()
+                      .filter((e) => !(name in (inspect.values().get(e.entity) ?? {})))
+                      .map((e) => ({
+                        op: "insert",
+                        entity: entityRef(e),
+                        components: { [name]: {} },
+                      })),
+                  )
                   .catch(report)
               }
             />

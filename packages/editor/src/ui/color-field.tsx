@@ -36,7 +36,10 @@ export function ColorField(props: {
   label: string;
   storage: ColorStorage;
   commit: (value: number[], gesture?: object) => void;
+  /** Of Entities with different colors: the swatch is striped and the hex empty; the picker starts from `value`. */
+  mixed?: boolean | undefined;
 }): JSX.Element {
+  const named = (label: string) => (props.mixed ? m().inspector.mixedLabel({ label }) : label);
   let root!: HTMLSpanElement;
   let swatch!: HTMLButtonElement;
   const [open, setOpen] = createSignal(false);
@@ -55,13 +58,14 @@ export function ColorField(props: {
         ref={swatch}
         type="button"
         class="icicle-color-swatch"
-        aria-label={m().inspector.colorLabel({ field: props.label })}
+        aria-label={named(m().inspector.colorLabel({ field: props.label }))}
         aria-haspopup="dialog"
         aria-expanded={open() ? "true" : "false"}
+        data-mixed={props.mixed ? "" : undefined}
         style={{ "--color": css(shown()) }}
         onClick={() => setOpen(!open())}
       />
-      <HexInput label={props.label} hex={hex()} commit={commitHex} />
+      <HexInput label={named(props.label)} hex={props.mixed ? "" : hex()} commit={commitHex} />
       <Show when={open()}>
         <Portal mount={root.ownerDocument.body}>
           <ColorPicker
@@ -106,6 +110,8 @@ function HexInput(props: {
     <input
       ref={input}
       class="icicle-input icicle-color-hex"
+      // No hex: colors that differ.
+      placeholder={props.hex === "" ? "—" : undefined}
       type="text"
       spellcheck={false}
       autocomplete="off"
@@ -309,7 +315,17 @@ function ColorPicker(props: {
           <span>{m().inspector.premultiplied}</span>
         </Show>
       </span>
-      <VectorField label={props.label} value={props.value} min={0} commit={props.commit} />
+      <VectorField
+        label={props.label}
+        value={props.value}
+        min={0}
+        commit={(i, v, gesture) =>
+          props.commit(
+            props.value.map((old, j) => (j === i ? v : old)),
+            gesture,
+          )
+        }
+      />
       <div class="icicle-color-row">
         <HexInput label={m().inspector.hexSrgb} hex={props.hex} commit={props.commitHex} />
         <Show when={typeof EyeDropper !== "undefined"}>

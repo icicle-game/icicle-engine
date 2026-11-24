@@ -7,6 +7,9 @@ const percent = { style: "percent", maximumFractionDigits: 0 } as const;
 export const inspector = {
   title: "Inspector",
   empty: "Select an Entity to inspect it.",
+  selectionCount: (p: { count: number }): string => `${number(p.count)} Entities`,
+  /** The accessible name of a field whose selected Entities have different values. */
+  mixedLabel: (p: { label: string }): string => `${p.label} (mixed values)`,
   componentMenu: (p: { component: string }): string => `${p.component} options`,
   removeComponent: (p: { component: string }): string => `Remove ${p.component}`,
   removeComponentRequired: (p: { component: string; by: readonly string[] }): string =>

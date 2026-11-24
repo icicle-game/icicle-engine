@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect } from "solid-js";
+import { m } from "../i18n/i18n.ts";
 import { clamp, NumberField } from "./number-field.tsx";
 import "./range.css";
 
@@ -20,6 +21,8 @@ export function SliderField(props: {
   min?: number | undefined;
   max?: number | undefined;
   disabled?: boolean | undefined;
+  /** Of Entities with different values: the slider stays at `value`, both named as mixed. */
+  mixed?: boolean | undefined;
 }): JSX.Element {
   let range!: HTMLInputElement;
   let gesture: object | undefined;
@@ -38,7 +41,9 @@ export function SliderField(props: {
         ref={range}
         class="icicle-range"
         type="range"
-        aria-label={props.sliderLabel}
+        aria-label={
+          props.mixed ? m().inspector.mixedLabel({ label: props.sliderLabel }) : props.sliderLabel
+        }
         min={props.slider.min}
         max={props.slider.max}
         step={props.integer ? 1 : (props.slider.step ?? "any")}
@@ -62,6 +67,7 @@ export function SliderField(props: {
         max={props.max}
         step={(props.slider.max - props.slider.min) / 100}
         disabled={props.disabled}
+        mixed={props.mixed}
         commit={props.commit}
       />
     </span>

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import { dragNumber } from "../drag-number.ts";
+import { m } from "../i18n/i18n.ts";
 import { arithmetic } from "./arithmetic.ts";
 import "./field.css";
 
@@ -15,6 +16,7 @@ export const clamp = (value: number, min: number = -Infinity, max: number = Infi
  * A number to drag or type: drag it, or its axis letter, sideways; a click starts editing, where
  * Enter or leaving commits what is typed, arithmetic included, and Esc takes it back. What is
  * no number is marked invalid, and dropped on leaving. Values past `min` or `max` are clamped.
+ * A `mixed` field, of Entities with different values, shows none and drags from `value`.
  */
 export function NumberField(props: {
   value: number;
@@ -32,12 +34,17 @@ export function NumberField(props: {
   disabled?: boolean | undefined;
   min?: number | undefined;
   max?: number | undefined;
+  mixed?: boolean | undefined;
 }): JSX.Element {
   let input!: HTMLInputElement;
   const [editing, setEditing] = createSignal(false);
   const [invalid, setInvalid] = createSignal(false);
+  /** The text editing starts from. */
+  const editText = () => (props.mixed ? "" : String(props.value));
   // Written to the input only when it changes, never over what is typed when an attribute does.
-  const text = createMemo(() => (editing() ? String(props.value) : display.format(props.value)));
+  const text = createMemo(() =>
+    editing() || props.mixed ? editText() : display.format(props.value),
+  );
   createEffect(text, (text) => {
     input.value = text;
   });
@@ -52,13 +59,13 @@ export function NumberField(props: {
   };
   // On a change, which Enter makes as well as leaving the field.
   const change = () => {
-    if (input.value === String(props.value)) return;
+    if (input.value === editText()) return;
     const typed = arithmetic(input.value);
     const valid = typed !== undefined && (!props.integer || Number.isInteger(typed));
     setInvalid(!valid);
     if (!valid) return;
     const value = clamp(typed, props.min, props.max);
-    if (value !== props.value) props.commit(value);
+    if (value !== props.value || props.mixed) props.commit(value);
     // Clamped to the value it already has: no new value comes to show it.
     else input.value = String(value);
   };
@@ -80,7 +87,8 @@ export function NumberField(props: {
         spellcheck={false}
         autocomplete="off"
         translate="no"
-        aria-label={props.label}
+        aria-label={props.mixed ? m().inspector.mixedLabel({ label: props.label }) : props.label}
+        placeholder={props.mixed ? "—" : undefined}
         aria-invalid={invalid() ? "true" : undefined}
         title={invalid() ? props.invalidText : undefined}
         disabled={props.disabled}
@@ -94,7 +102,7 @@ export function NumberField(props: {
           if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) drag(event);
         }}
         onFocus={() => {
-          input.value = String(props.value);
+          input.value = editText();
           input.select();
           setEditing(true);
         }}
@@ -103,14 +111,14 @@ export function NumberField(props: {
         onKeyDown={(event) => {
           if (event.key === "Enter") input.select();
           if (event.key === "Escape") {
-            input.value = String(props.value);
+            input.value = editText();
             setInvalid(false);
             input.select();
           }
         }}
         // What is no value of the field is dropped.
         onBlur={() => {
-          input.value = display.format(props.value);
+          input.value = props.mixed ? "" : display.format(props.value);
           setInvalid(false);
           setEditing(false);
         }}

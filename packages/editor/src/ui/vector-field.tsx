@@ -8,12 +8,14 @@ const componentLabel = (label: string, i: number) => `${label}[${i}]`;
 
 /**
  * A vector of 2 to 4 numbers, one field each lettered X, Y, Z, W; each component is named
- * `label[i]`. A change to one commits the whole vector. Its numbers, as all, are not translated.
+ * `label[i]`, and commits by its index. Its numbers, as all, are not translated.
  */
 export function VectorField(props: {
   label: string;
   value: readonly number[];
-  commit: (value: number[], gesture?: object) => void;
+  commit: (index: number, value: number, gesture?: object) => void;
+  /** The components whose Entities have different values. */
+  mixed?: readonly boolean[] | undefined;
   integer?: boolean | undefined;
   invalidText?: string | undefined;
   disabled?: boolean | undefined;
@@ -32,12 +34,8 @@ export function VectorField(props: {
             invalidText={props.invalidText}
             disabled={props.disabled}
             min={props.min}
-            commit={(v, gesture) =>
-              props.commit(
-                props.value.map((old, j) => (j === i ? v : old)),
-                gesture,
-              )
-            }
+            mixed={props.mixed?.[i]}
+            commit={(v, gesture) => props.commit(i, v, gesture)}
           />
         )}
       </For>

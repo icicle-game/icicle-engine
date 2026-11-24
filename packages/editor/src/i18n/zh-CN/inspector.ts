@@ -8,6 +8,8 @@ const percent = { style: "percent", maximumFractionDigits: 0 } as const;
 export const inspector: Messages["inspector"] = {
   title: "检查器",
   empty: "选择一个实体来检查它。",
+  selectionCount: (p) => `${number(p.count)} 个实体`,
+  mixedLabel: (p) => `${p.label}（多个值）`,
   componentMenu: (p) => `${p.component} 选项`,
   removeComponent: (p) => `删除 ${p.component}`,
   removeComponentRequired: (p) => `删除 ${p.component}（${list(p.by)} 需要它）`,
