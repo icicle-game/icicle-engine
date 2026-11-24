@@ -98,11 +98,11 @@ test("asset.move in an App the Host creates moves a file on disk through the dev
     project: false,
     mentions: [],
   });
-  expect((await call("edit", "asset.list", { prefix: "notes/" })).paths).toContain(
+  expect((await call("edit", "asset.list", { prefix: "notes/" })).paths).toEqual([
+    "notes/a.json",
     "notes/moved/c.json",
-  );
+  ]);
   expect(await (await fetch(`${base}/assets/notes/moved/c.json`)).json()).toEqual({ n: 2 });
-  expect((await fetch(`${base}/assets/notes/b.json`)).ok).toBe(false);
 });
 
 test("a change to the Game's code rebuilds the Edit App: generation +1, new code, same World Hash", async () => {
