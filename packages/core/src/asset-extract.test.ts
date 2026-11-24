@@ -125,7 +125,7 @@ other = "game.mat:models/other.glb#material/Skin"
 whole = "game.mesh:models/hero.glb#mesh/Body"
 `);
   expect(host.text("project.iproject")).toContain('skin = "game.mat:materials/skin.imaterial"');
-  expect(JSON.parse(await read("models/hero.glb.import.json"))).toEqual({
+  expect(parseDocument(await read("models/hero.glb.iimport"))).toEqual({
     materials: { Skin: "game.mat:materials/skin.imaterial" },
   });
 
@@ -144,7 +144,7 @@ whole = "game.mesh:models/hero.glb#mesh/Body"
 test("extracting a Material keeps the model's other remaps", async () => {
   const { client, read } = await connect({
     ...heroFiles,
-    "models/hero.glb.import.json": '{ "materials": { "Eye": "game.mat:eye.imaterial" } }',
+    "models/hero.glb.iimport": 'materials = { Eye = "game.mat:eye.imaterial" }\n',
   });
   const { settings } = await client.call("asset.extract", {
     ref: "game.mat:models/hero.glb#material/Skin",
@@ -152,7 +152,7 @@ test("extracting a Material keeps the model's other remaps", async () => {
   });
   const both = { materials: { Eye: "game.mat:eye.imaterial", Skin: "game.mat:skin.imaterial" } };
   expect(settings).toEqual(both);
-  expect(JSON.parse(await read("models/hero.glb.import.json"))).toEqual(both);
+  expect(parseDocument(await read("models/hero.glb.iimport"))).toEqual(both);
 });
 
 test("asset.extract rejects a ref that is no imported Asset with an authored format, or a `to` that exists or is not of its kind, changing no file", async () => {
