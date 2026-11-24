@@ -100,6 +100,13 @@ export function fileAssetSource(id: string, root: string): AssetSource {
       });
       await pruneEmpty(resolve(root), dirname(source));
     },
+    remove: async (path) => {
+      const file = inside(path);
+      await rm(file).catch((e: NodeJS.ErrnoException) => {
+        throw e.code === "ENOENT" ? new NotFoundError(`No file "${path}".`, { cause: e }) : e;
+      });
+      await pruneEmpty(resolve(root), dirname(file));
+    },
   };
 }
 

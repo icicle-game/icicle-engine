@@ -38,7 +38,7 @@ const halves = halvesOf(red, blue);
 
 /** A GPU-less App of the render Plugins over `halves.texture`, writing images to `written`. */
 async function start(...plugins: AnyPlugin[]) {
-  const written = new Map<string, Rgba>();
+  const written = new Map<string | undefined, Rgba>();
   const host: Host = {
     sharedMemory: false,
     threads: false,
@@ -84,6 +84,28 @@ test("render.thumbnail scales a Texture down to fit the size, writes it as a PNG
 });
 
 const ref = "icicle.texture:halves.texture";
+
+test('render.thumbnail with file false writes no file and returns the image inline only; it needs inline "preview"', async () => {
+  const { app, client, written } = await start();
+  app.assets.load(ref);
+  await app.assets.settled();
+  app.step(1 / 60);
+
+  const thumbnail = await client.call("render.thumbnail", {
+    ref,
+    size: 2,
+    file: false,
+    inline: "preview",
+  });
+  expect(written.size).toBe(0);
+  expect(thumbnail).not.toHaveProperty("path");
+  expect(thumbnail.preview).toMatchObject({ width: 2, height: 1 });
+  await expect(
+    client.call("render.thumbnail", { ref, size: 2, file: false }),
+  ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "inline" });
+  expect(written.size).toBe(0);
+  await app.dispose();
+});
 
 test("a Thumbnail is drawn once per generation of the Asset; after a reload it shows the new data", async () => {
   const { app, client } = await start();
