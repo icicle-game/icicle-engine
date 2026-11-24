@@ -1332,7 +1332,7 @@ test("the viewport's statistics show render.frame_stats of the App shown, throug
   await expect.poll(async () => (await asked()).slice(before)).toContain("play");
   // Run brought the Game view forward; the statistics are the viewport's.
   await ui.tab(enUS.viewport.title).click();
-  expect(await ui.stats().isVisible()).toBe(true);
+  await expect.poll(() => ui.stats().isVisible()).toBe(true);
   await ui.command("Stop").click();
   await untilStopped();
 
