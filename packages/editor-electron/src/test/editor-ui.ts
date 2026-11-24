@@ -51,6 +51,10 @@ export interface EditorUi {
   mode(): Promise<{ mode: string | undefined; status: string | undefined; frame: string }>;
   /** The badge on the viewport that says whether the Game is playing or paused. */
   modeBadge(): Locator;
+  /** The viewport's statistics of the App shown, while they are on. */
+  stats(): Locator;
+  /** The value of one row of the viewport's statistics, by its label. */
+  stat(label: string): Locator;
   /** The canvas of the App `appId`, or of the App shown. */
   viewportCanvas(appId?: string): Locator;
   /** The last error of the App shown. */
@@ -193,6 +197,8 @@ export function editorUi(page: Page): EditorUi {
         };
       }),
     modeBadge: () => viewport.locator("[role=status]"),
+    stats: () => viewport.getByLabel(enUS.viewport.stats.title, { exact: true }),
+    stat: (label) => ui.stats().locator(`dt:text-is("${label}") + dd`),
     viewportCanvas: (appId) =>
       viewport.locator(appId ? `canvas[data-app="${appId}"]` : "canvas:not([hidden])"),
     appError: () => viewport.locator("[role=alert]"),

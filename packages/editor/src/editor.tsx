@@ -34,6 +34,7 @@ import { TreePanel } from "./tree-panel.tsx";
 import { controlViewport, fitWindow, type GizmoAxes, type ViewportControl } from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { shownError, viewportState } from "./viewport-state.ts";
+import { pollStats, type ViewportStats } from "./viewport-stats.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
@@ -186,6 +187,9 @@ export function startEditor(
   let dock: Dock | undefined;
   let viewport: ViewportControl | undefined;
   const axes = state<GizmoAxes>("world");
+  const stats = state(false);
+  /** The shown App's statistics while they are on. */
+  const shownStats = state<ViewportStats | undefined>(undefined);
   const paletteOpen = state(false);
   const commands = createEditorCommands({
     apps,
@@ -198,6 +202,7 @@ export function startEditor(
       hasActiveGroup: () => dock?.hasActiveGroup() ?? false,
     },
     axes,
+    stats,
     viewport: () => viewport,
     console: log,
     palette: { open: () => paletteOpen.set(true) },
@@ -285,6 +290,15 @@ export function startEditor(
       viewport = controlViewport(session, canvas, axes.get, viewport?.camera());
       fitWindow(session.client, canvas, report, viewport.resized);
     });
+    // The statistics follow the App shown: a new Session, as Play starts or the App rebuilds,
+    // stops the old polling and starts anew.
+    createEffect(() => (stats.get() ? session() : undefined), {
+      effect: (s) => {
+        shownStats.set(s && {});
+        return s && pollStats(s.client, shownStats.set);
+      },
+      error,
+    });
     // The Play App's window follows the viewport too.
     createMemo(() => {
       const session = apps.shown() === "play" ? apps.session() : undefined;
@@ -304,6 +318,7 @@ export function startEditor(
           <ViewportOverlay
             state={shownState()}
             error={shownError(apps.apps(), apps.shown())}
+            stats={shownStats.get()}
             onShowConsole={showConsole}
           />
         </div>
