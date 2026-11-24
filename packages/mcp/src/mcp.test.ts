@@ -98,6 +98,7 @@ test("icicle_discover lists methods with their effects, and describes one by nam
   expect(list).toEqual(
     expect.arrayContaining([
       { name: "app.step", summary: expect.any(String), effect: "control" },
+      { name: "animation.clip_keys", summary: expect.any(String), effect: "read" },
       { name: "render.screenshot", summary: "Writes a solid 2×2 PNG.", effect: "read" },
       { name: "world.spawn_entity", summary: expect.any(String), effect: "write" },
     ]),
