@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { clipped } from "@icicle-engine/editor/clipped";
 import { untranslated } from "@icicle-engine/editor/untranslated";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
@@ -46,7 +47,7 @@ afterAll(async () => {
   await rm(`${project}/.icicle`, { recursive: true, force: true });
 });
 
-test("in the pseudo locale every text of the Editor comes from its messages, and the page says which language it is in", async () => {
+test("in the pseudo locale every text of the Editor comes from its messages, none is cut off, and the page says which language it is in", async () => {
   await expect.poll(() => ui.treeRow("camera").count(), { timeout: 60_000 }).toBe(1);
   // An Entity whose fields take every kind of control the inspector has.
   await editCall("world.apply", {
@@ -66,4 +67,5 @@ test("in the pseudo locale every text of the Editor comes from its messages, and
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("en-XA");
   expect(await page.getByRole("tree").getAttribute("aria-label")).toMatch(/^\[.+\]$/);
   expect(await page.locator("body").evaluate(untranslated)).toEqual([]);
+  expect(await page.locator("body").evaluate(clipped)).toEqual([]);
 });

@@ -1,6 +1,7 @@
 /* The Editor's fonts, bundled with it: no network needed. The tokens' variables come from themeCss(). */
 @import "@fontsource-variable/inter/wght.css";
 @import "@fontsource-variable/jetbrains-mono/wght.css";
+@import "@fontsource-variable/noto-sans-sc/wght.css";
 
 body {
   margin: 0;
