@@ -11,7 +11,7 @@
   4. 不用 Solid 的异步 memo 和 transition：它们依赖"已提交值"，与 `state()` 读最新值的模型不一致。
 - **测试**：Editor 包的全部测试在 vitest 的 `editor` 项目里跑（happy-dom 加 Solid 插件），包括不 import Solid 的纯函数模块。
 
-**ADR-0009 的例外**：只有 `packages/editor` 可以依赖打包器，而且只限两件事：用 Solid 编译器编译 TSX，以及 Vite 原生处理的 `.css` import。其他只有打包器才懂的 import（`?raw`、`?url` 等）仍然禁止。理由是没有 Headless run 或 Task Pool Worker 会加载 Editor。护栏有两道：包图测试保证 Solid 只出现在 `editor` 和 `editor-electron` 的依赖里；`plain-node-load` 把 Editor 列为 browserOnly。
+**ADR-0009 的例外**：只有 `packages/editor` 可以依赖打包器，而且只限两件事：用 Solid 编译器编译 TSX，以及 Vite 原生处理的 `.css` import（ADR-0036 加了第三件：`editorPage()` 提供的 `virtual:dockview.css`）。其他只有打包器才懂的 import（`?raw`、`?url` 等）仍然禁止。理由是没有 Headless run 或 Task Pool Worker 会加载 Editor。护栏有两道：包图测试保证 Solid 只出现在 `editor` 和 `editor-electron` 的依赖里；`plain-node-load` 把 Editor 列为 browserOnly。
 
 ## Considered Options
 

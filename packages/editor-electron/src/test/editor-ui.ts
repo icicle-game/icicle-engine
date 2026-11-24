@@ -37,6 +37,12 @@ export interface EditorUi {
   timeline(): Locator;
   /** The Pose Preview's time and the Clip's duration. */
   shownTime(): Locator;
+  /** The Dock's tab of a panel, by the title it shows. */
+  tab(title: string): Locator;
+  /** The titles of the tabs in the Dock group that holds the tab `title`, in order. */
+  groupOf(title: string): Promise<string[]>;
+  /** Runs one item of a tab's context menu. */
+  tabMenu(title: string, item: string): Promise<void>;
   /** Selects an Entity in the tree and waits for the inspector to show it. */
   select(name: string): Promise<void>;
   /** Types a new `value` into an inspector field and commits it. */
@@ -50,7 +56,7 @@ export function editorUi(page: Page): EditorUi {
   const viewport = page.locator("[data-panel=viewport]");
   const ui: EditorUi = {
     command: (name) =>
-      page.locator("[data-panel=toolbar]").getByRole("button", { name, exact: true }),
+      page.locator("[data-region=toolbar]").getByRole("button", { name, exact: true }),
     treeRow: (name) => tree.locator("li > button", { hasText: new RegExp(`^${name}$`) }),
     selectedTreeRow: () => tree.locator("[aria-current=true]"),
     inspected: (component) => inspector.locator(`[data-component="${component}"]`),
@@ -62,7 +68,7 @@ export function editorUi(page: Page): EditorUi {
     settings: () => assets.locator("[data-settings]"),
     unsaved: () => page.locator("[data-unsaved]").getAttribute("data-unsaved"),
     appShown: () =>
-      page.locator("[data-panel=status]").evaluate((bar: HTMLElement) => ({
+      page.locator("[data-region=status]").evaluate((bar: HTMLElement) => ({
         mode: bar.dataset.appMode,
         status: bar.dataset.appStatus,
       })),
@@ -73,6 +79,22 @@ export function editorUi(page: Page): EditorUi {
     clipPicker: () => inspector.getByRole("combobox", { name: enUS.inspector.animationClipLabel }),
     timeline: () => inspector.getByRole("slider", { name: enUS.inspector.animationTimeLabel }),
     shownTime: () => inspector.locator("output"),
+    tab: (title) =>
+      page.locator(".dv-tab", {
+        has: page.locator(".icicle-tab-title", { hasText: new RegExp(`^${title}$`) }),
+      }),
+    groupOf: (title) =>
+      ui
+        .tab(title)
+        .evaluate((tab) =>
+          [...(tab.closest(".dv-groupview")?.querySelectorAll(".icicle-tab-title") ?? [])].map(
+            (t) => t.textContent ?? "",
+          ),
+        ),
+    async tabMenu(title, item) {
+      await ui.tab(title).click({ button: "right" });
+      await page.locator(".dv-context-menu-item", { hasText: new RegExp(`^${item}$`) }).click();
+    },
     async select(name) {
       await ui.treeRow(name).click();
       await expect.poll(ui.selection).toBe(name);

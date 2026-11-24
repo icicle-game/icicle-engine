@@ -19,26 +19,27 @@ export type PickScene = (
   text: { title: string; filter: string },
 ) => Promise<{ path: string } | { outside: string } | undefined>;
 
-/**
- * The toolbar's Scene file and Undo Group commands, and the questions they wait on: a conflict
- * met by an undo or redo, and whether to keep the World recovered after the Editor crashed.
- */
+/** Runs `action` on a click, showing what went wrong. */
+const runOn = (session: Session, action: () => Promise<void>) => () =>
+  action().catch(session.report);
+
+/** Replaces the World, which leaves nothing to undo and ends the Pose Preview. */
+async function replace({ preview, undo }: Session, load: () => Promise<void>): Promise<void> {
+  await preview?.clear();
+  await load();
+  undo.clear();
+}
+
+/** The toolbar's Scene file and Undo Group commands. */
 export function SceneBar(props: {
   session: Session;
   /** Without it, there is no opening another file or saving to a new one. */
   pickScene: PickScene | undefined;
-  recovering: State<boolean>;
 }): JSX.Element {
-  const { session, pickScene, recovering } = props;
-  const { undo, scene, preview, report } = session;
-  /** Runs `action` on a click, showing what went wrong. */
-  const run = (action: () => Promise<void>) => () => action().catch(report);
-  /** Replaces the World, which leaves nothing to undo and ends the Pose Preview. */
-  const replace = async (load: () => Promise<void>) => {
-    await preview?.clear();
-    await load();
-    undo.clear();
-  };
+  const { session, pickScene } = props;
+  const { undo, scene } = session;
+  const run = (action: () => Promise<void>) => runOn(session, action);
+  const swap = (load: () => Promise<void>) => replace(session, load);
   const pick = async (purpose: "open" | "save", then: (path: string) => Promise<void>) => {
     const title = purpose === "open" ? m().shell.openSceneTitle : m().shell.saveSceneTitle;
     const picked = await pickScene?.(purpose, { title, filter: m().shell.sceneFilter });
@@ -49,10 +50,10 @@ export function SceneBar(props: {
   };
   return (
     <header>
-      <Button onClick={run(() => replace(scene.create))}>{m().shell.newScene}</Button>
+      <Button onClick={run(() => swap(scene.create))}>{m().shell.newScene}</Button>
       <Button
         disabled={!pickScene}
-        onClick={run(() => pick("open", (path) => replace(() => scene.open(path))))}
+        onClick={run(() => pick("open", (path) => swap(() => scene.open(path))))}
       >
         {m().shell.openScene}
       </Button>
@@ -74,6 +75,20 @@ export function SceneBar(props: {
       <IconButton label={m().shell.redo} disabled={!undo.redoable()} onClick={run(undo.redo)}>
         <Redo2 />
       </IconButton>
+    </header>
+  );
+}
+
+/**
+ * What the Scene bar's commands wait on the user for: a conflict met by an undo or redo, and
+ * whether to keep the World recovered after the Editor crashed.
+ */
+export function ScenePrompts(props: { session: Session; recovering: State<boolean> }): JSX.Element {
+  const { session, recovering } = props;
+  const { undo, scene } = session;
+  const run = (action: () => Promise<void>) => runOn(session, action);
+  return (
+    <>
       <Show when={undo.conflict()}>
         {(conflict) => (
           <Banner
@@ -104,7 +119,9 @@ export function SceneBar(props: {
                 onClick={run(() => {
                   recovering.set(false);
                   const path = scene.path();
-                  return replace(() => (path === undefined ? scene.create() : scene.open(path)));
+                  return replace(session, () =>
+                    path === undefined ? scene.create() : scene.open(path),
+                  );
                 })}
               >
                 {m().shell.revertToFile}
@@ -115,6 +132,6 @@ export function SceneBar(props: {
           <span>{m().shell.recovered}</span>
         </Banner>
       </Show>
-    </header>
+    </>
   );
 }

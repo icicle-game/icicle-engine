@@ -4,9 +4,7 @@
  */
 import type { EditorCommand, EditorCommands } from "./editor-commands.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-
-/** The Dock's panels, by panel id. */
-export type PanelId = "tree" | "viewport" | "inspector" | "assets" | "console";
+import type { PanelId } from "./layout.ts";
 
 /** Where a key binding fires: anywhere, outside text entry, or with focus inside one of these panels. */
 export type KeyScope = "global" | "editor" | readonly PanelId[];

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,6 +66,7 @@ export function editorPage(): Plugin[] {
   };
   return [
     page,
+    dockviewCss(),
     // Performance tracks would go into every page the server serves, the Project's too.
     ...solid({
       // @lucide/solid is published as uncompiled JSX for Solid to compile.
@@ -73,6 +75,28 @@ export function editorPage(): Plugin[] {
       refresh: false,
     }),
   ];
+}
+
+/**
+ * dockview's stylesheet as `virtual:dockview.css`: dockview-core ships no `.css` file, only the
+ * stylesheet as a string its UMD bundle injects itself.
+ */
+function dockviewCss(): Plugin {
+  const id = "virtual:dockview.css";
+  return {
+    name: "icicle-dockview-css",
+    resolveId: (source) => (source === id ? `\0${id}` : undefined),
+    load(source) {
+      if (source !== `\0${id}`) return;
+      const umd = createRequire(import.meta.resolve("@icicle-engine/editor")).resolve(
+        "dockview-core/dist/dockview-core.js",
+      );
+      const css = /s\.textContent = ("(?:[^"\\]|\\.)*");/.exec(readFileSync(umd, "utf8"))?.[1];
+      // Found on upgrading dockview, not as a page without its styles.
+      if (!css) throw new Error(`${umd} no longer holds dockview's stylesheet.`);
+      return JSON.parse(css) as string;
+    },
+  };
 }
 
 /** Starts a dev server on the Project directory that serves the Editor page; local clients only. */

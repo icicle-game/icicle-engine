@@ -306,6 +306,14 @@ _Avoid_: Transaction, Undo step, Command（Commands 是 ECS 概念）
 Editor 用 Debug Draw 画在视口里、可以拖动来改 Transform 的交互件。
 _Avoid_: Handle, Manipulator, Widget
 
+**Panel**:
+Editor 中可停靠的一块界面，有固定的 Panel Id，同时只有一个。
+_Avoid_: Window, Tool window, Pane
+
+**Layout**:
+Panel 在 Dock 中的排列，按 Project 存在本机。
+_Avoid_: Workspace, Perspective
+
 ### GPU 访问
 
 **GPU Session**:

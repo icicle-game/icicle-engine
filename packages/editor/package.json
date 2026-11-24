@@ -13,6 +13,7 @@
     "@fontsource-variable/jetbrains-mono": "catalog:",
     "@icicle-engine/core": "workspace:^",
     "@lucide/solid": "catalog:",
+    "dockview-core": "catalog:",
     "@solidjs/web": "catalog:",
     "solid-js": "catalog:"
   },

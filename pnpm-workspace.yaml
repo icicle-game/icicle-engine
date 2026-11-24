@@ -18,6 +18,7 @@ catalog:
   "@types/node": ^24.0.0
   "@vitest/browser-playwright": ^5.1.1
   "@webgpu/types": ^0.1.74
+  dockview-core: 8.9.1
   electron: ~45.4.1
   fast-png: ^8.0.0
   happy-dom: 21.0.4
