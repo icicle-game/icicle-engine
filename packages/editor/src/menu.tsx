@@ -72,7 +72,7 @@ function MenuItem(props: {
       tabindex={-1}
       data-command={props.id}
       aria-label={command().title(m())}
-      title={command().hint?.(m())}
+      title={(enabled() ? undefined : command().disabledReason?.(m())) ?? command().hint?.(m())}
       aria-checked={checked() === undefined ? undefined : checked() ? "true" : "false"}
       aria-disabled={enabled() ? undefined : "true"}
       aria-keyshortcuts={keys()?.aria}

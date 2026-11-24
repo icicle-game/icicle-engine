@@ -4,12 +4,17 @@ import {
   type InspectionMethods,
   importSettingsSuffix,
   type JsonObject,
+  type JsonValue,
 } from "@icicle-engine/core/protocol-client";
-import { state } from "./state.ts";
+import { keptWith, type State, state } from "./state.ts";
 
 export type AssetFile = InspectionMethods["asset.file"]["result"];
+export type MoveResult = InspectionMethods["asset.move"]["result"];
+export type DeleteResult = InspectionMethods["asset.delete"]["result"];
 export type AssetChange = InspectionMethods["asset.changes"]["result"]["events"][number];
 export type ImporterInfo = InspectionMethods["asset.importers"]["result"]["importers"][number];
+/** What claims a file: the Asset Kind of an authored file, or the Importer of a source file. */
+export type FileClaim = { readonly kind: string } | { readonly importer: ImporterInfo };
 type ThumbnailPending = { waitingFor: readonly Pick<AssetChange, "ref" | "generation">[] };
 
 /** The drag data type of an Asset Path dragged out of the asset browser. */
@@ -21,19 +26,86 @@ export interface Folder {
   readonly files: string[];
 }
 
-export function folderTree(paths: readonly string[]): Folder {
+/** The files' folders and files, with the paths of `folders` as folders of their own, empty or not. */
+export function folderTree(paths: readonly string[], folders: Iterable<string> = []): Folder {
   const root: Folder = { folders: new Map(), files: [] };
-  for (const path of paths) {
+  const add = (path: string, file: boolean) => {
     let folder = root;
-    for (const name of path.split("/").slice(0, -1)) {
+    const names = path.split("/");
+    for (const name of file ? names.slice(0, -1) : names) {
       const sub = folder.folders.get(name) ?? { folders: new Map(), files: [] };
       folder.folders.set(name, sub);
       folder = sub;
     }
-    folder.files.push(path);
-  }
+    if (file) folder.files.push(path);
+  };
+  for (const path of folders) add(path, false);
+  for (const path of paths) add(path, true);
   return root;
 }
+
+/** The names of the files and folders right in the folder `at` ("" for the root), of these paths. */
+export function namesIn(paths: Iterable<string>, at: string): Set<string> {
+  const dir = at === "" ? "" : `${at}/`;
+  const names = new Set<string>();
+  for (const path of paths) {
+    if (path.startsWith(dir)) names.add(path.slice(dir.length).split("/")[0] as string);
+  }
+  return names;
+}
+
+/** What a file or folder name may not hold: `#` would part it as a sub-Asset's. */
+export const forbiddenChars = '/ \\ : " #';
+
+/** Why `name` cannot name a file or folder beside those named `taken`; undefined when it can. */
+export function nameProblem(
+  name: string,
+  taken: ReadonlySet<string>,
+): "empty" | "invalid" | "taken" | undefined {
+  if (name === "") return "empty";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
+  if (name === "." || name === ".." || /[/\\:"#\u0000-\u001f\u007f]/.test(name)) return "invalid";
+  return taken.has(name) ? "taken" : undefined;
+}
+
+/** A row of the asset panel: a file, a folder, or the open folder's empty space. */
+export interface AssetTarget {
+  readonly kind: "file" | "folder" | "background";
+  /** The file's or folder's Asset Path; "" for the root. */
+  readonly path: string;
+}
+
+/** How the asset panel shows the files, and what its commands act on. */
+export interface AssetView {
+  /** The folder open, "" for the root. */
+  readonly folder: State<string>;
+  readonly query: State<string>;
+  readonly display: State<"list" | "grid">;
+  scroll: number;
+  /** Folders made in the panel that hold no file yet; they last as long as the browser. */
+  readonly folders: State<ReadonlySet<string>>;
+  /** The row the panel's commands act on: the one with the focus, or whose context menu is open. */
+  readonly target: State<AssetTarget | undefined>;
+  /** The file or folder whose name is being edited. */
+  readonly renaming: State<AssetTarget | undefined>;
+  /** What a deletion waiting for the user to confirm it deletes, as its dry run listed it. */
+  readonly deleting: State<(AssetTarget & DeleteResult) | undefined>;
+}
+
+// Kept with the browser, so the panel made again after the App's rebuild, or reopened, shows the
+// files as it left them.
+export const assetView: (browser: AssetBrowser) => AssetView = keptWith<AssetBrowser, AssetView>(
+  () => ({
+    folder: state(""),
+    query: state(""),
+    display: state("list"),
+    scroll: 0,
+    folders: state<ReadonlySet<string>>(new Set()),
+    target: state<AssetTarget | undefined>(undefined),
+    renaming: state<AssetTarget | undefined>(undefined),
+    deleting: state<(AssetTarget & DeleteResult) | undefined>(undefined),
+  }),
+);
 
 export interface AssetBrowser {
   /** The Asset Paths of the source files, sorted; Import Settings files are left out. */
@@ -46,8 +118,15 @@ export interface AssetBrowser {
   readonly file: () => AssetFile | undefined;
   /** Each file's Thumbnail as a PNG data URL: that of its first Asset with one, as render.thumbnail draws it. */
   readonly thumbnails: () => ReadonlyMap<string, string>;
-  /** Lists the files and the Importers again, and draws again the Thumbnails of the files in view. */
+  /** What claims the file, by its longest claimed ending, as of the last load. */
+  claim(path: string): FileClaim | undefined;
+  /** Lists the files, the Asset Kinds and the Importers again, and draws again the Thumbnails of the files in view. */
   load(): Promise<void>;
+  /**
+   * Hears that files were added, changed or removed, as asset.file_changes reads them: lists the
+   * files again, and reads the selected file's import again if it or its Import Settings changed.
+   */
+  filesChanged(paths: readonly string[]): Promise<void>;
   /**
    * Hears that the file's row came into view, or left it; resolves once the browser acted on it. A
    * file in view shows its Thumbnail, requesting its Asset first. A file leaving view releases the
@@ -62,6 +141,18 @@ export interface AssetBrowser {
   configure(patch: JsonObject): Promise<void>;
   /** Hears the loads that took effect, as asset.changes reads them, and draws again the Thumbnails they change. */
   changed(events: readonly AssetChange[]): void;
+  /**
+   * Writes a new file of `json` in the folder ("" for the root) named `<stem><ext>`, or else
+   * `<stem> <n><ext>` with the first number from 2 no listed file has; lists the files again and
+   * resolves to its path.
+   */
+  create(folder: string, stem: string, ext: string, json: JsonValue): Promise<string>;
+  /** Writes a copy of an authored file beside it, as `<stem> 2<ext>` or the next number free. */
+  duplicate(path: string): Promise<string>;
+  /** Moves a file or a folder as asset.move does, lists the files again, and keeps the selected file selected. */
+  move(from: string, to: string): Promise<MoveResult>;
+  /** Deletes a file or a folder as asset.delete does; unless tried with `dryRun`, lists the files again. */
+  remove(path: string, dryRun?: boolean): Promise<DeleteResult>;
   /** Makes no more calls; resolves once the calls the browser made are answered. */
   close(): Promise<void>;
 }
@@ -89,6 +180,19 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
   const file = state<AssetFile | undefined>(undefined);
   const thumbnails = state<ReadonlyMap<string, string>>(new Map());
   let importers: readonly ImporterInfo[] = [];
+  let kinds: InspectionMethods["asset.kinds"]["result"]["kinds"] = [];
+  const claim = (path: string): FileClaim | undefined => {
+    let found: { length: number; claim: FileClaim } | undefined;
+    const consider = (extensions: readonly string[], claim: FileClaim) => {
+      for (const e of extensions) {
+        if (path.endsWith(e) && e.length > (found?.length ?? 0))
+          found = { length: e.length, claim };
+      }
+    };
+    for (const k of kinds) consider(k.extensions, { kind: k.id });
+    for (const i of importers) consider(i.extensions, { importer: i });
+    return found?.claim;
+  };
   /** The file each shown Thumbnail's Asset reference belongs to. */
   const shown = new Map<string, string>();
   /** The files whose rows are in view. */
@@ -136,6 +240,39 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
     if (selected.get() !== path) return;
     file.set(read);
     importer.set(importers.find((i) => `${i.id}@${i.version}` === read.importer));
+  }
+
+  const list = (all: readonly string[]) =>
+    paths.set(all.filter((p) => !p.endsWith(importSettingsSuffix)));
+  const settingsFile = (path: string) => `${path}${importSettingsSuffix}`;
+  const relist = async () => list((await client.call("asset.list", {})).paths);
+
+  async function create(
+    folder: string,
+    stem: string,
+    ext: string,
+    json: JsonValue,
+    first = 1,
+  ): Promise<string> {
+    const dir = folder === "" ? "" : `${folder}/`;
+    const free = (from: number) => {
+      const taken = new Set(paths.get());
+      for (let n = from; ; n++) {
+        const path = `${dir}${n === 1 ? stem : `${stem} ${n}`}${ext}`;
+        if (!taken.has(path)) return { path, n };
+      }
+    };
+    let { path, n } = free(first);
+    try {
+      await client.call("asset.write", { path, json, create: true });
+    } catch (error) {
+      // A file written since the last listing has the name: one more try, with the next number.
+      if (!(error instanceof IcicleError) || error.kind !== "icicle.invalid_params") throw error;
+      ({ path } = free(n + 1));
+      await client.call("asset.write", { path, json, create: true });
+    }
+    await relist();
+    return path;
   }
 
   const show = (path: string, url: string | undefined) => {
@@ -187,6 +324,7 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
           ref,
           size: 64,
           inline: "preview",
+          file: false,
         })) as { preview: { base64: string } };
         return `data:image/png;base64,${preview.base64}`;
       });
@@ -200,13 +338,18 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
     }
   }
 
+  /** The files with a drawing queued that has yet to start: one is enough for any number of changes. */
+  const queuedDraws = new Set<string>();
   function redraw(path: string, ref: string, request = true): void {
-    void later(path, true, () =>
-      draw(path, ref, request).then(
+    if (queuedDraws.has(path)) return;
+    queuedDraws.add(path);
+    void later(path, true, () => {
+      queuedDraws.delete(path);
+      return draw(path, ref, request).then(
         (url) => show(path, url),
         () => show(path, undefined),
-      ),
-    );
+      );
+    });
   }
 
   /** Draws again the files in view whose Assets loaded `ref`, directly or through other Assets. */
@@ -221,12 +364,15 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
     }
   }
 
-  /** Shows the Thumbnail of the file's first Asset of a kind a Thumbnailer draws. */
+  /**
+   * Shows the Thumbnail of an authored file's own Asset, or of a source file's first Asset of a
+   * kind a Thumbnailer draws.
+   */
   async function drawFile(path: string): Promise<void> {
-    const claims = importers
-      .flatMap((i) => i.extensions.filter((e) => path.endsWith(e)).map((e) => [e, i] as const))
-      .sort(([a], [b]) => b.length - a.length)[0]?.[1];
-    if (!claims?.produces.some((kind) => drawable.has(kind))) return;
+    const claimed = claim(path);
+    const kinds = !claimed ? [] : "kind" in claimed ? [claimed.kind] : claimed.importer.produces;
+    if (!kinds.some((kind) => drawable.has(kind))) return;
+    // Lists an authored file's own Asset too, with whether a client requested it.
     const { assets } = await client.call("asset.file", { path });
     const first = assets.find((a) => drawable.has(a.kind));
     if (!first) return;
@@ -263,10 +409,12 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
     importer: importer.get,
     file: file.get,
     thumbnails: thumbnails.get,
+    claim,
     async load() {
-      const [listed, claimants, registry, info] = await Promise.all([
+      const [listed, claimants, authored, registry, info] = await Promise.all([
         client.call("asset.list", {}),
         client.call("asset.importers", {}),
+        client.call("asset.kinds", {}),
         client.call("registry.report", {}),
         client.call("app.info", {}),
       ]);
@@ -280,13 +428,21 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
       }
       instance = info.instance;
       importers = claimants.importers;
+      kinds = authored.kinds;
       drawable = new Set(
         registry.entries
           .filter((e) => e.kind === "icicle.thumbnailer" && e.enabled)
           .map((e) => e.id),
       );
-      paths.set(listed.paths.filter((p) => !p.endsWith(importSettingsSuffix)));
+      list(listed.paths);
       for (const path of visible) void later(path, true, () => drawFile(path));
+    },
+    async filesChanged(changed) {
+      await relist();
+      const path = selected.get();
+      if (path !== undefined && changed.some((p) => p === path || p === settingsFile(path))) {
+        await read(path);
+      }
     },
     view(path, inView) {
       if (visible.has(path) === inView) return work.get(path) ?? Promise.resolve();
@@ -294,6 +450,8 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
       else {
         visible.delete(path);
         pendingDraws.delete(path);
+        // A drawing queued for a file out of view never starts.
+        queuedDraws.delete(path);
       }
       return later(path, inView, () => (inView ? drawFile(path) : leave(path)));
     },
@@ -312,10 +470,12 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
         const requested = (file.get()?.assets ?? []).filter(
           (a) => a.state !== undefined && a.state !== "released",
         );
+        // Writing the Import Settings queued their reloads.
         await Promise.all(
           requested.map(async (a) => {
             const ref = `${a.kind}:${a.path}`;
-            await applies(ref, (await client.call("asset.reload", { ref })).generation);
+            const info = await client.call("asset.info", { ref });
+            if (info.pending) await applies(ref, info.generation);
           }),
         );
         await read(path);
@@ -357,6 +517,29 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
           return state === undefined ? a : { ...a, state };
         }),
       });
+    },
+    create,
+    async duplicate(path) {
+      const { json } = await client.call("asset.read", { path });
+      const slash = path.lastIndexOf("/");
+      const dot = path.lastIndexOf(".");
+      const [stem, ext] = dot > slash ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
+      return create(path.slice(0, Math.max(slash, 0)), stem.slice(slash + 1), ext, json, 2);
+    },
+    async move(from, to) {
+      const result = await client.call("asset.move", { from, to });
+      await relist();
+      const at = selected.get();
+      const moved = result.moved.find((m) => m.from === at);
+      if (moved) await this.select(moved.to);
+      return result;
+    },
+    async remove(path, dryRun = false) {
+      const result = await client.call("asset.delete", { path, ...(dryRun && { dryRun }) });
+      if (dryRun) return result;
+      await relist();
+      if (result.deleted.includes(selected.get() as string)) await this.select(undefined);
+      return result;
     },
     async close() {
       closed = true;
