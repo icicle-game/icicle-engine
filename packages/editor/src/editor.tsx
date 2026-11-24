@@ -24,6 +24,7 @@ import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx
 import { createDock, type Dock } from "./dock.tsx";
 import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
+import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
@@ -37,13 +38,7 @@ import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from 
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
 import { type UserFileStore, userFiles } from "./user-files.ts";
-import {
-  controlViewport,
-  fitWindow,
-  type GizmoAxes,
-  showSelection,
-  viewModeTitles,
-} from "./viewport.ts";
+import { controlViewport, fitWindow, showSelection, viewModeTitles } from "./viewport.ts";
 import { cellIndexes, cellWindow, viewportCells } from "./viewport-cells.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { shownError, viewportState } from "./viewport-state.ts";
@@ -234,6 +229,7 @@ export function startEditor(
   /** Whether the viewport panel shows, as far as the Dock is laid out. */
   const viewportShown = () => dock.get()?.viewportShown() ?? true;
   const axes = state<GizmoAxes>("world");
+  const gizmo = state<GizmoMode>("translate");
   const stats = state(false);
   /** The shown App's statistics while they are on. */
   const shownStats = state<ViewportStats | undefined>(undefined);
@@ -253,6 +249,7 @@ export function startEditor(
       hasActiveGroup: () => dock.get()?.hasActiveGroup() ?? false,
     },
     axes,
+    gizmo,
     stats,
     viewMode: cells.viewMode,
     viewportLayout: cells.layout,
@@ -386,6 +383,7 @@ export function startEditor(
         const control = controlViewport(session, canvas, {
           window,
           axes: axes.get,
+          mode: gizmo.get,
           preset,
           viewMode: () => cells.viewModes[i]?.get() ?? "lit",
           carried,
