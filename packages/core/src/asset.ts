@@ -5,7 +5,6 @@ import {
   type Importer,
   ImporterKind,
   type ImportResult,
-  importAsset,
   importSettings,
   MaterialMapperKind,
 } from "./importer.ts";
@@ -84,6 +83,8 @@ export interface AssetSource {
    * `to` exists, and with NotFoundError when `from` does not.
    */
   move?(from: string, to: string): Promise<void>;
+  /** Serves Baked Data: `read` gets Asset Paths with their `#` name, and no Importer runs. */
+  readonly baked?: boolean;
 }
 
 /** What an Asset Source's `read` rejects with for a file that does not exist; known by its name. */
@@ -267,6 +268,41 @@ export function memoryAssetSource(
   };
 }
 
+/** What `icicle bake` writes beside its Baked Data files: the file of each Asset Path, `#` names included. */
+export interface AssetManifest {
+  readonly format: "icicle.assetManifest@1";
+  readonly assets: Readonly<Record<string, string>>;
+}
+
+/**
+ * A baked Asset Source mounted at the root, serving what `icicle bake` wrote: `read` reads a file
+ * of that output by its name, `manifest.json` first.
+ */
+export function bakedAssetSource(
+  id: string,
+  read: (file: string) => Promise<Uint8Array>,
+): AssetSource {
+  let manifest: Promise<AssetManifest["assets"]> | undefined;
+  const assets = () =>
+    (manifest ??= read("manifest.json").then((bytes) => {
+      const json = JSON.parse(new TextDecoder().decode(bytes)) as AssetManifest;
+      if (json?.format !== "icicle.assetManifest@1")
+        throw new Error('The Asset Manifest is not "icicle.assetManifest@1".');
+      return json.assets;
+    }));
+  return {
+    id,
+    prefix: "",
+    baked: true,
+    async read(path) {
+      const all = await assets();
+      if (!Object.hasOwn(all, path)) throw new NotFoundError(`No Baked Data for "${path}".`);
+      return read(all[path] as string);
+    },
+    list: async () => Object.keys(await assets()).filter((p) => !p.includes("#")),
+  };
+}
+
 export interface AssetInfo {
   /** The canonical reference string. */
   readonly ref: string;
@@ -356,9 +392,9 @@ export interface AssetStore extends Assets {
    */
   settings(file: string): Promise<{ importer: Importer; settings: unknown } | undefined>;
   /**
-   * Imports a source file afresh with the Importer of its longest claimed file ending, as loading
-   * its Assets would; undefined when no Importer claims it. `settings` is absent when the Import
-   * Settings cannot be read, `result` when the import failed.
+   * Imports a source file with the Importer of its longest claimed file ending, through the Import
+   * Cache as loading its Assets would; undefined when no Importer claims it. `settings` is absent
+   * when the Import Settings cannot be read, `result` when the import failed.
    */
   importFile(file: string): Promise<
     | {
@@ -526,6 +562,8 @@ export function createAssets(
     if (owner && owner !== entry.kind) {
       throw new Error(`"${file}" is an Asset of kind "${owner.id}", not "${entry.kind.id}".`);
     }
+    const source = mount(file);
+    if (source?.baked) return [await source.read(entry.path.slice(source.prefix.length)), {}];
     const importer = importerOf(entry.kind.id, file);
     if (!importer) return [await read(file), {}];
     const { result, cached } = await imported(importer, file);
@@ -725,7 +763,7 @@ export function createAssets(
       if (!importer) return undefined;
       const settings = await importSettings(importer, file, readFile).catch(() => undefined);
       try {
-        const result = await importAsset(importer, file, readFile, materialMappers, bakedVersion);
+        const { result } = await imported(importer, file);
         return { importer, settings, result };
       } catch (e) {
         return { importer, settings, error: e instanceof Error ? e.message : String(e) };

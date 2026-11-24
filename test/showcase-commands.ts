@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bake } from "@icicle-engine/host-node";
 import { decode } from "fast-png";
 import { build, createServer, preview } from "vite";
 import type { BrowserCommand } from "vitest/node";
@@ -86,7 +87,8 @@ export const driveShowcaseDev: BrowserCommand<[]> = async (ctx) => {
 };
 
 /**
- * Builds the showcase with `vite build`, serves the output from a plain static server that sends
+ * Builds the showcase with `vite build` and `icicle bake`, as its build script does, serves the
+ * output from a plain static server that sends
  * the cross-origin isolation headers, and returns the page's status line, once its App has its
  * Assets resident, and how many colors its canvas shows.
  */
@@ -100,6 +102,8 @@ export const runShowcaseBuild: BrowserCommand<[]> = async (ctx) => {
     build: { outDir: join(cacheDir, "dist") },
   } as const;
   await build(config);
+  const { problems } = await bake(root, { out: config.build.outDir });
+  if (problems.length > 0) throw new Error(`The bake failed: ${problems.join(" ")}`);
   const server = await preview({
     ...config,
     // No icicle plugin: only what any static host can send.

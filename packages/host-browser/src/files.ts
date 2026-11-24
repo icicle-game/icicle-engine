@@ -2,6 +2,7 @@
 import {
   type AddressedPlugin,
   AssetSourceKind,
+  bakedAssetSource,
   definePlugin,
   type HostFiles,
   type Plugin,
@@ -105,4 +106,23 @@ export const projectAssets = (root: string, dir: string): AddressedPlugin => ({
   export: "ProjectAssetsPlugin",
   config: { root, dir },
   plugin: ProjectAssetsPlugin,
+});
+
+/** Serves what `icicle bake` wrote to `baked/` of the Project at `root` as the baked Asset Source `icicle.baked`. */
+export const BakedAssetsPlugin: Plugin<{ root: string }> = definePlugin({
+  name: "icicle.baked",
+  defaults: { root: "/" },
+  build(app, { root }) {
+    const base = new URL("baked/", root);
+    const read = (file: string) => fetchFile(new URL(file, base), file);
+    app.add(AssetSourceKind, bakedAssetSource("icicle.baked", read));
+  },
+});
+
+/** BakedAssetsPlugin by address, so Task Pool Workers can import it again. */
+export const bakedAssets = (root: string): AddressedPlugin => ({
+  module: import.meta.url,
+  export: "BakedAssetsPlugin",
+  config: { root },
+  plugin: BakedAssetsPlugin,
 });

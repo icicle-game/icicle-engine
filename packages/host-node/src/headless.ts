@@ -1,5 +1,5 @@
 import { mkdir, readFile, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type AddressedPlugin,
@@ -7,6 +7,7 @@ import {
   type App,
   AppBuildError,
   type AppMode,
+  type AssetManifest,
   addressedInspectionPlugin,
   createApp,
   createInspectionClient,
@@ -38,7 +39,7 @@ import {
   worldDetail,
   worldHash,
 } from "@icicle-engine/core";
-import { assetDirectory, writeWhole } from "./file-asset-source.ts";
+import { assetDirectory, bakedDirectory, writeWhole } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import type { NodeGpuOptions } from "./node-gpu.ts";
 import { nodeHost } from "./node-host.ts";
@@ -71,6 +72,8 @@ export interface RunOptions {
   readonly configure?: Readonly<Record<string, JsonObject>>;
   /** A directory served as the Asset Source `icicle.files`, mounted at the root. */
   readonly assets?: string;
+  /** Whether `assets` holds what `icicle bake` wrote, served as the baked Asset Source `icicle.baked` instead. */
+  readonly baked?: boolean;
   /** The root of Host IO, such as `scene.save`'s path: the Project directory; the working directory by default. */
   readonly root?: string;
   /** The GPU adapter; `software` (lavapipe) by default. */
@@ -143,6 +146,7 @@ const replayed = [
   "without",
   "configure",
   "assets",
+  "baked",
   "root",
   "script",
 ] as const;
@@ -234,16 +238,32 @@ export async function openProject(
   return { root: resolve(dir), manifest: projectManifestOf(text) };
 }
 
-/** `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start Scene. */
+/**
+ * `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start
+ * Scene. A Project with `baked/manifest.json`, as `icicle bake` writes it, has `baked/` for its
+ * asset root, and a start Scene under the asset root is read from there by the Asset Manifest.
+ */
 export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> {
   const project = typeof inputs.game === "string" ? await openProject(inputs.game) : undefined;
   if (!project) return inputs;
   const { root, manifest } = project;
-  const scene = inputs.scene ?? (manifest.startScene && join(root, manifest.startScene));
+  const bakedDir = join(root, "baked");
+  const baked =
+    inputs.assets === undefined
+      ? await readFile(join(bakedDir, "manifest.json"), "utf8").then(
+          (text) => (JSON.parse(text) as AssetManifest).assets,
+          () => undefined,
+        )
+      : undefined;
+  const start = manifest.startScene && join(root, manifest.startScene);
+  const asset = start && relative(join(root, manifest.assets), start).split(sep).join("/");
+  const bakedStart = asset && baked && Object.hasOwn(baked, asset) && baked[asset];
+  const scene = inputs.scene ?? (bakedStart ? join(bakedDir, bakedStart) : start);
   return {
     ...inputs,
     game: join(root, manifest.game),
-    assets: inputs.assets ?? join(root, manifest.assets),
+    assets: inputs.assets ?? (baked ? bakedDir : join(root, manifest.assets)),
+    ...(baked && { baked: true }),
     root: inputs.root ?? root,
     ...(scene && { scene }),
   };
@@ -262,6 +282,7 @@ export type AppInputs = Pick<
   | "without"
   | "configure"
   | "assets"
+  | "baked"
   | "root"
 >;
 
@@ -286,6 +307,7 @@ export async function startApp(
     without,
     configure,
     assets,
+    baked,
     root,
   } = await projectInputs(inputs);
   const plugin = await loadGame(game);
@@ -302,7 +324,7 @@ export async function startApp(
     plugins: [
       addressedInspectionPlugin,
       ...extra,
-      ...(assets ? [assetDirectory(resolve(assets))] : []),
+      ...(assets ? [(baked ? bakedDirectory : assetDirectory)(resolve(assets))] : []),
       gameRef,
     ],
     host: nodeHost({
