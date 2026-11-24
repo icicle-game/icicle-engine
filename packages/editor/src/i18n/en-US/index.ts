@@ -8,6 +8,7 @@ import { assets } from "./assets.ts";
 import { commands } from "./commands.ts";
 import { console } from "./console.ts";
 import { dock } from "./dock.ts";
+import { game } from "./game.ts";
 import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
@@ -20,12 +21,13 @@ export const enUS: {
   dock: typeof dock;
   tree: typeof tree;
   viewport: typeof viewport;
+  game: typeof game;
   inspector: typeof inspector;
   assets: typeof assets;
   console: typeof console;
   commands: typeof commands;
   keys: typeof keys;
   keymap: typeof keymap;
-} = { shell, dock, tree, viewport, inspector, assets, console, commands, keys, keymap };
+} = { shell, dock, tree, viewport, game, inspector, assets, console, commands, keys, keymap };
 
 export type Messages = typeof enUS;

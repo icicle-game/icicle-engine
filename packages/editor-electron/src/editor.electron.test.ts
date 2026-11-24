@@ -1482,7 +1482,9 @@ test("the viewport's statistics show render.frame_stats of the App shown, throug
 
   await ui.command("Run").click();
   await expect.poll(async () => (await asked()).slice(before)).toContain("play");
-  expect(await ui.stats().isVisible()).toBe(true);
+  // Run brought the Game view forward; the statistics are the viewport's.
+  await ui.tab(enUS.viewport.title).click();
+  await expect.poll(() => ui.stats().isVisible()).toBe(true);
   await ui.command("Stop").click();
   await untilStopped();
 
@@ -1493,27 +1495,39 @@ test("the viewport's statistics show render.frame_stats of the App shown, throug
   expect((await asked()).length).toBe(off);
 });
 
-test("during Play the viewport has a frame in the Play color, solid while running and dashed while paused, and a badge saying which; Stop brings back Edit", async () => {
+test("during Play the viewport and the Game view have a frame in the Play color, solid while running and dashed while paused, and the viewport a badge saying which; Stop brings back Edit", async () => {
   const play = "rgb(183, 140, 255)";
   await ui.command("Run").click();
-  await expect.poll(ui.mode).toEqual({ mode: "play", status: "running", frame: `solid ${play}` });
+  await expect.poll(ui.mode).toEqual({
+    mode: "play",
+    status: "running",
+    frame: `solid ${play}`,
+    gameFrame: `solid ${play}`,
+  });
+  await ui.tab(enUS.viewport.title).click();
   expect(await ui.modeBadge().textContent()).toBe("Playing");
   await ui.command("Pause").click();
-  await expect.poll(ui.mode).toEqual({ mode: "play", status: "paused", frame: `dashed ${play}` });
+  await expect.poll(ui.mode).toEqual({
+    mode: "play",
+    status: "paused",
+    frame: `dashed ${play}`,
+    gameFrame: `dashed ${play}`,
+  });
   expect(await ui.modeBadge().textContent()).toBe("Paused");
   await ui.command("Stop").click();
   await untilStopped();
+  const none = "solid rgba(0, 0, 0, 0)";
   await expect
     .poll(ui.mode)
-    .toEqual({ mode: "edit", status: undefined, frame: "solid rgba(0, 0, 0, 0)" });
+    .toEqual({ mode: "edit", status: undefined, frame: none, gameFrame: none });
   expect(await ui.modeBadge().count()).toBe(0);
 });
 
-test("during Play the Play App's window follows the viewport's size, so its picture is not stretched", async () => {
-  /** The Play canvas's size in device pixels, and the size of the Play App's window. */
+test("during Play the Play App's main window follows the Game view's size, so its picture is not stretched", async () => {
+  /** The Game view canvas's size in device pixels, and the size of the Play App's window. */
   const sizes = async () => ({
     panel: await ui
-      .viewportCanvas("play")
+      .gameCanvas()
       .evaluate((c) =>
         [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
       ),

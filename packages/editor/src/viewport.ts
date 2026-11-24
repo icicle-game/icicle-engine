@@ -110,19 +110,24 @@ export function fitWindow(
 const turn = 0.01;
 
 /**
- * Keeps the Edit App's Highlight on the Selection, and its Render Hiding on what the Editor hides in
- * the viewport and the tree it applies to, for every Window alike.
+ * Keeps the App's Highlight on the Selection, and its Render Hiding on what the Editor hides in
+ * the viewport and the tree it applies to, for every Window alike. Given `windows`, as for the
+ * Play App, the Highlight shows on those Windows alone and the Render Hiding is left as it is.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
-export function showSelection(session: Session): void {
+export function showSelection(session: Session, windows?: string[]): void {
   const { client, inspect, undo, tree, report } = session;
   const error = (e: unknown) => report(e as Error);
   createEffect(inspect.selection, {
     effect: (s) => {
-      client.call("render.set_highlight", { entities: s.map((e) => e.entity) }).catch(report);
+      const entities = s.map((e) => e.entity);
+      client
+        .call("render.set_highlight", windows ? { entities, windows } : { entities })
+        .catch(report);
     },
     error,
   });
+  if (windows) return;
   const hiding = renderHidingOf(undo);
   let hidden = "";
   createEffect(() => hiding.setHiddenParams(tree.entities()), {

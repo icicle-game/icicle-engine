@@ -219,6 +219,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.showPanel.game",
       "view.mode.lit",
       "view.mode.unlit",
       "view.mode.lighting",
@@ -540,7 +541,7 @@ test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in E
   document.body.innerHTML = `
     <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>
     <section data-panel="tree"><input id="name" type="text"></section>`;
-  const detach = attachKeymap(document, commands, false, () => "edit");
+  const detach = attachKeymap(document, commands, false);
   const press = (id: string, key: string) => {
     const target = document.getElementById(id) as HTMLElement;
     target.focus();

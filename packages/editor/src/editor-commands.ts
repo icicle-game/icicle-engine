@@ -129,13 +129,13 @@ export interface CommandContext {
   readonly axes: State<GizmoAxes>;
   /** What the Gizmo does: a session's choice, never saved. */
   readonly gizmo: State<GizmoMode>;
-  /** What the focused cell of the Edit App's viewport renders. */
+  /** What the focused cell of the Edit App's viewport renders, and the Play App's viewport. */
   readonly viewMode: State<ViewMode>;
   /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
   readonly viewportLayout: State<ViewportLayout>;
   /** Whether the viewport shows the statistics of the App it shows. */
   readonly stats: State<boolean>;
-  /** The focused cell of the Edit App's viewport, once set up. */
+  /** The Viewport the viewport commands act on, once set up. */
   readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
   readonly console: {
     readonly entries: () => readonly unknown[];
@@ -354,9 +354,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     title: viewModeTitles[mode],
     keys: [`Alt+${i + 1}`],
     scope: ["viewport"],
-    // The Play App's View Mode is the Game's, or an agent's.
-    enabled: () => apps.shown() === "edit",
-    disabledReason: editOnly,
     checked: () => viewMode.get() === mode,
     radio: true,
     ...(mode === "normals" && { hint: (msg: Messages) => msg.viewport.viewModeNormalsHint }),
@@ -378,9 +375,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     title: presetTitles[preset],
     keys: [presetKeys[preset]],
     scope: ["viewport"],
-    // Only the Edit App has an editor camera.
-    enabled: () => apps.shown() === "edit",
-    disabledReason: editOnly,
     checked: () => focusedPreset() === preset,
     radio: true,
     run: () => {
@@ -409,7 +403,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
     title: splitTitles[split],
-    // Play shows the Game's one picture.
+    // During Play the viewport shows the Play App's one Viewport.
     enabled: () => apps.shown() === "edit",
     disabledReason: editOnly,
     checked: () => viewportLayout.get().split === split,
@@ -541,9 +535,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewFocusSelection,
       keys: ["F"],
       scope: ["viewport", "tree"],
-      // Only the Edit App has an editor camera.
-      enabled: () => selected() !== undefined && apps.shown() === "edit",
-      disabledReason: editOnly,
+      enabled: () => selected() !== undefined,
       run: () => ctx.viewport()?.focusSelection(),
     },
     {
@@ -551,9 +543,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewLocalAxes,
       keys: ["X"],
       scope: ["viewport"],
-      // Only the Edit App has a Gizmo.
-      enabled: () => apps.shown() === "edit",
-      disabledReason: editOnly,
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
