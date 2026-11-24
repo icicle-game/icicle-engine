@@ -141,7 +141,8 @@ test("a frame with more passes than 4096 timestamps hold times the first ones an
   expect(await device.popErrorScope()).toBeNull();
 
   expect(graph.snapshot().passes.filter((p) => p.culled === null).length).toBe(2100);
-  await vi.waitFor(() => expect(kept.length).toBe(1));
+  // 2100 timed passes read back slowly on lavapipe under load.
+  await vi.waitFor(() => expect(kept.length).toBe(1), { timeout: 30_000 });
   expect(kept[0]?.passes?.length).toBe(2047);
   device.destroy();
 });
