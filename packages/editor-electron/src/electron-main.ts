@@ -148,6 +148,8 @@ void app.whenReady().then(() => {
     minWidth: 960,
     minHeight: 600,
     title: "icicle editor",
+    // Linux shows it on the window and in the taskbar; Windows takes the exe's own.
+    icon: fileURLToPath(new URL("../assets/icon.png", import.meta.url)),
     webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
   });
   const { webContents } = window;
