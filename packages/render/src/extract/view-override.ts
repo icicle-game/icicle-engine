@@ -24,11 +24,19 @@ import {
   world,
 } from "@icicle-engine/core";
 import { fromAffine, invert } from "../forward-plus/view-math.ts";
-import { Camera, type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
+import { type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
 import { type ViewMode, viewModeOf, viewModes } from "./view-mode.ts";
-import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf, windowsOf } from "./views.ts";
+import {
+  knownWindow,
+  RenderViews,
+  RenderViewsPlugin,
+  viewsOf,
+  windowCamera,
+  windowParam,
+  windowsOf,
+} from "./views.ts";
 
 /** A View Override: where the overridden View looks from and how it projects. */
 export interface ViewOverride {
@@ -269,8 +277,7 @@ const setViewOverride: InspectionMethod<
     "Sets or, with null, clears a Window's View Override, the `main` Window's by default: one View's pose and projection, the Window's lowest-order View's unless `camera` names a Camera, which only the `main` Window has. A Window without Cameras gets a View of its own for it. It applies to the last frame at once and to every later one, and changes neither the World nor any Camera.",
   effect: "control",
   params: schema.object({
-    /** The id of a Window `render.view_info` lists; `main` by default. */
-    window: schema.optional(schema.string()),
+    ...windowParam,
     override: schema.union(
       schema.object({
         camera: schema.optional(entityRef),
@@ -292,22 +299,10 @@ const setViewOverride: InspectionMethod<
     const views = viewsOf(app);
     const window = knownWindow(views, params.window ?? "main");
     const state = app.world.resource(ViewOverrideState) as ViewOverrideState;
-    let camera: Entity | undefined;
-    if (override?.camera !== undefined && window !== "main") {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        `Window "${window}" has no Cameras; only the main Window does.`,
-        { path: "override.camera" },
-      );
-    }
-    if (override?.camera !== undefined) {
-      camera = resolveEntity(app.world, override.camera, "override.camera");
-      if (app.world.get(camera, Camera) === undefined) {
-        throw new IcicleError("icicle.invalid_params", `Entity ${camera} has no Camera.`, {
-          path: "override.camera",
-        });
-      }
-    }
+    const camera =
+      override?.camera === undefined
+        ? undefined
+        : windowCamera(app.world, window, override.camera, "override.camera");
     if (override && !(override.projection.far > override.projection.near)) {
       throw new IcicleError("icicle.invalid_params", "Invalid params: far must exceed near.", {
         path: "override.projection.far",

@@ -2,11 +2,11 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { m } from "./i18n/i18n.ts";
+import { renderHidingOf } from "./render-hiding.ts";
 import type { State } from "./state.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button } from "./ui/button.tsx";
 import type { UndoConflict } from "./undo-stack.ts";
-import { viewHidingOf } from "./view-hiding.ts";
 
 const conflictText = (c: UndoConflict) => ("error" in c ? c.error : m().shell.undoConflict(c));
 
@@ -31,7 +31,7 @@ export async function replace(
   await preview?.clear();
   await load();
   undo.clear();
-  viewHidingOf(undo).showAll();
+  renderHidingOf(undo).showAll();
 }
 
 /** The Edit App's Scene file by name, and whether it has changes not saved yet. */

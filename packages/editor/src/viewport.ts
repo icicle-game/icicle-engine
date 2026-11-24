@@ -28,7 +28,7 @@ import {
   translateGizmo,
 } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { viewHidingOf } from "./view-hiding.ts";
+import { renderHidingOf } from "./render-hiding.ts";
 
 /** A View as `render.view_info` gives it: on a Window, or none for an image's. */
 type View = ViewInfo & { readonly window: string | null; readonly override: boolean };
@@ -116,14 +116,14 @@ export function showSelection(session: Session): void {
     },
     error,
   });
-  const hiding = viewHidingOf(undo);
+  const hiding = renderHidingOf(undo);
   let hidden = "";
-  createEffect(() => hiding.payload(tree.entities()), {
-    effect: (payload) => {
-      const sent = JSON.stringify(payload);
+  createEffect(() => hiding.setHiddenParams(tree.entities()), {
+    effect: (params) => {
+      const sent = JSON.stringify(params);
       if (sent === hidden) return;
       hidden = sent;
-      client.call("render.set_hidden", payload).catch((e) => {
+      client.call("render.set_hidden", params).catch((e) => {
         // An Entity despawned before the tree heard of it: the tree's change sends again.
         if (!(e instanceof IcicleError && e.kind === "icicle.no_entity")) report(e);
       });

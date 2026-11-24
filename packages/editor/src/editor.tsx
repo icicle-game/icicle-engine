@@ -14,6 +14,7 @@ import {
   onCleanup,
   runWithOwner,
   Show,
+  untrack,
 } from "solid-js";
 import { appSessions, type Connect, type Session } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
@@ -21,18 +22,19 @@ import { CommandPalette } from "./command-palette.tsx";
 import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
+import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap } from "./keymap.ts";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
+import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
-import { viewHidingOf } from "./view-hiding.ts";
 import {
   controlViewport,
   fitWindow,
@@ -332,7 +334,7 @@ export function startEditor(
             apps.addWindow(cellWindow(i)).then(
               () => added[i]?.set(session),
               (e) => {
-                // A rebuild under way: its new Session adds the Window again.
+                // A rebuild still under way after the retries: its new Session adds the Window.
                 if (!(e instanceof IcicleError && e.kind === "icicle.bad_state")) report(e);
               },
             );
@@ -355,12 +357,15 @@ export function startEditor(
         const canvas = cells.canvasOf(i);
         if (!canvas) return;
         const window = cellWindow(i);
-        // A new cell starts where the first one looks from, through its own preset.
-        const carried = cells.controls[i]?.camera() ?? cells.controls[0]?.looking();
+        const preset = () => cells.layout.get().presets[i] ?? "perspective";
+        // A new cell starts at the first one's pivot, through its own preset.
+        const first = cells.controls[0]?.looking();
+        const carried =
+          cells.controls[i]?.camera() ?? (first && presetCamera(first, untrack(preset)));
         const control = controlViewport(session, canvas, {
           window,
           axes: axes.get,
-          preset: () => cells.layout.get().presets[i] ?? "perspective",
+          preset,
           viewMode: () => cells.viewModes[i]?.get() ?? "lit",
           carried,
           perspective: cells.controls[i]?.perspective(),
@@ -436,7 +441,7 @@ export function startEditor(
             <TreePanel
               session={s}
               ui={ui}
-              hiding={s === edit() ? viewHidingOf(s.undo) : undefined}
+              hiding={s === edit() ? renderHidingOf(s.undo) : undefined}
             />
           )}
         </Show>

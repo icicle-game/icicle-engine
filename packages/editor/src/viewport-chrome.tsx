@@ -309,6 +309,7 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
       <CommandButton ui={props.ui} id="view.focusSelection">
         <Crosshair />
       </CommandButton>
+      <span class="icicle-header-spacer" />
       <LayoutMenu ui={props.ui} />
       <CameraMenu ui={props.ui} />
       <ViewModeMenu ui={props.ui} />

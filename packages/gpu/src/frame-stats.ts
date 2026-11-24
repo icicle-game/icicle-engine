@@ -1,20 +1,20 @@
 import type { GpuSession } from "./gpu-session.ts";
 
-/** Frame Stats: the window frames of the last second, measured on the machine, so never in a World Hash. */
+/** Frame Stats: the Window frames of the last second, measured on the machine, so never in a World Hash. */
 export interface FrameStats {
   /** Milliseconds the rates and the mean cover: the last second, or less right after the GPU Session started. */
-  windowMs: number;
+  sampleMs: number;
   /** Frames whose GPU work completed per second, by onSubmittedWorkDone; not when the compositor shows them. */
   completedFps: number;
-  /** Real-time Driver frames per second, stepped or held back; absent when none came in the window. */
+  /** Real-time Driver frames per second, stepped or held back; absent when none came in the sample. */
   requestedFps?: number;
   /** Frames submitted whose GPU work has not completed. */
   inFlight: number;
-  /** Mean GPU time of the frames timed in the window, in ms, from the frame's first command to its last. */
+  /** Mean GPU time of the frames timed in the sample, in ms, from the frame's first command to its last. */
   gpuFrameMs?: number;
   /** How many frames gpuFrameMs averages. */
   gpuSamples: number;
-  /** Present exactly when gpuFrameMs is absent: the device lacks timestamp-query, or no frame in the window was timed. */
+  /** Present exactly when gpuFrameMs is absent: the device lacks timestamp-query, or no frame in the sample was timed. */
   gpuUnavailable?: "unsupported" | "no_samples";
 }
 
@@ -34,7 +34,7 @@ export interface FrameStatsCollector extends FrameTiming {
   read(): FrameStats;
 }
 
-const windowMs = 1000;
+const sampleMs = 1000;
 const slotCount = 3;
 // resolveQuerySet writes only at multiples of 256 bytes.
 const slotBytes = 256;
@@ -61,12 +61,12 @@ export function createFrameStats(session: GpuSession, now: () => number): FrameS
   let current: Slot | undefined;
 
   const prune = (at: number) => {
-    completions = completions.filter((t) => t > at - windowMs);
-    requests = requests.filter((t) => t > at - windowMs);
-    samples = samples.filter((s) => s.at > at - windowMs);
+    completions = completions.filter((t) => t > at - sampleMs);
+    requests = requests.filter((t) => t > at - sampleMs);
+    samples = samples.filter((s) => s.at > at - sampleMs);
   };
-  // A frame stuck past the window stops counting, so a lost frame is not in flight for good.
-  const inFlight = (at: number) => [...pending].filter((f) => at - f.at <= windowMs).length;
+  // A frame stuck past the sample stops counting, so a lost frame is not in flight for good.
+  const inFlight = (at: number) => [...pending].filter((f) => at - f.at <= sampleMs).length;
 
   return {
     begin(encoder) {
@@ -139,7 +139,7 @@ export function createFrameStats(session: GpuSession, now: () => number): FrameS
           slot.busy = false;
           const ms = Number(end - begin) / 1e6;
           // Timestamps may reset or jump; a quantized short frame reads 0, which stays.
-          if (end < begin || ms > windowMs) return;
+          if (end < begin || ms > sampleMs) return;
           const at = now();
           samples.push({ at, ms });
           prune(at);
@@ -158,10 +158,10 @@ export function createFrameStats(session: GpuSession, now: () => number): FrameS
     read() {
       const at = now();
       prune(at);
-      const span = Math.min(windowMs, at - started);
+      const span = Math.min(sampleMs, at - started);
       const rate = (n: number) => (span > 0 ? (n * 1000) / span : 0);
       const stats: FrameStats = {
-        windowMs: span,
+        sampleMs: span,
         completedFps: rate(completions.length),
         inFlight: inFlight(at),
         gpuSamples: samples.length,

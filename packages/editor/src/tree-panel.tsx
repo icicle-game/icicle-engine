@@ -13,10 +13,17 @@ import {
 import type { Session } from "./app-sessions.ts";
 import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
 import { type EntityKind, entityKinds, kindOf } from "./entity-kind.ts";
-import { entityName, entityRef, runtimeHidden, type TreeEntity } from "./entity-tree.ts";
+import {
+  entityName,
+  entityRef,
+  runtimeHidden,
+  selfAndAncestors,
+  type TreeEntity,
+} from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import type { RenderHiding } from "./render-hiding.ts";
 import { keptWith, type State, state } from "./state.ts";
 import {
   Bone,
@@ -41,7 +48,6 @@ import { matches, parseFilter, toggleWord } from "./tree-filter.ts";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
 import type { UndoStack } from "./undo-stack.ts";
-import type { ViewHiding } from "./view-hiding.ts";
 import "./tree-panel.css";
 
 /** How a row shows each kind of Entity: its icon and its name. */
@@ -87,7 +93,7 @@ const viewOf = keptWith<UndoStack, View>(() => ({
 export function TreePanel(props: {
   session: Session;
   ui: CommandUi;
-  hiding?: ViewHiding | undefined;
+  hiding?: RenderHiding | undefined;
 }): JSX.Element {
   const { undo, tree, inspect, report } = props.session;
   const view = viewOf(undo);
@@ -111,9 +117,9 @@ export function TreePanel(props: {
     const kept = new Set<number>();
     for (const e of entities.values()) {
       if (!matches(f, { name: entityName(e), components: e.components })) continue;
-      for (let at: TreeEntity | undefined = e; at && !kept.has(at.entity); ) {
+      for (const at of selfAndAncestors(e, entities)) {
+        if (kept.has(at.entity)) break;
         kept.add(at.entity);
-        at = at.parent === undefined ? undefined : entities.get(at.parent);
       }
     }
     return kept;
@@ -299,21 +305,21 @@ export function TreePanel(props: {
           </span>
           <Show when={props.hiding}>
             {(hiding) => {
-              const how = () => hiding().how(e(), tree.entities());
+              const by = () => hiding().hiddenBy(e(), tree.entities());
               return (
                 <button
                   type="button"
                   class="icicle-tree-eye"
                   tabindex={-1}
-                  data-hidden={how()}
-                  aria-label={how() === "self" ? m().tree.showInViewport : m().tree.hideInViewport}
+                  data-hidden={by()}
+                  aria-label={by() === "self" ? m().tree.showInViewport : m().tree.hideInViewport}
                   onClick={(event) => {
                     // The row's click would select it.
                     event.stopPropagation();
                     hiding().toggle(entityRef(e()));
                   }}
                 >
-                  {how() ? <EyeOff /> : <Eye />}
+                  {by() ? <EyeOff /> : <Eye />}
                 </button>
               );
             }}

@@ -68,14 +68,14 @@ test("completed frames per second cover the last second, or the time since colle
   frame();
   frame();
   frame();
-  expect(stats.read()).toMatchObject({ windowMs: 0, completedFps: 0, inFlight: 3 });
+  expect(stats.read()).toMatchObject({ sampleMs: 0, completedFps: 0, inFlight: 3 });
   clock.ms = 500;
   await complete();
-  expect(stats.read()).toMatchObject({ windowMs: 500, completedFps: 6, inFlight: 0 });
+  expect(stats.read()).toMatchObject({ sampleMs: 500, completedFps: 6, inFlight: 0 });
   clock.ms = 1400;
-  expect(stats.read()).toMatchObject({ windowMs: 1000, completedFps: 3 });
+  expect(stats.read()).toMatchObject({ sampleMs: 1000, completedFps: 3 });
   clock.ms = 1600;
-  expect(stats.read()).toMatchObject({ windowMs: 1000, completedFps: 0 });
+  expect(stats.read()).toMatchObject({ sampleMs: 1000, completedFps: 0 });
 });
 
 test("a frame not done after a second stops counting as in flight, and counts as completed once done", async () => {
@@ -103,7 +103,7 @@ test("a frame is timed only while one of three slots is free; the mean keeps 0 a
   expect(maps.length).toBe(1);
   await settle([1e6, 2e6]);
   expect(stats.read()).toEqual({
-    windowMs: 0,
+    sampleMs: 0,
     completedFps: 0,
     inFlight: 7,
     gpuFrameMs: 1,
@@ -128,7 +128,7 @@ test("without timestamp-query no frame is timed and the GPU time says why; with 
   expect(unsupported.passes).toEqual([]);
   expect(unsupported.maps).toEqual([]);
   expect(unsupported.stats.read()).toEqual({
-    windowMs: 0,
+    sampleMs: 0,
     completedFps: 0,
     inFlight: 1,
     gpuSamples: 0,

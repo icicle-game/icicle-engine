@@ -2,6 +2,7 @@ import {
   type Changes,
   createInspectionClient,
   type HostApp,
+  IcicleError,
   type InspectionClient,
   type InspectionMethods,
   type JsonObject,
@@ -78,7 +79,10 @@ export interface AppSessions {
   stop(): Promise<void>;
   /** Pauses the Play App's Driver, resumes it, or steps the paused App once. */
   control(method: "app.pause" | "app.resume" | "app.step"): Promise<void>;
-  /** Gives the Edit App a Window on a canvas of the page, if it has none by that id. */
+  /**
+   * Gives the Edit App a Window on a canvas of the page, if it has none by that id; while the App
+   * or its render side rebuilds, as after a GPU device loss, it tries again for up to 10 s.
+   */
   addWindow(window: string): Promise<void>;
 }
 
@@ -344,7 +348,14 @@ export function appSessions(
       await clientOf("play").call(method, {});
     },
     async addWindow(window) {
-      await host.call("host.add_window", { appId: "edit", window });
+      for (let tries = 1; ; tries++) {
+        try {
+          return void (await host.call("host.add_window", { appId: "edit", window }));
+        } catch (e) {
+          if (!(e instanceof IcicleError && e.kind === "icicle.bad_state") || tries === 40) throw e;
+          await after(250, undefined);
+        }
+      }
     },
   };
 }

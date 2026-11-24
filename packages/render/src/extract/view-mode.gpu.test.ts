@@ -48,9 +48,9 @@ test("render.set_view_mode changes the View's mode and the frame's passes but no
   expect(await passes("lighting")).toEqual(lit);
   const normals = await passes("normals");
   const view = lit.passes[0]?.[1]?.split("/")[0];
-  expect(normals.passes.filter(([feature]) => feature === "icicle.debug_view")).toEqual([
-    ["icicle.debug_view", `${view}/debugViewParams`],
-    ["icicle.debug_view", `${view}/debugView`],
+  expect(normals.passes.filter(([feature]) => feature === "icicle.view_mode")).toEqual([
+    ["icicle.view_mode", `${view}/viewModeParams`],
+    ["icicle.view_mode", `${view}/viewMode`],
   ]);
   expect(normals.hash).not.toBe(lit.hash);
   // Wireframe draws its edges before the Hull Outline, which it leaves out; Lit Wireframe keeps it.

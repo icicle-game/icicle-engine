@@ -13,9 +13,9 @@ import {
   splitTo,
   type ViewportLayout,
 } from "./layout.ts";
+import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
-import { viewHidingOf } from "./view-hiding.ts";
 import { type GizmoAxes, type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
@@ -241,7 +241,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   /** The Edit App's viewport hiding, while the Edit App is shown: Play shows the Game as it is. */
   const hiding = () => {
     const s = apps.edit();
-    return apps.shown() === "edit" && s ? viewHidingOf(s.undo) : undefined;
+    return apps.shown() === "edit" && s ? renderHidingOf(s.undo) : undefined;
   };
   const selectedRef = () => {
     const s = selected();
