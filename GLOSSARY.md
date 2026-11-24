@@ -288,6 +288,10 @@ _Avoid_: Visibility（那是状态）, Solo/Isolate（那是 Editor 对它的一
 调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
 _Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
 
+**Ground Grid**:
+按 Window 设置、画在某个世界平面上的参考网格，属于渲染侧状态，不属于 World。
+_Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw
+
 ### 编辑器
 
 **Editor**:

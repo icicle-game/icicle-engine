@@ -54,6 +54,7 @@ import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
+import { gridFeature, setGrid } from "./grid.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
@@ -982,7 +983,7 @@ const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspe
 const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> = inspectionMethod({
   id: "render.remove_window",
   summary:
-    "Removes a Window that render.add_window added, with its View Override and View Mode; the main Window stays. The World is unchanged.",
+    "Removes a Window that render.add_window added, with its View Override, View Mode and ground grid; the main Window stays. The World is unchanged.",
   effect: "control",
   params: schema.object({ window: schema.string() }),
   result: schema.object({}),
@@ -1000,6 +1001,7 @@ const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> =
     viewOverrides(app.world).delete(id);
     forgetWindowMode(app.world, id);
     const views = viewsOf(app);
+    views.grids?.delete(id);
     views.views = views.views.filter((v) => v.window !== id);
     return {};
   },
@@ -1123,6 +1125,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(RenderFeatureKind, outline.feature)
       .add(InspectionMethodKind, outline.method)
       .add(RenderFeatureKind, viewModeFeature)
+      .add(RenderFeatureKind, gridFeature)
+      .add(InspectionMethodKind, setGrid)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)

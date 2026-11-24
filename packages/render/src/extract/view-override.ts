@@ -25,6 +25,7 @@ import {
 } from "@icicle-engine/core";
 import { fromAffine, invert } from "../forward-plus/view-math.ts";
 import { type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
+import { type GridSettings, gridSchema } from "./grid.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
 import { type ViewMode, viewModeOf, viewModes } from "./view-mode.ts";
@@ -203,6 +204,8 @@ export interface WindowInfo {
   readonly enabled: boolean;
   /** Whether it presents to a canvas rather than a texture of its own. */
   readonly presented: boolean;
+  /** As `render.set_grid` last left it, its defaults filled in. */
+  readonly grid: GridSettings | null;
 }
 
 type ViewInfoResult = { views: ViewInfo[]; windows: WindowInfo[] };
@@ -210,7 +213,7 @@ type ViewInfoResult = { views: ViewInfo[]; windows: WindowInfo[] };
 const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspectionMethod({
   id: "render.view_info",
   summary:
-    "Every View of the last completed Step's frame in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode; and every Window, enabled or not, with its size and whether it presents to a canvas.",
+    "Every View of the last completed Step's frame in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode; and every Window, enabled or not, with its size, whether it presents to a canvas, and its ground grid.",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
@@ -235,6 +238,7 @@ const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspect
         size: numbers,
         enabled: schema.boolean(),
         presented: schema.boolean(),
+        grid: gridSchema,
       }),
     ),
   }),
@@ -261,6 +265,7 @@ const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspect
         size: [size.width, size.height],
         enabled,
         presented: presented !== undefined,
+        grid: rendered.grids?.get(id) ?? null,
       })),
     };
   },
