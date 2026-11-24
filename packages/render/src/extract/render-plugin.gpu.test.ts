@@ -104,7 +104,7 @@ interface Image {
   readonly data: Uint8Array;
 }
 
-async function start() {
+async function start(clock?: Host["now"]) {
   ids.clear();
   const written = new Map<string, Image>();
   const host: Host = {
@@ -116,6 +116,7 @@ async function start() {
     async writeImage(path, image) {
       written.set(path, image);
     },
+    ...(clock && { now: clock }),
   };
   const app = createApp({
     plugins: [InspectionPlugin, Game],
@@ -463,6 +464,63 @@ test("render.set_enabled false stops rendering: Steps submit no GPU work, icicle
   expect(shot).toMatchObject({ frame, likelyBlank: false });
   const lit = [Math.round((frame / 10) * 255), 128, 0, 255];
   expect([...(written.get("out/again.png")?.data ?? [])].slice(0, 4)).toEqual(lit);
+  await app.dispose();
+});
+
+test("render.frame_stats counts the frames Steps completed and times them on the GPU; screenshots and picks add none; the World is unchanged", async () => {
+  let ms = 0;
+  const { app, client } = await start(() => ms);
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  for (let i = 0; i < 3; i++) app.step(1 / 60);
+  const hash = worldHash(app.world).hash;
+  ms = 500;
+  await vi.waitFor(async () =>
+    expect(await client.call("render.frame_stats")).toMatchObject({
+      windowMs: 500,
+      completedFps: 6,
+      inFlight: 0,
+      gpuSamples: 3,
+    }),
+  );
+  const stats = await client.call("render.frame_stats");
+  expect(stats.gpuFrameMs).toBeGreaterThanOrEqual(0);
+  expect(stats.gpuUnavailable).toBeUndefined();
+
+  await client.call("render.screenshot", {});
+  await client.call("render.pick", { x: 0, y: 0 });
+  await app.world.resource(Renderer)?.session.device.queue.onSubmittedWorkDone();
+  await new Promise((r) => setTimeout(r, 10));
+  expect(await client.call("render.frame_stats")).toEqual(stats);
+  expect(worldHash(app.world).hash).toBe(hash);
+  await app.dispose();
+});
+
+test("icicle.render.draws counts the draws of the last Step's frame, as its Graph Snapshot does", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  await client.call("render.pick", { x: 0, y: 0 });
+  const { counters } = await client.call("perf.read", { names: ["icicle.render.draws"] });
+  const { passes } = await client.call("render.graph_snapshot");
+  expect(counters["icicle.render.draws"]).toBe(2);
+  expect(passes.reduce((n, p) => n + p.draws, 0)).toBe(2);
+  await app.dispose();
+});
+
+test("while rendering is disabled render.frame_stats answers with no frames rather than failing", async () => {
+  let ms = 0;
+  const { app, client } = await start(() => ms);
+  await client.call("render.set_enabled", { enabled: false });
+  app.step(1 / 60);
+  ms = 500;
+  expect(await client.call("render.frame_stats")).toEqual({
+    windowMs: 500,
+    completedFps: 0,
+    inFlight: 0,
+    gpuSamples: 0,
+    gpuUnavailable: "no_samples",
+  });
   await app.dispose();
 });
 
