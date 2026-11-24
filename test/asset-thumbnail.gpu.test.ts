@@ -509,6 +509,56 @@ test.each(["Sprite", "MeshRenderer"])(
   },
 );
 
+test("a Scene Thumbnail places a Sprite under a deep Hierarchy in any Scene Entity order", async () => {
+  const { app, client } = await start({ path2dOnly: true });
+  const depth = 12_000;
+  const sprite = { size: [1, 1], color: [1, 0, 0, 1] };
+  const marker = {
+    id: "Marker",
+    components: { "icicle.Sprite": { ...sprite, color: [0, 0, 1, 1] } },
+  };
+  const chain = Array.from({ length: depth }, (_, i): Scene["entities"][number] => ({
+    id: `Parent${i}`,
+    components:
+      i + 1 === depth
+        ? { "icicle.Transform": { translation: [2, 0, 0] } }
+        : { "icicle.Transform": {}, "icicle.ChildOf": { parent: `Parent${i + 1}` } },
+  }));
+  try {
+    const store = app.world.resource(AssetsResource) as AssetStore;
+    await store.write(
+      "deep.scene.json",
+      sceneFile(
+        marker,
+        {
+          id: "Draw",
+          components: { "icicle.Sprite": sprite, "icicle.ChildOf": { parent: "Parent0" } },
+        },
+        ...chain,
+      ),
+    );
+    await store.write(
+      "flat.scene.json",
+      sceneFile(marker, {
+        id: "Draw",
+        components: { "icicle.Sprite": sprite, "icicle.Transform": { translation: [2, 0, 0] } },
+      }),
+    );
+    const flat = "icicle.scene:flat.scene.json";
+    const deep = "icicle.scene:deep.scene.json";
+    app.assets.load(flat);
+    app.assets.load(deep);
+    await app.assets.settled();
+    app.step(0);
+    const hash = worldHash(app.world).hash;
+    const thumbnail = (ref: string) => client.call("render.thumbnail", { ref, size: 64 });
+    expect((await thumbnail(deep)).pixelHash).toBe((await thumbnail(flat)).pixelHash);
+    expect(worldHash(app.world).hash).toBe(hash);
+  } finally {
+    await app.dispose();
+  }
+});
+
 test("a Sprite Scene Thumbnail uses the Scene's Sort Keys and frames Sprites with area", async () => {
   const { app, client, written } = await start({ path2dOnly: true });
   try {
