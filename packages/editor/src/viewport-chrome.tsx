@@ -1,16 +1,18 @@
 /**
  * What the viewport shows over and around the App's canvas: the Play badge, the opening, failed
- * and gone messages, the shown App's last error, and the actions in the viewport's header.
+ * and gone messages, the shown App's last error and statistics, and the actions in the viewport's
+ * header.
  */
 import "./viewport-chrome.css";
 import type { JSX } from "@solidjs/web";
 import { createSignal, Match, Show, Switch } from "solid-js";
-import { m } from "./i18n/i18n.ts";
+import { fmt, m } from "./i18n/i18n.ts";
 import { CommandButton, type CommandUi } from "./menu.tsx";
-import { Axis3d, Crosshair, Pause, Play, X } from "./theme/icons.ts";
+import { Axis3d, Crosshair, Gauge, Pause, Play, X } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button, IconButton } from "./ui/button.tsx";
 import type { ViewportState } from "./viewport-state.ts";
+import type { ViewportStats } from "./viewport-stats.ts";
 
 /** Lines of an error shown before it must be expanded. */
 const clampLines = 2;
@@ -57,10 +59,69 @@ function ErrorBanner(props: {
   );
 }
 
+/** Below this share of the Driver's requested rate, the GPU is what holds frames back. */
+const behind = 0.9;
+
+const ms = (value: number) =>
+  fmt().unit(value, "millisecond", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+/** A statistic's value, formatted by Intl for the locale: data, not a message. */
+function Stat(props: { value: number | undefined; format: (value: number) => string }) {
+  return (
+    <dd>
+      <Show when={props.value !== undefined} fallback={m().viewport.stats.unavailable}>
+        <span translate="no">{props.format(props.value as number)}</span>
+      </Show>
+    </dd>
+  );
+}
+
+/** The shown App's frame rate, GPU and CPU time, draws and Entities, in the viewport's corner. */
+function StatsView(props: { stats: ViewportStats }): JSX.Element {
+  const number = (value: number) => fmt().number(value);
+  const requested = () => {
+    const { fps, requestedFps } = props.stats;
+    return fps !== undefined && requestedFps !== undefined && fps < behind * requestedFps
+      ? requestedFps
+      : undefined;
+  };
+  // Not a live region: it changes twice a second.
+  return (
+    <dl class="icicle-viewport-stats" aria-label={m().viewport.stats.title}>
+      <dt>{m().viewport.stats.fps}</dt>
+      <dd>
+        <Show when={props.stats.fps !== undefined} fallback={m().viewport.stats.unavailable}>
+          <span translate="no">{number(Math.round(props.stats.fps as number))}</span>
+        </Show>
+        <Show when={requested()}>
+          {(fps) => (
+            <>
+              {" "}
+              <span class="icicle-viewport-stats-muted">
+                {m().viewport.stats.requested({ fps: number(Math.round(fps())) })}
+              </span>
+            </>
+          )}
+        </Show>
+      </dd>
+      <dt>{m().viewport.stats.gpu}</dt>
+      <Stat value={props.stats.gpuMs} format={ms} />
+      <dt>{m().viewport.stats.cpu}</dt>
+      <Stat value={props.stats.cpuMs} format={ms} />
+      <dt>{m().viewport.stats.draws}</dt>
+      <Stat value={props.stats.draws} format={number} />
+      <dt>{m().viewport.stats.entities}</dt>
+      <Stat value={props.stats.entities} format={number} />
+    </dl>
+  );
+}
+
 /** Lies over the canvas and takes no pointer events but its buttons', so the canvas gets them. */
 export function ViewportOverlay(props: {
   state: ViewportState;
   error: { readonly appId: string; readonly message: string } | undefined;
+  /** The shown App's statistics while they are on; none hides them. */
+  stats?: ViewportStats | undefined;
   onShowConsole: () => void;
 }): JSX.Element {
   const [dismissed, setDismissed] = createSignal<string>();
@@ -94,6 +155,7 @@ export function ViewportOverlay(props: {
           <p class="icicle-viewport-message">{m().viewport.gone}</p>
         </Match>
       </Switch>
+      <Show when={props.stats}>{(stats) => <StatsView stats={stats()} />}</Show>
       <Show when={props.error && key() !== dismissed() && props.error}>
         {(error) => (
           <ErrorBanner
@@ -108,7 +170,10 @@ export function ViewportOverlay(props: {
   );
 }
 
-/** The viewport's actions, in its Dock group's header while it is the group's active panel. */
+/**
+ * The viewport's actions, in its Dock group's header while it is the group's active panel: tools
+ * on the left, display options on the right, the statistics rightmost.
+ */
 export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
   return (
     <>
@@ -117,6 +182,9 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
       </CommandButton>
       <CommandButton ui={props.ui} id="view.focusSelection">
         <Crosshair />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="view.stats">
+        <Gauge />
       </CommandButton>
     </>
   );

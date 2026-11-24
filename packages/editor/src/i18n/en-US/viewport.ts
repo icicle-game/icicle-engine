@@ -10,4 +10,15 @@ export const viewport = {
   expand: "Expand",
   collapse: "Collapse",
   dismiss: "Dismiss",
+  stats: {
+    title: "Statistics",
+    fps: "FPS",
+    gpu: "GPU",
+    cpu: "CPU",
+    draws: "Draws",
+    entities: "Entities",
+    unavailable: "—",
+    /** After the frames completed per second, while the GPU falls behind the Driver's requests. */
+    requested: (p: { fps: string }): string => `/ ${p.fps}`,
+  },
 };
