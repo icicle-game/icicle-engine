@@ -1,5 +1,6 @@
 import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
 import { hash64 } from "./hash.ts";
+import { importCached } from "./import-cache.ts";
 import {
   claimedImporters,
   type Importer,
@@ -9,6 +10,7 @@ import {
   MaterialMapperKind,
 } from "./importer.ts";
 import { type Message, message } from "./message.ts";
+import type { HostFiles } from "./plugin.ts";
 import { defineKind, type Kind, type Registry } from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
 import { logger, resMut, type System, system, world, writeMessages } from "./system.ts";
@@ -50,6 +52,8 @@ export interface AssetKind<T = unknown> {
    * Scene cannot hold an anonymous Asset of this kind.
    */
   inline?(data: T, registry: Registry): JsonObject;
+  /** The layout version of its Baked Data, 0 by default; raise it when the layout changes, so imports are made anew. */
+  readonly bakedVersion?: number;
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
@@ -217,11 +221,13 @@ export interface AssetInfo {
   readonly subAssets?: string[];
   /** What the import lost or approximated; absent when nothing. */
   readonly warnings?: string[];
+  /** Whether its data came from the Import Cache instead of an import. */
+  readonly cached?: true;
 }
 
 type Imported = Pick<
   AssetInfo,
-  "importer" | "settings" | "dependencies" | "subAssets" | "warnings"
+  "importer" | "settings" | "dependencies" | "subAssets" | "warnings" | "cached"
 >;
 
 /** The App's Assets. Loads finish in the background but take effect only at the start of a Step. */
@@ -344,7 +350,14 @@ interface Request {
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
-export function createAssets(registry: Registry): AssetStore {
+export function createAssets(
+  registry: Registry,
+  host: {
+    /** The Host's files, which hold the Import Cache. */
+    readonly files?: HostFiles;
+    readonly warn?: (message: string) => void;
+  } = {},
+): AssetStore {
   const enabled = <T>(kind: Kind<T & { id: string }>) =>
     registry
       .entries(kind)
@@ -393,19 +406,32 @@ export function createAssets(registry: Registry): AssetStore {
     }
     return found;
   };
-  // shortcut: each Asset of a file imports the whole file again; share one import per file when sprite sheets get large.
+  const bakedVersion = (kind: string) => kinds.get(kind)?.bakedVersion ?? 0;
+  /** The imports under way, by Importer and source file; the Assets of one file share its import. */
+  const importing = new Map<string, ReturnType<typeof importCached>>();
+  const imported = (importer: Importer<unknown>, file: string) => {
+    const id = `${importer.id}\0${file}`;
+    let running = importing.get(id);
+    if (!running) {
+      running = importCached(file, {
+        importer,
+        read: readFile,
+        materialMappers,
+        bakedVersion,
+        ...(host.files && { files: host.files }),
+        warn: host.warn ?? (() => {}),
+      }).finally(() => importing.delete(id));
+      importing.set(id, running);
+    }
+    return running;
+  };
   const baked = async (entry: Entry): Promise<[Uint8Array, Imported]> => {
     const [file, name = ""] = entry.path.split("#") as [string, string?];
     if (file === "")
       throw new Error("An anonymous Asset has no source file; create gives it its data.");
     const importer = importerOf(entry.kind.id, file);
     if (!importer) return [await read(file), {}];
-    const result = await importAsset(
-      importer,
-      file,
-      (path) => read(assetPath(path)),
-      materialMappers,
-    );
+    const { result, cached } = await imported(importer, file);
     const data = result.assets[name];
     if (!data) throw new Error(`Importer "${importer.id}" made no Asset "${entry.path}".`);
     return [
@@ -416,6 +442,7 @@ export function createAssets(registry: Registry): AssetStore {
         dependencies: [...result.reads],
         subAssets: Object.keys(result.assets).filter((n) => n !== ""),
         ...(result.warnings.length > 0 && { warnings: [...result.warnings] }),
+        ...(cached && { cached: true as const }),
       },
     ];
   };
@@ -600,7 +627,7 @@ export function createAssets(registry: Registry): AssetStore {
       if (!importer) return undefined;
       const settings = await importSettings(importer, file, readFile).catch(() => undefined);
       try {
-        const result = await importAsset(importer, file, readFile, materialMappers);
+        const result = await importAsset(importer, file, readFile, materialMappers, bakedVersion);
         return { importer, settings, result };
       } catch (e) {
         return { importer, settings, error: e instanceof Error ? e.message : String(e) };

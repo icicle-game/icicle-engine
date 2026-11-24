@@ -1,4 +1,3 @@
-import { createHasher } from "./hash.ts";
 import type { JsonObject } from "./protocol-client.ts";
 import {
   AppBuildError,
@@ -105,7 +104,11 @@ export function claimedImporters(registry: Registry): Importer<unknown>[] {
 }
 
 export interface ImportResult {
-  /** Changes whenever the Importer's id or version, the Import Settings or any file read changes. */
+  /**
+   * The Import Key: changes whenever the Importer's id or version, the Import Settings, a Material
+   * Mapper's version, the Baked Data version of a kind it produces, or any file read changes. Empty
+   * where the Host lacks WebCrypto.
+   */
   readonly key: string;
   /** The Asset Paths read, in order. */
   readonly reads: readonly string[];
@@ -144,12 +147,42 @@ export async function importSettings<S>(
   return { ...importer.defaults, ...overrides } as S;
 }
 
+/** The SHA-256 of the bytes as 64 hex digits; undefined where the Host lacks WebCrypto, as off a secure context. */
+export async function sha256(bytes: Uint8Array): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return undefined;
+  const digest = new Uint8Array(await subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The Import Key of an import with these inputs, `files` being the files it read in order; undefined without WebCrypto. */
+export async function importKey(
+  importer: Importer<unknown>,
+  settings: unknown,
+  materialMappers: readonly MaterialMapper[],
+  bakedVersion: (kind: string) => number,
+  files: readonly (readonly [path: string, bytes: Uint8Array])[],
+): Promise<string | undefined> {
+  const hashes = await Promise.all(files.map(([, bytes]) => sha256(bytes)));
+  if (hashes.includes(undefined)) return undefined;
+  const lines = [
+    "icicle.importKey@1",
+    `${importer.id}@${importer.version}`,
+    JSON.stringify(settings),
+    ...materialMappers.map((m) => `${m.id}@${m.version}`),
+    ...importer.produces.map((kind) => `${kind}@${bakedVersion(kind)}`),
+    ...files.map(([path], i) => `${path} ${hashes[i]}`),
+  ];
+  return sha256(new TextEncoder().encode(lines.join("\n")));
+}
+
 /** Runs an Importer on one source file; loading and baking both import through this. */
 export async function importAsset<S>(
   importer: Importer<S>,
   path: string,
   read: (path: string) => Promise<Uint8Array>,
   materialMappers: readonly MaterialMapper[] = [],
+  bakedVersion: (kind: string) => number = () => 0,
 ): Promise<ImportResult> {
   const settings = await importSettings(importer, path, read);
   const problem = importer.settings.check(settings, "");
@@ -177,14 +210,13 @@ export async function importAsset<S>(
   };
   const assets = await importer.import(ctx);
 
-  const hasher = createHasher();
-  const text = (s: string) => hasher.bytes(new TextEncoder().encode(`${s}\n`));
-  text(`${importer.id}@${importer.version}`);
-  text(JSON.stringify(settings));
-  for (const m of materialMappers) text(`${m.id}@${m.version}`);
-  for (const [i, bytes] of (await Promise.all(files)).entries()) {
-    text(reads[i] as string);
-    hasher.bytes(bytes);
-  }
-  return { key: hasher.digest(), reads, settings, assets, warnings };
+  const inputs = (await Promise.all(files)).map((bytes, i) => [reads[i] as string, bytes] as const);
+  const key = await importKey(
+    importer as Importer<unknown>,
+    settings,
+    materialMappers,
+    bakedVersion,
+    inputs,
+  );
+  return { key: key ?? "", reads, settings, assets, warnings };
 }

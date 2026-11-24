@@ -163,6 +163,8 @@ test("the import key changes with the Importer version, the Import Settings and 
   const run = (importer = withDep) => importAsset(importer, "a.txt", source.read);
   const first = await run();
   expect(first.reads).toEqual(["a.txt", "b.txt"]);
+  // A SHA-256, in hex.
+  expect(first.key).toMatch(/^[0-9a-f]{64}$/);
   expect((await run()).key).toBe(first.key);
 
   expect((await run({ ...withDep, version: 2 })).key).not.toBe(first.key);
