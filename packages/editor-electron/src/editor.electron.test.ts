@@ -1462,6 +1462,46 @@ test("Pause, then Step: one Step advances the Play App by one frame", async () =
   await untilStopped();
 });
 
+test("a Transform copied in the Play App's inspector goes through the system clipboard and pastes into the Edit World after Stop", async () => {
+  await relayCall(editRpc, "world.apply", {
+    ops: ["tuned", "untuned"].map((sceneId) => ({
+      op: "spawn",
+      components: { "icicle.Transform": {} },
+      sceneId,
+    })),
+  });
+  await ui.command("Run").click();
+  await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
+  await relayCall(playRpc, "world.apply", {
+    ops: [
+      {
+        op: "mutate",
+        entity: "tuned",
+        components: { "icicle.Transform": { translation: [4, 5, 6] } },
+      },
+    ],
+  });
+  await ui.select("tuned");
+  const transform = { component: "icicle.Transform" };
+  await ui.componentMenu("icicle.Transform", enUS.inspector.copyComponent(transform));
+  await expect
+    .poll(() => editor.evaluate(({ clipboard }) => clipboard.readText()))
+    .toContain('[components."icicle.Transform"]');
+
+  await ui.command("Stop").click();
+  await untilStopped();
+  await ui.select("untuned");
+  await ui.componentMenu("icicle.Transform", enUS.inspector.pasteComponentValues(transform));
+  await expect
+    .poll(async () => {
+      const { components } = (await relayCall(editRpc, "world.get_components", {
+        entity: "untuned",
+      })) as { components: Record<string, { translation: number[] }> };
+      return components["icicle.Transform"]?.translation;
+    })
+    .toEqual([4, 5, 6]);
+});
+
 test("the viewport's statistics show render.frame_stats of the App shown, through Play, and stop asking once off", async () => {
   /** The Apps the Editor has asked for Frame Stats, one entry per call. */
   const asked = () =>
