@@ -7,6 +7,7 @@ import {
   type Fields,
   type JsonValue,
 } from "./component.ts";
+import { ChildOf } from "./hierarchy.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import { MessageKind } from "./message.ts";
 import { restoreInvalidPreview } from "./pose-preview-state.ts";
@@ -199,6 +200,26 @@ function snapshot(w: WorldData, e: Entity): Map<AnyComponent, unknown> {
   return new Map(archetype.components.map((c) => [c, w.get(e, c as never)]));
 }
 
+/** The sibling after `e`, among its parent's children or the roots. */
+function nextOf(w: World, e: Entity): Entity | undefined {
+  const parent = w.get(e, ChildOf)?.parent;
+  const list = parent === undefined ? w.roots() : w.children(parent);
+  return list[list.indexOf(e) + 1];
+}
+
+/** The op that puts `e` back under `parent` (a root without one), just before `next` (last without one). */
+const backTo = (
+  to: (e: Entity) => EntityRef,
+  e: Entity,
+  parent: Entity | undefined,
+  next: Entity | undefined,
+): WorldOp => ({
+  op: "reparent",
+  entity: to(e),
+  parent: parent === undefined ? null : to(parent),
+  before: next === undefined ? null : to(next),
+});
+
 type Inverse = (base: number) => WorldOp[];
 
 /**
@@ -344,6 +365,8 @@ function applyOps(
         }
         const values = doomed.map((d) => snapshot(w, d));
         const info = describe(w, e);
+        const parent = w.get(e, ChildOf)?.parent;
+        const next = nextOf(w, e);
         // A field pointing at an Entity respawned later goes in after every spawn.
         const spawns = deferred((to) => {
           const ops: WorldOp[] = [];
@@ -365,7 +388,9 @@ function applyOps(
               inserts.push({ op: "insert", entity: to(doomed[n] as Entity), components: ahead });
             }
           }
-          return [...ops, ...inserts];
+          // A spawn goes last among its siblings, its old place only when it was last.
+          const place = next === undefined ? [] : [backTo(to, e, parent, next)];
+          return [...ops, ...inserts, ...place];
         });
         w.despawn(e);
         const inverse: Inverse = (base) => {
@@ -404,6 +429,41 @@ function applyOps(
           for (const [c, value] of inits) insert(e, c, value);
         });
       }
+      case "reparent": {
+        const e = target(op.entity, join(path, "entity"));
+        const parent = op.parent === null ? undefined : target(op.parent, join(path, "parent"));
+        for (let a = parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
+          if (a === e)
+            throw invalid(join(path, "parent"), "is the Entity itself or its descendant");
+        }
+        const before = op.before == null ? undefined : target(op.before, join(path, "before"));
+        if (before === e) throw invalid(join(path, "before"), "is the Entity itself");
+        if (before !== undefined && w.get(before, ChildOf)?.parent !== parent) {
+          throw invalid(
+            join(path, "before"),
+            parent === undefined ? "is not a root" : `is not a child of Entity ${parent}`,
+          );
+        }
+        const was = w.get(e, ChildOf)?.parent;
+        const next = nextOf(w, e);
+        if (parent !== was) {
+          if (parent === undefined) w.remove(e, ChildOf);
+          else insert(e, ChildOf, { parent });
+        }
+        w.reorder(e, before);
+        const moved = parent !== was || nextOf(w, e) !== next;
+        const inverse = deferred((to) =>
+          moved
+            ? [
+                {
+                  ...backTo(to, e, was, next),
+                  expect: { [ChildOf.id]: parent === undefined ? null : { parent: to(parent) } },
+                },
+              ]
+            : [],
+        );
+        return [describe(w, e), inverse];
+      }
       case "set_resource": {
         const r = resourceNamed(w, op.resource, join(path, "resource"));
         const was = w.resource(r as never);
@@ -438,8 +498,12 @@ function applyOps(
    */
   const change = (e: Entity, write: () => void): [EntityInfo, Inverse] => {
     const before = snapshot(w, e);
+    const parent = w.get(e, ChildOf)?.parent;
+    const next = nextOf(w, e);
     write();
     const after = snapshot(w, e);
+    // Restoring ChildOf puts it last among its old siblings, its old place only when it was last.
+    const moved = w.get(e, ChildOf)?.parent !== parent && next !== undefined;
     const gained = [...after.keys()].filter((c) => !before.has(c));
     const inverse = deferred((to) => {
       const now = (c: AnyComponent) => (after.has(c) ? encode(w, c, after.get(c), to) : null);
@@ -465,6 +529,7 @@ function applyOps(
           ...(ops.length === 0 && { expect }),
         });
       }
+      if (moved) ops.push(backTo(to, e, parent, next));
       return ops;
     });
     return [describe(w, e), inverse];
@@ -517,6 +582,13 @@ const opShapes = {
   insert: { entity: entityRef, components: values, expect: schema.optional(values) },
   remove: { entity: entityRef, components: names, expect: schema.optional(values) },
   mutate: { entity: entityRef, components: values, expect: schema.optional(values) },
+  reparent: {
+    entity: entityRef,
+    parent: schema.union(entityRef, schema.literal(null)),
+    before: schema.optional(schema.union(entityRef, schema.literal(null))),
+    keepWorldTransform: schema.optional(schema.boolean()),
+    expect: schema.optional(values),
+  },
   set_resource: { resource: schema.string(), value: json, expect: schema.optional(json) },
 } as const;
 type OpName = keyof typeof opShapes;
@@ -619,7 +691,7 @@ const worldSpawnEntity = single(
 /**
  * The ops that copy an Entity and its subtree. Entity fields that point into the subtree point at
  * the copies; a field pointing at a copy spawned later goes in after every spawn. A copy with a
- * Scene Id gets `<id without -n>-<lowest free n>`.
+ * Scene Id gets `<id without -n>-<lowest free n>`. The copy goes right after the original.
  */
 function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
   // Breadth first, so each parent spawns before its children; a Scene Instance spawns its own.
@@ -659,13 +731,19 @@ function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
     if (Object.keys(ahead).length > 0)
       inserts.push({ op: "insert", entity: `~${i}`, components: ahead });
   });
-  return [...spawns, ...inserts];
+  const place: WorldOp = {
+    op: "reparent",
+    entity: "~0",
+    parent: w.get(root, ChildOf)?.parent ?? null,
+    before: nextOf(w, root) ?? null,
+  };
+  return [...spawns, ...inserts, place];
 }
 
 const worldDuplicate: InspectionMethod<Params<"world.duplicate">, Result<"world.duplicate">> = {
   id: "world.duplicate",
   summary:
-    "Copies an Entity and its subtree under the same parent and returns the copy and the ops that undo it. Entity fields that point into the subtree point into the copy; each copy with a Scene Id gets <id>-<lowest free n>; derived Components and a Scene Instance's subtree are left to the engine.",
+    "Copies an Entity and its subtree right after it, under the same parent, and returns the copy and the ops that undo it. Entity fields that point into the subtree point into the copy; each copy with a Scene Id gets <id>-<lowest free n>; derived Components and a Scene Instance's subtree are left to the engine.",
   effect: "write",
   params: schema.object({ entity: entityRef }),
   result: schema.object({ ...entityShape, ...applied }) as never,
@@ -820,6 +898,25 @@ const worldWriteMessages: InspectionMethod<
   },
 };
 
+const worldHierarchy: InspectionMethod<Params<"world.hierarchy">, Result<"world.hierarchy">> = {
+  id: "world.hierarchy",
+  summary:
+    "Lists every live Entity in Hierarchy order: each root in root order, then its subtree depth first, children in sibling order.",
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({ order: schema.array(schema.integer()) }),
+  handle(_, app) {
+    const w = app.world;
+    const order: Entity[] = [];
+    const stack = [...w.roots()].reverse();
+    for (let e = stack.pop(); e !== undefined; e = stack.pop()) {
+      order.push(e);
+      stack.push(...[...w.children(e)].reverse());
+    }
+    return { order };
+  },
+};
+
 const worldChanges: InspectionMethod<Params<"world.changes">, Result<"world.changes">> = {
   id: "world.changes",
   summary:
@@ -863,7 +960,13 @@ export const worldMethods: readonly InspectionMethod<never, unknown>[] = [
     "world.mutate_components",
     "Changes Components the Entity has by a JSON Merge Patch of each value; an object patches an array item by item, keyed by index.",
   ),
+  single(
+    "reparent",
+    "world.reparent_entity",
+    "Makes an Entity a child of another, or a root, at a place among its siblings; with keepWorldTransform its world placement stays.",
+  ),
   worldDuplicate,
+  worldHierarchy,
   worldGetComponents,
   worldQuery,
   worldGetResources,

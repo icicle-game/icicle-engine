@@ -148,6 +148,7 @@ export interface InspectionMethods {
   "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
   "world.mutate_components": { params: OpParams<"mutate">; result: AppliedOne };
   "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
+  "world.reparent_entity": { params: OpParams<"reparent">; result: AppliedOne };
   /** The copy of the Entity, which heads a copy of its subtree. */
   "world.duplicate": { params: { entity: EntityRef }; result: AppliedOne };
   "world.insert_resources": {
@@ -158,6 +159,11 @@ export interface InspectionMethods {
     /** Systems read them in the next Step. */
     params: { message: string; values: readonly JsonObject[] };
     result: null;
+  };
+  "world.hierarchy": {
+    params: Record<never, never>;
+    /** Every live Entity in Hierarchy order: each root in root order, then its subtree depth first, children in sibling order. */
+    result: { order: number[] };
   };
   "world.changes": {
     /** Without `since`, returns no changes, only the cursor to read from next. */
@@ -509,6 +515,17 @@ export type WorldOp =
       readonly entity: EntityRef;
       /** A JSON Merge Patch of each Component's value; an object patches an array item by item, keyed by index. */
       readonly components: ComponentValues;
+      readonly expect?: ComponentValues;
+    }
+  | {
+      readonly op: "reparent";
+      readonly entity: EntityRef;
+      /** The new parent; null makes it a root. */
+      readonly parent: EntityRef | null;
+      /** The sibling it goes before; null or omitted puts it last. */
+      readonly before?: EntityRef | null;
+      /** Rewrites its Transform so its world placement stays as it was. */
+      readonly keepWorldTransform?: boolean;
       readonly expect?: ComponentValues;
     }
   | {
