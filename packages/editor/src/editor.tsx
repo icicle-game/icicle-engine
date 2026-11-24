@@ -32,6 +32,7 @@ import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./lay
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
+import { activeSnap } from "./snap.ts";
 import { state } from "./state.ts";
 import { editorTheme, type Theme } from "./theme/choice.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
@@ -41,6 +42,7 @@ import { type UserFileStore, userFiles } from "./user-files.ts";
 import { controlViewport, fitWindow, showSelection, viewModeTitles } from "./viewport.ts";
 import { cellIndexes, cellWindow, viewportCells } from "./viewport-cells.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
+import { viewportSettings } from "./viewport-settings.ts";
 import { shownError, viewportState } from "./viewport-state.ts";
 import { pollStats, type ViewportStats } from "./viewport-stats.ts";
 
@@ -219,6 +221,8 @@ export function startEditor(
   const theme = editorTheme(root.ownerDocument, prefs, setTheme);
   // Read while the page renders, and shown before the Dock lays out.
   const themeLoaded = theme.load();
+  const settings = viewportSettings(prefs);
+  void settings.load();
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
   const cells = viewportCells(root.ownerDocument);
@@ -260,6 +264,7 @@ export function startEditor(
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
     },
     theme,
+    viewportSettings: settings,
     pickScene,
     shell: toggleDevTools && { toggleDevTools },
     mac,
@@ -386,6 +391,8 @@ export function startEditor(
           mode: gizmo.get,
           preset,
           viewMode: () => cells.viewModes[i]?.get() ?? "lit",
+          snap: (keys) => activeSnap(settings.snap(), settings.steps(), keys, mac),
+          grid: settings.grid,
           carried,
           perspective: cells.controls[i]?.perspective(),
         });

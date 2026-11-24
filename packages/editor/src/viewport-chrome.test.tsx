@@ -11,8 +11,10 @@ import { attachKeymap } from "./keymap.ts";
 import { defaultViewportLayout, type ViewportLayout } from "./layout.ts";
 import type { CommandUi } from "./menu.tsx";
 import { state } from "./state.ts";
+import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
+import { viewportSettings } from "./viewport-settings.ts";
 import type { ViewportState } from "./viewport-state.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
 
@@ -164,6 +166,9 @@ function header(listed: HostApp[]) {
   const stats = state(false);
   const viewMode = state<ViewMode>("lit");
   const layout = state<ViewportLayout>(defaultViewportLayout);
+  const settings = viewportSettings(
+    userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
+  );
   const commands = createEditorCommands({
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
     dock: {
@@ -185,12 +190,14 @@ function header(listed: HostApp[]) {
     mac: false,
     keyOverrides: state({}),
     theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
+    viewportSettings: settings,
     report: vi.fn(),
   });
   const ui: CommandUi = { commands, mac: false };
   const { container } = render(() => <ViewportHeaderActions ui={ui} />);
   return {
     container,
+    settings,
     commands,
     axes,
     gizmo,
@@ -250,6 +257,48 @@ test("the viewport header's first buttons pick the Gizmo mode, one pressed at a 
   flush();
   expect(gizmo.get()).toBe("none");
   expect(pressed()).toEqual(["true", "false", "false", "false"]);
+});
+
+test("after the local axes, the viewport header's Snap menu says whether snapping is on, toggles it and picks each kind's step; the Ground Grid button after it toggles the grid", async () => {
+  const { container, settings } = header([hostApp("edit")]);
+  const buttons = [...container.querySelectorAll("button")];
+  const button = screen.getByRole("button", { name: "Snap: Off" });
+  const grid = screen.getByRole("button", { name: "Ground Grid" });
+  expect(buttons.slice(5, 8)).toEqual([
+    button,
+    grid,
+    screen.getByRole("button", { name: "Focus Selection" }),
+  ]);
+  expect(button.getAttribute("aria-haspopup")).toBe("menu");
+
+  fireEvent.click(button);
+  flush();
+  const menu = screen.getByRole("menu", { name: "Snap" });
+  expect(screen.getByRole("menuitemcheckbox", { name: "Snap" }).getAttribute("aria-checked")).toBe(
+    "false",
+  );
+  const checked = screen
+    .getAllByRole("menuitemradio")
+    .filter((i) => i.getAttribute("aria-checked") === "true")
+    .map((i) => i.getAttribute("aria-label"));
+  expect(checked).toEqual(["Move by 1 m", "Rotate by 15°", "Scale by 0.1"]);
+  expect(screen.getAllByRole("menuitemradio")).toHaveLength(19);
+  expect(menu.querySelectorAll("hr")).toHaveLength(3);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Rotate by 45°" }));
+  await vi.waitFor(() => expect(settings.steps().rotate).toBe(45));
+
+  fireEvent.click(button);
+  flush();
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Snap" }));
+  await vi.waitFor(() => expect(settings.snap()).toBe(true));
+  flush();
+  expect(button.getAttribute("aria-label")).toBe("Snap: On");
+
+  expect(grid.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(grid);
+  flush();
+  expect(settings.grid()).toBe(false);
+  expect(grid.getAttribute("aria-pressed")).toBe("false");
 });
 
 test("the viewport header's last button toggles the statistics, in Edit and in Play", () => {

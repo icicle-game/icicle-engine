@@ -10,6 +10,7 @@ import {
   defaultCamera,
   type EditorCamera,
   focus,
+  gridPlane,
   orbit,
   type Preset,
   pan,
@@ -33,9 +34,14 @@ import {
 } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { renderHidingOf } from "./render-hiding.ts";
+import type { SnapSteps } from "./snap.ts";
 
 /** A View as `render.view_info` gives it: on a Window, or none for an image's. */
-type View = ViewInfo & { readonly window: string | null; readonly override: boolean };
+type View = ViewInfo & {
+  readonly window: string | null;
+  readonly override: boolean;
+  readonly path: string;
+};
 
 /** Each View Mode's title, in the order `render.set_view_mode` lists them. */
 export const viewModeTitles = {
@@ -138,14 +144,16 @@ export function showSelection(session: Session): void {
  * Methods alone. A click picks the Selection, which carries the Gizmo in `mode`, none for Select;
  * dragging a Gizmo handle moves, turns or scales the Selection as one Undo Group, and the handle
  * under the pointer or dragged shows lighter; `axes` says whether the handles run along the world's
- * axes or the Selection's own, though scale always runs along its own. The right button orbits the
- * editor camera, or pans an orthographic one, the middle button pans it, the wheel zooms it, and
+ * axes or the Selection's own, though scale always runs along its own; a drag goes whole steps of
+ * what `snap` gives for the keys held at each move, none for a free drag. The right button orbits
+ * the editor camera, or pans an orthographic one, the middle button pans it, the wheel zooms it, and
  * `focusSelection` points it at the Selection. The editor camera looks through `preset`, from
  * `carried` where given,
  * or else the Window's Camera or, with none, a default one; on the perspective preset it starts as
  * `carried` is, and a change back to that preset goes back to the last perspective camera,
  * `perspective` at first. The View the editor camera looks through
- * renders in `viewMode`. On a new build of the App, set it up again with its editor camera as
+ * renders in `viewMode`, and draws the ground grid while `grid` is on, across what the preset looks
+ * at. On a new build of the App, set it up again with its editor camera as
  * `carried` and its `perspective`, to send that camera and the rest of the Window's render-side
  * state to the new App.
  * Call it under a reactive owner: what it watches stops with that owner.
@@ -159,6 +167,8 @@ export function controlViewport(
     mode,
     preset,
     viewMode,
+    snap,
+    grid,
     carried,
     perspective,
   }: {
@@ -167,6 +177,8 @@ export function controlViewport(
     mode: () => GizmoMode;
     preset: () => Preset;
     viewMode: () => ViewMode;
+    snap: (keys: PointerEvent) => SnapSteps | undefined;
+    grid: () => boolean;
     carried?: EditorCamera | undefined;
     perspective?: EditorCamera | undefined;
   },
@@ -237,6 +249,9 @@ export function controlViewport(
     if (from.projection.kind === "perspective" && to !== "perspective") perspective = from;
     return presetCamera(from, to, perspective);
   };
+  /** The ground grid last sent, as JSON. */
+  let gridSent: string | undefined;
+  // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
   const drawGizmo = latest(async () => {
     const { views } = (await client.call("render.view_info")) as { views: View[] };
     const mine = views.filter((v) => v.window === window);
@@ -246,6 +261,12 @@ export function controlViewport(
       camera = toPreset(view ? cameraFromView(view) : defaultCamera, preset());
       sendCamera();
       return;
+    }
+    const plane = grid() && view && gridPlane(preset(), view.path);
+    const wanted = plane ? { plane } : null;
+    if (JSON.stringify(wanted) !== gridSent) {
+      await client.call("render.set_grid", { window, grid: wanted });
+      gridSent = JSON.stringify(wanted);
     }
     const g = gizmo();
     await client.call("render.debug_draw", {
@@ -288,6 +309,7 @@ export function controlViewport(
       inspect.components();
       axes();
       mode();
+      grid();
     },
     { effect: drawGizmo, error },
   );
@@ -356,7 +378,7 @@ export function controlViewport(
         );
       }
       if (handle && grabbed && dragView && start) {
-        change = dragChange(dragView, grabbed, handle, from, pixel(e));
+        change = dragChange(dragView, grabbed, handle, from, pixel(e), snap(e));
         write();
       }
     };

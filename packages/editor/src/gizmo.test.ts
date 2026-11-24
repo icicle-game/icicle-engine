@@ -419,3 +419,41 @@ test("the handle under the pointer is drawn lighter: its color mixed 60% with wh
   ]);
   expect(colors({ kind: "plane", normal: 0 })).toEqual(colors());
 });
+
+test("a snapped drag goes whole steps from where it began: 2.6 m to 3, 22° to 15°, a factor of 1.37 to 1.4, each plane axis alone", () => {
+  const steps = { translate: 1, rotate: 15, scale: 0.1 };
+  const front = gizmoFor("translate", perspectiveView, [0, 0, 0]);
+  const x = { kind: "axis", axis: 0 } as const;
+  const along = (meters: number) => [200 + meters / pixelAt5m, 150];
+  expectChange(dragChange(perspectiveView, front, x, [200, 150], along(2.6), steps), {
+    kind: "translate",
+    delta: [3, 0, 0],
+  });
+  // From above, +X is right on screen and -Z up.
+  const g = gizmoFor("translate", topView, [0, 0, 0]);
+  const plane = { kind: "plane", normal: 1 } as const;
+  const to = [200 + 1.4 / pixelAt5m, 150 - 0.6 / pixelAt5m];
+  expectChange(dragChange(topView, g, plane, [200, 150], to, steps), {
+    kind: "translate",
+    delta: [1, 0, -1],
+  });
+
+  const above = gizmoFor("rotate", topView, [0, 0, 0]);
+  expectChange(dragChange(topView, above, { kind: "ring", axis: 1 }, round(45), round(67), steps), {
+    kind: "rotate",
+    axis: [0, 1, 0],
+    radians: Math.PI / 12,
+  });
+
+  const scale = gizmoFor("scale", perspectiveView, [0, 0, 0]);
+  const grown = [280 + 0.37 * 80, 150];
+  expectChange(dragChange(perspectiveView, scale, x, [280, 150], grown, steps), {
+    kind: "scale",
+    factors: [1.4, 1, 1],
+  });
+  const uniform = { kind: "uniform" } as const;
+  expectChange(dragChange(perspectiveView, scale, uniform, [280, 150], grown, steps), {
+    kind: "scale",
+    factors: [1.4, 1.4, 1.4],
+  });
+});

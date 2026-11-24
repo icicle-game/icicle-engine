@@ -649,6 +649,29 @@ describe("the viewport", () => {
     await expect.poll(worldHash).toBe(hash);
   });
 
+  test("with Ctrl held, dragging the z ring 62° turns the tile by whole 15° steps: 60°; one undo takes it back", async () => {
+    await ui.select("tile");
+    await canvas().focus();
+    await page.keyboard.press("e");
+    const hash = await worldHash();
+    const center = land(await windowView(), [2, 0, 0]).pixel;
+    await page.keyboard.down("Control");
+    try {
+      await drag(onRing(center, 45), onRing(center, 107));
+    } finally {
+      await page.keyboard.up("Control");
+    }
+
+    const degrees = async () => {
+      const [, , qz = 0, qw = 1] = (await tileTransform()).rotation;
+      return (2 * Math.atan2(qz, qw) * 180) / Math.PI;
+    };
+    await expect.poll(degrees).toBeCloseTo(60, 3);
+
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
   test("on R, dragging the x tip a handle's length further doubles scale[0] alone", async () => {
     await ui.select("tile");
     await canvas().focus();
