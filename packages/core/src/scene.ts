@@ -61,7 +61,11 @@ export const mapLeaves = (
 const byId = (a: { id: string }, b: { id: string }): number => (a.id < b.id ? -1 : 1);
 
 /** What the World Hash and Scenes cover, sorted by id, and what they cannot. */
-function coverage(registry: Registry) {
+export function coverage(registry: Registry): {
+  components: AnyComponent[];
+  resources: AnyResource[];
+  uncovered: string[];
+} {
   const components = registry.entries(ComponentKind).map((e) => e.value);
   const resources = registry.entries(ResourceKind).map((e) => e.value);
   const state = components.filter((c) => !c.derived);
@@ -438,18 +442,18 @@ export const shortestF32 = (x: number): number => {
 /**
  * A POD field's value as JSON: `ref` writes each Entity, `asset` each Asset Handle other than 0,
  * by default as its reference string, 0 is null, and an f32 is the shortest decimal that reads
- * back as it.
+ * back as it. Both get the leaf's index path, like `[1]`.
  */
 export const fieldJson = (
   w: WorldData,
   field: Field<unknown>,
   value: unknown,
-  ref: (e: Entity) => JsonValue,
+  ref: (e: Entity, at: string) => JsonValue,
   asset: (handle: AssetHandle, at: string) => JsonValue = (h) => refOf(w, h),
 ): JsonValue =>
   mapLeaves(field, value, (f, leaf, at) =>
     isEntity(f)
-      ? ref(leaf as Entity)
+      ? ref(leaf as Entity, at)
       : f.asset !== undefined
         ? leaf === 0
           ? null
@@ -459,11 +463,11 @@ export const fieldJson = (
           : leaf,
   ) as JsonValue;
 
-const refersToEntities = (field: Field<unknown>): boolean =>
+export const refersToEntities = (field: Field<unknown>): boolean =>
   isEntity(field) || (field.of !== undefined && refersToEntities(field.of));
 
 /** A field of Entities with no target in any leaf, as file positions (-1 is none). */
-const noEntities = (field: Field<unknown>): unknown => {
+export const noEntities = (field: Field<unknown>): unknown => {
   const { of } = field;
   return of ? Array.from({ length: field.json.minItems as number }, () => noEntities(of)) : -1;
 };
@@ -475,6 +479,46 @@ const requiredBy = (c: AnyComponent, into = new Set<AnyComponent>()): Set<AnyCom
   }
   return into;
 };
+
+/**
+ * A value as a Scene holds it, at `path`: without the fields that hold their default, Entities
+ * through `idOf`, Assets as reference strings or anonymous ones inline. Throws SceneError for an
+ * anonymous Asset that cannot be inline.
+ */
+export function sceneValueJson(
+  w: WorldData,
+  x: AnyComponent | AnyResource,
+  v: unknown,
+  path: string,
+  idOf: (e: Entity, at: string) => JsonValue,
+): JsonValue {
+  if (x.object) return x.serialize?.save(v) ?? null;
+  /** An Asset's reference string, or an anonymous one's inline JSON. */
+  const assetJson = (handle: AssetHandle, at: string): JsonValue => {
+    const ref = refOf(w, handle) as string;
+    if (!ref.includes(":#")) return ref;
+    return (
+      assetsOf(w).inline(handle) ??
+      fail(at, `refers to the anonymous Asset "${ref}", which a Scene cannot hold inline`)
+    );
+  };
+  const out: Record<string, JsonValue> = {};
+  for (const [name, field] of Object.entries(x.fields)) {
+    const value = (v as Record<string, unknown>)[name];
+    const words = zeroWords(field.size);
+    field.write(words, 0, value);
+    if (!refersToEntities(field) && words.u32.every((word) => word === 0)) continue;
+    const at = `${path}.${name}`;
+    out[name] = fieldJson(
+      w,
+      field,
+      value,
+      (e, i) => idOf(e, `${at}${i}`),
+      (h, i) => assetJson(h, `${at}${i}`),
+    );
+  }
+  return out;
+}
 
 /**
  * The World as Scene data, covering exactly what the World Hash covers: loading it into an
@@ -490,29 +534,8 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
     if (rank === undefined) return null;
     return w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : `~${rank}`;
   };
-  const assets = () => assetsOf(w);
-  /** An Asset's reference string, or an anonymous one's inline JSON. */
-  const assetJson = (handle: AssetHandle, at: string): JsonValue => {
-    const ref = refOf(w, handle) as string;
-    if (!ref.includes(":#")) return ref;
-    return (
-      assets().inline(handle) ??
-      fail(at, `refers to the anonymous Asset "${ref}", which a Scene cannot hold inline`)
-    );
-  };
-  /** The JSON of a value at `path`, without the fields that hold their default. */
-  const json = (x: AnyComponent | AnyResource, v: unknown, path: string): JsonValue => {
-    if (x.object) return x.serialize?.save(v) ?? null;
-    const out: Record<string, JsonValue> = {};
-    for (const [name, field] of Object.entries(x.fields)) {
-      const value = (v as Record<string, unknown>)[name];
-      const words = zeroWords(field.size);
-      field.write(words, 0, value);
-      if (!refersToEntities(field) && words.u32.every((word) => word === 0)) continue;
-      out[name] = fieldJson(w, field, value, idOf, (h, at) => assetJson(h, `${path}.${name}${at}`));
-    }
-    return out;
-  };
+  const json = (x: AnyComponent | AnyResource, v: unknown, path: string): JsonValue =>
+    sceneValueJson(w, x, v, path, idOf);
 
   const used = new Set<AnyComponent>();
   const saved = entities.map((e, i): SceneEntity => {
@@ -670,6 +693,47 @@ export function sceneIds(world: World): Map<string, Entity> {
 }
 
 /**
+ * The Components or Resources a version table names, each with its version, checked against
+ * `known`: each is saved state, at a version from 1 to its current one, with every migration
+ * from there. Throws SceneError at `path.<id>`.
+ */
+export function versioned<X extends AnyComponent | AnyResource>(
+  table: unknown,
+  path: string,
+  known: readonly X[],
+): Map<string, [X, number]> {
+  const found = new Map<string, [X, number]>();
+  for (const [id, version] of Object.entries(isObject(table) ? table : {})) {
+    const x = known.find((k) => k.id === id && k !== SceneId);
+    if (!x) {
+      const ids = known.filter((k) => k !== SceneId).map((k) => k.id);
+      return fail(`${path}.${id}`, "is not saved state of this App", {
+        candidates: closest(id, ids),
+      });
+    }
+    const migrate = "migrate" in x ? x.migrate : {};
+    if (!Number.isInteger(version) || (version as number) < 1 || (version as number) > x.version) {
+      fail(`${path}.${id}`, `must be a version from 1 to ${x.version}`);
+    }
+    for (let v = version as number; v < x.version; v++) {
+      if (!migrate[v]) fail(`${path}.${id}`, `has no migration from version ${v}`);
+    }
+    found.set(id, [x, version as number]);
+  }
+  return found;
+}
+
+/** A value's JSON at `version`, migrated to the current version. */
+export const migrated = (
+  x: AnyComponent | AnyResource,
+  version: number,
+  json: unknown,
+): unknown => {
+  for (let v = version; v < x.version; v++) json = (x as AnyComponent).migrate[v]?.(json as never);
+  return json;
+};
+
+/**
  * Spawns the Scene's Entities in file order and sets its Resources; returns the Entities in
  * file order. `replace` despawns every Entity first, which restores the World Hash the Scene was
  * saved with; `additive` keeps them, and a Scene Id the World already has is an error.
@@ -692,30 +756,6 @@ export function loadScene(
     fail("format", 'must be "icicle.scene@1"');
   }
   const { components, resources } = coverage(w.registry);
-  const versioned = <X extends AnyComponent | AnyResource>(
-    table: unknown,
-    path: string,
-    known: readonly X[],
-  ): Map<string, [X, number]> => {
-    const found = new Map<string, [X, number]>();
-    for (const [id, version] of Object.entries(isObject(table) ? table : {})) {
-      const x = known.find((k) => k.id === id && k !== SceneId);
-      if (!x) return fail(`${path}.${id}`, "is not saved state of this App");
-      const migrate = "migrate" in x ? x.migrate : {};
-      if (
-        !Number.isInteger(version) ||
-        (version as number) < 1 ||
-        (version as number) > x.version
-      ) {
-        fail(`${path}.${id}`, `must be a version from 1 to ${x.version}`);
-      }
-      for (let v = version as number; v < x.version; v++) {
-        if (!migrate[v]) fail(`${path}.${id}`, `has no migration from version ${v}`);
-      }
-      found.set(id, [x, version as number]);
-    }
-    return found;
-  };
   const componentVersions = versioned(scene.components, "components", components);
   const resourceVersions = versioned(scene.resourceVersions, "resourceVersions", resources);
 
@@ -741,9 +781,7 @@ export function loadScene(
     raw: unknown,
     path: string,
   ): unknown => {
-    let json = raw;
-    for (let v = version; v < x.version; v++)
-      json = (x as AnyComponent).migrate[v]?.(json as never);
+    const json = migrated(x, version, raw);
     if (x.object) return x.serialize?.load(json as JsonValue);
     const value = decodeFields(
       x.fields,

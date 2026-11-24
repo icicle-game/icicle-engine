@@ -347,6 +347,7 @@ export {
   Transform,
   TransformPlugin,
   transform2d,
+  transformUnder,
 } from "./transform.ts";
 export {
   ExpressionPreview,

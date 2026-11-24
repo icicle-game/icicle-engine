@@ -37,6 +37,7 @@ import {
 } from "./scene.ts";
 import { type Schema, schema } from "./schema.ts";
 import { Time } from "./time.ts";
+import { globalMatrix, Transform, transformUnder } from "./transform.ts";
 import type { World, WorldData } from "./world.ts";
 
 type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
@@ -220,13 +221,27 @@ const backTo = (
   before: next === undefined ? null : to(next),
 });
 
+/**
+ * `e`'s world matrix from the Transforms up its ancestors, stopping at one without a Transform as
+ * propagation does; read fresh, as GlobalTransforms lag behind writes until the next Step.
+ */
+function worldMatrixOf(w: World, e: Entity | undefined): number[] | undefined {
+  const chain: Transform[] = [];
+  for (let a = e; a !== undefined; a = w.get(a, ChildOf)?.parent) {
+    const t = w.get(a, Transform);
+    if (!t) break;
+    chain.push(t);
+  }
+  return chain.reduceRight<number[] | undefined>((m, t) => globalMatrix(t, m), undefined);
+}
+
 type Inverse = (base: number) => WorldOp[];
 
 /**
  * Applies a batch of ops in order, all or nothing, and returns the ops that undo it.
  * `pathOf(i)` is where op `i` sits in the params, for errors.
  */
-function applyOps(
+export function applyOps(
   w: WorldData,
   ops: readonly WorldOp[],
   pathOf: (i: number) => string,
@@ -446,22 +461,40 @@ function applyOps(
         }
         const was = w.get(e, ChildOf)?.parent;
         const next = nextOf(w, e);
+        const old = w.get(e, Transform);
+        // The world placement changes only with the parent; under a parent that cannot be inverted it is lost.
+        const placed =
+          op.keepWorldTransform && old && parent !== was
+            ? transformUnder(worldMatrixOf(w, e) as number[], worldMatrixOf(w, parent))
+            : undefined;
         if (parent !== was) {
           if (parent === undefined) w.remove(e, ChildOf);
           else insert(e, ChildOf, { parent });
         }
         w.reorder(e, before);
+        if (placed) insert(e, Transform, placed);
+        const now = w.get(e, Transform);
         const moved = parent !== was || nextOf(w, e) !== next;
-        const inverse = deferred((to) =>
-          moved
+        const inverse = deferred((to) => [
+          ...(moved
             ? [
                 {
                   ...backTo(to, e, was, next),
                   expect: { [ChildOf.id]: parent === undefined ? null : { parent: to(parent) } },
                 },
               ]
-            : [],
-        );
+            : []),
+          ...(placed
+            ? [
+                {
+                  op: "insert" as const,
+                  entity: to(e),
+                  components: { [Transform.id]: encode(w, Transform, old, to) },
+                  expect: { [Transform.id]: encode(w, Transform, now, to) },
+                },
+              ]
+            : []),
+        ]);
         return [describe(w, e), inverse];
       }
       case "set_resource": {
@@ -594,7 +627,7 @@ const opShapes = {
 type OpName = keyof typeof opShapes;
 
 /** One op: picks the op's Schema by its `op`, so errors point into that op. */
-const worldOp: Schema<WorldOp> = (() => {
+export const worldOp: Schema<WorldOp> = (() => {
   const variants = Object.fromEntries(
     Object.entries(opShapes).map(([op, shape]) => [
       op,
