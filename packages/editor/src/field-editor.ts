@@ -114,31 +114,67 @@ export function blank(editor: FieldEditor): JsonValue {
   }
 }
 
-const isObject = (v: JsonValue): v is JsonObject =>
+/** Where the selected Entities' values differ. */
+export const MIXED: unique symbol = Symbol("mixed");
+
+/** A field's value as shown for the selected Entities: `MIXED` where theirs differ. */
+export type Shown = JsonValue | typeof MIXED | readonly Shown[] | { readonly [key: string]: Shown };
+
+const isObject = (v: Shown): v is { readonly [key: string]: Shown } =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+// JSON text in which `MIXED` differs from every value, null included.
+const text = (v: Shown) => JSON.stringify(v, (_, x) => (x === MIXED ? "\0mixed" : x));
+
+/**
+ * The selected Entities' `values` of one field as shown together: arrays of one length item by item,
+ * objects property by property, and `MIXED` wherever they differ.
+ */
+export function mergeShown(values: readonly JsonValue[]): Shown {
+  const [first = null, ...rest] = values;
+  if (rest.every((v) => text(v) === text(first))) return first;
+  if (Array.isArray(first) && rest.every((v) => Array.isArray(v) && v.length === first.length)) {
+    return first.map((_, i) => mergeShown(values.map((v) => (v as JsonValue[])[i] ?? null)));
+  }
+  if (isObject(first) && rest.every(isObject)) {
+    const objects = values as readonly JsonObject[];
+    const keys = new Set(objects.flatMap((v) => Object.keys(v)));
+    return Object.fromEntries(
+      [...keys].map((key) => [
+        key,
+        objects.every((v) => key in v)
+          ? mergeShown(objects.map((v) => v[key] as JsonValue))
+          : MIXED,
+      ]),
+    );
+  }
+  return MIXED;
+}
 
 /**
  * The JSON Merge Patch from the `shown` value of a field to `next`: arrays name only the items that
  * changed, keyed by index, and objects only the properties, so edits of different items made from
- * the same shown value commute.
+ * the same shown value commute. What is still `MIXED` is left as each Entity has it.
  */
-export function fieldPatch(shown: JsonValue, next: JsonValue): JsonValue {
+export function fieldPatch(shown: Shown, next: Shown): JsonValue {
   if (isObject(shown) && isObject(next)) {
     const keys = new Set([...Object.keys(shown), ...Object.keys(next)]);
     return Object.fromEntries(
       [...keys].flatMap((key) => {
         if (!(key in next)) return [[key, null]];
-        const item = next[key] as JsonValue;
-        return JSON.stringify(item) === JSON.stringify(shown[key])
+        const item = next[key] as Shown;
+        return item === MIXED || text(item) === text(shown[key] as Shown)
           ? []
           : [[key, fieldPatch(shown[key] ?? null, item)]];
       }),
     );
   }
-  if (!Array.isArray(shown) || !Array.isArray(next) || shown.length !== next.length) return next;
+  if (!Array.isArray(shown) || !Array.isArray(next) || shown.length !== next.length) {
+    return next as JsonValue;
+  }
   return Object.fromEntries(
-    next.flatMap((item, i) =>
-      JSON.stringify(item) === JSON.stringify(shown[i])
+    (next as readonly Shown[]).flatMap((item, i) =>
+      item === MIXED || text(item) === text(shown[i] as Shown)
         ? []
         : [[i, fieldPatch(shown[i] ?? null, item)]],
     ),

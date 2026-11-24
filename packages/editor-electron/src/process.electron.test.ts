@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { enUS } from "@icicle-engine/editor/messages";
 import { expect, onTestFinished, test } from "vitest";
 import { electronTestArgs } from "./electron-test-args.ts";
 import { launchEditor } from "./test/launch-editor.ts";
@@ -55,19 +56,22 @@ test("the main process turns on Vulkan, joined to the features Playwright gives,
 test("a directory that is no Project opens the start screen, which says so, and no dev server on it", async () => {
   const empty = await mkdtemp(join(tmpdir(), "icicle-not-a-project-"));
   onTestFinished(() => rm(empty, { recursive: true, force: true }));
-  const { editor, page, base } = await launchEditor({ project: empty });
+  const { editor, page, base } = await launchEditor({ project: empty, pageQuery: "locale=en-US" });
   onTestFinished(() => editor.close());
 
   expect(page.url()).toBe(
-    `${base}/__icicle/editor/?start&error=not-a-project&path=${encodeURIComponent(empty)}`,
+    `${base}/__icicle/editor/?start&error=not-a-project&path=${encodeURIComponent(empty)}&locale=en-US`,
   );
+  await expect
+    .poll(() => page.getByRole("alert").textContent())
+    .toBe(enUS.start.notAProject({ path: empty }));
   // The start screen's server serves an empty directory in the user's config directory.
   expect(existsSync(join(process.env.ICICLE_CONFIG_DIR ?? "", "editor", "start"))).toBe(true);
   expect(existsSync(join(empty, ".icicle"))).toBe(false);
 });
 
 test("when the Project's dev server exits unasked, the window goes back to the start screen and says so", async () => {
-  const { editor, page } = await launchEditor({ project: testProject });
+  const { editor, page } = await launchEditor({ project: testProject, pageQuery: "locale=en-US" });
   onTestFinished(() => editor.close());
   // The Endpoint File a killed server leaves.
   onTestFinished(() => rm(join(testProject, ".icicle"), { recursive: true, force: true }));
@@ -76,5 +80,9 @@ test("when the Project's dev server exits unasked, the window goes back to the s
   process.kill(pid ?? 0, "SIGKILL");
   await expect
     .poll(() => page.url())
-    .toMatch(/\/__icicle\/editor\/\?start&error=server-exited&code=-?\d+$/);
+    .toMatch(/\/__icicle\/editor\/\?start&error=server-exited&code=-?\d+&locale=en-US$/);
+  const code = Number(new URL(page.url()).searchParams.get("code"));
+  await expect
+    .poll(() => page.getByRole("alert").textContent())
+    .toBe(enUS.start.serverExited({ code }));
 });

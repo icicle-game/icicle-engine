@@ -574,6 +574,44 @@ test("a mutate patches an array field item by item with an object keyed by index
   }
 });
 
+test("one batch mutating the same item on several Entities leaves their other items, and its inverse restores them all", async () => {
+  const { client } = connect();
+  const { results } = await client.call("world.apply", {
+    ops: [
+      [1, 2, 3],
+      [1, 5, 3],
+      [1, 7, 9],
+    ].map((at) => ({ op: "spawn" as const, components: { "game.Body": { at } } })),
+  });
+  const entities = results.map((r) => (r as { entity: number }).entity);
+  const before = await client.call("world.hash");
+  const { inverse } = await client.call("world.apply", {
+    ops: entities.map((entity) => ({
+      op: "mutate" as const,
+      entity,
+      components: { "game.Body": { at: { 0: 4 } } },
+    })),
+  });
+  const at = async () =>
+    Promise.all(
+      entities.map(
+        async (entity) =>
+          (
+            (await client.call("world.get_components", { entity })).components["game.Body"] as {
+              at: number[];
+            }
+          ).at,
+      ),
+    );
+  expect(await at()).toEqual([
+    [4, 2, 3],
+    [4, 5, 3],
+    [4, 7, 9],
+  ]);
+  await client.call("world.apply", { ops: inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
 test("a bad field fails with its path, and the field names, values or range that would fit", async () => {
   const { client } = connect();
   const { entity } = await client.call("world.spawn_entity", {

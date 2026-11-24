@@ -15,9 +15,9 @@ import type { ConsoleLog } from "./console-log.ts";
 import { type EntityTree, entityTree } from "./entity-tree.ts";
 import { m } from "./i18n/i18n.ts";
 import { type Inspector, inspector } from "./inspector.ts";
-import { clearPosePreview, type PosePreview, posePreview } from "./pose-preview.ts";
 import { recoveryPath, type SceneFile, sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
+import { clearPosePreview, type Timeline, timeline, timelineSettings } from "./timeline.ts";
 import { type UndoStack, undoStack } from "./undo-stack.ts";
 
 /** What the panels work with once the Edit App is open. */
@@ -38,7 +38,7 @@ export interface Session {
   readonly undo: UndoStack;
   readonly scene: SceneFile;
   /** Only the Edit App's Session has one. */
-  readonly preview?: PosePreview | undefined;
+  readonly timeline?: Timeline | undefined;
   /** Shows what went wrong with a call. */
   readonly report: (error: Error) => void;
 }
@@ -147,6 +147,8 @@ export function appSessions(
   };
   /** The Edit App's Instance Id when the Play App was created from it. */
   const playedFrom = state<string | undefined>(undefined);
+  /** The timeline's loop, speed and unit, kept through the Edit App's rebuilds. */
+  const settings = timelineSettings();
   /** The Instance Id of the Edit App told to stop rendering, while it is hidden. */
   let hidden: string | undefined;
 
@@ -194,7 +196,7 @@ export function appSessions(
     if (!playing) playedFrom.set(undefined);
     else if (edit !== undefined && playedFrom.get() === undefined) {
       playedFrom.set(edit);
-      sessions.get().get("edit")?.preview?.cancelPending();
+      sessions.get().get("edit")?.timeline?.cancelPending();
       clearPosePreview(clientOf("edit")).catch(report);
     }
     // The Edit App is hidden during Play; each new build of it renders until told otherwise.
@@ -206,7 +208,7 @@ export function appSessions(
       if (!list.some((a) => a.appId === appId)) {
         feeds.delete(appId);
         const next = new Map(sessions.get());
-        next.get(appId)?.preview?.dispose();
+        next.get(appId)?.timeline?.dispose();
         next.delete(appId);
         sessions.set(next);
       }
@@ -242,7 +244,7 @@ export function appSessions(
       .selection()
       .flatMap((e) => (e.sceneId === undefined ? [] : [e.sceneId]));
     feeds.set(appId, feed);
-    earlier?.preview?.dispose();
+    earlier?.timeline?.dispose();
     // A Game stuck in a Step answers nothing; the Host still disposes its App at once.
     const stuck = setTimeout(() => {
       if (feeds.get(appId) === feed) report(new Error(m().shell.appNotRespondingError({ appId })));
@@ -299,12 +301,12 @@ export function appSessions(
           schemas,
           undo,
           scene,
-          preview:
+          timeline:
             appId === "edit"
-              ? posePreview(
+              ? timeline(
                   client,
                   (entity, receive) => subscribe("animation.preview_state", receive, { entity }),
-                  instance,
+                  { instance, settings },
                 )
               : undefined,
           report,

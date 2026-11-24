@@ -221,10 +221,11 @@ test.each([false, true])("the default chords leave text editing alone (macOS: %s
   expect(conflicts(commands.list, mac)).toEqual([]);
   for (const c of commands.list) {
     for (const chord of commands.chords(c.id)) {
+      // The timeline's transport keys are its own while it has the focus, as in a media player.
+      if (c.id.startsWith("timeline.") && String(c.scope) === "timeline") continue;
       // F2 edits the focused row's name, as in file managers: renaming is what the asset panel binds.
-      if (!(c.id === "assets.rename" && chord === "F2")) {
-        expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
-      }
+      if (c.id === "assets.rename" && chord === "F2") continue;
+      expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
       if (c.scope !== "global") continue;
       expect(chord, c.id).toMatch(/^(?:(?:Mod|Ctrl|Alt)\+.*|F(?:[1-9]|1[0-2]))$/);
       expect(textEditing(mac), `${c.id} ${chord}`).not.toContain(chord);
@@ -262,6 +263,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.showPanel.timeline",
       "view.mode.lit",
       "view.mode.unlit",
       "view.mode.lighting",
@@ -679,6 +681,69 @@ test("a snap step picked from its menu is the one checked and is kept in setting
     theme: "light",
     viewport: { snap: { enabled: true, translate: 0.5, rotate: 30, scale: -1, later: "kept" } },
   });
+});
+
+test("each panel's show command has Mod and its place in the View menu, the timeline last", async () => {
+  const { commands } = await setUp();
+  const shows = commands.list.filter((c) => c.id.startsWith("view.showPanel."));
+  expect(shows.map((c) => [c.id, c.keys])).toEqual([
+    ["view.showPanel.tree", ["Mod+1"]],
+    ["view.showPanel.viewport", ["Mod+2"]],
+    ["view.showPanel.inspector", ["Mod+3"]],
+    ["view.showPanel.assets", ["Mod+4"]],
+    ["view.showPanel.console", ["Mod+5"]],
+    ["view.showPanel.timeline", ["Mod+6"]],
+  ]);
+});
+
+test("the timeline's commands play and move the Edit App's preview from keys in the timeline alone, and not in Play", async () => {
+  const timeline = {
+    playable: () => true,
+    playing: vi.fn(() => false),
+    settings: { loop: state(true) },
+    play: vi.fn(),
+    pause: vi.fn(),
+    step: vi.fn(async () => {}),
+    toStart: vi.fn(async () => {}),
+    toEnd: vi.fn(async () => {}),
+  };
+  const { commands, session, playing } = await setUp();
+  Object.assign(session, { timeline });
+  const ids = [
+    "timeline.playPause",
+    "timeline.stepBack",
+    "timeline.stepForward",
+    "timeline.toStart",
+    "timeline.toEnd",
+    "timeline.toggleLoop",
+  ] as const;
+  expect(ids.map((id) => [commands.get(id).keys, commands.get(id).scope])).toEqual([
+    [["Space"], ["timeline"]],
+    [["ArrowLeft", ","], ["timeline"]],
+    [["ArrowRight", "."], ["timeline"]],
+    [["Home"], ["timeline"]],
+    [["End"], ["timeline"]],
+    [undefined, ["timeline"]],
+  ]);
+
+  commands.execute("timeline.playPause");
+  expect(timeline.play).toHaveBeenCalledOnce();
+  timeline.playing.mockReturnValue(true);
+  expect(commands.get("timeline.playPause").checked?.()).toBe(true);
+  commands.execute("timeline.playPause");
+  expect(timeline.pause).toHaveBeenCalledOnce();
+  commands.execute("timeline.stepBack");
+  commands.execute("timeline.stepForward");
+  expect(timeline.step.mock.calls).toEqual([[-1], [1]]);
+  commands.execute("timeline.toStart");
+  commands.execute("timeline.toEnd");
+  expect([timeline.toStart, timeline.toEnd].map((f) => f.mock.calls.length)).toEqual([1, 1]);
+  expect(commands.get("timeline.toggleLoop").checked?.()).toBe(true);
+  commands.execute("timeline.toggleLoop");
+  expect(timeline.settings.loop.get()).toBe(false);
+
+  playing("running");
+  expect(ids.map((id) => commands.get(id).enabled?.())).toEqual(ids.map(() => false));
 });
 
 test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {
