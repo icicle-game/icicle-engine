@@ -478,7 +478,7 @@ test("render.frame_stats counts the frames Steps completed and times them on the
   ms = 500;
   await vi.waitFor(async () =>
     expect(await client.call("render.frame_stats")).toMatchObject({
-      windowMs: 500,
+      sampleMs: 500,
       completedFps: 6,
       inFlight: 0,
       gpuSamples: 3,
@@ -538,7 +538,7 @@ test("while rendering is disabled render.frame_stats answers with no frames rath
   app.step(1 / 60);
   ms = 500;
   expect(await client.call("render.frame_stats")).toEqual({
-    windowMs: 500,
+    sampleMs: 500,
     completedFps: 0,
     inFlight: 0,
     gpuSamples: 0,

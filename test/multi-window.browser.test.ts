@@ -157,3 +157,14 @@ test("a fifth Window fails and leaves no canvas behind; host.remove_window frees
   await host.call("host.add_window", { appId: "edit", window: "viewport-4" });
   expect((await edit.call("render.view_info", {})).windows.map((w) => w.id)).toEqual(all);
 });
+
+test("a Window removed while a rebuild starts stays removed in the rebuilt App", async () => {
+  const removed = host.call("host.remove_window", { appId: "edit", window: "viewport-4" });
+  const rebuilt = host.call("host.rebuild_app", { appId: "edit" });
+  await Promise.all([removed, rebuilt]);
+  expect((await edit.call("render.view_info", {})).windows.map((w) => w.id)).toEqual(
+    all.slice(0, 3),
+  );
+  expect(await host.call("host.add_window", { appId: "edit", window: "viewport-4" })).toBe(null);
+  expect((await edit.call("render.view_info", {})).windows.map((w) => w.id)).toEqual(all);
+});

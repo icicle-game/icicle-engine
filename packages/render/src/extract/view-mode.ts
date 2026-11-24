@@ -3,7 +3,6 @@ import {
   type EntityRef,
   Extract,
   entityRef,
-  IcicleError,
   type InspectionMethod,
   InspectionMethodKind,
   inspectionMethod,
@@ -11,14 +10,20 @@ import {
   objectResource,
   type Plugin,
   ResourceKind,
-  resolveEntity,
   schema,
   system,
   type World,
   world,
 } from "@icicle-engine/core";
 import { Camera } from "./camera.ts";
-import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf } from "./views.ts";
+import {
+  knownWindow,
+  RenderViews,
+  RenderViewsPlugin,
+  viewsOf,
+  windowCamera,
+  windowParam,
+} from "./views.ts";
 
 /** Every View Mode, in menu order; a mode's index is its number in the View uniform's `counts.z`. */
 export const viewModes = [
@@ -76,7 +81,15 @@ function resolve({ modes }: ViewModeState, { views }: RenderViews): Map<string, 
 
 const apply = system("icicle.viewMode.apply", { world: world() }, ({ world }) => {
   const [views, state] = [world.resource(RenderViews), world.resource(ViewModeState)];
-  if (views && state) views.modes = resolve(state, views);
+  if (!(views && state)) return;
+  // A Camera's mode goes with it, so an Entity given a Camera again starts lit.
+  for (const key of state.modes.keys()) {
+    const entity = key.startsWith("camera:") ? Number(key.slice(7)) : undefined;
+    if (entity !== undefined && !(world.alive(entity) && world.get(entity, Camera))) {
+      state.modes.delete(key);
+    }
+  }
+  views.modes = resolve(state, views);
 });
 
 type SetViewModeParams = {
@@ -91,8 +104,7 @@ const setViewMode: InspectionMethod<SetViewModeParams, Record<never, never>> = i
     'Sets the View Mode of one View, the lowest-order View of a Window, the `main` Window by default, unless `camera` names a Camera, which only the `main` Window has: what it renders instead of its lit image, from the next frame on, a screenshot\'s included; "lit" clears it. A mode its Render Path cannot show leaves the View lit: the 2D path shows only "unlit" (its normal look) and "instances". "normals" shows interpolated vertex normals without normal maps; "lighting" shows toon Materials physically lit, without their shade boundary. The World is unchanged.',
   effect: "control",
   params: schema.object({
-    /** The id of a Window `render.view_info` lists; `main` by default. */
-    window: schema.optional(schema.string()),
+    ...windowParam,
     camera: schema.optional(entityRef),
     mode: schema.enum(...viewModes),
   }),
@@ -101,23 +113,10 @@ const setViewMode: InspectionMethod<SetViewModeParams, Record<never, never>> = i
     const views = viewsOf(app);
     const window = knownWindow(views, params.window ?? "main");
     const state = app.world.resource(ViewModeState) as ViewModeState;
-    let key = `window:${window}`;
-    if (camera !== undefined && window !== "main") {
-      throw new IcicleError(
-        "icicle.invalid_params",
-        `Window "${window}" has no Cameras; only the main Window does.`,
-        { path: "camera" },
-      );
-    }
-    if (camera !== undefined) {
-      const entity = resolveEntity(app.world, camera, "camera");
-      if (app.world.get(entity, Camera) === undefined) {
-        throw new IcicleError("icicle.invalid_params", `Entity ${entity} has no Camera.`, {
-          path: "camera",
-        });
-      }
-      key = `camera:${entity}`;
-    }
+    const key =
+      camera === undefined
+        ? `window:${window}`
+        : `camera:${windowCamera(app.world, window, camera, "camera")}`;
     if (mode === "lit") state.modes.delete(key);
     else state.modes.set(key, mode);
     views.modes = resolve(state, views);

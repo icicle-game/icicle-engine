@@ -73,6 +73,8 @@ interface Mounted {
   readonly windows: Map<string, HTMLCanvasElement | undefined>;
   /** The host.add_window calls still under way, by Window id. */
   readonly adding: Map<string, Promise<null>>;
+  /** The host.remove_window calls still under way. */
+  readonly removing: Set<Promise<null>>;
   /** The host.rebuild_app calls under way, which carry the Windows over. */
   rebuilding: number;
 }
@@ -453,6 +455,7 @@ async function mountAs(
     paused,
     windows: new Map(),
     adding: new Map(),
+    removing: new Set(),
     rebuilding: 0,
   };
   apps.set(appId, app);
@@ -545,17 +548,21 @@ function addWindow(appId: string, window: string): Promise<null> {
   return adding;
 }
 
-async function removeWindow(appId: string, window: string): Promise<null> {
+function removeWindow(appId: string, window: string): Promise<null> {
   const app = windowed(appId);
-  await app.adding.get(window)?.catch(() => {});
-  await clientOf(app.worker).call("render.remove_window", { window });
-  const canvas = app.windows.get(window);
-  app.windows.delete(window);
-  if (canvas) {
-    await tell(app.worker, { removeWindow: window });
-    untaken(canvas);
-  }
-  return null;
+  const removing = (async () => {
+    await app.adding.get(window)?.catch(() => {});
+    await clientOf(app.worker).call("render.remove_window", { window });
+    const canvas = app.windows.get(window);
+    app.windows.delete(window);
+    if (canvas) {
+      await tell(app.worker, { removeWindow: window });
+      untaken(canvas);
+    }
+    return null;
+  })();
+  app.removing.add(removing);
+  return removing.finally(() => app.removing.delete(removing));
 }
 
 /**
@@ -583,7 +590,7 @@ async function rebuildWindowed(
   app: Mounted,
   executor: Executor | undefined,
 ): Promise<HostApp> {
-  await Promise.allSettled(app.adding.values());
+  await Promise.allSettled([...app.adding.values(), ...app.removing]);
   const old = app.worker;
   const isCurrent = () => apps.get(appId) === app && app.worker === old;
   // The old App Worker owns the canvases, so the new one draws to copies that replace them.

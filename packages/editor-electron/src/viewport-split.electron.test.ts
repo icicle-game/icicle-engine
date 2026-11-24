@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
@@ -178,6 +178,18 @@ test("Two Viewports shows the main Window and a second one side by side, each pr
   for (const cell of [0, 1]) await expect.poll(() => colors(cell)).toBeGreaterThan(1);
 });
 
+test("the viewport header has its tools on the left, after the tab, and its display options on the right, the statistics rightmost", async () => {
+  const box = async (name: string) =>
+    (await page.getByRole("button", { name, exact: true }).boundingBox()) ?? { x: 0, width: 0 };
+  const tab = await ui.tab(enUS.viewport.title).boundingBox();
+  const focus = await box(enUS.commands.viewFocusSelection);
+  const stats = await box(enUS.commands.viewStats);
+  expect(focus.x - ((tab?.x ?? 0) + (tab?.width ?? 0))).toBeLessThan(80);
+  // Two cells side by side: the viewport's right edge is the second cell's.
+  const right = await ui.viewportCell(1).boundingBox();
+  expect((right?.x ?? 0) + (right?.width ?? 0) - (stats.x + stats.width)).toBeLessThan(60);
+});
+
 /** The triangle's Window pixel in the second cell that render.pick finds it at. */
 async function triangleInSecondCell(view: View): Promise<{ pixel: number[]; entity: number }> {
   // The triangle spans [0, 1] on x and y; which half of that square it fills is the model's.
@@ -336,4 +348,18 @@ test("the split and the cells' camera presets are kept with the Layout and come 
       .locator(`[aria-label="${enUS.viewport.layoutButton({ layout: enUS.commands.viewSplit2 })}"]`)
       .count(),
   ).toBe(1);
+});
+
+test("a new perspective cell starts at the first cell's pivot in perspective, also when the first cell looks through an orthographic preset", async () => {
+  const layout = JSON.parse(await readFile(layoutFile, "utf8"));
+  layout.viewport = { split: 4, focused: 0, presets: ["top", "front", "perspective", "front"] };
+  await writeFile(layoutFile, JSON.stringify(layout));
+  await page.reload();
+  const all = ["main", "viewport-2", "viewport-3", "viewport-4"];
+  await expect.poll(enabled, { timeout: 60_000 }).toEqual(all);
+  await expect.poll(async () => (await viewOf("main")).projection[15]).toBe(1);
+  await expect
+    .poll(async () => (await viewOf("viewport-3")).override, { timeout: 30_000 })
+    .toBe(true);
+  expect((await viewOf("viewport-3")).projection[15]).toBe(0);
 });

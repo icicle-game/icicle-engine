@@ -21,9 +21,9 @@ import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { inspector } from "./inspector.ts";
 import type { CommandUi } from "./menu.tsx";
+import { renderHidingOf } from "./render-hiding.ts";
 import { TreePanel } from "./tree-panel.tsx";
 import { undoStack } from "./undo-stack.ts";
-import { viewHidingOf } from "./view-hiding.ts";
 
 afterEach(async () => {
   cleanup();
@@ -79,7 +79,7 @@ async function showTree(kinds = true) {
     report: session.report,
   } as unknown as CommandContext);
   const ui: CommandUi = { commands, mac: false };
-  const hiding = viewHidingOf(session.undo);
+  const hiding = renderHidingOf(session.undo);
   const { container, unmount } = render(() => (
     <TreePanel session={session} ui={ui} hiding={hiding} />
   ));
@@ -90,7 +90,7 @@ const row = (name: string) => screen.getByRole("treeitem", { name });
 const names = () => screen.queryAllByRole("treeitem").map((r) => r.textContent);
 /** A row's eye button. */
 const eye = (name: string) => within(row(name)).getByRole("button");
-/** How each row's eye shows its Entity hidden in the viewport: "shown", "self" or "inherited". */
+/** How each row's eye shows its Entity hidden in the viewport: "shown", "self", "ancestor" or "isolation". */
 const eyes = () =>
   ["shelf", "box", "nail", "barrel"].map((n) => eye(n).getAttribute("data-hidden") ?? "shown");
 const key = (key: string, init: KeyboardEventInit = {}) => {
@@ -298,9 +298,9 @@ test("a row's eye hides its Entity and subtree in the viewport, and takes its ow
 
   fireEvent.click(eye("box"));
   flush();
-  expect(eyes()).toEqual(["shown", "self", "inherited", "shown"]);
+  expect(eyes()).toEqual(["shown", "self", "ancestor", "shown"]);
   expect(eye("box").getAttribute("aria-label")).toBe(enUS.tree.showInViewport);
-  expect(hiding.payload(session.tree.entities()).entities).toHaveLength(2);
+  expect(hiding.setHiddenParams(session.tree.entities()).entities).toHaveLength(2);
   // A click on the nail's eye marks the nail itself, which its parent hides already.
   fireEvent.click(eye("nail"));
   fireEvent.click(eye("box"));
@@ -319,10 +319,10 @@ test("the header's isolate button shows the Selection's subtree alone, pressed u
   fireEvent.click(isolate);
   flush();
   expect(isolate.getAttribute("aria-pressed")).toBe("true");
-  expect(eyes()).toEqual(["inherited", "shown", "shown", "inherited"]);
+  expect(eyes()).toEqual(["isolation", "shown", "shown", "isolation"]);
   fireEvent.click(eye("nail"));
   flush();
-  expect(eyes()).toEqual(["inherited", "shown", "self", "inherited"]);
+  expect(eyes()).toEqual(["isolation", "shown", "self", "isolation"]);
   fireEvent.click(isolate);
   flush();
   expect(isolate.getAttribute("aria-pressed")).toBe("false");

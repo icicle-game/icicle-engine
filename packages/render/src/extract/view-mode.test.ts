@@ -5,7 +5,7 @@ import {
   serveInspection,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { camera3d } from "./camera.ts";
+import { Camera, camera3d } from "./camera.ts";
 import { ViewModePlugin } from "./view-mode.ts";
 import { ViewOverridePlugin } from "./view-override.ts";
 import { RenderViews } from "./views.ts";
@@ -113,5 +113,20 @@ test("render.set_view_mode rejects a camera that names no Camera and a mode it d
   const unknown = set({ mode: "xray" });
   await expect(unknown).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "mode" });
   await expect(unknown).rejects.toThrow(/litWireframe/);
+  await app.dispose();
+});
+
+test("a Camera's View Mode goes with its Camera: an Entity given a Camera again renders lit", async () => {
+  const { app, client, modes } = await start();
+  const main = app.world.spawn(...camera3d());
+  app.step(0);
+  await client.call("render.set_view_mode", { camera: main, mode: "unlit" });
+  expect(await modes()).toEqual([[`camera-${main}`, "unlit"]]);
+
+  app.world.remove(main, Camera);
+  app.step(0);
+  app.world.insert(main, Camera, { path: "icicle.forwardPlus" });
+  app.step(0);
+  expect(await modes()).toEqual([[`camera-${main}`, "lit"]]);
   await app.dispose();
 });

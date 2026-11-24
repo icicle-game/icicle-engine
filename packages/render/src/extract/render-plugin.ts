@@ -52,7 +52,6 @@ import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
-import { debugViewFeature } from "./debug-view.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
@@ -60,8 +59,9 @@ import { fnv1a, pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import { SpritePool } from "./sprites.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
 import { forgetWindowMode, ViewModePlugin } from "./view-mode.ts";
+import { viewModeFeature } from "./view-mode-feature.ts";
 import { ViewOverridePlugin, viewOverrides } from "./view-override.ts";
-import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf } from "./views.ts";
+import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf, windowParam } from "./views.ts";
 
 /** What a Render Feature factory makes its feature from. */
 export interface RenderFeatureContext {
@@ -163,6 +163,21 @@ export interface RenderWindow {
   /** The texture its Views rendered to in the last frame; undefined when it had none. */
   target: GPUTexture | undefined;
 }
+
+/** An enabled Window that has rendered nothing yet. */
+const newWindow = (
+  id: string,
+  size: WindowSize,
+  presented: PresentationTarget | undefined,
+): RenderWindow => ({
+  id,
+  size,
+  resize: undefined,
+  enabled: true,
+  presented,
+  own: undefined,
+  target: undefined,
+});
 
 /** The most Windows an App has, `main` among them. */
 export const maxWindows = 4;
@@ -335,6 +350,11 @@ function windowOf(app: App, renderer: Renderer, id = "main"): RenderWindow {
   return renderer.windows.get(knownWindow(viewsOf(app), id)) as RenderWindow;
 }
 
+const noFrameYet = () =>
+  new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
+    hint: "Call app.step first.",
+  });
+
 /** The texture of `window` in the last Step's frame. */
 function lastTarget(renderer: Renderer, window: RenderWindow): GPUTexture {
   rendering(renderer);
@@ -345,11 +365,7 @@ function lastTarget(renderer: Renderer, window: RenderWindow): GPUTexture {
     });
   }
   if (target) return target;
-  if (id === "main") {
-    throw new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
-      hint: "Call app.step first.",
-    });
-  }
+  if (id === "main") throw noFrameYet();
   throw new IcicleError("icicle.bad_state", `Window "${id}" had no View in the last frame.`, {
     hint: `Set a View Override on it with render.set_view_override {"window": "${id}", …}, then call app.step.`,
   });
@@ -548,8 +564,8 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     path: schema.optional(schema.string()),
     /** The id of a View `render.view_info` lists; the whole Window by default. */
     view: schema.optional(schema.string()),
-    /** The id of a Window `render.view_info` lists; the View's, else `main`, by default. */
-    window: schema.optional(schema.string()),
+    /** The View's Window, else `main`, by default. */
+    ...windowParam,
     /** `preview` also returns the image, scaled down, in the result. */
     inline: schema.optional(schema.literal("preview")),
   }),
@@ -675,8 +691,8 @@ const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
   params: schema.object({
     x: schema.integer(),
     y: schema.integer(),
-    /** The id of a Window `render.view_info` lists; the View's, else `main`, by default. */
-    window: schema.optional(schema.string()),
+    /** The View's Window, else `main`, by default. */
+    ...windowParam,
     /** The id of a View `render.view_info` lists; every View on the Window by default. */
     view: schema.optional(schema.string()),
   }),
@@ -759,11 +775,6 @@ function checkSize(renderer: Renderer, size: WindowSize): WindowSize {
 
 type SetWindowSizeParams = WindowSize & { window?: string | undefined };
 
-const windowParam = {
-  /** The id of a Window `render.view_info` lists; `main` by default. */
-  window: schema.optional(schema.string()),
-};
-
 const setWindowSize: InspectionMethod<SetWindowSizeParams, Record<never, never>> = inspectionMethod(
   {
     id: "render.set_window_size",
@@ -841,15 +852,7 @@ const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspe
       presented.canvas.height = size.height;
     }
     present(presented, renderer.session);
-    windows.set(id, {
-      id,
-      size,
-      resize: undefined,
-      enabled: true,
-      presented,
-      own: undefined,
-      target: undefined,
-    });
+    windows.set(id, newWindow(id, size, presented));
     return {};
   },
 });
@@ -902,11 +905,7 @@ const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = ins
   handle(_, app) {
     const renderer = rendererOf(app);
     rendering(renderer);
-    if (![...renderer.windows.values()].some((w) => w.target)) {
-      throw new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
-        hint: "Call app.step first.",
-      });
-    }
+    if (![...renderer.windows.values()].some((w) => w.target)) throw noFrameYet();
     return renderer.snapshot ?? renderer.graph.snapshot();
   },
 });
@@ -1001,7 +1000,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, debug.method)
       .add(RenderFeatureKind, outline.feature)
       .add(InspectionMethodKind, outline.method)
-      .add(RenderFeatureKind, debugViewFeature)
+      .add(RenderFeatureKind, viewModeFeature)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)
@@ -1049,22 +1048,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     const presented = host.presentationTargets?.get("main");
     const setups: Parameters<Renderer["onSession"]>[0][] = [];
     const notices: Renderer["notices"] = [];
-    const windows = new Map<string, RenderWindow>([
-      [
-        "main",
-        {
-          id: "main",
-          size: presented
-            ? { width: presented.canvas.width, height: presented.canvas.height }
-            : { width, height },
-          resize: undefined,
-          enabled: true,
-          presented,
-          own: undefined,
-          target: undefined,
-        },
-      ],
-    ]);
+    const size = presented
+      ? { width: presented.canvas.width, height: presented.canvas.height }
+      : { width, height };
+    const windows = new Map([["main", newWindow("main", size, presented)]]);
     let renderer: Renderer;
 
     /** The Renderer of a new GPU Session, its Render Graph built by its first frame. */

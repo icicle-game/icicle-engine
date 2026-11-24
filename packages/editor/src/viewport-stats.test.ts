@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 const frameStats = {
-  windowMs: 1000,
+  sampleMs: 1000,
   completedFps: 58.6,
   inFlight: 1,
   gpuFrameMs: 4.25,

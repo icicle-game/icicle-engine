@@ -14,7 +14,7 @@ import { state } from "./state.ts";
  */
 export interface TreeEntity extends EntityInfo {
   readonly parent?: number;
-  readonly visibility?: string;
+  readonly visibility?: "inherited" | "hidden";
   readonly components: readonly string[];
 }
 
@@ -26,14 +26,22 @@ export function entityName({ entity, sceneId }: EntityInfo): string {
 /** How calls name the Entity: by Scene Id where it has one, which lasts through rebuilds. */
 export const entityRef = ({ entity, sceneId }: EntityInfo): EntityRef => sceneId ?? entity;
 
-/** Whether the Game hides `e`: its Visibility, or an ancestor's, is hidden. */
-export function runtimeHidden(e: TreeEntity, entities: ReadonlyMap<number, TreeEntity>): boolean {
+/** `e`, then each ancestor the tree has, nearest first; a cycle in the parents ends it. */
+export function* selfAndAncestors(
+  e: TreeEntity,
+  entities: ReadonlyMap<number, TreeEntity>,
+): Generator<TreeEntity> {
   const seen = new Set<number>();
   for (let at: TreeEntity | undefined = e; at && !seen.has(at.entity); ) {
-    if (at.visibility === "hidden") return true;
     seen.add(at.entity);
+    yield at;
     at = at.parent === undefined ? undefined : entities.get(at.parent);
   }
+}
+
+/** Whether the Game hides `e`: its Visibility, or an ancestor's, is hidden. */
+export function runtimeHidden(e: TreeEntity, entities: ReadonlyMap<number, TreeEntity>): boolean {
+  for (const at of selfAndAncestors(e, entities)) if (at.visibility === "hidden") return true;
   return false;
 }
 
@@ -62,7 +70,9 @@ const node = (
   names: readonly string[],
 ): TreeEntity => {
   const parent = (components["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
-  const visibility = (components["icicle.Visibility"] as { mode: string } | undefined)?.mode;
+  const visibility = (
+    components["icicle.Visibility"] as { mode: TreeEntity["visibility"] } | undefined
+  )?.mode;
   return {
     entity,
     ...(sceneId !== undefined && { sceneId }),

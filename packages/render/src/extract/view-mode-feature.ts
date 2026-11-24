@@ -74,7 +74,7 @@ const shader: ShaderSource = {
   locate: (offset) => {
     const before = code.slice(0, offset);
     return {
-      module: "icicle.debug_view",
+      module: "icicle.view_mode",
       line: before.split("\n").length,
       column: offset - before.lastIndexOf("\n"),
     };
@@ -100,15 +100,15 @@ function distanceAt(viewFromClip: readonly number[], d: number): number {
 }
 
 /**
- * `icicle.debug_view`: after `icicle.tonemap`, overwrites a View in the normals, depth or instances
+ * `icicle.view_mode`: after `icicle.tonemap`, overwrites a View in the normals, depth or instances
  * View Mode with that debug image, read from what its Render Path published. Adds no pass in any
  * other mode, or when the path publishes nothing the mode reads.
  */
-export const debugViewFeature: RenderFeatureFactory = {
-  id: "icicle.debug_view",
+export const viewModeFeature: RenderFeatureFactory = {
+  id: "icicle.view_mode",
   create: ({ session, world }: RenderFeatureContext) =>
     ({
-      id: "icicle.debug_view",
+      id: "icicle.view_mode",
       after: ["icicle.tonemap"],
       before: ["icicle.highlight"],
       setup(graph, context) {
@@ -125,7 +125,7 @@ export const debugViewFeature: RenderFeatureFactory = {
           return;
         }
         const { format } = view.target;
-        const cached = session.pipelines.render(`icicle.debug_view/${mode}/${format}`, {
+        const cached = session.pipelines.render(`icicle.view_mode/${mode}/${format}`, {
           shader: () => shader,
           descriptor: {
             layout: "auto",
@@ -150,12 +150,12 @@ export const debugViewFeature: RenderFeatureFactory = {
           0,
           0,
         ]);
-        const buffer = graph.createBuffer("debugViewParams", { size: data.byteLength });
-        graph.copyPass("debugViewParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
+        const buffer = graph.createBuffer("viewModeParams", { size: data.byteLength });
+        graph.copyPass("viewModeParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
           r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
         });
         graph.rasterPass(
-          "debugView",
+          "viewMode",
           {
             color: [context.target],
             reads: [[buffer, "uniform"], ...textures.map((t) => [t, "sampled"] as const)],

@@ -298,7 +298,7 @@ export const path2d: RenderPath = {
     "icicle.sprite.cull",
     "icicle.transparent2d",
     "icicle.tonemap",
-    "icicle.debug_view",
+    "icicle.view_mode",
     "icicle.highlight",
     "icicle.debug_draw",
   ],

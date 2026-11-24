@@ -106,6 +106,6 @@
 .icicle-tree-row:is(:hover, :focus-visible, [aria-selected="true"]) > .icicle-tree-eye {
   opacity: 1;
 }
-.icicle-tree-eye[data-hidden="inherited"] {
+.icicle-tree-eye:is([data-hidden="ancestor"], [data-hidden="isolation"]) {
   color: var(--text-disabled);
 }

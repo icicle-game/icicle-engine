@@ -12,6 +12,7 @@ import {
   type Host,
   type HostApp,
   hostMethods,
+  IcicleError,
   InspectionMethodKind,
   InspectionPlugin,
   inspectionMethod,
@@ -103,6 +104,9 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
     for (const notify of listeners) notify(message);
   };
   const listed = (appId: string) => list().find((a) => a.appId === appId) as HostApp;
+  /** Windows added to the Edit App, and how many more adds fail as while its GPU device is lost. */
+  const windows: string[] = [];
+  let lostFor = 0;
   const methods = hostMethods({
     apps: list,
     project: () => ({
@@ -141,6 +145,17 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
       }
       changed();
       return listed(appId);
+    },
+    addWindow({ window }) {
+      if (lostFor > 0) {
+        lostFor--;
+        throw new IcicleError(
+          "icicle.bad_state",
+          "The GPU device was lost; the render side is rebuilding on a new one.",
+        );
+      }
+      if (!windows.includes(window)) windows.push(window);
+      return null;
     },
   });
 
@@ -202,6 +217,11 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
         held.delete(method);
         resolve();
       };
+    },
+    windows,
+    /** Makes the next `n` host.add_window calls fail as while the render side rebuilds. */
+    loseDevice: (n: number) => {
+      lostFor = n;
     },
     /** Whether `appId` renders; true unless `render.set_enabled` said otherwise. */
     renders: (appId: string) => {
@@ -614,4 +634,14 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
   expect(previous.preview?.time()).toBeUndefined();
   expect(current.preview?.time()).toBe(1.5);
   expect((await agent.call("animation.preview_state")).updates[0]?.preview?.time).toBe(1.5);
+});
+
+test("adding a Window while the render side rebuilds after a GPU device loss waits for it and adds the Window then", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  host.loseDevice(2);
+
+  await sessions.addWindow("viewport-2");
+  expect(host.windows).toEqual(["viewport-2"]);
 });

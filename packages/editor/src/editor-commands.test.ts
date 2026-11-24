@@ -25,10 +25,10 @@ import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
 import { conflicts, normalize } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
+import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import { undoStack } from "./undo-stack.ts";
-import { viewHidingOf } from "./view-hiding.ts";
 import type { ViewMode } from "./viewport.ts";
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
@@ -414,7 +414,7 @@ test("H hides the Selection and shows it again, Shift+H isolates it until presse
       { op: "spawn", components: {}, sceneId: "barrel" },
     ],
   });
-  const hiding = viewHidingOf(session.undo);
+  const hiding = renderHidingOf(session.undo);
   const ids = ["view.toggleHidden", "view.toggleIsolate", "view.showAll"] as const;
   const [hide, isolate] = ids.map((id) => commands.get(id));
   const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
@@ -458,7 +458,7 @@ test("H hides the Selection and shows it again, Shift+H isolates it until presse
 
 test("a new Scene shows every Entity again", async () => {
   const { session, run } = await setUp();
-  const hiding = viewHidingOf(session.undo);
+  const hiding = renderHidingOf(session.undo);
   hiding.toggle("crate");
   hiding.isolate("barrel");
   await run("scene.new");
