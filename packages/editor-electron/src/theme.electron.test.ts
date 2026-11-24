@@ -2,43 +2,31 @@ import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { enUS } from "@icicle-engine/editor/messages";
-import { _electron, type ElectronApplication, type Page } from "playwright";
-import type { ViteDevServer } from "vite";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { electronTestArgs } from "./electron-test-args.ts";
-import { serveProject } from "./server.ts";
 import { type EditorUi, editorUi } from "./test/editor-ui.ts";
+import { launchEditor } from "./test/launch-editor.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
 const settings = join(process.env.ICICLE_CONFIG_DIR as string, "editor", "settings.toml");
 
-let server: ViteDevServer;
 let editor: ElectronApplication | undefined;
 let page: Page;
 let ui: EditorUi;
 
 async function launch() {
-  const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
-  editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/`],
-    env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
-    // Playwright emulates a light OS otherwise: the Shell's theme sets it here.
-    colorScheme: null,
-  });
-  page = await editor.firstWindow();
+  // Playwright emulates a light OS otherwise: the Shell's theme sets it here.
+  ({ editor, page } = await launchEditor({ project, colorScheme: null }));
   ui = editorUi(page);
   await expect.poll(() => ui.treeRow("camera").count(), { timeout: 60_000 }).toBe(1);
 }
 
 beforeAll(async () => {
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  server = await serveProject(project);
 });
 
 afterAll(async () => {
   await editor?.close();
-  await server?.close();
   await rm(`${project}/.icicle`, { recursive: true, force: true });
 });
 
