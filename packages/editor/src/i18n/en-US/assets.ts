@@ -16,4 +16,8 @@ export const assets = {
   warnings: "Warnings",
   fileAssetsLabel: "Assets of the file",
   importSettings: "Import Settings",
+  dropNoTarget: "Drop a Material on an Entity with a MeshRenderer or a Sprite.",
+  dropDerived: "This Entity is made by its Scene Instance; a change here would not be saved.",
+  dropSelf: "A Scene cannot hold an instance of itself.",
+  dropMissingComponent: (p: { component: string }): string => `This App has no ${p.component}.`,
 };

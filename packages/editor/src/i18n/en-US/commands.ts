@@ -63,6 +63,8 @@ export const commands = {
   runTogglePause: (p: { paused: boolean }): string => (p.paused ? "Resume" : "Pause"),
   runStep: "Step",
   assetsRefresh: "Refresh Assets",
+  assetPlace: "Place in Scene",
+  assetApplyToSelection: "Apply to Selection",
   consoleClear: "Clear Console",
   consoleClearOnPlay: "Clear Console on Play",
   timelinePlayPause: "Play",

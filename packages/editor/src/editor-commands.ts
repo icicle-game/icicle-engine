@@ -1,6 +1,8 @@
 import type { WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
+import { assetMutation, fileAsset } from "./asset-drop.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
+import type { DroppedAsset } from "./drag.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef, topmost } from "./entity-tree.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
@@ -24,6 +26,7 @@ import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
 import type { Timeline } from "./timeline.ts";
+import { derived } from "./tree-drop.ts";
 import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 import { type SnapKind, snapPresets, type ViewportSettings } from "./viewport-settings.ts";
@@ -99,6 +102,8 @@ export const commandIds = [
   "run.togglePause",
   "run.step",
   "assets.refresh",
+  "asset.place",
+  "asset.applyToSelection",
   "console.clear",
   "console.clearOnPlay",
   "timeline.playPause",
@@ -161,7 +166,9 @@ export interface CommandContext {
   /** Whether the viewport shows the statistics of the App it shows. */
   readonly stats: State<boolean>;
   /** The focused cell of the Edit App's viewport, once set up. */
-  readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
+  readonly viewport: () =>
+    | { focusSelection(): Promise<void>; place(asset: DroppedAsset): Promise<void> }
+    | undefined;
   readonly console: {
     readonly entries: () => readonly unknown[];
     clear(): void;
@@ -373,6 +380,11 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     return apps.shown() === "edit" && s ? renderHidingOf(s.undo) : undefined;
   };
   const selectedRefs = () => apps.session()?.inspect.selection().map(entityRef) ?? [];
+  /** What the asset browser's selected file drops. */
+  const selectedAsset = () => {
+    const file = apps.session()?.assets.file();
+    return file && fileAsset(file);
+  };
   /** Whether every selected Entity is hidden in the viewport. */
   const allHidden = () => {
     const refs = selectedRefs();
@@ -843,6 +855,31 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.assetsRefresh,
       enabled: () => apps.session() !== undefined,
       run: shown((s) => s.assets.load()),
+    },
+    {
+      id: "asset.place",
+      title: (msg) => msg.commands.assetPlace,
+      // Only the Edit App has a viewport to place in.
+      enabled: () =>
+        apps.shown() === "edit" && ctx.viewport() !== undefined && selectedAsset() !== undefined,
+      disabledReason: editOnly,
+      run: () => ctx.viewport()?.place(selectedAsset() as DroppedAsset),
+    },
+    {
+      id: "asset.applyToSelection",
+      title: (msg) => msg.commands.assetApplyToSelection,
+      enabled: () => selected() !== undefined && selectedAsset() !== undefined,
+      run: shown(async ({ inspect, tree, undo }) => {
+        const asset = selectedAsset() as DroppedAsset;
+        const entities = tree.entities();
+        // An Entity a Scene Instance makes would not keep the change.
+        const ops = inspect.selection().flatMap((s) => {
+          const e = entities.get(s.entity);
+          return (e && !derived(e, entities) && assetMutation(asset, e)) || [];
+        });
+        if (ops.length === 0) throw new Error(m().assets.dropNoTarget);
+        await undo.apply(ops);
+      }),
     },
     {
       id: "console.clear",

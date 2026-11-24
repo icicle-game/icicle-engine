@@ -97,6 +97,7 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     camera: () => undefined,
     looking: () => undefined,
     perspective: () => undefined,
+    place: vi.fn(),
     focusSelection: vi.fn(async () => {}),
     resized: () => {},
   });
