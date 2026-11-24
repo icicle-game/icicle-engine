@@ -69,6 +69,53 @@ test("the contract registers read-only physics methods", async () => {
   );
 });
 
+test("registry.schema gives Collider fields their hard ranges and sliders, under the physics Plugin", async () => {
+  const { client } = connect();
+  const { components } = await client.call("registry.schema");
+  const unit = { minimum: 0, maximum: 1, "x-icicle": { slider: { min: 0, max: 1 } } };
+  for (const id of ["icicle.Collider", "icicle.Collider2D"]) {
+    expect(components[id]).toMatchObject({
+      properties: {
+        friction: { type: "number", minimum: 0, "x-icicle": { slider: { min: 0, max: 1 } } },
+        restitution: { type: "number", ...unit, default: 0 },
+        density: { minimum: 0 },
+        radius: { minimum: 0 },
+        halfHeight: { minimum: 0 },
+        halfExtents: { items: { minimum: 0 } },
+      },
+      "x-icicle": { plugin: "icicle.physics" },
+    });
+    expect(components[id]?.properties).not.toHaveProperty("friction.maximum");
+  }
+  for (const id of ["icicle.RigidBody", "icicle.RigidBody2D"]) {
+    expect(components[id]).toMatchObject({
+      properties: {
+        mass: { minimum: 0 },
+        linearDamping: { minimum: 0 },
+        angularDamping: { minimum: 0 },
+      },
+    });
+  }
+});
+
+test("a Collider's restitution above 1 fails at its path", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "icicle.Collider": { restitution: 0.5 } },
+  });
+  expect(
+    await client
+      .call("world.mutate_components", {
+        entity,
+        components: { "icicle.Collider": { restitution: 1.5 } },
+      })
+      .catch((e: IcicleError) => e),
+  ).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.icicle.Collider.restitution",
+  });
+});
+
 test("physics methods ask the Backend's Physics Queries, 3D unless asked for 2D", async () => {
   const { app, calls, client } = connect();
   await app.start();

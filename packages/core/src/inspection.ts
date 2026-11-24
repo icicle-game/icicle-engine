@@ -164,10 +164,15 @@ const registrySchema: InspectionMethod<
   params: schema.object({}),
   result: schema.object({ components: schemas, resources: schemas, messages: schemas }),
   handle(_, app) {
-    const byId = <T extends { readonly id: string }>(kind: Kind<T>, of: (x: T) => JsonObject) =>
-      Object.fromEntries(app.registry.entries(kind).map((e) => [e.id, of(e.value)]));
+    const byId = <T extends { readonly id: string }>(
+      kind: Kind<T>,
+      of: (x: T, plugin: string) => JsonObject,
+    ) => Object.fromEntries(app.registry.entries(kind).map((e) => [e.id, of(e.value, e.plugin)]));
     return {
-      components: byId(ComponentKind, jsonSchema),
+      components: byId(ComponentKind, (c, plugin) => {
+        const s = jsonSchema(c);
+        return { ...s, "x-icicle": { ...(s["x-icicle"] as JsonObject), plugin } };
+      }),
       resources: byId(ResourceKind, (r) => ({
         ...(r.object
           ? { $schema: "https://json-schema.org/draft/2020-12/schema", title: r.id }

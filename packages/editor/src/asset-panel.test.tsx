@@ -1,9 +1,10 @@
 import type { InspectionClient } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type AssetFile, assetBrowser, type ImporterInfo } from "./asset-browser.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
+import { PanelWindow } from "./dock.tsx";
 import { dragged } from "./drag.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
@@ -195,6 +196,36 @@ test("the details sit beside the files in a wide panel and under them in a narro
   expect(arrangement()).toBe("stacked");
   resize(560);
   expect(arrangement()).toBe("beside");
+});
+
+test("moved into another window, the panel watches its size and rows from that window", async () => {
+  const [win, setWin] = createSignal(globalThis.window);
+  const of = session();
+  const view = vi.spyOn(of.assets, "view");
+  render(() => (
+    <PanelWindow value={win}>
+      <AssetsPanel session={of} />
+    </PanelWindow>
+  ));
+  await settle();
+  const [before] = watched;
+  const sizedBefore = resized.length;
+  // The other window's observers, as a popout window has its own.
+  setWin(() => ({ ...globalThis.window, ResizeObserver, IntersectionObserver }) as never);
+  flush();
+  expect(before?.rows.size).toBe(0);
+  const after = watched.at(-1);
+  expect([...(after?.rows ?? [])].map((row) => (row as HTMLElement).dataset.path).sort()).toEqual(
+    projectPaths,
+  );
+  after?.callback(
+    [...(after?.rows ?? [])].map((target) => ({ target, isIntersecting: true })) as never,
+    {} as IntersectionObserver,
+  );
+  expect(view).toHaveBeenCalledWith("readme.txt", true);
+  resized.splice(0, sizedBefore);
+  resize(300);
+  expect(arrangement()).toBe("stacked");
 });
 
 test("with no file selected the details say how to see an import", async () => {

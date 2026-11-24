@@ -1,4 +1,4 @@
-.icicle-editor .icicle-panel[data-panel="tree"] {
+.dockview-theme-icicle .icicle-panel[data-panel="tree"] {
   padding: 0;
   overflow: hidden;
 }
@@ -37,7 +37,7 @@
   outline: 1px solid var(--accent-bg);
   outline-offset: -1px;
 }
-.icicle-editor .icicle-tree ul {
+.dockview-theme-icicle .icicle-tree ul {
   padding: 0;
 }
 .icicle-tree-row {

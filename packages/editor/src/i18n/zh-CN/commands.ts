@@ -47,6 +47,7 @@ export const commands: Messages["commands"] = {
   viewCameraRight: "右视",
   viewMaximizePanel: "最大化面板",
   viewResetLayout: "重置布局",
+  viewPopOut: (p) => (p.popped ? "放回主窗口" : "弹出到新窗口"),
   themeSystem: "跟随系统主题",
   themeDark: "暗色主题",
   themeLight: "亮色主题",

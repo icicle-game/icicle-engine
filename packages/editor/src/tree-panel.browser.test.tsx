@@ -86,7 +86,7 @@ async function showTree() {
   const ui: CommandUi = { commands, mac: false };
   render(() => (
     <div
-      class="icicle-editor"
+      class="dockview-theme-icicle"
       data-panel="tree"
       style={{ width: "300px", height: "400px", display: "flex" }}
     >

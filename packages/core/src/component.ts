@@ -307,6 +307,50 @@ export function animatable<V>(base: Field<V>, as: "value" | "rotation" = "value"
   };
 }
 
+/** `base` with `hint` applied to its JSON Schema, or to each item's of a vector or fixed-length array. */
+const eachItem = <V>(base: Field<V>, hint: (json: JsonObject) => JsonObject): Field<V> => {
+  if (!base.of) return { ...base, json: hint(base.json) };
+  const of = eachItem(base.of, hint);
+  return { ...base, of, json: { ...base.json, items: of.json } };
+};
+const withMeta = (json: JsonObject, meta: JsonObject): JsonObject => ({
+  ...json,
+  "x-icicle": { ...(json["x-icicle"] as JsonObject), ...meta },
+});
+
+/** `base` whose values outside [min, max] are invalid: protocol writes and Scene loads reject them. */
+export function bounds<V>(
+  base: Field<V>,
+  range: { readonly min?: number; readonly max?: number },
+): Field<V> {
+  return eachItem(base, (json) => ({
+    ...json,
+    ...(range.min !== undefined && { minimum: range.min }),
+    ...(range.max !== undefined && { maximum: range.max }),
+  }));
+}
+
+/** `base` edited with a slider from min to max; values outside it stay valid. */
+export function slider<V>(
+  base: Field<V>,
+  range: { readonly min: number; readonly max: number; readonly step?: number },
+): Field<V> {
+  return eachItem(base, (json) => withMeta(json, { slider: { ...range } }));
+}
+
+/** `base`, a vec3f or vec4f, as an RGB or RGBA color: linear unless `space` says sRGB, alpha straight unless premultiplied. */
+export function color<V>(
+  base: Field<V>,
+  options: { readonly space?: "linear" | "srgb"; readonly premultiplied?: boolean } = {},
+): Field<V> {
+  const n = base.json.minItems;
+  if (base.of?.json.type !== "number" || base.of.of || (n !== 3 && n !== 4)) {
+    throw new RangeError("A color is 3 or 4 f32: an RGB or RGBA field.");
+  }
+  const { space = "linear", premultiplied = false } = options;
+  return { ...base, json: withMeta(base.json, { color: { space, premultiplied } }) };
+}
+
 /** Lays the fields out in order as one WGSL host-shareable struct. */
 export function layoutOf(fields: Fields): Layout {
   const offsets: Record<string, number> = {};
