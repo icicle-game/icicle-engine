@@ -12,6 +12,7 @@ import {
   type InspectionMethod,
   InspectionMethodKind,
   inspectionMethod,
+  type JsonObject,
   type JsonValue,
   type Kind,
   type LogLevel,
@@ -53,6 +54,8 @@ import {
 } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
 import { fromAffine, invert, multiply, project } from "../forward-plus/view-math.ts";
+import { materialJsonSchema } from "../materials/material.ts";
+import { ShadingModelKind } from "../materials/shading-model.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
@@ -1048,6 +1051,41 @@ const ready: InspectionMethod<Record<never, never>, Record<never, never>> = insp
   },
 });
 
+export interface ShadingModels {
+  /** Every enabled Shading Model, in Registry order, with the JSON Schema of a Material of it. */
+  readonly models: { readonly id: string; readonly schema: JsonObject }[];
+  /** The Shading Model a new Material starts with. */
+  readonly default: string;
+}
+
+const shadingModels: InspectionMethod<Record<never, never>, ShadingModels> = inspectionMethod({
+  id: "render.shading_models",
+  summary:
+    'Lists every enabled Shading Model as "<id>@<version>" with the JSON Schema of a Material of it, and the one a new Material starts with: icicle.pbr where the App has the forward+ Render Path, else icicle.unlit. Answers without a GPU.',
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({
+    models: schema.array(
+      schema.object({ id: schema.string(), schema: schema.raw<JsonObject>({ type: "object" }) }),
+    ),
+    default: schema.string(),
+  }),
+  async handle(_, { registry }) {
+    const models = registry
+      .entries(ShadingModelKind)
+      .filter((e) => e.enabled)
+      .map(({ value: model }) => ({
+        id: `${model.id}@${model.version}`,
+        schema: materialJsonSchema(model),
+      }));
+    const forwardPlus = registry
+      .entries(RenderPathKind)
+      .some((e) => e.enabled && e.id === "icicle.forwardPlus");
+    const start = forwardPlus ? "icicle.pbr@" : "icicle.unlit@";
+    return { models, default: models.find((m) => m.id.startsWith(start))?.id ?? "" };
+  },
+});
+
 const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
   id: "render.graph_snapshot",
   summary:
@@ -1219,6 +1257,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, readGpuProfiles)
       .add(InspectionMethodKind, setPassTiming)
       .add(InspectionMethodKind, thumbnailMethod)
+      .add(InspectionMethodKind, shadingModels)
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
       .add(RenderFeatureKind, {
@@ -1454,6 +1493,7 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.screenshot": { params: ScreenshotParams; result: Screenshot };
     "render.pick": { params: PickParams; result: Pick };
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
+    "render.shading_models": { params: Record<never, never>; result: ShadingModels };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.frame_stats": { params: Record<never, never>; result: FrameStats };
     "render.gpu_profiles": { params: GpuProfilesParams; result: GpuProfiles };

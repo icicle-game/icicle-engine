@@ -9,6 +9,7 @@ import {
   createInspectionClient,
   definePlugin,
   type Host,
+  InspectionMethodKind,
   InspectionPlugin,
   memoryAssetSource,
   type Plugin,
@@ -20,7 +21,7 @@ import {
   vec3f,
   worldHash,
 } from "@icicle-engine/core";
-import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
+import { decodePng, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import {
   type BakedMesh,
   camera2d,
@@ -87,6 +88,10 @@ const files: Record<string, Uint8Array> = {
   "orange.material.json": json({
     shadingModel: "icicle.pbr@1",
     params: { baseColorFactor: [1, 0.4, 0, 1] },
+  }),
+  "grey.imaterial": json({
+    shadingModel: "icicle.pbr@2",
+    params: { baseColorFactor: [0.5, 0.5, 0.5, 1] },
   }),
   "teal.material.json": json({
     shadingModel: "icicle.pbr@1",
@@ -307,7 +312,7 @@ async function start({
   path2dOnly?: boolean;
   plugins?: readonly Plugin[];
 } = {}) {
-  const written = new Map<string, RgbaImage>();
+  const written = new Map<string | undefined, RgbaImage>();
   const host: Host = {
     sharedMemory: false,
     threads: false,
@@ -1005,4 +1010,46 @@ test("a Material's Thumbnail shows its Texture anew once a reload of the Texture
   expect(after.generation).toBe(before.generation);
   expect(after.pixelHash).not.toBe(before.pixelHash);
   await app.dispose();
+});
+
+test("a Material's Thumbnail drawn without a file shows the data asset.preview put in place of its file", async ({
+  skip,
+}) => {
+  const { app, client } = await start();
+  try {
+    skip(
+      !app.registry.entries(InspectionMethodKind).some((e) => e.id === "asset.preview"),
+      "this App has no asset.preview yet",
+    );
+    const ref = "icicle.material:grey.imaterial";
+    app.assets.load(ref);
+    const step = async () => {
+      await app.assets.settled();
+      app.step(1 / 60);
+    };
+    await step();
+    const draw = async () => {
+      const { pixelHash, preview } = await client.call("render.thumbnail", {
+        ref,
+        size: 64,
+        file: false,
+        inline: "preview",
+      });
+      const image = decodePng(Uint8Array.from(atob(preview?.base64 ?? ""), (c) => c.charCodeAt(0)));
+      return { pixelHash, center: pixel(image, 32, 32) };
+    };
+    const before = await draw();
+
+    await client.call("asset.preview", {
+      ref,
+      json: { shadingModel: "icicle.pbr@2", params: { baseColorFactor: [1, 0, 0, 1] } },
+    });
+    await step();
+    const after = await draw();
+    expect(after.pixelHash).not.toBe(before.pixelHash);
+    const [r = 0, g = 0, b = 0] = after.center;
+    expect(r).toBeGreaterThan(2 * Math.max(g, b, 8));
+  } finally {
+    await app.dispose();
+  }
 });
