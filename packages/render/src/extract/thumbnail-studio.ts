@@ -271,6 +271,7 @@ async function shoot(
     {
       id: "thumbnail",
       camera: 0 as Entity,
+      window: undefined,
       path: studio.path,
       target,
       order: 0,

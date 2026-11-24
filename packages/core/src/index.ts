@@ -171,6 +171,7 @@ export {
   type PluginContext,
   type PluginGroup,
   type PluginRef,
+  type PresentationTarget,
   pluginGroup,
   type SystemPlacement,
   type TaskPort,

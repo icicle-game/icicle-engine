@@ -23,7 +23,10 @@ test("culling 100000 Sprites packs exactly the visible ones in draw order, with 
     usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
   const path = { id: "acme.cull", features: ["icicle.sprite.cull", "acme.readback"] };
-  const views: RenderViews = { targets: { window: target, paths: [path] }, views: [] };
+  const views: RenderViews = {
+    targets: { windows: new Map([["main", target]]), paths: [path] },
+    views: [],
+  };
   world.insertResource(RenderViews, views);
   // 64 pixels at 10 per meter: the View sees x and y within 3.2 m of the origin.
   const [camera, projection] = camera2d({ path: path.id });

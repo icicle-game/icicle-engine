@@ -20,6 +20,7 @@ import {
   objectResource,
   PerfCounterKind,
   type Plugin,
+  type PresentationTarget,
   query,
   Render,
   ResourceKind,
@@ -58,9 +59,9 @@ import { MeshExtract } from "./mesh-renderer.ts";
 import { fnv1a, pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
 import { SpritePool } from "./sprites.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
-import { ViewModePlugin } from "./view-mode.ts";
-import { ViewOverridePlugin } from "./view-override.ts";
-import { RenderViews, RenderViewsPlugin } from "./views.ts";
+import { forgetWindowMode, ViewModePlugin } from "./view-mode.ts";
+import { ViewOverridePlugin, viewOverrides } from "./view-override.ts";
+import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf } from "./views.ts";
 
 /** What a Render Feature factory makes its feature from. */
 export interface RenderFeatureContext {
@@ -122,8 +123,10 @@ export interface Renderer {
   readonly textures: TextureTable;
   /** The Render Paths by id, as `render.set_path` last left them. */
   readonly paths: Map<string, RenderPath>;
-  /** The texture the window Views render to in the coming frame. */
-  window(): GPUTexture;
+  /** Every Window in the order they were added, `main` first; survives a device loss. */
+  readonly windows: Map<string, RenderWindow>;
+  /** The Window's texture this frame, taking a pending resize; acquires the canvas texture. */
+  texture(window: RenderWindow): GPUTexture;
   /**
    * The textures Views onto each image of `sizes` render to this frame, by image number in the order
    * of their render-target pages, each made again when its size changes. Texture Handle
@@ -132,11 +135,8 @@ export interface Renderer {
   placeImages(sizes: ReadonlyMap<number, readonly [number, number]>): Map<number, GPUTexture>;
   /** The images of the last Step's Views, as `placeImages` gave them. */
   readonly images: ReadonlyMap<number, GPUTexture>;
-  /** The window size `render.set_window_size` asked for, until the next frame takes it. */
-  resize: WindowSize | undefined;
-  /** The last rendered Step's Views as RenderViews holds them, onto the window texture `target`. */
+  /** The last rendered Step's Views as RenderViews holds them, onto each Window's `target`. */
   readonly views: readonly CameraView[];
-  target: GPUTexture | undefined;
   /** Whether the World changed since the last Step completed, so a capture of its frame lags it. */
   stale(): boolean;
   /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
@@ -147,6 +147,32 @@ export interface Renderer {
   readonly sceneIdFeatures: ReadonlySet<string>;
   /** While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each. */
   pick: { readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] } | undefined;
+}
+
+/** One Window of the App: a canvas the Host presents, or a texture of its own. */
+export interface RenderWindow {
+  readonly id: string;
+  size: WindowSize;
+  /** What render.set_window_size asked for, until the next frame takes it. */
+  resize: WindowSize | undefined;
+  /** As render.set_enabled {window} last left it; true at first. */
+  enabled: boolean;
+  readonly presented: PresentationTarget | undefined;
+  /** The texture of its own when nothing presents it; made again on each GPU Session. */
+  own: GPUTexture | undefined;
+  /** The texture its Views rendered to in the last frame; undefined when it had none. */
+  target: GPUTexture | undefined;
+}
+
+/** The most Windows an App has, `main` among them. */
+export const maxWindows = 4;
+
+const windowId = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** Configures a Window's canvas for the frames of `session`. */
+function present(presented: PresentationTarget | undefined, { device }: GpuSession): void {
+  const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+  presented?.configure({ device, format: "rgba8unorm", usage });
 }
 
 interface PickTexel {
@@ -202,16 +228,28 @@ export const Renderer: ObjectResource<Renderer> = objectResource<Renderer>("icic
 
 const cameras = query([read(Camera)]);
 
-/** Hands the View list this frame's window texture, the Cameras' images and the Render Paths as they are now. */
+/**
+ * Hands the View list this frame's texture of each enabled Window that has Views, the Cameras'
+ * images and the Render Paths as they are now. A Window other than `main` has Views only with a
+ * View Override.
+ */
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
   if (!renderer || !views || down(renderer) || !renderer.enabled) return;
-  const window = renderer.window();
+  const overrides = viewOverrides(world);
+  const windows = new Map<string, GPUTexture>();
+  for (const w of renderer.windows.values()) {
+    if (w.enabled && (w.id === "main" || overrides.has(w.id))) {
+      windows.set(w.id, renderer.texture(w));
+    }
+  }
+  const main = renderer.windows.get("main") as RenderWindow;
+  const fallback = main.resize ?? main.size;
   const max = renderer.session.device.limits.maxTextureDimension2D;
   const sizes = new Map<number, { camera: Entity; width: number; height: number }>();
   world.query(cameras).forEach(({ target, image, width: w, height: h }, camera) => {
     if (target !== "image") return;
-    const [width, height] = [w || window.width, h || window.height];
+    const [width, height] = [w || fallback.width, h || fallback.height];
     const other = sizes.get(image);
     if (other && (other.width !== width || other.height !== height)) {
       throw new Error(
@@ -230,7 +268,7 @@ const extractTargets = system("icicle.render.targets", { world: world() }, ({ wo
   const images = renderer.placeImages(
     new Map(ordered.map(([image, { width, height }]) => [image, [width, height]])),
   );
-  views.targets = { window, images, paths: [...renderer.paths.values()] };
+  views.targets = { windows, images, paths: [...renderer.paths.values()] };
 });
 
 const renderFrame = system(
@@ -241,7 +279,7 @@ const renderFrame = system(
     if (!(renderer && views)) return;
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
     if (down(renderer) || !renderer.enabled) return;
-    renderer.target = views.targets.window;
+    for (const w of renderer.windows.values()) w.target = views.targets.windows.get(w.id);
     renderer.graph.render(withImageCopies(views.views, renderer.images), renderer.frameStats);
     renderer.frames++;
     renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
@@ -282,21 +320,59 @@ export function liveRenderer(app: App): Renderer {
   return renderer;
 }
 
-/** The window texture of the last Step's frame. */
-function lastTarget(renderer: Renderer): GPUTexture {
-  const { target, enabled } = renderer;
+/** Fails with icicle.bad_state unless the render side is live and enabled. */
+function rendering(renderer: Renderer): void {
   if (down(renderer)) throw lost(renderer.failed);
-  if (!enabled) {
+  if (!renderer.enabled) {
     throw new IcicleError("icicle.bad_state", "Rendering is disabled.", {
       hint: 'Call render.set_enabled {"enabled": true}, then app.step.',
     });
   }
-  if (!target) {
+}
+
+/** The Window `id`, `main` by default; icicle.unknown_name when there is none. */
+function windowOf(app: App, renderer: Renderer, id = "main"): RenderWindow {
+  return renderer.windows.get(knownWindow(viewsOf(app), id)) as RenderWindow;
+}
+
+/** The texture of `window` in the last Step's frame. */
+function lastTarget(renderer: Renderer, window: RenderWindow): GPUTexture {
+  rendering(renderer);
+  const { id, enabled, target } = window;
+  if (!enabled) {
+    throw new IcicleError("icicle.bad_state", `Window "${id}" is disabled.`, {
+      hint: `Call render.set_enabled {"window": "${id}", "enabled": true}, then app.step.`,
+    });
+  }
+  if (target) return target;
+  if (id === "main") {
     throw new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
       hint: "Call app.step first.",
     });
   }
-  return target;
+  throw new IcicleError("icicle.bad_state", `Window "${id}" had no View in the last frame.`, {
+    hint: `Set a View Override on it with render.set_view_override {"window": "${id}", …}, then call app.step.`,
+  });
+}
+
+/**
+ * The Window a View of `view` names and `window` agrees with: the View's own Window, or `window`
+ * for a View onto an image or none.
+ */
+function windowFor(
+  app: App,
+  renderer: Renderer,
+  view: CameraView | undefined,
+  window: string | undefined,
+): RenderWindow {
+  if (view?.window !== undefined && window !== undefined && view.window !== window) {
+    throw new IcicleError(
+      "icicle.invalid_params",
+      `View "${view.id}" renders to Window "${view.window}", not "${window}".`,
+      { path: "view" },
+    );
+  }
+  return windowOf(app, renderer, view?.window ?? window);
 }
 
 /** What a capture's result adds when the World changed since the frame it shows. */
@@ -307,12 +383,17 @@ function lag(app: App, renderer: Renderer): { stale: true; hint: string } | unde
 }
 
 /**
- * Renders the last Step's frame again from what its Extract left on the render side, without
- * reading the World, into a new texture like the window that the caller destroys. `pick` Views
- * run after the frame's own.
+ * Renders the Views onto images and onto `window` of the last Step's frame again from what its
+ * Extract left on the render side, without reading the World, into a new texture like the
+ * Window's that the caller destroys. Other Windows' textures, a canvas's expired once presented,
+ * are never touched. `pick` Views run after the frame's own.
  */
-function renderAgain(renderer: Renderer, pick?: Renderer["pick"]): GPUTexture {
-  const target = lastTarget(renderer);
+function renderAgain(
+  renderer: Renderer,
+  window: RenderWindow,
+  pick?: Renderer["pick"],
+): GPUTexture {
+  const target = lastTarget(renderer, window);
   const { session, graph, views } = renderer;
   renderer.snapshot ??= graph.snapshot();
   const texture = session.createTexture({
@@ -321,7 +402,9 @@ function renderAgain(renderer: Renderer, pick?: Renderer["pick"]): GPUTexture {
     format: target.format,
     usage: target.usage,
   });
-  const again = views.map((v) => (v.target === target ? { ...v, target: texture } : v));
+  const again = views
+    .filter((v) => v.window === undefined || v.window === window.id)
+    .map((v) => (v.target === target ? { ...v, target: texture } : v));
   const extra = pick
     ? [{ id: "pick", path: { id: "icicle.pick", features: ["icicle.pick"] }, target: texture }]
     : [];
@@ -338,11 +421,15 @@ function renderAgain(renderer: Renderer, pick?: Renderer["pick"]): GPUTexture {
  * Renders the last Step's frame again once every pipeline it requests has settled, so it shows
  * render-side state set since the Step, such as a Highlight whose pipeline it requests first.
  */
-async function capture(renderer: Renderer, pick?: Renderer["pick"]): Promise<GPUTexture> {
+async function capture(
+  renderer: Renderer,
+  window: RenderWindow,
+  pick?: Renderer["pick"],
+): Promise<GPUTexture> {
   const { pipelines } = renderer.session;
   // A frame requests its pipelines as it renders; once they settle, the next one draws with them.
   for (let attempt = 0; ; attempt++) {
-    const texture = renderAgain(renderer, pick);
+    const texture = renderAgain(renderer, window, pick);
     const pending = pipelines.entries().some(([, p]) => p.status === "pending");
     // shortcut: gives up after 3 frames in case each requests new pipelines; none does so far.
     if (!pending || attempt === 2) return texture;
@@ -353,7 +440,7 @@ async function capture(renderer: Renderer, pick?: Renderer["pick"]): Promise<GPU
 
 /** The last Step's View `id`, as `render.view_info` lists it. */
 function viewOf(renderer: Renderer, id: string): CameraView {
-  lastTarget(renderer);
+  rendering(renderer);
   const view = renderer.views.find((v) => v.id === id);
   if (!view) {
     throw new IcicleError("icicle.unknown_name", `The last frame has no View "${id}".`, {
@@ -411,6 +498,8 @@ export interface Screenshot {
   /** The Step that rendered the frame, as `app.step` counts. */
   readonly frame: number;
   readonly view: string;
+  /** The Window it shows; null for a View onto an image. */
+  readonly window: string | null;
   readonly path: string;
   readonly width: number;
   readonly height: number;
@@ -438,6 +527,7 @@ type ScreenshotParams = {
   name?: string | undefined;
   path?: string | undefined;
   view?: string | undefined;
+  window?: string | undefined;
   inline?: "preview" | undefined;
 };
 
@@ -446,15 +536,20 @@ const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: p
 const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
   id: "render.screenshot",
   summary:
-    'Writes the last completed Step\'s frame as a PNG file and returns its path and pixel statistics: the whole window, or with view, the viewport of that View, whether it renders to the window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
+    'Writes the last completed Step\'s frame as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
   effect: "read",
   params: schema.object({
-    /** `frame-<frame>`, or `frame-<frame>-<view>` with a view, by default. */
+    /**
+     * `frame-<frame>` for the main Window, `frame-<frame>-<window>` for another, or
+     * `frame-<frame>-<view>` with a view, by default.
+     */
     name: schema.optional(schema.string()),
     /** The file to write; `.icicle/out/<name>.png` by default. */
     path: schema.optional(schema.string()),
-    /** The id of a View `render.view_info` lists; the whole window by default. */
+    /** The id of a View `render.view_info` lists; the whole Window by default. */
     view: schema.optional(schema.string()),
+    /** The id of a Window `render.view_info` lists; the View's, else `main`, by default. */
+    window: schema.optional(schema.string()),
     /** `preview` also returns the image, scaled down, in the result. */
     inline: schema.optional(schema.literal("preview")),
   }),
@@ -462,6 +557,7 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     name: schema.string(),
     frame: schema.integer(),
     view: schema.string(),
+    window: schema.union(schema.string(), schema.literal(null)),
     path: schema.string(),
     width: schema.integer(),
     height: schema.integer(),
@@ -486,14 +582,21 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
     // Time counts the Step once it ends, so this is the Step that rendered the frame.
     const { frame } = app.world.resource(Time);
     const view = params.view === undefined ? undefined : viewOf(renderer, params.view);
-    const window = await capture(renderer);
+    const window = windowFor(app, renderer, view, params.window);
+    const captured = await capture(renderer, window);
     // A View onto an image renders into that image's texture, which the capture renders again too.
-    const texture = view && view.target !== renderer.target ? view.target : window;
-    const region = view?.viewport ?? ([0, 0, window.width, window.height] as const);
+    const texture = view && view.window === undefined ? view.target : captured;
+    const region = view?.viewport ?? ([0, 0, captured.width, captured.height] as const);
     const [, , width, height] = region;
     const data = await readPixels(renderer.session, texture, region);
-    window.destroy();
-    const name = params.name ?? (view ? `frame-${frame}-${view.id}` : `frame-${frame}`);
+    captured.destroy();
+    const name =
+      params.name ??
+      (view
+        ? `frame-${frame}-${view.id}`
+        : window.id === "main"
+          ? `frame-${frame}`
+          : `frame-${frame}-${window.id}`);
     const path = params.path ?? `.icicle/out/${name}.png`;
     await host.writeImage(path, { width, height, data });
     const pixels = width * height;
@@ -510,6 +613,7 @@ const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMet
       name,
       frame,
       view: view?.id ?? "window",
+      window: view ? (view.window ?? null) : window.id,
       path,
       width,
       height,
@@ -556,17 +660,24 @@ function pickedEntity(world: World, id: number): Picked | null {
 
 type Pick = Picked | StalePick | null;
 
-type PickParams = { x: number; y: number; view?: string | undefined };
+type PickParams = {
+  x: number;
+  y: number;
+  window?: string | undefined;
+  view?: string | undefined;
+};
 
 const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
   id: "render.pick",
   summary:
-    "The Entity drawn at window pixel (x, y) in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
+    "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
   effect: "read",
   params: schema.object({
     x: schema.integer(),
     y: schema.integer(),
-    /** The id of a View `render.view_info` lists; every window View by default. */
+    /** The id of a Window `render.view_info` lists; the View's, else `main`, by default. */
+    window: schema.optional(schema.string()),
+    /** The id of a View `render.view_info` lists; every View on the Window by default. */
     view: schema.optional(schema.string()),
   }),
   result: schema.union(
@@ -587,9 +698,10 @@ const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
   },
 });
 
-async function pickAt(app: App, renderer: Renderer, { x, y, view }: PickParams) {
+async function pickAt(app: App, renderer: Renderer, { x, y, view, ...params }: PickParams) {
   const only = view === undefined ? undefined : viewOf(renderer, view);
-  const target = only?.target ?? lastTarget(renderer);
+  const window = windowFor(app, renderer, only, params.window);
+  const target = only?.target ?? lastTarget(renderer, window);
   for (const [key, value, size] of [
     ["x", x, target.width],
     ["y", y, target.height],
@@ -621,7 +733,7 @@ async function pickAt(app: App, renderer: Renderer, { x, y, view }: PickParams) 
     size: 4 * texels.length,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
-  (await capture(renderer, { buffer, texels })).destroy();
+  (await capture(renderer, window, { buffer, texels })).destroy();
   await mapped(buffer);
   const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
   buffer.destroy();
@@ -630,42 +742,140 @@ async function pickAt(app: App, renderer: Renderer, { x, y, view }: PickParams) 
 
 type WindowSize = { width: number; height: number };
 
-const setWindowSize: InspectionMethod<WindowSize, Record<never, never>> = inspectionMethod({
-  id: "render.set_window_size",
-  summary:
-    "Resizes the window, in pixels, from the next frame; the Views on it get viewports and projections for the new size. The World is unchanged.",
-  effect: "control",
-  params: schema.object({ width: schema.integer(), height: schema.integer() }),
-  result: schema.object({}),
-  handle({ width, height }, app) {
-    const renderer = rendererOf(app);
-    const max = renderer.session.device.limits.maxTextureDimension2D;
-    for (const [key, value] of [
-      ["width", width],
-      ["height", height],
-    ] as const) {
-      if (value < 1 || value > max) {
-        throw new IcicleError(
-          "icicle.invalid_params",
-          `Invalid params: "${key}" must be in [1, ${max}].`,
-          { path: key },
-        );
-      }
+/** `size`, failing with icicle.invalid_params unless each side is in [1, the device's largest texture]. */
+function checkSize(renderer: Renderer, size: WindowSize): WindowSize {
+  const max = renderer.session.device.limits.maxTextureDimension2D;
+  for (const key of ["width", "height"] as const) {
+    if (size[key] < 1 || size[key] > max) {
+      throw new IcicleError(
+        "icicle.invalid_params",
+        `Invalid params: "${key}" must be in [1, ${max}].`,
+        { path: key },
+      );
     }
-    renderer.resize = { width, height };
+  }
+  return size;
+}
+
+type SetWindowSizeParams = WindowSize & { window?: string | undefined };
+
+const windowParam = {
+  /** The id of a Window `render.view_info` lists; `main` by default. */
+  window: schema.optional(schema.string()),
+};
+
+const setWindowSize: InspectionMethod<SetWindowSizeParams, Record<never, never>> = inspectionMethod(
+  {
+    id: "render.set_window_size",
+    summary:
+      "Resizes a Window, the `main` Window by default, in pixels, from the next frame; the Views on it get viewports and projections for the new size. The World is unchanged.",
+    effect: "control",
+    params: schema.object({ ...windowParam, width: schema.integer(), height: schema.integer() }),
+    result: schema.object({}),
+    handle({ window, width, height }, app) {
+      const renderer = rendererOf(app);
+      const size = checkSize(renderer, { width, height });
+      windowOf(app, renderer, window).resize = size;
+      return {};
+    },
+  },
+);
+
+type SetEnabledParams = { enabled: boolean; window?: string | undefined };
+
+const setEnabled: InspectionMethod<SetEnabledParams, Record<never, never>> = inspectionMethod({
+  id: "render.set_enabled",
+  summary:
+    "Stops or restarts rendering. While disabled, Steps run as before but render no frame and submit no GPU work, and render.screenshot, render.pick and render.graph_snapshot fail with icicle.bad_state; enabled again, the next Step renders. With window, stops or restarts only that Window: while disabled it has no View and leaves its canvas showing its last frame, and render.screenshot and render.pick of it fail with icicle.bad_state. The World is unchanged.",
+  effect: "control",
+  params: schema.object({ enabled: schema.boolean(), ...windowParam }),
+  result: schema.object({}),
+  handle({ enabled, window }, app) {
+    const renderer = rendererOf(app);
+    if (window === undefined) renderer.enabled = enabled;
+    else windowOf(app, renderer, window).enabled = enabled;
     return {};
   },
 });
 
-const setEnabled: InspectionMethod<{ enabled: boolean }, Record<never, never>> = inspectionMethod({
-  id: "render.set_enabled",
-  summary:
-    "Stops or restarts rendering. While disabled, Steps run as before but render no frame and submit no GPU work, and render.screenshot, render.pick and render.graph_snapshot fail with icicle.bad_state; enabled again, the next Step renders. The World is unchanged.",
+type AddWindowParams = { window: string; width?: number | undefined; height?: number | undefined };
+
+const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspectionMethod({
+  id: "render.add_window",
+  summary: `Adds a Window: it presents to the canvas the Host gives that id, else renders to a texture of its own, sized width by height pixels, by default the canvas's size, else the main Window's. It has no View until render.set_view_override gives it one, and every render.* method that takes window reaches it. Does nothing when the App has a Window by that id. An App has at most ${maxWindows} Windows, main among them. The World is unchanged.`,
   effect: "control",
-  params: schema.object({ enabled: schema.boolean() }),
+  params: schema.object({
+    /** Lowercase letters, digits and hyphens, at most 32, not starting with a hyphen. */
+    window: schema.string(),
+    width: schema.optional(schema.integer()),
+    height: schema.optional(schema.integer()),
+  }),
   result: schema.object({}),
-  handle({ enabled }, app) {
-    rendererOf(app).enabled = enabled;
+  handle({ window: id, width, height }, app) {
+    const renderer = liveRenderer(app);
+    const { windows, host } = renderer;
+    if (!windowId.test(id)) {
+      throw new IcicleError(
+        "icicle.invalid_params",
+        `Invalid params: "window" must match ${windowId.source}.`,
+        { path: "window" },
+      );
+    }
+    if (windows.has(id)) return {};
+    if (windows.size >= maxWindows) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        `The App has ${maxWindows} Windows, as many as it may.`,
+        { hint: "Remove one with render.remove_window first." },
+      );
+    }
+    const presented = host.presentationTargets?.get(id);
+    const main = windows.get("main") as RenderWindow;
+    const fallback = presented?.canvas ?? main.resize ?? main.size;
+    const size = checkSize(renderer, {
+      width: width ?? fallback.width,
+      height: height ?? fallback.height,
+    });
+    if (presented) {
+      presented.canvas.width = size.width;
+      presented.canvas.height = size.height;
+    }
+    present(presented, renderer.session);
+    windows.set(id, {
+      id,
+      size,
+      resize: undefined,
+      enabled: true,
+      presented,
+      own: undefined,
+      target: undefined,
+    });
+    return {};
+  },
+});
+
+const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> = inspectionMethod({
+  id: "render.remove_window",
+  summary:
+    "Removes a Window that render.add_window added, with its View Override and View Mode; the main Window stays. The World is unchanged.",
+  effect: "control",
+  params: schema.object({ window: schema.string() }),
+  result: schema.object({}),
+  handle({ window: id }, app) {
+    const renderer = rendererOf(app);
+    if (id === "main") {
+      throw new IcicleError("icicle.invalid_params", "The main Window cannot be removed.", {
+        path: "window",
+      });
+    }
+    const window = windowOf(app, renderer, id);
+    window.presented?.unconfigure();
+    window.own?.destroy();
+    renderer.windows.delete(id);
+    viewOverrides(app.world).delete(id);
+    forgetWindowMode(app.world, id);
+    const views = viewsOf(app);
+    views.views = views.views.filter((v) => v.window !== id);
     return {};
   },
 });
@@ -691,7 +901,12 @@ const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = ins
   result: schema.raw<GraphSnapshot>({ type: "object" }),
   handle(_, app) {
     const renderer = rendererOf(app);
-    lastTarget(renderer);
+    rendering(renderer);
+    if (![...renderer.windows.values()].some((w) => w.target)) {
+      throw new IcicleError("icicle.bad_state", "No Step has rendered a frame yet.", {
+        hint: "Call app.step first.",
+      });
+    }
     return renderer.snapshot ?? renderer.graph.snapshot();
   },
 });
@@ -806,6 +1021,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       })
       .add(InspectionMethodKind, setWindowSize)
       .add(InspectionMethodKind, setEnabled)
+      .add(InspectionMethodKind, addWindow)
+      .add(InspectionMethodKind, removeWindow)
       .add(PerfCounterKind, {
         id: "icicle.render.frames",
         read: (app) => app.world.resource(Renderer)?.frames ?? 0,
@@ -829,10 +1046,25 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     const features = registry.entries(RenderFeatureKind);
     const paths = new Map(registry.entries(RenderPathKind).map((e) => [e.id, e.value]));
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
-    const presented = host.presentationTarget;
+    const presented = host.presentationTargets?.get("main");
     const setups: Parameters<Renderer["onSession"]>[0][] = [];
     const notices: Renderer["notices"] = [];
-    let size: WindowSize = { width, height };
+    const windows = new Map<string, RenderWindow>([
+      [
+        "main",
+        {
+          id: "main",
+          size: presented
+            ? { width: presented.canvas.width, height: presented.canvas.height }
+            : { width, height },
+          resize: undefined,
+          enabled: true,
+          presented,
+          own: undefined,
+          target: undefined,
+        },
+      ],
+    ]);
     let renderer: Renderer;
 
     /** The Renderer of a new GPU Session, its Render Graph built by its first frame. */
@@ -860,10 +1092,12 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         renderTargets: { format: "rgba8unorm-srgb", size: 1, layers: 1 },
         bindGroup: 1,
       });
-      presented?.configure({ device: session.device, format: "rgba8unorm", usage });
-      const texture = (label = "window", { width, height } = size) =>
+      for (const w of windows.values()) {
+        present(w.presented, session);
+        Object.assign(w, { own: undefined, target: undefined });
+      }
+      const texture = (label: string, { width, height }: WindowSize) =>
         session.createTexture({ label, size: [width, height], format: "rgba8unorm", usage });
-      let own = presented ? undefined : texture();
       const images = new Map<number, GPUTexture>();
       /** Each image's Texture Table entry as last placed, as JSON. */
       const placed = new Map<number, string>();
@@ -889,18 +1123,25 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         pages,
         textures: new TextureTable(pages.white),
         paths,
-        window() {
-          const resize = opened.resize;
-          opened.resize = undefined;
-          if (resize) size = resize;
+        windows,
+        texture(w) {
+          const { resize, presented } = w;
+          w.resize = undefined;
+          if (resize) w.size = resize;
           if (resize && presented) {
             presented.canvas.width = resize.width;
             presented.canvas.height = resize.height;
           } else if (resize) {
-            own?.destroy();
-            own = texture();
+            w.own?.destroy();
+            w.own = undefined;
           }
-          return own ?? (presented as GPUCanvasContext).getCurrentTexture();
+          if (!presented) {
+            w.own ??= texture(w.id === "main" ? "window" : `window:${w.id}`, w.size);
+            return w.own;
+          }
+          const current = presented.getCurrentTexture();
+          w.size = { width: current.width, height: current.height };
+          return current;
         },
         placeImages(sizes) {
           for (const [image, made] of images) {
@@ -931,12 +1172,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         get images() {
           return world.resource(RenderViews)?.targets.images ?? new Map();
         },
-        resize: undefined,
         // A View Override changes RenderViews between Steps, and a capture must render that.
         get views() {
           return world.resource(RenderViews)?.views ?? [];
         },
-        target: undefined,
         stale: () => feed.cursor() !== stepped,
         snapshot: undefined,
         features: features.map((f) => f.id),
@@ -957,9 +1196,9 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           try {
             const next = await createGpuSession(gpu, { generation: session.generation + 1 });
             if (disposed.has(world)) return next.device.destroy();
-            const { resize, enabled, frames } = renderer;
+            const { enabled, frames } = renderer;
             renderer = open(next);
-            Object.assign(renderer, { resize, enabled, frames });
+            Object.assign(renderer, { enabled, frames });
             renderer.rebuilding = true;
             world.insertResource(Renderer, renderer);
             for (const setup of setups) await setup(renderer);
@@ -980,8 +1219,9 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     let rebuilt = Promise.resolve();
     renderer = open(await createGpuSession(gpu));
     world.insertResource(RenderViews, {
-      targets: { window: renderer.window(), paths: [] },
+      targets: { windows: new Map(), paths: [] },
       views: [],
+      windows,
     });
     world.insertResource(Renderer, renderer);
     // A Renderer that submits no frames never holds the Driver back.
@@ -1009,10 +1249,12 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.frame_stats": { params: Record<never, never>; result: FrameStats };
     "render.get_path": { params: { id: string }; result: PathParams };
     "render.set_path": { params: PathParams; result: PathParams };
-    "render.set_window_size": { params: WindowSize; result: Record<never, never> };
-    "render.set_enabled": { params: { enabled: boolean }; result: Record<never, never> };
+    "render.set_window_size": { params: SetWindowSizeParams; result: Record<never, never> };
+    "render.set_enabled": { params: SetEnabledParams; result: Record<never, never> };
+    "render.add_window": { params: AddWindowParams; result: Record<never, never> };
+    "render.remove_window": { params: { window: string }; result: Record<never, never> };
     "render.debug_draw": {
-      params: { layer: string; shapes: DebugShape[] | null };
+      params: { layer: string; shapes: DebugShape[] | null; windows?: string[] | undefined };
       result: Record<never, never>;
     };
   }
