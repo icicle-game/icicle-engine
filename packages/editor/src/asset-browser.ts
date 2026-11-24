@@ -2,6 +2,7 @@ import {
   IcicleError,
   type InspectionClient,
   type InspectionMethods,
+  importSettingsSuffix,
   type JsonObject,
 } from "@icicle-engine/core/protocol-client";
 import { state } from "./state.ts";
@@ -284,7 +285,7 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
           .filter((e) => e.kind === "icicle.thumbnailer" && e.enabled)
           .map((e) => e.id),
       );
-      paths.set(listed.paths.filter((p) => !p.endsWith(".import.json")));
+      paths.set(listed.paths.filter((p) => !p.endsWith(importSettingsSuffix)));
       for (const path of visible) void later(path, true, () => drawFile(path));
     },
     view(path, inView) {

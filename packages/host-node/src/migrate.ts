@@ -4,10 +4,15 @@ import { isDeepStrictEqual } from "node:util";
 import {
   AssetKindKind,
   createApp,
+  ImporterKind,
+  importSettingsSuffix,
+  type JsonObject,
   type JsonValue,
+  longestClaim,
   type ProjectManifest,
   parseDocument,
   parseProjectManifest,
+  parseToml,
   projectManifestFile,
   projectManifestOf,
   projectText,
@@ -23,8 +28,10 @@ const oldManifestFile = "icicle.json";
 const oldSuffix = /\.(scene|material)\.json(?=#|$)/;
 /** A string naming an old Scene or Material file, as a path or a reference, renamed to its new file. */
 const renamed = (s: string): string => s.replace(oldSuffix, ".i$1");
+/** The old suffix of an Import Settings file. */
+const oldImportSuffix = ".import.json";
 /** The old file names that Game code may mention. */
-const oldNames = /icicle\.json|\.(scene|material)\.json/;
+const oldNames = /icicle\.json|\.(scene|material|import)\.json/;
 
 /** A line of Game code that mentions an old file name. */
 export interface Mention {
@@ -77,6 +84,13 @@ export async function migrateProject(dir: string): Promise<Migration> {
     await convertAsset(dir, from, to, registry);
     moved.push([from, to]);
   }
+  for await (const path of projectFiles(dir, /\.import\.json$/)) {
+    const from = relative(dir, path).split(sep).join("/");
+    const to = from.slice(0, -oldImportSuffix.length) + importSettingsSuffix;
+    registry ??= await gameRegistry(join(dir, manifest.game));
+    await convertImportSettings(dir, from, to, registry);
+    moved.push([from, to]);
+  }
   return { moved, mentions: await mentions(dir, dirname(join(dir, manifest.game))) };
 }
 
@@ -116,6 +130,25 @@ async function convertAsset(dir: string, from: string, to: string, registry: Reg
     throw new Error(`Cannot convert ${from}: ${(e as Error).message}`);
   }
   await replace(dir, from, to, text, json, parseDocument);
+}
+
+/** Converts an Import Settings file, ordered and typed by the settings schema of the Importer claiming its file. */
+async function convertImportSettings(dir: string, from: string, to: string, registry: Registry) {
+  let json: JsonObject;
+  let text: string;
+  try {
+    const old = await readFile(join(dir, from), "utf8");
+    json = JSON.parse(rewriteStrings(old, renamed) ?? old);
+    const importers = registry
+      .entries(ImporterKind)
+      .filter((e) => e.enabled)
+      .map((e) => e.value);
+    const importer = longestClaim(importers, to.slice(0, -importSettingsSuffix.length));
+    text = tomlText(json, importer?.settings.json);
+  } catch (e) {
+    throw new Error(`Cannot convert ${from}: ${(e as Error).message}`);
+  }
+  await replace(dir, from, to, text, json, parseToml);
 }
 
 /** Writes `text` as `to`, then deletes `from` once `to` reads back as `expected`. */

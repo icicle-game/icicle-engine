@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { parseToml } from "@icicle-engine/core";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
@@ -1193,7 +1194,7 @@ test("the asset browser requests the Assets of the rows in view only, and releas
 });
 
 test("an Import Setting changed in the asset browser is what asset.info reports", async () => {
-  onTestFinished(() => rm(`${project}/assets/sprites/crate.png.import.json`, { force: true }));
+  onTestFinished(() => rm(`${project}/assets/sprites/crate.png.iimport`, { force: true }));
   await ui.assetRow("sprites/crate.png").click();
   const settings = ui.settings();
   await settings.getByLabel("pixelsPerUnit").fill("32");
@@ -1209,12 +1210,12 @@ test("an Import Setting changed in the asset browser is what asset.info reports"
 });
 
 test("a source file rewritten with the same size and modification time is read afresh", async () => {
-  const file = `${project}/assets/sprites/crate.png.import.json`;
+  const file = `${project}/assets/sprites/crate.png.iimport`;
   onTestFinished(() => rm(file, { force: true }));
   // Two writes within one tick of the file system clock look like this.
   const at = new Date(2026, 0, 1);
   const rewrite = async (pixelsPerUnit: number) => {
-    await writeFile(file, JSON.stringify({ pixelsPerUnit }));
+    await writeFile(file, `pixelsPerUnit = ${pixelsPerUnit}\n`);
     await utimes(file, at, at);
   };
   const settings = async () =>
@@ -1230,9 +1231,9 @@ test("a source file rewritten with the same size and modification time is read a
 });
 
 test("array Import Settings gain, change and lose items in the form; edits of different items at once all land", async () => {
-  const file = `${project}/assets/sprites/crate.png.import.json`;
+  const file = `${project}/assets/sprites/crate.png.iimport`;
   onTestFinished(() => rm(file, { force: true }));
-  const written = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}"));
+  const written = async () => parseToml(await readFile(file, "utf8").catch(() => ""));
   await ui.assetRow("sprites/crate.png").click();
   const settings = ui.settings();
   const button = (name: string) => settings.getByRole("button", { name, exact: true });
@@ -1281,7 +1282,7 @@ test("array Import Settings gain, change and lose items in the form; edits of di
 });
 
 test("a glTF shows its Import Settings and Assets; one dragged onto a field loads, and a setting changed imports it again", async () => {
-  onTestFinished(() => rm(`${project}/assets/models/tri.glb.import.json`, { force: true }));
+  onTestFinished(() => rm(`${project}/assets/models/tri.glb.iimport`, { force: true }));
   const edit = "/__icicle/rpc/edit";
   const mesh = "icicle.mesh:models/tri.glb#mesh/Tri";
   await relayCall(edit, "world.spawn_entity", {
@@ -1335,7 +1336,7 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
     ((await relayCall(edit, "asset.info", { ref: mesh })) as { generation: number }).generation,
   ).toBeGreaterThanOrEqual(generation + 2);
   expect(
-    JSON.parse(await readFile(`${project}/assets/models/tri.glb.import.json`, "utf8")),
+    parseToml(await readFile(`${project}/assets/models/tri.glb.iimport`, "utf8")),
   ).toEqual({ outlineNormals: true });
 });
 
