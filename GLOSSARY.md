@@ -288,6 +288,10 @@ _Avoid_: Visibility（那是状态）, Solo/Isolate（那是 Editor 对它的一
 调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
 _Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
 
+**Ground Grid**:
+按 Window 设置、画在某个世界平面上的参考网格，属于渲染侧状态，不属于 World。
+_Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw
+
 ### 编辑器
 
 **Editor**:
@@ -573,7 +577,7 @@ _Avoid_: Animated node, Binding, Bone target
 _Avoid_: Animator, Animation controller, Mixer, State machine
 
 **Pose Preview**:
-Edit Mode 里把一个 Animation Clip 在某一秒的采样姿态写进所选 Scene Instance 派生子树的 Transform 和 MorphWeights；每个 App 至多一个，结束时还原它写过、之后没有被改写的字段项，不经过 Animation Player。
+Edit Mode 里写进所选 Scene Instance 派生子树的临时姿态，分两层：Animation Clip 在某一秒的采样，以及 VRM Expression 的预览权重。每个 App 至多一个；结束时还原它写过、之后没有被改写的字段项；不经过 Animation Player，也不进 Scene 和 Undo。
 _Avoid_: Scrubbing, Preview mode, Animation preview player
 
 **Pose Modifier**:

@@ -2,6 +2,7 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  drive,
   Extract,
   FramePacing,
   type Host,
@@ -369,6 +370,27 @@ test("after the World changes between Steps, screenshots and picks say the frame
   expect(await client.call("render.screenshot", {})).not.toHaveProperty("stale");
   app.world.spawn();
   expect(await client.call("render.screenshot", {})).toMatchObject({ stale: true });
+  await app.dispose();
+});
+
+test("a paused App a Driver drives says its next frame renders the changed World, and is no longer stale after that Redraw", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  const frame = app.world.resource(Time).frame;
+  const frames: ((now: number) => void)[] = [];
+  drive(app, (callback) => frames.push(callback), { paused: true });
+
+  await client.call("world.spawn_entity", { sceneId: "probe", components: {} });
+  expect(await client.call("render.pick", { x: 0, y: 0 })).toEqual({
+    entity: null,
+    stale: true,
+    hint: `World changed since frame ${frame}; the Driver renders it at the next frame.`,
+  });
+
+  for (const callback of frames.splice(0)) callback(0);
+  expect(await client.call("render.pick", { x: 0, y: 0 })).toBeNull();
+  expect(app.world.resource(Time).frame).toBe(frame);
   await app.dispose();
 });
 
