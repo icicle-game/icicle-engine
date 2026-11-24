@@ -36,8 +36,11 @@ const pageQuery = process.env.ICICLE_EDITOR_PAGE_QUERY ?? "";
 // WebGPU on Linux needs Vulkan.
 const features = [app.commandLine.getSwitchValue("enable-features"), "Vulkan"].filter(Boolean);
 app.commandLine.appendSwitch("enable-features", features.join(","));
-// GPU timestamps to the nanosecond, not rounded to 100 µs: the Editor shows GPU frame times.
-app.commandLine.appendSwitch("disable-dawn-features", "timestamp_quantization");
+// GPU timestamps to the nanosecond, not rounded to 100 µs: the Editor shows GPU frame and pass
+// times, and it loads only its Project's own pages, so coarse timers protect nothing. Joined like
+// --enable-features.
+const dawnOff = [app.commandLine.getSwitchValue("disable-dawn-features"), "timestamp_quantization"];
+app.commandLine.appendSwitch("disable-dawn-features", dawnOff.filter(Boolean).join(","));
 if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU === "1") {
   app.commandLine.appendSwitch("enable-unsafe-webgpu");
 }
