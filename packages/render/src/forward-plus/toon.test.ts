@@ -126,8 +126,9 @@ test("the JSON Schema marks every param icicle.toon does not evaluate yet", () =
   const schema = params();
 
   for (const [name, json] of Object.entries(schema)) {
-    if (evaluated.includes(name)) expect({ name, ...json }).not.toHaveProperty("x-icicle");
-    else {
+    if (evaluated.includes(name)) {
+      expect({ name, ...json }).not.toHaveProperty("x-icicle.evaluated");
+    } else {
       expect({ name, ...json }).toMatchObject({
         name,
         description: expect.stringMatching(/Not evaluated yet/),

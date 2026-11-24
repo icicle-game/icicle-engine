@@ -57,6 +57,9 @@ test("a Material's JSON Schema carries each param's type, default, range and doc
                 "string",
                 "null",
               ],
+              "x-icicle": {
+                "asset": "icicle.texture",
+              },
             },
             "highlight": {
               "default": "single",
