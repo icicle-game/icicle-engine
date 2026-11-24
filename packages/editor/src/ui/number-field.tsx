@@ -7,10 +7,14 @@ import "./field.css";
 // Editable numbers read and show `.` as the decimal point whatever the locale, as typed values do.
 const display = new Intl.NumberFormat("en-US", { maximumFractionDigits: 3, useGrouping: false });
 
+/** `value` brought inside the hard range from `min` to `max`, either of which may be absent. */
+export const clamp = (value: number, min: number = -Infinity, max: number = Infinity): number =>
+  Math.min(max, Math.max(min, value));
+
 /**
  * A number to drag or type: drag it, or its axis letter, sideways; a click starts editing, where
  * Enter or leaving commits what is typed, arithmetic included, and Esc takes it back. What is
- * no number is marked invalid, and dropped on leaving.
+ * no number is marked invalid, and dropped on leaving. Values past `min` or `max` are clamped.
  */
 export function NumberField(props: {
   value: number;
@@ -26,6 +30,8 @@ export function NumberField(props: {
   /** Why typed text is no value of the field, as its tooltip. */
   invalidText?: string | undefined;
   disabled?: boolean | undefined;
+  min?: number | undefined;
+  max?: number | undefined;
 }): JSX.Element {
   let input!: HTMLInputElement;
   const [editing, setEditing] = createSignal(false);
@@ -35,9 +41,11 @@ export function NumberField(props: {
   createEffect(text, (text) => {
     input.value = text;
   });
+  const commit = (value: number, gesture?: object) =>
+    props.commit(clamp(value, props.min, props.max), gesture);
   const drag = (down: PointerEvent) => {
     if (props.disabled) return;
-    dragNumber(props.value, props.step ?? (props.integer ? 1 : 0.1), props.commit, {
+    dragNumber(props.value, props.step ?? (props.integer ? 1 : 0.1), commit, {
       integer: props.integer ?? false,
       click: () => input.focus(),
     })(down);
@@ -45,10 +53,14 @@ export function NumberField(props: {
   // On a change, which Enter makes as well as leaving the field.
   const change = () => {
     if (input.value === String(props.value)) return;
-    const value = arithmetic(input.value);
-    const valid = value !== undefined && (!props.integer || Number.isInteger(value));
+    const typed = arithmetic(input.value);
+    const valid = typed !== undefined && (!props.integer || Number.isInteger(typed));
     setInvalid(!valid);
-    if (valid && value !== props.value) props.commit(value);
+    if (!valid) return;
+    const value = clamp(typed, props.min, props.max);
+    if (value !== props.value) props.commit(value);
+    // Clamped to the value it already has: no new value comes to show it.
+    else input.value = String(value);
   };
   return (
     <span class="icicle-number" data-axis={props.axis}>

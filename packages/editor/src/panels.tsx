@@ -9,9 +9,11 @@ import { m } from "./i18n/i18n.ts";
 import { Plus, X } from "./theme/icons.ts";
 import { IconButton } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
-import { NumberField } from "./ui/number-field.tsx";
+import { ColorField } from "./ui/color-field.tsx";
+import { clamp, NumberField } from "./ui/number-field.tsx";
 import { PropertyRow } from "./ui/property-row.tsx";
 import { Select } from "./ui/select.tsx";
+import { SliderField } from "./ui/slider-field.tsx";
 import { VectorField } from "./ui/vector-field.tsx";
 
 /** The datalist of every Scene Id in the tree, which Entity fields pick from. */
@@ -24,7 +26,7 @@ function Keyed(props: { by: unknown; children: JSX.Element }): JSX.Element {
 
 /**
  * What drags a number field, there by `id`, from its row's name, where a click starts editing it
- * instead; nothing for any other field.
+ * instead; nothing for any other field. A slider's field drags a hundredth of the slider a pixel.
  */
 export function nameDrag(
   editor: FieldEditor,
@@ -33,11 +35,13 @@ export function nameDrag(
   commit: (value: number, gesture?: object) => void,
 ): ((down: PointerEvent) => void) | undefined {
   if (editor.kind !== "number") return undefined;
+  const { slider, min, max } = editor;
+  const step = slider ? (slider.max - slider.min) / 100 : editor.integer ? 1 : 0.1;
   return (down) => {
     const from = value();
     // An optional number left out, or unset.
     if (typeof from !== "number") return;
-    dragNumber(from, editor.integer ? 1 : 0.1, commit, {
+    dragNumber(from, step, (v, gesture) => commit(clamp(v, min, max), gesture), {
       integer: editor.integer,
       click: () => (down.target as Element).ownerDocument.getElementById(id)?.focus(),
     })(down);
@@ -66,21 +70,34 @@ export function Field(props: {
   const value = createMemo(() => props.value);
   switch (editor.kind) {
     case "number":
-      return (
+      return editor.slider ? (
+        <SliderField
+          id={props.id}
+          label={props.path}
+          sliderLabel={m().inspector.sliderLabel({ field: props.path })}
+          slider={editor.slider}
+          integer={editor.integer}
+          min={editor.min}
+          max={editor.max}
+          value={props.value as number}
+          commit={props.commit}
+        />
+      ) : (
         <NumberField
           id={props.id}
           label={props.path}
           integer={editor.integer}
+          min={editor.min}
+          max={editor.max}
           value={props.value as number}
           commit={props.commit}
         />
       );
     case "color":
-      // Its channels as stored, until a color picker edits it.
       return (
-        <VectorField
+        <ColorField
           label={props.path}
-          integer={false}
+          storage={editor}
           value={props.value as number[]}
           commit={props.commit}
         />
