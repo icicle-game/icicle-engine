@@ -9,6 +9,7 @@
   "dependencies": {
     "@icicle-engine/core": "workspace:^",
     "@preact/signals": "catalog:",
+    "@solidjs/signals": "catalog:",
     "preact": "catalog:"
   },
   "devDependencies": {

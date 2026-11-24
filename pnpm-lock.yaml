@@ -191,6 +191,9 @@ catalogs:
     '@preact/signals':
       specifier: ^2.11.4
       version: 2.11.4
+    '@solidjs/signals':
+      specifier: 2.0.3
+      version: 2.0.3
     '@types/node':
       specifier: ^24.0.0
       version: 24.19.2
@@ -387,6 +390,9 @@ importers:
       '@preact/signals':
         specifier: 'catalog:'
         version: 2.11.4(preact@11.2.0)
+      '@solidjs/signals':
+        specifier: 'catalog:'
+        version: 2.0.3
       preact:
         specifier: 'catalog:'
         version: 11.2.0
@@ -821,6 +827,10 @@ packages:
 
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
+
+  '@solidjs/signals@2.0.3':
+    resolution: {integrity: sha512-M6+kiJflqSvJRHRcmdsdIXpPLPkQrY817zWKKfxZ3z3ZRE5eEtddtWPrDXY4IM1Wz3zAqG+3Fx/HQIkAtpRwnA==}
+    engines: {node: '>=22.12.0'}
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -1614,6 +1624,8 @@ snapshots:
     optional: true
 
   '@rolldown/pluginutils@1.1.1': {}
+
+  '@solidjs/signals@2.0.3': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:
