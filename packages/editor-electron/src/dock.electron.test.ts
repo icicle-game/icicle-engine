@@ -10,12 +10,13 @@ import { launchEditor } from "./test/launch-editor.ts";
 /** A Project whose Game paints the left half of its View magenta. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 const layoutFile = `${project}/.icicle/editor/layout.json`;
-const { viewport, inspector, assets, tree, console } = {
+const { viewport, inspector, assets, tree, console, timeline } = {
   viewport: enUS.viewport.title,
   inspector: enUS.inspector.title,
   assets: enUS.assets.title,
   tree: enUS.tree.title,
   console: enUS.console.title,
+  timeline: enUS.timeline.title,
 };
 
 let base: string;
@@ -70,12 +71,12 @@ async function expectPresenting(): Promise<void> {
   expect(await ui.viewportCanvas("edit").evaluate((c) => "first" in c.dataset)).toBe(true);
 }
 
-test("the Editor opens on the default layout: entities, viewport and inspector in groups of their own, the console among the assets' tabs", async () => {
+test("the Editor opens on the default layout: entities, viewport and inspector in groups of their own, the console and the timeline among the assets' tabs", async () => {
   await expect.poll(leftQuarter, { timeout: 60_000 }).toEqual([255, 0, 255]);
   for (const title of [tree, viewport, inspector]) {
     expect(await ui.groupOf(title)).toEqual([title]);
   }
-  expect(await ui.groupOf(assets)).toEqual([assets, console]);
+  expect(await ui.groupOf(assets)).toEqual([assets, console, timeline]);
 });
 
 test("the viewport keeps its canvas and its frames through being covered by another tab, floating, docking back and maximizing", async () => {
@@ -103,15 +104,17 @@ test("the viewport keeps its canvas and its frames through being covered by anot
 
 test("the layout is kept with the Project and comes back on reload", async () => {
   await ui.tab(tree).dragTo(page.locator("[data-panel=assets]"));
-  await expect.poll(() => ui.groupOf(tree)).toEqual([assets, console, tree]);
+  await expect.poll(() => ui.groupOf(tree)).toEqual([assets, console, timeline, tree]);
   // Written once the layout has stayed put for half a second.
   await expect
     .poll(() => readFile(layoutFile, "utf8").catch(() => ""))
-    .toMatch(/"views": \[\s*"assets",\s*"console",\s*"tree"\s*\]/);
+    .toMatch(/"views": \[\s*"assets",\s*"console",\s*"timeline",\s*"tree"\s*\]/);
   const saved = await ui.groupOf(viewport);
 
   await page.reload();
-  await expect.poll(() => ui.groupOf(tree), { timeout: 60_000 }).toEqual([assets, console, tree]);
+  await expect
+    .poll(() => ui.groupOf(tree), { timeout: 60_000 })
+    .toEqual([assets, console, timeline, tree]);
   expect(await ui.groupOf(viewport)).toEqual(saved);
   await expect.poll(leftQuarter, { timeout: 60_000 }).toEqual([255, 0, 255]);
 });
@@ -121,7 +124,7 @@ test("View › Reset Layout brings back the default layout", async () => {
   for (const title of [tree, viewport, inspector]) {
     await expect.poll(() => ui.groupOf(title)).toEqual([title]);
   }
-  expect(await ui.groupOf(assets)).toEqual([assets, console]);
+  expect(await ui.groupOf(assets)).toEqual([assets, console, timeline]);
 });
 
 test("the Inspector closed and opened again from the View menu is back on the right, focused", async () => {

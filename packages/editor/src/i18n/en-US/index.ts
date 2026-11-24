@@ -12,6 +12,7 @@ import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
 import { shell } from "./shell.ts";
+import { timeline } from "./timeline.ts";
 import { tree } from "./tree.ts";
 import { viewport } from "./viewport.ts";
 
@@ -23,9 +24,10 @@ export const enUS: {
   inspector: typeof inspector;
   assets: typeof assets;
   console: typeof console;
+  timeline: typeof timeline;
   commands: typeof commands;
   keys: typeof keys;
   keymap: typeof keymap;
-} = { shell, dock, tree, viewport, inspector, assets, console, commands, keys, keymap };
+} = { shell, dock, tree, viewport, inspector, assets, console, timeline, commands, keys, keymap };
 
 export type Messages = typeof enUS;

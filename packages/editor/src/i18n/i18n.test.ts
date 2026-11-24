@@ -10,8 +10,8 @@ afterEach(async () => {
 
 test("messages take typed parameters and format numbers in the catalog's locale", () => {
   expect(m().inspector.removeComponent({ component: "fixture.Spin" })).toBe("Remove fixture.Spin");
-  expect(m().inspector.timeOfDuration({ time: 0, duration: 2 })).toBe("0.00 s / 2.00 s");
-  expect(m().inspector.timeValue({ seconds: 1.5 })).toBe("1.50 seconds");
+  expect(m().timeline.secondsOfDuration({ time: 0, duration: 2 })).toBe("0.00 s / 2.00 s");
+  expect(m().timeline.timeValue({ seconds: 1.5 })).toBe("1.50 seconds");
 });
 
 test("once setLocale resolves, messages and the memos reading them are in the new locale", async () => {
@@ -93,7 +93,7 @@ test("keys, parameters and catalog shape are checked by tsc", () => {
     // @ts-expect-error a missing parameter
     m().inspector.removeComponent({});
     // @ts-expect-error a parameter of the wrong type
-    m().inspector.timeValue({ seconds: "3" });
+    m().timeline.timeValue({ seconds: "3" });
     // @ts-expect-error a catalog missing a message
     const partial: Messages["tree"] = { title: "Entitäten" };
     // @ts-expect-error a translation reading a parameter the message does not pass

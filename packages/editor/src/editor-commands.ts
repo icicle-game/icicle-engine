@@ -19,6 +19,7 @@ import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
+import type { Timeline } from "./timeline.ts";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 import { type SnapKind, snapPresets, type ViewportSettings } from "./viewport-settings.ts";
 
@@ -90,6 +91,12 @@ export const commandIds = [
   "assets.refresh",
   "console.clear",
   "console.clearOnPlay",
+  "timeline.playPause",
+  "timeline.stepBack",
+  "timeline.stepForward",
+  "timeline.toStart",
+  "timeline.toEnd",
+  "timeline.toggleLoop",
   "help.toggleDevTools",
   "shell.focusMenuBar",
 ] as const;
@@ -223,6 +230,19 @@ export const menus: readonly Menu[] = [
     id: "run",
     title: (msg) => msg.shell.menuRun,
     items: ["run.toggle", "run.togglePause", "run.step"],
+  },
+  {
+    id: "timeline",
+    title: (msg) => msg.timeline.title,
+    items: [
+      "timeline.playPause",
+      "timeline.toggleLoop",
+      "-",
+      "timeline.toStart",
+      "timeline.stepBack",
+      "timeline.stepForward",
+      "timeline.toEnd",
+    ],
   },
   { id: "help", title: (msg) => msg.shell.menuHelp, items: ["help.toggleDevTools"] },
 ];
@@ -405,6 +425,24 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     checked: () => ctx.viewportSettings.steps()[kind] === step,
     radio: true,
     run: () => ctx.viewportSettings.set({ steps: { [kind]: step } }),
+  });
+  /** The Edit App's timeline, while the Edit App is shown: Play's is read only. */
+  const timeline = () => (apps.shown() === "edit" ? apps.edit()?.timeline : undefined);
+  const onTimeline = (
+    id: CommandId,
+    title: (msg: Messages) => string,
+    keys: readonly string[],
+    run: (t: Timeline) => unknown,
+  ): EditorCommand => ({
+    id,
+    title,
+    keys,
+    scope: ["timeline"],
+    enabled: () => timeline()?.playable() ?? false,
+    disabledReason: editOnly,
+    run: async () => {
+      await run(timeline() as Timeline);
+    },
   });
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
@@ -690,6 +728,51 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.consoleClearOnPlay,
       checked: () => ctx.console.clearOnPlay.get(),
       run: () => ctx.console.clearOnPlay.set(!ctx.console.clearOnPlay.get()),
+    },
+    {
+      ...onTimeline(
+        "timeline.playPause",
+        (msg) => msg.commands.timelinePlayPause,
+        ["Space"],
+        (t) => (t.playing() ? t.pause() : t.play()),
+      ),
+      checked: () => timeline()?.playing() ?? false,
+    },
+    onTimeline(
+      "timeline.stepBack",
+      (msg) => msg.commands.timelineStepBack,
+      ["ArrowLeft", ","],
+      (t) => t.step(-1),
+    ),
+    onTimeline(
+      "timeline.stepForward",
+      (msg) => msg.commands.timelineStepForward,
+      ["ArrowRight", "."],
+      (t) => t.step(1),
+    ),
+    onTimeline(
+      "timeline.toStart",
+      (msg) => msg.commands.timelineToStart,
+      ["Home"],
+      (t) => t.toStart(),
+    ),
+    onTimeline(
+      "timeline.toEnd",
+      (msg) => msg.commands.timelineToEnd,
+      ["End"],
+      (t) => t.toEnd(),
+    ),
+    {
+      id: "timeline.toggleLoop",
+      title: (msg) => msg.commands.timelineToggleLoop,
+      scope: ["timeline"],
+      enabled: () => timeline() !== undefined,
+      disabledReason: editOnly,
+      checked: () => timeline()?.settings.loop.get() ?? false,
+      run: () => {
+        const loop = timeline()?.settings.loop;
+        loop?.set(!loop.get());
+      },
     },
     {
       id: "help.toggleDevTools",
