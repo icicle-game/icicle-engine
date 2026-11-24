@@ -17,6 +17,7 @@ import {
 import { requiredBy } from "./add-component.ts";
 import { AddComponent } from "./add-component-button.tsx";
 import type { Session } from "./app-sessions.ts";
+import type { ComponentClipboard } from "./component-clipboard.ts";
 import { entityName, entityRef } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch, mergeShown, type Shown } from "./field-editor.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
@@ -48,8 +49,13 @@ const meta = (schema: JsonObject) =>
  * an Entity selected alone. A field the Entities differ in shows as mixed; an edit writes what it
  * sets to each of them, one Undo Group.
  */
-export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.Element {
+export function InspectorPanel(props: {
+  session: Session;
+  ui: CommandUi;
+  clipboard: ComponentClipboard;
+}): JSX.Element {
   const { undo, tree, inspect, schemas, preview, report } = props.session;
+  const { clipboard } = props;
   const values = inspect.components;
   const all = () => [...inspect.values().values()];
   // In the Active Entity's order; Object Components, shown as JSON, only for an Entity alone.
@@ -83,15 +89,33 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
       >
         {(selected) => (
           <>
-            <Show
-              when={inspect.selection().length > 1}
-              fallback={
-                <h2 data-selection translate="no" title={entityName(selected())}>
-                  {entityName(selected())}
-                </h2>
-              }
-            >
-              <h2>{m().inspector.selectionCount({ count: inspect.selection().length })}</h2>
+            <div class="icicle-inspector-header">
+              <Show
+                when={inspect.selection().length > 1}
+                fallback={
+                  <h2 data-selection translate="no" title={entityName(selected())}>
+                    {entityName(selected())}
+                  </h2>
+                }
+              >
+                <h2>{m().inspector.selectionCount({ count: inspect.selection().length })}</h2>
+              </Show>
+              <Menu
+                ui={props.ui}
+                label={m().inspector.selectionMenu}
+                actions={[
+                  {
+                    label: m().inspector.copyAllComponents,
+                    run: () => clipboard.copy(props.session).catch(report),
+                  },
+                  {
+                    label: m().inspector.pasteComponents,
+                    run: () => clipboard.paste(props.session).catch(report),
+                  },
+                ]}
+              />
+            </div>
+            <Show when={inspect.selection().length > 1}>
               <p class="icicle-inspector-active" data-selection translate="no">
                 {entityName(selected())}
               </p>
@@ -128,10 +152,19 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
                         label={m().inspector.componentMenu({ component: name })}
                         actions={[
                           {
+                            label: m().inspector.copyComponent({ component: name }),
+                            run: () => clipboard.copy(props.session, [name]).catch(report),
+                          },
+                          {
+                            label: m().inspector.pasteComponentValues({ component: name }),
+                            enabled: clipboard.copied()?.includes(name) ?? false,
+                            run: () => clipboard.paste(props.session, [name]).catch(report),
+                          },
+                          {
                             label: by().length
                               ? m().inspector.removeComponentRequired({ component: name, by: by() })
                               : m().inspector.removeComponent({ component: name }),
-                            disabled: by().length > 0,
+                            enabled: by().length === 0,
                             run: () =>
                               each((e) => ({
                                 op: "remove",

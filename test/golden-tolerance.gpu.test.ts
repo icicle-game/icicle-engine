@@ -33,7 +33,7 @@ async function start(name: string, sunColor: Rgb) {
   });
   const result = await runHeadless({
     game,
-    scene: join(project, "assets/scenes/main.scene.json"),
+    scene: join(project, "assets/scenes/main.iscene"),
     assets: join(project, "assets"),
     seed: 7,
     executor: "single",

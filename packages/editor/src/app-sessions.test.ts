@@ -112,10 +112,10 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
   const methods = hostMethods({
     apps: list,
     project: () => ({
-      format: "icicle.project@1",
+      format: "icicle.project@2",
       game: "src/game.ts",
       assets: "assets",
-      startScene: "main.scene.json",
+      startScene: "icicle.scene:scenes/main.iscene",
     }),
     async createApp({ appId, mode, scene }) {
       const app = await build(mode);
@@ -191,9 +191,11 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
     components: { "icicle.Transform": {} },
     sceneId: "crate",
   });
-  await clientOf(seed).call("scene.save", { path: "main.scene.json" });
+  await clientOf(seed).call("scene.save", { path: "assets/scenes/main.iscene" });
   return {
     connect,
+    /** The Project's files by path. */
+    files,
     /** A client of `appId` as an agent outside the Editor has it. */
     agent: (appId?: string) => createInspectionClient(connect(appId)),
     async settle(appId: string) {
@@ -258,6 +260,7 @@ test("playing shows a Play App of the Edit World with the Selection carried over
 
   await sessions.play();
   expect(sessions.shown()).toBe("play");
+  expect(host.files.has(".icicle/editor/play.iscene")).toBe(true);
   await expect
     .poll(() =>
       sessions
@@ -538,12 +541,12 @@ test("an Edit App disposed and created again under its appId during Play is a ne
 /** An Animation Clip and its rig, served to Apps built by the Host. */
 function rigFixture() {
   const target = targetId("Hips");
-  const scene = "icicle.scene:rig.scene.json";
+  const scene = "icicle.scene:rig.iscene";
   const clip = "icicle.animationClip:pose.clip";
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
   const assets = new Map([
     [
-      "rig.scene.json",
+      "rig.iscene",
       bytes({
         format: "icicle.scene@1",
         components: { "icicle.Transform": 1, "icicle.AnimationTarget": 1 },

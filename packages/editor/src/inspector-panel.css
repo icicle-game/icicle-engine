@@ -9,6 +9,15 @@
   margin-top: calc(-1 * var(--space-8));
   color: var(--text-secondary);
 }
+.icicle-inspector-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.icicle-inspector-header > h2 {
+  flex: 1;
+  min-width: 0;
+}
 
 .icicle-inspector .icicle-section {
   display: flex;

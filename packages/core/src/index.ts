@@ -26,6 +26,7 @@ export {
   type AssetInfo,
   type AssetKind,
   AssetKindKind,
+  type AssetManifest,
   type AssetSource,
   AssetSourceKind,
   type AssetState,
@@ -34,6 +35,8 @@ export {
   AssetsResource,
   asset,
   assetPath,
+  bakedAssetSource,
+  longestClaim,
   memoryAssetSource,
   NotFoundError,
   parseAssetRef,
@@ -45,6 +48,7 @@ export {
   cascadeRelease,
   unreferencedAssets,
 } from "./asset-referrers.ts";
+export { rewriteStrings } from "./asset-refs.ts";
 export { changeFeed } from "./change-feed.ts";
 export type { Commands } from "./commands.ts";
 export {
@@ -136,6 +140,7 @@ export {
   ImporterKind,
   type ImportResult,
   importAsset,
+  importSettingsSuffix,
   type MaterialMapContext,
   type MaterialMapper,
   MaterialMapperKind,
@@ -220,6 +225,7 @@ export {
   type StepProfile,
   type StepProfileEntry,
   type StepProfileSpan,
+  startScenePath,
   type WorldDetail,
   type WorldDifference,
   type WorldOp,

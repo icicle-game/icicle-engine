@@ -194,6 +194,8 @@ function header(listed: HostApp[]) {
     keyOverrides: state({}),
     theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     viewportSettings: settings,
+    clipboard: {} as never,
+    focusedComponent: () => undefined,
     report: vi.fn(),
   });
   const ui: CommandUi = { commands, mac: false };

@@ -48,7 +48,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await editor?.close();
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  await rm(`${project}/assets/sprites/crate.png.import.json`, { force: true });
+  await rm(`${project}/assets/sprites/crate.png.iimport`, { force: true });
 });
 
 const worldHash = async () => ((await relayCall(editRpc, "world.hash")) as { hash: string }).hash;
@@ -217,7 +217,7 @@ async function editorSession(): Promise<void> {
   await expect.poll(async () => (await windowView()).override).toBe(true);
 
   // Saved as a file, changed, and the file opened again.
-  const saved = ".icicle/test/replay.scene.json";
+  const saved = ".icicle/test/replay.iscene";
   await editor.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });

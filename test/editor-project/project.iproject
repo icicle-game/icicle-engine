@@ -1,4 +1,4 @@
-format = "icicle.project@1"
+format = "icicle.project@2"
 game = "src/game-project.ts"
 assets = "assets"
-startScene = "assets/scenes/main.scene.json"
+startScene = "icicle.scene:scenes/main.iscene"

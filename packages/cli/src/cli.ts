@@ -1,5 +1,5 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -14,6 +14,7 @@ import {
 } from "@icicle-engine/core";
 import {
   type AppInputs,
+  bake,
   diffRuns,
   endpointUrl,
   exitCodeOf,
@@ -47,7 +48,10 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "rpc") return await rpc(rest, io);
     if (command === "diff") return await diff(rest, io);
     if (command === "migrate") return await migrate(rest, io);
-    throw usage(`Unknown command "${command}"; use run, serve, rpc, schema, diff or migrate.`);
+    if (command === "bake") return await bakeCommand(rest, io);
+    throw usage(
+      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate or bake.`,
+    );
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
     const error = toRunError(parseFailed ? usage((e as Error).message) : e);
@@ -269,6 +273,28 @@ async function migrate(args: string[], io: Io): Promise<number> {
   if (mentions.length > 0)
     lines.push("mentions:", ...mentions.map((m) => `  ${m.file}:${m.line}: ${m.text}`));
   io.stdout.write(`${lines.join("\n")}\n`);
+  return 0;
+}
+
+/**
+ * Bakes a Project for release into `--out` (`<dir>/dist` by default), after `vite build`; exits 1
+ * listing each problem on stderr when a reference is broken or an import fails.
+ */
+async function bakeCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { out: { type: "string" } },
+  });
+  const [dir = ".", ...extra] = positionals;
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
+  const out = values.out ?? join(dir, "dist");
+  const { problems, assets } = await bake(dir, { out });
+  if (problems.length > 0) {
+    io.stderr.write(`${problems.join("\n")}\n`);
+    return 1;
+  }
+  io.stdout.write(`Baked ${assets} Assets into ${join(out, "baked")}.\n`);
   return 0;
 }
 

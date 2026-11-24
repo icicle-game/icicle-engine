@@ -51,7 +51,7 @@ components."game.Label" = { text = 'game.text:models/hero.vrm' }
 `;
 
 const project = {
-  "project.iproject": `format = "icicle.project@1"
+  "project.iproject": `format = "icicle.project@2"
 game = "src/main.ts"
 assets = "assets"
 
@@ -79,9 +79,13 @@ function memoryFiles(files: Record<string, string>): HostFiles & { text(path: st
   };
 }
 
-async function connect(assets: Record<string, string>, source?: AssetSource) {
+async function connect(
+  assets: Record<string, string>,
+  source?: AssetSource,
+  manifest = project["project.iproject"],
+) {
   const files = source ?? memoryAssetSource("game.files", assets);
-  const host = memoryFiles(project);
+  const host = memoryFiles({ ...project, "project.iproject": manifest });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -111,11 +115,11 @@ async function connect(assets: Record<string, string>, source?: AssetSource) {
 
 const heroFiles = {
   "models/hero.vrm": "hero",
-  "models/hero.vrm.import.json": '{ "note": "game.text:models/hero.vrm#mesh/Body" }\n',
+  "models/hero.vrm.iimport": 'note = "game.text:models/hero.vrm#mesh/Body"\n',
   "scenes/a.iscene": scene,
   "materials/m.imaterial": 'tex = "game.text:models/hero.vrm"\n',
   "other.vrm": "other",
-  "other.vrm.import.json": '{\n  "note": "game.text:models/hero.vrm#mesh/Body"\n}\n',
+  "other.vrm.iimport": '# kept\nnote  =  "game.text:models/hero.vrm#mesh/Body"\n',
   "notes.txt": "game.text:models/hero.vrm\n",
 };
 
@@ -126,12 +130,12 @@ test("asset.move moves a file with its Import Settings and rewrites every refere
   ).toEqual({
     moved: [
       { from: "models/hero.vrm", to: "chars/hero.vrm" },
-      { from: "models/hero.vrm.import.json", to: "chars/hero.vrm.import.json" },
+      { from: "models/hero.vrm.iimport", to: "chars/hero.vrm.iimport" },
     ],
     rewritten: [
-      "chars/hero.vrm.import.json",
+      "chars/hero.vrm.iimport",
       "materials/m.imaterial",
-      "other.vrm.import.json",
+      "other.vrm.iimport",
       "scenes/a.iscene",
     ],
     project: true,
@@ -139,11 +143,11 @@ test("asset.move moves a file with its Import Settings and rewrites every refere
   });
   expect(await read("scenes/a.iscene")).toBe(scene.replaceAll("models/hero.vrm", "chars/hero.vrm"));
   expect(await read("materials/m.imaterial")).toBe('tex = "game.text:chars/hero.vrm"\n');
-  expect(await read("other.vrm.import.json")).toBe(
-    '{\n  "note": "game.text:chars/hero.vrm#mesh/Body"\n}\n',
+  expect(await read("other.vrm.iimport")).toBe(
+    '# kept\nnote  =  "game.text:chars/hero.vrm#mesh/Body"\n',
   );
-  expect(await read("chars/hero.vrm.import.json")).toBe(
-    '{ "note": "game.text:chars/hero.vrm#mesh/Body" }\n',
+  expect(await read("chars/hero.vrm.iimport")).toBe(
+    'note = "game.text:chars/hero.vrm#mesh/Body"\n',
   );
   expect(await read("chars/hero.vrm")).toBe("hero");
   expect(await read("notes.txt")).toBe("game.text:models/hero.vrm\n");
@@ -181,6 +185,21 @@ test("asset.move of a directory moves every file under it and rewrites the refer
     "modelsX/x.imaterial",
     "scenes/a.iscene",
   ]);
+});
+
+test("asset.move of the start Scene rewrites the Project Manifest's reference to it", async () => {
+  const manifest = `format = "icicle.project@2"
+game = "src/main.ts"
+assets = "assets"
+startScene = "icicle.scene:scenes/a.iscene"   # where the Editor opens
+`;
+  const { client, host } = await connect(heroFiles, undefined, manifest);
+  expect(
+    await client.call("asset.move", { from: "scenes/a.iscene", to: "levels/first.iscene" }),
+  ).toMatchObject({ project: true });
+  expect(host.text("project.iproject")).toBe(
+    manifest.replace("scenes/a.iscene", "levels/first.iscene"),
+  );
 });
 
 test("a running Asset of a moved file keeps its Handle under the new reference, and asset.changes says it was renamed", async () => {

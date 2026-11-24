@@ -1,0 +1,158 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { importSettingsSuffix, projectText } from "@icicle-engine/core";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { bake } from "./bake.ts";
+import { runHeadless } from "./headless.ts";
+import { imports } from "./test/game-pair.ts";
+
+const fixture = pathToFileURL(fileURLToPath(new URL("./test/game-pair.ts", import.meta.url))).href;
+
+let dir: string;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "icicle-bake-"));
+  imports.count = 0;
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const scene = (...refs: string[]) =>
+  [
+    'format = "icicle.scene@1"',
+    'components = { "game.Label" = 1 }',
+    ...refs.flatMap((ref, i) => [
+      "",
+      "[[entities]]",
+      `id = "label${i}"`,
+      `components."game.Label" = { text = "${ref}" }`,
+    ]),
+    "",
+  ].join("\n");
+
+/** Writes a Project at `root` whose Game is the bake test Game, with these files under `assets/`. */
+async function project(root: string, assets: Record<string, string> = {}) {
+  const manifest = {
+    format: "icicle.project@2",
+    game: "src/game.ts",
+    assets: "assets",
+    startScene: "icicle.scene:scenes/main.iscene",
+  } as const;
+  const files = {
+    "project.iproject": projectText(manifest),
+    "src/game.ts": `export { default } from ${JSON.stringify(fixture)};\n`,
+    ...Object.fromEntries(Object.entries(assets).map(([p, text]) => [`assets/${p}`, text])),
+  };
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+}
+
+const assets = {
+  "words.pair": "hello|world",
+  [`words.pair${importSettingsSuffix}`]: "fail = false\n",
+  "notes.txt": "plain",
+  "scenes/main.iscene": scene(
+    "game.text:words.pair#left",
+    "game.text:words.pair#right",
+    "game.text:notes.txt",
+  ),
+};
+
+const contentName = (bytes: Uint8Array | string) =>
+  `${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}.bin`;
+
+test("bake writes each imported Asset's Baked Data and each other file as it is, named by content, and the Asset Manifest of them", async () => {
+  await project(dir, assets);
+  const out = join(dir, "out");
+  expect(await bake(dir, { out })).toEqual({ problems: [], assets: 4 });
+  const manifest = JSON.parse(await readFile(join(out, "baked", "manifest.json"), "utf8"));
+  expect(manifest).toEqual({
+    format: "icicle.assetManifest@1",
+    assets: {
+      "notes.txt": contentName("plain"),
+      "scenes/main.iscene": contentName(assets["scenes/main.iscene"]),
+      "words.pair#left": contentName("hello"),
+      "words.pair#right": contentName("world"),
+    },
+  });
+  const baked = async (path: string) => readFile(join(out, "baked", manifest.assets[path]), "utf8");
+  expect(await baked("words.pair#left")).toBe("hello");
+  expect(await baked("scenes/main.iscene")).toBe(assets["scenes/main.iscene"]);
+  expect((await readdir(join(out, "baked"))).sort()).toEqual(
+    ["manifest.json", ...Object.values(manifest.assets)].sort(),
+  );
+});
+
+test("bake writes to dist under the Project by default", async () => {
+  await project(dir, assets);
+  await bake(dir);
+  expect((await stat(join(dir, "dist", "baked", "manifest.json"))).isFile()).toBe(true);
+});
+
+test("a Headless run of the bake's output reaches the World Hash of the Project's run without importing", async () => {
+  await project(dir, assets);
+  const out = join(dir, "dist");
+  await bake(dir, { out });
+  // What vite build writes beside the bake: the Project Manifest and the Game.
+  await project(out);
+  const script = join(dir, "ready.run.json");
+  const ready = (ref: string) => ({
+    frame: 1,
+    call: "asset.info",
+    params: { ref },
+    expect: { state: "ready" },
+  });
+  const steps = ["words.pair#left", "words.pair#right", "notes.txt"].map((p) =>
+    ready(`game.text:${p}`),
+  );
+  await writeFile(script, JSON.stringify({ format: "icicle.run@1", steps }));
+  const run = (game: string) => runHeadless({ game, frames: 3, script, log: { write() {} } });
+
+  const project_ = await run(dir);
+  expect(project_.errors).toEqual([]);
+  imports.count = 0;
+  const released = await run(out);
+  expect(released.errors).toEqual([]);
+  expect(released.expects.every((e) => e.ok)).toBe(true);
+  expect(released.worldHash).toBe(project_.worldHash);
+  expect(imports.count).toBe(0);
+});
+
+test("a second bake takes every import from the Import Cache", async () => {
+  await project(dir, assets);
+  await bake(dir);
+  expect(imports.count).toBe(1);
+  imports.count = 0;
+  expect((await bake(dir)).problems).toEqual([]);
+  expect(imports.count).toBe(0);
+});
+
+test.each([
+  {
+    what: "a reference to a missing file",
+    files: { "scenes/main.iscene": scene("game.text:gone.txt") },
+    problem: 'scenes/main.iscene: "game.text:gone.txt" names a missing file.',
+  },
+  {
+    what: "a failed import",
+    files: {
+      "bad.pair": "a|b",
+      "scenes/main.iscene": scene(),
+      [`bad.pair${importSettingsSuffix}`]: "fail = true\n",
+    },
+    problem: '"bad.pair" failed to import: This pair is set to fail.',
+  },
+])("bake lists $what as a problem and writes no Asset Manifest", async ({ files, problem }) => {
+  await project(dir, files);
+  const out = join(dir, "out");
+  await mkdir(join(out, "baked"), { recursive: true });
+  await writeFile(join(out, "baked", "manifest.json"), "{}");
+  const { problems } = await bake(dir, { out });
+  expect(problems).toEqual([problem]);
+  await expect(stat(join(out, "baked", "manifest.json"))).rejects.toThrow();
+});

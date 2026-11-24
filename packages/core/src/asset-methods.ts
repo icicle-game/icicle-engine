@@ -21,7 +21,7 @@ import {
 import { closest } from "./registry.ts";
 import { isObject } from "./scene.ts";
 import { schema } from "./schema.ts";
-import { TomlValueError } from "./toml.ts";
+import { TomlValueError, tomlText } from "./toml.ts";
 import { mergePatch } from "./world-methods.ts";
 
 type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
@@ -165,7 +165,6 @@ async function brokenRefs(app: App, prefix: string): Promise<Result<"asset.broke
       () => true,
       (e) => (e as Error | undefined)?.name !== "NotFoundError",
     );
-  // shortcut: imports each file a `#` reference names; read the names from the Import Cache once it lands.
   const names = async (file: string) => {
     const found = await store.importFile(file);
     if (!found) return [];
@@ -219,16 +218,27 @@ async function write(app: App, path: string, bytes: Uint8Array): Promise<void> {
 const jsonBytes = (value: JsonValue): Uint8Array =>
   new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
 
-/** The file's bytes for `value`: the canonical text of the Asset Kind authoring the path, else JSON. */
-function authored(app: App, path: string, value: JsonValue): Uint8Array {
-  const kind = storeOf(app).authoredKind(path);
-  if (!kind?.author) return jsonBytes(value);
-  if (!isObject(value)) throw invalid("json", `must be an object to write a "${kind.id}" file`);
+/**
+ * The file's bytes for `value`, given as the param `param`: the canonical text of the Asset Kind
+ * authoring the path, or of the Import Settings of a file an Importer claims; else JSON.
+ */
+function authored(app: App, path: string, value: JsonValue, param = "json"): Uint8Array {
+  const store = storeOf(app);
+  const kind = store.authoredKind(path);
+  const source = path.endsWith(importSettingsSuffix)
+    ? path.slice(0, -importSettingsSuffix.length)
+    : undefined;
+  const importer = source === undefined ? undefined : longestClaim(store.importers(), source);
+  if (!kind?.author && !importer) return jsonBytes(value);
+  const what = kind?.author ? `a "${kind.id}" file` : `the Import Settings of "${source}"`;
+  if (!isObject(value)) throw invalid(param, `must be an object to write ${what}`);
   try {
-    return kind.author(value, app.registry);
+    return kind?.author
+      ? kind.author(value, app.registry)
+      : utf8.encode(tomlText(value, importer?.settings.json));
   } catch (e) {
     if (!(e instanceof TomlValueError)) throw e;
-    throw invalid(`json.${e.path}`, e.message.slice(e.path.length + 2));
+    throw invalid(`${param}.${e.path}`, e.message.slice(e.path.length + 2));
   }
 }
 
@@ -374,7 +384,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     async handle(params, app) {
       const path = filePath(params.path);
       const store = storeOf(app);
-      // shortcut: imports the file on every call; keep the last import per file if large glTFs make it slow.
+      // shortcut: rehashes the files its import read on every call; keep the last result per file if large glTFs make it slow.
       const found = await store.importFile(path);
       const { importer, settings, result, error } = found ?? {};
       const kindOf = importer?.kindOf ?? (() => importer?.produces[0] as string);
@@ -516,7 +526,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
+      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, or for the .iimport of a file an Importer claims, is written as its canonical TOML, unchecked.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -545,7 +555,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.configure",
     summary:
-      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
+      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .iimport; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -561,7 +571,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         const found = await store.settings(path);
         if (!found) throw invalid("path", "is a file no Importer claims");
         const settings = mergePatch(found.settings as JsonValue, params.patch, "patch");
-        await write(app, `${path}${importSettingsSuffix}`, jsonBytes(settings));
+        const sidecar = `${path}${importSettingsSuffix}`;
+        await write(app, sidecar, authored(app, sidecar, settings, "patch"));
         const defaults = found.importer.defaults as JsonObject;
         return { settings: { ...defaults, ...(settings as JsonObject) } };
       };

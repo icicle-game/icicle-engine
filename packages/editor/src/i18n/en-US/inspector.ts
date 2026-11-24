@@ -14,6 +14,13 @@ export const inspector = {
   removeComponent: (p: { component: string }): string => `Remove ${p.component}`,
   removeComponentRequired: (p: { component: string; by: readonly string[] }): string =>
     `Remove ${p.component} (required by ${list(p.by)})`,
+  copyComponent: (p: { component: string }): string => `Copy ${p.component}`,
+  pasteComponentValues: (p: { component: string }): string => `Paste ${p.component} Values`,
+  selectionMenu: "Selection options",
+  copyAllComponents: "Copy All Components",
+  pasteComponents: "Paste Components",
+  pasteUnresolved: (p: { paths: string }): string =>
+    `Some Entity references have no target here and were cleared: ${p.paths}`,
   addComponent: "Add Component…",
   addComponentLabel: "Add Component",
   searchComponents: "Search Components",

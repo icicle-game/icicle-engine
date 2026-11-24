@@ -211,10 +211,10 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
 test("the asset browser lists the source files, not their Import Settings files", async () => {
   const { browser } = await browse({
     "notes/a.txt": "ab",
-    "notes/a.txt.import.json": "{}",
-    "scenes/main.scene.json": "{}",
+    "notes/a.txt.iimport": "",
+    "scenes/main.iscene": "{}",
   });
-  expect(browser.paths()).toEqual(["notes/a.txt", "scenes/main.scene.json"]);
+  expect(browser.paths()).toEqual(["notes/a.txt", "scenes/main.iscene"]);
 });
 
 test("selecting a file an Importer claims shows its import without requesting its Asset", async () => {
@@ -313,16 +313,16 @@ test("a file that imports to several kinds lists each of its Assets with its kin
     kindOf: (name: string) => (name === "count" ? "game.count" : "game.text"),
     import: async () => ({ "": new Uint8Array(), count: new Uint8Array() }),
   };
-  const { browser } = await browse({ "main.scene.json": "{}", "a.both": "ab" }, [both]);
+  const { browser } = await browse({ "notes.md": "{}", "a.both": "ab" }, [both]);
   await browser.select("a.both");
   expect(browser.importer()?.id).toBe("game.both");
   expect(browser.file()?.assets).toEqual([
     { path: "a.both", kind: "game.text" },
     { path: "a.both#count", kind: "game.count" },
   ]);
-  await browser.select("main.scene.json");
+  await browser.select("notes.md");
   expect(browser.importer()).toBeUndefined();
-  expect(browser.file()).toEqual({ path: "main.scene.json", assets: [] });
+  expect(browser.file()).toEqual({ path: "notes.md", assets: [] });
 });
 
 test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requesting it first, and again after it reloads", async () => {
@@ -335,7 +335,7 @@ test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requ
     import: async () => ({ "": new Uint8Array(), words: new TextEncoder().encode("BOTH") }),
   };
   const { app, client, browser } = await browse(
-    { "a.txt": "ab", "b.both": "", "main.scene.json": "{}" },
+    { "a.txt": "ab", "b.both": "", "main.iscene": "{}" },
     [both],
     [Thumbnails, TextThumbnailer],
   );

@@ -123,7 +123,7 @@ test("the Relay routes a request to the App named in the path, or else the lates
 });
 
 /** The Project Manifest of a Project whose Game is `src/game.ts`. */
-const manifest = 'format = "icicle.project@1"\ngame = "src/game.ts"\nassets = "assets"\n';
+const manifest = 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n';
 
 test("with no App open, a request without appId goes to the page that hosts the Project", async () => {
   expect((await rpc("/__icicle/rpc")).status).toBe(404);
@@ -225,8 +225,8 @@ async function write(path: string, text: string) {
 }
 
 test("a page writes files under the Project root through the Relay", async () => {
-  expect(await write("assets/scenes/main.scene.json", "{}")).toEqual({ id: 1 });
-  expect(await readFile(join(root, "assets/scenes/main.scene.json"), "utf8")).toBe("{}");
+  expect(await write("assets/scenes/main.iscene", "{}")).toEqual({ id: 1 });
+  expect(await readFile(join(root, "assets/scenes/main.iscene"), "utf8")).toBe("{}");
 });
 
 test("writes of one file at once through the Relay leave one of them whole, never a mix", async () => {
@@ -250,9 +250,9 @@ async function list(dir: string) {
 }
 
 test("a page lists the files under a directory of the Project root through the Relay", async () => {
-  await write("assets/scenes/main.scene.json", "{}");
+  await write("assets/scenes/main.iscene", "{}");
   await write("assets/a.png", "");
-  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.scene.json"] });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.iscene"] });
   expect(await list("missing")).toEqual({ id: 2, paths: [] });
   await symlink(dir, join(root, "link"));
   for (const path of ["..", dir, "link"]) {
@@ -335,7 +335,7 @@ test("a request the App does not answer in time fails with icicle.timeout", asyn
 test("files changing under the Project's asset root reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
   await writeFile(
     join(root, "project.iproject"),
-    'format = "icicle.project@1"\ngame = "src/game.ts"\nassets = "./assets/"\n',
+    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./assets/"\n',
   );
   await mkdir(join(root, "assets", "tex"), { recursive: true });
   await mkdir(join(root, ".icicle"), { recursive: true });
