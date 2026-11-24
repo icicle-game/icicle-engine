@@ -23,7 +23,7 @@ import {
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
-import { conflicts, normalize } from "./keymap.ts";
+import { conflicts, type KeyOverrides, normalize } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
@@ -91,6 +91,8 @@ async function setUp(more: Partial<CommandContext> = {}) {
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state<KeyOverrides>({}),
     report,
     ...more,
   };
@@ -162,17 +164,28 @@ const textEditing = (mac: boolean) =>
   ].map((k) => normalize(k, mac));
 
 test.each([false, true])("the default chords leave text editing alone (macOS: %s)", async (mac) => {
-  const { commands } = await setUp();
+  const { commands } = await setUp({ mac });
   expect(conflicts(commands.list, mac)).toEqual([]);
   for (const c of commands.list) {
-    const chords = ((mac ? (c.mac ?? c.keys) : c.keys) ?? []).map((k) => normalize(k, mac));
-    for (const chord of chords) {
+    for (const chord of commands.chords(c.id)) {
       expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
       if (c.scope !== "global") continue;
       expect(chord, c.id).toMatch(/^(?:(?:Mod|Ctrl|Alt)\+.*|F(?:[1-9]|1[0-2]))$/);
       expect(textEditing(mac), `${c.id} ${chord}`).not.toContain(chord);
     }
   }
+});
+
+test("a command's chords are the user's where they set them, else its defaults on the platform, following each change", async () => {
+  const keyOverrides = state<KeyOverrides>({ "scene.save": ["Mod+Alt+S"] });
+  const { commands } = await setUp({ keyOverrides });
+  expect(commands.chords("scene.save")).toEqual(["Mod+Alt+S"]);
+  expect(commands.chords("edit.redo")).toEqual(["Mod+Shift+Z", "Mod+Y"]);
+  keyOverrides.set({ "edit.redo": [] });
+  expect(commands.chords("scene.save")).toEqual(["Mod+S"]);
+  expect(commands.chords("edit.redo")).toEqual([]);
+  const mac = await setUp({ mac: true });
+  expect(mac.commands.chords("edit.redo")).toEqual(["Mod+Shift+Z"]);
 });
 
 test("each command's title is the message keyed by its id in camelCase, and each such message has its command", async () => {

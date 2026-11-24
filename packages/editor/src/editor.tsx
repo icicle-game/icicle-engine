@@ -26,7 +26,7 @@ import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
-import { attachKeymap } from "./keymap.ts";
+import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { renderHidingOf } from "./render-hiding.ts";
@@ -35,7 +35,7 @@ import { state } from "./state.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
-import type { UserFileStore } from "./user-files.ts";
+import { type UserFileStore, userFiles } from "./user-files.ts";
 import {
   controlViewport,
   fitWindow,
@@ -198,6 +198,7 @@ export function startEditor(
   {
     connect,
     layout,
+    userFiles: userFileStore,
     pickScene,
     toggleDevTools,
     platform = "other",
@@ -228,6 +229,11 @@ export function startEditor(
   /** The shown App's statistics while they are on. */
   const shownStats = state<ViewportStats | undefined>(undefined);
   const paletteOpen = state(false);
+  const mac = platform === "mac";
+  const prefs = userFiles(userFileStore, report);
+  /** The defaults until keymap.toml is read. */
+  const keyOverrides = state<KeyOverrides>({});
+  void readKeymap(prefs, mac, report).then(keyOverrides.set);
   const commands = createEditorCommands({
     apps,
     // The commands that work the Dock do nothing until it is laid out.
@@ -250,9 +256,11 @@ export function startEditor(
     },
     pickScene,
     shell: toggleDevTools && { toggleDevTools },
+    mac,
+    keyOverrides,
     report,
   });
-  const ui: CommandUi = { commands, mac: platform === "mac" };
+  const ui: CommandUi = { commands, mac };
   attachKeymap(root.ownerDocument, commands, ui.mac, () =>
     apps.shown() === "play" ? "play" : "edit",
   );

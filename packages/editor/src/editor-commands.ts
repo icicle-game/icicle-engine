@@ -3,7 +3,7 @@ import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
-import type { KeyScope } from "./keymap.ts";
+import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
 import {
   type PanelId,
   panelIds,
@@ -51,6 +51,8 @@ export interface EditorCommands {
   readonly list: readonly EditorCommand[];
   /** Throws for an id no command has. */
   get(id: CommandId): EditorCommand;
+  /** Reactive; the command's chords on the platform, the user's where they set them, the one shown first. */
+  chords(id: CommandId): string[];
   /** Runs the command if it is visible and enabled, reporting what went wrong. */
   execute(id: CommandId): void;
 }
@@ -122,6 +124,10 @@ export interface CommandContext {
   /** Without it, there is no opening another file or saving to a new one. */
   readonly pickScene?: PickScene | undefined;
   readonly shell?: { toggleDevTools(): void } | undefined;
+  /** Whether chords are macOS's. */
+  readonly mac: boolean;
+  /** The user's chords of the commands they rebound. */
+  readonly keyOverrides: State<KeyOverrides>;
   readonly report: (error: Error) => void;
 }
 
@@ -588,6 +594,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   return {
     list,
     get,
+    chords: (id) => chordsOf(get(id), ctx.mac, ctx.keyOverrides.get()),
     execute(id) {
       const c = get(id);
       if (!(c.visible?.() ?? true) || !(c.enabled?.() ?? true)) return;
