@@ -16,11 +16,21 @@ export interface CommandUi {
   readonly mac: boolean;
 }
 
-/** The visible commands of `items`, with a separator only ever between two of them. */
-function shownItems(ui: CommandUi, items: readonly string[]): string[] {
-  const out: string[] = [];
+/** An item of a context menu that runs something other than a command. */
+export interface MenuAction {
+  readonly label: string;
+  readonly run: () => void;
+}
+
+/** A command's id, `"-"` for a separator, or an action. */
+type Item = string | MenuAction;
+
+/** The visible items of `items`, with a separator only ever between two of them. */
+function shownItems(ui: CommandUi, items: readonly Item[]): Item[] {
+  const out: Item[] = [];
   for (const id of items) {
-    if (id !== "-") {
+    if (typeof id !== "string") out.push(id);
+    else if (id !== "-") {
       if (ui.commands.get(id).visible?.() ?? true) out.push(id);
     } else if (out.length > 0 && out.at(-1) !== "-") out.push(id);
   }
@@ -70,6 +80,21 @@ function MenuItem(props: { ui: CommandUi; id: string; onRun: (id: string) => voi
   );
 }
 
+function ActionItem(props: { action: MenuAction; onRun: (item: Item) => void }): JSX.Element {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      class="icicle-menu-item"
+      tabindex={-1}
+      onClick={() => props.onRun(props.action)}
+    >
+      <span class="icicle-menu-check" />
+      <span class="icicle-menu-title">{props.action.label}</span>
+    </button>
+  );
+}
+
 /**
  * A menu of commands at a point of the window, with the focus on its first item: ↑ and ↓ move
  * between items, Enter or Space runs one, Esc closes it to give the focus back, and it closes
@@ -77,20 +102,28 @@ function MenuItem(props: { ui: CommandUi; id: string; onRun: (id: string) => voi
  */
 function MenuList(props: {
   ui: CommandUi;
-  items: readonly string[];
+  items: readonly Item[];
   label: string;
   at: { readonly x: number; readonly y: number };
-  onRun: (id: string) => void;
+  onRun: (item: Item) => void;
   /** With `back`, the focus goes back to where it was before the menu opened. */
   onClose: (back: boolean) => void;
   onSide?: ((step: 1 | -1) => void) | undefined;
 }): JSX.Element {
   let menu!: HTMLDivElement;
-  const entries = () => [...menu.querySelectorAll<HTMLElement>("[data-command]")];
-  const run = (id: string) => {
-    if (props.ui.commands.get(id).enabled?.() ?? true) props.onRun(id);
+  const entries = () => [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
+  const run = (item: Item) => {
+    if (typeof item !== "string" || (props.ui.commands.get(item).enabled?.() ?? true))
+      props.onRun(item);
   };
-  onSettled(() => entries()[0]?.focus());
+  onSettled(() => {
+    // Kept inside the window, flipped above its point where there is no room below it.
+    const box = menu.getBoundingClientRect();
+    const { clientWidth, clientHeight } = menu.ownerDocument.documentElement;
+    if (box.right > clientWidth) menu.style.left = `${Math.max(0, clientWidth - box.width)}px`;
+    if (box.bottom > clientHeight) menu.style.top = `${Math.max(0, box.top - box.height)}px`;
+    entries()[0]?.focus();
+  });
   return (
     <div
       ref={menu}
@@ -102,12 +135,12 @@ function MenuList(props: {
         const all = entries();
         const i = all.indexOf(e.target as HTMLElement);
         const to = (j: number) => all[(j + all.length) % all.length]?.focus();
-        const id = (e.target as HTMLElement).dataset.command;
+        const item = shownItems(props.ui, props.items).filter((it) => it !== "-")[i];
         if (e.key === "ArrowDown") to(i + 1);
         else if (e.key === "ArrowUp") to(i - 1);
         else if (e.key === "Home") to(0);
         else if (e.key === "End") to(-1);
-        else if ((e.key === "Enter" || e.key === " ") && id) run(id);
+        else if ((e.key === "Enter" || e.key === " ") && item !== undefined) run(item);
         else if (e.key === "Escape") props.onClose(true);
         else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && props.onSide)
           props.onSide(e.key === "ArrowRight" ? 1 : -1);
@@ -119,9 +152,13 @@ function MenuList(props: {
       }}
     >
       <For each={shownItems(props.ui, props.items)} keyed={false}>
-        {(id) => (
-          <Show when={id() !== "-"} fallback={<hr class="icicle-menu-separator" />}>
-            <MenuItem ui={props.ui} id={id()} onRun={run} />
+        {(item) => (
+          <Show when={item() !== "-"} fallback={<hr class="icicle-menu-separator" />}>
+            {typeof item() === "string" ? (
+              <MenuItem ui={props.ui} id={item() as string} onRun={run} />
+            ) : (
+              <ActionItem action={item() as MenuAction} onRun={run} />
+            )}
           </Show>
         )}
       </For>
@@ -208,7 +245,7 @@ export function MenuBar(props: { ui: CommandUi }): JSX.Element {
                   onRun={(command) => {
                     setOpen(undefined);
                     giveBack();
-                    props.ui.commands.execute(command);
+                    props.ui.commands.execute(command as string);
                   }}
                   onClose={(back) => {
                     setOpen(undefined);
@@ -232,7 +269,7 @@ export function MenuBar(props: { ui: CommandUi }): JSX.Element {
 
 /** Where a context menu opens, its items, and what has the focus once it closes. */
 export interface MenuAt {
-  readonly items: readonly string[];
+  readonly items: readonly Item[];
   readonly x: number;
   readonly y: number;
   readonly back?: HTMLElement | undefined;
@@ -253,11 +290,12 @@ export function ContextMenu(props: {
           items={at().items}
           label={props.label}
           at={at()}
-          onRun={(id) => {
+          onRun={(item) => {
             const back = at().back;
             props.onClose();
             back?.focus();
-            props.ui.commands.execute(id);
+            if (typeof item === "string") props.ui.commands.execute(item);
+            else item.run();
           }}
           onClose={(giveBack) => {
             const back = at().back;

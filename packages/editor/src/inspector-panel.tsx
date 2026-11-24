@@ -14,6 +14,7 @@ import { entityName } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
+import { type CommandUi, ContextMenu, type MenuAction, type MenuAt } from "./menu.tsx";
 import { Field, nameDrag, SCENE_IDS } from "./panels.tsx";
 import type { PosePreview, PoseStatus } from "./pose-preview.ts";
 import {
@@ -39,7 +40,7 @@ const meta = (schema: JsonObject) =>
   (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
 
 /** The selected Entity's Components, each a section of its fields, then its Pose Preview. */
-export function InspectorPanel(props: { session: Session }): JSX.Element {
+export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.Element {
   const { undo, tree, inspect, schemas, preview, report } = props.session;
   const values = inspect.components;
   const instance = () => values()["icicle.SceneInstance"] as { scene?: string | null } | undefined;
@@ -94,19 +95,25 @@ export function InspectorPanel(props: { session: Session }): JSX.Element {
                     attrs={{ "data-component": name }}
                     disabled={meta(schema).derived}
                     menu={
-                      <Menu label={m().inspector.componentMenu({ component: name })}>
-                        <MenuItem
-                          onClick={() =>
-                            undo
-                              .apply([
-                                { op: "remove", entity: entity() as EntityRef, components: [name] },
-                              ])
-                              .catch(report)
-                          }
-                        >
-                          {m().inspector.removeComponent({ component: name })}
-                        </MenuItem>
-                      </Menu>
+                      <Menu
+                        ui={props.ui}
+                        label={m().inspector.componentMenu({ component: name })}
+                        actions={[
+                          {
+                            label: m().inspector.removeComponent({ component: name }),
+                            run: () =>
+                              undo
+                                .apply([
+                                  {
+                                    op: "remove",
+                                    entity: entity() as EntityRef,
+                                    components: [name],
+                                  },
+                                ])
+                                .catch(report),
+                          },
+                        ]}
+                      />
                     }
                   >
                     {meta(schema).object ? (
@@ -232,9 +239,13 @@ function Section(props: {
   );
 }
 
-/** An Ellipsis button whose menu of `MenuItem`s opens below it. */
-function Menu(props: { label: string; children: JSX.Element }): JSX.Element {
-  const id = createUniqueId();
+/** An Ellipsis button whose menu of `actions` opens below it. */
+function Menu(props: {
+  ui: CommandUi;
+  label: string;
+  actions: readonly MenuAction[];
+}): JSX.Element {
+  const [at, setAt] = createSignal<MenuAt>();
   return (
     <>
       <button
@@ -245,39 +256,17 @@ function Menu(props: { label: string; children: JSX.Element }): JSX.Element {
         aria-label={props.label}
         title={props.label}
         aria-haspopup="menu"
-        popovertarget={id}
-        style={{ "anchor-name": `--${id}` }}
+        aria-expanded={at() ? "true" : "false"}
+        onClick={(event) => {
+          const button = event.currentTarget;
+          const box = button.getBoundingClientRect();
+          setAt({ items: props.actions, x: box.left, y: box.bottom, back: button });
+        }}
       >
         <Ellipsis />
       </button>
-      <div
-        id={id}
-        popover
-        role="menu"
-        class="icicle-menu"
-        style={{ "position-anchor": `--${id}` }}
-        onToggle={(event) => {
-          if (event.newState === "open") event.currentTarget.querySelector("button")?.focus();
-        }}
-      >
-        {props.children}
-      </div>
+      <ContextMenu ui={props.ui} label={props.label} at={at()} onClose={() => setAt(undefined)} />
     </>
-  );
-}
-
-function MenuItem(props: { onClick: () => void; children: JSX.Element }): JSX.Element {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={(event) => {
-        event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover?.();
-        props.onClick();
-      }}
-    >
-      {props.children}
-    </button>
   );
 }
 
