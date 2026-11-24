@@ -783,7 +783,7 @@ test("Mod+C in the inspector copies the Component whose section has the focus, e
         <input id="field" type="text">
       </fieldset>
     </section>`;
-  const detach = attachKeymap(document, commands, false, () => "edit");
+  const detach = attachKeymap(document, commands, false);
   try {
     pressMod("header", "c");
     await vi.waitFor(() => expect(ctx.clipboard.copied()).toEqual(["icicle.ChildOf"]));
