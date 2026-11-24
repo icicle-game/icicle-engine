@@ -71,7 +71,7 @@ export function editorUi(page: Page): EditorUi {
   const assets = page.locator("[data-panel=assets]");
   const viewport = page.locator("[data-panel=viewport]");
   const toolbar = page.locator("[data-region=toolbar]");
-  const menuItem = (item: string) => page.locator(`[role=menu] [aria-label="${item}"]`);
+  const menuItem = (item: string) => page.locator(`[role=menu]:visible [aria-label="${item}"]`);
   const openMenu = (menu: string) =>
     toolbar.getByRole("menubar").getByRole("menuitem", { name: menu, exact: true }).click();
   const ui: EditorUi = {
@@ -96,7 +96,7 @@ export function editorUi(page: Page): EditorUi {
       await openMenu(menu);
       await menuItem(item).click();
     },
-    openMenu: () => page.locator("[role=menu]"),
+    openMenu: () => page.locator("[role=menu]:visible"),
     async treeMenu(name, item) {
       await ui.treeRow(name).click({ button: "right" });
       await menuItem(item).click();
