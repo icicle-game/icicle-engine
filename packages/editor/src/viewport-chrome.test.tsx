@@ -179,6 +179,7 @@ function header(listed: HostApp[]) {
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
   });
   const ui: CommandUi = { commands, mac: false };

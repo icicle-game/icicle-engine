@@ -47,6 +47,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
     ...more,
   };

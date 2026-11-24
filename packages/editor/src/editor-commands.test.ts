@@ -19,6 +19,7 @@ import {
   createEditorCommands,
   filterCommands,
   type Menu,
+  menus,
 } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
@@ -28,6 +29,7 @@ import { defaultViewportLayout } from "./layout.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
+import type { Theme } from "./theme/choice.ts";
 import { undoStack } from "./undo-stack.ts";
 import type { ViewMode } from "./viewport.ts";
 
@@ -74,6 +76,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     control: vi.fn(),
     addWindow: vi.fn(),
   };
+  const theme = state<Theme>("dark");
   const ctx: CommandContext = {
     apps,
     dock: {
@@ -91,6 +94,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    theme: { get: theme.get, choose: vi.fn(async (t: Theme) => theme.set(t)), load: vi.fn() },
     report,
     ...more,
   };
@@ -208,6 +212,9 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.camera.top",
       "view.camera.front",
       "view.camera.right",
+      "theme.system",
+      "theme.dark",
+      "theme.light",
     ].sort(),
   );
   // @ts-expect-error: no command has this id.
@@ -391,6 +398,21 @@ test("the panel and layout commands work the Dock, the Gizmo axes and the Consol
   expect(ctx.console.clear).toHaveBeenCalledOnce();
   commands.execute("palette.open");
   expect(ctx.palette.open).toHaveBeenCalledOnce();
+});
+
+test("the theme commands choose the theme, one checked at a time, from the View menu", async () => {
+  const { commands, ctx } = await setUp();
+  const ids = ["theme.system", "theme.dark", "theme.light"] as const;
+  const checked = () => ids.filter((id) => commands.get(id).checked?.());
+  expect(ids.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
+  expect(ids.map((id) => commands.get(id).keys)).toEqual([undefined, undefined, undefined]);
+  expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...ids]);
+  expect(checked()).toEqual(["theme.dark"]);
+  commands.execute("theme.light");
+  expect(ctx.theme.choose).toHaveBeenLastCalledWith("light");
+  expect(checked()).toEqual(["theme.light"]);
+  commands.execute("theme.system");
+  expect(checked()).toEqual(["theme.system"]);
 });
 
 test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {

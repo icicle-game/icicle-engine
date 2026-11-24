@@ -33,4 +33,6 @@ export const shell: Messages["shell"] = {
   editModeOnly: "仅在编辑模式下可用",
   disabledHint: (p) => `${p.hint}——${p.reason}`,
   paletteItem: (p) => `${p.category}：${p.title}`,
+  userFileError: (p) => `无法读取 ${p.file}（${p.error}）。修复之前，对它的更改不会保存。`,
+  userFileSaveError: (p) => `保存 ${p.file} 失败：${p.error}`,
 };

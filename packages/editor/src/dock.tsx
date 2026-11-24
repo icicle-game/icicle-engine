@@ -122,7 +122,7 @@ export async function createDock(
   };
 
   const api = createDockview(element, {
-    theme: { name: "icicle", className: "dockview-theme-icicle", colorScheme: "dark" },
+    theme: { name: "icicle", className: "dockview-theme-icicle" },
     singleTabMode: "default",
     floatingGroupBounds: "boundedWithinViewport",
     defaultTabComponent: "tab",
