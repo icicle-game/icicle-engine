@@ -173,6 +173,22 @@ test("the viewport has no close button and no Close in its tab's menu; other pan
   expect(menu("inspector")).toEqual(["Close", "Maximize", "Float"]);
 });
 
+test("Float floats a panel at the size its group had, so its header's actions still fit beside its tab", async () => {
+  const { dock, host } = await setUp();
+  const tab = panel(dock, "viewport").view.tab.element;
+  tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const float = [...host.ownerDocument.querySelectorAll<HTMLElement>(".dv-context-menu-item")].find(
+    (item) => item.textContent === "Float",
+  );
+  float?.click();
+  flush();
+  const group = panel(dock, "viewport").group;
+  expect(group.api.location.type).toBe("floating");
+  // happy-dom lays out no floating group: its box says the size it was given.
+  const box = group.element.closest<HTMLElement>(".dv-resize-container");
+  expect([box?.style.width, box?.style.height]).toEqual(["720px", "580px"]);
+});
+
 test("a group's header holds its active panel's actions; the viewport's tab says which panel it is", async () => {
   const { dock } = await setUp();
   const header = () => panel(dock, "viewport").group.element;

@@ -262,7 +262,12 @@ export async function createDock(
         },
         floating
           ? { label: m().dock.dockGroup, action: () => dockBack(panel) }
-          : { label: m().dock.float, action: () => api.addFloatingGroup(panel) },
+          : {
+              label: m().dock.float,
+              // At its size: dockview's default is narrower than the viewport's header.
+              action: () =>
+                api.addFloatingGroup(panel, { width: group.width, height: group.height }),
+            },
       ];
     },
   });

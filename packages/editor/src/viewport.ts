@@ -139,8 +139,9 @@ export function showSelection(session: Session): void {
  * along the world's axes or the Selection's own. The right button orbits the editor camera, or
  * pans an orthographic one, the middle button pans it, the wheel zooms it, and `focusSelection`
  * points it at the Selection. The editor camera looks through `preset`, from `carried` where given,
- * or else the Window's Camera or, with none, a default one; the perspective preset goes back to
- * the last perspective camera, `perspective` at first. The View the editor camera looks through
+ * or else the Window's Camera or, with none, a default one; on the perspective preset it starts as
+ * `carried` is, and a change back to that preset goes back to the last perspective camera,
+ * `perspective` at first. The View the editor camera looks through
  * renders in `viewMode`. On a new build of the App, set it up again with its editor camera as
  * `carried` and its `perspective`, to send that camera and the rest of the Window's render-side
  * state to the new App.
@@ -271,8 +272,20 @@ export function controlViewport(
   };
 
   const error = (e: unknown) => report(e as Error);
-  // With no camera yet, the View that drawGizmo reads first decides it.
-  createEffect(preset, { effect: (to) => moveCamera((from) => toPreset(from, to)), error });
+  /** The preset the editor camera last looked through; none before the first. */
+  let applied: Preset | undefined;
+  createEffect(preset, {
+    effect: (to) => {
+      const first = applied === undefined;
+      applied = to;
+      // A carried camera stays as it is in perspective, even one an orthographic Camera left.
+      // With no camera yet, the View that drawGizmo reads first decides it.
+      if (first && to === "perspective") {
+        if (camera) sendCamera();
+      } else moveCamera((from) => toPreset(from, to));
+    },
+    error,
+  });
   createEffect(
     () => {
       inspect.components();
