@@ -19,6 +19,8 @@ export interface CommandUi {
 /** An item of a context menu that runs something other than a command. */
 export interface MenuAction {
   readonly label: string;
+  /** True by default. A disabled action shows greyed out and does not run. */
+  readonly enabled?: boolean;
   readonly run: () => void;
 }
 
@@ -98,6 +100,7 @@ function ActionItem(props: { action: MenuAction; onRun: (item: Item) => void }):
       role="menuitem"
       class="icicle-menu-item"
       tabindex={-1}
+      aria-disabled={props.action.enabled === false ? "true" : undefined}
       onClick={() => props.onRun(props.action)}
     >
       <span class="icicle-menu-check" />
@@ -124,7 +127,11 @@ function MenuList(props: {
   let menu!: HTMLDivElement;
   const entries = () => [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
   const run = (item: Item) => {
-    if (typeof item !== "string" || (props.ui.commands.get(item as CommandId).enabled?.() ?? true))
+    if (
+      typeof item === "string"
+        ? (props.ui.commands.get(item as CommandId).enabled?.() ?? true)
+        : item.enabled !== false
+    )
       props.onRun(item);
   };
   onSettled(() => {

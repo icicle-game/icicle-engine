@@ -1,0 +1,7 @@
+shadingModel = "icicle.unlit@1"
+
+[params]
+baseColorFactor = [1.0, 0.95, 0.6, 1.0]
+
+[renderState]
+alphaMode = "mask"

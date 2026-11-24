@@ -10,6 +10,8 @@ export const commands: Messages["commands"] = {
   entitySpawn: "创建实体",
   entityDuplicate: "创建实体副本",
   entityDespawn: "删除实体",
+  inspectorCopyComponents: "复制组件",
+  inspectorPasteComponents: "粘贴组件",
   paletteOpen: "命令面板…",
   viewShowPanelTree: "实体",
   viewShowPanelViewport: "视口",

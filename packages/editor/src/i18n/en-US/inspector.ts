@@ -8,6 +8,13 @@ export const inspector = {
   empty: "Select an Entity to inspect it.",
   componentMenu: (p: { component: string }): string => `${p.component} options`,
   removeComponent: (p: { component: string }): string => `Remove ${p.component}`,
+  copyComponent: (p: { component: string }): string => `Copy ${p.component}`,
+  pasteComponentValues: (p: { component: string }): string => `Paste ${p.component} Values`,
+  selectionMenu: "Selection options",
+  copyAllComponents: "Copy All Components",
+  pasteComponents: "Paste Components",
+  pasteUnresolved: (p: { paths: string }): string =>
+    `Some Entity references have no target here and were cleared: ${p.paths}`,
   addComponent: "Add Component…",
   addComponentLabel: "Add Component",
   addField: (p: { field: string }): string => `Add ${p.field}`,

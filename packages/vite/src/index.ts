@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type EndpointFile,
   endpointFile,
@@ -82,7 +82,7 @@ function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolea
  * runs, the Project's Endpoint File names the Relay and its Apps. A change to the code of the Project's Game module
  * reaches pages as the `icicle:game-changed` event instead of an update or reload. A production
  * build keeps the page, its Workers and its Games in one module graph (see `oneModuleGraph`),
- * and ships a Project's Game, Project Manifest and asset root with it.
+ * and ships a Project's Game and Project Manifest with it; `icicle bake` adds its Assets after.
  */
 export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {}): Plugin {
   let building = false;
@@ -136,22 +136,15 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     transform(code, id) {
       if (building) return oneModuleGraph(this, code, id);
     },
-    async generateBundle() {
+    generateBundle() {
       if (!project) return;
-      // The page finds the Game and the assets at run time by the Project Manifest's paths.
+      // The page finds the Game at run time by the Project Manifest's path; `icicle bake` adds the Assets.
       const { manifest, game } = project;
       this.emitFile({
         type: "asset",
         fileName: projectManifestFile,
         source: projectText({ ...manifest, game: this.getFileName(game) }),
       });
-      for (const path of await listInside(root, manifest.assets)) {
-        this.emitFile({
-          type: "asset",
-          fileName: posix.join(manifest.assets, path),
-          source: await readFile(join(root, manifest.assets, path)),
-        });
-      }
     },
     hotUpdate({ file, modules, timestamp, server }) {
       if (this.environment.name !== "client") return;

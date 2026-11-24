@@ -64,7 +64,7 @@ async function noteApp(replaceNote?: AssetKind) {
           AssetSourceKind,
           memoryAssetSource("game.files", {
             "a.txt": "A",
-            "crate.scene.json": JSON.stringify(crate),
+            "crate.iscene": JSON.stringify(crate),
           }),
         )
         .add(AssetKindKind, note as AssetKind)
@@ -234,7 +234,7 @@ test("an inline Asset that does not decode, or of a kind that cannot be inline, 
 
 test("a Scene Instance's subtree, anonymous Assets included, stays out of the Scene and the World Hash", async () => {
   const app = await noteApp();
-  const scene = app.assets.load("icicle.scene:crate.scene.json");
+  const scene = app.assets.load("icicle.scene:crate.iscene");
   app.world.spawn([SceneId, "box"], [SceneInstance, { scene }]);
   await app.assets.settled();
   app.step(0);
@@ -253,7 +253,7 @@ test("a Scene Instance's subtree, anonymous Assets included, stays out of the Sc
   expect(saveScene(app.world).scene.entities).toEqual([
     {
       id: "box",
-      components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+      components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
     },
   ]);
   expect(worldHash(app.world).hash).toBe(hash);

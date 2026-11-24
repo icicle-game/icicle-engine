@@ -9,6 +9,8 @@ export const commands = {
   entitySpawn: "Spawn Entity",
   entityDuplicate: "Duplicate Entity",
   entityDespawn: "Despawn Entity",
+  inspectorCopyComponents: "Copy Components",
+  inspectorPasteComponents: "Paste Components",
   paletteOpen: "Command Palette…",
   viewShowPanelTree: "Entities",
   viewShowPanelViewport: "Viewport",

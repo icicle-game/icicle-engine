@@ -1,5 +1,6 @@
 import type { WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
+import type { ComponentClipboard } from "./component-clipboard.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef, topmost } from "./entity-tree.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
@@ -76,6 +77,8 @@ export const commandIds = [
   "entity.spawn",
   "entity.duplicate",
   "entity.despawn",
+  "inspector.copyComponents",
+  "inspector.pasteComponents",
   "palette.open",
   "view.focusSelection",
   "view.localAxes",
@@ -176,6 +179,9 @@ export interface CommandContext {
   readonly mac: boolean;
   /** The user's chords of the commands they rebound. */
   readonly keyOverrides: State<KeyOverrides>;
+  readonly clipboard: ComponentClipboard;
+  /** The Component whose inspector section holds the focus, if one does. */
+  readonly focusedComponent: () => string | undefined;
   readonly report: (error: Error) => void;
 }
 
@@ -560,6 +566,26 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
         if (roots.length)
           await undo.apply(roots.map((e) => ({ op: "despawn", entity: entityRef(e) })));
       }),
+    },
+    // Only in the inspector, so Mod+C and Mod+V copy and paste text everywhere else.
+    {
+      id: "inspector.copyComponents",
+      title: (msg) => msg.commands.inspectorCopyComponents,
+      keys: ["Mod+C"],
+      scope: ["inspector"],
+      enabled: () => selected() !== undefined,
+      run: shown((s) => {
+        const focused = ctx.focusedComponent();
+        return ctx.clipboard.copy(s, focused === undefined ? undefined : [focused]);
+      }),
+    },
+    {
+      id: "inspector.pasteComponents",
+      title: (msg) => msg.commands.inspectorPasteComponents,
+      keys: ["Mod+V"],
+      scope: ["inspector"],
+      enabled: () => selected() !== undefined,
+      run: shown((s) => ctx.clipboard.paste(s)),
     },
     {
       id: "palette.open",

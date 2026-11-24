@@ -1,3 +1,4 @@
+export { type BakeResult, bake } from "./bake.ts";
 export { endpointUrl } from "./endpoint.ts";
 export { fileAssetSource, writeWhole } from "./file-asset-source.ts";
 export {
