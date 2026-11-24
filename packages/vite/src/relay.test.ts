@@ -301,6 +301,37 @@ test("a move from or to outside the Project root is refused and moves nothing", 
   expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
 });
 
+async function remove(path: string) {
+  const p = await page();
+  p.send("icicle:remove", { id: 4, path });
+  return p.next("icicle:remove");
+}
+
+test("a page deletes a file under the Project root through the Relay, which removes the directories it leaves empty", async () => {
+  await write("assets/models/kit/a.png", "a");
+  await write("assets/models/b.png", "b");
+  expect(await remove("assets/models/kit/a.png")).toEqual({ id: 4 });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["models/b.png"] });
+  expect(await readdir(join(root, "assets/models"))).toEqual(["b.png"]);
+  expect(await remove("assets/models/b.png")).toEqual({ id: 4 });
+  expect(await readdir(root)).not.toContain("assets");
+  expect(await remove("assets/models/b.png")).toEqual({
+    id: 4,
+    error: expect.stringContaining("ENOENT"),
+  });
+});
+
+test("a delete outside the Project root is refused and deletes nothing", async () => {
+  await symlink(dir, join(root, "link"));
+  for (const path of ["../outside.txt", join(dir, "outside.txt"), "link/outside.txt"]) {
+    expect(await remove(path)).toEqual({
+      id: 4,
+      error: expect.stringContaining("outside the Project root"),
+    });
+  }
+  expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
+});
+
 test("a write that would leave the Project root is refused and writes nothing", async () => {
   await symlink(dir, join(root, "link"));
   for (const path of ["../outside.txt", join(dir, "outside.txt"), "link/outside.txt"]) {
