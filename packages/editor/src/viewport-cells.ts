@@ -1,6 +1,8 @@
 /**
  * The viewport panel's cells, each a Viewport: one Window of the Edit App, with its own editor
- * camera, camera preset and View Mode. The viewport commands act on the focused cell.
+ * camera, camera preset and View Mode. The viewport commands act on the focused cell. During Play
+ * the panel shows one Viewport instead, the Play App's `viewport` Window, through the focused
+ * cell's camera preset and View Mode.
  */
 import { defaultViewportLayout, shownCells, type ViewportLayout } from "./layout.ts";
 import { type State, state } from "./state.ts";
@@ -21,13 +23,16 @@ export interface ViewportCells {
   readonly viewModes: readonly State<ViewMode>[];
   /** Each cell's control, once its Window is set up. */
   readonly controls: (ViewportControl | undefined)[];
+  /** The control of the Play App's `viewport` Window, once set up. */
+  play: ViewportControl | undefined;
   /** The focused cell's View Mode. */
   readonly viewMode: State<ViewMode>;
-  /** The focused cell's control. */
+  /** The control the viewport commands act on: the focused cell's, the Play App's while it shows. */
   control(): ViewportControl | undefined;
   /**
    * A new canvas, sized to where it shows, for the Host to give the App `appId` as Window `window`:
-   * the Edit App's in its cell, another App's `main` over the whole viewport; none for any other.
+   * the Edit App's in its cell, another App's `viewport` over the whole viewport and its `main` in
+   * the Game view; none for any other.
    */
   canvas(appId: string, window: string): HTMLCanvasElement | undefined;
   /** Labels the cells, in cell order; the labels show while the viewport is split. */
@@ -41,7 +46,8 @@ export interface ViewportCells {
   show(shown: string | undefined): void;
 }
 
-export function viewportCells(doc: Document): ViewportCells {
+/** The cells, with the Game view's canvas in `game`. */
+export function viewportCells(doc: Document, game: HTMLElement): ViewportCells {
   const layout = state(defaultViewportLayout);
   const element = doc.createElement("div");
   element.className = "frames";
@@ -70,29 +76,39 @@ export function viewportCells(doc: Document): ViewportCells {
   const canvasOf = (i: number) => cells[i]?.querySelector("canvas") ?? undefined;
   /** The App `show` last showed. */
   let shownApp: string | undefined;
-  return {
+  const canvases = () => [
+    ...element.querySelectorAll<HTMLCanvasElement>("canvas[data-app]"),
+    ...game.querySelectorAll<HTMLCanvasElement>("canvas[data-app]"),
+  ];
+  const api: ViewportCells = {
     element,
     layout,
     viewModes,
     controls,
+    play: undefined,
     viewMode: {
       get: () => (viewModes[focused()] as State<ViewMode>).get(),
       set: (mode) => viewModes[focused()]?.set(mode),
     },
-    control: () => controls[focused()],
+    control: () => (shownApp === undefined || shownApp === "edit" ? controls[focused()] : api.play),
     canvas(appId, window) {
       const parent =
         appId === "edit"
           ? cells.find((c) => c.dataset.window === window)
-          : window === "main" && element;
+          : window === "viewport"
+            ? element
+            : window === "main" && game;
       if (!parent) return undefined;
       // Left by an earlier App of that appId, now gone.
-      for (const old of element.querySelectorAll(`[data-app="${appId}"][data-window="${window}"]`))
-        old.remove();
+      for (const old of canvases()) {
+        if (old.dataset.app === appId && old.dataset.window === window) old.remove();
+      }
       const canvas = doc.createElement("canvas");
       canvas.dataset.app = appId;
       canvas.dataset.window = window;
       canvas.hidden = appId !== shownApp;
+      // The Game's keys go to it, not to the Editor.
+      if (parent === game) canvas.tabIndex = 0;
       const dpr = doc.defaultView?.devicePixelRatio ?? 1;
       // The Window's first size; a hidden cell's is made right once it shows.
       canvas.width = Math.max(1, Math.round(parent.clientWidth * dpr));
@@ -117,9 +133,8 @@ export function viewportCells(doc: Document): ViewportCells {
         if (split > 1 && i === focused()) cell.dataset.focused = "";
         else delete cell.dataset.focused;
       });
-      for (const canvas of element.querySelectorAll<HTMLCanvasElement>("canvas[data-app]")) {
-        canvas.hidden = canvas.dataset.app !== shown;
-      }
+      for (const canvas of canvases()) canvas.hidden = canvas.dataset.app !== shown;
     },
   };
+  return api;
 }

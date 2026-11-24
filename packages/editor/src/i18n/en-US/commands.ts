@@ -15,6 +15,7 @@ export const commands = {
   viewShowPanelInspector: "Inspector",
   viewShowPanelAssets: "Assets",
   viewShowPanelConsole: "Console",
+  viewShowPanelGame: "Game",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
   gizmoNone: "Select",

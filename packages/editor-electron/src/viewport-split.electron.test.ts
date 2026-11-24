@@ -30,6 +30,8 @@ async function call(path: string, method: string, params: object = {}): Promise<
 }
 const editCall = (method: string, params: object = {}) =>
   call("/__icicle/rpc/edit", method, params);
+const playCall = (method: string, params: object = {}) =>
+  call("/__icicle/rpc/play", method, params);
 
 beforeAll(async () => {
   await rm(`${project}/.icicle`, { recursive: true, force: true });
@@ -191,10 +193,11 @@ test("each cell draws the ground grid across what its preset looks at: xz in per
   await expect.poll(planes, { timeout: 30_000 }).toEqual({ main: "xz", "viewport-2": "xy" });
 });
 
-test("the viewport header has its tools on the left, after the tab, and its display options on the right, the statistics rightmost", async () => {
+test("the viewport header has its tools on the left, after the tabs, and its display options on the right, the statistics rightmost", async () => {
   const box = async (name: string) =>
     (await page.getByRole("button", { name, exact: true }).boundingBox()) ?? { x: 0, width: 0 };
-  const tab = await ui.tab(enUS.viewport.title).boundingBox();
+  // The Game view's tab is the last in the viewport's group.
+  const tab = await ui.tab(enUS.game.title).boundingBox();
   const first = await box(enUS.commands.gizmoNone);
   const stats = await box(enUS.commands.viewStats);
   expect(first.x - ((tab?.x ?? 0) + (tab?.width ?? 0))).toBeLessThan(80);
@@ -203,8 +206,13 @@ test("the viewport header has its tools on the left, after the tab, and its disp
   expect((right?.x ?? 0) + (right?.width ?? 0) - (stats.x + stats.width)).toBeLessThan(60);
 });
 
-/** The triangle's Window pixel in the second cell that render.pick finds it at. */
-async function triangleInSecondCell(view: View): Promise<{ pixel: number[]; entity: number }> {
+/** The triangle's pixel in the `window` of the App `rpc` calls that render.pick finds it at. */
+async function triangleIn(
+  rpc: typeof editCall,
+  window: string,
+  view: View,
+): Promise<{ pixel: number[]; entity: number }> {
+  const [, , w = 0, h = 0] = view.viewport;
   // The triangle spans [0, 1] on x and y; which half of that square it fills is the model's.
   for (const point of [
     [0.3, 0.2],
@@ -213,14 +221,14 @@ async function triangleInSecondCell(view: View): Promise<{ pixel: number[]; enti
     [0.3, 0.7],
   ]) {
     const pixel = land(view, [...point, 0]).map(Math.floor);
-    const hit = (await editCall("render.pick", {
-      window: "viewport-2",
-      x: pixel[0],
-      y: pixel[1],
-    })) as { entity: number } | null;
+    const [x = -1, y = -1] = pixel;
+    if (x < 0 || y < 0 || x >= w || y >= h) continue;
+    const hit = (await rpc("render.pick", { window, x: pixel[0], y: pixel[1] })) as {
+      entity: number;
+    } | null;
     if (hit) return { pixel, entity: hit.entity };
   }
-  throw new Error("The second cell does not show the triangle.");
+  throw new Error(`The Window ${window} does not show the triangle.`);
 }
 
 test("a click in the second cell picks what it shows there, and dragging that cell's Gizmo x handle moves it along x", async () => {
@@ -236,7 +244,7 @@ test("a click in the second cell picks what it shows there, and dragging that ce
     .poll(async () => (await viewOf("viewport-2")).viewport.slice(2))
     .toEqual(await cellSize());
   const view = await viewOf("viewport-2");
-  const { pixel, entity } = await triangleInSecondCell(view);
+  const { pixel, entity } = await triangleIn(editCall, "viewport-2", view);
   await page.mouse.click(...(await onPage(1, view, pixel)));
   await expect.poll(ui.selection).toBe("Body");
   body = entity;
@@ -333,18 +341,135 @@ test("while another tab covers the viewport or another group is maximized, no Wi
   await ui.menu(enUS.shell.menuView, enUS.commands.viewResetLayout);
 });
 
-test("Play shows the Play App's one canvas over the whole viewport, with the Layout menu disabled; Stop brings the split back", async () => {
+test("Run brings the Game view forward with the Play App's main Window; the viewport shows the Play App's viewport Window through an editor camera, the Layout menu disabled; Stop brings the split back", async () => {
+  const playInfo = async () =>
+    (await playCall("render.view_info").catch(() => ({ views: [], windows: [] }))) as {
+      views: View[];
+      windows: Window[];
+    };
+  const playEnabled = async () =>
+    (await playInfo()).windows.filter((w) => w.enabled).map((w) => w.id);
+  // The Game's Camera draws the World, so a Highlight there would show.
+  const camera = (path: string) =>
+    editCall("world.mutate_components", {
+      entity: "camera",
+      components: { "icicle.Camera": { path } },
+    });
+  await camera("icicle.forwardPlus");
   await ui.command(enUS.commands.runToggle({ playing: false })).click();
   await expect.poll(async () => (await ui.appShown()).mode).toBe("play");
-  await expect.poll(() => ui.viewportCanvas().count()).toBe(1);
+  await expect.poll(() => ui.activeTab(enUS.game.title)).toBe(true);
+  await expect.poll(() => ui.gameCanvas().isVisible()).toBe(true);
+  await expect
+    .poll(async () => (await playInfo()).windows.map((w) => w.id))
+    .toEqual(["main", "viewport"]);
+  // The viewport, behind the Game view, renders nothing.
+  await expect.poll(playEnabled).toEqual(["main"]);
+
+  await ui.tab(enUS.viewport.title).click();
+  await expect.poll(playEnabled).toEqual(["viewport"]);
+  await expect
+    .poll(async () => (await playInfo()).views.some((v) => v.window === "viewport" && v.override))
+    .toBe(true);
+  expect(await ui.viewportCanvas().count()).toBe(1);
+  expect(await ui.viewportCanvas().getAttribute("data-window")).toBe("viewport");
   expect(await ui.viewportCanvas().getAttribute("data-app")).toBe("play");
   const layout = page.locator(`[aria-label^="${enUS.viewport.layout}:"]`);
   expect(await layout.getAttribute("aria-disabled")).toBe("true");
 
+  // A click on the triangle in the viewport selects it in the Play World, outlined there alone.
+  const canvasSize = () =>
+    ui
+      .viewportCanvas("play")
+      .evaluate((c) =>
+        [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
+      );
+  const playView = async (window: string) => {
+    const mine = (await playInfo()).views.filter((v) => v.window === window);
+    return (mine.find((v) => v.override) ?? mine[0]) as View;
+  };
+  await expect
+    .poll(async () => (await playView("viewport")).viewport.slice(2))
+    .toEqual(await canvasSize());
+  // F with the focus in the viewport frames the triangle in the Play World.
+  await ui.treeRow("tri").click();
+  for (let i = 0; i < 6 && (await ui.treeRow("Body").count()) === 0; i++) {
+    await page.keyboard.press("ArrowRight");
+  }
+  await ui.select("Body");
+  const unframed = (await playView("viewport")).view;
+  await ui.viewportCanvas("play").focus();
+  await page.keyboard.press("f");
+  await expect.poll(async () => (await playView("viewport")).view).not.toEqual(unframed);
+  const view = await playView("viewport");
+  // Once the Play App has loaded the triangle's Assets.
+  let found: { pixel: number[]; entity: number } | undefined;
+  await expect
+    .poll(async () => {
+      found = await triangleIn(playCall, "viewport", view).catch(() => undefined);
+      return found !== undefined;
+    })
+    .toBe(true);
+  const { pixel, entity } = found as { pixel: number[]; entity: number };
+  const box = await ui.viewportCanvas("play").boundingBox();
+  const [, , w = 1, h = 1] = view.viewport;
+  if (!box) throw new Error("The Play App's viewport canvas is not shown.");
+  // A click on nothing in the corner clears the Selection.
+  await page.mouse.click(box.x + 2, box.y + 2);
+  await expect.poll(() => ui.selectedTreeRow().count()).toBe(0);
+  await page.mouse.click(
+    box.x + ((pixel[0] as number) * box.width) / w,
+    box.y + ((pixel[1] as number) * box.height) / h,
+  );
+  await expect.poll(ui.selection).toBe("Body");
+  /** How many pixels of the default Highlight color, orange, the Play App's `window` shows. */
+  const outline = async (window: string) => {
+    const path = `.icicle/out/play-${window}.png`;
+    await playCall("render.screenshot", { window, path });
+    const shot = decode(await readFile(`${project}/${path}`));
+    let count = 0;
+    for (let i = 0; i < shot.width * shot.height; i++) {
+      const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
+      if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) count++;
+    }
+    return count;
+  };
+  await expect.poll(() => outline("viewport")).toBeGreaterThan(50);
+  // The Game's camera 3 m in front of the triangle.
+  const { matrix } = (
+    (await playCall("world.get_components", { entity })) as {
+      components: { "icicle.GlobalTransform": { matrix: number[] } };
+    }
+  ).components["icicle.GlobalTransform"];
+  const [x = 0, y = 0, z = 0] = [3, 7, 11].map((i) => matrix[i] as number);
+  await playCall("render.set_view_override", {
+    window: "main",
+    override: {
+      transform: { translation: [x + 0.5, y + 0.5, z + 3], rotation: [0, 0, 0, 1] },
+      projection: { kind: "perspective", fovY: Math.PI / 4, near: 0.1, far: 100 },
+    },
+  });
+  await ui.tab(enUS.game.title).click();
+  await expect.poll(playEnabled).toEqual(["main"]);
+  await expect
+    .poll(async () => (await playInfo()).views.some((v) => v.window === "main" && v.override))
+    .toBe(true);
+  expect(await outline("main")).toBe(0);
+  // What the Editor left out of the Game's picture: outlined on every Window, the triangle shows.
+  await playCall("render.set_highlight", { entities: [entity] });
+  await expect.poll(() => outline("main")).toBeGreaterThan(50);
+
   await ui.command(enUS.commands.runToggle({ playing: true })).click();
   await expect.poll(async () => (await ui.appShown()).mode).toBe("edit");
+  // The Game view was in front: the viewport comes back in its place.
+  await expect.poll(() => ui.activeTab(enUS.viewport.title)).toBe(true);
   await expect.poll(() => ui.viewportCanvas().count()).toBe(2);
   await expect.poll(enabled).toEqual(["main", "viewport-2"]);
+  await camera("fixture.path");
+  // Saved so, for the reload that follows.
+  await expect
+    .poll(async () => (await readFile(layoutFile, "utf8")).includes('"activeView": "viewport"'))
+    .toBe(true);
 });
 
 test("the split and the cells' camera presets are kept with the Layout and come back on reload", async () => {

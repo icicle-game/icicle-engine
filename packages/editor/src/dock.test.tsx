@@ -41,6 +41,7 @@ const view = (id: PanelId) => (): JSX.Element => {
 const views = {
   tree: view("tree"),
   viewport: view("viewport"),
+  game: view("game"),
   inspector: view("inspector"),
   assets: view("assets"),
   console: view("console"),
@@ -109,7 +110,7 @@ test("the default layout has the tree left of the viewport, assets under both, a
   expect(groups(dock)).toEqual(
     expect.arrayContaining([
       { panels: ["tree*"], size: [240, 580] },
-      { panels: ["viewport*"], size: [720, 580] },
+      { panels: ["viewport*", "game"], size: [720, 580] },
       { panels: ["assets*", "console"], size: [960, 220] },
       { panels: ["inspector*"], size: [320, 800] },
     ]),
@@ -140,7 +141,7 @@ test("a panel's view is made once and stays through moves, floating, maximizing 
   expect(gone.tree).toBe(1);
   // The Editor going away lets go of every open panel's view.
   dispose();
-  expect(gone).toEqual({ tree: 1, viewport: 1, assets: 1, inspector: 1, console: 1 });
+  expect(gone).toEqual({ tree: 1, viewport: 1, game: 1, assets: 1, inspector: 1, console: 1 });
 });
 
 test("showing an open panel activates and focuses it; showing a closed one opens it where it goes by default", async () => {
@@ -252,7 +253,7 @@ test("Reset Layout brings back the default layout and saves it at once", async (
   expect(groups(dock)).toEqual(
     expect.arrayContaining([
       { panels: ["tree*"], size: [240, 580] },
-      { panels: ["viewport*"], size: [720, 580] },
+      { panels: ["viewport*", "game"], size: [720, 580] },
       { panels: ["assets*", "console"], size: [960, 220] },
       { panels: ["inspector*"], size: [320, 800] },
     ]),
@@ -286,10 +287,11 @@ test("the layout is saved once it has stayed put for half a second", async () =>
   expect(saves).toHaveLength(1);
   expect(JSON.parse(saves[0] as string)).toMatchObject({
     version: 1,
-    panels: ["viewport", "assets", "tree", "inspector", "console"],
+    panels: ["viewport", "game", "assets", "tree", "inspector", "console"],
   });
   expect(Object.keys(JSON.parse(saves[0] as string).dock.panels).sort()).toEqual([
     "console",
+    "game",
     "inspector",
     "viewport",
   ]);
@@ -320,7 +322,7 @@ test("a saved layout comes back as it was, not maximized, with panels the user c
   const { dock, report, saves } = await setUp({ saved });
   expect(groups(dock).map((g) => g.panels)).toEqual(
     expect.arrayContaining([
-      ["viewport", "inspector*"],
+      ["viewport", "game", "inspector*"],
       ["assets*", "console"],
     ]),
   );
@@ -339,7 +341,7 @@ test("a panel the saved layout did not know of yet opens where it goes by defaul
   dock.resetLayout();
   const file = JSON.parse(saves[0] as string);
   delete file.dock.panels.tree;
-  file.panels = ["viewport", "assets", "inspector", "console"];
+  file.panels = ["viewport", "game", "assets", "inspector", "console"];
   const grid = JSON.stringify(file.dock.grid).replace(
     /"views":\["tree"\],"activeView":"tree"/,
     '"views":[]',
@@ -348,6 +350,23 @@ test("a panel the saved layout did not know of yet opens where it goes by defaul
 
   const reopened = await setUp({ saved: JSON.stringify(file) });
   expect(reopened.dock.api.getPanel("tree")).toBeDefined();
+});
+
+test("a saved layout from before the Game view opens it among the viewport's tabs, the viewport still the one shown", async () => {
+  const { dock, saves } = await setUp();
+  dock.resetLayout();
+  const file = JSON.parse(saves[0] as string);
+  delete file.dock.panels.game;
+  file.panels = ["tree", "viewport", "inspector", "assets", "console"];
+  const grid = JSON.stringify(file.dock.grid).replace(
+    '"views":["viewport","game"]',
+    '"views":["viewport"]',
+  );
+  file.dock.grid = JSON.parse(grid);
+
+  const reopened = await setUp({ saved: JSON.stringify(file) });
+  expect(groups(reopened.dock).map((g) => g.panels)).toContainEqual(["viewport*", "game"]);
+  expect(reopened.report).not.toHaveBeenCalled();
 });
 
 test("a saved layout that cannot be restored gives the default layout, said once", async () => {
@@ -384,7 +403,7 @@ test("the Console opens among the assets' tabs, or under the viewport with the a
   // As wide as the viewport, not the Dock: under it alone.
   expect(groups(dock)).toEqual(
     expect.arrayContaining([
-      { panels: ["viewport*"], size: [720, 580] },
+      { panels: ["viewport*", "game"], size: [720, 580] },
       { panels: ["console*"], size: [720, 220] },
     ]),
   );
@@ -429,19 +448,20 @@ test("the Console's kept settings come back with the saved layout and are saved 
   expect(saves).toEqual([]);
 });
 
-test("the viewport is shown while it is its group's active tab and no other group is maximized", async () => {
+test("a panel is shown while it is its group's active tab and no other group is maximized", async () => {
   const { dock } = await setUp();
-  expect(dock.viewportShown()).toBe(true);
-  panel(dock, "inspector").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
-  panel(dock, "inspector").api.setActive();
-  expect(dock.viewportShown()).toBe(false);
+  expect([dock.shown("viewport"), dock.shown("game")]).toEqual([true, false]);
+  panel(dock, "game").api.setActive();
+  expect([dock.shown("viewport"), dock.shown("game")]).toEqual([false, true]);
   panel(dock, "viewport").api.setActive();
-  expect(dock.viewportShown()).toBe(true);
+  expect(dock.shown("viewport")).toBe(true);
   panel(dock, "assets").group.api.maximize();
-  expect(dock.viewportShown()).toBe(false);
+  expect([dock.shown("viewport"), dock.shown("assets")]).toEqual([false, true]);
   dock.api.exitMaximizedGroup();
-  expect(dock.viewportShown()).toBe(true);
-  panel(dock, "inspector").api.setActive();
+  expect(dock.shown("viewport")).toBe(true);
+  panel(dock, "game").api.setActive();
   dock.resetLayout();
-  expect(dock.viewportShown()).toBe(true);
+  expect([dock.shown("viewport"), dock.shown("game")]).toEqual([true, false]);
+  panel(dock, "game").api.close();
+  expect(dock.shown("game")).toBe(false);
 });

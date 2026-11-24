@@ -3,6 +3,7 @@ import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, test } from "vitest";
 import { commands } from "vitest/browser";
+import { gameView } from "../game-view.ts";
 import { viewportCells } from "../viewport-cells.ts";
 import { ViewportOverlay } from "../viewport-chrome.tsx";
 import { color, lightColor, themeCss } from "./tokens.ts";
@@ -24,7 +25,7 @@ const rgb = (hex: string) =>
   `rgb(${[1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
 
 function setUp() {
-  const cells = viewportCells(document);
+  const cells = viewportCells(document, gameView(document));
   let panel!: HTMLDivElement;
   const { container } = render(() => (
     <>

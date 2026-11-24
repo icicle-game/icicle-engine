@@ -213,15 +213,12 @@ test("a command that works anywhere binds only chords with Ctrl, Alt or ⌘, or 
 });
 
 /** Commands that note each one run, and the page they listen on. */
-function setUp(
-  list: EditorCommand[],
-  shown: "edit" | "play" = "edit",
-  overrides: KeyOverrides = {},
-) {
+function setUp(list: EditorCommand[], overrides: KeyOverrides = {}) {
   document.body.innerHTML = `
     <section data-panel="tree"><button id="row">crate</button><input id="name" type="text"></section>
     <section data-panel="assets"><button id="asset">a.png</button></section>
-    <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>`;
+    <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>
+    <div data-panel="game"><canvas id="game" tabindex="0"></canvas></div>`;
   const ran: string[] = [];
   const commands: EditorCommands = {
     list,
@@ -229,7 +226,7 @@ function setUp(
     chords: (id) => chordsOf(list.find((c) => c.id === id) as EditorCommand, false, overrides),
     execute: (id) => void ran.push(id),
   };
-  detach = attachKeymap(document, commands, false, () => shown);
+  detach = attachKeymap(document, commands, false);
   return ran;
 }
 let detach = () => {};
@@ -280,13 +277,18 @@ test("a panel binding fires only with focus in one of its panels", () => {
   expect(ran).toEqual(["entity.despawn"]);
 });
 
-test("during Play the viewport's focus fires no panel binding", () => {
-  const list = [command("view.focusSelection", { keys: ["F"], scope: ["viewport", "tree"] })];
-  const ran = setUp(list, "play");
-  pressOn("canvas", "f");
+test("with the focus in the Game view only global bindings fire; the Game keeps every other key", () => {
+  const ran = setUp([
+    command("view.focusSelection", { keys: ["F"], scope: ["viewport", "game"] }),
+    command("edit.undo", { keys: ["Mod+Z"] }),
+    command("run.toggle", { keys: ["F5"], scope: "global" }),
+  ]);
+  expect(pressOn("game", "f").defaultPrevented).toBe(false);
+  expect(pressOn("game", "z", { ctrlKey: true }).defaultPrevented).toBe(false);
   expect(ran).toEqual([]);
-  pressOn("row", "f");
-  expect(ran).toEqual(["view.focusSelection"]);
+  pressOn("game", "F5");
+  pressOn("canvas", "f");
+  expect(ran).toEqual(["run.toggle", "view.focusSelection"]);
 });
 
 test("a disabled command's chord is kept from the page but runs nothing", () => {
@@ -329,7 +331,7 @@ test("a detached keymap fires nothing", () => {
 });
 
 test("a key fires the command the user bound it to, and no longer the one it was bound to before", () => {
-  const ran = setUp([command("scene.save", { keys: ["Mod+S"], scope: "global" })], "edit", {
+  const ran = setUp([command("scene.save", { keys: ["Mod+S"], scope: "global" })], {
     "scene.save": ["Mod+Alt+S"],
   });
   pressOn("row", "s", { ctrlKey: true });

@@ -16,6 +16,7 @@ export const commands: Messages["commands"] = {
   viewShowPanelInspector: "检查器",
   viewShowPanelAssets: "资产",
   viewShowPanelConsole: "控制台",
+  viewShowPanelGame: "游戏",
   viewFocusSelection: "聚焦所选",
   viewLocalAxes: "Gizmo 使用局部坐标轴",
   gizmoNone: "选择",
