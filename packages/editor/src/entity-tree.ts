@@ -4,6 +4,8 @@ import {
   type EntityInfo,
   IcicleError,
   type InspectionClient,
+  type JsonObject,
+  type WorldOp,
 } from "@icicle-engine/core/protocol-client";
 import { state } from "./state.ts";
 
@@ -16,6 +18,48 @@ export interface TreeEntity extends EntityInfo {
 export function entityName({ entity, sceneId }: EntityInfo): string {
   return sceneId?.slice(sceneId.lastIndexOf("/") + 1) ?? `#${entity}`;
 }
+
+/**
+ * The ops of one `world.apply` that copy an Entity and its subtree: `reads` holds every Component
+ * of the Entity first, then of its descendants, each after its parent. Derived Components and the
+ * Scene Id stay behind; a copy with a Scene Id gets a fresh one, `fresh(<name without -n>)`. The
+ * root's copy keeps its parent, each other copy goes under its parent's copy, and a Scene
+ * Instance's descendants are left to the engine to derive again.
+ */
+export function duplicateOps(
+  reads: readonly (EntityInfo & { components: ComponentValues })[],
+  schemas: Readonly<Record<string, JsonObject>>,
+  fresh: (name: string) => string,
+): WorldOp[] {
+  /** The op index of each copy whose children are copied too. */
+  const copies = new Map<number, number>();
+  const ops: WorldOp[] = [];
+  for (const read of reads) {
+    const childOf = read.components["icicle.ChildOf"] as { parent: number } | undefined;
+    const parent = childOf && copies.get(childOf.parent);
+    if (ops.length > 0 && parent === undefined) continue;
+    // shortcut: only ChildOf is remapped, so other Entity references within the subtree still
+    // point at the originals; remap every schema entity field when that matters.
+    const components = Object.fromEntries(
+      Object.entries(read.components)
+        .filter(([c]) => c !== "icicle.SceneId" && !isDerived(schemas[c]))
+        .map(([c, v]) => [
+          c,
+          c === "icicle.ChildOf" && ops.length > 0 ? { ...childOf, parent: `~${parent}` } : v,
+        ]),
+    );
+    if (!("icicle.SceneInstance" in read.components)) copies.set(read.entity, ops.length);
+    ops.push({
+      op: "spawn",
+      components,
+      ...(read.sceneId !== undefined && { sceneId: fresh(entityName(read).replace(/-\d+$/, "")) }),
+    });
+  }
+  return ops;
+}
+
+const isDerived = (schema: JsonObject | undefined) =>
+  (schema?.["x-icicle"] as JsonObject | undefined)?.derived === true;
 
 export interface EntityTree {
   /** Every Entity of the World by number. */

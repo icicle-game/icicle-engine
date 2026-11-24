@@ -32,4 +32,11 @@ export const shell = {
   resume: "Resume",
   step: "Step",
   stop: "Stop",
+  menuFile: "File",
+  menuEdit: "Edit",
+  menuView: "View",
+  menuRun: "Run",
+  menuHelp: "Help",
+  /** A Command Palette entry: the command's menu and title. */
+  paletteItem: (p: { category: string; title: string }): string => `${p.category}: ${p.title}`,
 };
