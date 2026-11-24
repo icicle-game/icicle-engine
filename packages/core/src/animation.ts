@@ -871,6 +871,47 @@ const previewState: Method<"animation.preview_state"> = {
   },
 };
 
+const clipKeys: Method<"animation.clip_keys"> = {
+  id: "animation.clip_keys",
+  summary:
+    "Reads a ready Animation Clip's key times by Animation Target: the Property Paths its Channels drive and every key time of them, merged.",
+  effect: "read",
+  params: schema.object({ clip: schema.string() }),
+  result: schema.object({
+    clip: schema.string(),
+    duration: schema.number(),
+    targets: schema.array(
+      schema.object({
+        target: schema.integer(),
+        targetPath: schema.optional(schema.string()),
+        paths: schema.array(schema.string()),
+        times: schema.array(schema.number()),
+      }),
+    ),
+  }),
+  handle(params, app) {
+    const [ref, clip] = readyClip(app.world, params.clip);
+    // Channels come sorted by Target Id, then Property Path, so the Map keeps both orders.
+    const byTarget = new Map<number, { paths: Set<string>; times: Set<number> }>();
+    for (const ch of clip.channels) {
+      const keys = byTarget.get(ch.target) ?? { paths: new Set(), times: new Set() };
+      byTarget.set(ch.target, keys);
+      keys.paths.add(ch.path);
+      for (const t of ch.times) keys.times.add(t);
+    }
+    const targets = [...byTarget].map(([target, { paths, times }]) => {
+      const targetPath = clip.targetPaths?.[target];
+      return {
+        target,
+        ...(targetPath !== undefined && { targetPath }),
+        paths: [...paths],
+        times: [...times].sort((a, b) => a - b),
+      };
+    });
+    return { clip: ref, duration: clip.duration, targets };
+  },
+};
+
 /** Animation Clips, the Components they drive, and the `icicle.animation` System Set in postUpdate. */
 export const AnimationPlugin: Plugin = definePlugin({
   name: "icicle.animation",
@@ -889,6 +930,7 @@ export const AnimationPlugin: Plugin = definePlugin({
       .add(InspectionMethodKind, clearPreview)
       .add(InspectionMethodKind, clearPreviewFor)
       .add(InspectionMethodKind, previewState)
+      .add(InspectionMethodKind, clipKeys)
       .add(SystemSetKind, { id: ANIMATION })
       .order(SystemSetKind, ANIMATION, { before: ["icicle.transform"] })
       .addSystems(First, [endInvalidPreview], { after: [spawnSceneInstances.id] })

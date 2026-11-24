@@ -655,12 +655,20 @@ _Avoid_: Smoothing, Extrapolation, Render transform
 ### 资产
 
 **Asset**:
-由 Asset Path 标识、从源文件导入得到的共享数据，例如 Mesh、Texture、Material、Scene；它被实体引用，但不属于 World 的状态。
+由 Asset Path 标识的共享数据，来自作者资产文件，或从源文件导入，例如 Mesh、Texture、Material、Scene；它被实体引用，但不属于 World 的状态。
 _Avoid_: Resource（Resource 是 ECS 的全局单例）, Content, File
 
 **Asset Kind**:
 Asset 的种类，以带命名空间的注册名加版本号标识，决定这种 Asset 的数据形状和驻留方式。
 _Avoid_: Asset type, Resource type, Loader
+
+**Authored Asset**:
+引擎定义格式、由人和 agent 直接编写的 Asset 文件，例如 Scene、Material；它没有 Importer，由 Asset Kind 直接读取，扩展名由该 Asset Kind 认领。
+_Avoid_: Native asset, Engine file, Resource file, Prefab
+
+**Source File**:
+由 Importer 认领的外部格式文件，例如 glTF、PNG；它连同 Import Settings 是导入产物的事实来源。
+_Avoid_: Raw asset, Original, Input file
 
 **Asset Path**:
 Asset 的持久身份：相对 Asset Source 根目录的路径，可带 `#` 后的名字指向同一源文件导入出的某一个 Asset。
@@ -675,7 +683,7 @@ _Avoid_: Asset ID, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
 _Avoid_: Runtime asset, Dynamic asset, Generated asset
 
 **Asset Source**:
-由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入和变更通知。它区分"文件不存在"与"读取失败"：不存在等于没有这个文件，读取失败是错误。
+由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入、移动和变更通知；提供 Baked Data 的 Asset Source 让加载不运行 Importer。它区分"文件不存在"与"读取失败"：不存在等于没有这个文件，读取失败是错误。
 _Avoid_: File system, VFS, Storage, Loader
 
 **Importer**:
@@ -683,15 +691,27 @@ _Avoid_: File system, VFS, Storage, Loader
 _Avoid_: Loader, Converter, Processor, Asset pipeline
 
 **Import Settings**:
-某个源文件交给 Importer 的参数，存放在源文件旁；缺省的项取 Importer 声明的默认值。
+某个源文件交给 Importer 的参数，存放在源文件旁，可选；缺省的项取 Importer 声明的默认值。
 _Avoid_: Meta file, Import options, Preset
 
 **Baked Data**:
 Importer 的输出，引擎可以直接驻留的 Asset 数据；它是随时可从源文件重建的缓存，不是事实来源。
 _Avoid_: Cooked data, Processed asset, Artifact, Binary asset
 
+**Import Cache**:
+Project 内存放 Baked Data 的缓存，按 Import Key 判定是否仍然有效；删掉只会让加载变慢。
+_Avoid_: Library, DDC, Imported folder
+
+**Import Key**:
+覆盖一次导入全部输入（Importer 与 Material Mapper 的版本、Import Settings、Baked Data 布局版本、读入的每个文件）的 hash，输入相同则导入结果相同。
+_Avoid_: Fingerprint, Checksum, Cache key
+
+**Extract**:
+把一个导入出的 Asset 写成 Authored Asset 文件，并让引用改指这个文件，此后由作者维护。
+_Avoid_: Export, Unpack, Convert
+
 **Bake**:
-在发行前离线运行 Importer，产出 Baked Data 文件和 Asset Manifest。
+在发行前对资产目录下的每个文件运行 Importer 或原样收下，产出按内容命名的 Baked Data 文件和 Asset Manifest。
 _Avoid_: Build, Cook, Export, Compile
 
 **Asset Manifest**:

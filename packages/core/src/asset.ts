@@ -1,15 +1,21 @@
 import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import {
-  claimedImporters,
   type Importer,
+  ImporterKind,
   type ImportResult,
   importAsset,
   importSettings,
   MaterialMapperKind,
 } from "./importer.ts";
 import { type Message, message } from "./message.ts";
-import { defineKind, type Kind, type Registry } from "./registry.ts";
+import {
+  AppBuildError,
+  type BuildIssue,
+  defineKind,
+  type Kind,
+  type Registry,
+} from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
 import { logger, resMut, type System, system, world, writeMessages } from "./system.ts";
 import type { WorldData } from "./world.ts";
@@ -50,6 +56,8 @@ export interface AssetKind<T = unknown> {
    * Scene cannot hold an anonymous Asset of this kind.
    */
   inline?(data: T, registry: Registry): JsonObject;
+  /** File endings of this kind's authored files, like [".iscene"]; such a file is an Asset of this kind. */
+  readonly extensions?: readonly string[];
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
@@ -75,6 +83,47 @@ export class NotFoundError extends Error {
 export const AssetKindKind: Kind<AssetKind> = defineKind<AssetKind>("icicle.assetKind", {
   verbs: ["add", "replace", "disable"],
 });
+
+/**
+ * The enabled Asset Kinds and Importers; throws AppBuildError when two of them claim one extension.
+ */
+export function claimedExtensions(registry: Registry): {
+  kinds: AssetKind[];
+  importers: Importer<unknown>[];
+} {
+  const kinds = registry.entries(AssetKindKind).filter((e) => e.enabled);
+  const importers = registry.entries(ImporterKind).filter((e) => e.enabled);
+  const claimants = [
+    ...kinds.map((e) => ({ e, kind: AssetKindKind.id, what: "Asset Kind" })),
+    ...importers.map((e) => ({ e, kind: ImporterKind.id, what: "Importer" })),
+  ];
+  const claims = new Map<string, (typeof claimants)[number]>();
+  const issues: BuildIssue[] = [];
+  for (const c of claimants) {
+    for (const ext of c.e.value.extensions ?? []) {
+      const first = claims.get(ext);
+      if (!first) {
+        claims.set(ext, c);
+        continue;
+      }
+      const [a, b] = [first.e, c.e];
+      const names =
+        first.what === c.what
+          ? `${c.what}s "${a.id}" (Plugin "${a.plugin}") and "${b.id}"`
+          : `${first.what} "${a.id}" (Plugin "${a.plugin}") and ${c.what} "${b.id}"`;
+      issues.push({
+        code: "asset/extension-claimed",
+        kind: c.kind,
+        id: b.id,
+        plugins: [a.plugin, b.plugin],
+        message: `${names} (Plugin "${b.plugin}") both claim "${ext}".`,
+        hint: "Replace or disable one of them in a Plugin that requires the other.",
+      });
+    }
+  }
+  if (issues.length > 0) throw new AppBuildError(issues);
+  return { kinds: kinds.map((e) => e.value), importers: importers.map((e) => e.value) };
+}
 
 /** The data and dependencies of a content-addressed Asset, prepared without starting a load. */
 export interface InlineAsset {
@@ -140,8 +189,8 @@ export function asset(kind: string): Field<AssetHandle> {
 }
 
 /**
- * The canonical form of an Asset Path: `.` and empty segments dropped. Throws for `..`, `:`,
- * backslashes, absolute and empty paths.
+ * The canonical form of an Asset Path: `.` and empty segments dropped. Throws for `..`, `:`, `"`,
+ * control characters, backslashes, absolute and empty paths.
  */
 export function assetPath(path: string): string {
   const hash = path.indexOf("#");
@@ -150,6 +199,9 @@ export function assetPath(path: string): string {
   const bad = (why: string) => new RangeError(`Asset Path "${path}" ${why}.`);
   if (path.includes("\\")) throw bad("must use forward slashes");
   if (path.includes(":")) throw bad('cannot contain ":"');
+  // Engine text formats hold references as strings with nothing escaped, so asset moves can rewrite them in place.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
+  if (/["\u0000-\u001f\u007f]/.test(path)) throw bad('cannot contain "\\"" or control characters');
   if (file.startsWith("/")) throw bad("must be relative");
   const segments = file.split("/").filter((s) => s !== "" && s !== ".");
   if (segments.includes("..")) throw bad('cannot contain ".."');
@@ -267,6 +319,8 @@ export interface AssetStore extends Assets {
   write(path: string, bytes: Uint8Array): Promise<void>;
   /** The enabled Importers. */
   importers(): readonly Importer[];
+  /** The Asset Kind claiming the file's longest ending; undefined when none does. */
+  authoredKind(file: string): AssetKind | undefined;
   /**
    * The Importer of the file's longest claimed ending, and the file's Import Settings with its
    * defaults for those left out; undefined when no Importer claims it. Throws when their file is not JSON.
@@ -344,15 +398,28 @@ interface Request {
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
+/** The one of `claimants` claiming the file's longest ending. */
+function longestClaim<T extends { readonly extensions?: readonly string[] | undefined }>(
+  claimants: readonly T[],
+  file: string,
+): T | undefined {
+  return claimants
+    .flatMap((c) =>
+      (c.extensions ?? []).filter((e) => file.endsWith(e)).map((e) => [e, c] as const),
+    )
+    .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+}
+
 export function createAssets(registry: Registry): AssetStore {
   const enabled = <T>(kind: Kind<T & { id: string }>) =>
     registry
       .entries(kind)
       .filter((e) => e.enabled)
       .map((e) => e.value);
-  const kinds = new Map(enabled(AssetKindKind).map((k) => [k.id, k]));
+  const claimed = claimedExtensions(registry);
+  const kinds = new Map(claimed.kinds.map((k) => [k.id, k]));
+  const importers = claimed.importers;
   const sources = enabled(AssetSourceKind).sort((a, b) => b.prefix.length - a.prefix.length);
-  const importers = claimedImporters(registry);
   const materialMappers = enabled(MaterialMapperKind);
   const entries: Entry[] = [];
   const byRef = new Map<string, Entry>();
@@ -377,11 +444,10 @@ export function createAssets(registry: Registry): AssetStore {
     return source.read(file.slice(source.prefix.length));
   };
   const readFile = (path: string) => read(assetPath(path));
+  /** The Asset Kind of the file's longest ending an Asset Kind claims. */
+  const authoredKind = (file: string): AssetKind | undefined => longestClaim(claimed.kinds, file);
   /** The Importer of the file's longest claimed ending. */
-  const claimant = (file: string): Importer<unknown> | undefined =>
-    importers
-      .flatMap((i) => i.extensions.filter((e) => file.endsWith(e)).map((e) => [e, i] as const))
-      .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+  const claimant = (file: string): Importer<unknown> | undefined => longestClaim(importers, file);
   const importerOf = (kind: string, file: string): Importer<unknown> | undefined => {
     let found: Importer<unknown> | undefined;
     let longest = 0;
@@ -398,6 +464,10 @@ export function createAssets(registry: Registry): AssetStore {
     const [file, name = ""] = entry.path.split("#") as [string, string?];
     if (file === "")
       throw new Error("An anonymous Asset has no source file; create gives it its data.");
+    const owner = authoredKind(file);
+    if (owner && owner !== entry.kind) {
+      throw new Error(`"${file}" is an Asset of kind "${owner.id}", not "${entry.kind.id}".`);
+    }
     const importer = importerOf(entry.kind.id, file);
     if (!importer) return [await read(file), {}];
     const result = await importAsset(
@@ -591,6 +661,7 @@ export function createAssets(registry: Registry): AssetStore {
     canonical: (ref) => parse(ref).ref,
     lookup: (ref) => byRef.get(parse(ref).ref)?.handle,
     importers: () => importers,
+    authoredKind,
     async settings(file) {
       const importer = claimant(file);
       return importer && { importer, settings: await importSettings(importer, file, readFile) };

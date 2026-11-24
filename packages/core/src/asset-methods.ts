@@ -181,11 +181,12 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.file",
     summary:
-      "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state.",
+      "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state. For a file an Asset Kind claims, that kind, and the file as its Asset.",
     effect: "read",
     params: schema.object({ path: schema.string() }),
     result: schema.object({
       path: schema.string(),
+      kind: schema.optional(schema.string()),
       importer: schema.optional(schema.string()),
       settings: schema.optional(json),
       error: schema.optional(schema.string()),
@@ -210,6 +211,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         path: name === "" ? path : `${path}#${name}`,
         kind: kindOf(name),
       }));
+      const authored = store.authoredKind(path)?.id;
+      if (authored !== undefined) assets.push({ path, kind: authored });
       const requestedHere = new Map<string, number>();
       // Then the Assets requested of the file that the import did not make, as when it fails.
       for (const [i, ref] of store.refs().entries()) {
@@ -222,6 +225,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       }
       return {
         path,
+        ...(authored !== undefined && { kind: authored }),
         ...(importer && { importer: `${importer.id}@${importer.version}` }),
         ...(settings !== undefined && { settings: settings as JsonValue }),
         ...(error !== undefined && { error }),
@@ -265,6 +269,23 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         })),
     }),
   } satisfies InspectionMethod<Params<"asset.importers">, Result<"asset.importers">>,
+  {
+    id: "asset.kinds",
+    summary: "Lists the Asset Kinds and the file endings of the authored files each claims.",
+    effect: "read",
+    params: schema.object({}),
+    result: schema.object({
+      kinds: schema.array(
+        schema.object({ id: schema.string(), extensions: schema.array(schema.string()) }),
+      ),
+    }),
+    handle: (_, app) => ({
+      kinds: app.registry
+        .entries(AssetKindKind)
+        .filter((e) => e.enabled)
+        .map((e) => ({ id: e.id, extensions: [...(e.value.extensions ?? [])] })),
+    }),
+  } satisfies InspectionMethod<Params<"asset.kinds">, Result<"asset.kinds">>,
   {
     id: "asset.load",
     summary:
