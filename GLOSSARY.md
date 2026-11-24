@@ -19,8 +19,12 @@ _Avoid_: Module, Addon, Extension, Mod
 _Avoid_: Tick, Update
 
 **Driver**:
-决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。
+决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
+
+**Frame Pacing**:
+实时 Driver 在 GPU 还有 2 帧没做完时，让这一帧不 Step 的节流。只作用于实时 Driver。
+_Avoid_: Throttle, Frame limiter
 
 **Host**:
 App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现目标、输入与文件 IO。目前有 Browser Host 和 Node Host 两种。
@@ -381,6 +385,10 @@ _Avoid_: Viewport, Render target, Camera（相机是 ECS 实体，View 是它的
 **Graph Snapshot**:
 一次编译后 Render Graph 的可序列化记录：Pass、Graph Resource、执行顺序、剔除结果与逐 Pass 统计。
 _Avoid_: Frame capture, Graph dump, Debug view
+
+**Frame Stats**:
+渲染侧最近 1 秒窗口帧的统计，包括完成帧率、请求帧率、在途帧数和整帧 GPU 时间。取决于机器，不进 World Hash，也不进 Graph Snapshot。
+_Avoid_: Perf counters（那是确定性计数）, Profile
 
 ### GPU-driven 渲染
 

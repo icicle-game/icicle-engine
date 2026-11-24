@@ -6,6 +6,8 @@ export interface FrameStats {
   windowMs: number;
   /** Frames whose GPU work completed per second, by onSubmittedWorkDone; not when the compositor shows them. */
   completedFps: number;
+  /** Real-time Driver frames per second, stepped or held back; absent when none came in the window. */
+  requestedFps?: number;
   /** Frames submitted whose GPU work has not completed. */
   inFlight: number;
   /** Mean GPU time of the frames timed in the window, in ms, from the frame's first command to its last. */
@@ -27,6 +29,8 @@ export interface FrameTiming {
 }
 
 export interface FrameStatsCollector extends FrameTiming {
+  /** A real-time Driver frame asks: counts it, and answers whether fewer than 2 frames are in flight. */
+  ready(): boolean;
   read(): FrameStats;
 }
 
@@ -48,6 +52,8 @@ export function createFrameStats(session: GpuSession, now: () => number): FrameS
   const started = now();
   /** When each frame's GPU work completed. */
   let completions: number[] = [];
+  /** When each real-time Driver frame asked whether it may step. */
+  let requests: number[] = [];
   let samples: { at: number; ms: number }[] = [];
   /** When each frame still on the GPU was submitted. */
   const pending = new Set<{ at: number }>();
@@ -56,8 +62,11 @@ export function createFrameStats(session: GpuSession, now: () => number): FrameS
 
   const prune = (at: number) => {
     completions = completions.filter((t) => t > at - windowMs);
+    requests = requests.filter((t) => t > at - windowMs);
     samples = samples.filter((s) => s.at > at - windowMs);
   };
+  // A frame stuck past the window stops counting, so a lost frame is not in flight for good.
+  const inFlight = (at: number) => [...pending].filter((f) => at - f.at <= windowMs).length;
 
   return {
     begin(encoder) {
@@ -140,18 +149,24 @@ export function createFrameStats(session: GpuSession, now: () => number): FrameS
         },
       );
     },
+    ready() {
+      const at = now();
+      requests.push(at);
+      prune(at);
+      return inFlight(at) < 2;
+    },
     read() {
       const at = now();
       prune(at);
       const span = Math.min(windowMs, at - started);
-      // A frame stuck past the window stops counting, so a lost frame is not in flight for good.
-      const inFlight = [...pending].filter((f) => at - f.at <= windowMs).length;
+      const rate = (n: number) => (span > 0 ? (n * 1000) / span : 0);
       const stats: FrameStats = {
         windowMs: span,
-        completedFps: span > 0 ? (completions.length * 1000) / span : 0,
-        inFlight,
+        completedFps: rate(completions.length),
+        inFlight: inFlight(at),
         gpuSamples: samples.length,
       };
+      if (requests.length > 0) stats.requestedFps = rate(requests.length);
       if (samples.length > 0) {
         stats.gpuFrameMs = samples.reduce((sum, s) => sum + s.ms, 0) / samples.length;
       } else {

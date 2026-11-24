@@ -2,9 +2,25 @@ import type { App } from "./app.ts";
 import { InspectionMethodKind, inspectionMethod } from "./inspection-method.ts";
 import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
 import { IcicleError } from "./protocol-client.ts";
+import { type ObjectResource, objectResource } from "./resource.ts";
 import { worldHash } from "./scene.ts";
 import { schema } from "./schema.ts";
 import { Time } from "./time.ts";
+
+/**
+ * Holds the real-time Driver back: while `ready()` is false, a Driver frame passes without a
+ * Step, so a GPU slower than the frames does not pile up submitted frames. Only the real-time
+ * Driver asks; `app.step`, run scripts and Headless runs never do, so their Steps never depend on
+ * the GPU. Machine state, so never in a World Hash.
+ */
+export interface FramePacing {
+  ready(): boolean;
+}
+export const FramePacing: ObjectResource<FramePacing> = objectResource<FramePacing>(
+  "icicle.FramePacing",
+  1,
+  { state: false },
+);
 
 export interface DriveOptions {
   /** Starts paused, stepping only by `app.step` until `app.resume`. */
@@ -45,6 +61,11 @@ function loop(app: App, state: Driving): void {
   if (!requestFrame) return;
   const frame = (now: number) => {
     if (mine !== state.run || state.paused) return;
+    // state.last stays, so the next Step's dt covers the frames held back.
+    if (app.world.resource(FramePacing)?.ready() === false) {
+      requestFrame(frame);
+      return;
+    }
     try {
       // In Edit Mode it is the Edit Driver, whose Steps all have dt 0.
       app.step(state.last === undefined || app.mode === "edit" ? 0 : (now - state.last) / 1000);

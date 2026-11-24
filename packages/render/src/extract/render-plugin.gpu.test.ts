@@ -3,6 +3,7 @@ import {
   createInspectionClient,
   definePlugin,
   Extract,
+  FramePacing,
   type Host,
   InspectionPlugin,
   ResourceKind,
@@ -492,6 +493,27 @@ test("render.frame_stats counts the frames Steps completed and times them on the
   await new Promise((r) => setTimeout(r, 10));
   expect(await client.call("render.frame_stats")).toEqual(stats);
   expect(worldHash(app.world).hash).toBe(hash);
+  await app.dispose();
+});
+
+test("FramePacing holds the real-time Driver back while two frames are in flight, counting each ask, and never while rendering is disabled", async () => {
+  let ms = 0;
+  const { app, client } = await start(() => ms);
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  const pacing = app.world.resource(FramePacing);
+  expect(pacing?.ready()).toBe(true);
+  app.step(1 / 60);
+  app.step(1 / 60);
+  expect(pacing?.ready()).toBe(false);
+  ms = 500;
+  await vi.waitFor(() => expect(pacing?.ready()).toBe(true));
+  const { requestedFps } = await client.call("render.frame_stats");
+  expect(requestedFps).toBeGreaterThanOrEqual(6);
+
+  await client.call("render.set_enabled", { enabled: false });
+  app.step(1 / 60);
+  app.step(1 / 60);
+  expect(pacing?.ready()).toBe(true);
   await app.dispose();
 });
 

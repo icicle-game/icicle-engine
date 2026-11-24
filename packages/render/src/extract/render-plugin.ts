@@ -6,6 +6,7 @@ import {
   definePlugin,
   type Entity,
   Extract,
+  FramePacing,
   type Host,
   IcicleError,
   type InspectionMethod,
@@ -696,7 +697,7 @@ const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = ins
 const frameStats: InspectionMethod<Record<never, never>, FrameStats> = inspectionMethod({
   id: "render.frame_stats",
   summary:
-    "Frame rate and GPU frame time over the last second of window frames: frames completed per second by the GPU, frames in flight, and the mean GPU time of a frame when the device can time it.",
+    "Frame rate and GPU frame time over the last second of window frames: frames completed per second by the GPU, Driver frames requested per second, frames in flight, and the mean GPU time of a frame when the device can time it.",
   effect: "read",
   params: schema.object({}),
   result: schema.raw<FrameStats>({ type: "object" }),
@@ -980,6 +981,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       views: [],
     });
     world.insertResource(Renderer, renderer);
+    // A Renderer that submits no frames never holds the Driver back.
+    world.insertResource(FramePacing, {
+      ready: () => down(renderer) || !renderer.enabled || renderer.frameStats.ready(),
+    });
   },
   dispose({ world }) {
     disposed.add(world);

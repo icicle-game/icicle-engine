@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { type DriveOptions, DriverPlugin, drive } from "./driver.ts";
+import { type DriveOptions, DriverPlugin, drive, FramePacing } from "./driver.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
@@ -169,4 +169,50 @@ test("records Systems wrote in the Schedule Run whose System threw still reach t
     ["failing.boom", "about to throw"],
     ["host", "The Driver paused: a Step failed: boom"],
   ]);
+});
+
+/** A started App on a Driver whose frames the test fires, held back while `pacing.ready` is false. */
+async function paced() {
+  const pacing = { ready: true, asked: 0 };
+  const driver = await driven();
+  driver.app.world.insertResource(FramePacing, {
+    ready: () => {
+      pacing.asked++;
+      return pacing.ready;
+    },
+  });
+  return { ...driver, pacing };
+}
+
+test("a Driver frame while FramePacing is not ready passes without a Step, and the next Step's dt covers it", async () => {
+  const { frame, time, pacing } = await paced();
+  frame(1000);
+  pacing.ready = false;
+  frame(1016);
+  frame(1033);
+  expect(time().frame).toBe(1);
+  pacing.ready = true;
+  frame(1050);
+  expect(time()).toMatchObject({ frame: 2, dt: expect.closeTo(0.05) });
+  expect(pacing.asked).toBe(4);
+});
+
+test("app.step steps whatever FramePacing answers, and never asks it", async () => {
+  const { client, frame, time, pacing } = await paced();
+  frame(0);
+  await client.call("app.pause");
+  pacing.ready = false;
+  pacing.asked = 0;
+  expect(await client.call("app.step", { frames: 3 })).toMatchObject({ frame: 4 });
+  expect(time().frame).toBe(4);
+  expect(pacing.asked).toBe(0);
+});
+
+test("FramePacing is not World state: the World Hash is the same with and without it", async () => {
+  const app = createApp({ plugins: [] });
+  await app.start();
+  app.step(1 / 60);
+  const { hash } = worldHash(app.world);
+  app.world.insertResource(FramePacing, { ready: () => false });
+  expect(worldHash(app.world)).toEqual({ hash, uncovered: [] });
 });

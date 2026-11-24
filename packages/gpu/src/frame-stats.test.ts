@@ -143,3 +143,29 @@ test("without timestamp-query no frame is timed and the GPU time says why; with 
   expect(stats.read()).toMatchObject({ gpuSamples: 0, gpuUnavailable: "no_samples" });
   expect(stats.read().gpuFrameMs).toBeUndefined();
 });
+
+test("ready answers whether fewer than two frames are in flight, and each ask counts toward requestedFps", async () => {
+  const { clock, stats, frame, complete } = fake();
+  expect(stats.read().requestedFps).toBeUndefined();
+  expect(stats.ready()).toBe(true);
+  frame();
+  expect(stats.ready()).toBe(true);
+  frame();
+  expect(stats.ready()).toBe(false);
+  expect(stats.ready()).toBe(false);
+  clock.ms = 500;
+  expect(stats.read()).toMatchObject({ requestedFps: 8, inFlight: 2 });
+  await complete();
+  expect(stats.ready()).toBe(true);
+  clock.ms = 1600;
+  expect(stats.read().requestedFps).toBeUndefined();
+});
+
+test("a frame stuck past a second no longer holds ready back", () => {
+  const { clock, stats, frame } = fake();
+  frame();
+  frame();
+  expect(stats.ready()).toBe(false);
+  clock.ms = 1001;
+  expect(stats.ready()).toBe(true);
+});
