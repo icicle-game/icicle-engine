@@ -62,6 +62,10 @@ export interface EditorUi {
   modeBadge(): Locator;
   /** Picks a View Mode, by its title, in the viewport header's menu. */
   viewMode(mode: string): Promise<void>;
+  /** Picks a split of the viewport, by its title, in the viewport header's Layout menu. */
+  viewportLayout(split: string): Promise<void>;
+  /** The Edit App's canvas in cell `i` of the viewport, 0 to 3. */
+  viewportCell(i: number): Locator;
   /** The viewport's statistics of the App shown, while they are on. */
   stats(): Locator;
   /** The value of one row of the viewport's statistics, by its label. */
@@ -218,10 +222,17 @@ export function editorUi(page: Page): EditorUi {
       await page.locator(`[aria-haspopup=menu][aria-label^="${enUS.viewport.viewMode}:"]`).click();
       await menuItem(mode).click();
     },
+    async viewportLayout(split) {
+      await page.locator(`[aria-haspopup=menu][aria-label^="${enUS.viewport.layout}:"]`).click();
+      await menuItem(split).click();
+    },
+    viewportCell: (i) => viewport.locator(`[data-cell="${i}"] canvas`),
     stats: () => viewport.getByLabel(enUS.viewport.stats.title, { exact: true }),
     stat: (label) => ui.stats().locator(`dt:text-is("${label}") + dd`),
     viewportCanvas: (appId) =>
-      viewport.locator(appId ? `canvas[data-app="${appId}"]` : "canvas:not([hidden])"),
+      viewport.locator(
+        appId ? `canvas[data-app="${appId}"][data-window="main"]` : "canvas:visible",
+      ),
     appError: () => viewport.locator("[role=alert]"),
     consoleMessage: (text) =>
       page.locator("[data-panel=console] [role=log] > *", { hasText: text }),

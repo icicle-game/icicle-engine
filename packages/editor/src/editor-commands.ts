@@ -3,7 +3,15 @@ import { entityRef } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { KeyScope } from "./keymap.ts";
-import { type PanelId, panelIds, panelShowTitles } from "./layout.ts";
+import {
+  type PanelId,
+  panelIds,
+  panelShowTitles,
+  type Split,
+  splits,
+  splitTo,
+  type ViewportLayout,
+} from "./layout.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { viewHidingOf } from "./view-hiding.ts";
@@ -79,7 +87,8 @@ export const commandIds = [
 export type CommandId =
   | (typeof commandIds)[number]
   | `view.showPanel.${PanelId}`
-  | `view.mode.${ViewMode}`;
+  | `view.mode.${ViewMode}`
+  | `view.split.${Split}`;
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -97,11 +106,13 @@ export interface CommandContext {
   readonly apps: AppSessions;
   readonly dock: DockControl;
   readonly axes: State<GizmoAxes>;
-  /** What the Edit App's viewport renders. */
+  /** What the focused cell of the Edit App's viewport renders. */
   readonly viewMode: State<ViewMode>;
+  /** How many cells the viewport panel shows, and which has the focus. */
+  readonly viewportLayout: State<ViewportLayout>;
   /** Whether the viewport shows the statistics of the App it shows. */
   readonly stats: State<boolean>;
-  /** The Edit App's viewport, once set up. */
+  /** The focused cell of the Edit App's viewport, once set up. */
   readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
   readonly console: { readonly entries: () => readonly unknown[]; clear(): void };
   readonly palette: { open(): void };
@@ -123,6 +134,12 @@ export interface Menu {
 export type MenuItemId = CommandId | "-";
 
 const showPanelId = (id: PanelId): CommandId => `view.showPanel.${id}`;
+const splitId = (split: Split): CommandId => `view.split.${split}`;
+const splitTitles: Readonly<Record<Split, (msg: Messages) => string>> = {
+  1: (msg) => msg.commands.viewSplit1,
+  2: (msg) => msg.commands.viewSplit2,
+  4: (msg) => msg.commands.viewSplit4,
+};
 
 export const menus: readonly Menu[] = [
   {
@@ -146,6 +163,8 @@ export const menus: readonly Menu[] = [
       "view.focusSelection",
       "view.localAxes",
       "-",
+      ...splits.map(splitId),
+      "-",
       "view.toggleHidden",
       "view.toggleIsolate",
       "view.showAll",
@@ -163,6 +182,9 @@ export const menus: readonly Menu[] = [
   },
   { id: "help", title: (msg) => msg.shell.menuHelp, items: ["help.toggleDevTools"] },
 ];
+
+/** The viewport header's Layout menu. */
+export const layoutMenu: readonly MenuItemId[] = splits.map(splitId);
 
 /** The viewport header's View Mode menu. */
 export const viewModeMenu: readonly MenuItemId[] = [
@@ -196,7 +218,7 @@ export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
  * Session of the App shown.
  */
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, stats, viewMode, pickScene, shell } = ctx;
+  const { apps, dock, axes, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
@@ -251,6 +273,16 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     radio: true,
     ...(mode === "normals" && { hint: (msg: Messages) => msg.viewport.viewModeNormalsHint }),
     run: () => viewMode.set(mode),
+  });
+  const setSplit = (split: Split): EditorCommand => ({
+    id: splitId(split),
+    title: splitTitles[split],
+    // Play shows the Game's one picture.
+    enabled: () => apps.shown() === "edit",
+    disabledReason: editOnly,
+    checked: () => viewportLayout.get().split === split,
+    radio: true,
+    run: () => viewportLayout.set(splitTo(viewportLayout.get(), split)),
   });
 
   const list: EditorCommand[] = [
@@ -377,6 +409,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
     ...viewModes.map(setViewMode),
+    ...splits.map(setSplit),
     {
       id: "view.toggleHidden",
       title: (msg) => {

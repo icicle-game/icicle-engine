@@ -7,6 +7,7 @@ import { createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
+import { defaultViewportLayout, type ViewportLayout } from "./layout.ts";
 import type { CommandUi } from "./menu.tsx";
 import { state } from "./state.ts";
 import type { ViewMode } from "./viewport.ts";
@@ -160,6 +161,7 @@ function header(listed: HostApp[]) {
   const axes = state<"world" | "local">("world");
   const stats = state(false);
   const viewMode = state<ViewMode>("lit");
+  const layout = state<ViewportLayout>(defaultViewportLayout);
   const commands = createEditorCommands({
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
     dock: {
@@ -172,6 +174,7 @@ function header(listed: HostApp[]) {
     axes,
     stats,
     viewMode,
+    viewportLayout: layout,
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
@@ -186,6 +189,7 @@ function header(listed: HostApp[]) {
     axes,
     stats,
     viewMode,
+    layout,
     setApps: (a: HostApp[]) => {
       setApps(a);
       flush();
@@ -274,6 +278,36 @@ test("the viewport header's View Mode menu, before the statistics, shows the mod
   );
 });
 
+test("the viewport header's Layout menu, before the View Mode's, shows the split and sets another, in Edit alone", () => {
+  const { container, layout, setApps } = header([hostApp("edit")]);
+  const button = screen.getByRole("button", { name: "Viewport Layout: One Viewport" });
+  const buttons = [...container.querySelectorAll("button")];
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 3);
+  expect(button.getAttribute("aria-haspopup")).toBe("menu");
+
+  fireEvent.click(button);
+  flush();
+  screen.getByRole("menu", { name: "Viewport Layout" });
+  const items = screen.getAllByRole("menuitemradio");
+  expect(items.map((i) => [i.getAttribute("aria-label"), i.getAttribute("aria-checked")])).toEqual([
+    ["One Viewport", "true"],
+    ["Two Viewports", "false"],
+    ["Four Viewports", "false"],
+  ]);
+  layout.set({ split: 4, focused: 3 });
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Two Viewports" }));
+  flush();
+  expect(layout.get()).toEqual({ split: 2, focused: 0 });
+  expect(button.getAttribute("aria-label")).toBe("Viewport Layout: Two Viewports");
+
+  setApps([hostApp("edit"), hostApp("play")]);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.title).toBe("Viewport Layout: Two Viewports — Available in Edit mode");
+  fireEvent.click(button);
+  flush();
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
 test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit alone, which the menu's button says", () => {
   const { commands, viewMode, setApps } = header([hostApp("edit")]);
   const panel = document.createElement("div");
@@ -321,7 +355,11 @@ test("in the pseudo locale the viewport's chrome has no text left untranslated",
   cleanup();
   const { container } = header([hostApp("edit")]);
   expect(untranslated(container)).toEqual([]);
-  fireEvent.click(container.querySelector("[aria-haspopup=menu]") as HTMLElement);
-  flush();
-  expect(untranslated(screen.getByRole("menu"))).toEqual([]);
+  for (const menu of container.querySelectorAll<HTMLElement>("[aria-haspopup=menu]")) {
+    fireEvent.click(menu);
+    flush();
+    expect(untranslated(screen.getByRole("menu"))).toEqual([]);
+    fireEvent.click(menu);
+    flush();
+  }
 });

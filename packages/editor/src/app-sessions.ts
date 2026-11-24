@@ -78,6 +78,8 @@ export interface AppSessions {
   stop(): Promise<void>;
   /** Pauses the Play App's Driver, resumes it, or steps the paused App once. */
   control(method: "app.pause" | "app.resume" | "app.step"): Promise<void>;
+  /** Gives the Edit App a Window on a canvas of the page, if it has none by that id. */
+  addWindow(window: string): Promise<void>;
 }
 
 /** Where the Edit World goes for the Play App to load it. */
@@ -340,6 +342,9 @@ export function appSessions(
     },
     async control(method) {
       await clientOf("play").call(method, {});
+    },
+    async addWindow(window) {
+      await host.call("host.add_window", { appId: "edit", window });
     },
   };
 }

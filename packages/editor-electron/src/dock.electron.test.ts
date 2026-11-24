@@ -159,9 +159,14 @@ test("a Scene with no Camera shows through a default editor camera, which the wh
   const windowView = async () =>
     (
       (await editCall("render.view_info").catch(() => ({ views: [] }))) as {
-        views: { target: string; override: boolean; camera: number | null; view: number[] }[];
+        views: {
+          window: string | null;
+          override: boolean;
+          camera: number | null;
+          view: number[];
+        }[];
       }
-    ).views.find((v) => v.target === "window");
+    ).views.find((v) => v.window === "main");
   await expect
     .poll(windowView, { timeout: 60_000 })
     .toMatchObject({ override: true, camera: null });

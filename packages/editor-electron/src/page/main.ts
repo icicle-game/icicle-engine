@@ -11,10 +11,8 @@ import { connect, openProject, writeProjectFile } from "@icicle-engine/host-brow
 
 // This page is the Project's Host; the Editor drives it only through Inspection clients.
 let viewport: Viewport | undefined;
-// The Viewport holds one canvas per App, so another Window renders to a texture of its own.
-await openProject({
-  canvas: (appId, window) => (window === "main" ? viewport?.canvas(appId) : undefined),
-});
+// A Window the viewport has no place for renders to a texture of its own.
+await openProject({ canvas: (appId, window) => viewport?.canvas(appId, window) });
 // The URL keeps the open Scene file, and after a crash, the main process adds `recover`.
 const url = new URL(location.href);
 // With `record`, `icicleEditorCalls` holds every call the Editor makes, for an agent to replay.

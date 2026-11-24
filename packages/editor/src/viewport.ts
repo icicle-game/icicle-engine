@@ -28,7 +28,8 @@ import {
 import type { Messages } from "./i18n/en-US/index.ts";
 import { viewHidingOf } from "./view-hiding.ts";
 
-type View = ViewInfo & { readonly target: "window" | "image"; readonly override: boolean };
+/** A View as `render.view_info` gives it: on a Window, or none for an image's. */
+type View = ViewInfo & { readonly window: string | null; readonly override: boolean };
 
 /** Whether the Gizmo's handles run along the world's axes or the Selection's own. */
 export type GizmoAxes = "world" | "local";
@@ -53,19 +54,22 @@ export const viewModes = Object.keys(viewModeTitles) as ViewMode[];
 export interface ViewportControl {
   /** The editor camera, none until the user first moves it. */
   camera(): EditorCamera | undefined;
+  /** The camera it looks through now: the editor camera, or else its View's. */
+  looking(): EditorCamera | undefined;
   focusSelection(): Promise<void>;
   /** Hears that the window is now `size` pixels. */
   resized(size: readonly number[]): void;
 }
 
 /**
- * Keeps the window of the App `client` reaches as many device pixels as `canvas` shows, once the
- * canvas has stayed one size for 100 ms; `resized` hears each size sent.
+ * Keeps the Window `window` of the App `client` reaches as many device pixels as `canvas` shows,
+ * once the canvas has stayed one size for 100 ms; `resized` hears each size sent.
  * Call it under a reactive owner: it stops with that owner.
  */
 export function fitWindow(
   client: Pick<InspectionClient, "call">,
   canvas: HTMLCanvasElement,
+  window: string,
   report: (error: Error) => void,
   resized?: (size: readonly number[]) => void,
 ): void {
@@ -86,7 +90,7 @@ export function fitWindow(
       Math.round(v * win.devicePixelRatio),
     ) as [number, number];
     if (size[0] < 1 || size[1] < 1) return;
-    await client.call("render.set_window_size", { width: size[0], height: size[1] });
+    await client.call("render.set_window_size", { window, width: size[0], height: size[1] });
     resized?.(size);
   }
 }
@@ -95,25 +99,63 @@ export function fitWindow(
 const turn = 0.01;
 
 /**
- * Makes `canvas`, where the Edit App presents, the Editor's viewport, through Inspection Methods
- * alone. A click picks the Selection, which is outlined and carries the translate Gizmo; dragging a
- * Gizmo handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles
- * run along the world's axes or the Selection's own. The right button orbits the editor camera, the
- * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection. The
- * App's Render Hiding follows what the Editor hides in the viewport and the tree it applies to. With
- * no Camera rendering to the window, the editor camera starts from a default one. The View the
- * editor camera looks through renders in `viewMode`. On a new build of the App, set it up again
- * with its editor `camera`, to send that camera and the rest of the render-side state to the new App.
+ * Keeps the Edit App's Highlight on the Selection, and its Render Hiding on what the Editor hides in
+ * the viewport and the tree it applies to, for every Window alike.
+ * Call it under a reactive owner: what it watches stops with that owner.
+ */
+export function showSelection(session: Session): void {
+  const { client, inspect, undo, tree, report } = session;
+  const error = (e: unknown) => report(e as Error);
+  createEffect(inspect.selected, {
+    effect: (s) => {
+      client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
+    },
+    error,
+  });
+  const hiding = viewHidingOf(undo);
+  let hidden = "";
+  createEffect(() => hiding.payload(tree.entities()), {
+    effect: (payload) => {
+      const sent = JSON.stringify(payload);
+      if (sent === hidden) return;
+      hidden = sent;
+      client.call("render.set_hidden", payload).catch((e) => {
+        // An Entity despawned before the tree heard of it: the tree's change sends again.
+        if (!(e instanceof IcicleError && e.kind === "icicle.no_entity")) report(e);
+      });
+    },
+    error,
+  });
+}
+
+/**
+ * Makes `canvas`, where the Edit App presents its Window `window`, a Viewport, through Inspection
+ * Methods alone. A click picks the Selection, which carries the translate Gizmo; dragging a Gizmo
+ * handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles run
+ * along the world's axes or the Selection's own. The right button orbits the editor camera, the
+ * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection. With
+ * no Camera rendering to the Window, the editor camera starts from `carried`, or else a default one.
+ * The View the editor camera looks through renders in `viewMode`. On a new build of the App, set
+ * it up again with its editor camera as `carried`, to send that camera and the rest of the Window's
+ * render-side state to the new App.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
 export function controlViewport(
   session: Session,
   canvas: HTMLCanvasElement,
-  axes: () => GizmoAxes,
-  viewMode: () => ViewMode,
-  carried?: EditorCamera,
+  {
+    window,
+    axes,
+    viewMode,
+    carried,
+  }: {
+    window: string;
+    axes: () => GizmoAxes;
+    viewMode: () => ViewMode;
+    carried?: EditorCamera | undefined;
+  },
 ): ViewportControl {
-  const { client, inspect, undo, tree, report } = session;
+  const { client, inspect, undo, report } = session;
   /** The View the editor camera looks through, as the last read of `render.view_info` had it. */
   let view: View | undefined;
   let camera = carried;
@@ -184,7 +226,8 @@ export function controlViewport(
   };
   const drawGizmo = latest(async () => {
     const { views } = (await client.call("render.view_info")) as { views: View[] };
-    view = views.find((v) => v.override) ?? views.find((v) => v.target === "window");
+    const mine = views.filter((v) => v.window === window);
+    view = mine.find((v) => v.override) ?? mine[0];
     if (!view && !camera) {
       // Nothing renders to the window until an editor camera does.
       camera = defaultCamera;
@@ -193,12 +236,16 @@ export function controlViewport(
     }
     const g = gizmo();
     await client.call("render.debug_draw", {
-      layer: "editor.gizmo",
+      layer: `editor.gizmo/${window}`,
+      windows: [window],
       shapes: g ? gizmoShapes(g) : null,
     });
   });
   const sendCamera = latest(async () => {
-    await client.call("render.set_view_override", { override: camera && viewOverride(camera) });
+    await client.call("render.set_view_override", {
+      window,
+      override: camera && viewOverride(camera),
+    });
     drawGizmo();
   });
   const moveCamera = (move: (camera: EditorCamera) => EditorCamera) => {
@@ -210,26 +257,6 @@ export function controlViewport(
 
   if (camera) sendCamera();
   const error = (e: unknown) => report(e as Error);
-  createEffect(inspect.selected, {
-    effect: (s) => {
-      client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
-    },
-    error,
-  });
-  const hiding = viewHidingOf(undo);
-  let hidden = "";
-  createEffect(() => hiding.payload(tree.entities()), {
-    effect: (payload) => {
-      const sent = JSON.stringify(payload);
-      if (sent === hidden) return;
-      hidden = sent;
-      client.call("render.set_hidden", payload).catch((e) => {
-        // An Entity despawned before the tree heard of it: the tree's change sends again.
-        if (!(e instanceof IcicleError && e.kind === "icicle.no_entity")) report(e);
-      });
-    },
-    error,
-  });
   createEffect(
     () => {
       inspect.components();
@@ -241,7 +268,7 @@ export function controlViewport(
   // after the user next picks one. Read render.view_info's mode if that starts to matter.
   createEffect(viewMode, {
     effect: (mode) => {
-      client.call("render.set_view_mode", { mode }).catch(report);
+      client.call("render.set_view_mode", { window, mode }).catch(report);
     },
     error,
   });
@@ -317,6 +344,7 @@ export function controlViewport(
 
   return {
     camera: () => camera,
+    looking: () => camera ?? (view && cameraFromView(view)),
     focusSelection,
     resized(to) {
       size = [...to];
@@ -328,6 +356,7 @@ export function controlViewport(
 
   async function pick([x, y]: number[]): Promise<void> {
     const picked = (await client.call("render.pick", {
+      window,
       x: Math.floor(x as number),
       y: Math.floor(y as number),
     })) as { entity: number | null } | null;

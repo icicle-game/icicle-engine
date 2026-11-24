@@ -10,6 +10,8 @@ export const viewport = {
   expand: "Expand",
   collapse: "Collapse",
   dismiss: "Dismiss",
+  layout: "Viewport Layout",
+  layoutButton: (p: { layout: string }): string => `Viewport Layout: ${p.layout}`,
   viewMode: "View Mode",
   viewModeButton: (p: { mode: string }): string => `View Mode: ${p.mode}`,
   viewModeNormalsHint: "Vertex normals, without normal maps",

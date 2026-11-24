@@ -24,6 +24,7 @@ import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
 import { conflicts, normalize } from "./keymap.ts";
+import { defaultViewportLayout } from "./layout.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import { undoStack } from "./undo-stack.ts";
@@ -71,6 +72,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     play: vi.fn(),
     stop: vi.fn(),
     control: vi.fn(),
+    addWindow: vi.fn(),
   };
   const ctx: CommandContext = {
     apps,
@@ -84,6 +86,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     axes: state<"world" | "local">("world"),
     stats: state(false),
     viewMode: state<ViewMode>("lit"),
+    viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
@@ -180,7 +183,7 @@ test("each command's title is the message keyed by its id in camelCase, and each
   expect(commands.get("scene.saveAs").title(enUS)).toBe("Save Scene As…");
 });
 
-test("each command id has its command, one per panel shows it, one per View Mode sets it, and an id with none does not compile", async () => {
+test("each command id has its command, one per panel shows it, one per View Mode and per split sets it, and an id with none does not compile", async () => {
   const { commands } = await setUp();
   expect(commands.list.map((c) => c.id).sort()).toEqual(
     [
@@ -198,6 +201,9 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.mode.normals",
       "view.mode.depth",
       "view.mode.instances",
+      "view.split.1",
+      "view.split.2",
+      "view.split.4",
     ].sort(),
   );
   // @ts-expect-error: no command has this id.
