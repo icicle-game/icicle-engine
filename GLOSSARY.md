@@ -302,6 +302,10 @@ _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 Project 根目录下的清单文件，声明 Game 模块、资产根目录、起始 Scene 和项目级设置。
 _Avoid_: Config, Project settings file, package.json
 
+**Bundled Engine**:
+Editor 随附的那份引擎包源码；Editor 打开的 Project 里对 `@icicle-engine/*` 的 import 总是解析到它，与 Project 自己的依赖无关。
+_Avoid_: Runtime, SDK, Embedded engine
+
 **Edit Mode**:
 App 的一种构建方式：不运行 Simulation System，Step 也不推进时间，所以 World 只会被 Inspection Method 改变；用来编辑 World。
 _Avoid_: Editor world, Design time, Pause（暂停是 Driver 不再 Step）

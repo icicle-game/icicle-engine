@@ -1,11 +1,14 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
 import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
-import { expect, onTestFinished, test } from "vitest";
-import { editorPage, editorPageUrl, serveProject } from "./server.ts";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { engineModule } from "./engine-resolve.ts";
+import { editorPage, editorPageUrl, serveProject, vitePath } from "./server.ts";
+import { outsideProject } from "./test/outside-project.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 
@@ -24,6 +27,36 @@ test("the Project's dev server serves the Editor page cross-origin isolated, wit
   } finally {
     await server.close();
   }
+});
+
+test("a Project without package.json or node_modules gets the Editor page, its Game and the Editor's modules from the Bundled Engine, and no node_modules", {
+  timeout: 30_000,
+}, async () => {
+  const project = await outsideProject();
+  const warn = vi.spyOn(console, "warn");
+  onTestFinished(() => warn.mockRestore());
+  const server = await serveProject(project);
+  onTestFinished(() => server.close());
+  const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
+  const get = async (path: string) => {
+    const response = await fetch(`${base}${path}`);
+    expect(response.status, path).toBe(200);
+    return await response.text();
+  };
+
+  await get("/__icicle/editor/");
+  await get("/__icicle/editor/main.ts");
+  const game = await get("/src/game-project.ts");
+  const core = /from "(\/@fs\/[^"]+\/packages\/core\/src\/index\.ts)"/.exec(game)?.[1];
+  expect(core).toBeDefined();
+  await get(core ?? "");
+  await get(`/@fs/${vitePath(engineModule("@icicle-engine/editor") as URL).replace(/^\//, "")}`);
+
+  expect(server.config.cacheDir).toBe(join(project, ".icicle", "vite"));
+  expect(existsSync(join(project, "node_modules"))).toBe(false);
+  // Pre-bundling the Editor's Solid from the Project root would miss it and re-bundle mid-session.
+  const warnings = warn.mock.calls.map((args) => args.join(" "));
+  expect(warnings.filter((line) => line.includes("Failed to resolve dependency"))).toEqual([]);
 });
 
 test("the Game and Editor resolve the same Core when the Project has its own copy", async () => {
@@ -144,4 +177,17 @@ test("an Editor page request becomes a /@fs/ URL of the page's file, from a Wind
   );
   expect(editorPageUrl("/opt/icicle/page/", "main.ts")).toBe("/@fs/opt/icicle/page/main.ts");
   expect(editorPageUrl("C:\\icicle\\page\\", "main.ts")).toBe("/@fs/C:/icicle/page/main.ts");
+});
+
+test("an engine module's Vite id is its path with forward slashes, from a Windows install too", () => {
+  const linux = new URL("file:///opt/icicle%20editor/resources/app/packages/core/src/index.ts");
+  expect(vitePath(linux, false)).toBe(
+    "/opt/icicle editor/resources/app/packages/core/src/index.ts",
+  );
+  const windows = new URL(
+    "file:///C:/Program%20Files/icicle%20editor/resources/app/packages/core/src/index.ts",
+  );
+  expect(vitePath(windows, true)).toBe(
+    "C:/Program Files/icicle editor/resources/app/packages/core/src/index.ts",
+  );
 });
