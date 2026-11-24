@@ -22,6 +22,7 @@ import {
   type AssetTarget,
   assetPathType,
   assetView,
+  type BrokenRef,
   type DeleteResult,
   type Folder,
   folderTree,
@@ -30,7 +31,14 @@ import {
   namesIn,
 } from "./asset-browser.ts";
 import { PanelWindow } from "./dock.tsx";
-import { assetBackgroundMenu, assetFileMenu, assetFolderMenu } from "./editor-commands.ts";
+import { type Dragged, dragged } from "./drag.ts";
+import {
+  assetBackgroundMenu,
+  assetFileMenu,
+  assetFolderMenu,
+  assetSubAssetMenu,
+  moveAsset,
+} from "./editor-commands.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
@@ -46,6 +54,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   List,
+  TriangleAlert,
 } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button, IconButton } from "./ui/button.tsx";
@@ -77,6 +86,15 @@ const css = `
 .icicle-assets [data-display=grid] li > [data-renaming] { flex-direction: column; align-items: center; }
 .icicle-assets-details [data-deleting] ul { margin: var(--space-2) 0; padding-inline-start: var(--space-12); word-break: break-all; }
 .icicle-assets-details [data-deleting] p { margin: 0; }
+.icicle-assets [data-cut] { opacity: 0.5; }
+.icicle-assets [data-broken] {
+  flex: none; align-self: flex-end; width: 6px; height: 6px; border-radius: 50%;
+  margin-inline-start: calc(-1 * var(--space-6) - 4px); background: var(--warning-fg);
+}
+.icicle-assets-bar [data-broken-refs] { color: var(--warning-fg); }
+.icicle-assets [data-broken-list] { padding: 0; }
+.icicle-assets [data-broken-list] button { display: block; width: 100%; text-align: start; word-break: break-all; }
+.icicle-assets [data-drop-target] { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .icicle-assets [data-thumbnail] {
   flex: none; display: grid; place-items: center; width: 20px; height: 20px;
   object-fit: contain; image-rendering: pixelated; color: var(--icon-default);
@@ -275,8 +293,12 @@ const BESIDE = 560;
 export function AssetsPanel(props: {
   session: Pick<Session, "assets" | "subscribe" | "report" | "scene">;
   ui: CommandUi;
+  /** Tells the user what a move did, where it does not show. */
+  notify: (message: string) => void;
+  /** Reactive; whether files may move: not during Play. */
+  filesChangeable: () => boolean;
 }): JSX.Element {
-  const { assets: browser, subscribe, report, scene } = props.session;
+  const { assets: browser, subscribe, report } = props.session;
   const view = assetView(browser);
   const [arrange, setArrange] = createSignal<"beside" | "stacked">("beside");
   /** The panel's size and its rows in view, watched from the window it is in. */
@@ -348,7 +370,12 @@ export function AssetsPanel(props: {
   };
 
   const [menu, setMenu] = createSignal<MenuAt>();
-  const menus = { file: assetFileMenu, folder: assetFolderMenu, background: assetBackgroundMenu };
+  const menus = {
+    file: assetFileMenu,
+    folder: assetFolderMenu,
+    background: assetBackgroundMenu,
+    asset: assetSubAssetMenu,
+  };
   /** Opens the context menu of the row, which the commands then act on. */
   const openMenu = (target: AssetTarget, x: number, y: number, back?: HTMLElement) => {
     view.target.set(target);
@@ -370,6 +397,10 @@ export function AssetsPanel(props: {
       openMenu(target(), box.left, box.bottom, row);
     },
   });
+  const isCut = (kind: AssetTarget["kind"], path: string) => {
+    const c = view.cut.get();
+    return c?.kind === kind && c.path === path;
+  };
   const isRenaming = (kind: AssetTarget["kind"], path: string) => {
     const r = view.renaming.get();
     return r?.kind === kind && r.path === path;
@@ -398,28 +429,79 @@ export function AssetsPanel(props: {
     if (problem === "invalid") return m().assets.nameInvalid({ chars: forbiddenChars });
     if (problem === "taken") return m().assets.nameTaken;
     const to = at === "" ? name : `${at}/${name}`;
-    const under = `${target.path}/`;
-    const follow = (path: string) =>
-      path === target.path
-        ? to
-        : path.startsWith(under)
-          ? to + path.slice(target.path.length)
-          : path;
-    // A folder no file is in yet is the panel's alone.
-    if (target.kind === "file" || browser.paths().some((p) => p.startsWith(under))) {
-      const unsaved = scene.unsaved();
-      try {
-        const { moved } = await browser.move(target.path, to);
-        await scene.moved(moved, unsaved);
-      } catch (error) {
-        if (error instanceof IcicleError) return error.message;
-        throw error;
-      }
+    try {
+      await moveAsset(props.session, target, to, props.notify);
+    } catch (error) {
+      if (error instanceof IcicleError) return error.message;
+      throw error;
     }
-    view.folders.set(new Set([...view.folders.get()].map(follow)));
-    view.folder.set(follow(view.folder.get()));
     endRename({ kind: target.kind, path: to });
   };
+
+  /** The folder a drag shows as taking the drop. */
+  const [over, setOver] = createSignal<string>();
+  /** The folder tile that opens if the drag stays over it. */
+  let opening: { path: string; timer: ReturnType<typeof setTimeout> } | undefined;
+  const stopOpening = () => {
+    clearTimeout(opening?.timer);
+    opening = undefined;
+  };
+  onCleanup(stopOpening);
+  /** Where a drop into `folder` moves what is dragged; none where the folder does not take it. */
+  const dropTo = (folder: string): string | undefined => {
+    const d = dragged.get();
+    // A sub-Asset is no file of its own.
+    if (
+      !d ||
+      !props.filesChangeable() ||
+      (d.kind === "asset" && d.path.includes("#")) ||
+      parentOf(d.path) === folder
+    )
+      return;
+    if (d.kind === "folder" && (folder === d.path || folder.startsWith(`${d.path}/`))) return;
+    return folder === "" ? fileName(d.path) : `${folder}/${fileName(d.path)}`;
+  };
+  /** What a folder row, `tile`, or a segment of the path does with a drag over it. */
+  const dropTarget = (folder: () => string, tile = false) => ({
+    onDragOver: (event: DragEvent) => {
+      if (dropTo(folder()) === undefined) return;
+      event.preventDefault();
+      setOver(folder());
+      // The list shows what is in every folder already.
+      if (!tile || view.display.get() !== "grid" || opening?.path === folder()) return;
+      stopOpening();
+      const path = folder();
+      opening = { path, timer: setTimeout(() => open(path), 600) };
+    },
+    onDragLeave: () => {
+      if (over() === folder()) setOver(undefined);
+      if (opening?.path === folder()) stopOpening();
+    },
+    onDrop: (event: DragEvent) => {
+      const d = dragged.get();
+      const to = dropTo(folder());
+      setOver(undefined);
+      stopOpening();
+      if (!d || to === undefined) return;
+      event.preventDefault();
+      dragged.set(undefined);
+      const target: AssetTarget = { kind: d.kind === "folder" ? "folder" : "file", path: d.path };
+      moveAsset(props.session, target, to, props.notify).catch(report);
+    },
+  });
+  /** What a row does as the drag of `what` starts and ends. */
+  const dragFrom = (what: () => Dragged) => ({
+    onDragStart: (event: DragEvent) => {
+      const d = what();
+      if (d.kind === "asset") event.dataTransfer?.setData(assetPathType, d.path);
+      dragged.set(d);
+    },
+    onDragEnd: () => {
+      dragged.set(undefined);
+      setOver(undefined);
+      stopOpening();
+    },
+  });
   const confirmDelete = async (deleting: AssetTarget) => {
     view.deleting.set(undefined);
     await browser.remove(deleting.path);
@@ -446,6 +528,7 @@ export function AssetsPanel(props: {
         {(src) => <img data-thumbnail src={src()} alt="" />}
       </Show>
     );
+    const broken = () => browser.brokenRefs().filter((b) => b.file === row.path).length;
     return (
       <li
         data-path={row.path}
@@ -463,11 +546,19 @@ export function AssetsPanel(props: {
               translate="no"
               title={row.path}
               aria-current={row.path === browser.selected() ? "true" : "false"}
+              data-cut={isCut("file", row.path) ? "" : undefined}
               onClick={() => browser.select(row.path).catch(report)}
-              onDragStart={(event) => event.dataTransfer?.setData(assetPathType, row.path)}
+              {...dragFrom(() => ({ kind: "asset", path: row.path }))}
               {...rowMenu(target)}
             >
               {icon()}
+              <Show when={broken() > 0}>
+                <span
+                  data-broken
+                  role="img"
+                  aria-label={m().assets.brokenRefs({ count: broken() })}
+                />
+              </Show>
               <span>{row.label}</span>
             </button>
           }
@@ -503,8 +594,13 @@ export function AssetsPanel(props: {
                 fallback={
                   <button
                     type="button"
+                    draggable="true"
                     translate="no"
+                    data-cut={isCut("folder", target().path) ? "" : undefined}
+                    data-drop-target={over() === target().path ? "" : undefined}
                     onClick={() => open(target().path)}
+                    {...dragFrom(() => ({ kind: "folder", path: target().path }))}
+                    {...dropTarget(() => target().path, true)}
                     {...rowMenu(target)}
                   >
                     {icon}
@@ -559,7 +655,9 @@ export function AssetsPanel(props: {
               type="button"
               aria-label={m().assets.rootLabel}
               title={m().assets.rootLabel}
+              data-drop-target={over() === "" ? "" : undefined}
               onClick={() => open("")}
+              {...dropTarget(() => "")}
             >
               <FolderIcon />
             </button>
@@ -567,13 +665,30 @@ export function AssetsPanel(props: {
               {(crumb) => (
                 <>
                   <ChevronRight />
-                  <button type="button" translate="no" onClick={() => open(crumb.path)}>
+                  <button
+                    type="button"
+                    translate="no"
+                    data-drop-target={over() === crumb.path ? "" : undefined}
+                    onClick={() => open(crumb.path)}
+                    {...dropTarget(() => crumb.path)}
+                  >
                     {crumb.name}
                   </button>
                 </>
               )}
             </For>
           </nav>
+          <Show when={browser.brokenRefs().length > 0}>
+            <span data-broken-refs>
+              <IconButton
+                label={m().assets.brokenRefs({ count: browser.brokenRefs().length })}
+                pressed={view.showingBroken.get()}
+                onClick={() => view.showingBroken.set(!view.showingBroken.get())}
+              >
+                <TriangleAlert />
+              </IconButton>
+            </span>
+          </Show>
           <SearchBox
             label={m().assets.filterLabel}
             clearLabel={m().assets.clearFilter}
@@ -643,8 +758,28 @@ export function AssetsPanel(props: {
             />
           )}
         </Show>
-        <Show when={browser.selected()} fallback={<EmptyLine>{m().assets.noSelection}</EmptyLine>}>
-          {(path) => <Details path={path()} browser={browser} report={report} />}
+        <Show
+          when={!view.showingBroken.get()}
+          fallback={
+            <BrokenRefs
+              broken={browser.brokenRefs()}
+              select={(file) => {
+                view.showingBroken.set(false);
+                if (!browser.paths().includes(file)) return;
+                open(parentOf(file));
+                browser.select(file).catch(report);
+              }}
+            />
+          }
+        >
+          <Show
+            when={browser.selected()}
+            fallback={<EmptyLine>{m().assets.noSelection}</EmptyLine>}
+          >
+            {(path) => (
+              <Details path={path()} browser={browser} report={report} rowMenu={rowMenu} />
+            )}
+          </Show>
         </Show>
       </div>
       <ContextMenu
@@ -657,10 +792,44 @@ export function AssetsPanel(props: {
   );
 }
 
+const brokenReasons = {
+  missing_file: () => m().assets.brokenMissingFile,
+  missing_asset: () => m().assets.brokenMissingAsset,
+  unknown_kind: () => m().assets.brokenUnknownKind,
+} satisfies Record<BrokenRef["reason"], () => string>;
+
+/** The references to files or Assets that are not there; choosing one selects the file holding it. */
+function BrokenRefs(props: {
+  broken: readonly BrokenRef[];
+  select: (file: string) => void;
+}): JSX.Element {
+  return (
+    <Show
+      when={props.broken.length > 0}
+      fallback={<EmptyLine>{m().assets.noBrokenRefs}</EmptyLine>}
+    >
+      <ul data-broken-list aria-label={m().assets.brokenRefs({ count: props.broken.length })}>
+        <For each={props.broken}>
+          {(b) => (
+            <li>
+              <button type="button" onClick={() => props.select(b.file)}>
+                <span translate="no">{`${b.file} → ${b.ref}`}</span>{" "}
+                {`(${brokenReasons[b.reason]()})`}
+              </button>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
 function Details(props: {
   path: string;
   browser: AssetBrowser;
   report: Session["report"];
+  /** What an Asset's row does with the keys that open its context menu, and with a context click. */
+  rowMenu: (target: () => AssetTarget) => JSX.HTMLAttributes<HTMLButtonElement>;
 }): JSX.Element {
   const { browser, report } = props;
   return (
@@ -710,7 +879,16 @@ function Details(props: {
                   draggable="true"
                   translate="no"
                   title={asset().path}
-                  onDragStart={(event) => event.dataTransfer?.setData(assetPathType, asset().path)}
+                  {...props.rowMenu(() => ({
+                    kind: "asset",
+                    path: asset().path,
+                    assetKind: asset().kind,
+                  }))}
+                  onDragStart={(event) => {
+                    event.dataTransfer?.setData(assetPathType, asset().path);
+                    dragged.set({ kind: "asset", path: asset().path });
+                  }}
+                  onDragEnd={() => dragged.set(undefined)}
                 >
                   {asset().path.includes("#")
                     ? asset().path.slice(asset().path.indexOf("#"))
@@ -724,6 +902,13 @@ function Details(props: {
             )}
           </For>
         </ul>
+      </Show>
+      <Show
+        when={browser
+          .file()
+          ?.assets.some((a) => a.kind === "icicle.material" && a.path.includes("#"))}
+      >
+        <EmptyLine>{m().assets.extractToEdit}</EmptyLine>
       </Show>
       {/* Made afresh for another Importer, whose settings take another form. */}
       <Show when={browser.file() && browser.importer()} keyed>

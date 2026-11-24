@@ -265,6 +265,17 @@ test("changing an Import Setting writes the file's Import Settings and imports t
   expect(sent).not.toContain("asset.reload");
 });
 
+test("reimporting a file imports again the Assets of it the App requested, and resolves once they take effect", async () => {
+  const { app, browser, sent } = await browse({ "a.txt": "ab", "b.txt": "cd" });
+  const a = app.assets.load("game.text:a.txt");
+  await expect.poll(() => app.assets.info(a).state).toBe("ready");
+  const before = app.assets.info(a).generation;
+  await browser.reimport("a.txt");
+  expect(app.assets.info(a)).toMatchObject({ state: "ready", generation: before + 1 });
+  expect(app.assets.info(a).pending).toBeFalsy();
+  expect(sent.filter((m) => m === "asset.reload")).toHaveLength(1);
+});
+
 test("an Import Setting changed before the last change's import finished keeps that change", async () => {
   const { browser } = await browse({ "a.txt": "ab" });
   await browser.select("a.txt");

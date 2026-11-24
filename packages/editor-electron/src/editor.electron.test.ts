@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, rmdir, utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseToml } from "@icicle-engine/core";
@@ -1171,6 +1171,36 @@ test("New Material from a folder's context menu writes a Material file whose row
   await expect(
     readFile(`${project}/.icicle/thumbnails/icicle.material/${path}.64.png`),
   ).rejects.toThrow();
+});
+
+test("a file dragged with the pointer onto a folder row moves there on disk, and the list shows it there", async () => {
+  const assets = `${project}/assets`;
+  const image = await readFile(`${assets}/sprites/crate.png`);
+  // Listed first, so both rows show with no scrolling under the pointer.
+  await mkdir(`${assets}/drag-from`, { recursive: true });
+  await mkdir(`${assets}/drag-to`, { recursive: true });
+  await writeFile(`${assets}/drag-from/rock.png`, image);
+  await writeFile(`${assets}/drag-to/keep.png`, image);
+  const refresh = ui.command(enUS.commands.assetsRefresh);
+  onTestFinished(async () => {
+    // Only what the test wrote: a fixture dropped by mistake stays, and the folder with it.
+    for (const file of ["drag-from/rock.png", "drag-to/keep.png", "drag-to/rock.png"]) {
+      await rm(`${assets}/${file}`, { force: true });
+    }
+    await rmdir(`${assets}/drag-from`).catch(() => undefined);
+    await rmdir(`${assets}/drag-to`);
+    await refresh.click();
+  });
+  await refresh.click();
+  // Once listed, so no row moves under the pointer.
+  await ui.assetRow("drag-to/keep.png").waitFor();
+  await ui
+    .assetRow("drag-from/rock.png")
+    .dragTo(ui.fileList().locator('li[data-folder="drag-to"] > button'));
+  await ui.assetRow("drag-to/rock.png").waitFor();
+  expect(await ui.assetRow("drag-from/rock.png").count()).toBe(0);
+  await expect(readFile(`${assets}/drag-to/rock.png`)).resolves.toEqual(image);
+  await expect(readFile(`${assets}/drag-from/rock.png`)).rejects.toThrow();
 });
 
 test("the asset browser requests the Assets of the rows in view only, and releases those scrolled out of it", async () => {

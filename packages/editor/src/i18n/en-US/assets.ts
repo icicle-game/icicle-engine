@@ -31,4 +31,12 @@ export const assets = {
   cancel: "Cancel",
   stopPlayToChange: "Stop Play to change files.",
   openSceneUndeletable: "The open Scene cannot be deleted.",
+  movedMentions: (p: { count: number; lines: string }): string =>
+    `Moved. ${p.count} lines of game code still mention the old path: ${p.lines}`,
+  brokenRefs: (p: { count: number }): string => `${p.count} broken references`,
+  noBrokenRefs: "No broken references.",
+  brokenMissingFile: "File missing",
+  brokenMissingAsset: "Not in the file",
+  brokenUnknownKind: "Unknown Asset Kind",
+  extractToEdit: "An imported Material is edited once extracted to a file.",
 };

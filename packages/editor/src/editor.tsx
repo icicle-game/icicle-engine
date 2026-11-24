@@ -553,7 +553,14 @@ export function startEditor(
       ),
       assets: () => (
         <Show when={session()} keyed>
-          {(s) => <AssetsPanel session={s} ui={ui} />}
+          {(s) => (
+            <AssetsPanel
+              session={s}
+              ui={ui}
+              notify={notify}
+              filesChangeable={() => apps.shown() === "edit"}
+            />
+          )}
         </Show>
       ),
       assetsActions: () => (

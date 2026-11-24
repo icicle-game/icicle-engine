@@ -105,6 +105,11 @@ export const commandIds = [
   "assets.rename",
   "assets.duplicate",
   "assets.delete",
+  "assets.cut",
+  "assets.paste",
+  "assets.extract",
+  "assets.reimport",
+  "assets.showBrokenRefs",
   "console.clear",
   "console.clearOnPlay",
   "help.toggleDevTools",
@@ -337,18 +342,26 @@ export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
 
 /** The context menu of a file's row in the asset panel. */
 export const assetFileMenu: readonly MenuItemId[] = [
+  "assets.reimport",
+  "-",
   "assets.rename",
   "assets.duplicate",
+  "assets.cut",
   "-",
   "assets.delete",
 ];
+/** The context menu of the row of an Asset a file imports to, in the asset panel's details. */
+export const assetSubAssetMenu: readonly MenuItemId[] = ["assets.extract"];
 /** The context menu of a folder's row in the asset panel. */
 export const assetFolderMenu: readonly MenuItemId[] = [
   "assets.newMaterial",
   "assets.newScene",
   "assets.newFolder",
   "-",
+  "assets.paste",
+  "-",
   "assets.rename",
+  "assets.cut",
   "-",
   "assets.delete",
 ];
@@ -358,8 +371,42 @@ export const assetBackgroundMenu: readonly MenuItemId[] = [
   "assets.newScene",
   "assets.newFolder",
   "-",
+  "assets.paste",
+  "-",
   "assets.refresh",
 ];
+
+/**
+ * Moves the file or folder of the asset panel's row to `to`, as asset.move does: the open Scene
+ * follows its file, the panel's empty folders and open folder follow too, and `notify` tells of the
+ * Game code still naming an old path.
+ */
+export async function moveAsset(
+  s: Pick<Session, "assets" | "scene">,
+  target: AssetTarget,
+  to: string,
+  notify: (message: string) => void,
+): Promise<void> {
+  const view = assetView(s.assets);
+  const under = `${target.path}/`;
+  const follow = (path: string) =>
+    path === target.path ? to : path.startsWith(under) ? to + path.slice(target.path.length) : path;
+  // A folder no file is in yet is the panel's alone.
+  if (target.kind === "file" || s.assets.paths().some((p) => p.startsWith(under))) {
+    const unsaved = s.scene.unsaved();
+    const { moved, mentions } = await s.assets.move(target.path, to);
+    await s.scene.moved(moved, unsaved);
+    if (mentions.length > 0) {
+      const lines = mentions
+        .slice(0, 3)
+        .map((l) => `${l.file}:${l.line}`)
+        .join(", ");
+      notify(m().assets.movedMentions({ count: mentions.length, lines }));
+    }
+  }
+  view.folders.set(new Set([...view.folders.get()].map(follow)));
+  view.folder.set(follow(view.folder.get()));
+}
 
 /**
  * The Editor's commands. Each runs through Inspection Methods on a Session, Host Methods, the
@@ -495,7 +542,23 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     return assets && assetView(assets).target.get();
   };
   /** The row, if it is a file's or a folder's. */
-  const named = (t: AssetTarget | undefined) => (t?.kind === "background" ? undefined : t);
+  const named = (t: AssetTarget | undefined) =>
+    t?.kind === "file" || t?.kind === "folder" ? t : undefined;
+  /** Where a paste on the row puts what was cut: a file's folder, else the folder itself. */
+  const pasteInto = (t: AssetTarget) =>
+    t.kind === "file" ? t.path.slice(0, Math.max(t.path.lastIndexOf("/"), 0)) : t.path;
+  /** Where a paste on the row the commands act on moves what was cut; none where it cannot. */
+  const pasteTo = (): string | undefined => {
+    const s = apps.session();
+    const cut = s && assetView(s.assets).cut.get();
+    const t = assetTarget();
+    if (!cut || !t || t.kind === "asset") return undefined;
+    const into = pasteInto(t);
+    const from = cut.path.slice(0, Math.max(cut.path.lastIndexOf("/"), 0));
+    if (into === from || into === cut.path || into.startsWith(`${cut.path}/`)) return undefined;
+    const name = cut.path.slice(cut.path.lastIndexOf("/") + 1);
+    return into === "" ? name : `${into}/${name}`;
+  };
   // A move in one App would leave the other App's running references behind.
   const filesChangeable = () => apps.shown() === "edit" && apps.session() !== undefined;
   const stopPlay = (msg: Messages) =>
@@ -972,6 +1035,71 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
         }
         view.deleting.set({ ...t, ...(await s.assets.remove(t.path, true)) });
       }),
+    },
+    {
+      id: "assets.cut",
+      title: (msg) => msg.commands.assetsCut,
+      keys: ["Mod+X"],
+      scope: ["assets"],
+      enabled: () => filesChangeable() && named(assetTarget()) !== undefined,
+      disabledReason: stopPlay,
+      run: () => {
+        const s = apps.session();
+        if (s) assetView(s.assets).cut.set(named(assetTarget()));
+      },
+    },
+    {
+      id: "assets.paste",
+      title: (msg) => msg.commands.assetsPaste,
+      keys: ["Mod+V"],
+      scope: ["assets"],
+      enabled: () => filesChangeable() && pasteTo() !== undefined,
+      disabledReason: stopPlay,
+      run: shown(async (s) => {
+        const view = assetView(s.assets);
+        const [cut, to] = [view.cut.get() as AssetTarget, pasteTo() as string];
+        view.cut.set(undefined);
+        await moveAsset(s, cut, to, ctx.notify);
+      }),
+    },
+    {
+      id: "assets.extract",
+      title: (msg) => msg.commands.assetsExtract,
+      visible: () => {
+        const t = assetTarget();
+        const assets = apps.session()?.assets;
+        return t?.kind === "asset" && assets?.canExtract(t.assetKind as string) === true;
+      },
+      enabled: filesChangeable,
+      disabledReason: stopPlay,
+      run: shown(async (s) => {
+        const t = assetTarget() as AssetTarget;
+        const path = await s.assets.extract(t.assetKind as string, t.path);
+        await s.assets.select(path);
+        assetView(s.assets).renaming.set({ kind: "file", path });
+      }),
+    },
+    {
+      id: "assets.reimport",
+      title: (msg) => msg.commands.assetsReimport,
+      visible: () => {
+        const t = assetTarget();
+        const claim = t?.kind === "file" ? apps.session()?.assets.claim(t.path) : undefined;
+        return claim !== undefined && "importer" in claim;
+      },
+      run: shown((s) => s.assets.reimport((assetTarget() as AssetTarget).path)),
+    },
+    {
+      id: "assets.showBrokenRefs",
+      title: (msg) => msg.commands.assetsShowBrokenRefs,
+      visible: () => {
+        const assets = apps.session()?.assets;
+        return assets !== undefined && assets.brokenRefs().length > 0;
+      },
+      run: () => {
+        const s = apps.session();
+        if (s) assetView(s.assets).showingBroken.set(true);
+      },
     },
     {
       id: "console.clear",
