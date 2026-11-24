@@ -248,6 +248,9 @@ catalogs:
     playwright:
       specifier: ^1.65.0
       version: 1.65.1
+    resedit:
+      specifier: ^3.1.0
+      version: 3.1.1
     smol-toml:
       specifier: 1.9.1
       version: 1.9.1
@@ -501,6 +504,9 @@ importers:
       playwright:
         specifier: 'catalog:'
         version: 1.65.1
+      resedit:
+        specifier: 'catalog:'
+        version: 3.1.1
       smol-toml:
         specifier: 'catalog:'
         version: 1.9.1
@@ -1453,6 +1459,10 @@ packages:
   pathe@2.0.3:
     resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
 
+  pe-library@2.0.3:
+    resolution: {integrity: sha512-+iR+uRyBpBfhnxgP2ia1hh1rQ2Gu+TzCV75E0nSql/pWGQw/BwY2QUaOWX8/qIsrQiqVdYaOIIYRfrBuRu4PXw==}
+    engines: {node: '>=20'}
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -1495,6 +1505,10 @@ packages:
 
   react-is@17.0.2:
     resolution: {integrity: sha512-w2GsyukL62IJnlaff/nRegPQR94C/XXamvMWmSHRJ4y7Ts/4ocGRmTHvOs8PSE6pB3dWOrD/nueuU5sduBsQ4w==}
+
+  resedit@3.1.1:
+    resolution: {integrity: sha512-YP6HNcXm2VIZN9Fl2iq8En3RpEfBFtKY2lKd1HLpnwjokr6nk39pnTO5Eby8OeQVjhRI4qZeUt4brWf43K/EGg==}
+    engines: {node: '>=20'}
 
   rolldown@1.2.19:
     resolution: {integrity: sha512-QIiV1J9d0pzN4jeeTH4sjPy0AZ6cAy2cG0ExeoE1+U8Rvj+hR3gYkokx0YbeUNGlZqiQJJ2utcETe0oKXwzsuA==}
@@ -2350,6 +2364,8 @@ snapshots:
 
   pathe@2.0.3: {}
 
+  pe-library@2.0.3: {}
+
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
@@ -2381,6 +2397,10 @@ snapshots:
   property-graph@4.1.0: {}
 
   react-is@17.0.2: {}
+
+  resedit@3.1.1:
+    dependencies:
+      pe-library: 2.0.3
 
   rolldown@1.2.19:
     dependencies:

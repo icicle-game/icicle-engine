@@ -1,10 +1,12 @@
 /**
- * `pnpm package:editor [--platform linux] [--rev HEAD] [--version <v>]`: builds the Editor's
- * artifact in dist/editor/ from Electron's official prebuilt, with no asar. `resources/app/` holds
- * the engine packages' sources as committed at `--rev` (uncommitted changes stay out) under
- * `packages/`, where Node strips their types, and their third-party production dependencies in a
- * hoisted `node_modules/` with no links, so that a ZIP can hold it too. On Linux `icicle-editor` is
- * a static launcher that starts Electron without Chromium's sandbox.
+ * `pnpm package:editor [--platform linux|win32|all] [--rev HEAD] [--version <v>]`: builds the
+ * Editor's artifacts (both by default) in dist/editor/ from Electron's official prebuilt, with no
+ * asar. `resources/app/` holds the engine packages' sources as committed at `--rev` (uncommitted
+ * changes stay out) under `packages/`, where Node strips their types, and their third-party
+ * production dependencies in a hoisted `node_modules/` with no links, so that a ZIP can hold it
+ * too. On Linux `icicle-editor` is a static launcher that starts Electron without Chromium's
+ * sandbox; on Windows `icicle-editor.exe` is Electron itself, renamed, with the Editor's icon and
+ * version information.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,6 +20,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   renameSync,
   rmSync,
@@ -29,6 +32,7 @@ import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { downloadArtifact } from "@electron/get";
+import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 
 export type Platform = "linux" | "win32";
 
@@ -120,10 +124,84 @@ export function buildHostProblems(host: {
     ...(platform === "linux" && arch === "x64"
       ? []
       : [`the build machine is ${platform}-${arch}, not Linux x86-64`]),
-    ...["git", "pnpm", "cc", "unzip", "tar", "xz"]
+    ...["git", "pnpm", "cc", "unzip", "tar", "xz", "zip"]
       .filter((tool) => !host.onPath(tool))
       .map((tool) => `${tool} is not on PATH`),
     ...(host.staticLibc ? [] : ["cc has no static glibc (libc6-dev)"]),
+  ];
+}
+
+/**
+ * The four-part version Windows shows for `version`: its first three numbers and a zero, or
+ * 0.0.0.0 when it does not start with three numbers that fit in 16 bits.
+ */
+export function windowsFileVersion(version: string): string {
+  const numbers = /^(\d+)\.(\d+)\.(\d+)/.exec(version)?.slice(1).map(Number);
+  return numbers?.every((n) => n <= 0xffff) ? `${numbers.join(".")}.0` : "0.0.0.0";
+}
+
+/**
+ * `exe` (Electron's) with the Editor's name, `version` and `icon` (an .ico file's bytes) in its
+ * resources, in place of Electron's own.
+ */
+export function stampExe(
+  exe: ArrayBuffer | ArrayBufferView,
+  version: string,
+  icon: ArrayBufferView,
+): ArrayBuffer {
+  // Electron's signature would not hold for the changed file, so it goes.
+  const executable = NtExecutable.from(exe, { ignoreCert: true });
+  const resources = NtExecutableResource.from(executable);
+  const [group] = Resource.IconGroupEntry.fromEntries(resources.entries);
+  Resource.IconGroupEntry.replaceIconsForResource(
+    resources.entries,
+    group?.id ?? 1,
+    group?.lang ?? 1033,
+    Data.IconFile.from(icon).icons.map((item) => item.data),
+  );
+  const info =
+    Resource.VersionInfo.fromEntries(resources.entries)[0] ??
+    Resource.VersionInfo.create({ lang: 1033, fixedInfo: {}, strings: [] });
+  // Electron's strings (its company, copyright, Squirrel flag) go; one en-US table names the Editor.
+  for (const language of info.getAllLanguagesForStringValues()) {
+    info.removeAllStringValues(language);
+  }
+  const fileVersion = windowsFileVersion(version);
+  info.setFileVersion(fileVersion, 1033);
+  info.setProductVersion(fileVersion, 1033);
+  info.setStringValues(
+    { lang: 1033, codepage: 1200 },
+    {
+      ProductName: "icicle editor",
+      FileDescription: "icicle editor",
+      InternalName: "icicle-editor",
+      OriginalFilename: "icicle-editor.exe",
+      ProductVersion: version,
+    },
+  );
+  info.outputToResourceEntries(resources.entries);
+  resources.outputResource(executable);
+  return executable.generate();
+}
+
+/**
+ * What is wrong with a zip of the artifact `name`, given its entries' paths and its
+ * `resources/app/package.json`: entries outside the one top directory, and a main it lacks.
+ */
+export function zipProblems(
+  entries: readonly string[],
+  name: string,
+  manifest: { main?: string },
+): string[] {
+  const top = `${name}/`;
+  const { main } = manifest;
+  return [
+    ...entries.filter((e) => !e.startsWith(top)).map((e) => `${e} is outside ${top}`),
+    ...(main === undefined
+      ? ["resources/app/package.json names no main"]
+      : entries.includes(`${top}resources/app/${main}`)
+        ? []
+        : [`resources/app/package.json names main ${main}, which the zip lacks`]),
   ];
 }
 
@@ -145,6 +223,8 @@ function output(command: string, args: string[]): string {
   return execFileSync(command, args, {
     cwd: repo,
     encoding: "utf8",
+    // A zip's listing runs to megabytes.
+    maxBuffer: 2 ** 28,
     stdio: ["ignore", "pipe", "inherit"],
   }).trim();
 }
@@ -179,29 +259,15 @@ async function sha256(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function main(): Promise<void> {
-  const { values } = parseArgs({
-    options: {
-      platform: { type: "string", default: "linux" },
-      rev: { type: "string", default: "HEAD" },
-      version: { type: "string" },
-    },
-  });
-  if (values.platform !== "linux") fail([`--platform ${values.platform}: only linux is built`]);
-  const staticLibc = onPath("cc") && output("cc", ["-print-file-name=libc.a"]).startsWith("/");
-  const problems = buildHostProblems({
-    platform: process.platform,
-    arch: process.arch,
-    onPath,
-    staticLibc,
-  });
-  if (problems.length > 0) fail(["The build machine cannot build the Editor:", ...problems]);
-
-  const rev = output("git", ["rev-parse", "--verify", `${values.rev}^{commit}`]);
-  const version =
-    values.version ?? output("git", ["describe", "--tags", "--match", "v[0-9]*", rev]).slice(1);
-  const name = `icicle-editor-${version}-linux-x64`;
-  const dist = join(repo, "dist", "editor");
+/** Builds the artifact for `platform` from `rev` in `dist`; returns its archive's file name. */
+async function build(
+  platform: Platform,
+  rev: string,
+  version: string,
+  dist: string,
+): Promise<string> {
+  const windows = platform === "win32";
+  const name = `icicle-editor-${version}-${windows ? "win" : "linux"}-x64`;
   const out = join(dist, name);
   const app = join(out, "resources", "app");
   rmSync(out, { recursive: true, force: true });
@@ -211,17 +277,24 @@ async function main(): Promise<void> {
   const electron = createRequire(import.meta.url)("electron/package.json") as { version: string };
   const zip = await downloadArtifact({
     version: electron.version,
-    platform: "linux",
+    platform,
     arch: "x64",
     artifactName: "electron",
   });
   run("unzip", ["-q", zip, "-d", out]);
   rmSync(join(out, "resources", "default_app.asar"));
-  rmSync(join(out, "chrome-sandbox"));
   for (const locale of readdirSync(join(out, "locales"))) {
     if (!keptLocales.includes(locale)) rmSync(join(out, "locales", locale));
   }
-  renameSync(join(out, "electron"), join(out, "icicle-editor-bin"));
+  if (windows) {
+    const icon = readFileSync(new URL("../assets/icon.ico", import.meta.url));
+    const exe = stampExe(readFileSync(join(out, "electron.exe")), version, icon);
+    writeFileSync(join(out, "icicle-editor.exe"), new Uint8Array(exe));
+    rmSync(join(out, "electron.exe"));
+  } else {
+    rmSync(join(out, "chrome-sandbox"));
+    renameSync(join(out, "electron"), join(out, "icicle-editor-bin"));
+  }
 
   // The engine's sources at `rev`, and its Project Templates when it has them.
   const dirs = output("git", ["ls-tree", "--name-only", `${rev}:packages`]).split("\n");
@@ -247,7 +320,7 @@ async function main(): Promise<void> {
     "pnpm",
     [
       ...["install", "--prod", "--frozen-lockfile", "--prefer-offline", "--node-linker=hoisted"],
-      ...["--os=linux", "--cpu=x64", "--libc=glibc", ...filters],
+      ...[`--os=${platform}`, "--cpu=x64", ...(windows ? [] : ["--libc=glibc"]), ...filters],
     ],
     app,
     { ...process.env, ELECTRON_SKIP_BINARY_DOWNLOAD: "1" },
@@ -293,14 +366,60 @@ async function main(): Promise<void> {
     });
   const wrong = [
     ...links.map((f) => `${f.relative} is a link`),
-    ...nativeProblems(natives, "linux"),
+    ...nativeProblems(natives, platform),
   ];
   if (wrong.length > 0) fail([`${name} cannot ship:`, ...wrong]);
 
+  if (windows) {
+    const archive = `${name}.zip`;
+    rmSync(join(dist, archive), { force: true });
+    run("zip", ["-qrX", archive, name], dist);
+    const entries = output("unzip", ["-Z1", join(dist, archive)]).split("\n");
+    const zipped = JSON.parse(
+      output("unzip", ["-p", join(dist, archive), `${name}/resources/app/package.json`]),
+    );
+    const problems = zipProblems(entries, name, zipped);
+    if (problems.length > 0) fail([`${archive} cannot ship:`, ...problems]);
+    return archive;
+  }
   const launcher = fileURLToPath(new URL("./launcher.c", import.meta.url));
   run("cc", ["-O2", "-s", "-static", "-o", join(out, "icicle-editor"), launcher]);
   const archive = `${name}.tar.xz`;
   run("tar", ["-cJf", archive, name], dist, { ...process.env, XZ_OPT: "-T0" });
+  return archive;
+}
+
+const platformChoices: Record<string, Platform[]> = {
+  linux: ["linux"],
+  win32: ["win32"],
+  all: ["linux", "win32"],
+};
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      platform: { type: "string", default: "all" },
+      rev: { type: "string", default: "HEAD" },
+      version: { type: "string" },
+    },
+  });
+  const platforms = platformChoices[values.platform];
+  if (!platforms) fail([`--platform ${values.platform}: it must be linux, win32 or all`]);
+  const staticLibc = onPath("cc") && output("cc", ["-print-file-name=libc.a"]).startsWith("/");
+  const problems = buildHostProblems({
+    platform: process.platform,
+    arch: process.arch,
+    onPath,
+    staticLibc,
+  });
+  if (problems.length > 0) fail(["The build machine cannot build the Editor:", ...problems]);
+
+  const rev = output("git", ["rev-parse", "--verify", `${values.rev}^{commit}`]);
+  const version =
+    values.version ?? output("git", ["describe", "--tags", "--match", "v[0-9]*", rev]).slice(1);
+  const dist = join(repo, "dist", "editor");
+  const built: string[] = [];
+  for (const platform of platforms) built.push(await build(platform, rev, version, dist));
 
   const archives = readdirSync(dist).filter(
     (f) => f.startsWith(`icicle-editor-${version}-`) && /\.(tar\.xz|zip)$/.test(f),
@@ -309,11 +428,13 @@ async function main(): Promise<void> {
     archives.map(async (f) => `${await sha256(join(dist, f))}  ${f}\n`),
   );
   writeFileSync(join(dist, "SHA256SUMS"), sums.join(""));
-  const modules = walk(join(app, "node_modules")).filter((f) => f.entry.isFile());
-  console.log(`${archive}: ${mib(statSync(join(dist, archive)).size)}`);
-  console.log(
-    `resources/app/node_modules: ${mib(modules.reduce((n, f) => n + statSync(f.path).size, 0))}`,
-  );
+  for (const archive of built) {
+    const app = join(dist, archive.replace(/\.(tar\.xz|zip)$/, ""), "resources", "app");
+    const modules = walk(join(app, "node_modules")).filter((f) => f.entry.isFile());
+    const size = modules.reduce((n, f) => n + statSync(f.path).size, 0);
+    console.log(`${archive}: ${mib(statSync(join(dist, archive)).size)}`);
+    console.log(`  resources/app/node_modules: ${mib(size)}`);
+  }
 }
 
 if (import.meta.main) await main();
