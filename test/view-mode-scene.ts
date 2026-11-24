@@ -48,6 +48,11 @@ async function open(gpu: GPU, width: number, height: number, scene: (app: App) =
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [0.5, 0.5, 0.5, 1], metallicFactor: 0, roughnessFactor: 0.5 },
     }),
+    "cut.material.json": JSON.stringify({
+      shadingModel: "icicle.pbr@1",
+      renderState: { alphaMode: "mask" },
+      params: { baseColorFactor: [0.9, 0.1, 0.1, 0.2] },
+    }),
     "toon.material.json": JSON.stringify({
       shadingModel: "icicle.toon@1",
       params: {
@@ -97,7 +102,8 @@ const turned: [number, number, number, number] = [sx * cy, cx * sy, sx * sy, cx 
 /**
  * A 96x64 window from 3 m down -Z: a turned gray PBR cube near on the left, centered at pixel
  * (27, 32), a turned toon cube 2 m farther on the right with a Hull Outline, centered at
- * (60, 32), and a flat floor below whose top faces +Y, under pixel (48, 60).
+ * (60, 32), a flat floor below whose top faces +Y, under pixel (48, 60), and a cube cut away
+ * whole by its alpha at the top, around pixel (48, 10).
  */
 export async function modeScene(gpu: GPU): Promise<ModeScene> {
   return open(gpu, 96, 64, ({ world, assets }) => {
@@ -121,6 +127,7 @@ export async function modeScene(gpu: GPU): Promise<ModeScene> {
     cube("gray", [-0.8, 0, 0], [0.8, 0.8, 0.8]);
     cube("toon", [0.8, 0, -2], [0.8, 0.8, 0.8]);
     cube(undefined, [0, -1.2, 0], [3, 0.05, 3], [0, 0, 0, 1]);
+    cube("cut", [0, 0.85, 0], [0.3, 0.3, 0.3]);
     world.spawn(...camera3d({ clearColor: [0.02, 0.02, 0.05, 1] }), [
       Transform,
       { translation: [0, 0, 3] },
@@ -187,6 +194,64 @@ export async function viewModeProperties({
   expect(pixel(depth, 0, 0)).toEqual([0, 0, 0, 255]);
 
   return { lit, unlit, lighting, normals, depth, instances };
+}
+
+/** Whether pixel (x, y) is inside `image` and has the color `inside` holds. */
+const within = (image: RgbaImage, x: number, y: number, inside: number[]) =>
+  x >= 0 &&
+  y >= 0 &&
+  x < image.width &&
+  y < image.height &&
+  pixel(image, x, y).join() === inside.join();
+
+/**
+ * Asserts the Wireframe and Lit Wireframe modes of `modeScene`: every opaque triangle's edges, over
+ * the dark base or the lit image, on the Hull Outlined cube up to its silhouette, none where alpha
+ * cut a cube away; returns both screenshots.
+ */
+export async function wireframeProperties({
+  shot,
+}: ModeScene): Promise<Record<"wireframe" | "litWireframe", RgbaImage>> {
+  const lit = await shot("lit");
+  const instances = await shot("instances");
+  const wireframe = await shot("wireframe");
+  const litWireframe = await shot("litWireframe");
+  const [grayCube, toonCube] = [27, 60].map(
+    (x) => (image: RgbaImage) => region(instances, x, 32, image),
+  ) as [(image: RgbaImage) => number[][], (image: RgbaImage) => number[][]];
+
+  // Light edges over a dark base, on both cubes; the background as lit.
+  for (const cube of [grayCube, toonCube]) {
+    const lumas = cube(wireframe).map(luma);
+    expect(lumas.filter((l) => l > 120).length).toBeGreaterThan(20);
+    expect(lumas.filter((l) => l < 40).length).toBeGreaterThan(10);
+  }
+  expect(pixel(wireframe, 0, 0)).toEqual(pixel(lit, 0, 0));
+  // No edges where the cut-away cube would be.
+  expect(pixel(wireframe, 48, 10)).toEqual(pixel(lit, 48, 10));
+
+  // Lit Wireframe: the lit image with darker edges, inside faces untouched.
+  const pairs = grayCube(lit).map((p, i) => [luma(p), luma(grayCube(litWireframe)[i] ?? [])]);
+  expect(pairs.filter(([l, w]) => (w ?? 0) < (l ?? 0) - 10).length).toBeGreaterThan(20);
+  expect(pairs.filter(([l, w]) => l === w).length).toBeGreaterThan(pairs.length / 3);
+
+  // The toon cube's edges show up to its silhouette, the Hull Outline drawn around them.
+  const toon = pixel(instances, 60, 32);
+  let rim = 0;
+  for (let y = 0; y < instances.height; y++) {
+    for (let x = 0; x < instances.width; x++) {
+      const edge = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ].some(([dx = 0, dy = 0]) => !within(instances, x + dx, y + dy, toon));
+      if (!within(instances, x, y, toon) || !edge) continue;
+      if (luma(pixel(litWireframe, x, y)) < luma(pixel(lit, x, y)) - 10) rim++;
+    }
+  }
+  expect(rim).toBeGreaterThan(10);
+  return { wireframe, litWireframe };
 }
 
 /** A 64x32 2D window: a green Sprite centered at pixel (16, 16) and a red one at (48, 16). */

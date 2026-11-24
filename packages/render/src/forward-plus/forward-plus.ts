@@ -97,7 +97,7 @@ export interface DrawBucketState {
 export interface ForwardPlus {
   /** The Material Table the path draws; its headers list each Material's prepass, shadow, opaque and outline Draw Bucket. */
   readonly materials: MaterialTable;
-  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, outline, then the shared `icicle.tonemap`, `icicle.debug_view`, `icicle.highlight` and `icicle.debug_draw`. */
+  /** `icicle.forwardPlus`: cull, shadow, prepass, opaque, wireframe, outline, then the shared `icicle.tonemap`, `icicle.debug_view`, `icicle.highlight` and `icicle.debug_draw`. */
   readonly path: RenderPath;
   /** Every feature of the path except `icicle.tonemap` and `icicle.debug_draw`, which Render Paths share. */
   readonly features: readonly ViewFeature[];
@@ -351,6 +351,34 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 }
 `;
 
+/** Every opaque triangle's edges, 1.5 physical pixels wide, over scene color where the prepass depth is equal. */
+const wireframe = /* wgsl */ `
+import icicle_forward_plus::draw::{view, vertex};
+import icicle_forward_plus::view_mode::mode_wireframe;
+
+struct Corner {
+  @builtin(position) @invariant clip: vec4f,
+  @location(0) bary: vec3f,
+}
+
+// Reuses vertex(), so the depth is bitwise the prepass's and the equal test keeps exactly its pixels.
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Corner {
+  var out: Corner;
+  out.clip = vertex(v, i, view.clip_from_world).clip;
+  out.bary[v % 3u] = 1.0;
+  return out;
+}
+
+@fragment fn fs(in: Corner) -> @location(0) vec4f {
+  // Distance to the nearest edge in pixels, covered within 0.75 of it and fading over one more.
+  let d = in.bary / fwidth(in.bary);
+  let a = 1.0 - saturate(min(d.x, min(d.y, d.z)) - 1.5 * 0.5 + 0.5);
+  // Premultiplied: light opaque edges over the Wireframe base, dark translucent ones over Lit Wireframe.
+  if (view.counts.z == mode_wireframe) { return vec4f(vec3f(0.8) * a, a); }
+  return vec4f(0.0, 0.0, 0.0, 0.6 * a);
+}
+`;
+
 const entries: Record<string, string> = {
   prepass: /* wgsl */ `
 import icicle_forward_plus::draw::{view, materials, vertex, surface_input, Varyings};
@@ -417,7 +445,7 @@ import icicle_forward_plus::draw::{view, materials, vertex, outward, surface_inp
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
 import icicle::gi::set_hemisphere;
-import icicle_forward_plus::view_mode::{mode_unlit, mode_lighting, mode_wireframe, wireframe_base, neutral_lit};
+import icicle_forward_plus::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 ${alphaTest}
 ${shade}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
@@ -460,8 +488,6 @@ struct Outline {
     color = model::outline_color(s, vec3f(1.0), v).rgb;
   } else if (mode == mode_lighting) {
     color = neutral_lit(input, v);
-  } else if (mode == mode_wireframe) {
-    color = wireframe_base;
   } else {
     color = model::outline_color(s, shade(s, input, v), v).rgb;
   }
@@ -485,6 +511,7 @@ function forwardPlusLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
     "./draw.wesl": draw,
     "./cull.wesl": cull,
     "./view_mode.wesl": viewMode,
+    "./wireframe.wesl": wireframe,
   };
   for (const model of models) {
     for (const pass of materialPasses) {
@@ -515,6 +542,7 @@ export const forwardPlusPath: RenderPath = {
     "icicle.shadow",
     "icicle.prepass",
     "icicle.opaque",
+    "icicle.wireframe",
     "icicle.outline",
     "icicle.tonemap",
     "icicle.debug_view",
@@ -873,8 +901,16 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     return [...slots].flatMap((slot) => sampling.get(slot) ?? []);
   }
 
-  /** The published buffers and images a Material Pass of View `id` reads, and the encoder that draws its Draw Buckets. */
-  function drawing(graph: GraphBuilder, id: string, pass: MaterialPass) {
+  /**
+   * The published buffers and images a Material Pass of View `id` reads, and the encoder that draws
+   * its Draw Buckets, each with its own pipeline or all with `pipeline` when given.
+   */
+  function drawing(
+    graph: GraphBuilder,
+    id: string,
+    pass: MaterialPass,
+    pipeline?: CachedPipeline<GPURenderPipeline>,
+  ) {
     const buffers = [
       "icicle.view",
       "icicle.geometryPool",
@@ -910,21 +946,21 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       encoder.setBindGroup(1, pages.bindGroup(pagesLayout, r.buffer(table)));
       const keys = drawOrder.map((b) => materials.drawBuckets[b] as string);
       const ready = keys.map((key) =>
-        key.startsWith(`${pass.id}/`) ? pipelineOf(key).pipeline : undefined,
+        key.startsWith(`${pass.id}/`) ? (pipeline ?? pipelineOf(key)).pipeline : undefined,
       );
       const args = r.buffer(draws);
       for (let slot = 0; slot < keys.length; ) {
-        const pipeline = ready[slot];
-        if (!pipeline) {
+        const current = ready[slot];
+        if (!current) {
           slot++;
           continue;
         }
         // Draw Buckets on one pipeline sit in adjacent slots and go out as one multi-draw where
         // the tier has it; below T2 that is a draw each, so each is counted on its own.
         let count = 1;
-        while (tier === "T2" && ready[slot + count] === pipeline) count++;
+        while (tier === "T2" && ready[slot + count] === current) count++;
         for (const key of keys.slice(slot, slot + count)) r.drawBucket(key);
-        encoder.setPipeline(pipeline);
+        encoder.setPipeline(current);
         const base = offsetAlignment * (drawOrder[slot] as number);
         encoder.setBindGroup(0, group, offsets ? [base] : []);
         session.multiDrawIndirect(encoder, args, 16 * slot, count);
@@ -1013,11 +1049,58 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     },
   };
 
+  // Requested the first time a View is in a wireframe mode; draws nothing until compiled.
+  const wireframePipeline = () =>
+    session.pipelines.render(`icicle.wireframe/${tier}`, {
+      shader: () => link("icicle_forward_plus::wireframe"),
+      descriptor: {
+        label: "icicle.wireframe",
+        layout: passLayouts[prepassMaterialPass.id] as GPUPipelineLayout,
+        vertex: { entryPoint: "vs" },
+        fragment: {
+          entryPoint: "fs",
+          targets: [
+            {
+              format: "rgba16float",
+              blend: {
+                color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+                alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
+              },
+            },
+          ],
+        },
+        primitive: { cullMode: "none" },
+        depthStencil: { format: "depth32float", depthWriteEnabled: false, depthCompare: "equal" },
+      },
+    });
+
+  /** Before outline, which writes depth the equal test would then miss near the hull. */
+  const wireframeFeature: ViewFeature = {
+    id: "icicle.wireframe",
+    after: ["icicle.opaque"],
+    before: ["icicle.outline"],
+    setup(graph, context) {
+      const mode = viewModeOf(views, context.id);
+      if (mode !== "wireframe" && mode !== "litWireframe") return;
+      const color = graph.published("icicle.sceneColor") as GraphTexture;
+      const depth = graph.published("icicle.sceneDepth") as GraphTexture;
+      // The prepass Draw Buckets cover every opaque Cluster, and the hull is not among them.
+      const { reads, encode } = drawing(
+        graph,
+        context.id,
+        prepassMaterialPass,
+        wireframePipeline(),
+      );
+      graph.rasterPass("wireframe", { color: [color], depth, reads }, encode);
+    },
+  };
+
   const outlineFeature: ViewFeature = {
     id: "icicle.outline",
     after: ["icicle.opaque"],
     before: ["icicle.tonemap"],
     setup(graph, context) {
+      if (viewModeOf(views, context.id) === "wireframe") return;
       const color = graph.published("icicle.sceneColor") as GraphTexture;
       const id = graph.published("icicle.sceneId") as GraphTexture;
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
@@ -1037,7 +1120,14 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   const forwardPlus: ForwardPlus = {
     materials,
     path: forwardPlusPath,
-    features: [cullFeature, shadowFeature, prepassFeature, opaqueFeature, outlineFeature],
+    features: [
+      cullFeature,
+      shadowFeature,
+      prepassFeature,
+      opaqueFeature,
+      wireframeFeature,
+      outlineFeature,
+    ],
     lighting: {
       sunDirection: [0.4, 1, 0.3],
       sunColor: [3, 3, 3],
