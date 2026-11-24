@@ -86,6 +86,7 @@ export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
 export {
   drawn,
   InheritedVisibility,
+  RenderHidden,
   Visibility,
   VisibilityPlugin,
 } from "./extract/visibility.ts";

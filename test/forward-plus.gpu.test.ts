@@ -701,7 +701,7 @@ test("the Destination 3D scene renders as its Golden Image, the same at T1 and f
   expect((await expectGolden(t1, golden)).status).toMatch(/^(match|updated)$/);
 });
 
-test("a hidden Mesh draws nothing, not its shadow nor its outline, cannot be picked or highlighted, and shown again draws as before", async () => {
+test("a Mesh hidden by Visibility or Render Hiding draws nothing, not its shadow nor its outline, cannot be picked or highlighted, and shown again draws as before", async () => {
   const { app, client, shot, box } = await destinationApp(navigator.gpu);
   const { world } = app;
   const frame = async () => {
@@ -740,6 +740,17 @@ test("a hidden Mesh draws nothing, not its shadow nor its outline, cannot be pic
   expect(same(await frame(), shown)).toBe(true);
   expect(await instances()).toBe(4);
   expect((await client.call("render.pick", { x, y }))?.entity).toBe(box);
+
+  await client.call("render.set_hidden", { entities: [box] });
+  expect(same(await frame(), hidden)).toBe(true);
+  expect(await instances()).toBe(3);
+  expect((await client.call("render.pick", { x, y }))?.entity).not.toBe(box);
+  await client.call("render.set_hidden", { entities: [box], only: true });
+  await frame();
+  expect(await instances()).toBe(1);
+  await client.call("render.set_hidden", { entities: [] });
+  expect(same(await frame(), shown)).toBe(true);
+  expect(await instances()).toBe(4);
 
   // Hidden, the frame is the one without the box at all: none of its shadow or outline is left.
   world.despawn(box);

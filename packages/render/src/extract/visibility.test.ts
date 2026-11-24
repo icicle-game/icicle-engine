@@ -2,19 +2,23 @@ import {
   type App,
   ChildOf,
   createApp,
+  createInspectionClient,
   definePlugin,
   type Entity,
   Extract,
+  InspectionPlugin,
   loadScene,
   query,
+  SceneId,
   saveScene,
+  serveInspection,
   system,
   Transform,
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { MeshRenderer, MeshRendererPlugin } from "./mesh-renderer.ts";
-import { Sprite, SpritePlugin } from "./sprites.ts";
+import { Sprite, SpritePlugin, SpritePool } from "./sprites.ts";
 import { InheritedVisibility, Visibility, VisibilityPlugin } from "./visibility.ts";
 
 async function started(mode: "edit" | "play" = "play") {
@@ -142,4 +146,65 @@ test("the World Hash covers Visibility but not Inherited Visibility, and Edit Mo
   for (let i = 0; i < 100; i++) app.step(1 / 60);
   expect(stateOf(app, child)).toBe("hidden");
   expect(worldHash(world).hash).toBe(hidden);
+});
+
+/** An Edit Mode App of Sprites a, b (Scene Id "b") and c, one Step in, and who the Sprite Pool draws. */
+async function sprites() {
+  const app = createApp({ plugins: [InspectionPlugin, SpritePlugin], mode: "edit" });
+  await app.start();
+  const { world } = app;
+  const a = world.spawn([Sprite]);
+  const b = world.spawn([Sprite], [SceneId, "b"]);
+  const c = world.spawn([Sprite]);
+  app.step(0);
+  const pool = world.resource(SpritePool) as SpritePool;
+  const client = createInspectionClient(serveInspection(app));
+  const drawnNow = () => {
+    app.step(0);
+    return pool.sorted.slots.map((slot) => pool.entityOf(slot)).sort((x, y) => (x ?? 0) - (y ?? 0));
+  };
+  return { app, client, drawnNow, a, b, c };
+}
+
+test("render.set_hidden stops the given Entities drawing, only draws them with only, and [] clears it, leaving the World as it was", async () => {
+  const { app, client, drawnNow, a, b, c } = await sprites();
+  const { hash } = await client.call("world.hash", {});
+  const { cursor } = await client.call("world.changes", {});
+
+  expect(await client.call("render.set_hidden", { entities: [a, "b"] })).toEqual({});
+  expect(drawnNow()).toEqual([c]);
+  await client.call("render.set_hidden", { entities: [a], only: true });
+  expect(drawnNow()).toEqual([a]);
+  await client.call("render.set_hidden", { entities: [] });
+  expect(drawnNow()).toEqual([a, b, c]);
+  await client.call("render.set_hidden", { entities: [], only: true });
+  expect(drawnNow()).toEqual([]);
+
+  expect((await client.call("world.hash", {})).hash).toBe(hash);
+  const changes = await client.call("world.changes", { since: cursor });
+  expect([changes.structural, changes.changed]).toEqual([[], []]);
+  await app.dispose();
+});
+
+test("render.set_hidden keeps Visibility: an Entity hidden in the tree stays undrawn under only", async () => {
+  const { app, client, drawnNow, a, b } = await sprites();
+  app.world.insert(a, Visibility, { mode: "hidden" });
+  await client.call("render.set_hidden", { entities: [a, b], only: true });
+  expect(drawnNow()).toEqual([b]);
+  await app.dispose();
+});
+
+test("render.set_hidden rejects a reference to no Entity, naming where it is, and keeps the hiding it had", async () => {
+  const { app, client, drawnNow, a } = await sprites();
+  await client.call("render.set_hidden", { entities: [a] });
+  await expect(
+    client.call("render.set_hidden", { entities: ["b", "nowhere"] }),
+  ).rejects.toMatchObject({ kind: "icicle.no_entity", path: "entities[1]" });
+  await expect(client.call("render.set_hidden", { entities: [2 ** 40] })).rejects.toMatchObject({
+    kind: "icicle.no_entity",
+    path: "entities[0]",
+  });
+  expect(drawnNow()).not.toContain(a);
+  expect(drawnNow()).toHaveLength(2);
+  await app.dispose();
 });

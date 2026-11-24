@@ -36,7 +36,7 @@ import type { OutlineReach } from "../materials/shading-model.ts";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
-import { drawn, InheritedVisibility, VisibilityPlugin } from "./visibility.ts";
+import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./visibility.ts";
 
 /** Draws a Mesh at the Entity's GlobalTransform; `material` 0 draws each Section with its default Material. */
 export const MeshRenderer: Component<{
@@ -108,8 +108,8 @@ export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<Mes
 
 const terms = [read(GlobalTransform), read(MeshRenderer), read(InheritedVisibility)] as const;
 
-/** Targets Extract has placed every MeshRenderer in. */
-const placed = new WeakSet<MeshExtractTarget>();
+/** Targets Extract has placed every MeshRenderer in, and the Render Hiding version it placed them under. */
+const placed = new WeakMap<MeshExtractTarget, number | undefined>();
 
 // Gaining or losing one moves the row to another Chunk, which the `changed` Queries below place again.
 const deforming = [Deformed, SkinnedMesh, MorphWeights];
@@ -193,9 +193,12 @@ const extractMeshRenderers: System = system(
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
-    // Assets that took effect may resolve differently, and a new target is empty, so every Entity is placed again.
-    const reload = [...loaded].length > 0 || !placed.has(target);
-    placed.add(target);
+    const hidden = world.resource(RenderHidden);
+    // Assets that took effect may resolve differently, a new target is empty, and a change of Render Hiding may
+    // touch any Entity, so every Entity is placed again.
+    const reload =
+      [...loaded].length > 0 || !placed.has(target) || placed.get(target) !== hidden?.version;
+    placed.set(target, hidden?.version);
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.
     for (const { entity } of removed) {
       target.instances.free(entity);
@@ -205,7 +208,7 @@ const extractMeshRenderers: System = system(
       const row = all.get(entity);
       if (row) {
         const [g, m, v] = row;
-        place(target, world, entity, g.matrix, m.mesh, m.material, drawn(v));
+        place(target, world, entity, g.matrix, m.mesh, m.material, drawn(v, hidden, entity));
       }
     }
     const done = new Set<Chunk>();
@@ -227,14 +230,15 @@ const extractMeshRenderers: System = system(
           v,
           row * v.stride + (v.at.state as number),
         );
+        const entity = chunk.entities[row] as number;
         place(
           target,
           world,
-          chunk.entities[row] as number,
+          entity,
           g.f32.subarray(at, at + 12),
           mesh,
           material,
-          drawn({ state }),
+          drawn({ state }, hidden, entity),
         );
       }
     }

@@ -43,7 +43,7 @@ import { sortKey } from "../sprites/sort-key.ts";
 import { SortedSprites } from "../sprites/sorted-sprites.ts";
 import { uploadWords } from "../storage-words.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
-import { drawn, InheritedVisibility, VisibilityPlugin } from "./visibility.ts";
+import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./visibility.ts";
 
 /** The Sort Key of the Entity's Sorting and position; derived each Step. */
 export const SortKey: Component<{ readonly hi: Field<number>; readonly lo: Field<number> }> =
@@ -337,14 +337,15 @@ const extract: System = system(
     added: readMessages(added(Sprite)),
     removed: readMessages(removed(Sprite)),
     pool: res(SpritePool),
+    hidden: res(RenderHidden),
   },
-  ({ sprites, alive, added, removed, pool }) => {
+  ({ sprites, alive, added, removed, pool, hidden }) => {
     const p = pool as Pool;
     // Checking the Entity still has a Sprite makes the result independent of message order.
     for (const { entity } of added) if (alive.get(entity)) p.allocate(entity);
     for (const { entity } of removed) if (!alive.get(entity)) p.free(entity);
     sprites.forEach((sprite, global, key, inherited, e) => {
-      if (!drawn(inherited)) {
+      if (!drawn(inherited, hidden, e)) {
         p.free(e);
         return;
       }

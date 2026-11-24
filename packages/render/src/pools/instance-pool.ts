@@ -188,7 +188,8 @@ export class InstancePool {
    */
   upload(session: GpuSession): GPUBuffer {
     const { u32 } = this.#words;
-    const bytes = Math.max(16, u32.byteLength);
+    // At least one record: shaders bind the pool as an array of records even when it is empty.
+    const bytes = Math.max(recordWords * 4, u32.byteLength);
     if (!this.#buffer || this.#buffer.size < bytes) {
       this.#buffer?.destroy();
       this.#buffer = session.createBuffer({
