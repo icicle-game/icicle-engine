@@ -444,58 +444,6 @@ test("the inspector names the Entity it shows, and asks for one when there is no
   expect(screen.getByText(enUS.inspector.empty)).toBeTruthy();
 });
 
-test("the Pose Preview shows for a Scene Instance selected alone, not for several selected", async () => {
-  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
-  await app.start();
-  const client = createInspectionClient(serveInspection(app));
-  await client.call("world.apply", {
-    ops: ["left", "right"].map((sceneId) => ({
-      op: "spawn" as const,
-      components: { "icicle.SceneInstance": {} },
-      sceneId,
-    })),
-  });
-  const target = vi.fn(async () => {});
-  const preview = {
-    clips: () => [],
-    clip: () => undefined,
-    duration: () => undefined,
-    time: () => undefined,
-    sliderTime: () => undefined,
-    ready: () => false,
-    supported: () => true,
-    status: () => undefined,
-    target,
-  };
-  const session = {
-    client,
-    schemas: (await client.call("registry.schema")).components,
-    tree: entityTree(client),
-    inspect: inspector(client),
-    undo: undoStack(client),
-    preview,
-    report: (e: Error) => {
-      throw e;
-    },
-  } as unknown as Session;
-  const { container } = render(() => (
-    <InspectorPanel session={session} ui={noCommands} clipboard={stubClipboard().clipboard} />
-  ));
-  const shown = () => container.querySelector("[data-pose-preview]") !== null;
-
-  await session.inspect.select("left");
-  flush();
-  expect(shown()).toBe(true);
-  const { entity: right } = await client.call("world.get_components", { entity: "right" });
-  await session.inspect.select(["left", "right"]);
-  flush();
-  expect(shown()).toBe(false);
-  expect(target).toHaveBeenLastCalledWith(undefined, undefined);
-  await session.inspect.select("right");
-  flush();
-  expect(target).toHaveBeenLastCalledWith(right, undefined);
-});
-
 test("a slider beside a field's number moves it, one slide one Undo Group", async () => {
   const { session, ball } = await inspectBall();
   const range = screen.getByRole("slider", {

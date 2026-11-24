@@ -19,6 +19,7 @@ export const panelShowTitles = {
   inspector: (msg: Messages): string => msg.commands.viewShowPanelInspector,
   assets: (msg: Messages): string => msg.commands.viewShowPanelAssets,
   console: (msg: Messages): string => msg.commands.viewShowPanelConsole,
+  timeline: (msg: Messages): string => msg.commands.viewShowPanelTimeline,
 };
 
 export type PanelId = keyof typeof panelShowTitles;
@@ -56,8 +57,8 @@ export interface PanelDef {
 
 /**
  * The Editor's panels with their views and header actions, in the order the default Layout adds
- * them: entities left of the viewport and assets under both with the console among their tabs,
- * the inspector the Dock's whole height on the right.
+ * them: entities left of the viewport and assets under both with the console and the timeline among
+ * their tabs, the inspector the Dock's whole height on the right.
  */
 export function editorPanels(
   views: Readonly<Record<PanelId, () => JSX.Element>> & {
@@ -121,6 +122,16 @@ export function editorPanels(
       minWidth: 160,
       minHeight: 120,
       home: { near: ["assets"], direction: "within", size: 220 },
+      defaultOpen: true,
+    },
+    {
+      id: "timeline",
+      title: (msg) => msg.timeline.title,
+      view: views.timeline,
+      closable: true,
+      minWidth: 320,
+      minHeight: 120,
+      home: { near: ["console", "assets"], direction: "within", size: 220 },
       defaultOpen: true,
     },
   ];

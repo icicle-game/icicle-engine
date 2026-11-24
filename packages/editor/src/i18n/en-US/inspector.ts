@@ -1,7 +1,6 @@
 import { formatters } from "../format.ts";
 
-const { list, number, unit } = formatters("en-US");
-const seconds = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+const { list, number } = formatters("en-US");
 const percent = { style: "percent", maximumFractionDigits: 0 } as const;
 
 export const inspector = {
@@ -42,22 +41,4 @@ export const inspector = {
   srgb: "sRGB",
   premultiplied: "Premultiplied",
   pickFromScreen: "Pick from Screen",
-  posePreview: "Pose Preview",
-  clearPosePreview: "Clear Pose Preview",
-  clip: "clip",
-  time: "time",
-  animationClipLabel: "Animation Clip",
-  pickClip: "Pick a Clip…",
-  noClips: "No Animation Clips",
-  animationTimeLabel: "Animation time",
-  timeValue: (p: { seconds: number }): string =>
-    unit(p.seconds, "second", { unitDisplay: "long", ...seconds }),
-  timeOfDuration: (p: { time: number; duration: number }): string =>
-    `${number(p.time, seconds)} s / ${number(p.duration, seconds)} s`,
-  poseLoading: "Loading the Clip…",
-  poseWaitingForScene: "Waiting for the Scene…",
-  poseUnsupported: "Pose Preview is unavailable in this App.",
-  poseSceneUnavailable: "The Scene is unavailable.",
-  poseClipFailed: (p: { error: string }): string => `The Clip failed to load: ${p.error}`,
-  poseClipReleased: "The Clip was released.",
 };

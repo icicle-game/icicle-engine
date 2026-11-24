@@ -1677,11 +1677,30 @@ test("when the changed Game throws, the old Edit App runs on and the viewport an
   expect(await editApp()).toMatchObject({ generation: generation + 1 });
 });
 
-describe("the Pose Preview", () => {
+describe("the timeline's Pose Preview", () => {
   const model = "models/dancer.glb";
   const sway = `icicle.animationClip:${model}#animation/Sway`;
   const hop = `icicle.animationClip:${model}#animation/Hop`;
   const shownTime = () => ui.shownTime().textContent();
+  /** The time the ruler shows, a number. */
+  const rulerTime = async () => Number(await ui.timeline().getAttribute("aria-valuenow"));
+  const rulerDisabled = async () => (await ui.timeline().getAttribute("aria-disabled")) === "true";
+  /** The time of the Edit App's preview, as an agent reads it. */
+  const previewTime = async () =>
+    (
+      (await relayCall(editRpc, "animation.preview_state")) as {
+        updates: { preview: { time: number } | null }[];
+      }
+    ).updates[0]?.preview?.time;
+  const showTimeline = () => ui.tab(enUS.timeline.title).click();
+  /**
+   * The dancer's Spine rotation once the Edit App's preview is at `time`: the time shown is the
+   * Editor's input, which the App's pose follows a reply later.
+   */
+  async function poseAt(time: number): Promise<unknown> {
+    await expect.poll(previewTime).toBe(Math.fround(time));
+    return spine();
+  }
   /** The dancer's Spine rotation, as an agent reads it. */
   const spine = async () =>
     (await componentsOf("dancer/Rig/Hips/Spine"))["icicle.Transform"]?.rotation;
@@ -1706,11 +1725,14 @@ describe("the Pose Preview", () => {
     }
   }
 
-  /** Picks Sway in the inspector and sets the timeline to its first lean. */
+  /** Picks Sway in the timeline and steps it to its first lean, half a second in. */
   async function poseSway(): Promise<void> {
+    await showTimeline();
     await ui.clipPicker().selectOption(sway);
-    await expect.poll(() => ui.timeline().isEnabled()).toBe(true);
-    await ui.timeline().fill("0.5");
+    await expect.poll(rulerDisabled).toBe(false);
+    await ui.timeline().focus();
+    for (let i = 0; i < 15; i++) await page.keyboard.press("ArrowRight");
+    await expect.poll(shownTime).toBe("0.50 s / 2.00 s");
     await expect.poll(spine).not.toEqual(rest);
   }
 
@@ -1769,7 +1791,7 @@ describe("the Pose Preview", () => {
     await rm(`${project}/assets/${model}`, { force: true });
   });
 
-  test("an imported character's Clip, picked in the inspector, poses it and its picture at each time set; a rapid drag ends on the last time; the World Hash, Save and Undo are untouched", async () => {
+  test("an imported character's Clip, picked in the timeline, poses it and its picture at each time set; a rapid drag ends on the last time; the World Hash, Save and Undo are untouched", async () => {
     await ui.select("dancer");
     // An edit of the Editor's own before the preview, for Undo to take back.
     const before = await worldHash();
@@ -1784,38 +1806,39 @@ describe("the Pose Preview", () => {
     const atRest = await shot();
     const unsavedBefore = await ui.unsaved();
 
+    await showTimeline();
     await expect
       .poll(() => ui.clipPicker().locator("option").allTextContents())
-      .toEqual([enUS.inspector.pickClip, "animation/Sway", "animation/Hop"]);
-    expect(await ui.timeline().isDisabled()).toBe(true);
+      .toEqual([enUS.timeline.pickClip, "animation/Sway", "animation/Hop"]);
+    expect(await rulerDisabled()).toBe(true);
     await ui.clipPicker().selectOption(sway);
-    await expect.poll(() => ui.timeline().isEnabled()).toBe(true);
+    await expect.poll(rulerDisabled).toBe(false);
     await expect.poll(shownTime).toBe("0.00 s / 2.00 s");
 
-    // The keyboard moves the native slider: Home and End, a tenth of the Clip, a hundredth.
+    // The timeline's keys: End and Home, a frame either way with the arrows, `,` and `.`.
     await ui.timeline().focus();
     await page.keyboard.press("End");
     await expect.poll(shownTime).toBe("2.00 s / 2.00 s");
     await page.keyboard.press("Home");
     await expect.poll(shownTime).toBe("0.00 s / 2.00 s");
-    await page.keyboard.press("PageUp");
+    for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowRight");
     await expect.poll(shownTime).toBe("0.20 s / 2.00 s");
-    const leaning = await spine();
+    const leaning = await poseAt(6 / 30);
     expect(leaning).not.toEqual(rest);
     await expect.poll(shot).not.toBe(atRest);
     const shotLeaning = await shot();
-    await page.keyboard.press("PageUp");
+    await page.keyboard.press(".");
     await page.keyboard.press("ArrowRight");
-    await expect.poll(shownTime).toBe("0.42 s / 2.00 s");
-    expect(await spine()).not.toEqual(leaning);
+    await expect.poll(shownTime).toBe("0.27 s / 2.00 s");
+    expect(await poseAt(8 / 30)).not.toEqual(leaning);
     await expect.poll(shot).not.toBe(shotLeaning);
     await page.keyboard.press("ArrowLeft");
-    await page.keyboard.press("PageDown");
+    await page.keyboard.press(",");
     await expect.poll(shownTime).toBe("0.20 s / 2.00 s");
-    expect(await spine()).toEqual(leaning);
+    expect(await poseAt(6 / 30)).toEqual(leaning);
     await expect.poll(shot).toBe(shotLeaning);
 
-    // A drag across the slider, one move per frame and no waiting on the App.
+    // A drag across the ruler, one move per frame and no waiting on the App.
     const box = await ui.timeline().boundingBox();
     if (!box) throw new Error("The timeline is not shown.");
     const y = box.y + box.height / 2;
@@ -1826,31 +1849,72 @@ describe("the Pose Preview", () => {
       await page.evaluate(() => new Promise(requestAnimationFrame));
     }
     await page.mouse.up();
-    const last = Number(await ui.timeline().inputValue());
+    // The last time dragged to, once the App has it and the ruler shows it.
+    const last = await until(async () => {
+      const time = await previewTime();
+      return time !== undefined && time === (await rulerTime()) ? time : undefined;
+    });
+    // 24/31 of the way along, give or take the 2 px each end.
+    expect(last).toBeCloseTo((24 / 31) * 2, 1);
     await expect.poll(shownTime).toBe(`${last.toFixed(2)} s / 2.00 s`);
     const dragged = await spine();
     // An agent's own preview at the last time gives the same pose.
     await relayCall(editRpc, "animation.preview", { entity: "dancer", clip: sway, time: last });
-    expect(await spine()).toEqual(dragged);
+    await expect.poll(spine).toEqual(dragged);
 
     expect(await worldHash()).toBe(edited);
     expect(await ui.unsaved()).toBe(unsavedBefore);
     await ui.command("Undo").click();
     await expect.poll(worldHash).toBe(before);
-    expect(await spine()).toEqual(dragged);
+    await expect.poll(spine).toEqual(dragged);
     await ui.command("Redo").click();
     await expect.poll(worldHash).toBe(edited);
 
     // Another Clip of the same character.
     await ui.clipPicker().selectOption(hop);
     await expect.poll(shownTime).toMatch(/^0\.00 s \/ /);
-    await page.getByRole("button", { name: enUS.inspector.clearPosePreview, exact: true }).click();
+    await ui
+      .timelinePanel()
+      .getByRole("button", { name: enUS.timeline.clear, exact: true })
+      .click();
     await expect.poll(spine).toEqual(rest);
     await expect.poll(shot).toBe(atRest);
     expect(await ui.clipPicker().inputValue()).toBe("");
   });
 
-  test("the Inspector follows another client's sampling, clearing, Scene replacement and reload", async () => {
+  test("Play moves the pose on from frame to frame until Pause; the World Hash is untouched", async () => {
+    await ui.select("dancer");
+    const hash = await worldHash();
+    await poseSway();
+    const play = ui
+      .timelinePanel()
+      .getByRole("button", { name: enUS.commands.timelinePlayPause, exact: true });
+    await play.click();
+    await expect.poll(() => play.getAttribute("aria-pressed")).toBe("true");
+    const first = await spine();
+    await expect.poll(spine).not.toEqual(first);
+    const second = await spine();
+    await expect.poll(spine).not.toEqual(second);
+
+    await play.click();
+    await expect.poll(() => play.getAttribute("aria-pressed")).toBe("false");
+    // A sample still in flight lands; after it, the pose stays.
+    const paused = await until(async () => {
+      const a = await spine();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return JSON.stringify(a) === JSON.stringify(await spine()) ? a : undefined;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await spine()).toEqual(paused);
+    expect(await worldHash()).toBe(hash);
+    await ui
+      .timelinePanel()
+      .getByRole("button", { name: enUS.timeline.clear, exact: true })
+      .click();
+    await expect.poll(spine).toEqual(rest);
+  });
+
+  test("the timeline follows another client's sampling, clearing, Scene replacement and reload", async () => {
     const scene = `icicle.scene:${model}#scene`;
     const otherModel = "models/second-dancer.glb";
     const otherClip = `icicle.animationClip:${otherModel}#animation/Sway`;
@@ -1866,7 +1930,7 @@ describe("the Pose Preview", () => {
       relayCall(editRpc, "animation.preview", { entity: "dancer", clip, time });
     const expectTime = async (time: number) => {
       await expect.poll(shownTime).toBe(`${time.toFixed(2)} s / 2.00 s`);
-      expect(Number(await ui.timeline().inputValue())).toBe(time);
+      expect(await rulerTime()).toBe(time);
     };
     await sample(sway, 1);
     await expectTime(1);
@@ -1881,7 +1945,7 @@ describe("the Pose Preview", () => {
 
     const expectClear = async () => {
       await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
-      expect(await ui.timeline().isDisabled()).toBe(true);
+      expect(await rulerDisabled()).toBe(true);
       expect(await ui.shownTime().count()).toBe(0);
     };
     await relayCall(editRpc, "animation.clear_preview");
@@ -1909,7 +1973,7 @@ describe("the Pose Preview", () => {
     await expect.poll(spine).toEqual(rest);
   });
 
-  test("a Scene Instance with no Clips says so, and its inspector still edits it", async () => {
+  test("a Scene Instance with no Clips says so in the timeline, and its inspector still edits it", async () => {
     await relayCall(editRpc, "world.spawn_entity", {
       components: {
         "icicle.SceneInstance": { scene: "icicle.scene:models/tri.glb#scene" },
@@ -1922,9 +1986,10 @@ describe("the Pose Preview", () => {
     });
     await expect.poll(() => ui.treeRow("still").count()).toBe(1);
     await ui.select("still");
+    await showTimeline();
     await expect
       .poll(() => ui.clipPicker().locator("option").allTextContents())
-      .toEqual([enUS.inspector.noClips]);
+      .toEqual([enUS.timeline.noClips]);
     expect(await ui.clipPicker().isDisabled()).toBe(true);
     const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
     await x.fill("3");
@@ -1951,7 +2016,7 @@ describe("the Pose Preview", () => {
     }
   });
 
-  test("the preview ends when the Selection changes, another Scene opens, Run starts or the Edit App is rebuilt", async () => {
+  test("the preview ends when the Selection leaves the instance, another Scene opens, Run starts or the Edit App is rebuilt", async () => {
     await ui.select("dancer");
     await poseSway();
     await ui.select("camera");
@@ -1989,8 +2054,8 @@ describe("the Pose Preview", () => {
     await poseSway();
     await ui.command("Run").click();
     await expect.poll(spine).toEqual(rest);
-    // The Play App's inspector has no Pose Preview: it is Edit Mode's.
-    await expect.poll(() => ui.posePreview().count()).toBe(0);
+    // Play's timeline follows the Game read only: picking a Clip is Edit Mode's.
+    await expect.poll(() => ui.clipPicker().count()).toBe(0);
     await ui.command("Stop").click();
     await untilStopped();
     await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
@@ -2003,7 +2068,10 @@ describe("the Pose Preview", () => {
     await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
     // The new build poses too.
     await poseSway();
-    await page.getByRole("button", { name: enUS.inspector.clearPosePreview, exact: true }).click();
+    await ui
+      .timelinePanel()
+      .getByRole("button", { name: enUS.timeline.clear, exact: true })
+      .click();
     await expect.poll(spine).toEqual(rest);
   });
 });

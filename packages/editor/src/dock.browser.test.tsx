@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 const views = Object.fromEntries(
-  (["tree", "viewport", "inspector", "assets", "console"] as const).map((id) => [
+  (["tree", "viewport", "inspector", "assets", "console", "timeline"] as const).map((id) => [
     id,
     () => <p>{id}</p>,
   ]),
@@ -85,7 +85,10 @@ function popOut(json: SerializedDockview, id: PanelId, at: number) {
 test("a layout with popout windows the browser blocks restores their groups into the grid, said once", async () => {
   const first = await setUp();
   const json = popOut(popOut(first.dock.api.toJSON(), "inspector", 100), "tree", 200);
-  const saved = serializeLayout(["viewport", "assets", "tree", "inspector", "console"], json);
+  const saved = serializeLayout(
+    ["viewport", "assets", "tree", "inspector", "console", "timeline"],
+    json,
+  );
   // What window.open gives where the popup blocker stops it.
   vi.spyOn(window, "open").mockReturnValue(null);
 

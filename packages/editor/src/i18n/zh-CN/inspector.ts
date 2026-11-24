@@ -1,8 +1,7 @@
 import type { Messages } from "../en-US/index.ts";
 import { formatters } from "../format.ts";
 
-const { list, number, unit } = formatters("zh-CN");
-const seconds = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+const { list, number } = formatters("zh-CN");
 const percent = { style: "percent", maximumFractionDigits: 0 } as const;
 
 export const inspector: Messages["inspector"] = {
@@ -40,20 +39,4 @@ export const inspector: Messages["inspector"] = {
   srgb: "sRGB",
   premultiplied: "预乘",
   pickFromScreen: "从屏幕取色",
-  posePreview: "姿势预览",
-  clearPosePreview: "清除姿势预览",
-  clip: "片段",
-  time: "时间",
-  animationClipLabel: "动画片段",
-  pickClip: "选择片段…",
-  noClips: "没有动画片段",
-  animationTimeLabel: "动画时间",
-  timeValue: (p) => unit(p.seconds, "second", { unitDisplay: "long", ...seconds }),
-  timeOfDuration: (p) => `${number(p.time, seconds)} 秒 / ${number(p.duration, seconds)} 秒`,
-  poseLoading: "正在加载片段…",
-  poseWaitingForScene: "正在等待场景…",
-  poseUnsupported: "此应用不支持姿势预览。",
-  poseSceneUnavailable: "场景不可用。",
-  poseClipFailed: (p) => `片段加载失败：${p.error}`,
-  poseClipReleased: "片段已被释放。",
 };
