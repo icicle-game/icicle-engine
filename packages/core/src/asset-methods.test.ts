@@ -317,6 +317,9 @@ test("rpc.discover describes the asset methods", async () => {
           "schema": {
             "additionalProperties": false,
             "properties": {
+              "cached": {
+                "const": true,
+              },
               "dependencies": {
                 "items": {
                   "type": "string",

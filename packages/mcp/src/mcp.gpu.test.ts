@@ -37,12 +37,15 @@ test("over MCP, the showcase spawns a probe, renders it, and picks it", async ()
       "icicle.Transform": { translation: [0, 1.76, 3], scale: [0.5, 0.5, 0.5] },
     },
   });
-  // A load takes effect in a Step, and app.step does not wait for it: step until the mesh is there.
+  // A load takes effect in a Step, and app.step does not wait for it: step until the mesh and
+  // the Materials it loads, without which it draws nothing, are there.
+  const material = "icicle.material:models/props.glb#material/Crate";
   const loaded = async () => {
     await call("app.step", { frames: 1 });
-    return (await call("asset.info", { ref: mesh })).state;
+    const states = [mesh, material].map(async (ref) => (await call("asset.info", { ref })).state);
+    return Promise.all(states);
   };
-  await expect.poll(loaded, { timeout: 20_000 }).toBe("ready");
+  await expect.poll(loaded, { timeout: 20_000 }).toEqual(["ready", "ready"]);
   await call("app.step", { frames: 10 });
 
   const shot = await client.callTool({

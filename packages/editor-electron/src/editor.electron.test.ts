@@ -582,6 +582,114 @@ describe("the viewport", () => {
     expect(worldZ).toBeCloseTo(0, 4);
   });
 
+  test("the Gizmo starts on Move; Q, Select, hides it, where a click still picks; W brings it back", async () => {
+    /** The pixels of the x handle's color, red, in a screenshot. */
+    const red = async () => {
+      await relayCall("/__icicle/rpc/edit", "render.screenshot", { path: ".icicle/out/gizmo.png" });
+      const shot = decode(await readFile(`${project}/.icicle/out/gizmo.png`));
+      let count = 0;
+      for (let i = 0; i < shot.width * shot.height; i++) {
+        const [r = 0, g = 0, b = 0] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
+        if (Math.abs(r - 0xff) + Math.abs(g - 0x5a) + Math.abs(b - 0x5f) <= 6) count++;
+      }
+      return count;
+    };
+    expect(await ui.command("Move").pressed()).toBe("true");
+    await ui.select("tile");
+    // Away from the handles, so none shows lighter under the pointer.
+    const box = await canvas().boundingBox();
+    if (!box) throw new Error("The viewport is not shown.");
+    await page.mouse.move(box.x + 2, box.y + box.height - 2);
+    await expect.poll(red).toBeGreaterThan(20);
+
+    await canvas().focus();
+    await page.keyboard.press("q");
+    expect(await ui.command("Select").pressed()).toBe("true");
+    await expect.poll(red).toBe(0);
+    await ui.select("camera");
+    await page.mouse.click(...(await onPage(land(await windowView(), [2, 0, 0]).pixel)));
+    await expect.poll(ui.selection).toBe("tile");
+
+    await page.keyboard.press("w");
+    expect(await ui.command("Move").pressed()).toBe("true");
+    await expect.poll(red).toBeGreaterThan(20);
+  });
+
+  /** The tile's Transform as agents read it through the Relay. */
+  const tileTransform = async () =>
+    (await componentsOf("tile"))["icicle.Transform"] as {
+      translation: number[];
+      rotation: number[];
+      scale: number[];
+    };
+  /** The window pixel `degrees` counterclockwise round `center`, 80 pixels out: on the Gizmo's rings. */
+  const onRing = ([x = 0, y = 0]: number[], degrees: number) => [
+    x + 80 * Math.cos((degrees * Math.PI) / 180),
+    y - 80 * Math.sin((degrees * Math.PI) / 180),
+  ];
+
+  test("on E, dragging the z ring a quarter turn counterclockwise turns the tile a quarter turn about z; one undo takes it back", async () => {
+    await ui.select("tile");
+    await canvas().focus();
+    await page.keyboard.press("e");
+    expect(await ui.command("Rotate").pressed()).toBe("true");
+    const before = await tileTransform();
+    const hash = await worldHash();
+    const center = land(await windowView(), [2, 0, 0]).pixel;
+    await drag(onRing(center, 45), onRing(center, 135));
+
+    await expect.poll(async () => (await tileTransform()).rotation[3]).toBeCloseTo(Math.SQRT1_2, 1);
+    const after = await tileTransform();
+    expect(after).toEqual({ ...before, rotation: after.rotation });
+    const [qx = 0, qy = 0, qz = 0] = after.rotation;
+    expect([qx, qy]).toEqual([0, 0]);
+    expect(qz).toBeCloseTo(Math.SQRT1_2, 1);
+
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
+  test("on R, dragging the x tip a handle's length further doubles scale[0] alone", async () => {
+    await ui.select("tile");
+    await canvas().focus();
+    await page.keyboard.press("r");
+    expect(await ui.command("Scale").pressed()).toBe("true");
+    const before = await tileTransform();
+    const hash = await worldHash();
+    const [x = 0, y = 0] = land(await windowView(), [2, 0, 0]).pixel;
+    await drag([x + 80, y], [x + 160, y]);
+
+    await expect.poll(async () => (await tileTransform()).scale[0]).toBeCloseTo(2, 1);
+    const after = await tileTransform();
+    expect(after).toEqual({ ...before, scale: [after.scale[0], 1, 1] });
+
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
+  test("on W, dragging the xy square moves the tile in that plane alone; one undo takes it back", async () => {
+    await ui.select("tile");
+    await ui.command("Move").click();
+    const before = await tileTransform();
+    const hash = await worldHash();
+    const view = await windowView();
+    const [x = 0, y = 0] = land(view, [2, 0, 0]).pixel;
+    // The square is 16 to 36 pixels right of and above the center.
+    await drag([x + 26, y - 26], [x + 126, y - 76]);
+
+    const meters = hundredPixels(view);
+    await expect
+      .poll(async () => (await tileTransform()).translation[0])
+      .toBeCloseTo(2 + meters, 1);
+    const after = await tileTransform();
+    expect(after).toEqual({ ...before, translation: after.translation });
+    expect(after.translation[1]).toBeCloseTo(meters / 2, 1);
+    expect(after.translation[2]).toBe(0);
+
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
   test("moving the editor camera changes the View it looks through, not the World Hash", async () => {
     const hash = await worldHash();
     const start = await windowView();

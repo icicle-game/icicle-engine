@@ -1,6 +1,7 @@
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef } from "./entity-tree.ts";
+import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
@@ -17,7 +18,7 @@ import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
-import { type GizmoAxes, type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
+import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
 export interface EditorCommand {
@@ -95,7 +96,8 @@ export type CommandId =
   | `view.mode.${ViewMode}`
   | `view.split.${Split}`
   | `view.camera.${Preset}`
-  | `theme.${Theme}`;
+  | `theme.${Theme}`
+  | `gizmo.${GizmoMode}`;
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -113,6 +115,8 @@ export interface CommandContext {
   readonly apps: AppSessions;
   readonly dock: DockControl;
   readonly axes: State<GizmoAxes>;
+  /** What the Gizmo does: a session's choice, never saved. */
+  readonly gizmo: State<GizmoMode>;
   /** What the focused cell of the Edit App's viewport renders. */
   readonly viewMode: State<ViewMode>;
   /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
@@ -221,6 +225,15 @@ export const presetTitles: Readonly<Record<Preset, (msg: Messages) => string>> =
 
 const presetId = (preset: Preset): CommandId => `view.camera.${preset}`;
 
+/** Each Gizmo mode's title, in the order of their buttons and keys. */
+export const gizmoTitles: Readonly<Record<GizmoMode, (msg: Messages) => string>> = {
+  none: (msg) => msg.commands.gizmoNone,
+  translate: (msg) => msg.commands.gizmoTranslate,
+  rotate: (msg) => msg.commands.gizmoRotate,
+  scale: (msg) => msg.commands.gizmoScale,
+};
+export const gizmoModes = Object.keys(gizmoTitles) as GizmoMode[];
+
 /** The viewport header's Camera menu. */
 export const cameraMenu: readonly MenuItemId[] = presets.map(presetId);
 
@@ -256,7 +269,7 @@ export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
  * Session of the App shown.
  */
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
+  const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
@@ -338,6 +351,16 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       const presets = layout.presets.map((p, i) => (i === layout.focused ? preset : p));
       viewportLayout.set({ ...layout, presets });
     },
+  });
+  // Unity's, Unreal's and Godot's keys.
+  const setGizmo = (mode: GizmoMode, i: number): EditorCommand => ({
+    id: `gizmo.${mode}`,
+    title: gizmoTitles[mode],
+    keys: [["Q", "W", "E", "R"][i] as string],
+    scope: ["viewport"],
+    checked: () => gizmo.get() === mode,
+    radio: true,
+    run: () => gizmo.set(mode),
   });
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
@@ -481,6 +504,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
+    ...gizmoModes.map(setGizmo),
     ...viewModes.map(setViewMode),
     ...splits.map(setSplit),
     ...presets.map(setPreset),
