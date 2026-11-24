@@ -12,12 +12,12 @@ type Entities = ReadonlyMap<number, TreeEntity>;
 export interface RenderHiding {
   /** The Entities hidden, each with its descendants. */
   readonly hidden: () => ReadonlySet<EntityRef>;
-  /** The Entity whose subtree alone is shown, if any. */
-  readonly isolated: () => EntityRef | undefined;
+  /** The Entities whose subtrees alone are shown, if any. */
+  readonly isolated: () => ReadonlySet<EntityRef> | undefined;
   /** Hides the Entity and its descendants, or takes its own mark off again. */
   toggle(ref: EntityRef): void;
-  /** Shows the Entity's subtree alone, or with none everything again. */
-  isolate(ref: EntityRef | undefined): void;
+  /** Shows the Entities' subtrees alone, or with none everything again. */
+  isolate(refs: readonly EntityRef[] | undefined): void;
   showAll(): void;
   /** Whether `e` is hidden by its own mark, an ancestor's, the isolation, or not at all. */
   hiddenBy(e: TreeEntity, entities: Entities): "self" | "ancestor" | "isolation" | undefined;
@@ -27,15 +27,15 @@ export interface RenderHiding {
 
 export function renderHiding(): RenderHiding {
   const hidden = state<ReadonlySet<EntityRef>>(new Set());
-  const isolated = state<EntityRef | undefined>(undefined);
+  const isolated = state<ReadonlySet<EntityRef> | undefined>(undefined);
   const hiddenBy: RenderHiding["hiddenBy"] = (e, entities) => {
     if (hidden.get().has(entityRef(e))) return "self";
-    const root = isolated.get();
-    let inRoot = root === undefined;
+    const roots = isolated.get();
+    let inRoot = roots === undefined;
     for (const at of selfAndAncestors(e, entities)) {
       const ref = entityRef(at);
       if (at !== e && hidden.get().has(ref)) return "ancestor";
-      if (ref === root) inRoot = true;
+      if (roots?.has(ref)) inRoot = true;
     }
     return inRoot ? undefined : "isolation";
   };
@@ -47,7 +47,7 @@ export function renderHiding(): RenderHiding {
       if (!next.delete(ref)) next.add(ref);
       hidden.set(next);
     },
-    isolate: isolated.set,
+    isolate: (refs) => isolated.set(refs && new Set(refs)),
     showAll() {
       hidden.set(new Set());
       isolated.set(undefined);

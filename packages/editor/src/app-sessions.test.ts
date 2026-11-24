@@ -252,19 +252,27 @@ test("playing shows a Play App of the Edit World with the Selection carried over
   await sessions.open();
   await expect.poll(() => sessions.session()).toBeDefined();
   const edit = sessions.session();
-  await edit?.inspect.select("crate");
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await edit?.inspect.select(["crate", "lamp"]);
   const before = await host.agent("edit").call("world.hash");
 
   await sessions.play();
   expect(sessions.shown()).toBe("play");
-  await expect.poll(() => sessions.session()?.inspect.selected()?.sceneId).toBe("crate");
+  await expect
+    .poll(() =>
+      sessions
+        .session()
+        ?.inspect.selection()
+        .map((e) => e.sceneId),
+    )
+    .toEqual(["crate", "lamp"]);
   await host.agent("play").call("world.spawn_entity", { components: {}, sceneId: "bullet" });
   await expect.poll(() => names(sessions)).toContain("bullet");
 
   await sessions.stop();
   expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
   expect(sessions.session()).toBe(edit);
-  expect(edit?.inspect.selected()?.sceneId).toBe("crate");
+  expect(edit?.inspect.selection().map((e) => e.sceneId)).toEqual(["crate", "lamp"]);
   expect(await host.agent("edit").call("world.hash")).toEqual(before);
 });
 
@@ -274,17 +282,23 @@ test("after a rebuild the Session follows the new build: the Selection stays on 
   await sessions.open();
   await expect.poll(() => sessions.session()).toBeDefined();
   const first = sessions.session();
-  await first?.inspect.select("crate");
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await first?.inspect.select(["lamp", "crate"]);
 
   await host.agent().call("host.rebuild_app", { appId: "edit" });
   await expect.poll(() => sessions.session()).not.toBe(first);
-  expect(sessions.session()?.inspect.selected()?.sceneId).toBe("crate");
-  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
-  await expect.poll(() => names(sessions)).toContain("lamp");
+  expect(
+    sessions
+      .session()
+      ?.inspect.selection()
+      .map((e) => e.sceneId),
+  ).toEqual(["lamp", "crate"]);
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "post" });
+  await expect.poll(() => names(sessions)).toContain("post");
   // Panels subscribe the new build through its Session.
   const heard: unknown[] = [];
   await sessions.session()?.subscribe("world.changes", (changes) => heard.push(changes));
-  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "post" });
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "pole" });
   await expect.poll(() => heard.length).toBe(1);
 });
 

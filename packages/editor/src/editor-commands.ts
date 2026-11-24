@@ -1,6 +1,7 @@
+import type { WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { type Preset, presets } from "./editor-camera.ts";
-import { entityRef } from "./entity-tree.ts";
+import { entityRef, topmost } from "./entity-tree.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
@@ -279,9 +280,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     const s = apps.edit();
     return apps.shown() === "edit" && s ? renderHidingOf(s.undo) : undefined;
   };
-  const selectedRef = () => {
-    const s = selected();
-    return s && entityRef(s);
+  const selectedRefs = () => apps.session()?.inspect.selection().map(entityRef) ?? [];
+  /** Whether every selected Entity is hidden in the viewport. */
+  const allHidden = () => {
+    const refs = selectedRefs();
+    const hidden = hiding()?.hidden();
+    return refs.length > 0 && hidden !== undefined && refs.every((r) => hidden.has(r));
   };
   const editOnly = (msg: Messages) =>
     apps.shown() === "edit" ? undefined : msg.shell.editModeOnly;
@@ -455,12 +459,20 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.entityDuplicate,
       keys: ["Mod+D"],
       enabled: () => selected() !== undefined,
-      run: shown(async ({ client, inspect, undo }) => {
-        const root = inspect.selected();
-        if (!root) return;
-        const copy = await client.call("world.duplicate", { entity: entityRef(root) });
-        undo.record(copy.inverse);
-        await inspect.select(copy.entity);
+      run: shown(async ({ client, inspect, undo, tree }) => {
+        const copies: number[] = [];
+        const inverses: (readonly WorldOp[])[] = [];
+        try {
+          for (const root of topmost(inspect.selection(), tree.entities())) {
+            const copy = await client.call("world.duplicate", { entity: entityRef(root) });
+            copies.push(copy.entity);
+            inverses.unshift(copy.inverse);
+          }
+        } finally {
+          // The copies made before a failure still go back in one Undo Group.
+          if (inverses.length) undo.record(inverses.flat());
+        }
+        await inspect.select(copies);
       }),
     },
     {
@@ -470,9 +482,10 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       mac: ["Delete", "Backspace"],
       scope: ["tree", "viewport"],
       enabled: () => selected() !== undefined,
-      run: shown(async ({ undo, inspect }) => {
-        const entity = inspect.selected();
-        if (entity) await undo.apply([{ op: "despawn", entity: entityRef(entity) }]);
+      run: shown(async ({ undo, inspect, tree }) => {
+        const roots = topmost(inspect.selection(), tree.entities());
+        if (roots.length)
+          await undo.apply(roots.map((e) => ({ op: "despawn", entity: entityRef(e) })));
       }),
     },
     {
@@ -510,19 +523,15 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     ...presets.map(setPreset),
     {
       id: "view.toggleHidden",
-      title: (msg) => {
-        const s = selectedRef();
-        return msg.commands.viewToggleHidden({
-          hidden: s !== undefined && (hiding()?.hidden().has(s) ?? false),
-        });
-      },
+      title: (msg) => msg.commands.viewToggleHidden({ hidden: allHidden() }),
       keys: ["H"],
       scope: ["tree", "viewport"],
       enabled: () => hiding() !== undefined && selected() !== undefined,
       disabledReason: editOnly,
       run: () => {
-        const s = selectedRef();
-        if (s !== undefined) hiding()?.toggle(s);
+        const h = hiding();
+        const hide = !allHidden();
+        for (const r of selectedRefs()) if (h && h.hidden().has(r) !== hide) h.toggle(r);
       },
     },
     {
@@ -538,7 +547,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       checked: () => hiding()?.isolated() !== undefined,
       run: () => {
         const h = hiding();
-        h?.isolate(h.isolated() === undefined ? selectedRef() : undefined);
+        h?.isolate(h.isolated() === undefined ? selectedRefs() : undefined);
       },
     },
     {
