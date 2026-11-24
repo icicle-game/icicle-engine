@@ -39,6 +39,7 @@ export {
 export type { DebugShape } from "./extract/debug-draw.ts";
 export { Deformer } from "./extract/deform-extract.ts";
 export { ForwardPlus, ForwardPlusPlugin } from "./extract/forward-plus-plugin.ts";
+export type { GridSettings } from "./extract/grid.ts";
 export {
   Deformed,
   MaterialOverrides,

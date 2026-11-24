@@ -127,8 +127,8 @@ test("a Window added with render.add_window gets its own View Override, View, sc
     ["view-override:b", "b", [48, 32]],
   ]);
   expect(info.windows).toEqual([
-    { id: "main", size: [96, 64], enabled: true, presented: false },
-    { id: "b", size: [48, 32], enabled: true, presented: false },
+    { id: "main", size: [96, 64], enabled: true, presented: false, grid: null },
+    { id: "b", size: [48, 32], enabled: true, presented: false, grid: null },
   ]);
 
   let mid = hash();
@@ -180,6 +180,7 @@ test("a Window added with render.add_window gets its own View Override, View, sc
     size: [40, 30],
     enabled: false,
     presented: false,
+    grid: null,
   });
   await expect(client.call("render.pick", { window: "b", x: 1, y: 1 })).rejects.toMatchObject({
     kind: "icicle.bad_state",
@@ -198,7 +199,13 @@ test("a Window without a View Override has no View, so its screenshot says to se
   const info = await client.call("render.view_info", {});
   expect(info.views.map((v) => v.window)).toEqual(["main"]);
   // Without a size it takes the main Window's.
-  expect(info.windows[1]).toEqual({ id: "b", size: [96, 64], enabled: true, presented: false });
+  expect(info.windows[1]).toEqual({
+    id: "b",
+    size: [96, 64],
+    enabled: true,
+    presented: false,
+    grid: null,
+  });
   await expect(shot({ window: "b" })).rejects.toMatchObject({
     kind: "icicle.bad_state",
     hint: expect.stringMatching(/View Override/),
