@@ -182,9 +182,9 @@ test("the viewport header has its tools on the left, after the tab, and its disp
   const box = async (name: string) =>
     (await page.getByRole("button", { name, exact: true }).boundingBox()) ?? { x: 0, width: 0 };
   const tab = await ui.tab(enUS.viewport.title).boundingBox();
-  const focus = await box(enUS.commands.viewFocusSelection);
+  const first = await box(enUS.commands.gizmoNone);
   const stats = await box(enUS.commands.viewStats);
-  expect(focus.x - ((tab?.x ?? 0) + (tab?.width ?? 0))).toBeLessThan(80);
+  expect(first.x - ((tab?.x ?? 0) + (tab?.width ?? 0))).toBeLessThan(80);
   // Two cells side by side: the viewport's right edge is the second cell's.
   const right = await ui.viewportCell(1).boundingBox();
   expect((right?.x ?? 0) + (right?.width ?? 0) - (stats.x + stats.width)).toBeLessThan(60);

@@ -19,15 +19,18 @@ import {
   createEditorCommands,
   filterCommands,
   type Menu,
+  menus,
 } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
+import type { GizmoMode } from "./gizmo.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
-import { conflicts, normalize } from "./keymap.ts";
+import { attachKeymap, conflicts, type KeyOverrides, normalize } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
+import type { Theme } from "./theme/choice.ts";
 import { undoStack } from "./undo-stack.ts";
 import type { ViewMode } from "./viewport.ts";
 
@@ -74,6 +77,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     control: vi.fn(),
     addWindow: vi.fn(),
   };
+  const theme = state<Theme>("dark");
   const ctx: CommandContext = {
     apps,
     dock: {
@@ -84,13 +88,17 @@ async function setUp(more: Partial<CommandContext> = {}) {
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("world"),
+    gizmo: state<GizmoMode>("translate"),
     stats: state(false),
     viewMode: state<ViewMode>("lit"),
     viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state<KeyOverrides>({}),
+    theme: { get: theme.get, choose: vi.fn(async (t: Theme) => theme.set(t)), load: vi.fn() },
     report,
     ...more,
   };
@@ -137,10 +145,6 @@ const reserved = [
   "F2",
   "Shift+F10",
   "ContextMenu",
-  "Q",
-  "W",
-  "E",
-  "R",
 ];
 const textEditing = (mac: boolean) =>
   [
@@ -162,17 +166,28 @@ const textEditing = (mac: boolean) =>
   ].map((k) => normalize(k, mac));
 
 test.each([false, true])("the default chords leave text editing alone (macOS: %s)", async (mac) => {
-  const { commands } = await setUp();
+  const { commands } = await setUp({ mac });
   expect(conflicts(commands.list, mac)).toEqual([]);
   for (const c of commands.list) {
-    const chords = ((mac ? (c.mac ?? c.keys) : c.keys) ?? []).map((k) => normalize(k, mac));
-    for (const chord of chords) {
+    for (const chord of commands.chords(c.id)) {
       expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
       if (c.scope !== "global") continue;
       expect(chord, c.id).toMatch(/^(?:(?:Mod|Ctrl|Alt)\+.*|F(?:[1-9]|1[0-2]))$/);
       expect(textEditing(mac), `${c.id} ${chord}`).not.toContain(chord);
     }
   }
+});
+
+test("a command's chords are the user's where they set them, else its defaults on the platform, following each change", async () => {
+  const keyOverrides = state<KeyOverrides>({ "scene.save": ["Mod+Alt+S"] });
+  const { commands } = await setUp({ keyOverrides });
+  expect(commands.chords("scene.save")).toEqual(["Mod+Alt+S"]);
+  expect(commands.chords("edit.redo")).toEqual(["Mod+Shift+Z", "Mod+Y"]);
+  keyOverrides.set({ "edit.redo": [] });
+  expect(commands.chords("scene.save")).toEqual(["Mod+S"]);
+  expect(commands.chords("edit.redo")).toEqual([]);
+  const mac = await setUp({ mac: true });
+  expect(mac.commands.chords("edit.redo")).toEqual(["Mod+Shift+Z"]);
 });
 
 test("each command's title is the message keyed by its id in camelCase, and each such message has its command", async () => {
@@ -208,6 +223,13 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.camera.top",
       "view.camera.front",
       "view.camera.right",
+      "theme.system",
+      "theme.dark",
+      "theme.light",
+      "gizmo.none",
+      "gizmo.translate",
+      "gizmo.rotate",
+      "gizmo.scale",
     ].sort(),
   );
   // @ts-expect-error: no command has this id.
@@ -380,7 +402,9 @@ test("Duplicate copies the Selection's subtree as one Undo Group and selects the
 });
 
 test("the panel and layout commands work the Dock, the Gizmo axes and the Console", async () => {
-  const { commands, ctx } = await setUp({ console: { entries: () => ["a"], clear: vi.fn() } });
+  const { commands, ctx } = await setUp({
+    console: { entries: () => ["a"], clear: vi.fn(), clearOnPlay: state(true) },
+  });
   commands.execute("view.showPanel.inspector");
   expect(ctx.dock.showPanel).toHaveBeenCalledWith("inspector");
   expect(commands.get("view.localAxes").checked?.()).toBe(false);
@@ -391,6 +415,69 @@ test("the panel and layout commands work the Dock, the Gizmo axes and the Consol
   expect(ctx.console.clear).toHaveBeenCalledOnce();
   commands.execute("palette.open");
   expect(ctx.palette.open).toHaveBeenCalledOnce();
+});
+
+test("the theme commands choose the theme, one checked at a time, from the View menu", async () => {
+  const { commands, ctx } = await setUp();
+  const ids = ["theme.system", "theme.dark", "theme.light"] as const;
+  const checked = () => ids.filter((id) => commands.get(id).checked?.());
+  expect(ids.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
+  expect(ids.map((id) => commands.get(id).keys)).toEqual([undefined, undefined, undefined]);
+  expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...ids]);
+  expect(checked()).toEqual(["theme.dark"]);
+  commands.execute("theme.light");
+  expect(ctx.theme.choose).toHaveBeenLastCalledWith("light");
+  expect(checked()).toEqual(["theme.light"]);
+  commands.execute("theme.system");
+  expect(checked()).toEqual(["theme.system"]);
+});
+
+test("Clear Console on Play toggles whether the Console is cleared as Play starts, and shows checked while on", async () => {
+  const { commands, ctx } = await setUp();
+  const clearOnPlay = commands.get("console.clearOnPlay");
+  expect(clearOnPlay.title(enUS)).toBe("Clear Console on Play");
+  expect(clearOnPlay.checked?.()).toBe(true);
+  commands.execute("console.clearOnPlay");
+  expect(ctx.console.clearOnPlay.get()).toBe(false);
+  expect(clearOnPlay.checked?.()).toBe(false);
+});
+
+test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in Edit and in Play, but not in a text field", async () => {
+  const { commands, ctx, playing } = await setUp();
+  document.body.innerHTML = `
+    <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>
+    <section data-panel="tree"><input id="name" type="text"></section>`;
+  const detach = attachKeymap(document, commands, false, () => "edit");
+  const press = (id: string, key: string) => {
+    const target = document.getElementById(id) as HTMLElement;
+    target.focus();
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key, code: `Key${key}`, bubbles: true, cancelable: true }),
+    );
+  };
+  const ids = ["gizmo.none", "gizmo.translate", "gizmo.rotate", "gizmo.scale"] as const;
+  const checked = () => ids.filter((id) => commands.get(id).checked?.());
+  try {
+    expect(ids.map((id) => commands.get(id).radio)).toEqual([true, true, true, true]);
+    for (const [key, id] of [
+      ["E", "gizmo.rotate"],
+      ["R", "gizmo.scale"],
+      ["Q", "gizmo.none"],
+      ["W", "gizmo.translate"],
+    ] as const) {
+      press("canvas", key.toLowerCase());
+      await vi.waitFor(() => expect(checked()).toEqual([id]));
+    }
+    press("name", "e");
+    await Promise.resolve();
+    expect(ctx.gizmo.get()).toBe("translate");
+    playing("paused");
+    expect(ids.map((id) => commands.get(id).enabled?.() ?? true)).toEqual([true, true, true, true]);
+    commands.execute("gizmo.scale");
+    await vi.waitFor(() => expect(ctx.gizmo.get()).toBe("scale"));
+  } finally {
+    detach();
+  }
 });
 
 test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {

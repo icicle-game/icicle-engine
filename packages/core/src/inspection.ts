@@ -1,7 +1,7 @@
 import type { App } from "./app.ts";
 import { assetMethods } from "./asset-methods.ts";
 import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
-import { pausedOf } from "./driver.ts";
+import { pausedOf, RedrawRequest } from "./driver.ts";
 import {
   type AnyMethod,
   type Connection,
@@ -232,7 +232,11 @@ export function serveInspection(app: App, { readOnly = false, notify }: ServeOpt
     try {
       return await runMethod(m, params, readOnly, () => m.handle(params, app, connection));
     } finally {
-      if (m.effect !== "read") pollSubscriptions(app);
+      if (m.effect !== "read") {
+        pollSubscriptions(app);
+        // A paused App shows the change at the next frame.
+        app.world.resource(RedrawRequest)?.request();
+      }
     }
   });
 }

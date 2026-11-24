@@ -109,6 +109,7 @@ export {
   DriverPlugin,
   drive,
   FramePacing,
+  RedrawRequest,
   stopDriver,
 } from "./driver.ts";
 export {
@@ -192,6 +193,7 @@ export {
   type EntityInfo,
   type EntityRef,
   type ExecutorChoice,
+  type ExpressionState,
   endpointFile,
   type HostApp,
   type HostAppsChanged,
@@ -328,6 +330,7 @@ export {
 export { type TaskWorkerLifeline, taskWorkerDied } from "./task-pool.ts";
 export { serveTaskWorker } from "./task-worker.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
+export { parseDocument, parseToml, TomlSyntaxError, TomlValueError, tomlText } from "./toml.ts";
 export {
   angle2d,
   GlobalTransform,
@@ -340,6 +343,7 @@ export {
   transform2d,
 } from "./transform.ts";
 export {
+  ExpressionPreview,
   Expressions,
   evaluateExpressions,
   LookAt,

@@ -157,6 +157,36 @@ test("a failed reload of a Scene keeps its Scene Instances' subtrees and logs wh
   expect(record?.msg).toMatch(/^Asset "icicle\.scene:crate\.scene\.json" failed to load: .*JSON/);
 });
 
+test("a Scene holding an instance of itself spawns one level, logs why, and stops growing", async () => {
+  const nest = JSON.stringify({
+    format: "icicle.scene@1",
+    components: { "game.Health": 1, "icicle.SceneInstance": 1 },
+    entities: [
+      {
+        id: "Inner",
+        components: {
+          "game.Health": { hp: 1 },
+          "icicle.SceneInstance": { scene: "icicle.scene:nest.scene.json" },
+        },
+      },
+    ],
+  });
+  const app = await crateApp(memoryAssetSource("game.files", { "nest.scene.json": nest }));
+  const scene = app.assets.load("icicle.scene:nest.scene.json");
+  const outer = app.world.spawn([SceneId, "outer"], [SceneInstance, { scene }]);
+  await app.assets.settled();
+  for (let i = 0; i < 4; i++) app.step(0);
+
+  expect(subtree(app, outer)).toEqual([
+    { id: "outer/Inner", health: { hp: 1 }, translation: undefined },
+  ]);
+  const [inner] = childrenOf(app, outer);
+  const records = app.log.read({ level: "error" }).records.map((r) => r.msg);
+  expect(records).toEqual([
+    `Scene Instance ${inner} cannot spawn icicle.scene:nest.scene.json: it is inside an instance of the same Scene.`,
+  ]);
+});
+
 test("the World Hash after a rebuild matches a World that spawned the new content directly", async () => {
   const { app, edit } = await spawnedCrate();
   await edit(editedCrate);

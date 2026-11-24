@@ -7,6 +7,7 @@ import { createInspectionClient } from "./protocol-client.ts";
 import { query, write } from "./query.ts";
 import { Update } from "./schedule.ts";
 import { system } from "./system.ts";
+import { TransformPlugin } from "./transform.ts";
 
 const Health = component("game.Health", 1, { hp: f32 });
 const Poison = component("game.Poison", 1, { dose: f32 });
@@ -113,4 +114,30 @@ test("only a client that can be pushed to subscribes, to a read method with sinc
     kind: "icicle.invalid_params",
     path: "subscription",
   });
+});
+
+test("a subscriber hears of the GlobalTransform a Redraw placed after a write to a Transform", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const inbox: { params: { result: { changed: unknown[] } } }[] = [];
+  const client = createInspectionClient(
+    serveInspection(app, { notify: (message) => inbox.push(JSON.parse(message)) }),
+  );
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+  });
+  app.step(0);
+  await client.call("rpc.subscribe", {
+    method: "world.changes",
+    params: { components: ["icicle.GlobalTransform"] },
+  });
+  await client.call("world.mutate_components", {
+    entity,
+    components: { "icicle.Transform": { translation: [1, 2, 3] } },
+  });
+  expect(inbox).toEqual([]);
+  app.redraw();
+  expect(inbox.map((n) => n.params.result.changed)).toEqual([
+    [{ entity, components: ["icicle.GlobalTransform"] }],
+  ]);
 });

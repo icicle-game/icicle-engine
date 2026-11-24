@@ -1,9 +1,10 @@
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef } from "./entity-tree.ts";
+import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
-import type { KeyScope } from "./keymap.ts";
+import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
 import {
   type PanelId,
   panelIds,
@@ -16,7 +17,8 @@ import {
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
-import { type GizmoAxes, type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
+import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
+import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
 export interface EditorCommand {
@@ -51,6 +53,8 @@ export interface EditorCommands {
   readonly list: readonly EditorCommand[];
   /** Throws for an id no command has. */
   get(id: CommandId): EditorCommand;
+  /** Reactive; the command's chords on the platform, the user's where they set them, the one shown first. */
+  chords(id: CommandId): string[];
   /** Runs the command if it is visible and enabled, reporting what went wrong. */
   execute(id: CommandId): void;
 }
@@ -80,6 +84,7 @@ export const commandIds = [
   "run.step",
   "assets.refresh",
   "console.clear",
+  "console.clearOnPlay",
   "help.toggleDevTools",
   "shell.focusMenuBar",
 ] as const;
@@ -90,7 +95,9 @@ export type CommandId =
   | `view.showPanel.${PanelId}`
   | `view.mode.${ViewMode}`
   | `view.split.${Split}`
-  | `view.camera.${Preset}`;
+  | `view.camera.${Preset}`
+  | `theme.${Theme}`
+  | `gizmo.${GizmoMode}`;
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -108,6 +115,8 @@ export interface CommandContext {
   readonly apps: AppSessions;
   readonly dock: DockControl;
   readonly axes: State<GizmoAxes>;
+  /** What the Gizmo does: a session's choice, never saved. */
+  readonly gizmo: State<GizmoMode>;
   /** What the focused cell of the Edit App's viewport renders. */
   readonly viewMode: State<ViewMode>;
   /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
@@ -116,12 +125,22 @@ export interface CommandContext {
   readonly stats: State<boolean>;
   /** The focused cell of the Edit App's viewport, once set up. */
   readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
-  readonly console: { readonly entries: () => readonly unknown[]; clear(): void };
+  readonly console: {
+    readonly entries: () => readonly unknown[];
+    clear(): void;
+    /** Whether the Console is cleared as Play starts. */
+    readonly clearOnPlay: State<boolean>;
+  };
   readonly palette: { open(): void };
   readonly menuBar: { focus(): void };
+  readonly theme: EditorTheme;
   /** Without it, there is no opening another file or saving to a new one. */
   readonly pickScene?: PickScene | undefined;
   readonly shell?: { toggleDevTools(): void } | undefined;
+  /** Whether chords are macOS's. */
+  readonly mac: boolean;
+  /** The user's chords of the commands they rebound. */
+  readonly keyOverrides: State<KeyOverrides>;
   readonly report: (error: Error) => void;
 }
 
@@ -136,6 +155,12 @@ export interface Menu {
 export type MenuItemId = CommandId | "-";
 
 const showPanelId = (id: PanelId): CommandId => `view.showPanel.${id}`;
+const themeId = (theme: Theme): CommandId => `theme.${theme}`;
+const themeTitles: Readonly<Record<Theme, (msg: Messages) => string>> = {
+  system: (msg) => msg.commands.themeSystem,
+  dark: (msg) => msg.commands.themeDark,
+  light: (msg) => msg.commands.themeLight,
+};
 const splitId = (split: Split): CommandId => `view.split.${split}`;
 const splitTitles: Readonly<Record<Split, (msg: Messages) => string>> = {
   1: (msg) => msg.commands.viewSplit1,
@@ -175,6 +200,8 @@ export const menus: readonly Menu[] = [
       "-",
       "view.maximizePanel",
       "view.resetLayout",
+      "-",
+      ...themes.map(themeId),
     ],
   },
   {
@@ -197,6 +224,15 @@ export const presetTitles: Readonly<Record<Preset, (msg: Messages) => string>> =
 };
 
 const presetId = (preset: Preset): CommandId => `view.camera.${preset}`;
+
+/** Each Gizmo mode's title, in the order of their buttons and keys. */
+export const gizmoTitles: Readonly<Record<GizmoMode, (msg: Messages) => string>> = {
+  none: (msg) => msg.commands.gizmoNone,
+  translate: (msg) => msg.commands.gizmoTranslate,
+  rotate: (msg) => msg.commands.gizmoRotate,
+  scale: (msg) => msg.commands.gizmoScale,
+};
+export const gizmoModes = Object.keys(gizmoTitles) as GizmoMode[];
 
 /** The viewport header's Camera menu. */
 export const cameraMenu: readonly MenuItemId[] = presets.map(presetId);
@@ -233,7 +269,7 @@ export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
  * Session of the App shown.
  */
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
+  const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
@@ -316,6 +352,16 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       viewportLayout.set({ ...layout, presets });
     },
   });
+  // Unity's, Unreal's and Godot's keys.
+  const setGizmo = (mode: GizmoMode, i: number): EditorCommand => ({
+    id: `gizmo.${mode}`,
+    title: gizmoTitles[mode],
+    keys: [["Q", "W", "E", "R"][i] as string],
+    scope: ["viewport"],
+    checked: () => gizmo.get() === mode,
+    radio: true,
+    run: () => gizmo.set(mode),
+  });
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
     title: splitTitles[split],
@@ -325,6 +371,14 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     checked: () => viewportLayout.get().split === split,
     radio: true,
     run: () => viewportLayout.set(splitTo(viewportLayout.get(), split)),
+  });
+
+  const setTheme = (theme: Theme): EditorCommand => ({
+    id: themeId(theme),
+    title: themeTitles[theme],
+    checked: () => ctx.theme.get() === theme,
+    radio: true,
+    run: () => ctx.theme.choose(theme),
   });
 
   const list: EditorCommand[] = [
@@ -450,6 +504,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
+    ...gizmoModes.map(setGizmo),
     ...viewModes.map(setViewMode),
     ...splits.map(setSplit),
     ...presets.map(setPreset),
@@ -516,6 +571,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewResetLayout,
       run: () => dock.resetLayout(),
     },
+    ...themes.map(setTheme),
     {
       id: "run.toggle",
       title: (msg) => msg.commands.runToggle({ playing: play() !== undefined }),
@@ -561,6 +617,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: () => ctx.console.clear(),
     },
     {
+      id: "console.clearOnPlay",
+      title: (msg) => msg.commands.consoleClearOnPlay,
+      checked: () => ctx.console.clearOnPlay.get(),
+      run: () => ctx.console.clearOnPlay.set(!ctx.console.clearOnPlay.get()),
+    },
+    {
       id: "help.toggleDevTools",
       title: (msg) => msg.commands.helpToggleDevTools,
       keys: ["Ctrl+Shift+I"],
@@ -588,6 +650,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   return {
     list,
     get,
+    chords: (id) => chordsOf(get(id), ctx.mac, ctx.keyOverrides.get()),
     execute(id) {
       const c = get(id);
       if (!(c.visible?.() ?? true) || !(c.enabled?.() ?? true)) return;

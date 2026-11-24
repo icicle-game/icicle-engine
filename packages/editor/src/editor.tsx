@@ -24,24 +24,21 @@ import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx
 import { createDock, type Dock } from "./dock.tsx";
 import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
+import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
-import { attachKeymap } from "./keymap.ts";
+import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
+import { editorTheme, type Theme } from "./theme/choice.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
-import {
-  controlViewport,
-  fitWindow,
-  type GizmoAxes,
-  showSelection,
-  viewModeTitles,
-} from "./viewport.ts";
+import { type UserFileStore, userFiles } from "./user-files.ts";
+import { controlViewport, fitWindow, showSelection, viewModeTitles } from "./viewport.ts";
 import { cellIndexes, cellWindow, viewportCells } from "./viewport-cells.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { shownError, viewportState } from "./viewport-state.ts";
@@ -51,13 +48,19 @@ export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
 export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
+export type { Theme } from "./theme/choice.ts";
+export type { UserFileName, UserFileStore } from "./user-files.ts";
 
 export interface EditorOptions {
   readonly connect: Connect;
   /** Where the Dock's Layout is kept. */
   readonly layout: LayoutStore;
+  /** Where the user's own Editor files, kept for every Project, are. */
+  readonly userFiles: UserFileStore;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
+  /** Tells the Shell the theme, so that what it draws natively follows, where it does. */
+  readonly setTheme?: ((theme: Theme) => void) | undefined;
   /** The Shell's developer tools, where the Editor has them. */
   readonly toggleDevTools?: (() => void) | undefined;
   /** Which platform's key chords the Editor takes and shows: ⌘ on macOS, Ctrl elsewhere. */
@@ -194,6 +197,8 @@ export function startEditor(
   {
     connect,
     layout,
+    userFiles: userFileStore,
+    setTheme,
     pickScene,
     toggleDevTools,
     platform = "other",
@@ -210,6 +215,10 @@ export function startEditor(
     problem.set(e.message);
     log.push({ level: "error", source: "editor", message: e.message });
   };
+  const prefs = userFiles(userFileStore, report);
+  const theme = editorTheme(root.ownerDocument, prefs, setTheme);
+  // Read while the page renders, and shown before the Dock lays out.
+  const themeLoaded = theme.load();
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
   const cells = viewportCells(root.ownerDocument);
@@ -220,10 +229,15 @@ export function startEditor(
   /** Whether the viewport panel shows, as far as the Dock is laid out. */
   const viewportShown = () => dock.get()?.viewportShown() ?? true;
   const axes = state<GizmoAxes>("world");
+  const gizmo = state<GizmoMode>("translate");
   const stats = state(false);
   /** The shown App's statistics while they are on. */
   const shownStats = state<ViewportStats | undefined>(undefined);
   const paletteOpen = state(false);
+  const mac = platform === "mac";
+  /** The defaults until keymap.toml is read. */
+  const keyOverrides = state<KeyOverrides>({});
+  void readKeymap(prefs, mac, report).then(keyOverrides.set);
   const commands = createEditorCommands({
     apps,
     // The commands that work the Dock do nothing until it is laid out.
@@ -235,6 +249,7 @@ export function startEditor(
       hasActiveGroup: () => dock.get()?.hasActiveGroup() ?? false,
     },
     axes,
+    gizmo,
     stats,
     viewMode: cells.viewMode,
     viewportLayout: cells.layout,
@@ -244,11 +259,14 @@ export function startEditor(
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
     },
+    theme,
     pickScene,
     shell: toggleDevTools && { toggleDevTools },
+    mac,
+    keyOverrides,
     report,
   });
-  const ui: CommandUi = { commands, mac: platform === "mac" };
+  const ui: CommandUi = { commands, mac };
   attachKeymap(root.ownerDocument, commands, ui.mac, () =>
     apps.shown() === "play" ? "play" : "edit",
   );
@@ -365,6 +383,7 @@ export function startEditor(
         const control = controlViewport(session, canvas, {
           window,
           axes: axes.get,
+          mode: gizmo.get,
           preset,
           viewMode: () => cells.viewModes[i]?.get() ?? "lit",
           carried,
@@ -485,7 +504,7 @@ export function startEditor(
         </CommandButton>
       ),
       console: () => <ConsolePanel log={log} />,
-      consoleActions: () => <ConsoleActions log={log} />,
+      consoleActions: () => <ConsoleActions log={log} ui={ui} />,
     });
     return (
       <div
@@ -593,10 +612,12 @@ export function startEditor(
   // The Dock lays out in the page, so the first canvas is made at the viewport's size.
   flush();
   (async () => {
+    await themeLoaded;
     const created = await createDock(dockHost as HTMLDivElement, owner as Owner, {
       panels,
       store: layout,
       viewport: cells.layout,
+      console: log.prefs,
       report,
     });
     dock.set(created);

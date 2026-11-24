@@ -15,6 +15,8 @@ const same = [
   "viewport.stats.unavailable",
   "viewport.stats.requested",
   "console.count",
+  "console.countCapped",
+  "console.repeated",
   // Text that Intl formats in the catalog's locale, a file name with the brand, and two names.
   "inspector.timeValue",
   "shell.windowTitle",

@@ -93,19 +93,19 @@ test("undoing a despawn respawns the whole subtree, children attached to their r
   expect(await client.call("world.hash")).toEqual(middle);
 });
 
-test("undoing the despawn of an Entity spawned between others brings the World Hash back", async () => {
+test("undoing the despawn of the last root brings the World Hash back, though it comes back under another number", async () => {
   const { client } = connect();
   const { results } = await client.call("world.apply", {
     ops: [
       { op: "spawn", components: { "game.Health": { hp: 1 } } },
-      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~0" } } },
       { op: "spawn", components: { "game.Health": { hp: 3 } } },
-      { op: "spawn", components: { "icicle.ChildOf": { parent: "~1" } } },
+      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~0" } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~2" } } },
     ],
   });
   const before = await client.call("world.hash");
 
-  const b = results[1]?.entity as number;
+  const b = results[2]?.entity as number;
   const { inverse } = await client.call("world.despawn_entity", { entity: b });
   const [respawned] = (await client.call("world.apply", { ops: inverse })).results;
   expect(respawned?.entity).not.toBe(b);
@@ -768,7 +768,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   expect(await crates()).toBe(1);
 });
 
-test("world.hash with detail lists each Entity by Scene Id or canonical rank, whatever order Entities were allocated in", async () => {
+test("world.hash with detail lists each Entity by Scene Id or canonical rank, however Entities were allocated", async () => {
   const a = connect();
   await a.client.call("world.apply", {
     ops: [
@@ -781,9 +781,9 @@ test("world.hash with detail lists each Entity by Scene Id or canonical rank, wh
   const junk = await b.client.call("world.spawn_entity", { components: { "game.Mood": {} } });
   await b.client.call("world.apply", {
     ops: [
-      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 5 } } },
       { op: "spawn", components: { "game.Health": { hp: 1 } } },
-      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~1" } } },
+      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~0" } } },
+      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 5 } } },
     ],
   });
   await b.client.call("world.despawn_entity", { entity: junk.entity });

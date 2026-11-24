@@ -120,6 +120,24 @@ test("spawns and despawns in the Change Feed name the Entity's Scene Id, so an E
   ]);
 });
 
+test("moving an Entity among its siblings shows in the Change Feed as a reorder of ChildOf, unless it stays put", async () => {
+  const { app, client } = await connect();
+  const [a, b] = [app.world.spawn(), app.world.spawn()];
+  const start = await client.call("world.changes", { components: ["icicle.ChildOf"] });
+  app.world.reorder(a);
+  app.world.reorder(a);
+  app.world.reorder(b, a);
+  app.world.reorder(a, b);
+  const { structural } = await client.call("world.changes", {
+    since: start.cursor,
+    components: ["icicle.ChildOf"],
+  });
+  expect(structural).toEqual([
+    { kind: "reorder", entity: a, components: ["icicle.ChildOf"] },
+    { kind: "reorder", entity: a, components: ["icicle.ChildOf"] },
+  ]);
+});
+
 test("a cursor from elsewhere fails with icicle.invalid_params", async () => {
   const { client } = await connect();
   const error = await client.call("world.changes", { since: "nope" }).catch((e: unknown) => e);

@@ -7,6 +7,9 @@
     ".": "./src/index.ts",
     "./protocol-client": "./src/protocol-client.ts"
   },
+  "dependencies": {
+    "smol-toml": "catalog:"
+  },
   "devDependencies": {
     "vitest": "catalog:"
   }

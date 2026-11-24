@@ -5,6 +5,7 @@ import {
   type PickScene,
   setLocale,
   startEditor,
+  type Theme,
   type Viewport,
 } from "@icicle-engine/editor";
 import { connect, openProject, writeProjectFile } from "@icicle-engine/host-browser";
@@ -21,10 +22,18 @@ Object.assign(window, { icicleEditorCalls: calls });
 // The UI's language: `?locale=` (en-XA for the pseudo locale), or else the browser's.
 await setLocale(matchLocale([url.searchParams.get("locale"), ...navigator.languages]));
 // The preload's Shell channel; absent in a plain browser.
-const shell = (window as { icicleShell?: { pickScene: PickScene; toggleDevTools(): void } })
-  .icicleShell;
+const shell = (
+  window as {
+    icicleShell?: {
+      pickScene: PickScene;
+      toggleDevTools(): void;
+      setTheme(theme: Theme): void;
+    };
+  }
+).icicleShell;
 // Kept with the Project, on this machine, like the Editor's other files under `.icicle/`.
 const layoutFile = ".icicle/editor/layout.json";
+const userFile = (name: string) => new URL(`/__icicle/editor/user/${name}`, location.origin);
 viewport = startEditor(document.body, {
   connect: calls ? logCalls(connect, calls) : connect,
   layout: {
@@ -36,8 +45,23 @@ viewport = startEditor(document.body, {
     },
     save: (text) => writeProjectFile(layoutFile, text),
   },
+  // The dev server keeps them in the user's config directory.
+  userFiles: {
+    async load(name) {
+      const response = await fetch(userFile(name), { cache: "no-store" });
+      if (response.status === 404) return undefined;
+      // A file there but not read must not be taken for none, and written over.
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      return response.text();
+    },
+    async save(name, text) {
+      const response = await fetch(userFile(name), { method: "PUT", body: text });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    },
+  },
   pickScene: shell?.pickScene,
   toggleDevTools: shell?.toggleDevTools,
+  setTheme: shell?.setTheme,
   // The editor package reads no `navigator`: the page says which platform it runs on.
   platform: /^Mac/.test(navigator.platform) ? "mac" : "other",
   scene: url.searchParams.get("scene") ?? undefined,

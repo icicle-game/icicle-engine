@@ -116,13 +116,17 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("world"),
+    gizmo: state<"none" | "translate" | "rotate" | "scale">("translate"),
     stats: state(false),
     viewMode: cells.viewMode,
     viewportLayout: cells.layout,
     viewport: cells.control,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
   });
   await commands.get("view.split.2").run();

@@ -90,9 +90,10 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       const game = gameOf(resolve(root));
       return {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
-        // dependencies this one serves.
-        ...(cacheDir === undefined && { cacheDir: join(resolve(root), "node_modules", ".vite") }),
-        server: { headers: isolation },
+        // dependencies this one serves. Not node_modules: a Project without dependencies has none.
+        ...(cacheDir === undefined && { cacheDir: join(resolve(root), ".icicle", "vite") }),
+        // The Import Cache and Editor state change there; no page needs to hear of it.
+        server: { headers: isolation, watch: { ignored: ["**/.icicle/**"] } },
         preview: { headers: isolation },
         optimizeDeps: {
           // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.

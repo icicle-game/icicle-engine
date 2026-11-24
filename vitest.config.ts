@@ -1,6 +1,7 @@
 import solid from "@solidjs/vite-plugin";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
+import type { BrowserCommand } from "vitest/node";
 import { runPhysicsPage } from "./test/physics-commands.ts";
 import { runProjectPage } from "./test/project-commands.ts";
 import {
@@ -29,6 +30,10 @@ const webgpuFlags = [
     ? ["--use-angle=swiftshader", "--use-vulkan=swiftshader"]
     : ["--use-angle=vulkan", "--disable-gpu-rasterization"]),
 ];
+
+/** Emulates the OS's preferred color scheme for the page; null puts the real one back. */
+const emulateColorScheme: BrowserCommand<["light" | "dark" | null]> = ({ page }, colorScheme) =>
+  page.emulateMedia({ colorScheme });
 
 const config: ViteUserConfig = defineConfig({
   test: {
@@ -121,6 +126,7 @@ const config: ViteUserConfig = defineConfig({
               runProjectPage,
               driveShowcaseDev,
               runShowcaseBuild,
+              emulateColorScheme,
             },
           },
         },
@@ -130,6 +136,7 @@ const config: ViteUserConfig = defineConfig({
           name: "electron",
           environment: "node",
           include: ["packages/*/src/**/*.electron.test.ts"],
+          setupFiles: ["packages/editor-electron/src/test/user-config.ts"],
           // Each file opens test/editor-project in an Editor, and they write the same files there.
           fileParallelism: false,
           // Starting Electron and its first App Worker takes seconds on a cold machine.

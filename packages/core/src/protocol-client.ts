@@ -204,6 +204,23 @@ export interface InspectionMethods {
       }[];
     };
   };
+  "vrm.preview_expressions": {
+    /**
+     * In Edit Mode, a VRM root that is a ready Scene Instance, and the whole Expression layer of
+     * its pose preview: Expressions left out weigh 0; an empty list ends the layer.
+     */
+    params: { entity: EntityRef; weights: readonly { name: string; weight: number }[] };
+    result: ExpressionState;
+  };
+  /**
+   * A VRM root's Expressions. Without `since`, or with a cursor of another state, `updates` holds
+   * the current one; otherwise it is empty. Null when the Entity is gone, not a VRM root, or its
+   * VRM is not ready.
+   */
+  "vrm.expression_state": {
+    params: { entity: EntityRef; since?: string | undefined };
+    result: { cursor: string; updates: (ExpressionState | null)[] };
+  };
   "registry.schema": {
     params: Record<never, never>;
     /** JSON Schemas by registered name, with engine metadata under `x-icicle`. */
@@ -259,6 +276,8 @@ export interface InspectionMethods {
       subAssets?: string[] | undefined;
       /** What the import lost or approximated. */
       warnings?: string[] | undefined;
+      /** Whether its data came from the Import Cache instead of an import. */
+      cached?: true | undefined;
       /** What its Asset Kind shows of a ready Asset's data, such as an Animation Clip's duration and Channels. */
       details?: JsonValue | undefined;
     };
@@ -393,6 +412,30 @@ export interface InspectionMethods {
  * Entity that `ops[k]` of the same batch spawned.
  */
 export type EntityRef = number | string;
+
+/** What `vrm.expression_state` reads of a VRM root. */
+export interface ExpressionState {
+  readonly entity: number;
+  /** The canonical reference of its `icicle.vrm` Asset. */
+  readonly vrm: string;
+  /** Whether `input` is the Edit Mode Expression preview's. */
+  readonly preview: boolean;
+  /** In the Asset's order, which is the order of `icicle.vrm.Expressions.weights`. */
+  readonly expressions: readonly {
+    readonly name: string;
+    readonly isBinary: boolean;
+    readonly overrideMouth: "none" | "block" | "blend";
+    readonly overrideBlink: "none" | "block" | "blend";
+    readonly overrideLookAt: "none" | "block" | "blend";
+    /**
+     * Clamped to [0, 1]: in Edit Mode, the preview's Expression layer, or 0 without one; in Play
+     * Mode, `icicle.vrm.Expressions.weights`.
+     */
+    readonly input: number;
+    /** After isBinary and the overrides, as Expressions are evaluated. */
+    readonly effective: number;
+  }[];
+}
 
 /** What `animation.preview_state` reads. */
 export interface PosePreviewState {
@@ -540,7 +583,7 @@ export type AppliedOne = EntityInfo & Omit<Applied, "results">;
 export interface Changes {
   readonly cursor: string;
   readonly structural: readonly {
-    readonly kind: "spawn" | "despawn" | "insert" | "remove";
+    readonly kind: "spawn" | "despawn" | "insert" | "remove" | "reorder";
     readonly entity: number;
     /** On a spawn or despawn, the Entity's Scene Id when it has one. */
     readonly sceneId?: string | undefined;

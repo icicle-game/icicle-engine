@@ -26,6 +26,10 @@ _Avoid_: Frame number（那是 Time 的 frame）, Tick
 决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
 
+**Redraw**:
+暂停的 App 不 Step、只按 Edit Mode 的规则运行派生、Extract 与渲染的一次运行，把渲染侧状态和 World 的当前样子画上屏；不推进时间和帧号，不轮转 Message。由 Driver 在每个非读取的 Inspection 调用之后的下一帧做。
+_Avoid_: Re-render, Refresh, Repaint
+
 **Frame Pacing**:
 实时 Driver 在 GPU 还有 2 帧没做完时，让这一帧不 Step 的节流。只作用于实时 Driver。
 _Avoid_: Throttle, Frame limiter
@@ -153,7 +157,7 @@ _Avoid_: Event, Signal
 _Avoid_: Hook, Observer, Trigger
 
 **Hierarchy**:
-由 ChildOf Component 和它的反向 Children 索引构成的父子关系；销毁父 Entity 时连同其后代一起销毁。
+由 ChildOf Component 和它的反向 Children 索引构成的父子关系，带层级顺序：每个父的子 Entity 有同级顺序，根 Entity 有根顺序；顺序属于状态，进 Scene 和 World Hash。销毁父 Entity 时连同其后代一起销毁。
 _Avoid_: Scene graph, Parenting, Tree
 
 **System**:
@@ -209,7 +213,7 @@ _Avoid_: Schedule graph, Schedule dump, Plan
 _Avoid_: Trace（Trace 指空间查询）, Timeline, Flame graph
 
 **World Hash**:
-对 World 中属于状态的部分所做的规范化 hash；只取决于内容，与 Entity 的编号和分配历史无关，也不包含派生数据。
+对 World 中属于状态的部分所做的规范化 hash；只取决于内容（包括层级顺序），与 Entity 的编号和分配历史无关，也不包含派生数据。
 _Avoid_: Checksum, State hash, Snapshot hash
 
 ### 游戏内容
@@ -284,6 +288,10 @@ _Avoid_: Visibility（那是状态）, Solo/Isolate（那是 Editor 对它的一
 调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
 _Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
 
+**Ground Grid**:
+按 Window 设置、画在某个世界平面上的参考网格，属于渲染侧状态，不属于 World。
+_Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw
+
 ### 编辑器
 
 **Editor**:
@@ -297,6 +305,10 @@ _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 **Project Manifest**:
 Project 根目录下的清单文件，声明 Game 模块、资产根目录、起始 Scene 和项目级设置。
 _Avoid_: Config, Project settings file, package.json
+
+**Bundled Engine**:
+Editor 随附的那份引擎包源码；Editor 打开的 Project 里对 `@icicle-engine/*` 的 import 总是解析到它，与 Project 自己的依赖无关。
+_Avoid_: Runtime, SDK, Embedded engine
 
 **Edit Mode**:
 App 的一种构建方式：不运行 Simulation System，Step 也不推进时间，所以 World 只会被 Inspection Method 改变；用来编辑 World。
@@ -569,7 +581,7 @@ _Avoid_: Animated node, Binding, Bone target
 _Avoid_: Animator, Animation controller, Mixer, State machine
 
 **Pose Preview**:
-Edit Mode 里把一个 Animation Clip 在某一秒的采样姿态写进所选 Scene Instance 派生子树的 Transform 和 MorphWeights；每个 App 至多一个，结束时还原它写过、之后没有被改写的字段项，不经过 Animation Player。
+Edit Mode 里写进所选 Scene Instance 派生子树的临时姿态，分两层：Animation Clip 在某一秒的采样，以及 VRM Expression 的预览权重。每个 App 至多一个；结束时还原它写过、之后没有被改写的字段项；不经过 Animation Player，也不进 Scene 和 Undo。
 _Avoid_: Scrubbing, Preview mode, Animation preview player
 
 **Pose Modifier**:

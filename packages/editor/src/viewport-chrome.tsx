@@ -25,8 +25,12 @@ import {
   Crosshair,
   Gauge,
   LayoutGrid,
+  MousePointer2,
+  Move,
   Pause,
   Play,
+  Rotate3d,
+  Scaling,
   Square,
   X,
 } from "./theme/icons.ts";
@@ -109,7 +113,7 @@ function StatsView(props: { stats: ViewportStats }): JSX.Element {
   };
   // Not a live region: it changes twice a second.
   return (
-    <dl class="icicle-viewport-stats" aria-label={m().viewport.stats.title}>
+    <dl class="icicle-viewport-stats" data-on-scene aria-label={m().viewport.stats.title}>
       <dt>{m().viewport.stats.fps}</dt>
       <dd>
         <Show when={props.stats.fps !== undefined} fallback={m().viewport.stats.unavailable}>
@@ -153,7 +157,7 @@ export function ViewportOverlay(props: {
       <Switch>
         <Match when={props.state.kind === "play" && props.state}>
           {(play) => (
-            <span role="status" class="icicle-mode-badge">
+            <span role="status" class="icicle-mode-badge" data-on-scene>
               {play().status === "paused" ? <Pause /> : <Play />}
               {play().status === "paused" ? m().viewport.paused : m().viewport.playing}
             </span>
@@ -303,6 +307,18 @@ function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
 export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
   return (
     <>
+      <CommandButton ui={props.ui} id="gizmo.none">
+        <MousePointer2 />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="gizmo.translate">
+        <Move />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="gizmo.rotate">
+        <Rotate3d />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="gizmo.scale">
+        <Scaling />
+      </CommandButton>
       <CommandButton ui={props.ui} id="view.localAxes">
         <Axis3d />
       </CommandButton>
