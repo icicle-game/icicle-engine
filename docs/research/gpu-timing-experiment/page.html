@@ -1,0 +1,19 @@
+<!doctype html>
+<html><body>
+<canvas id="c" width="640" height="360"></canvas>
+<script type="module">
+import { probe } from "./probe.js";
+window.__run = async () => {
+  const main = await probe(navigator.gpu, "page main thread").catch((e) => ({ error: String(e) }));
+  const worker = new Worker("./worker.js", { type: "module" });
+  const off = document.getElementById("c").transferControlToOffscreen();
+  const w = await new Promise((res) => {
+    worker.onmessage = (e) => res(e.data);
+    worker.onerror = (e) => res({ error: String(e.message) });
+    worker.postMessage({ canvas: off }, [off]);
+  });
+  return { main, worker: w, ua: navigator.userAgent };
+};
+window.__ready = true;
+</script>
+</body></html>
