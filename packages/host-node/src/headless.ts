@@ -34,6 +34,7 @@ import {
   saveScene,
   sceneText,
   serveInspection,
+  startScenePath,
   Time,
   type WorldDifference,
   worldDetail,
@@ -255,7 +256,8 @@ export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> 
           () => undefined,
         )
       : undefined;
-  const start = manifest.startScene && join(root, manifest.startScene);
+  const startPath = startScenePath(manifest);
+  const start = startPath && join(root, startPath);
   const asset = start && relative(join(root, manifest.assets), start).split(sep).join("/");
   const bakedStart = asset && baked && Object.hasOwn(baked, asset) && baked[asset];
   const scene = inputs.scene ?? (bakedStart ? join(bakedDir, bakedStart) : start);

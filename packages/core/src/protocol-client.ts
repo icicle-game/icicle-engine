@@ -916,15 +916,21 @@ export interface HostAppsChanged {
 
 /** `project.iproject` in the Project root; its paths are relative to that root. */
 export interface ProjectManifest {
-  readonly format: "icicle.project@1";
+  readonly format: "icicle.project@2";
   /** The Game module: its default export is the Game's Plugin. */
   readonly game: string;
   /** The asset root, which Asset Paths are relative to. */
   readonly assets: string;
-  /** The Scene the Project opens with. */
+  /** An `icicle.scene:` reference to the `.iscene` file the Project opens with. */
   readonly startScene?: string;
   /** Project-wide settings, such as import defaults. */
   readonly settings?: JsonObject;
+}
+
+/** The Project path of the manifest's start Scene, for `scene.load` and `host.create_app`. */
+export function startScenePath(manifest: ProjectManifest): string | undefined {
+  const ref = manifest.startScene;
+  return ref && `${manifest.assets}/${ref.slice("icicle.scene:".length)}`;
 }
 
 /** The Endpoint File's path in the Project root. */

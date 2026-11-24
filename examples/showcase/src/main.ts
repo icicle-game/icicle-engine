@@ -1,4 +1,4 @@
-import { createInspectionClient } from "@icicle-engine/core/protocol-client";
+import { createInspectionClient, startScenePath } from "@icicle-engine/core/protocol-client";
 import { connect, openProject } from "@icicle-engine/host-browser";
 
 const status = document.querySelector<HTMLParagraphElement>("#status");
@@ -9,13 +9,13 @@ const show = (text: string) => {
 
 // Hosts the Project and runs its Game on the start Scene; agents reach it through the Relay.
 try {
-  const { startScene } = await openProject({
+  const manifest = await openProject({
     canvas: (_, window) => (window === "main" ? canvas : undefined),
   });
   await createInspectionClient(connect()).call("host.create_app", {
     appId: "main",
     mode: "play",
-    scene: startScene,
+    scene: startScenePath(manifest),
   });
   // A status line from the App itself, which a production build, with no Relay, still has.
   const app = createInspectionClient(connect("main"));

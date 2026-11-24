@@ -123,7 +123,7 @@ test("the Relay routes a request to the App named in the path, or else the lates
 });
 
 /** The Project Manifest of a Project whose Game is `src/game.ts`. */
-const manifest = 'format = "icicle.project@1"\ngame = "src/game.ts"\nassets = "assets"\n';
+const manifest = 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n';
 
 test("with no App open, a request without appId goes to the page that hosts the Project", async () => {
   expect((await rpc("/__icicle/rpc")).status).toBe(404);

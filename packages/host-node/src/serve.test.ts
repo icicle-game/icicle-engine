@@ -226,7 +226,7 @@ async function project(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "icicle-serve-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "game.js"), 'export default { name: "game", build() {} };\n');
-  const manifest = 'format = "icicle.project@1"\ngame = "game.js"\nassets = "assets"\n';
+  const manifest = 'format = "icicle.project@2"\ngame = "game.js"\nassets = "assets"\n';
   await writeFile(join(root, "project.iproject"), manifest);
   return root;
 }
