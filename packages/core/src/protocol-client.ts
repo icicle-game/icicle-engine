@@ -473,7 +473,10 @@ type OpParams<K extends WorldOp["op"]> = Omit<Extract<WorldOp, { op: K }>, "op">
 export interface Applied {
   /** By op: the Entity it wrote to, or null for a Resource. */
   readonly results: readonly (EntityInfo | null)[];
-  /** Ops that undo the batch, each expecting the values the batch left. */
+  /**
+   * Ops that undo the batch, each expecting the values the batch left. An Entity they spawn again
+   * is named by its `~k` in the ops after, so an inverse's own inverse undoes it again.
+   */
   readonly inverse: readonly WorldOp[];
   /** The Change Feed cursor right after the batch. */
   readonly cursor: string;

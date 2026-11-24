@@ -155,6 +155,54 @@ test("inverses of insert, mutate and remove restore old values and drop Required
   expect(await read()).toMatchObject({ "game.Mood": { mood: "angry" } });
 });
 
+test("undo and redo of a batch round-trip any number of times, Entities with or without Scene Ids", async () => {
+  const { client } = connect();
+  await client.call("world.spawn_entity", { sceneId: "level", components: {} });
+  const empty = await client.call("world.hash");
+  let { inverse } = await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "level" } } },
+      { op: "spawn", sceneId: "lid", components: { "icicle.ChildOf": { parent: "~0" } } },
+      {
+        op: "spawn",
+        components: { "icicle.ChildOf": { parent: "~1" }, "game.Target": { of: "~0" } },
+      },
+      { op: "insert", entity: "~0", components: { "game.Target": { of: "~2" } } },
+    ],
+  });
+  const full = await client.call("world.hash");
+
+  for (let round = 0; round < 3; round++) {
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(empty);
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(full);
+  }
+});
+
+test("undoing a despawn whose subtree points at Entities further down it round-trips any number of times", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "crate", components: {} },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~1" } } },
+      { op: "insert", entity: "~0", components: { "game.Target": { of: "~2" } } },
+      { op: "insert", entity: "~1", components: { "game.Target": { of: "~2" } } },
+    ],
+  });
+  const full = await client.call("world.hash");
+
+  let { inverse } = await client.call("world.despawn_entity", { entity: "crate" });
+  const empty = await client.call("world.hash");
+  for (let round = 0; round < 3; round++) {
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(full);
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(empty);
+  }
+});
+
 test("an op whose expect does not hold fails with icicle.conflict and the whole batch leaves no trace", async () => {
   const { client } = connect();
   const { entity, inverse } = await client.call("world.spawn_entity", {
@@ -535,6 +583,32 @@ test("world.duplicate copies the subtree beside it, Entity fields within it poin
 
   await client.call("world.apply", { ops: copy.inverse });
   expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("undo and redo of world.duplicate round-trip any number of times, copies with or without Scene Ids", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "crate", components: {} },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } } },
+      { op: "spawn", sceneId: "lid", components: { "icicle.ChildOf": { parent: "~1" } } },
+      {
+        op: "spawn",
+        components: { "icicle.ChildOf": { parent: "~2" }, "game.Target": { of: "~1" } },
+      },
+      { op: "insert", entity: "~1", components: { "game.Target": { of: "~3" } } },
+    ],
+  });
+  const before = await client.call("world.hash");
+
+  let { inverse } = await client.call("world.duplicate", { entity: "crate" });
+  const copied = await client.call("world.hash");
+  for (let round = 0; round < 3; round++) {
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(before);
+    ({ inverse } = await client.call("world.apply", { ops: inverse }));
+    expect(await client.call("world.hash")).toEqual(copied);
+  }
 });
 
 test("world.duplicate of a Scene Instance copies only the instance, which spawns its own subtree", async () => {

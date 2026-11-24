@@ -226,6 +226,26 @@ function applyOps(
   };
   /** How an inverse refers to an Entity: by Scene Id when it has one. */
   const ref = (e: Entity): EntityRef => sceneIdOf(w, e) ?? e;
+  /** Where the inverse spawns again each Entity the batch despawned; filled as the inverse is put together. */
+  const respawns = new Map<Entity, number>();
+  /**
+   * Builds an op's inverse now, naming Entities as `ref` does now, and again as the inverse is put
+   * together: an Entity a later op despawned is then named `~k` after its spawn in the inverse, as
+   * its number changes each time the inverse spawns it.
+   */
+  const deferred = (build: (to: (e: Entity) => EntityRef) => WorldOp[]): (() => WorldOp[]) => {
+    const names = new Map<Entity, EntityRef>();
+    build((e) => {
+      const name = ref(e);
+      names.set(e, name);
+      return name;
+    });
+    return () =>
+      build((e) => {
+        const k = respawns.get(e);
+        return k === undefined ? (names.get(e) ?? e) : `~${k}`;
+      });
+  };
 
   /** Checks the JSON of one value and returns the value to write. */
   const decode = (c: Valued, json: JsonValue, path: string): unknown => {
@@ -284,7 +304,10 @@ function applyOps(
     }
   };
   /** The JSON of every restorable Component of a snapshot. */
-  const encodeState = (values: Map<AnyComponent, unknown>, to = ref): Record<string, JsonValue> => {
+  const encodeState = (
+    values: Map<AnyComponent, unknown>,
+    to: (e: Entity) => EntityRef,
+  ): Record<string, JsonValue> => {
     const out: Record<string, JsonValue> = {};
     for (const [c, v] of values) if (restorable(c)) out[c.id] = encode(w, c, v, to);
     return out;
@@ -304,8 +327,11 @@ function applyOps(
         }
         const e = w.spawn(...(inits as never[]));
         spawned[i] = e;
-        const after = encodeState(snapshot(w, e));
-        return [describe(w, e), () => [{ op: "despawn", entity: ref(e), expect: after }]];
+        const after = snapshot(w, e);
+        const inverse = deferred((to) => [
+          { op: "despawn", entity: to(e), expect: encodeState(after, to) },
+        ]);
+        return [describe(w, e), inverse];
       }
       case "despawn": {
         const e = target(op.entity, join(path, "entity"));
@@ -318,13 +344,33 @@ function applyOps(
         }
         const values = doomed.map((d) => snapshot(w, d));
         const info = describe(w, e);
+        // A field pointing at an Entity respawned later goes in after every spawn.
+        const spawns = deferred((to) => {
+          const ops: WorldOp[] = [];
+          const inserts: WorldOp[] = [];
+          for (const [n, v] of values.entries()) {
+            const components: Record<string, JsonValue> = {};
+            const ahead: Record<string, JsonValue> = {};
+            for (const [c, value] of v) {
+              if (!restorable(c)) continue;
+              let later = false;
+              const json = encode(w, c, value, (x) => {
+                if (doomed.indexOf(x) >= n) later = true;
+                return to(x);
+              });
+              (later ? ahead : components)[c.id] = json;
+            }
+            ops.push({ op: "spawn", components });
+            if (Object.keys(ahead).length > 0) {
+              inserts.push({ op: "insert", entity: to(doomed[n] as Entity), components: ahead });
+            }
+          }
+          return [...ops, ...inserts];
+        });
         w.despawn(e);
         const inverse: Inverse = (base) => {
-          const respawned = (x: Entity): EntityRef => {
-            const d = doomed.indexOf(x);
-            return d < 0 ? ref(x) : `~${base + d}`;
-          };
-          return values.map((v) => ({ op: "spawn", components: encodeState(v, respawned) }));
+          for (const [n, d] of doomed.entries()) respawns.set(d, base + n);
+          return spawns();
         };
         return [info, inverse];
       }
@@ -372,9 +418,16 @@ function applyOps(
           );
         }
         w.insertResource(r as never, decode(r, op.value, join(path, "value")) as never);
-        const now = encode(w, r, w.resource(r as never), ref);
-        const value = encode(w, r, was, ref);
-        return [null, () => [{ op: "set_resource", resource: r.id, value, expect: now }]];
+        const is = w.resource(r as never);
+        const inverse = deferred((to) => [
+          {
+            op: "set_resource",
+            resource: r.id,
+            value: encode(w, r, was, to),
+            expect: encode(w, r, is, to),
+          },
+        ]);
+        return [null, inverse];
       }
     }
     throw new Error(`Unknown op "${(op as WorldOp).op}".`);
@@ -387,32 +440,45 @@ function applyOps(
     const before = snapshot(w, e);
     write();
     const after = snapshot(w, e);
-    const now = (c: AnyComponent) => (after.has(c) ? encode(w, c, after.get(c), ref) : null);
     const gained = [...after.keys()].filter((c) => !before.has(c));
-    const restored: Record<string, JsonValue> = {};
-    const expect: Record<string, JsonValue> = {};
-    for (const c of gained) if (restorable(c)) expect[c.id] = now(c);
-    for (const [c, old] of before) {
-      const was = encode(w, c, old, ref);
-      if (!restorable(c) || JSON.stringify(was) === JSON.stringify(now(c))) continue;
-      restored[c.id] = was;
-      expect[c.id] = now(c);
-    }
-    const entity = ref(e);
-    const ops: WorldOp[] = [];
-    if (gained.length > 0) {
-      ops.push({ op: "remove", entity, components: gained.map((c) => c.id), expect });
-    }
-    if (Object.keys(restored).length > 0) {
-      ops.push({ op: "insert", entity, components: restored, ...(ops.length === 0 && { expect }) });
-    }
-    return [describe(w, e), () => ops];
+    const inverse = deferred((to) => {
+      const now = (c: AnyComponent) => (after.has(c) ? encode(w, c, after.get(c), to) : null);
+      const restored: Record<string, JsonValue> = {};
+      const expect: Record<string, JsonValue> = {};
+      for (const c of gained) if (restorable(c)) expect[c.id] = now(c);
+      for (const [c, old] of before) {
+        const was = encode(w, c, old, to);
+        if (!restorable(c) || JSON.stringify(was) === JSON.stringify(now(c))) continue;
+        restored[c.id] = was;
+        expect[c.id] = now(c);
+      }
+      const entity = to(e);
+      const ops: WorldOp[] = [];
+      if (gained.length > 0) {
+        ops.push({ op: "remove", entity, components: gained.map((c) => c.id), expect });
+      }
+      if (Object.keys(restored).length > 0) {
+        ops.push({
+          op: "insert",
+          entity,
+          components: restored,
+          ...(ops.length === 0 && { expect }),
+        });
+      }
+      return ops;
+    });
+    return [describe(w, e), inverse];
   };
 
   // Writes between Steps count as one System run, so change detection sees them.
   w.tick = (w.tick + 1) >>> 0;
   const results: (EntityInfo | null)[] = [];
   const inverses: Inverse[] = [];
+  const undo = (): WorldOp[] => {
+    const inverse: WorldOp[] = [];
+    for (const of of inverses.reverse()) inverse.push(...of(inverse.length));
+    return inverse;
+  };
   try {
     ops.forEach((op, i) => {
       const [result, inverse] = applyOne(op, i);
@@ -421,12 +487,10 @@ function applyOps(
     });
   } catch (e) {
     // Undo the ops that went in, so a failed batch leaves the World as it was.
-    for (const inverse of inverses.reverse()) applyOps(w, inverse(0), () => "");
+    applyOps(w, undo(), () => "");
     throw e;
   }
-  const inverse: WorldOp[] = [];
-  for (const of of inverses.reverse()) inverse.push(...of(inverse.length));
-  return { results, inverse };
+  return { results, inverse: undo() };
 }
 
 /** An Entity number or a Scene Id, as Inspection Method params take Entities. */
