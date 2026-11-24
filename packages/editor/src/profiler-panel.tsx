@@ -70,14 +70,15 @@ function FrameHistory(props: { profiler: Profiler }): JSX.Element {
   const p = props.profiler;
   let box!: HTMLDivElement;
   let canvas!: HTMLCanvasElement;
-  /** The page's window, once the history is in it. */
-  let win: (Window & typeof globalThis) | null = null;
+  /** The window the history is in now: the Editor's, or a popout's. */
+  const win = () => (canvas.isConnected ? canvas.ownerDocument.defaultView : null);
   const [width, setWidth] = createSignal(0);
   const [theme, setTheme] = createSignal(0);
   const [tooltip, setTooltip] = createSignal<string>();
   /** The frames drawn last. */
   let shown = { start: 0, end: 0 };
-  let pending = 0;
+  /** Cancels the draw asked for and not yet made. */
+  let cancelDraw: (() => void) | undefined;
 
   const draw = (d: {
     frames: readonly ProfiledFrame[];
@@ -88,13 +89,14 @@ function FrameHistory(props: { profiler: Profiler }): JSX.Element {
   }) => {
     const ctx = canvas.getContext("2d");
     // A hidden panel's canvas is out of the page: it draws once back, at its size then.
-    if (!win || !ctx || !canvas.isConnected || d.width === 0) return;
-    const ratio = win.devicePixelRatio || 1;
+    const view = win();
+    if (!view || !ctx || d.width === 0) return;
+    const ratio = view.devicePixelRatio || 1;
     canvas.width = Math.round(d.width * ratio);
     canvas.height = HEIGHT * ratio;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, d.width, HEIGHT);
-    const style = win.getComputedStyle(canvas);
+    const style = view.getComputedStyle(canvas);
     const token = (name: string) => style.getPropertyValue(`--${name}`).trim();
     const selected = d.frames.findIndex((f) => f.step === d.selected);
     shown = historyWindow({
@@ -159,23 +161,24 @@ function FrameHistory(props: { profiler: Profiler }): JSX.Element {
       ] as const,
     }),
     (d) => {
-      win?.cancelAnimationFrame(pending);
-      pending = win?.requestAnimationFrame(() => draw(d)) ?? 0;
+      cancelDraw?.();
+      const view = win();
+      const frame = view?.requestAnimationFrame(() => draw(d));
+      cancelDraw = frame === undefined ? undefined : () => view?.cancelAnimationFrame(frame);
     },
   );
   // Watches the history's width, and the theme's colors: a chosen theme, or the OS's.
   onSettled(() => {
     const doc = box.ownerDocument;
-    win = doc.defaultView;
     const resized = new ResizeObserver(() => setWidth(box.clientWidth));
     resized.observe(box);
     const recolor = () => setTheme((n) => n + 1);
     const chosen = new MutationObserver(recolor);
     chosen.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const scheme = win?.matchMedia("(prefers-color-scheme: light)");
+    const scheme = doc.defaultView?.matchMedia("(prefers-color-scheme: light)");
     scheme?.addEventListener("change", recolor);
     return () => {
-      win?.cancelAnimationFrame(pending);
+      cancelDraw?.();
       resized.disconnect();
       chosen.disconnect();
       scheme?.removeEventListener("change", recolor);

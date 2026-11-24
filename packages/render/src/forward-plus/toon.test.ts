@@ -172,7 +172,7 @@ test("with the toon Plugin a toon Material loads, warning once about the params 
   });
 });
 
-test("ToonFace refers to its head Joint by Entity, and ToonLight's fields are animatable", async () => {
+test("ToonFace refers to its head Joint by Entity, and ToonLight's fields are animatable, its weight from 0 to 1", async () => {
   const app = await appWith({});
   const head = app.world.spawn();
   const face = app.world.spawn([ToonFace, { head }]);
@@ -180,7 +180,12 @@ test("ToonFace refers to its head Joint by Entity, and ToonLight's fields are an
   expect(app.world.get(face, ToonFace)).toEqual({ head, forward: [0, 0, 1], right: [-1, 0, 0] });
   expect(jsonSchema(ToonLight).properties).toMatchObject({
     direction: { default: [0, 1, 0], "x-icicle": { animatable: true } },
-    weight: { default: 0, "x-icicle": { animatable: true } },
+    weight: {
+      default: 0,
+      minimum: 0,
+      maximum: 1,
+      "x-icicle": { animatable: true, slider: { min: 0, max: 1 } },
+    },
   });
 });
 

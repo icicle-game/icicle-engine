@@ -3,7 +3,7 @@
 import "virtual:dockview.css";
 import "./theme/theme.css";
 import { IcicleError } from "@icicle-engine/core/protocol-client";
-import { type JSX, render } from "@solidjs/web";
+import { type JSX, Portal, render } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -74,6 +74,8 @@ export interface EditorOptions {
   readonly recover?: boolean | undefined;
   /** Hears which Scene file is open, so a reload can open it again. */
   readonly sceneChanged?: ((path: string | undefined) => void) | undefined;
+  /** Where the Dock's popped-out panel groups open their windows: an empty page of the page's origin. */
+  readonly popoutUrl?: string | undefined;
 }
 
 export interface Viewport {
@@ -93,15 +95,16 @@ const css = `
 .icicle-editor > [data-region=toolbar], .icicle-editor > [data-region=status] {
   overflow: hidden; padding: var(--space-4) var(--space-8);
 }
-.icicle-editor h2 {
+/* What panels hold goes by the Dock's theme class, which a popout window's panels are under too. */
+.dockview-theme-icicle h2 {
   margin: 0; font: var(--weight-medium) var(--font-sm) / var(--size-control) var(--font-ui);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.icicle-editor .icicle-panel {
+.dockview-theme-icicle .icicle-panel {
   box-sizing: border-box; height: 100%; overflow: auto; padding: var(--space-4) var(--space-8);
   background: var(--bg-panel); outline: none;
 }
-.icicle-editor .icicle-panel[data-panel=viewport] { padding: 0; overflow: hidden; }
+.dockview-theme-icicle .icicle-panel[data-panel=viewport] { padding: 0; overflow: hidden; }
 /* The frame is always 2px wide, so a change of mode never resizes the canvas inside it. */
 .icicle-editor .icicle-viewport {
   position: relative; box-sizing: border-box; height: 100%; border: 2px solid transparent;
@@ -168,27 +171,27 @@ const css = `
 .icicle-editor .icicle-app-state { padding: 0 var(--space-8); border-radius: var(--radius-full); }
 .icicle-editor[data-mode=play] .icicle-app-state { background: var(--play-bg); color: var(--play-fg); }
 .icicle-editor [data-region=status] .icicle-warning { color: var(--warning-fg); }
-.icicle-editor ul { list-style: none; margin: 0; padding-inline-start: var(--size-indent); }
-.icicle-editor li > button {
+.dockview-theme-icicle ul { list-style: none; margin: 0; padding-inline-start: var(--size-indent); }
+.dockview-theme-icicle li > button {
   border: 0; background: none; padding: var(--space-2) var(--space-4); white-space: nowrap;
   border-radius: var(--radius-control); outline-offset: -2px;
 }
-.icicle-editor li > button:hover { background: var(--row-bg-hover); }
-.icicle-editor li > button[aria-current=true] { background: var(--selection-bg-unfocused); }
-.icicle-editor [data-panel]:focus-within li > button[aria-current=true] { background: var(--selection-bg-focused); }
-.icicle-editor fieldset:not(.icicle-vector, .icicle-section) {
+.dockview-theme-icicle li > button:hover { background: var(--row-bg-hover); }
+.dockview-theme-icicle li > button[aria-current=true] { background: var(--selection-bg-unfocused); }
+.dockview-theme-icicle [data-panel]:focus-within li > button[aria-current=true] { background: var(--selection-bg-focused); }
+.dockview-theme-icicle fieldset:not(.icicle-vector, .icicle-section) {
   border: 0; border-top: 1px solid var(--border-subtle); margin: var(--space-4) 0;
   padding: var(--space-4) 0; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
 }
-.icicle-editor legend {
+.dockview-theme-icicle legend {
   display: flex; gap: var(--space-4); align-items: center; width: 100%; padding: 0;
   font-weight: var(--weight-medium);
 }
-.icicle-editor .items { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: 1; min-width: 0; }
-.icicle-editor .items > * { flex: 1 1 48px; min-width: 0; }
-.icicle-editor .items > button { flex: 0 0 auto; }
-.icicle-editor .icicle-property-field > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.icicle-editor code { word-break: break-all; color: var(--text-secondary); }
+.dockview-theme-icicle .items { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: 1; min-width: 0; }
+.dockview-theme-icicle .items > * { flex: 1 1 48px; min-width: 0; }
+.dockview-theme-icicle .items > button { flex: 0 0 auto; }
+.dockview-theme-icicle .icicle-property-field > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.dockview-theme-icicle code { word-break: break-all; color: var(--text-secondary); }
 `;
 
 /**
@@ -208,6 +211,7 @@ export function startEditor(
     scene,
     recover = false,
     sceneChanged,
+    popoutUrl,
   }: EditorOptions,
 ): Viewport {
   /** Why the Project did not open; none while it opens or once it has. */
@@ -239,7 +243,10 @@ export function startEditor(
   const stats = state(false);
   /** The shown App's statistics while they are on. */
   const shownStats = state<ViewportStats | undefined>(undefined);
-  const paletteOpen = state(false);
+  /** The document the Command Palette is open in, the one the focus was last in as it opened. */
+  const paletteOpen = state<Document | undefined>(undefined);
+  /** The document of the window the focus was last in: the page's or a popout window's. */
+  let activeDocument = root.ownerDocument;
   const mac = platform === "mac";
   /** The defaults until keymap.toml is read. */
   const keyOverrides = state<KeyOverrides>({});
@@ -253,6 +260,9 @@ export function startEditor(
       toggleMaximize: () => dock.get()?.toggleMaximize(),
       maximized: () => dock.get()?.maximized() ?? false,
       hasActiveGroup: () => dock.get()?.hasActiveGroup() ?? false,
+      togglePopout: () => dock.get()?.togglePopout(),
+      popped: () => dock.get()?.popped() ?? false,
+      canPopOut: () => dock.get()?.canPopOut() ?? false,
     },
     axes,
     gizmo,
@@ -262,7 +272,7 @@ export function startEditor(
     viewport: cells.control,
     console: log,
     profiler: profiling,
-    palette: { open: () => paletteOpen.set(true) },
+    palette: { open: () => paletteOpen.set(activeDocument) },
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
     },
@@ -274,9 +284,22 @@ export function startEditor(
     report,
   });
   const ui: CommandUi = { commands, mac };
-  attachKeymap(root.ownerDocument, commands, ui.mac, () =>
-    apps.shown() === "play" ? "play" : "edit",
-  );
+  /** Takes the key chords pressed in `doc`, and follows the focus into it; the result stops both. */
+  const follow = (doc: Document) => {
+    const focused = () => {
+      activeDocument = doc;
+    };
+    doc.addEventListener("focusin", focused);
+    const detach = attachKeymap(doc, commands, ui.mac, () =>
+      apps.shown() === "play" ? "play" : "edit",
+    );
+    return () => {
+      detach();
+      doc.removeEventListener("focusin", focused);
+      if (activeDocument === doc) activeDocument = root.ownerDocument;
+    };
+  };
+  follow(root.ownerDocument);
 
   function Editor(): JSX.Element {
     owner = getOwner() ?? undefined;
@@ -557,8 +580,18 @@ export function startEditor(
             </CommandButton>
           </div>
         </div>
-        <Show when={paletteOpen.get()}>
-          <CommandPalette ui={ui} onClose={() => paletteOpen.set(false)} />
+        <Show when={paletteOpen.get()} keyed>
+          {(doc) => {
+            const palette = () => (
+              <CommandPalette ui={ui} onClose={() => paletteOpen.set(undefined)} />
+            );
+            // In a popout window, its own: the focus stays in that window.
+            return doc === root.ownerDocument ? (
+              palette()
+            ) : (
+              <Portal mount={doc.body}>{palette()}</Portal>
+            );
+          }}
         </Show>
         <div data-region="prompts">
           <ScenePrompts apps={apps} recovering={recovering} />
@@ -635,6 +668,8 @@ export function startEditor(
       viewport: cells.layout,
       console: log.prefs,
       report,
+      popoutUrl,
+      popout: follow,
     });
     dock.set(created);
     runWithOwner(owner as Owner, () => onCleanup(() => created.dispose()));
