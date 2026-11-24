@@ -25,6 +25,7 @@ import {
   filterCommands,
   type Menu,
   menus,
+  treeRowMenu,
 } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
 import type { GizmoMode } from "./gizmo.ts";
@@ -703,4 +704,89 @@ test("Place in Scene drops the selected file at the middle of the focused cell o
     kind: "icicle.scene",
     name: "level",
   });
+});
+
+test("Alt+↑ ↓ → ← in the tree move the Selection up, down, into the sibling above and out of its parent, each as one Undo Group", async () => {
+  const { client, session, commands, run, calls } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "shelf" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "shelf" } }, sceneId: "box" },
+      { op: "spawn", components: {}, sceneId: "barrel" },
+    ],
+  });
+  const ids = ["entity.moveUp", "entity.moveDown", "entity.indent", "entity.outdent"] as const;
+  expect(ids.map((id) => [commands.get(id).keys, commands.get(id).scope])).toEqual([
+    [["Alt+ArrowUp"], ["tree"]],
+    [["Alt+ArrowDown"], ["tree"]],
+    [["Alt+ArrowRight"], ["tree"]],
+    [["Alt+ArrowLeft"], ["tree"]],
+  ]);
+  const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
+  /** Each Entity's Scene Id and its parent's, in the Hierarchy order. */
+  const hierarchy = async () => {
+    await session.tree.load();
+    const { order } = await client.call("world.hierarchy", {});
+    const entities = session.tree.entities();
+    return order.map((e) => {
+      const { sceneId, parent } = entities.get(e) ?? {};
+      return [sceneId, parent === undefined ? null : entities.get(parent)?.sceneId];
+    });
+  };
+  await session.tree.load();
+  expect(enabled()).toEqual([false, false, false, false]);
+  await session.inspect.select("shelf");
+  expect(enabled()).toEqual([false, true, false, false]);
+
+  expect(await run("entity.moveDown")).toEqual(["world.apply"]);
+  expect(calls[0]?.params).toEqual({
+    ops: [
+      { op: "reparent", entity: "shelf", parent: null, before: null, keepWorldTransform: true },
+    ],
+  });
+  expect(await hierarchy()).toEqual([
+    ["barrel", null],
+    ["shelf", null],
+    ["box", "shelf"],
+  ]);
+  expect(enabled()).toEqual([true, false, true, false]);
+
+  expect(await run("entity.indent")).toEqual(["world.apply"]);
+  expect(await hierarchy()).toEqual([
+    ["barrel", null],
+    ["shelf", "barrel"],
+    ["box", "shelf"],
+  ]);
+  expect(enabled()).toEqual([false, false, false, true]);
+
+  await session.inspect.select("box");
+  expect(await run("entity.outdent")).toEqual(["world.apply"]);
+  expect(await hierarchy()).toEqual([
+    ["barrel", null],
+    ["shelf", "barrel"],
+    ["box", "barrel"],
+  ]);
+
+  expect(await run("entity.moveUp")).toEqual(["world.apply"]);
+  expect(await hierarchy()).toEqual([
+    ["barrel", null],
+    ["box", "barrel"],
+    ["shelf", "barrel"],
+  ]);
+  await session.undo.undo();
+  expect(await hierarchy()).toEqual([
+    ["barrel", null],
+    ["shelf", "barrel"],
+    ["box", "barrel"],
+  ]);
+});
+
+test("the tree's row menu offers moving the Selection up, down, in and out, after the other items", () => {
+  expect(treeRowMenu.slice(-5)).toEqual([
+    "-",
+    "entity.moveUp",
+    "entity.moveDown",
+    "entity.indent",
+    "entity.outdent",
+  ]);
 });
