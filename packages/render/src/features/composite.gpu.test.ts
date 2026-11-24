@@ -14,6 +14,7 @@ const view = (
   path: { id: "test.path", features: ["test.scene", "icicle.tonemap"] },
   target,
   camera: 0,
+  window: "main",
   order: 0,
   viewport,
   clearColor: undefined,

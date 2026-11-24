@@ -36,6 +36,7 @@ import type { OutlineReach } from "../materials/shading-model.ts";
 import type { GeometryMesh } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
+import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./visibility.ts";
 
 /** Draws a Mesh at the Entity's GlobalTransform; `material` 0 draws each Section with its default Material. */
 export const MeshRenderer: Component<{
@@ -45,7 +46,7 @@ export const MeshRenderer: Component<{
   "icicle.MeshRenderer",
   1,
   { mesh: asset("icicle.mesh"), material: asset("icicle.material") },
-  { track: true, requires: [Transform] },
+  { track: true, requires: [Transform, InheritedVisibility] },
 );
 
 /** How many Materials one Entity's MaterialOverrides can swap. */
@@ -105,10 +106,10 @@ export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<Mes
   { state: false },
 );
 
-const terms = [read(GlobalTransform), read(MeshRenderer)] as const;
+const terms = [read(GlobalTransform), read(MeshRenderer), read(InheritedVisibility)] as const;
 
-/** Targets Extract has placed every MeshRenderer in. */
-const placed = new WeakSet<MeshExtractTarget>();
+/** Targets Extract has placed every MeshRenderer in, and the Render Hiding version it placed them under. */
+const placed = new WeakMap<MeshExtractTarget, number | undefined>();
 
 // Gaining or losing one moves the row to another Chunk, which the `changed` Queries below place again.
 const deforming = [Deformed, SkinnedMesh, MorphWeights];
@@ -116,7 +117,7 @@ const instanceDeformed = 1;
 
 /**
  * Writes one Entity's records, first taking a slot per Section if its slot count does not match;
- * a deformed one draws from its exclusive region.
+ * a deformed one draws from its exclusive region. One not `shown` gets no slots and no region.
  */
 function place(
   target: MeshExtractTarget,
@@ -125,9 +126,12 @@ function place(
   world: ArrayLike<number>,
   mesh: number,
   material: number,
+  shown: boolean,
 ): void {
   const { instances, deformer } = target;
-  const resolved = target.resolve(mesh, material, entities.get(entity, MaterialOverrides));
+  const resolved = shown
+    ? target.resolve(mesh, material, entities.get(entity, MaterialOverrides))
+    : undefined;
   const count = resolved?.mesh.sections.length ?? 0;
   if (instances.slotsOf(entity)?.count !== count) {
     instances.free(entity);
@@ -169,6 +173,7 @@ const extractMeshRenderers: System = system(
     moved: query(terms, { changed: [GlobalTransform] }),
     edited: query(terms, { changed: [MeshRenderer] }),
     swapped: query(terms, { changed: [MaterialOverrides] }),
+    toggled: query(terms, { changed: [InheritedVisibility] }),
   },
   ({
     world,
@@ -183,13 +188,17 @@ const extractMeshRenderers: System = system(
     moved,
     edited,
     swapped,
+    toggled,
   }) => {
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
-    // Assets that took effect may resolve differently, and a new target is empty, so every Entity is placed again.
-    const reload = [...loaded].length > 0 || !placed.has(target);
-    placed.add(target);
+    const hidden = world.resource(RenderHidden);
+    // Assets that took effect may resolve differently, a new target is empty, and a change of Render Hiding may
+    // touch any Entity, so every Entity is placed again.
+    const reload =
+      [...loaded].length > 0 || !placed.has(target) || placed.get(target) !== hidden?.version;
+    placed.set(target, hidden?.version);
     // Removals first, so an Entity that lost and regained its MeshRenderer gets fresh slots.
     for (const { entity } of removed) {
       target.instances.free(entity);
@@ -197,29 +206,39 @@ const extractMeshRenderers: System = system(
     }
     for (const { entity } of [...added, ...tagged, ...untagged, ...overridden, ...restored]) {
       const row = all.get(entity);
-      if (row) place(target, world, entity, row[0].matrix, row[1].mesh, row[1].material);
+      if (row) {
+        const [g, m, v] = row;
+        place(target, world, entity, g.matrix, m.mesh, m.material, drawn(v, hidden, entity));
+      }
     }
     const done = new Set<Chunk>();
     const changed = reload
       ? all.chunks()
-      : [...moved.chunks(), ...edited.chunks(), ...swapped.chunks()];
+      : [...moved.chunks(), ...edited.chunks(), ...swapped.chunks(), ...toggled.chunks()];
     for (const chunk of changed) {
       if (done.has(chunk)) continue;
       done.add(chunk);
       const g = chunk.column(GlobalTransform);
       const m = chunk.column(MeshRenderer);
-      if (!g || !m) continue;
+      const v = chunk.column(InheritedVisibility);
+      if (!g || !m || !v) continue;
       for (let row = 0; row < chunk.length; row++) {
         const at = row * g.stride + (g.at.matrix as number);
         const mesh = m.u32[row * m.stride + (m.at.mesh as number)] as number;
         const material = m.u32[row * m.stride + (m.at.material as number)] as number;
+        const state = InheritedVisibility.fields.state.read(
+          v,
+          row * v.stride + (v.at.state as number),
+        );
+        const entity = chunk.entities[row] as number;
         place(
           target,
           world,
-          chunk.entities[row] as number,
+          entity,
           g.f32.subarray(at, at + 12),
           mesh,
           material,
+          drawn({ state }, hidden, entity),
         );
       }
     }
@@ -231,7 +250,7 @@ const extractMeshRenderers: System = system(
 export const MeshRendererPlugin: Plugin = definePlugin({
   name: "icicle.meshRenderer",
   // VRM brings Animation, so imported VRM models' Expressions and Look At work on the 3D path.
-  requires: [VrmPlugin, RenderAssetsPlugin],
+  requires: [VrmPlugin, RenderAssetsPlugin, VisibilityPlugin],
   build(app) {
     app
       .add(ComponentKind, MeshRenderer)
@@ -240,7 +259,7 @@ export const MeshRendererPlugin: Plugin = definePlugin({
       .add(ResourceKind, MeshExtract)
       .add(PerfCounterKind, {
         id: "icicle.render.instances",
-        // Before GPU culling: every MeshRenderer whose Mesh and Materials are resident.
+        // Before GPU culling: every drawn MeshRenderer whose Mesh and Materials are resident.
         read: (app) => app.world.resource(MeshExtract)?.instances.entities ?? 0,
       })
       .addSystems(Extract, [extractMeshRenderers]);

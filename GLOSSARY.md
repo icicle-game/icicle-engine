@@ -19,8 +19,12 @@ _Avoid_: Module, Addon, Extension, Mod
 _Avoid_: Tick, Update
 
 **Driver**:
-决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。
+决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
+
+**Frame Pacing**:
+实时 Driver 在 GPU 还有 2 帧没做完时，让这一帧不 Step 的节流。只作用于实时 Driver。
+_Avoid_: Throttle, Frame limiter
 
 **Host**:
 App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现目标、输入与文件 IO。目前有 Browser Host 和 Node Host 两种。
@@ -260,9 +264,17 @@ _Avoid_: Snapshot, Reference image, Baseline
 客户端设置的、替换某个 View 的相机位姿和投影的渲染侧状态；不改变 World，也不改变任何 Camera。
 _Avoid_: Editor camera, Free camera, Scene camera
 
+**View Mode**:
+某个 View 改画成的调试画面（如无光照、线框、法线、深度、实例着色），按 View 设置的渲染侧状态；不改变 Render Path，不属于 World。默认是正常着色。
+_Avoid_: Debug View, Draw Mode, Shading Mode, Debug Draw（那是叠加的线条形状）
+
 **Highlight**:
 渲染侧记着的一组要描边强调的 Entity；不属于 World。
 _Avoid_: Selection（选择是客户端状态）, Outline（那是 Hull Outline）
+
+**Render Hiding**:
+渲染侧记着的一组不画的 Entity（或者只画的那一组）；不属于 World。
+_Avoid_: Visibility（那是状态）, Solo/Isolate（那是 Editor 对它的一种用法）
 
 **Debug Draw**:
 调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
@@ -313,6 +325,10 @@ _Avoid_: Window, Tool window, Pane
 **Layout**:
 Panel 在 Dock 中的排列，按 Project 存在本机。
 _Avoid_: Workspace, Perspective
+
+**Viewport**:
+Editor 视口 Panel 里的一格，显示 Edit App 的一个 Window，有自己的编辑器相机、相机预设和 View Mode；视口命令作用于焦点格。
+_Avoid_: View, Window, Split, Pane
 
 **Editor Command**:
 Editor 命令注册表里的一项操作，有固定的 id；菜单、按钮、右键菜单、快捷键和 Command Palette 都由它生成，并经同一个入口运行。它不是 ECS 的 Commands。
@@ -374,9 +390,17 @@ _Avoid_: Render pipeline（与 GPU pipeline 对象撞名）, Renderer, Rendering
 从一个相机向一个目标的一次渲染，运行一条 Render Path。
 _Avoid_: Viewport, Render target, Camera（相机是 ECS 实体，View 是它的那次渲染）
 
+**Window**:
+App 呈现画面的一个目标，按 Window Id 区分，`main` 是 App 启动时就有的那个；可以由 Host 交给页面上的 canvas，也可以只是渲染侧自己的纹理。
+_Avoid_: Viewport, Surface, Canvas, Render target
+
 **Graph Snapshot**:
 一次编译后 Render Graph 的可序列化记录：Pass、Graph Resource、执行顺序、剔除结果与逐 Pass 统计。
 _Avoid_: Frame capture, Graph dump, Debug view
+
+**Frame Stats**:
+渲染侧最近 1 秒窗口帧的统计，包括完成帧率、请求帧率、在途帧数和整帧 GPU 时间。取决于机器，不进 World Hash，也不进 Graph Snapshot。
+_Avoid_: Perf counters（那是确定性计数）, Profile
 
 ### GPU-driven 渲染
 
@@ -465,6 +489,14 @@ _Avoid_: Transform2D, Position, Node2D
 **GlobalTransform**:
 由 Transform 沿 Hierarchy 传播得到的世界空间仿射变换，属于派生数据。
 _Avoid_: World matrix, Model matrix, Absolute transform
+
+**Visibility**:
+Entity 的状态，可以让它和它的后代都不画；不影响模拟、物理和动画。
+_Avoid_: Active, Enabled
+
+**Inherited Visibility**:
+由 Visibility 沿 Hierarchy 推出的派生值；渲染只看它。
+_Avoid_: Effective visibility, Visible in hierarchy
 
 **Camera**:
 产生 View 的 Entity：决定投影、渲染目标、在同一目标上的合成次序和所跑的 Render Path。

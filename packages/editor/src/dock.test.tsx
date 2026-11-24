@@ -5,7 +5,14 @@ import { flush, getOwner, type Owner, onCleanup } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { createDock, type Dock } from "./dock.tsx";
 import { setLocale } from "./i18n/i18n.ts";
-import { editorPanels, type LayoutStore, type PanelId } from "./layout.ts";
+import {
+  defaultViewportLayout,
+  editorPanels,
+  type LayoutStore,
+  type PanelId,
+  type ViewportLayout,
+} from "./layout.ts";
+import { state } from "./state.ts";
 
 /** How often each panel's view was made, and how often one was let go. */
 let made: Record<string, number>;
@@ -75,14 +82,16 @@ async function setUp({
     return host;
   }, document.body);
   flush();
+  const viewport = state<ViewportLayout>(defaultViewportLayout);
   const dock = await createDock(host, owner, {
     panels: editorPanels(views),
     store,
+    viewport,
     report,
   });
   docks.push({ dock, dispose });
   flush();
-  return { dock, host, saves, report, dispose };
+  return { dock, host, saves, report, dispose, viewport };
 }
 
 /** Each group's panels, the active one starred, and its size. */
@@ -162,6 +171,22 @@ test("the viewport has no close button and no Close in its tab's menu; other pan
   };
   expect(menu("viewport")).toEqual(["Maximize", "Float"]);
   expect(menu("inspector")).toEqual(["Close", "Maximize", "Float"]);
+});
+
+test("Float floats a panel at the size its group had, so its header's actions still fit beside its tab", async () => {
+  const { dock, host } = await setUp();
+  const tab = panel(dock, "viewport").view.tab.element;
+  tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const float = [...host.ownerDocument.querySelectorAll<HTMLElement>(".dv-context-menu-item")].find(
+    (item) => item.textContent === "Float",
+  );
+  float?.click();
+  flush();
+  const group = panel(dock, "viewport").group;
+  expect(group.api.location.type).toBe("floating");
+  // happy-dom lays out no floating group: its box says the size it was given.
+  const box = group.element.closest<HTMLElement>(".dv-resize-container");
+  expect([box?.style.width, box?.style.height]).toEqual(["720px", "580px"]);
 });
 
 test("a group's header holds its active panel's actions; the viewport's tab says which panel it is", async () => {
@@ -337,4 +362,38 @@ test("the Console opens among the assets' tabs, or under the viewport with the a
       { panels: ["console*"], size: [720, 220] },
     ]),
   );
+});
+
+test("the viewport's split comes back with the saved layout, and a new split is saved once it has stayed put", async () => {
+  vi.useFakeTimers();
+  const first = await setUp();
+  first.viewport.set({ ...defaultViewportLayout, split: 4, focused: 3 });
+  flush();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(first.saves).toEqual([]);
+  await vi.advanceTimersByTimeAsync(300);
+  const saved = first.saves.at(-1) as string;
+  expect(JSON.parse(saved).viewport).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
+
+  const { viewport, saves } = await setUp({ saved });
+  expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saves).toEqual([]);
+});
+
+test("the viewport is shown while it is its group's active tab and no other group is maximized", async () => {
+  const { dock } = await setUp();
+  expect(dock.viewportShown()).toBe(true);
+  panel(dock, "inspector").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
+  panel(dock, "inspector").api.setActive();
+  expect(dock.viewportShown()).toBe(false);
+  panel(dock, "viewport").api.setActive();
+  expect(dock.viewportShown()).toBe(true);
+  panel(dock, "assets").group.api.maximize();
+  expect(dock.viewportShown()).toBe(false);
+  dock.api.exitMaximizedGroup();
+  expect(dock.viewportShown()).toBe(true);
+  panel(dock, "inspector").api.setActive();
+  dock.resetLayout();
+  expect(dock.viewportShown()).toBe(true);
 });

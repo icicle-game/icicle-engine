@@ -1,4 +1,5 @@
 import { type FeatureSlot, orderFeatures } from "./feature-order.ts";
+import type { FrameTiming } from "./frame-stats.ts";
 import type { GpuSession } from "./gpu-session.ts";
 import type { PipelineStatus, ShaderDiagnostic } from "./pipeline-cache.ts";
 
@@ -179,8 +180,11 @@ export interface RenderGraphOptions {
 }
 
 export interface RenderGraph {
-  /** Builds, compiles and executes one frame covering `views`, in order, with one submit. */
-  render(views: readonly View[]): void;
+  /**
+   * Builds, compiles and executes one frame covering `views`, in order, with one submit; `timing`
+   * brackets the frame's commands, outside the Graph Snapshot.
+   */
+  render(views: readonly View[], timing?: FrameTiming): void;
   /** The Graph Snapshot of the last rendered frame. */
   snapshot(): GraphSnapshot;
 }
@@ -688,7 +692,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     return { live, usage, ops, poolKey, poolSlot, snapshot };
   }
 
-  function execute(frame: Frame, compiled: Compiled): PassCount[] {
+  function execute(frame: Frame, compiled: Compiled, timing?: FrameTiming): PassCount[] {
     const used = new Map<string, number>();
     const create = (r: ResourceNode, label: string, usage: number): GPUTexture | GPUBuffer =>
       r.type === "texture"
@@ -745,6 +749,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     };
     const counts = frame.passes.map((): PassCount => ({ draws: 0, dispatches: 0 }));
     const encoder = device.createCommandEncoder({ label: "render graph" });
+    timing?.begin(encoder);
     frame.passes.forEach((p, i) => {
       if (!compiled.live[i]) return;
       const count = counts[i] as PassCount;
@@ -759,7 +764,9 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       p.execute(counting(pass, count), resourcesFor(p, count));
       pass.end();
     });
+    timing?.end(encoder);
     device.queue.submit([encoder.finish()]);
+    timing?.submitted();
     // Free pooled resources this frame did not use, so a resize does not keep the old ones alive.
     for (const [key, list] of pool) {
       for (const stale of list.splice(used.get(key) ?? 0)) stale.destroy();
@@ -778,13 +785,13 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
   }
 
   return {
-    render(views) {
+    render(views, timing) {
       const frame = build(views);
       const key = JSON.stringify(frame, (k, v) =>
         k === "object" || k === "execute" ? undefined : v,
       );
       if (cached?.key !== key) cached = { key, compiled: compile(frame, key) };
-      last = { compiled: cached.compiled, counts: execute(frame, cached.compiled) };
+      last = { compiled: cached.compiled, counts: execute(frame, cached.compiled, timing) };
     },
     snapshot() {
       if (!last) throw new Error("No frame has been rendered yet");

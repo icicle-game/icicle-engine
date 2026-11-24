@@ -1,14 +1,18 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
   type Changes,
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
+  definePlugin,
+  enumOf,
   InspectionPlugin,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { entityName, entityTree } from "./entity-tree.ts";
+import { entityName, entityTree, runtimeHidden } from "./entity-tree.ts";
 
 async function start() {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
@@ -70,8 +74,13 @@ test("loading reads every Entity, page by page, with its Scene Id and parent", a
   expect(tree.entities().get(crate as number)).toEqual({
     entity: crate,
     sceneId: "level/crate",
+    components: ["icicle.SceneId"],
   });
-  expect(tree.entities().get(lid as number)).toEqual({ entity: lid, parent: crate });
+  expect(tree.entities().get(lid as number)).toEqual({
+    entity: lid,
+    parent: crate,
+    components: ["icicle.ChildOf"],
+  });
 });
 
 test("the tree follows another client's spawns, reparents and despawns through the Change Feed", async () => {
@@ -94,11 +103,15 @@ test("the tree follows another client's spawns, reparents and despawns through t
     components: { "icicle.Transform": {} },
   });
   // A spawn is in the tree as soon as its notification is, before the Editor asks about it.
-  expect(tree.entities().get(child.entity)).toEqual({ entity: child.entity });
+  expect(tree.entities().get(child.entity)).toEqual({
+    entity: child.entity,
+    components: ["icicle.GlobalTransform", "icicle.Transform"],
+  });
   await settled();
   expect(tree.entities().get(parent.entity)).toEqual({
     entity: parent.entity,
     sceneId: "parent",
+    components: ["icicle.SceneId"],
   });
 
   await agent.call("world.insert_components", {
@@ -106,14 +119,80 @@ test("the tree follows another client's spawns, reparents and despawns through t
     components: { "icicle.ChildOf": { parent: "parent" } },
   });
   await settled();
+  // Reading the new parent back keeps the Component names the Change Feed gave.
   expect(tree.entities().get(child.entity)).toEqual({
     entity: child.entity,
     parent: parent.entity,
+    components: ["icicle.ChildOf", "icicle.GlobalTransform", "icicle.Transform"],
   });
+
+  await agent.call("world.remove_components", {
+    entity: child.entity,
+    components: ["icicle.GlobalTransform", "icicle.Transform"],
+  });
+  await settled();
+  expect(tree.entities().get(child.entity)?.components).toEqual(["icicle.ChildOf"]);
 
   await agent.call("world.despawn_entity", { entity: "parent" });
   await settled();
   expect([...tree.entities().keys()]).toEqual([]);
+});
+
+/** Stands in for the render Plugin that owns Visibility. */
+const Visibility = definePlugin({
+  name: "icicle.visibility",
+  build(app) {
+    app.add(
+      ComponentKind,
+      component("icicle.Visibility", 1, { mode: enumOf("inherited", "hidden") }),
+    );
+  },
+});
+
+test("an Entity whose Visibility, or an ancestor's, is hidden is hidden at run time, as the Change Feed follows", async () => {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, Visibility] });
+  await app.start();
+  const agent = createInspectionClient(serveInspection(app));
+  const updates: Promise<void>[] = [];
+  const editor = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(tree.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  const tree = entityTree(editor, { visibility: true });
+  await editor.call("rpc.subscribe", { method: "world.changes" });
+  await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "icicle.Visibility": { mode: "hidden" } }, sceneId: "shed" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "shed" } }, sceneId: "rake" },
+      { op: "spawn", components: {}, sceneId: "well" },
+    ],
+  });
+  await tree.load();
+  const hidden = () =>
+    [...tree.entities().values()].map((e) => [e.sceneId, runtimeHidden(e, tree.entities())]);
+  expect(hidden()).toEqual([
+    ["shed", true],
+    ["rake", true],
+    ["well", false],
+  ]);
+
+  await agent.call("world.mutate_components", {
+    entity: "shed",
+    components: { "icicle.Visibility": { mode: "inherited" } },
+  });
+  await agent.call("world.insert_components", {
+    entity: "well",
+    components: { "icicle.Visibility": { mode: "hidden" } },
+  });
+  await Promise.all(updates.splice(0));
+  expect(hidden()).toEqual([
+    ["shed", false],
+    ["rake", false],
+    ["well", true],
+  ]);
 });
 
 test("reads of several Entities that land together all show in the tree", async () => {
@@ -131,14 +210,14 @@ test("reads of several Entities that land together all show in the tree", async 
   await tree.apply({
     cursor: "",
     structural: [
-      { kind: "spawn", entity: a, components: [], sceneId: "a" },
-      { kind: "spawn", entity: b, components: [], sceneId: "b" },
+      { kind: "spawn", entity: a, components: ["icicle.SceneId"], sceneId: "a" },
+      { kind: "spawn", entity: b, components: ["icicle.SceneId"], sceneId: "b" },
     ],
     changed: [],
   });
 
   expect([...tree.entities().values()]).toEqual([
-    { entity: a, sceneId: "a" },
-    { entity: b, sceneId: "b" },
+    { entity: a, sceneId: "a", components: ["icicle.SceneId"] },
+    { entity: b, sceneId: "b", components: ["icicle.SceneId"] },
   ]);
 });

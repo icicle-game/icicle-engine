@@ -8,8 +8,9 @@ declare module "vitest/browser" {
   }
 }
 
-// Each run builds or cold-starts a server and starts an App that renders; slow on a CI runner.
-const timeout = 120_000;
+// Each run builds or cold-starts a server and starts two Apps, each with its Task Pool Workers;
+// on a machine the rest of the suite loads, that takes over a minute.
+const timeout = 180_000;
 
 test("a production build of a Project starts its Edit App from icicle.json, and its Play App steps to the same World Hash as on the dev server", {
   timeout,

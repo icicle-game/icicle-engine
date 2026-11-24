@@ -8,7 +8,7 @@ import {
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
 import { clipFromWorld } from "./camera.ts";
 import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
-import { RenderViews } from "./views.ts";
+import { knownWindow, RenderViews, viewsOf } from "./views.ts";
 
 const vec = (n: number): Schema<number[]> =>
   schema.raw<number[]>(
@@ -69,7 +69,24 @@ const shapeSchema: Schema<DebugShape> = schema.union(
   }),
 );
 
-type DebugDrawParams = { layer: string; shapes: DebugShape[] | null };
+type DebugDrawParams = {
+  layer: string;
+  shapes: DebugShape[] | null;
+  windows?: string[] | undefined;
+};
+
+/** A layer's shapes, and the Windows whose Views draw them; every View's without. */
+interface Layer {
+  readonly shapes: readonly DebugShape[];
+  readonly windows: ReadonlySet<string> | undefined;
+}
+
+/** A layer's vertices in the line list: the Windows whose Views draw them, first vertex and count. */
+interface LayerRange {
+  readonly windows: ReadonlySet<string> | undefined;
+  readonly first: number;
+  readonly count: number;
+}
 
 const segmentsPerTurn = 64;
 // Position, color and depth test per vertex.
@@ -90,10 +107,15 @@ function points(shape: DebugShape): number[][] {
   });
 }
 
-/** Every layer's shapes as a line list. */
-function lineList(layers: ReadonlyMap<string, readonly DebugShape[]>): Float32Array {
+/** Every layer's shapes as one line list, and each layer's range of it. */
+export function lineList(layers: ReadonlyMap<string, Layer>): {
+  readonly data: Float32Array;
+  readonly ranges: readonly LayerRange[];
+} {
   const out: number[] = [];
-  for (const shapes of layers.values()) {
+  const ranges: LayerRange[] = [];
+  for (const { shapes, windows } of layers.values()) {
+    const first = out.length / floatsPerVertex;
     for (const shape of shapes) {
       const tail = [...shape.color, shape.depthTest === false ? 0 : 1];
       const p = points(shape);
@@ -101,8 +123,16 @@ function lineList(layers: ReadonlyMap<string, readonly DebugShape[]>): Float32Ar
         out.push(...(p[i - 1] ?? []), ...tail, ...(p[i] ?? []), ...tail);
       }
     }
+    ranges.push({ windows, first, count: out.length / floatsPerVertex - first });
   }
-  return new Float32Array(out);
+  return { data: new Float32Array(out), ranges };
+}
+
+/** The ranges a View onto Window `window`, or onto an image when undefined, draws. */
+export function rangesFor(ranges: readonly LayerRange[], window: string | undefined): LayerRange[] {
+  return ranges.filter(
+    (r) => r.count > 0 && (!r.windows || (window !== undefined && r.windows.has(window))),
+  );
 }
 
 const code = /* wgsl */ `
@@ -149,15 +179,16 @@ export function debugDraw(check: (app: App) => unknown): {
   readonly feature: RenderFeatureFactory;
   readonly method: InspectionMethod<DebugDrawParams, Record<never, never>>;
 } {
-  const layers = new Map<string, readonly DebugShape[]>();
+  const layers = new Map<string, Layer>();
   /** Counts the changes to `layers`. */
   let version = 0;
 
   const create = ({ session, world }: RenderFeatureContext): ViewFeature => {
-    let lines: { readonly version: number; readonly buffer?: GPUBuffer; readonly count: number } = {
-      version: -1,
-      count: 0,
-    };
+    let lines: {
+      readonly version: number;
+      readonly buffer?: GPUBuffer;
+      readonly ranges: readonly LayerRange[];
+    } = { version: -1, ranges: [] };
     // Stands in for `icicle.sceneDepth` in Views whose Render Path has none, such as `icicle.2d`:
     // zero is the far plane, so it hides nothing.
     let noDepth: GPUTexture | undefined;
@@ -167,7 +198,7 @@ export function debugDraw(check: (app: App) => unknown): {
       setup(graph, context) {
         if (lines.version !== version) {
           lines.buffer?.destroy();
-          const data = lineList(layers);
+          const { data, ranges } = lineList(layers);
           const buffer =
             data.length > 0
               ? session.createBuffer({
@@ -177,11 +208,12 @@ export function debugDraw(check: (app: App) => unknown): {
                 })
               : undefined;
           if (buffer) session.device.queue.writeBuffer(buffer, 0, data);
-          lines = { version, ...(buffer && { buffer }), count: data.length / floatsPerVertex };
+          lines = { version, ...(buffer && { buffer }), ranges };
         }
-        const { buffer, count } = lines;
+        const { buffer } = lines;
         const view = world.resource(RenderViews)?.views.find((v) => v.id === context.id);
-        if (!(buffer && view)) return;
+        const drawn = view ? rangesFor(lines.ranges, view.window) : [];
+        if (!(buffer && view && drawn.length > 0)) return;
         const { format } = view.target;
         let depth: GraphTexture;
         try {
@@ -259,7 +291,7 @@ export function debugDraw(check: (app: App) => unknown): {
               }),
             );
             pass.setVertexBuffer(0, r.buffer(vertices));
-            pass.draw(count);
+            for (const { first, count } of drawn) pass.draw(count, 1, first);
           },
         );
       },
@@ -269,16 +301,19 @@ export function debugDraw(check: (app: App) => unknown): {
   const method: InspectionMethod<DebugDrawParams, Record<never, never>> = inspectionMethod({
     id: "render.debug_draw",
     summary:
-      "Sets the line shapes of one Debug Draw layer, or clears it with null. Every View whose Render Path runs icicle.debug_draw draws all layers over its frame from the next frame on, a screenshot's included; the World is unchanged.",
+      "Sets the line shapes of one Debug Draw layer, or clears it with null. Every View whose Render Path runs icicle.debug_draw draws the layer over its frame from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do. The World is unchanged.",
     effect: "control",
     params: schema.object({
       layer: schema.string(),
       shapes: schema.union(schema.array(shapeSchema), schema.literal(null)),
+      /** Ids of Windows `render.view_info` lists; every View, an image's too, draws it without. */
+      windows: schema.optional(schema.array(schema.string())),
     }),
     result: schema.object({}),
-    handle({ layer, shapes }, app) {
+    handle({ layer, shapes, windows }, app) {
       check(app);
-      if (shapes) layers.set(layer, shapes);
+      windows?.forEach((w, i) => void knownWindow(viewsOf(app), w, `windows.${i}`));
+      if (shapes) layers.set(layer, { shapes, windows: windows && new Set(windows) });
       else layers.delete(layer);
       version++;
       return {};

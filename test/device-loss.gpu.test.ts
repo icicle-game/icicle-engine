@@ -4,6 +4,7 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  type Entity,
   type Host,
   type InspectionClient,
   InspectionPlugin,
@@ -69,6 +70,7 @@ interface Run {
   readonly app: App;
   readonly client: InspectionClient;
   readonly sessions: GpuSession[];
+  readonly sprite: Entity;
   shot(): Promise<RgbaImage>;
   step(): void;
   steps(): number;
@@ -127,7 +129,7 @@ async function start(gpu: GPU = navigator.gpu): Promise<Run> {
     { translation: [0, 0, 3] },
   ]);
   world.spawn(...camera2d({ order: 1, clear: "none" }));
-  world.spawn(
+  const sprite = world.spawn(
     [
       Sprite,
       {
@@ -158,6 +160,7 @@ async function start(gpu: GPU = navigator.gpu): Promise<Run> {
     app,
     client,
     sessions,
+    sprite,
     async shot() {
       const { path } = await client.call("render.screenshot", {});
       return images.get(path) as RgbaImage;
@@ -208,6 +211,7 @@ test("after the GPU device is lost the App keeps stepping, rebuilds the render s
     client.call("render.screenshot", {}),
     client.call("render.pick", { x: 1, y: 1 }),
     client.call("render.graph_snapshot"),
+    client.call("render.frame_stats"),
     client.call("render.residency", {}),
   ];
   for (const call of calls) await expect(call).rejects.toMatchObject(rebuilding);
@@ -265,6 +269,32 @@ test("after the GPU device is lost, an Asset released before stays released: the
   await settle(lossy);
 
   expect(app.assets.info(checker).state).toBe("released");
+  const after = await lossy.shot();
+  expect(Buffer.from(after.data).equals(Buffer.from(before.data))).toBe(true);
+  await app.dispose();
+});
+
+test("after the GPU device is lost, Render Hiding still holds on the new device", async () => {
+  const lossy = await start();
+  const { app, client } = lossy;
+  await settle(lossy);
+  const shown = await lossy.shot();
+  // Only the Sprite: the cube's Meshes are hidden.
+  await client.call("render.set_hidden", { entities: [lossy.sprite], only: true });
+  lossy.step();
+  const before = await lossy.shot();
+  expect(Buffer.from(before.data).equals(Buffer.from(shown.data))).toBe(false);
+
+  const lost = app.world.resource(Renderer) as Renderer;
+  lost.session.device.destroy();
+  await lost.session.device.lost;
+  for (let i = 0; i < 200 && (await generation(client)) !== 2; i++) {
+    lossy.step();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(await generation(client)).toBe(2);
+  await settle(lossy);
+
   const after = await lossy.shot();
   expect(Buffer.from(after.data).equals(Buffer.from(before.data))).toBe(true);
   await app.dispose();

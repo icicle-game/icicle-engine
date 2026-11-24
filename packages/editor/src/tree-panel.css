@@ -7,8 +7,14 @@
   flex-direction: column;
   height: 100%;
 }
-.icicle-tree-panel > .icicle-search {
+.icicle-tree-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
   margin: var(--space-4) var(--space-8);
+}
+.icicle-tree-head > .icicle-search {
+  flex: 1;
 }
 /* Fills the panel, so a drop or a right click below the rows reaches it. */
 .icicle-tree {
@@ -56,19 +62,50 @@
   width: var(--size-icon-sm);
   height: var(--size-icon-sm);
 }
-.icicle-tree-row > svg {
+.icicle-tree-kind {
+  display: grid;
   flex: none;
-  width: var(--size-icon);
-  height: var(--size-icon);
+  place-items: center;
   margin-inline-end: var(--space-6);
   color: var(--icon-default);
 }
-.icicle-tree-row[aria-selected="true"] > svg {
+.icicle-tree-kind > svg {
+  width: var(--size-icon);
+  height: var(--size-icon);
+}
+.icicle-tree-row[aria-selected="true"] > .icicle-tree-kind {
   color: var(--icon-active);
 }
-.icicle-tree-row > span:last-child {
+.icicle-tree-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.icicle-tree-row[data-runtime-hidden] > .icicle-tree-name {
+  color: var(--text-muted);
+}
+.icicle-tree-eye {
+  display: grid;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--icon-default);
+  cursor: pointer;
+}
+.icicle-tree-eye > svg {
+  width: var(--size-icon);
+  height: var(--size-icon);
+}
+/* Shown always while it hides something; otherwise only on the row hovered, focused or selected. */
+.icicle-tree-eye:not([data-hidden]) {
+  opacity: 0;
+}
+.icicle-tree-row:is(:hover, :focus-visible, [aria-selected="true"]) > .icicle-tree-eye {
+  opacity: 1;
+}
+.icicle-tree-eye:is([data-hidden="ancestor"], [data-hidden="isolation"]) {
+  color: var(--text-disabled);
 }

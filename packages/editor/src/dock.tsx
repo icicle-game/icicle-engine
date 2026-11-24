@@ -30,8 +30,9 @@ import {
   type PanelId,
   parseLayout,
   serializeLayout,
+  type ViewportLayout,
 } from "./layout.ts";
-import { state } from "./state.ts";
+import { type State, state } from "./state.ts";
 import { Maximize2, Minimize2, X } from "./theme/icons.ts";
 import { IconButton } from "./ui/button.tsx";
 
@@ -39,12 +40,16 @@ export interface DockOptions {
   /** In the order the default Layout adds them; the first is the viewport, always open. */
   readonly panels: readonly PanelDef[];
   readonly store: LayoutStore;
+  /** Kept in the Layout file with the Dock's own layout: set from it on load, saved with it. */
+  readonly viewport: State<ViewportLayout>;
   readonly report: (error: Error) => void;
 }
 
 /** What the commands work, and the Reset Layout among them saves the default Layout at once. */
 export interface Dock extends DockControl {
   readonly api: DockviewApi;
+  /** Reactive; whether the viewport is its group's active tab and no other group is maximized. */
+  readonly viewportShown: () => boolean;
   dispose(): void;
 }
 
@@ -92,7 +97,7 @@ const positions: Readonly<Record<Position, (msg: Messages) => string>> = {
 export async function createDock(
   element: HTMLElement,
   owner: Owner,
-  { panels, store, report }: DockOptions,
+  { panels, store, viewport, report }: DockOptions,
 ): Promise<Dock> {
   const byId = new Map(panels.map((def) => [def.id, def]));
   const def = (id: string) => byId.get(id as PanelId) as PanelDef;
@@ -257,7 +262,12 @@ export async function createDock(
         },
         floating
           ? { label: m().dock.dockGroup, action: () => dockBack(panel) }
-          : { label: m().dock.float, action: () => api.addFloatingGroup(panel) },
+          : {
+              label: m().dock.float,
+              // At its size: dockview's default is narrower than the viewport's header.
+              action: () =>
+                api.addFloatingGroup(panel, { width: group.width, height: group.height }),
+            },
       ];
     },
   });
@@ -314,6 +324,7 @@ export async function createDock(
       file = undefined;
     }
   }
+  if (file) viewport.set(file.viewport);
   if (!file) {
     applyDefault();
     if (text !== undefined) report(new Error(m().dock.layoutReset));
@@ -325,25 +336,9 @@ export async function createDock(
     }
   }
 
-  // The tabs show the title in the locale; dockview names tabs and groups for assistive technology
-  // by the panel's title.
-  const disposeTitles = runWithOwner(owner, () =>
-    createRoot((dispose) => {
-      createEffect(
-        () => panels.map((panel) => panel.title(m())),
-        (titles) => {
-          panels.forEach((panel, i) => {
-            api.getPanel(panel.id)?.api.setTitle(titles[i] as string);
-          });
-        },
-      );
-      return dispose;
-    }),
-  );
-
   let failed = false;
   const save = () => {
-    store.save(serializeLayout([...byId.keys()], api.toJSON())).then(
+    store.save(serializeLayout([...byId.keys()], api.toJSON(), viewport.get())).then(
       () => {
         failed = false;
       },
@@ -355,11 +350,48 @@ export async function createDock(
     );
   };
   let saving: ReturnType<typeof setTimeout> | undefined;
+  const changed = () => {
+    clearTimeout(saving);
+    saving = setTimeout(save, SAVE_DELAY_MS);
+  };
+  // The tabs show the title in the locale; dockview names tabs and groups for assistive technology
+  // by the panel's title.
+  const disposeEffects = runWithOwner(owner, () =>
+    createRoot((dispose) => {
+      createEffect(
+        () => panels.map((panel) => panel.title(m())),
+        (titles) => {
+          panels.forEach((panel, i) => {
+            api.getPanel(panel.id)?.api.setTitle(titles[i] as string);
+          });
+        },
+      );
+      // As loaded is no change to save.
+      let loaded = true;
+      createEffect(viewport.get, () => {
+        if (!loaded) changed();
+        loaded = false;
+      });
+      return dispose;
+    }),
+  );
+
+  const viewportShown = state(false);
+  // A panel's own visibility misses another group being maximized; its group's has it.
+  const showViewport = () => {
+    const panel = api.getPanel("viewport");
+    viewportShown.set(
+      panel !== undefined && panel.group.activePanel === panel && panel.group.api.isVisible,
+    );
+  };
+  showViewport();
   const subscriptions = [
     api.onDidLayoutChange(() => {
-      clearTimeout(saving);
-      saving = setTimeout(save, SAVE_DELAY_MS);
+      changed();
+      showViewport();
     }),
+    api.onDidActivePanelChange(showViewport),
+    api.onDidMaximizedGroupChange(showViewport),
     api.onDidMaximizedGroupChange(() => maximized.set(api.hasMaximizedGroup())),
     api.onDidActiveGroupChange((group) => hasActiveGroup.set(group !== undefined)),
   ];
@@ -383,10 +415,11 @@ export async function createDock(
     toggleMaximize: () => toggleMaximize(api.activeGroup),
     maximized: maximized.get,
     hasActiveGroup: hasActiveGroup.get,
+    viewportShown: viewportShown.get,
     dispose() {
       clearTimeout(saving);
       for (const s of subscriptions) s.dispose();
-      disposeTitles();
+      disposeEffects();
       api.dispose();
     },
   };

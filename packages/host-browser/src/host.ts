@@ -1,10 +1,17 @@
-import type { Host, HostFiles, TaskWorker, TaskWorkerLifeline } from "@icicle-engine/core";
+import type {
+  Host,
+  HostFiles,
+  PresentationTarget,
+  TaskWorker,
+  TaskWorkerLifeline,
+} from "@icicle-engine/core";
 import { located } from "./errors.ts";
 
 /**
  * What the browser scope the App Thread runs in can do; shared memory needs cross-origin isolation.
- * With a canvas, the App presents to its webgpu context. `onUncaught` hears each error a Task Pool
- * Worker does not catch, prefixed with the Worker's name, `Task Pool Worker <n>`.
+ * With `presentationTargets`, the App presents each Window to its entry, which the caller may add
+ * and delete while the App runs. `onUncaught` hears each error a Task Pool Worker does not catch,
+ * prefixed with the Worker's name, `Task Pool Worker <n>`.
  */
 export function browserHost(
   scope: {
@@ -13,13 +20,12 @@ export function browserHost(
     readonly Worker?: unknown;
     readonly performance?: Pick<Performance, "now" | "timeOrigin">;
   },
-  canvas?: { getContext(contextId: "webgpu"): GPUCanvasContext | null },
+  presentationTargets?: ReadonlyMap<string, PresentationTarget>,
   files?: HostFiles,
   onUncaught?: (message: string) => void,
 ): Host {
   const isolated = scope.crossOriginIsolated;
   const { gpu } = scope.navigator;
-  const presentationTarget = canvas?.getContext("webgpu");
   const threads = typeof scope.Worker === "function";
   let spawned = 0;
   /** Hears each Task Pool Worker's thread end; it ends with the App Worker. */
@@ -78,7 +84,7 @@ export function browserHost(
       timeOrigin: scope.performance.timeOrigin,
     }),
     ...(gpu && { gpu }),
-    ...(presentationTarget && { presentationTarget }),
+    ...(presentationTargets && { presentationTargets }),
     ...(threads && { spawnTaskWorker }),
     ...(files && {
       files,

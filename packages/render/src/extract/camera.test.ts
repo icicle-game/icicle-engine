@@ -108,7 +108,11 @@ test("Views run image targets first, then by order, then by Entity rank, and rep
   const e = world.spawn(...camera3d({ order: 9, target: "image", image: 3 }));
   app.step(0);
 
-  const views = extractViews(world, { window, images, paths: [path2d, path3d] });
+  const views = extractViews(world, {
+    windows: new Map([["main", window]]),
+    images,
+    paths: [path2d, path3d],
+  });
   expect(views.map((v) => v.camera)).toEqual([c, e, b, d, a]);
   expect(views.map((v) => v.target)).toEqual([
     images.get(7),
@@ -122,6 +126,33 @@ test("Views run image targets first, then by order, then by Entity rank, and rep
   expect(views.map((v) => v.id)).toEqual([c, e, b, d, a].map((x) => `camera-${x}`));
 });
 
+test("window Cameras render to the main Window, image Views name no Window, and a disabled main leaves window Cameras without a View", async () => {
+  const app = await started();
+  const { world } = app;
+  const [main, b, image] = [texture(200, 100), texture(50, 50), texture(8, 8)];
+  const onWindow = world.spawn(...camera3d());
+  const onImage = world.spawn(...camera3d({ target: "image", image: 1 }));
+  app.step(0);
+
+  const images = new Map([[1, image]]);
+  const windows = new Map([
+    ["main", main],
+    ["b", b],
+  ]);
+  const both = extractViews(world, { windows, images, paths: [path3d] });
+  expect(both.map((v) => [v.camera, v.window, v.target])).toEqual([
+    [onImage, undefined, image],
+    [onWindow, "main", main],
+  ]);
+
+  const withoutMain = extractViews(world, {
+    windows: new Map([["b", b]]),
+    images,
+    paths: [path3d],
+  });
+  expect(withoutMain.map((v) => v.camera)).toEqual([onImage]);
+});
+
 test("a View carries its Camera's viewport in pixels, clear, layers and matrices", async () => {
   const app = await started();
   const { world } = app;
@@ -132,7 +163,10 @@ test("a View carries its Camera's viewport in pixels, clear, layers and matrices
   const main = world.spawn(...camera2d({ clearColor: [0.1, 0.2, 0.3, 1] }));
   app.step(0);
 
-  const [first, second] = extractViews(world, { window: texture(200, 100), paths: [path2d] });
+  const [first, second] = extractViews(world, {
+    windows: new Map([["main", texture(200, 100)]]),
+    paths: [path2d],
+  });
   expect(first).toMatchObject({
     camera: main,
     order: 0,
@@ -156,9 +190,9 @@ test("a View carries its Camera's viewport in pixels, clear, layers and matrices
 test("a Camera naming an unknown Render Path fails extraction with both names", async () => {
   const app = await started();
   const e = app.world.spawn(...camera3d({ path: "acme.missing" }));
-  expect(() => extractViews(app.world, { window: texture(4, 4), paths: [path2d] })).toThrow(
-    `Camera ${e} runs Render Path "acme.missing", which is not registered`,
-  );
+  expect(() =>
+    extractViews(app.world, { windows: new Map([["main", texture(4, 4)]]), paths: [path2d] }),
+  ).toThrow(`Camera ${e} runs Render Path "acme.missing", which is not registered`);
 });
 
 test("clip from world undoes a moved, turned and scaled Camera before projecting", () => {

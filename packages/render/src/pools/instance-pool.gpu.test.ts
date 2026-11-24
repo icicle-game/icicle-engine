@@ -51,3 +51,11 @@ test("the GPU reads back each record as written, and an upload writes only chang
   session.device.destroy();
   expect(records).toEqual([zero, zero, record(7)]);
 });
+
+test("an empty pool uploads a buffer that holds one record, the least a shader binds", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const { size } = new InstancePool().upload(session);
+  session.device.destroy();
+  // A record is 24 words.
+  expect(size).toBeGreaterThanOrEqual(96);
+});

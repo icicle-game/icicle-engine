@@ -7,16 +7,27 @@ import { expect } from "vitest";
  * so a change to the UI's markup changes this file and leaves what the tests assert as it is.
  */
 export interface EditorUi {
-  /** A command by its name, as a toolbar or panel header button or a menu's item runs it. */
-  command(name: string): { click(): Promise<void>; isEnabled(): Promise<boolean> };
+  /**
+   * A command by its name, as a toolbar or panel header button or a menu's item runs it; a
+   * button's `pressed` is its `aria-pressed`.
+   */
+  command(name: string): {
+    click(): Promise<void>;
+    isEnabled(): Promise<boolean>;
+    pressed(): Promise<string | null>;
+  };
   /** Runs an item of a menu of the menu bar, both by their titles. */
   menu(menu: string, item: string): Promise<void>;
   /** Runs an item of a tree row's context menu. */
   treeMenu(name: string, item: string): Promise<void>;
+  /** Picks a kind of Entity in the tree's type menu, by its name. */
+  filterTreeByType(kind: string): Promise<void>;
   /** The menu open now, of the menu bar or a context menu. */
   openMenu(): Locator;
   /** The tree's row of an Entity, by the name it shows. */
   treeRow(name: string): Locator;
+  /** The eye on a tree row, by the name the row shows, which hides its Entity in the viewport. */
+  treeEye(name: string): Locator;
   /** The tree's row of an Entity, by its number. */
   treeEntity(entity: number): Locator;
   selectedTreeRow(): Locator;
@@ -49,6 +60,18 @@ export interface EditorUi {
   mode(): Promise<{ mode: string | undefined; status: string | undefined; frame: string }>;
   /** The badge on the viewport that says whether the Game is playing or paused. */
   modeBadge(): Locator;
+  /** Picks a View Mode, by its title, in the viewport header's menu. */
+  viewMode(mode: string): Promise<void>;
+  /** Picks a split of the viewport, by its title, in the viewport header's Layout menu. */
+  viewportLayout(split: string): Promise<void>;
+  /** The Edit App's canvas in cell `i` of the viewport, 0 to 3. */
+  viewportCell(i: number): Locator;
+  /** The label over cell `i` of the viewport, naming its camera preset and View Mode. */
+  viewportCellLabel(i: number): Locator;
+  /** The viewport's statistics of the App shown, while they are on. */
+  stats(): Locator;
+  /** The value of one row of the viewport's statistics, by its label. */
+  stat(label: string): Locator;
   /** The canvas of the App `appId`, or of the App shown. */
   viewportCanvas(appId?: string): Locator;
   /** The last error of the App shown. */
@@ -122,7 +145,11 @@ export function editorUi(page: Page): EditorUi {
       const route = inMenus[name];
       if (!route) {
         const button = page.getByRole("button", { name, exact: true }).and(commandButtons);
-        return { click: () => button.click(), isEnabled: () => button.isEnabled() };
+        return {
+          click: () => button.click(),
+          isEnabled: () => button.isEnabled(),
+          pressed: () => button.getAttribute("aria-pressed"),
+        };
       }
       const [menu, item] = route;
       return {
@@ -133,6 +160,7 @@ export function editorUi(page: Page): EditorUi {
           await page.keyboard.press("Escape");
           return enabled;
         },
+        pressed: () => Promise.reject(new Error(`${name} runs from a menu, not a button.`)),
       };
     },
     async menu(menu, item) {
@@ -144,7 +172,12 @@ export function editorUi(page: Page): EditorUi {
       await ui.treeRow(name).click({ button: "right" });
       await menuItem(item).click();
     },
+    async filterTreeByType(kind) {
+      await tree.getByRole("button", { name: enUS.tree.filterByType, exact: true }).click();
+      await ui.openMenu().getByRole("menuitem", { name: kind, exact: true }).click();
+    },
     treeRow: (name) => tree.locator("[role=treeitem]", { hasText: new RegExp(`^${name}$`) }),
+    treeEye: (name) => ui.treeRow(name).locator(".icicle-tree-eye"),
     treeEntity: (entity) => tree.locator(`[data-entity="${entity}"]`),
     selectedTreeRow: () => tree.locator("[role=treeitem][aria-selected=true]"),
     inspected: (component) => inspector.locator(`[data-component="${component}"]`),
@@ -187,8 +220,22 @@ export function editorUi(page: Page): EditorUi {
         };
       }),
     modeBadge: () => viewport.locator("[role=status]"),
+    async viewMode(mode) {
+      await page.locator(`[aria-haspopup=menu][aria-label^="${enUS.viewport.viewMode}:"]`).click();
+      await menuItem(mode).click();
+    },
+    async viewportLayout(split) {
+      await page.locator(`[aria-haspopup=menu][aria-label^="${enUS.viewport.layout}:"]`).click();
+      await menuItem(split).click();
+    },
+    viewportCell: (i) => viewport.locator(`[data-cell="${i}"] canvas`),
+    viewportCellLabel: (i) => viewport.locator(`[data-cell="${i}"] .cell-label`),
+    stats: () => viewport.getByLabel(enUS.viewport.stats.title, { exact: true }),
+    stat: (label) => ui.stats().locator(`dt:text-is("${label}") + dd`),
     viewportCanvas: (appId) =>
-      viewport.locator(appId ? `canvas[data-app="${appId}"]` : "canvas:not([hidden])"),
+      viewport.locator(
+        appId ? `canvas[data-app="${appId}"][data-window="main"]` : "canvas:visible",
+      ),
     appError: () => viewport.locator("[role=alert]"),
     consoleMessage: (text) =>
       page.locator("[data-panel=console] [role=log] > *", { hasText: text }),

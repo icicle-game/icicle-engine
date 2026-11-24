@@ -461,6 +461,31 @@ test("world.query pages through matches in World order with the selected Compone
   expect(ids.entities.map((e) => e.components)).toEqual([{ "icicle.SceneId": "a" }, {}, {}, {}]);
 });
 
+test("world.query with names gives each match's every Component name, sorted, beside the selected values", async () => {
+  const { client } = connect();
+  const { results } = await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "a",
+        components: { "game.Mood": {}, "game.Health": { hp: 1 }, "game.Seen": { n: 2 } },
+      },
+      { op: "spawn", components: {} },
+    ],
+  });
+  const [a, bare] = results.map((r) => r?.entity);
+  const page = await client.call("world.query", { with: [], select: [], names: true });
+  expect(page.entities).toEqual([
+    {
+      entity: a,
+      sceneId: "a",
+      components: {},
+      names: ["game.Health", "game.Mood", "game.Seen", "icicle.SceneId"],
+    },
+    { entity: bare, components: {}, names: [] },
+  ]);
+});
+
 test("messages written between Steps reach Systems in the next Step", async () => {
   const Hit = message("game.Hit", { damage: u32 });
   const seen: number[] = [];

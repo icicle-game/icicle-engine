@@ -56,14 +56,21 @@ function MenuItem(props: {
   const checked = () => command().checked?.();
   const keys = () => shortcut(props.ui, props.id);
   return (
-    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is menuitemcheckbox whenever aria-checked is set
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is menuitemcheckbox or menuitemradio whenever aria-checked is set
     <button
       type="button"
-      role={checked() === undefined ? "menuitem" : "menuitemcheckbox"}
+      role={
+        checked() === undefined
+          ? "menuitem"
+          : command().radio
+            ? "menuitemradio"
+            : "menuitemcheckbox"
+      }
       class="icicle-menu-item"
       tabindex={-1}
       data-command={props.id}
       aria-label={command().title(m())}
+      title={command().hint?.(m())}
       aria-checked={checked() === undefined ? undefined : checked() ? "true" : "false"}
       aria-disabled={enabled() ? undefined : "true"}
       aria-keyshortcuts={keys()?.aria}

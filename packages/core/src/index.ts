@@ -100,7 +100,14 @@ export {
   type Words,
   zeroReadsAs,
 } from "./component.ts";
-export { addressedDriver, type DriveOptions, DriverPlugin, drive, stopDriver } from "./driver.ts";
+export {
+  addressedDriver,
+  type DriveOptions,
+  DriverPlugin,
+  drive,
+  FramePacing,
+  stopDriver,
+} from "./driver.ts";
 export {
   type Executor,
   type ExecutorAddress,
@@ -164,6 +171,7 @@ export {
   type PluginContext,
   type PluginGroup,
   type PluginRef,
+  type PresentationTarget,
   pluginGroup,
   type SystemPlacement,
   type TaskPort,

@@ -6,8 +6,10 @@ import { CommandPalette } from "./command-palette.tsx";
 import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
+import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
 import { state } from "./state.ts";
+import type { ViewMode } from "./viewport.ts";
 
 afterEach(async () => {
   cleanup();
@@ -26,6 +28,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     play: vi.fn(),
     stop: vi.fn(),
     control: vi.fn(),
+    addWindow: vi.fn(),
   };
   const ctx: CommandContext = {
     apps,
@@ -37,6 +40,9 @@ function setUp(more: Partial<CommandContext> = {}) {
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("local"),
+    stats: state(false),
+    viewMode: state<ViewMode>("lit"),
+    viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },

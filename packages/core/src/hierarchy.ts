@@ -8,6 +8,7 @@ export const ChildOf: Component<{ readonly parent: Field<Entity> }> = component(
   "icicle.ChildOf",
   1,
   { parent: entity },
+  { track: true },
 );
 
 /** The children of each parent, kept up to date on every structural change. */

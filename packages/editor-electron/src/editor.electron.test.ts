@@ -391,8 +391,9 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
 
 describe("the viewport", () => {
   interface View {
-    target: string;
+    window: string | null;
     override: boolean;
+    mode: string;
     viewport: number[];
     view: number[];
     projection: number[];
@@ -400,7 +401,7 @@ describe("the viewport", () => {
   /** The View on the window an editor camera overrides: the lowest-order one. */
   const windowView = async () =>
     ((await relayCall("/__icicle/rpc/edit", "render.view_info")) as { views: View[] }).views.find(
-      (v) => v.target === "window",
+      (v) => v.window === "main",
     ) as View;
   /** Where a world point lands in a View: its window pixel and its normalized device coordinates. */
   function land({ view, projection, viewport: [, , w = 0, h = 0] }: View, point: number[]) {
@@ -635,6 +636,75 @@ describe("the viewport", () => {
     // The resize waits for the panel to settle, then takes a Step.
     await expect.poll(async () => (await sizes()).window).toEqual(panel);
   });
+
+  test("a View Mode picked in the header's menu is the mode render.view_info reports, and the picture changes; Alt+1 brings Lit back", async () => {
+    /** A pixel of the Sprite off the Gizmo's handles, as render.screenshot has it. */
+    const sprite = async () => {
+      await relayCall("/__icicle/rpc/edit", "render.screenshot", { path: ".icicle/out/mode.png" });
+      const shot = decode(await readFile(`${project}/.icicle/out/mode.png`));
+      const [x = 0, y = 0] = land(await windowView(), [2.5, 0.5, 0]).pixel.map(Math.floor);
+      const i = shot.channels * (y * shot.width + x);
+      return [...shot.data.subarray(i, i + 3)];
+    };
+    expect((await windowView()).mode).toBe("lit");
+    const lit = await sprite();
+
+    await ui.viewMode(enUS.commands.viewModeInstances);
+    await expect.poll(async () => (await windowView()).mode).toBe("instances");
+    await expect.poll(sprite).not.toEqual(lit);
+
+    await canvas().focus();
+    await page.keyboard.press("Alt+1");
+    await expect.poll(async () => (await windowView()).mode).toBe("lit");
+    await expect.poll(sprite).toEqual(lit);
+  });
+
+  test("a row's eye hides its Entity in the viewport alone, where a click then picks nothing; H, Shift+H and Alt+H in the tree work it too; the World, Scene and Undo stay as they were", async () => {
+    await ui.select("tile");
+    const { translation } = (await componentsOf("tile"))["icicle.Transform"] as {
+      translation: number[];
+    };
+    const [hash, unsaved, undoable] = [
+      await worldHash(),
+      await ui.unsaved(),
+      await ui.command("Undo").isEnabled(),
+    ];
+    /** The Entity `render.pick` finds at the tile's center, if any. */
+    const picked = async () => {
+      const [x = 0, y = 0] = land(await windowView(), translation).pixel;
+      const hit = (await relayCall("/__icicle/rpc/edit", "render.pick", {
+        x: Math.floor(x),
+        y: Math.floor(y),
+      })) as { entity: number } | null;
+      return hit?.entity ?? null;
+    };
+    const { entity: tile } = (await relayCall("/__icicle/rpc/edit", "world.get_components", {
+      entity: "tile",
+    })) as { entity: number };
+    const isolate = ui.command(enUS.commands.viewToggleIsolate);
+    expect(await picked()).toBe(tile);
+
+    await ui.treeEye("tile").click();
+    await expect.poll(picked).toBe(null);
+    await expect.poll(ui.selection).toBe("tile");
+    await page.mouse.click(...(await onPage(land(await windowView(), translation).pixel)));
+    await expect.poll(() => ui.selectedTreeRow().count()).toBe(0);
+
+    await ui.select("tile");
+    await page.keyboard.press("h");
+    await expect.poll(picked).toBe(tile);
+    await page.keyboard.press("Shift+H");
+    await expect.poll(isolate.pressed).toBe("true");
+    await page.keyboard.press("h");
+    await expect.poll(picked).toBe(null);
+    await page.keyboard.press("Alt+H");
+    await expect.poll(isolate.pressed).toBe("false");
+    await expect.poll(picked).toBe(tile);
+
+    expect(await worldHash()).toBe(hash);
+    expect(await ui.unsaved()).toBe(unsaved);
+    expect(await ui.command("Undo").isEnabled()).toBe(undoable);
+  });
 });
 
 const saved = ".icicle/test/saved.scene.json";
@@ -738,8 +808,9 @@ test("one edit by the keyboard alone: an Entity picked in the tree, a field chan
     expect(await focused()).toBe(name);
   };
   await page.keyboard.press("Control+1");
-  // Past the filter to the row that takes the Tab, then up to the first row.
-  await pressTo("Tab", enUS.tree.filterLabel);
+  // Past the filter, its type menu and the isolate button to the row that takes the Tab, then up
+  // to the first row.
+  await pressTo("Tab", enUS.commands.viewToggleIsolate);
   await page.keyboard.press("Tab");
   await page.keyboard.press("Home");
   await pressTo("ArrowDown", "post");
@@ -765,6 +836,20 @@ test("one edit by the keyboard alone: an Entity picked in the tree, a field chan
   await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
   await page.keyboard.press("F5");
   await expect.poll(ui.appShown).toMatchObject({ mode: "edit" });
+});
+
+test("the tree's type menu filters it to the Cameras, then back to every Entity", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "lamp",
+  });
+  await expect.poll(() => ui.treeRow("lamp").count()).toBe(1);
+  await ui.filterTreeByType(enUS.tree.kindCamera);
+  await expect.poll(() => ui.treeRow("lamp").count()).toBe(0);
+  expect(await ui.treeRow("camera").getAttribute("aria-description")).toBe(enUS.tree.kindCamera);
+  await ui.filterTreeByType(enUS.tree.kindCamera);
+  await expect.poll(() => ui.treeRow("lamp").count()).toBe(1);
+  await relayCall("/__icicle/rpc/edit", "world.despawn_entity", { entity: "lamp" });
 });
 
 test("a tree row's context menu duplicates its Entity, which one undo takes back", async () => {
@@ -1163,9 +1248,9 @@ const framesOfEdit = async () =>
 const windowView = async () =>
   (
     (await relayCall(editRpc, "render.view_info")) as {
-      views: { target: string; override: boolean; view: number[] }[];
+      views: { window: string | null; override: boolean; mode: string; view: number[] }[];
     }
-  ).views.find((v) => v.target === "window");
+  ).views.find((v) => v.window === "main");
 /** Whether the viewport shows a frame: a canvas no App presents to stays one flat color. */
 const presenting = async () => {
   const shot = decode(await ui.viewportCanvas().screenshot());
@@ -1219,6 +1304,43 @@ test("Pause, then Step: one Step advances the Play App by one frame", async () =
   await untilStopped();
 });
 
+test("the viewport's statistics show render.frame_stats of the App shown, through Play, and stop asking once off", async () => {
+  /** The Apps the Editor has asked for Frame Stats, one entry per call. */
+  const asked = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { icicleEditorCalls: { appId?: string; method: string }[] }
+      ).icicleEditorCalls.flatMap(({ appId, method }) =>
+        method === "render.frame_stats" ? [appId] : [],
+      ),
+    );
+  /** A row's first number; NaN for a dash. */
+  const number = async (label: string) =>
+    Number.parseFloat((await ui.stat(label).textContent())?.replaceAll(",", "") ?? "");
+  const before = (await asked()).length;
+  await ui.menu(enUS.shell.menuView, enUS.commands.viewStats);
+  await expect.poll(() => number("FPS"), { timeout: 5000 }).toBeGreaterThan(0);
+  expect((await asked()).slice(before)).toContain("edit");
+  const { gpuUnavailable } = (await relayCall(editRpc, "render.frame_stats")) as {
+    gpuUnavailable?: string;
+  };
+  if (gpuUnavailable === "unsupported") expect(await ui.stat("GPU").textContent()).toBe("—");
+  else await expect.poll(() => ui.stat("GPU").textContent()).toMatch(/ms$/);
+  await expect.poll(() => number("Entities")).toBeGreaterThan(0);
+
+  await ui.command("Run").click();
+  await expect.poll(async () => (await asked()).slice(before)).toContain("play");
+  expect(await ui.stats().isVisible()).toBe(true);
+  await ui.command("Stop").click();
+  await untilStopped();
+
+  await ui.menu(enUS.shell.menuView, enUS.commands.viewStats);
+  await expect.poll(() => ui.stats().count()).toBe(0);
+  const off = (await asked()).length;
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect((await asked()).length).toBe(off);
+});
+
 test("during Play the viewport has a frame in the Play color, solid while running and dashed while paused, and a badge saying which; Stop brings back Edit", async () => {
   const play = "rgb(183, 140, 255)";
   await ui.command("Run").click();
@@ -1245,9 +1367,9 @@ test("during Play the Play App's window follows the viewport's size, so its pict
       ),
     window: (
       (await relayCall(playRpc, "render.view_info")) as {
-        views: { target: string; size: number[] }[];
+        views: { window: string | null; size: number[] }[];
       }
-    ).views.find((v) => v.target === "window")?.size,
+    ).views.find((v) => v.window === "main")?.size,
   });
   const resizeBy = (dw: number, dh: number) =>
     editor.evaluate(
@@ -1312,6 +1434,8 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   });
   await ui.treeRow("lamp").click();
   const before = await relayCall(editRpc, "world.hash");
+  await ui.viewMode(enUS.commands.viewModeInstances);
+  await expect.poll(async () => (await windowView())?.mode).toBe("instances");
   // The viewport tests above left an editor camera on.
   const camera = await windowView();
   expect(camera?.override).toBe(true);
@@ -1329,9 +1453,11 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
   await expect.poll(() => ui.treeRow("lamp-2").count()).toBe(1);
   expect(await ui.selectedTreeRow().textContent()).toBe("lamp");
   expect(await ui.inspected("icicle.Transform").count()).toBe(1);
-  // The Editor sends its render-side state to the new build.
+  // The Editor sends its render-side state, View Mode included, to the new build.
   await expect.poll(windowView).toEqual(camera);
   await expect.poll(presenting).toBe(true);
+  await ui.viewMode(enUS.commands.viewModeLit);
+  await expect.poll(async () => (await windowView())?.mode).toBe("lit");
 });
 
 test("when the changed Game throws, the old Edit App runs on and the viewport and the Console show the error", async () => {

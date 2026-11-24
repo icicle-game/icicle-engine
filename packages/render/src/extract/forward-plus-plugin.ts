@@ -73,6 +73,7 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
       "icicle.shadow",
       "icicle.prepass",
       "icicle.opaque",
+      "icicle.wireframe",
       "icicle.outline",
     ]) {
       app.add(RenderFeatureKind, {

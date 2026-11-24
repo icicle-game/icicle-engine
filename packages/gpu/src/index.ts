@@ -1,4 +1,10 @@
 export {
+  createFrameStats,
+  type FrameStats,
+  type FrameStatsCollector,
+  type FrameTiming,
+} from "./frame-stats.ts";
+export {
   type CapabilityTier,
   createGpuSession,
   type GpuSession,

@@ -1,5 +1,11 @@
 import { expect, test } from "vitest";
-import { parseLayout, serializeLayout } from "./layout.ts";
+import {
+  defaultViewportLayout,
+  parseLayout,
+  serializeLayout,
+  shownCells,
+  splitTo,
+} from "./layout.ts";
 
 const ids = ["viewport", "assets", "tree", "inspector"];
 
@@ -34,7 +40,12 @@ const file = (changes: object = {}) =>
 
 test("a saved layout reads back as it was written, with the panels there were", () => {
   const text = serializeLayout(ids, dock() as never);
-  expect(parseLayout(text, ids)).toEqual({ version: 1, panels: ids, dock: dock() });
+  expect(parseLayout(text, ids)).toEqual({
+    version: 1,
+    panels: ids,
+    dock: dock(),
+    viewport: { split: 1, focused: 0, presets: ["perspective", "top", "front", "right"] },
+  });
   // Indented, for a person reading the file.
   expect(text).toContain('\n  "version": 1');
 });
@@ -70,4 +81,75 @@ test("a layout that cannot be restored as written reads as none", () => {
 test("groups popped out into windows of their own are left out", () => {
   const popped = { ...dock(), popoutGroups: [{ data: { id: "3", views: [] } }] };
   expect(parseLayout(file({ dock: popped }), ids)?.dock).toEqual(dock());
+});
+
+const presets = ["perspective", "top", "front", "right"];
+
+test("the viewport's split and focused cell read back as written; missing or not valid, they read as one cell, the first focused, and the Dock's layout still restores", () => {
+  const text = serializeLayout(ids, dock() as never, {
+    split: 4,
+    focused: 2,
+    presets: defaultViewportLayout.presets,
+  });
+  expect(parseLayout(text, ids)?.viewport).toEqual({ split: 4, focused: 2, presets });
+  expect(parseLayout(file(), ids)?.viewport).toEqual({ split: 1, focused: 0, presets });
+  for (const viewport of [
+    { split: 3, focused: 0 },
+    { split: 4, focused: 4 },
+    { split: 2, focused: 2 },
+    { split: 1, focused: 0.5 },
+    "4",
+    null,
+  ]) {
+    expect(parseLayout(file({ viewport }), ids)).toEqual({
+      version: 1,
+      panels: ids,
+      dock: dock(),
+      viewport: { split: 1, focused: 0, presets },
+    });
+  }
+});
+
+test("each cell's camera preset reads back as written; missing or not valid, the cells read as perspective, top, front and right", () => {
+  const written = ["top", "perspective", "right", "right"] as const;
+  const text = serializeLayout(ids, dock() as never, { split: 2, focused: 1, presets: written });
+  expect(parseLayout(text, ids)?.viewport).toEqual({ split: 2, focused: 1, presets: written });
+  for (const bad of [["top"], ["top", "top", "top", "left"], "top", null]) {
+    expect(
+      parseLayout(file({ viewport: { split: 2, focused: 1, presets: bad } }), ids)?.viewport,
+    ).toEqual({
+      split: 2,
+      focused: 1,
+      presets,
+    });
+  }
+});
+
+test("one cell shows the focused cell alone, two the first two side by side, four all of them", () => {
+  expect(shownCells({ split: 1, focused: 2 })).toEqual([2]);
+  expect(shownCells({ split: 2, focused: 1 })).toEqual([0, 1]);
+  expect(shownCells({ split: 4, focused: 3 })).toEqual([0, 1, 2, 3]);
+});
+
+test("a split that no longer shows the focused cell focuses the first; one that does keeps the focus", () => {
+  expect(splitTo({ ...defaultViewportLayout, split: 4, focused: 3 }, 2)).toEqual({
+    ...defaultViewportLayout,
+    split: 2,
+    focused: 0,
+  });
+  expect(splitTo({ ...defaultViewportLayout, split: 4, focused: 1 }, 2)).toEqual({
+    ...defaultViewportLayout,
+    split: 2,
+    focused: 1,
+  });
+  expect(splitTo({ ...defaultViewportLayout, split: 4, focused: 3 }, 1)).toEqual({
+    ...defaultViewportLayout,
+    split: 1,
+    focused: 3,
+  });
+  expect(splitTo({ ...defaultViewportLayout, split: 1, focused: 2 }, 4)).toEqual({
+    ...defaultViewportLayout,
+    split: 4,
+    focused: 2,
+  });
 });

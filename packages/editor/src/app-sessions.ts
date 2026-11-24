@@ -2,6 +2,7 @@ import {
   type Changes,
   createInspectionClient,
   type HostApp,
+  IcicleError,
   type InspectionClient,
   type InspectionMethods,
   type JsonObject,
@@ -78,6 +79,11 @@ export interface AppSessions {
   stop(): Promise<void>;
   /** Pauses the Play App's Driver, resumes it, or steps the paused App once. */
   control(method: "app.pause" | "app.resume" | "app.step"): Promise<void>;
+  /**
+   * Gives the Edit App a Window on a canvas of the page, if it has none by that id; while the App
+   * or its render side rebuilds, as after a GPU device loss, it tries again for up to 10 s.
+   */
+  addWindow(window: string): Promise<void>;
 }
 
 /** Where the Edit World goes for the Play App to load it. */
@@ -222,7 +228,6 @@ export function appSessions(
         if (current()) client.call("rpc.unsubscribe", { subscription }).catch(report);
       };
     };
-    const tree = entityTree(client);
     const inspect = inspector(client);
     const earlier = sessions.get().get(appId);
     const edit = sessions.get().get("edit");
@@ -253,6 +258,7 @@ export function appSessions(
         );
       }
       const { components: schemas } = await client.call("registry.schema");
+      const tree = entityTree(client, { visibility: "icicle.Visibility" in schemas });
       // The Edit App's Scene file, kept across its rebuilds; a Play App plays that Scene, and
       // its changes are not the file's.
       const scene =
@@ -340,6 +346,16 @@ export function appSessions(
     },
     async control(method) {
       await clientOf("play").call(method, {});
+    },
+    async addWindow(window) {
+      for (let tries = 1; ; tries++) {
+        try {
+          return void (await host.call("host.add_window", { appId: "edit", window }));
+        } catch (e) {
+          if (!(e instanceof IcicleError && e.kind === "icicle.bad_state") || tries === 40) throw e;
+          await after(250, undefined);
+        }
+      }
     },
   };
 }

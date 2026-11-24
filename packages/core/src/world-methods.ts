@@ -712,7 +712,7 @@ const worldGetComponents: InspectionMethod<
 const worldQuery: InspectionMethod<Params<"world.query">, Result<"world.query">> = {
   id: "world.query",
   summary:
-    "Lists the Entities that have every `with` Component and no `without` one, a page at a time, with the selected Components.",
+    "Lists the Entities that have every `with` Component and no `without` one, a page at a time, with the selected Components and, with `names`, every Component name each has.",
   effect: "read",
   params: schema.object({
     with: names,
@@ -720,10 +720,13 @@ const worldQuery: InspectionMethod<Params<"world.query">, Result<"world.query">>
     select: schema.optional(schema.union(names, schema.literal("all"))),
     limit: schema.optional(schema.integer()),
     cursor: schema.optional(schema.string()),
+    names: schema.optional(schema.boolean()),
   }),
   result: schema.object({
     total: schema.integer(),
-    entities: schema.array(schema.object({ ...entityShape, components: values })),
+    entities: schema.array(
+      schema.object({ ...entityShape, components: values, names: schema.optional(names) }),
+    ),
     next: schema.optional(schema.string()),
   }) as never,
   handle(params, app) {
@@ -746,10 +749,12 @@ const worldQuery: InspectionMethod<Params<"world.query">, Result<"world.query">>
     }
     const from = Number(params.cursor ?? 0);
     const to = from + (params.limit ?? 100);
-    const entities = matches.slice(from, to).map((e) => ({
-      ...describe(w, e),
-      components: readComponents(w, e, select),
-    }));
+    const entities = matches.slice(from, to).map((e) => {
+      const out = { ...describe(w, e), components: readComponents(w, e, select) };
+      if (!params.names) return out;
+      const [archetype] = w.locate(e);
+      return { ...out, names: archetype.components.map((c) => c.id).sort() };
+    });
     return to < matches.length
       ? { total: matches.length, entities, next: String(to) }
       : { total: matches.length, entities };

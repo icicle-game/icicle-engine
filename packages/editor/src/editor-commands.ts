@@ -1,12 +1,22 @@
 import type { AppSessions, Session } from "./app-sessions.ts";
+import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { KeyScope } from "./keymap.ts";
-import { type PanelId, panelIds, panelShowTitles } from "./layout.ts";
+import {
+  type PanelId,
+  panelIds,
+  panelShowTitles,
+  type Split,
+  splits,
+  splitTo,
+  type ViewportLayout,
+} from "./layout.ts";
+import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
-import type { GizmoAxes } from "./viewport.ts";
+import { type GizmoAxes, type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
 export interface EditorCommand {
@@ -28,6 +38,10 @@ export interface EditorCommand {
   readonly visible?: () => boolean;
   /** Reactive; a checkbox item in menus and `aria-pressed` on its button. */
   readonly checked?: () => boolean;
+  /** Whether a checked command is one of a group of which only one is checked: a radio item in menus. */
+  readonly radio?: boolean;
+  /** Reactive; more about it, as its menu item's tooltip. */
+  readonly hint?: (msg: Messages) => string;
   /** Reactive; while true, what it started is under way and its button says so. */
   readonly busy?: () => boolean;
   readonly run: () => Promise<void> | void;
@@ -55,6 +69,10 @@ export const commandIds = [
   "palette.open",
   "view.focusSelection",
   "view.localAxes",
+  "view.toggleHidden",
+  "view.toggleIsolate",
+  "view.showAll",
+  "view.stats",
   "view.maximizePanel",
   "view.resetLayout",
   "run.toggle",
@@ -67,7 +85,12 @@ export const commandIds = [
 ] as const;
 
 /** The id of one of the Editor's commands: menus, buttons and `get` take no other. */
-export type CommandId = (typeof commandIds)[number] | `view.showPanel.${PanelId}`;
+export type CommandId =
+  | (typeof commandIds)[number]
+  | `view.showPanel.${PanelId}`
+  | `view.mode.${ViewMode}`
+  | `view.split.${Split}`
+  | `view.camera.${Preset}`;
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -85,7 +108,13 @@ export interface CommandContext {
   readonly apps: AppSessions;
   readonly dock: DockControl;
   readonly axes: State<GizmoAxes>;
-  /** The Edit App's viewport, once set up. */
+  /** What the focused cell of the Edit App's viewport renders. */
+  readonly viewMode: State<ViewMode>;
+  /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
+  readonly viewportLayout: State<ViewportLayout>;
+  /** Whether the viewport shows the statistics of the App it shows. */
+  readonly stats: State<boolean>;
+  /** The focused cell of the Edit App's viewport, once set up. */
   readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
   readonly console: { readonly entries: () => readonly unknown[]; clear(): void };
   readonly palette: { open(): void };
@@ -107,6 +136,12 @@ export interface Menu {
 export type MenuItemId = CommandId | "-";
 
 const showPanelId = (id: PanelId): CommandId => `view.showPanel.${id}`;
+const splitId = (split: Split): CommandId => `view.split.${split}`;
+const splitTitles: Readonly<Record<Split, (msg: Messages) => string>> = {
+  1: (msg) => msg.commands.viewSplit1,
+  2: (msg) => msg.commands.viewSplit2,
+  4: (msg) => msg.commands.viewSplit4,
+};
 
 export const menus: readonly Menu[] = [
   {
@@ -130,6 +165,14 @@ export const menus: readonly Menu[] = [
       "view.focusSelection",
       "view.localAxes",
       "-",
+      ...splits.map(splitId),
+      "-",
+      "view.toggleHidden",
+      "view.toggleIsolate",
+      "view.showAll",
+      "-",
+      "view.stats",
+      "-",
       "view.maximizePanel",
       "view.resetLayout",
     ],
@@ -142,9 +185,41 @@ export const menus: readonly Menu[] = [
   { id: "help", title: (msg) => msg.shell.menuHelp, items: ["help.toggleDevTools"] },
 ];
 
+/** The viewport header's Layout menu. */
+export const layoutMenu: readonly MenuItemId[] = splits.map(splitId);
+
+/** Each camera preset's title. */
+export const presetTitles: Readonly<Record<Preset, (msg: Messages) => string>> = {
+  perspective: (msg) => msg.commands.viewCameraPerspective,
+  top: (msg) => msg.commands.viewCameraTop,
+  front: (msg) => msg.commands.viewCameraFront,
+  right: (msg) => msg.commands.viewCameraRight,
+};
+
+const presetId = (preset: Preset): CommandId => `view.camera.${preset}`;
+
+/** The viewport header's Camera menu. */
+export const cameraMenu: readonly MenuItemId[] = presets.map(presetId);
+
+/** The viewport header's View Mode menu. */
+export const viewModeMenu: readonly MenuItemId[] = [
+  "view.mode.lit",
+  "view.mode.unlit",
+  "view.mode.lighting",
+  "-",
+  "view.mode.wireframe",
+  "view.mode.litWireframe",
+  "-",
+  "view.mode.normals",
+  "view.mode.depth",
+  "view.mode.instances",
+];
+
 /** The context menu of a row of the Entity tree, which selects its Entity first. */
 export const treeRowMenu: readonly MenuItemId[] = [
   "view.focusSelection",
+  "view.toggleHidden",
+  "view.toggleIsolate",
   "-",
   "entity.duplicate",
   "entity.despawn",
@@ -158,11 +233,20 @@ export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
  * Session of the App shown.
  */
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, pickScene, shell } = ctx;
+  const { apps, dock, axes, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
   const selected = () => apps.session()?.inspect.selected();
+  /** The Edit App's viewport hiding, while the Edit App is shown: Play shows the Game as it is. */
+  const hiding = () => {
+    const s = apps.edit();
+    return apps.shown() === "edit" && s ? renderHidingOf(s.undo) : undefined;
+  };
+  const selectedRef = () => {
+    const s = selected();
+    return s && entityRef(s);
+  };
   const editOnly = (msg: Messages) =>
     apps.shown() === "edit" ? undefined : msg.shell.editModeOnly;
   /** Runs `then` on the Session, which the command's `enabled` has made sure of. */
@@ -191,6 +275,56 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     keys: [`Mod+${panelIds.indexOf(id) + 1}`],
     scope: "global",
     run: () => dock.showPanel(id),
+  });
+  const setViewMode = (mode: ViewMode, i: number): EditorCommand => ({
+    id: `view.mode.${mode}`,
+    title: viewModeTitles[mode],
+    keys: [`Alt+${i + 1}`],
+    scope: ["viewport"],
+    // The Play App's View Mode is the Game's, or an agent's.
+    enabled: () => apps.shown() === "edit",
+    disabledReason: editOnly,
+    checked: () => viewMode.get() === mode,
+    radio: true,
+    ...(mode === "normals" && { hint: (msg: Messages) => msg.viewport.viewModeNormalsHint }),
+    run: () => viewMode.set(mode),
+  });
+  // The number pad's keys in Blender and Godot; the digits above the letters work alike.
+  const presetKeys: Readonly<Record<Preset, string>> = {
+    perspective: "5",
+    top: "7",
+    front: "1",
+    right: "3",
+  };
+  const focusedPreset = () => {
+    const { presets, focused } = viewportLayout.get();
+    return presets[focused];
+  };
+  const setPreset = (preset: Preset): EditorCommand => ({
+    id: presetId(preset),
+    title: presetTitles[preset],
+    keys: [presetKeys[preset]],
+    scope: ["viewport"],
+    // Only the Edit App has an editor camera.
+    enabled: () => apps.shown() === "edit",
+    disabledReason: editOnly,
+    checked: () => focusedPreset() === preset,
+    radio: true,
+    run: () => {
+      const layout = viewportLayout.get();
+      const presets = layout.presets.map((p, i) => (i === layout.focused ? preset : p));
+      viewportLayout.set({ ...layout, presets });
+    },
+  });
+  const setSplit = (split: Split): EditorCommand => ({
+    id: splitId(split),
+    title: splitTitles[split],
+    // Play shows the Game's one picture.
+    enabled: () => apps.shown() === "edit",
+    disabledReason: editOnly,
+    checked: () => viewportLayout.get().split === split,
+    radio: true,
+    run: () => viewportLayout.set(splitTo(viewportLayout.get(), split)),
   });
 
   const list: EditorCommand[] = [
@@ -315,6 +449,60 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       disabledReason: editOnly,
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
+    },
+    ...viewModes.map(setViewMode),
+    ...splits.map(setSplit),
+    ...presets.map(setPreset),
+    {
+      id: "view.toggleHidden",
+      title: (msg) => {
+        const s = selectedRef();
+        return msg.commands.viewToggleHidden({
+          hidden: s !== undefined && (hiding()?.hidden().has(s) ?? false),
+        });
+      },
+      keys: ["H"],
+      scope: ["tree", "viewport"],
+      enabled: () => hiding() !== undefined && selected() !== undefined,
+      disabledReason: editOnly,
+      run: () => {
+        const s = selectedRef();
+        if (s !== undefined) hiding()?.toggle(s);
+      },
+    },
+    {
+      id: "view.toggleIsolate",
+      title: (msg) => msg.commands.viewToggleIsolate,
+      keys: ["Shift+H"],
+      scope: ["tree", "viewport"],
+      enabled: () => {
+        const h = hiding();
+        return h !== undefined && (selected() !== undefined || h.isolated() !== undefined);
+      },
+      disabledReason: editOnly,
+      checked: () => hiding()?.isolated() !== undefined,
+      run: () => {
+        const h = hiding();
+        h?.isolate(h.isolated() === undefined ? selectedRef() : undefined);
+      },
+    },
+    {
+      id: "view.showAll",
+      title: (msg) => msg.commands.viewShowAll,
+      keys: ["Alt+H"],
+      scope: ["tree", "viewport"],
+      enabled: () => {
+        const h = hiding();
+        return h !== undefined && (h.hidden().size > 0 || h.isolated() !== undefined);
+      },
+      disabledReason: editOnly,
+      run: () => hiding()?.showAll(),
+    },
+    {
+      id: "view.stats",
+      title: (msg) => msg.commands.viewStats,
+      checked: () => stats.get(),
+      run: () => stats.set(!stats.get()),
     },
     {
       id: "view.maximizePanel",

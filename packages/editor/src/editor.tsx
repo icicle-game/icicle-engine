@@ -2,6 +2,7 @@
 
 import "virtual:dockview.css";
 import "./theme/theme.css";
+import { IcicleError } from "@icicle-engine/core/protocol-client";
 import { type JSX, render } from "@solidjs/web";
 import {
   createEffect,
@@ -13,27 +14,38 @@ import {
   onCleanup,
   runWithOwner,
   Show,
+  untrack,
 } from "solid-js";
-import { appSessions, type Connect } from "./app-sessions.ts";
+import { appSessions, type Connect, type Session } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { CommandPalette } from "./command-palette.tsx";
 import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
-import { createEditorCommands } from "./editor-commands.ts";
+import { presetCamera } from "./editor-camera.ts";
+import { createEditorCommands, presetTitles } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap } from "./keymap.ts";
-import { editorPanels, type LayoutStore, type PanelDef } from "./layout.ts";
+import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
+import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
-import { controlViewport, fitWindow, type GizmoAxes, type ViewportControl } from "./viewport.ts";
+import {
+  controlViewport,
+  fitWindow,
+  type GizmoAxes,
+  showSelection,
+  viewModeTitles,
+} from "./viewport.ts";
+import { cellIndexes, cellWindow, viewportCells } from "./viewport-cells.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { shownError, viewportState } from "./viewport-state.ts";
+import { pollStats, type ViewportStats } from "./viewport-stats.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
@@ -59,8 +71,12 @@ export interface EditorOptions {
 }
 
 export interface Viewport {
-  /** A new canvas in the viewport, sized to it, for the Host to give the App `appId`. */
-  canvas(appId: string): HTMLCanvasElement;
+  /**
+   * A new canvas in the viewport, sized to where it shows, for the Host to give the App `appId` as
+   * its Window `window`: the Edit App's Windows each in a cell, another App's `main` over the whole
+   * viewport; none for any other Window.
+   */
+  canvas(appId: string, window: string): HTMLCanvasElement | undefined;
 }
 
 const css = `
@@ -90,8 +106,28 @@ const css = `
   content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-end: var(--space-4);
   border-radius: 50%; background: var(--play-fg); vertical-align: middle;
 }
-.icicle-editor .frames { width: 100%; height: 100%; }
+.icicle-editor .frames {
+  position: relative; display: grid; gap: 1px; width: 100%; height: 100%;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr); background: var(--border-subtle);
+}
+.icicle-editor .frames[data-split="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.icicle-editor .frames[data-split="4"] {
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+}
+.icicle-editor .frames .cell { position: relative; min-width: 0; min-height: 0; }
+.icicle-editor .frames .cell[hidden] { display: none; }
+.icicle-editor .frames .cell[data-focused]::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  border: 1px solid var(--focus-ring);
+}
 .icicle-editor .frames canvas { display: block; width: 100%; height: 100%; }
+.icicle-editor .frames .cell-label {
+  position: absolute; inset-inline-start: var(--space-8); top: var(--space-4); pointer-events: none;
+  font-size: 11px; color: var(--text-muted);
+}
+.icicle-editor .frames[data-split="1"] .cell-label { display: none; }
+/* Another App's canvas lies over the cells, which hide while it shows. */
+.icicle-editor .frames > canvas { position: absolute; inset: 0; }
 .icicle-editor .frames canvas[hidden] { display: none; }
 /* The run controls stay in the middle; the Scene name shortens before it reaches them. */
 .icicle-editor [data-region=toolbar] {
@@ -176,29 +212,33 @@ export function startEditor(
   };
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
-  // Holds the Apps' canvases. Neither Solid nor the Dock ever makes it again: the viewport panel
-  // only shows it, and a canvas the Host has handed to an App cannot be made again.
-  const frames = root.ownerDocument.createElement("div");
-  frames.className = "frames";
+  const cells = viewportCells(root.ownerDocument);
   let owner: Owner | undefined;
   let dockHost: HTMLDivElement | undefined;
   let panels: PanelDef[] = [];
-  let dock: Dock | undefined;
-  let viewport: ViewportControl | undefined;
+  const dock = state<Dock | undefined>(undefined);
+  /** Whether the viewport panel shows, as far as the Dock is laid out. */
+  const viewportShown = () => dock.get()?.viewportShown() ?? true;
   const axes = state<GizmoAxes>("world");
+  const stats = state(false);
+  /** The shown App's statistics while they are on. */
+  const shownStats = state<ViewportStats | undefined>(undefined);
   const paletteOpen = state(false);
   const commands = createEditorCommands({
     apps,
     // The commands that work the Dock do nothing until it is laid out.
     dock: {
-      showPanel: (id) => dock?.showPanel(id),
-      resetLayout: () => dock?.resetLayout(),
-      toggleMaximize: () => dock?.toggleMaximize(),
-      maximized: () => dock?.maximized() ?? false,
-      hasActiveGroup: () => dock?.hasActiveGroup() ?? false,
+      showPanel: (id) => dock.get()?.showPanel(id),
+      resetLayout: () => dock.get()?.resetLayout(),
+      toggleMaximize: () => dock.get()?.toggleMaximize(),
+      maximized: () => dock.get()?.maximized() ?? false,
+      hasActiveGroup: () => dock.get()?.hasActiveGroup() ?? false,
     },
     axes,
-    viewport: () => viewport,
+    stats,
+    viewMode: cells.viewMode,
+    viewportLayout: cells.layout,
+    viewport: cells.control,
     console: log,
     palette: { open: () => paletteOpen.set(true) },
     menuBar: {
@@ -266,44 +306,154 @@ export function startEditor(
         error,
       },
     );
-    // The viewport shows the canvas of the App shown; a rebuild replaces an App's canvas by a copy.
-    createEffect(() => [apps.apps(), apps.shown()] as const, {
+    // The viewport shows the canvases of the App shown, the Edit App's in the cells the split
+    // shows; a rebuild replaces an App's canvases by copies.
+    createEffect(() => [apps.apps(), apps.shown(), cells.layout.get()] as const, {
       effect: ([listed, shown]) => {
-        for (const canvas of frames.querySelectorAll<HTMLCanvasElement>("[data-app]")) {
-          canvas.hidden = canvas.dataset.app !== shown || !listed.some((a) => a.appId === shown);
-        }
+        cells.show(listed.some((a) => a.appId === shown) ? shown : undefined);
       },
       error,
     });
-    // The Edit App's viewport, set up again on each of its builds: the old App took its render-side
-    // state (editor camera, Highlight, Gizmo, window size) with it, and its canvas is a new copy.
-    // What a build's viewport watches stops when the next one is set up.
+    /** The Edit App's Session each cell's Window was last added in; `main` it always has. */
+    const added = cellIndexes.map(() => state<Session | undefined>(undefined));
+    // A cell's Window, added once it first shows and kept, disabled while the cell is hidden, for
+    // as long as the Edit App lasts; a rebuild carries it over, and adding it again does nothing.
+    createEffect(
+      () => {
+        const session = edit();
+        return session && apps.shown() === "edit"
+          ? { session, shown: shownCells(cells.layout.get()) }
+          : undefined;
+      },
+      {
+        effect: (cellsShown) => {
+          if (!cellsShown) return;
+          const { session, shown } = cellsShown;
+          for (const i of shown) {
+            if (i === 0 || added[i]?.get() === session) continue;
+            apps.addWindow(cellWindow(i)).then(
+              () => added[i]?.set(session),
+              (e) => {
+                // A rebuild still under way after the retries: its new Session adds the Window.
+                if (!(e instanceof IcicleError && e.kind === "icicle.bad_state")) report(e);
+              },
+            );
+          }
+        },
+        error,
+      },
+    );
     createMemo(() => {
       const session = edit();
-      const canvas = frames.querySelector<HTMLCanvasElement>('canvas[data-app="edit"]');
-      if (!session || !canvas) return;
-      viewport = controlViewport(session, canvas, axes.get, viewport?.camera());
-      fitWindow(session.client, canvas, report, viewport.resized);
+      if (session) showSelection(session);
     });
-    // The Play App's window follows the viewport too.
+    // Each cell's Viewport, set up again on each build of the Edit App: the old App took its
+    // render-side state (editor camera, Gizmo, Window size) with it, and its canvas is a new copy.
+    // What a build's Viewport watches stops when the next one is set up.
+    for (const i of cellIndexes) {
+      createMemo(() => {
+        const session = edit();
+        if (!session || (i > 0 && added[i]?.get() !== session)) return;
+        const canvas = cells.canvasOf(i);
+        if (!canvas) return;
+        const window = cellWindow(i);
+        const preset = () => cells.layout.get().presets[i] ?? "perspective";
+        // A new cell starts at the first one's pivot, through its own preset.
+        const first = cells.controls[0]?.looking();
+        const carried =
+          cells.controls[i]?.camera() ?? (first && presetCamera(first, untrack(preset)));
+        const control = controlViewport(session, canvas, {
+          window,
+          axes: axes.get,
+          preset,
+          viewMode: () => cells.viewModes[i]?.get() ?? "lit",
+          carried,
+          perspective: cells.controls[i]?.perspective(),
+        });
+        cells.controls[i] = control;
+        fitWindow(session.client, canvas, window, report, control.resized);
+      });
+    }
+    createEffect(
+      () =>
+        cellIndexes.map((i) =>
+          m().viewport.cellLabel({
+            camera: presetTitles[cells.layout.get().presets[i] ?? "perspective"](m()),
+            mode: viewModeTitles[cells.viewModes[i]?.get() ?? "lit"](m()),
+          }),
+        ),
+      { effect: cells.label, error },
+    );
+    // A Window renders only while its cell and the viewport panel show.
+    createEffect(
+      () => {
+        const session = edit();
+        if (!session) return;
+        const shown = shownCells(cells.layout.get());
+        const panel = viewportShown();
+        const windows = cellIndexes
+          .filter((i) => i === 0 || added[i]?.get() === session)
+          .map((i) => ({ window: cellWindow(i), enabled: panel && shown.includes(i) }));
+        return { session, windows };
+      },
+      {
+        effect: (enabled) => {
+          for (const params of enabled?.windows ?? []) {
+            enabled?.session.client.call("render.set_enabled", params).catch(report);
+          }
+        },
+        error,
+      },
+    );
+    // The statistics follow the App shown: a new Session, as Play starts or the App rebuilds,
+    // stops the old polling and starts anew.
+    createEffect(() => (stats.get() ? session() : undefined), {
+      effect: (s) => {
+        shownStats.set(s && {});
+        return s && pollStats(s.client, shownStats.set);
+      },
+      error,
+    });
+    // The Play App's Window follows the viewport too.
     createMemo(() => {
       const session = apps.shown() === "play" ? apps.session() : undefined;
-      const canvas = frames.querySelector<HTMLCanvasElement>('canvas[data-app="play"]');
-      if (session && canvas) fitWindow(session.client, canvas, report);
+      const canvas = cells.element.querySelector<HTMLCanvasElement>('canvas[data-app="play"]');
+      if (session && canvas) fitWindow(session.client, canvas, "main", report);
     });
+    createEffect(
+      () => {
+        const session = apps.shown() === "play" ? apps.session() : undefined;
+        return session && { session, enabled: viewportShown() };
+      },
+      {
+        effect: (play) => {
+          play?.session.client
+            .call("render.set_enabled", { window: "main", enabled: play.enabled })
+            .catch(report);
+        },
+        error,
+      },
+    );
     panels = editorPanels({
       tree: () => (
         <Show when={session()} keyed>
-          {(s) => <TreePanel session={s} ui={ui} />}
+          {(s) => (
+            <TreePanel
+              session={s}
+              ui={ui}
+              hiding={s === edit() ? renderHidingOf(s.undo) : undefined}
+            />
+          )}
         </Show>
       ),
       viewport: () => (
         <div class="icicle-viewport">
-          {frames}
+          {cells.element}
           {/* A failed rebuild's error, or the Game's own at run time; a good rebuild clears it. */}
           <ViewportOverlay
             state={shownState()}
             error={shownError(apps.apps(), apps.shown())}
+            stats={shownStats.get()}
             onShowConsole={showConsole}
           />
         </div>
@@ -446,27 +596,15 @@ export function startEditor(
     const created = await createDock(dockHost as HTMLDivElement, owner as Owner, {
       panels,
       store: layout,
+      viewport: cells.layout,
       report,
     });
-    dock = created;
+    dock.set(created);
     runWithOwner(owner as Owner, () => onCleanup(() => created.dispose()));
     recovering.set(await apps.open({ path: scene, recover }));
   })().catch((e: Error) => {
     openError.set(e.message);
     log.push({ level: "error", source: "editor", message: e.message });
   });
-  return {
-    canvas(appId) {
-      // Left by an earlier App of that appId, now gone.
-      for (const old of frames.querySelectorAll(`[data-app="${appId}"]`)) old.remove();
-      const canvas = root.ownerDocument.createElement("canvas");
-      canvas.dataset.app = appId;
-      canvas.hidden = true;
-      const dpr = root.ownerDocument.defaultView?.devicePixelRatio ?? 1;
-      canvas.width = Math.round(frames.clientWidth * dpr);
-      canvas.height = Math.round(frames.clientHeight * dpr);
-      frames.append(canvas);
-      return canvas;
-    },
-  };
+  return { canvas: cells.canvas };
 }

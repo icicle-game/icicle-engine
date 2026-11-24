@@ -5,21 +5,67 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   onSettled,
   Show,
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
-import { entityName, entityRef, type TreeEntity } from "./entity-tree.ts";
+import { type EntityKind, entityKinds, kindOf } from "./entity-kind.ts";
+import {
+  entityName,
+  entityRef,
+  runtimeHidden,
+  selfAndAncestors,
+  type TreeEntity,
+} from "./entity-tree.ts";
+import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
-import { type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import type { RenderHiding } from "./render-hiding.ts";
 import { keptWith, type State, state } from "./state.ts";
-import { Box, ChevronDown, ChevronRight } from "./theme/icons.ts";
+import {
+  Bone,
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  CircleDot,
+  Clapperboard,
+  Eye,
+  EyeOff,
+  Image,
+  ListFilter,
+  Package,
+  PersonStanding,
+  ScanEye,
+  SquareDashed,
+  Video,
+  Weight,
+} from "./theme/icons.ts";
+import { matches, parseFilter, toggleWord } from "./tree-filter.ts";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
 import type { UndoStack } from "./undo-stack.ts";
 import "./tree-panel.css";
+
+/** How a row shows each kind of Entity: its icon and its name. */
+const kinds: Readonly<
+  Record<EntityKind, { icon: () => JSX.Element; name: (msg: Messages) => string }>
+> = {
+  scene: { icon: () => <Package />, name: (msg) => msg.tree.kindScene },
+  camera: { icon: () => <Video />, name: (msg) => msg.tree.kindCamera },
+  vrm: { icon: () => <PersonStanding />, name: (msg) => msg.tree.kindVrm },
+  skeleton: { icon: () => <Bone />, name: (msg) => msg.tree.kindSkeleton },
+  joint: { icon: () => <CircleDot />, name: (msg) => msg.tree.kindJoint },
+  mesh: { icon: () => <Box />, name: (msg) => msg.tree.kindMesh },
+  sprite: { icon: () => <Image />, name: (msg) => msg.tree.kindSprite },
+  animation: { icon: () => <Clapperboard />, name: (msg) => msg.tree.kindAnimation },
+  body: { icon: () => <Weight />, name: (msg) => msg.tree.kindBody },
+  collider: { icon: () => <SquareDashed />, name: (msg) => msg.tree.kindCollider },
+  entity: { icon: () => <Circle />, name: (msg) => msg.tree.kindEntity },
+};
 
 /** A row of a list, kept for as long as its Entity is. */
 const byEntity = (e: TreeEntity) => e.entity;
@@ -42,8 +88,13 @@ const viewOf = keptWith<UndoStack, View>(() => ({
 /**
  * The Entities of the App shown, each under its parent. ↑ ↓ Home End move the focus along the
  * rows, → opens a row then goes into it, ← closes it then goes up to its parent, Enter selects.
+ * Rows the Game hides are dimmed; with `hiding`, each row has an eye that hides it in the viewport.
  */
-export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Element {
+export function TreePanel(props: {
+  session: Session;
+  ui: CommandUi;
+  hiding?: RenderHiding | undefined;
+}): JSX.Element {
   const { undo, tree, inspect, report } = props.session;
   const view = viewOf(undo);
   const children = createMemo(() => {
@@ -57,17 +108,18 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
     }
     return children;
   });
-  const query = () => view.query.get().toLowerCase();
-  /** With a filter, the Entities whose names hold it and their ancestors. */
+  const filter = createMemo(() => parseFilter(view.query.get()));
+  /** With a filter, the Entities that hold to it and their ancestors. */
   const kept = createMemo(() => {
-    if (query() === "") return undefined;
+    const f = filter();
+    if (f === undefined) return undefined;
     const entities = tree.entities();
     const kept = new Set<number>();
     for (const e of entities.values()) {
-      if (!entityName(e).toLowerCase().includes(query())) continue;
-      for (let at: TreeEntity | undefined = e; at && !kept.has(at.entity); ) {
+      if (!matches(f, { name: entityName(e), components: e.components })) continue;
+      for (const at of selfAndAncestors(e, entities)) {
+        if (kept.has(at.entity)) break;
         kept.add(at.entity);
-        at = at.parent === undefined ? undefined : entities.get(at.parent);
       }
     }
     return kept;
@@ -139,6 +191,14 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
     scroller.querySelector<HTMLElement>(`[data-entity="${e.entity}"] > [role=treeitem]`)?.focus();
 
   const [menu, setMenu] = createSignal<MenuAt>();
+  const [typeMenu, setTypeMenu] = createSignal<MenuAt>();
+  /** The rows of `entityKinds` some Entity of the tree is of, in its order. */
+  const kindsShown = createMemo(() => {
+    const all = [...tree.entities().values()];
+    return entityKinds.filter((k) =>
+      all.some((e) => k.components.some((c) => e.components.includes(c))),
+    );
+  });
   /** Opens the row's context menu on its Entity, made the Selection first. */
   const rowMenu = async (e: TreeEntity, x: number, y: number, back: HTMLElement) => {
     await inspect.select(e.entity);
@@ -203,6 +263,8 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
   const node = (e: Accessor<TreeEntity>, level: number) => {
     const kids = () => kidsOf(e().entity);
     const open = () => isOpen(e());
+    const kind = createMemo(() => kinds[kindOf(e().components)]);
+    const nameId = createUniqueId();
     return (
       <li data-entity={e().entity}>
         {/* biome-ignore lint/a11y/useFocusableInteractive: each row has a tabindex, 0 on the one that takes the Tab */}
@@ -211,6 +273,9 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
           class="icicle-tree-row"
           style={{ "--level": level - 1 }}
           aria-level={level}
+          aria-labelledby={nameId}
+          aria-description={kind().name(m())}
+          data-runtime-hidden={runtimeHidden(e(), tree.entities()) ? "" : undefined}
           aria-expanded={kids() ? (open() ? "true" : "false") : undefined}
           aria-selected={e().entity === inspect.selected()?.entity ? "true" : "false"}
           tabindex={e().entity === tabStop() ? 0 : -1}
@@ -232,8 +297,33 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
           <span class="icicle-tree-twisty">
             <Show when={kids()}>{open() ? <ChevronDown /> : <ChevronRight />}</Show>
           </span>
-          <Box />
-          <span translate="no">{entityName(e())}</span>
+          <span class="icicle-tree-kind" aria-hidden="true" title={kind().name(m())}>
+            {kind().icon()}
+          </span>
+          <span id={nameId} class="icicle-tree-name" translate="no">
+            {entityName(e())}
+          </span>
+          <Show when={props.hiding}>
+            {(hiding) => {
+              const by = () => hiding().hiddenBy(e(), tree.entities());
+              return (
+                <button
+                  type="button"
+                  class="icicle-tree-eye"
+                  tabindex={-1}
+                  data-hidden={by()}
+                  aria-label={by() === "self" ? m().tree.showInViewport : m().tree.hideInViewport}
+                  onClick={(event) => {
+                    // The row's click would select it.
+                    event.stopPropagation();
+                    hiding().toggle(entityRef(e()));
+                  }}
+                >
+                  {by() ? <EyeOff /> : <Eye />}
+                </button>
+              );
+            }}
+          </Show>
         </div>
         <Show when={open() && kids()}>
           {(kids) => (
@@ -251,16 +341,43 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
 
   return (
     <div class="icicle-tree-panel">
-      <SearchBox
-        label={m().tree.filterLabel}
-        clearLabel={m().tree.clearFilter}
-        placeholder={m().tree.filterPlaceholder}
-        value={view.query.get()}
-        onInput={(q) => view.query.set(q)}
-        onLeave={() =>
-          scroller.querySelector<HTMLElement>("[role=treeitem][tabindex='0']")?.focus()
-        }
-      />
+      <div class="icicle-tree-head">
+        <SearchBox
+          label={m().tree.filterLabel}
+          clearLabel={m().tree.clearFilter}
+          placeholder={m().tree.filterPlaceholder}
+          value={view.query.get()}
+          onInput={(q) => view.query.set(q)}
+          onLeave={() =>
+            scroller.querySelector<HTMLElement>("[role=treeitem][tabindex='0']")?.focus()
+          }
+        />
+        <button
+          type="button"
+          class="icicle-button"
+          data-variant="ghost"
+          data-icon
+          aria-label={m().tree.filterByType}
+          title={m().tree.filterByType}
+          aria-haspopup="menu"
+          aria-expanded={typeMenu() ? "true" : "false"}
+          disabled={kindsShown().length === 0}
+          onClick={(event) => {
+            const button = event.currentTarget;
+            const box = button.getBoundingClientRect();
+            const items = kindsShown().map(({ kind, word }) => ({
+              label: kinds[kind].name(m()),
+              run: () => view.query.set(toggleWord(view.query.get(), word)),
+            }));
+            setTypeMenu({ items, x: box.left, y: box.bottom, back: button });
+          }}
+        >
+          <ListFilter />
+        </button>
+        <CommandButton ui={props.ui} id="view.toggleIsolate">
+          <ScanEye />
+        </CommandButton>
+      </div>
       {/* Dropping outside every row detaches the Entity from its parent. */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: what a pointer does past the rows; keys act on the rows */}
       <div
@@ -297,6 +414,12 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
         label={m().tree.actionsLabel}
         at={menu()}
         onClose={() => setMenu(undefined)}
+      />
+      <ContextMenu
+        ui={props.ui}
+        label={m().tree.filterByType}
+        at={typeMenu()}
+        onClose={() => setTypeMenu(undefined)}
       />
     </div>
   );

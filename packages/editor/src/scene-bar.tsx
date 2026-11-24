@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { m } from "./i18n/i18n.ts";
+import { renderHidingOf } from "./render-hiding.ts";
 import type { State } from "./state.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button } from "./ui/button.tsx";
@@ -22,7 +23,7 @@ export type PickScene = (
 const runOn = (session: Session, action: () => Promise<void>) => () =>
   action().catch(session.report);
 
-/** Replaces the World, which leaves nothing to undo and ends the Pose Preview. */
+/** Replaces the World, which leaves nothing to undo or hidden, and ends the Pose Preview. */
 export async function replace(
   { preview, undo }: Session,
   load: () => Promise<void>,
@@ -30,6 +31,7 @@ export async function replace(
   await preview?.clear();
   await load();
   undo.clear();
+  renderHidingOf(undo).showAll();
 }
 
 /** The Edit App's Scene file by name, and whether it has changes not saved yet. */

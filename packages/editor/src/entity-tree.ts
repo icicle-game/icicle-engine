@@ -8,9 +8,14 @@ import {
 } from "@icicle-engine/core/protocol-client";
 import { state } from "./state.ts";
 
-/** One Entity of the tree: its Scene Id and parent, if it has them. */
+/**
+ * One Entity of the tree: its Scene Id, parent and Visibility mode, if it has them, and its
+ * Components' names, sorted.
+ */
 export interface TreeEntity extends EntityInfo {
   readonly parent?: number;
+  readonly visibility?: "inherited" | "hidden";
+  readonly components: readonly string[];
 }
 
 /** The last segment of the Scene Id, or `#<entity>` without one. */
@@ -20,6 +25,25 @@ export function entityName({ entity, sceneId }: EntityInfo): string {
 
 /** How calls name the Entity: by Scene Id where it has one, which lasts through rebuilds. */
 export const entityRef = ({ entity, sceneId }: EntityInfo): EntityRef => sceneId ?? entity;
+
+/** `e`, then each ancestor the tree has, nearest first; a cycle in the parents ends it. */
+export function* selfAndAncestors(
+  e: TreeEntity,
+  entities: ReadonlyMap<number, TreeEntity>,
+): Generator<TreeEntity> {
+  const seen = new Set<number>();
+  for (let at: TreeEntity | undefined = e; at && !seen.has(at.entity); ) {
+    seen.add(at.entity);
+    yield at;
+    at = at.parent === undefined ? undefined : entities.get(at.parent);
+  }
+}
+
+/** Whether the Game hides `e`: its Visibility, or an ancestor's, is hidden. */
+export function runtimeHidden(e: TreeEntity, entities: ReadonlyMap<number, TreeEntity>): boolean {
+  for (const at of selfAndAncestors(e, entities)) if (at.visibility === "hidden") return true;
+  return false;
+}
 
 export interface EntityTree {
   /** Every Entity of the World by number. */
@@ -35,22 +59,42 @@ export interface EntityTree {
   freshSceneId(name: string): string;
 }
 
-const select = ["icicle.ChildOf"];
 /** The Components a tree node shows. */
 const shown = (components: readonly string[]) =>
-  components.includes("icicle.ChildOf") || components.includes("icicle.SceneId");
+  components.includes("icicle.ChildOf") ||
+  components.includes("icicle.SceneId") ||
+  components.includes("icicle.Visibility");
 
-const node = ({ entity, sceneId, components }: EntityInfo & { components: ComponentValues }) => {
+const node = (
+  { entity, sceneId, components }: EntityInfo & { components: ComponentValues },
+  names: readonly string[],
+): TreeEntity => {
   const parent = (components["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
+  const visibility = (
+    components["icicle.Visibility"] as { mode: TreeEntity["visibility"] } | undefined
+  )?.mode;
   return {
     entity,
     ...(sceneId !== undefined && { sceneId }),
     ...(parent !== undefined && { parent }),
+    ...(visibility !== undefined && { visibility }),
+    components: names,
   };
 };
 
-/** The Entities of the World `client` inspects, kept in sync by the Change Feed reads it is given. */
-export function entityTree(client: InspectionClient): EntityTree {
+/** Sorted by code point, as `world.query` sorts its names. */
+const sorted = (names: Iterable<string>) => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+/**
+ * The Entities of the World `client` inspects, kept in sync by the Change Feed reads it is given;
+ * with `visibility`, for an App that has the Visibility Component, their Visibility modes too.
+ */
+export function entityTree(
+  client: InspectionClient,
+  { visibility = false }: { visibility?: boolean } = {},
+): EntityTree {
+  // Reading a Component the App does not have fails.
+  const select = visibility ? ["icicle.ChildOf", "icicle.Visibility"] : ["icicle.ChildOf"];
   const entities = state<ReadonlyMap<number, TreeEntity>>(new Map());
   const edit = (change: (next: Map<number, TreeEntity>) => void) => {
     const next = new Map(entities.get());
@@ -62,7 +106,8 @@ export function entityTree(client: InspectionClient): EntityTree {
     try {
       const read = await client.call("world.get_components", { entity, components: select });
       // A despawn may have come in while the read was on its way.
-      if (entities.get().has(entity)) edit((next) => next.set(entity, node(read)));
+      const was = entities.get().get(entity);
+      if (was) edit((next) => next.set(entity, node(read, was.components)));
     } catch (e) {
       if (!(e instanceof IcicleError && e.kind === "icicle.no_entity")) throw e;
     }
@@ -83,23 +128,38 @@ export function entityTree(client: InspectionClient): EntityTree {
       const found = new Map<number, TreeEntity>();
       let cursor: string | undefined;
       do {
-        const page = await client.call("world.query", { with: [], select, cursor });
-        for (const e of page.entities) found.set(e.entity, node(e));
+        const page = await client.call("world.query", { with: [], select, cursor, names: true });
+        for (const e of page.entities) found.set(e.entity, node(e, e.names ?? []));
         cursor = page.next;
       } while (cursor !== undefined);
       entities.set(found);
     },
     async apply({ structural, changed }) {
       const stale = new Set<number>();
+      // Component names follow the structural changes alone, which hold every one only while the
+      // Editor's subscription to the Change Feed filters no Component out.
       edit((next) => {
         for (const { kind, entity, components } of structural) {
           if (kind === "despawn") {
             next.delete(entity);
             stale.delete(entity);
-          } else if (kind === "spawn") {
-            next.set(entity, { entity });
+            continue;
+          }
+          if (kind === "spawn") {
+            next.set(entity, { entity, components: sorted(components) });
             stale.add(entity);
-          } else if (shown(components)) stale.add(entity);
+            continue;
+          }
+          const was = next.get(entity);
+          if (was) {
+            const names = new Set(was.components);
+            for (const name of components) {
+              if (kind === "insert") names.add(name);
+              else names.delete(name);
+            }
+            next.set(entity, { ...was, components: sorted(names) });
+          }
+          if (shown(components)) stale.add(entity);
         }
       });
       for (const { entity, components } of changed) if (shown(components)) stale.add(entity);

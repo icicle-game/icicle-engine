@@ -69,6 +69,14 @@ interface Mounted {
   instance: string;
   paused: boolean;
   lastError?: string;
+  /** The Windows host.add_window gave the App besides `main`, in order, with their canvases. */
+  readonly windows: Map<string, HTMLCanvasElement | undefined>;
+  /** The host.add_window calls still under way, by Window id. */
+  readonly adding: Map<string, Promise<null>>;
+  /** The host.remove_window calls still under way. */
+  readonly removing: Set<Promise<null>>;
+  /** The host.rebuild_app calls under way, which carry the Windows over. */
+  rebuilding: number;
 }
 
 const apps = new Map<string, Mounted>();
@@ -198,8 +206,11 @@ async function serveFiles(worker: Worker, request: FileRequest & { id: number })
 export interface ProjectOptions {
   /** The URL the dev server serves the Project root at; the page's origin by default. */
   readonly root?: string | URL;
-  /** The canvas each App that `host.create_app` creates presents to; none by default. */
-  readonly canvas?: (appId: string) => HTMLCanvasElement | undefined;
+  /**
+   * The canvas each App that `host.create_app` creates presents to as its `main` Window, and that
+   * `host.add_window` gives it as another; none by default.
+   */
+  readonly canvas?: (appId: string, window: string) => HTMLCanvasElement | undefined;
 }
 
 /**
@@ -281,6 +292,32 @@ function stopWorker(worker: Worker): void {
   for (const fail of onStop.get(worker) ?? []) fail();
 }
 
+/** What to do when `worker` stops. */
+function stops(worker: Worker): Set<() => void> {
+  let set = onStop.get(worker);
+  if (!set) {
+    set = new Set();
+    onStop.set(worker, set);
+  }
+  return set;
+}
+
+/** Posts `message` to the App Worker and resolves once it answers; rejects if it stops first. */
+function tell(worker: Worker, message: object, transfer: Transferable[] = []): Promise<void> {
+  const { port1, port2 } = new MessageChannel();
+  return new Promise((resolve, reject) => {
+    const stopped = () =>
+      reject(new IcicleError("icicle.bad_state", "The App stopped before it answered."));
+    stops(worker).add(stopped);
+    port1.onmessage = () => {
+      stops(worker).delete(stopped);
+      port1.close();
+      resolve();
+    };
+    worker.postMessage(message, [...transfer, port2]);
+  });
+}
+
 /** A new port to the App in `worker`; calls still waiting when the Worker stops fail. */
 function openPort(worker: Worker, readOnly: boolean, notify?: (message: string) => void): Send {
   const { port1, port2 } = new MessageChannel();
@@ -294,8 +331,7 @@ function openPort(worker: Worker, readOnly: boolean, notify?: (message: string) 
     pending.get(data.seq)?.resolve(data.response);
     pending.delete(data.seq);
   };
-  if (!onStop.has(worker)) onStop.set(worker, new Set());
-  onStop.get(worker)?.add(() => {
+  stops(worker).add(() => {
     // This port's subscription ids can be reused by the new Worker.
     port1.onmessage = null;
     port1.close();
@@ -417,6 +453,10 @@ async function mountAs(
     generation: 0,
     instance,
     paused,
+    windows: new Map(),
+    adding: new Map(),
+    removing: new Set(),
+    rebuilding: 0,
   };
   apps.set(appId, app);
   watch(app);
@@ -446,8 +486,83 @@ function dispose(appId: string, app: Mounted): void {
   if (apps.get(appId) !== app) return;
   apps.delete(appId);
   stopWorker(app.worker);
-  if (app.canvas) untaken(app.canvas);
+  for (const canvas of [app.canvas, ...app.windows.values()]) if (canvas) untaken(canvas);
   changed();
+}
+
+/** The App mounted as `appId`, when it can take or give up a Window now. */
+function windowed(appId: string): Mounted {
+  const app = apps.get(appId);
+  if (!app) throw unknownApp(appId);
+  if (!app.inspect) {
+    throw new IcicleError("icicle.bad_state", `The App "${appId}" was mounted without inspect.`, {
+      hint: "Mount it with { inspect: true } to open the Inspection Protocol.",
+    });
+  }
+  if (app.rebuilding) {
+    throw new IcicleError("icicle.bad_state", `The App "${appId}" is rebuilding.`, {
+      hint: "Try again once host.rebuild_app has finished.",
+    });
+  }
+  return app;
+}
+
+/**
+ * Hands `canvas`, when there is one, to the App in `worker` as Window `window`'s presentation
+ * target, then adds the Window; if adding fails, the App drops the canvas again.
+ */
+async function addTo(worker: Worker, window: string, canvas?: HTMLCanvasElement): Promise<void> {
+  const size = canvas && { width: canvas.width, height: canvas.height };
+  if (canvas) {
+    const offscreen = canvas.transferControlToOffscreen();
+    replacedBy.set(canvas, undefined);
+    await tell(worker, { addWindow: window, canvas: offscreen }, [offscreen]);
+  }
+  try {
+    await clientOf(worker).call("render.add_window", { window, ...size });
+  } catch (e) {
+    if (canvas) await tell(worker, { removeWindow: window });
+    throw e;
+  }
+}
+
+function addWindow(appId: string, window: string): Promise<null> {
+  const app = windowed(appId);
+  if (window === "main" || app.windows.has(window)) return Promise.resolve(null);
+  const pending = app.adding.get(window);
+  if (pending !== undefined) return pending;
+  const adding = (async () => {
+    const given = project?.options.canvas?.(appId, window);
+    const canvas = given && untaken(given);
+    try {
+      await addTo(app.worker, window, canvas);
+    } catch (e) {
+      // The page made it for this Window alone.
+      canvas?.remove();
+      throw e;
+    }
+    app.windows.set(window, canvas);
+    return null;
+  })().finally(() => app.adding.delete(window));
+  app.adding.set(window, adding);
+  return adding;
+}
+
+function removeWindow(appId: string, window: string): Promise<null> {
+  const app = windowed(appId);
+  const removing = (async () => {
+    await app.adding.get(window)?.catch(() => {});
+    await clientOf(app.worker).call("render.remove_window", { window });
+    const canvas = app.windows.get(window);
+    app.windows.delete(window);
+    if (canvas) {
+      await tell(app.worker, { removeWindow: window });
+      untaken(canvas);
+    }
+    return null;
+  })();
+  app.removing.add(removing);
+  return removing.finally(() => app.removing.delete(removing));
 }
 
 /**
@@ -462,10 +577,27 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
       hint: "Only an App with the Inspection Protocol can carry its World over.",
     });
   }
+  app.rebuilding++;
+  try {
+    return await rebuildWindowed(appId, app, executor);
+  } finally {
+    app.rebuilding--;
+  }
+}
+
+async function rebuildWindowed(
+  appId: string,
+  app: Mounted,
+  executor: Executor | undefined,
+): Promise<HostApp> {
+  await Promise.allSettled([...app.adding.values(), ...app.removing]);
   const old = app.worker;
   const isCurrent = () => apps.get(appId) === app && app.worker === old;
-  // The old App Worker owns the canvas, so the new one draws to a copy that replaces it.
-  const canvas = app.canvas?.cloneNode() as HTMLCanvasElement | undefined;
+  // The old App Worker owns the canvases, so the new one draws to copies that replace them.
+  const copy = (c: HTMLCanvasElement | undefined) =>
+    c?.cloneNode() as HTMLCanvasElement | undefined;
+  const canvas = copy(app.canvas);
+  const windows = [...app.windows].map(([id, c]) => [id, c, copy(c)] as const);
   try {
     const { scene } = await clientOf(old).call("scene.save");
     if (!isCurrent()) throw new Error("it changed meanwhile");
@@ -482,6 +614,7 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
       ...(canvas && { canvas }),
     });
     try {
+      for (const [id, , copied] of windows) await addTo(worker, id, copied);
       await clientOf(worker).call("scene.load", { scene, mode: "replace" });
       if (!isCurrent()) throw new Error("it changed meanwhile");
     } catch (e) {
@@ -496,11 +629,17 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
     delete app.lastError;
     watch(app);
     stopWorker(old);
-    if (canvas && app.canvas) {
-      app.canvas.replaceWith(canvas);
-      replacedBy.set(app.canvas, canvas);
-    }
+    const swap = (from: HTMLCanvasElement | undefined, to: HTMLCanvasElement | undefined) => {
+      if (!(from && to)) return;
+      from.replaceWith(to);
+      replacedBy.set(from, to);
+    };
+    swap(app.canvas, canvas);
     app.canvas = canvas;
+    for (const [id, from, to] of windows) {
+      swap(from, to);
+      app.windows.set(id, to);
+    }
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     if (!isCurrent()) {
@@ -553,7 +692,11 @@ const methods = hostMethods({
         paused,
         ...(executor !== undefined && { executor: absolute(executor, root) }),
       },
-      { scene: loaded, assets: manifest.assets, createCanvas: () => options.canvas?.(appId) },
+      {
+        scene: loaded,
+        assets: manifest.assets,
+        createCanvas: () => options.canvas?.(appId, "main"),
+      },
     );
     return hostApp(appId, apps.get(appId) as Mounted);
   },
@@ -564,6 +707,8 @@ const methods = hostMethods({
     return null;
   },
   rebuildApp: ({ appId, executor }) => rebuild(appId, executor),
+  addWindow: ({ appId, window }) => addWindow(appId, window),
+  removeWindow: ({ appId, window }) => removeWindow(appId, window),
 });
 
 export interface ConnectOptions {

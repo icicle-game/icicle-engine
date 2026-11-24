@@ -147,6 +147,7 @@ export async function forwardPlusScene(
     {
       id: "camera-1",
       camera: 1 as CameraView["camera"],
+      window: "main",
       path: forwardPlus.path,
       target,
       order: 0,
@@ -174,7 +175,8 @@ export async function forwardPlusScene(
     features: [
       ...forwardPlus.features,
       compositeFeature(session, views),
-      // The Render Path ends in Highlight and Debug Draw, which RenderPlugin registers; here they draw nothing.
+      // The Render Path ends in View Mode, Highlight and Debug Draw, which RenderPlugin registers; here they draw nothing.
+      { id: "icicle.view_mode", setup() {} },
       { id: "icicle.highlight", setup() {} },
       { id: "icicle.debug_draw", setup() {} },
     ],

@@ -1,6 +1,7 @@
 import {
   createApp,
   createInspectionClient,
+  FramePacing,
   InspectionPlugin,
   serveInspection,
   Transform,
@@ -25,5 +26,9 @@ test("without a GPU on the Host, an App of the default render Plugins steps and 
   await expect(client.call("render.screenshot", {})).rejects.toMatchObject({
     kind: "icicle.bad_state",
   });
+  await expect(client.call("render.frame_stats")).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  expect(world.resource(FramePacing)).toBeUndefined();
   await app.dispose();
 });

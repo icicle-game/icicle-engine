@@ -24,13 +24,12 @@ test("a scope that cannot start Workers reports no threads and cannot start Task
   expect(host).not.toHaveProperty("spawnTaskWorker");
 });
 
-test("the Host hands out the scope's WebGPU entry point and presents to the canvas's webgpu context", () => {
+test("the Host hands out the scope's WebGPU entry point and presents to the targets it is given, by Window id", () => {
   const gpu = {} as GPU;
-  const context = {} as GPUCanvasContext;
   const scope = { crossOriginIsolated: true, navigator: { hardwareConcurrency: 2, gpu } };
-  const canvas = { getContext: (id: string) => (id === "webgpu" ? context : null) };
-  const host = browserHost(scope, canvas);
+  const targets = new Map([["main", {} as GPUCanvasContext]]);
+  const host = browserHost(scope, targets);
   expect(host.gpu).toBe(gpu);
-  expect(host.presentationTarget).toBe(context);
-  expect(browserHost(scope)).not.toHaveProperty("presentationTarget");
+  expect(host.presentationTargets).toBe(targets);
+  expect(browserHost(scope)).not.toHaveProperty("presentationTargets");
 });

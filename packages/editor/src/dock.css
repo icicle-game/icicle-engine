@@ -137,6 +137,18 @@
   height: 100%;
   padding-inline: var(--space-4);
 }
+/*
+ * Actions with a spacer take the header's free space, the tools before it right after the tabs;
+ * dragging the group then takes its tabs.
+ */
+.dv-tabs-and-actions-container:has(.icicle-header-spacer) > .dv-void-container {
+  flex-grow: 0;
+}
+.dv-right-actions-container:has(.icicle-header-spacer),
+.icicle-group-actions:has(.icicle-header-spacer),
+.icicle-header-spacer {
+  flex: 1;
+}
 .icicle-drag-ghost {
   padding: var(--space-2) var(--space-8);
   border-radius: var(--radius-full);

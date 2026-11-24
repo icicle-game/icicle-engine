@@ -1,16 +1,40 @@
 /**
  * What the viewport shows over and around the App's canvas: the Play badge, the opening, failed
- * and gone messages, the shown App's last error, and the actions in the viewport's header.
+ * and gone messages, the shown App's last error and statistics, and the actions in the viewport's
+ * header.
  */
 import "./viewport-chrome.css";
 import type { JSX } from "@solidjs/web";
 import { createSignal, Match, Show, Switch } from "solid-js";
-import { m } from "./i18n/i18n.ts";
-import { CommandButton, type CommandUi } from "./menu.tsx";
-import { Axis3d, Crosshair, Pause, Play, X } from "./theme/icons.ts";
+import { presets } from "./editor-camera.ts";
+import {
+  type CommandId,
+  cameraMenu,
+  layoutMenu,
+  type MenuItemId,
+  presetTitles,
+  viewModeMenu,
+} from "./editor-commands.ts";
+import { fmt, m } from "./i18n/i18n.ts";
+import { splits } from "./layout.ts";
+import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import {
+  Axis3d,
+  ChevronDown,
+  Columns2,
+  Crosshair,
+  Gauge,
+  LayoutGrid,
+  Pause,
+  Play,
+  Square,
+  X,
+} from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button, IconButton } from "./ui/button.tsx";
+import { viewModes, viewModeTitles } from "./viewport.ts";
 import type { ViewportState } from "./viewport-state.ts";
+import type { ViewportStats } from "./viewport-stats.ts";
 
 /** Lines of an error shown before it must be expanded. */
 const clampLines = 2;
@@ -57,10 +81,69 @@ function ErrorBanner(props: {
   );
 }
 
+/** Below this share of the Driver's requested rate, the GPU is what holds frames back. */
+const behind = 0.9;
+
+const ms = (value: number) =>
+  fmt().unit(value, "millisecond", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+/** A statistic's value, formatted by Intl for the locale: data, not a message. */
+function Stat(props: { value: number | undefined; format: (value: number) => string }) {
+  return (
+    <dd>
+      <Show when={props.value !== undefined} fallback={m().viewport.stats.unavailable}>
+        <span translate="no">{props.format(props.value as number)}</span>
+      </Show>
+    </dd>
+  );
+}
+
+/** The shown App's frame rate, GPU and CPU time, draws and Entities, in the viewport's corner. */
+function StatsView(props: { stats: ViewportStats }): JSX.Element {
+  const number = (value: number) => fmt().number(value);
+  const requested = () => {
+    const { fps, requestedFps } = props.stats;
+    return fps !== undefined && requestedFps !== undefined && fps < behind * requestedFps
+      ? requestedFps
+      : undefined;
+  };
+  // Not a live region: it changes twice a second.
+  return (
+    <dl class="icicle-viewport-stats" aria-label={m().viewport.stats.title}>
+      <dt>{m().viewport.stats.fps}</dt>
+      <dd>
+        <Show when={props.stats.fps !== undefined} fallback={m().viewport.stats.unavailable}>
+          <span translate="no">{number(Math.round(props.stats.fps as number))}</span>
+        </Show>
+        <Show when={requested()}>
+          {(fps) => (
+            <>
+              {" "}
+              <span class="icicle-viewport-stats-muted">
+                {m().viewport.stats.requested({ fps: number(Math.round(fps())) })}
+              </span>
+            </>
+          )}
+        </Show>
+      </dd>
+      <dt>{m().viewport.stats.gpu}</dt>
+      <Stat value={props.stats.gpuMs} format={ms} />
+      <dt>{m().viewport.stats.cpu}</dt>
+      <Stat value={props.stats.cpuMs} format={ms} />
+      <dt>{m().viewport.stats.draws}</dt>
+      <Stat value={props.stats.draws} format={number} />
+      <dt>{m().viewport.stats.entities}</dt>
+      <Stat value={props.stats.entities} format={number} />
+    </dl>
+  );
+}
+
 /** Lies over the canvas and takes no pointer events but its buttons', so the canvas gets them. */
 export function ViewportOverlay(props: {
   state: ViewportState;
   error: { readonly appId: string; readonly message: string } | undefined;
+  /** The shown App's statistics while they are on; none hides them. */
+  stats?: ViewportStats | undefined;
   onShowConsole: () => void;
 }): JSX.Element {
   const [dismissed, setDismissed] = createSignal<string>();
@@ -94,6 +177,7 @@ export function ViewportOverlay(props: {
           <p class="icicle-viewport-message">{m().viewport.gone}</p>
         </Match>
       </Switch>
+      <Show when={props.stats}>{(stats) => <StatsView stats={stats()} />}</Show>
       <Show when={props.error && key() !== dismissed() && props.error}>
         {(error) => (
           <ErrorBanner
@@ -108,7 +192,114 @@ export function ViewportOverlay(props: {
   );
 }
 
-/** The viewport's actions, in its Dock group's header while it is the group's active panel. */
+/** A header button labelled `label`, which opens the menu `items` below it; disabled with `first`. */
+function HeaderMenu(props: {
+  ui: CommandUi;
+  items: readonly MenuItemId[];
+  first: CommandId;
+  menuLabel: string;
+  label: string;
+  children: JSX.Element;
+}): JSX.Element {
+  const [at, setAt] = createSignal<MenuAt>();
+  const first = () => props.ui.commands.get(props.first);
+  const enabled = () => first().enabled?.() ?? true;
+  const hint = () => {
+    const reason = enabled() ? undefined : first().disabledReason?.(m());
+    return reason ? m().shell.disabledHint({ hint: props.label, reason }) : props.label;
+  };
+  return (
+    <>
+      <button
+        type="button"
+        class="icicle-button"
+        data-variant="ghost"
+        aria-haspopup="menu"
+        aria-expanded={at() ? "true" : "false"}
+        aria-label={props.label}
+        title={hint()}
+        aria-disabled={enabled() ? undefined : "true"}
+        // The focus stays in an open menu, which the click then closes.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={(e) => {
+          const button = e.currentTarget;
+          const box = button.getBoundingClientRect();
+          setAt(
+            at() || !enabled()
+              ? undefined
+              : { items: props.items, x: box.left, y: box.bottom, back: button },
+          );
+        }}
+      >
+        {props.children}
+        <ChevronDown />
+      </button>
+      <ContextMenu
+        ui={props.ui}
+        label={props.menuLabel}
+        at={at()}
+        onClose={() => setAt(undefined)}
+      />
+    </>
+  );
+}
+
+/** A button showing the viewport's split by its icon, which opens a menu to pick another. */
+function LayoutMenu(props: { ui: CommandUi }): JSX.Element {
+  const split = () =>
+    splits.find((split) => props.ui.commands.get(`view.split.${split}`).checked?.()) ?? 1;
+  const title = () => props.ui.commands.get(`view.split.${split()}`).title(m());
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={layoutMenu}
+      first="view.split.1"
+      menuLabel={m().viewport.layout}
+      label={m().viewport.layoutButton({ layout: title() })}
+    >
+      {split() === 1 ? <Square /> : split() === 2 ? <Columns2 /> : <LayoutGrid />}
+    </HeaderMenu>
+  );
+}
+
+/** A button showing the focused cell's camera preset, which opens a menu below it to pick another. */
+function CameraMenu(props: { ui: CommandUi }): JSX.Element {
+  const preset = () =>
+    presets.find((p) => props.ui.commands.get(`view.camera.${p}`).checked?.()) ?? "perspective";
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={cameraMenu}
+      first="view.camera.perspective"
+      menuLabel={m().viewport.camera}
+      label={m().viewport.cameraButton({ camera: presetTitles[preset()](m()) })}
+    >
+      {presetTitles[preset()](m())}
+    </HeaderMenu>
+  );
+}
+
+/** A button showing the View Mode, which opens a menu below it to pick another. */
+function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
+  const mode = () =>
+    viewModes.find((mode) => props.ui.commands.get(`view.mode.${mode}`).checked?.()) ?? "lit";
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={viewModeMenu}
+      first="view.mode.lit"
+      menuLabel={m().viewport.viewMode}
+      label={m().viewport.viewModeButton({ mode: viewModeTitles[mode()](m()) })}
+    >
+      {viewModeTitles[mode()](m())}
+    </HeaderMenu>
+  );
+}
+
+/**
+ * The viewport's actions, in its Dock group's header while it is the group's active panel: tools
+ * on the left, display options on the right, the statistics rightmost.
+ */
 export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
   return (
     <>
@@ -117,6 +308,13 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
       </CommandButton>
       <CommandButton ui={props.ui} id="view.focusSelection">
         <Crosshair />
+      </CommandButton>
+      <span class="icicle-header-spacer" />
+      <LayoutMenu ui={props.ui} />
+      <CameraMenu ui={props.ui} />
+      <ViewModeMenu ui={props.ui} />
+      <CommandButton ui={props.ui} id="view.stats">
+        <Gauge />
       </CommandButton>
     </>
   );

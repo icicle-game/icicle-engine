@@ -76,6 +76,7 @@ export {
   textureThumbnailer,
 } from "./extract/thumbnails.ts";
 export { ToonFace, ToonLight, ToonPlugin } from "./extract/toon-plugin.ts";
+export { type ViewMode, ViewModePlugin, viewModes } from "./extract/view-mode.ts";
 export {
   type Bounds,
   type ViewInfo,
@@ -83,6 +84,13 @@ export {
   ViewOverridePlugin,
 } from "./extract/view-override.ts";
 export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
+export {
+  drawn,
+  InheritedVisibility,
+  RenderHidden,
+  Visibility,
+  VisibilityPlugin,
+} from "./extract/visibility.ts";
 export { VrmMaterialsPlugin } from "./extract/vrm-materials.ts";
 export { compositeFeature } from "./features/composite.ts";
 export {

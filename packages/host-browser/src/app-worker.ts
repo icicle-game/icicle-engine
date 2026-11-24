@@ -56,6 +56,11 @@ interface Start {
   readonly executor?: "auto" | "single" | "parallel" | ExecutorAddress;
 }
 
+type Later =
+  | { readonly readOnly: boolean; readonly push: boolean }
+  | { readonly addWindow: string; readonly canvas: OffscreenCanvas }
+  | { readonly removeWindow: string };
+
 scope.onmessage = async ({ data }: MessageEvent<Start>) => {
   if (!("game" in data)) return;
   try {
@@ -71,6 +76,9 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       scope.postMessage({ badExecutor: (e as Error).message });
       return;
     }
+    const targets = new Map<string, GPUCanvasContext>();
+    const context = data.canvas?.getContext("webgpu");
+    if (context) targets.set("main", context);
     const app = createApp({
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
@@ -78,7 +86,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         ...(assets === undefined ? [] : [projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, data.canvas, workerFiles(root), uncaught),
+      host: browserHost(globalThis, targets, workerFiles(root), uncaught),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
       ...(executor && { executor }),
@@ -88,13 +96,20 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       app.log.write("warn", "host", warning);
     }
     await app.start();
-    // Every later message hands over one client port, whose client may want notifications.
+    // Every later message hands over a port: a client's, whose client may want notifications, or
+    // one to answer once the App has taken or dropped a Window's canvas.
     const inspect = data.inspect;
-    scope.onmessage = ({
-      data,
-      ports: [port],
-    }: MessageEvent<{ readOnly: boolean; push: boolean }>) => {
-      if (!(inspect && port)) return;
+    scope.onmessage = ({ data, ports: [port] }: MessageEvent<Later>) => {
+      if (!port) return;
+      if ("addWindow" in data) {
+        targets.set(data.addWindow, data.canvas.getContext("webgpu") as GPUCanvasContext);
+        return port.postMessage({});
+      }
+      if ("removeWindow" in data) {
+        targets.delete(data.removeWindow);
+        return port.postMessage({});
+      }
+      if (!inspect) return;
       const notify = data.push
         ? (notification: string) => port.postMessage({ notification })
         : undefined;

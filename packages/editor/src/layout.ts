@@ -4,6 +4,7 @@
  */
 import type { JSX } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
+import { type Preset, presets } from "./editor-camera.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 
 /**
@@ -129,12 +130,66 @@ export function editorPanels(
  */
 export const LAYOUT_VERSION = 1;
 
+/** How many cells the viewport panel is split into. */
+export type Split = 1 | 2 | 4;
+
+export const splits: readonly Split[] = [1, 2, 4];
+
+/**
+ * The viewport panel's split, its focused cell, which viewport commands act on, and each cell's
+ * camera preset.
+ */
+export interface ViewportLayout {
+  readonly split: Split;
+  /** 0 to 3: cell 0 is top left, 1 right of it, 2 and 3 below them. */
+  readonly focused: number;
+  /** One for each cell, in cell order. */
+  readonly presets: readonly Preset[];
+}
+
+export const defaultViewportLayout: ViewportLayout = {
+  split: 1,
+  focused: 0,
+  presets: ["perspective", "top", "front", "right"],
+};
+
+/** The cells a split shows: one cell maximizes the focused one. */
+export const shownCells = ({
+  split,
+  focused,
+}: Pick<ViewportLayout, "split" | "focused">): number[] =>
+  split === 1 ? [focused] : split === 2 ? [0, 1] : [0, 1, 2, 3];
+
+/** The layout split into `split` cells, the first focused where the focused one is not shown. */
+export function splitTo(layout: ViewportLayout, split: Split): ViewportLayout {
+  const next = { ...layout, split };
+  return shownCells(next).includes(layout.focused) ? next : { ...next, focused: 0 };
+}
+
+function parseViewportLayout(value: unknown): ViewportLayout {
+  const layout = (value ?? {}) as ViewportLayout;
+  const valid =
+    splits.includes(layout.split) &&
+    [0, 1, 2, 3].includes(layout.focused) &&
+    shownCells(layout).includes(layout.focused);
+  if (!valid) return defaultViewportLayout;
+  const cellPresets =
+    Array.isArray(layout.presets) &&
+    layout.presets.length === 4 &&
+    layout.presets.every((p) => presets.includes(p))
+      ? layout.presets
+      : defaultViewportLayout.presets;
+  return { split: layout.split, focused: layout.focused, presets: cellPresets };
+}
+
 export interface LayoutFile {
   readonly version: number;
   /** Every panel the Editor had when it saved, open or not: one missing from it is new since. */
   readonly panels: readonly string[];
   /** dockview's own `toJSON()`, as it gave it. */
   readonly dock: SerializedDockview;
+  /** Optional in the file: one missing or not valid reads as the default. */
+  readonly viewport: ViewportLayout;
 }
 
 /** Where the Layout file is read and written: the Project, through the page that starts the Editor. */
@@ -144,8 +199,12 @@ export interface LayoutStore {
   save(text: string): Promise<void>;
 }
 
-export function serializeLayout(panels: readonly string[], dock: SerializedDockview): string {
-  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock };
+export function serializeLayout(
+  panels: readonly string[],
+  dock: SerializedDockview,
+  viewport: ViewportLayout = defaultViewportLayout,
+): string {
+  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport };
   return JSON.stringify(file, null, 2);
 }
 
@@ -168,5 +227,6 @@ export function parseLayout(text: string, panelIds: readonly string[]): LayoutFi
   );
   if (!known) return undefined;
   const { popoutGroups: _, ...dock } = file.dock as SerializedDockview;
-  return { version: LAYOUT_VERSION, panels: file.panels, dock };
+  const viewport = parseViewportLayout(file.viewport);
+  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport };
 }

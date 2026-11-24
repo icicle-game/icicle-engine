@@ -9,7 +9,10 @@ test("Extract refreshes the render side's Views from the Cameras each Step", asy
   const app = createApp({ plugins: [RenderViewsPlugin] });
   await app.start();
   const views: RenderViews = {
-    targets: { window: texture(200, 100), paths: [{ id: "icicle.2d", features: [] }] },
+    targets: {
+      windows: new Map([["main", texture(200, 100)]]),
+      paths: [{ id: "icicle.2d", features: [] }],
+    },
     views: [],
   };
   app.world.insertResource(RenderViews, views);

@@ -24,9 +24,12 @@ import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
 import { conflicts, normalize } from "./keymap.ts";
+import { defaultViewportLayout } from "./layout.ts";
+import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import { undoStack } from "./undo-stack.ts";
+import type { ViewMode } from "./viewport.ts";
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
 async function setUp(more: Partial<CommandContext> = {}) {
@@ -69,6 +72,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     play: vi.fn(),
     stop: vi.fn(),
     control: vi.fn(),
+    addWindow: vi.fn(),
   };
   const ctx: CommandContext = {
     apps,
@@ -80,6 +84,9 @@ async function setUp(more: Partial<CommandContext> = {}) {
       hasActiveGroup: () => true,
     },
     axes: state<"world" | "local">("world"),
+    stats: state(false),
+    viewMode: state<ViewMode>("lit"),
+    viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },
@@ -176,7 +183,7 @@ test("each command's title is the message keyed by its id in camelCase, and each
   expect(commands.get("scene.saveAs").title(enUS)).toBe("Save Scene As…");
 });
 
-test("each command id has its command, one per panel shows it, and an id with none does not compile", async () => {
+test("each command id has its command, one per panel shows it, one per View Mode, split and camera preset sets it, and an id with none does not compile", async () => {
   const { commands } = await setUp();
   expect(commands.list.map((c) => c.id).sort()).toEqual(
     [
@@ -186,6 +193,21 @@ test("each command id has its command, one per panel shows it, and an id with no
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.mode.lit",
+      "view.mode.unlit",
+      "view.mode.lighting",
+      "view.mode.wireframe",
+      "view.mode.litWireframe",
+      "view.mode.normals",
+      "view.mode.depth",
+      "view.mode.instances",
+      "view.split.1",
+      "view.split.2",
+      "view.split.4",
+      "view.camera.perspective",
+      "view.camera.top",
+      "view.camera.front",
+      "view.camera.right",
     ].sort(),
   );
   // @ts-expect-error: no command has this id.
@@ -369,4 +391,76 @@ test("the panel and layout commands work the Dock, the Gizmo axes and the Consol
   expect(ctx.console.clear).toHaveBeenCalledOnce();
   commands.execute("palette.open");
   expect(ctx.palette.open).toHaveBeenCalledOnce();
+});
+
+test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {
+  const { commands, ctx, playing } = await setUp();
+  const stats = commands.get("view.stats");
+  expect(stats.checked?.()).toBe(false);
+  commands.execute("view.stats");
+  expect(ctx.stats.get()).toBe(true);
+  expect(stats.checked?.()).toBe(true);
+  playing("running");
+  expect(stats.enabled?.() ?? true).toBe(true);
+  commands.execute("view.stats");
+  expect(ctx.stats.get()).toBe(false);
+});
+
+test("H hides the Selection and shows it again, Shift+H isolates it until pressed again, Alt+H shows all; none touch the World", async () => {
+  const { client, session, commands, calls, playing } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "crate" },
+      { op: "spawn", components: {}, sceneId: "barrel" },
+    ],
+  });
+  const hiding = renderHidingOf(session.undo);
+  const ids = ["view.toggleHidden", "view.toggleIsolate", "view.showAll"] as const;
+  const [hide, isolate] = ids.map((id) => commands.get(id));
+  const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
+  expect(ids.map((id) => commands.get(id).keys)).toEqual([["H"], ["Shift+H"], ["Alt+H"]]);
+  expect(enabled()).toEqual([false, false, false]);
+  await session.inspect.select("crate");
+  expect(enabled()).toEqual([true, true, false]);
+  expect(hide?.title(enUS)).toBe("Hide Selection");
+  calls.length = 0;
+
+  commands.execute("view.toggleHidden");
+  expect([...hiding.hidden()]).toEqual(["crate"]);
+  expect(hide?.title(enUS)).toBe("Show Selection");
+  expect(enabled()).toEqual([true, true, true]);
+  commands.execute("view.toggleHidden");
+  expect(hiding.hidden().size).toBe(0);
+
+  expect(isolate?.checked?.()).toBe(false);
+  commands.execute("view.toggleIsolate");
+  expect(hiding.isolated()).toBe("crate");
+  expect(isolate?.checked?.()).toBe(true);
+  // Pressed again, it ends the isolation whatever is selected.
+  await session.inspect.select(undefined);
+  expect(enabled()).toEqual([false, true, true]);
+  commands.execute("view.toggleIsolate");
+  expect(hiding.isolated()).toBeUndefined();
+
+  await session.inspect.select("barrel");
+  commands.execute("view.toggleHidden");
+  commands.execute("view.toggleIsolate");
+  commands.execute("view.showAll");
+  expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
+  // The selecting reads the Entity; hiding calls nothing.
+  expect(calls.map((c) => c.method)).toEqual(["world.get_components"]);
+
+  commands.execute("view.toggleHidden");
+  playing("running");
+  expect(enabled()).toEqual([false, false, false]);
+  expect(hide?.disabledReason?.(enUS)).toBe(enUS.shell.editModeOnly);
+});
+
+test("a new Scene shows every Entity again", async () => {
+  const { session, run } = await setUp();
+  const hiding = renderHidingOf(session.undo);
+  hiding.toggle("crate");
+  hiding.isolate("barrel");
+  await run("scene.new");
+  expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
 });
