@@ -14,6 +14,8 @@ import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-lib
 import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
+import { droppedAsset } from "./asset-drop.ts";
+import { dragged } from "./drag.ts";
 import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
@@ -48,7 +50,12 @@ const Kinds = definePlugin({
  * The tree of a World with `shelf` > `box` > `nail`, and `barrel` beside the shelf; with `kinds`,
  * the nail is a Camera and the barrel a mesh.
  */
-async function showTree(kinds = true) {
+async function showTree(
+  kinds = true,
+  report: (e: Error) => void = (e) => {
+    throw e;
+  },
+) {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, Kinds] });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
@@ -66,12 +73,12 @@ async function showTree(kinds = true) {
   });
   const session = {
     client,
+    schemas: (await client.call("registry.schema")).components,
+    scene: { path: () => "assets/scenes/main.iscene" },
     tree: entityTree(client, { visibility: true }),
     inspect: inspector(client),
     undo: undoStack(client),
-    report: (e: Error) => {
-      throw e;
-    },
+    report,
   } as unknown as Session;
   await session.tree.load();
   const commands = createEditorCommands({
@@ -421,4 +428,50 @@ test("without the Edit App's hiding, as in Play, rows have no eye", async () => 
   render(() => <TreePanel session={session} ui={ui} />);
   flush();
   expect(within(row("box")).queryByRole("button")).toBeNull();
+});
+
+test("a Scene dropped between two rows spawns its instance between them, under their parent, selected, as one Undo Group", async () => {
+  const { session, client } = await showTree();
+  await client.call("world.spawn_entity", {
+    components: { "icicle.ChildOf": { parent: "shelf" } },
+    sceneId: "crate",
+  });
+  await session.tree.load();
+  flush();
+  const level = droppedAsset("icicle.scene", "scenes/level.iscene");
+  dragged.set({ kind: "asset", path: "scenes/level.iscene", asset: Promise.resolve(level) });
+  row("crate").getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect;
+  // The top quarter of the crate's row: between the box's subtree and the crate.
+  // happy-dom drops the coordinates of a DragEvent.
+  fireEvent(row("crate"), new MouseEvent("drop", { bubbles: true, clientY: 103 }));
+  const sceneIds = async () => {
+    const { order } = await client.call("world.hierarchy", {});
+    return Promise.all(
+      order.map(async (entity) => (await client.call("world.get_components", { entity })).sceneId),
+    );
+  };
+  await vi.waitFor(async () =>
+    expect(await sceneIds()).toEqual(["shelf", "box", "nail", "level-1", "crate", "barrel"]),
+  );
+  const { components } = await client.call("world.get_components", { entity: "level-1" });
+  const { entity: shelf } = await client.call("world.get_components", { entity: "shelf" });
+  expect(components).toMatchObject({
+    "icicle.ChildOf": { parent: shelf },
+    "icicle.SceneInstance": { scene: level.ref },
+  });
+  await vi.waitFor(() => expect(session.inspect.selected()?.sceneId).toBe("level-1"));
+  await session.undo.undo();
+  expect(await sceneIds()).toEqual(["shelf", "box", "nail", "crate", "barrel"]);
+  dragged.set(undefined);
+});
+
+test("the open Scene dropped on the tree is refused and reported, and nothing is spawned", async () => {
+  const report = vi.fn();
+  const { client } = await showTree(true, report);
+  const main = droppedAsset("icicle.scene", "scenes/main.iscene");
+  dragged.set({ kind: "asset", path: "scenes/main.iscene", asset: Promise.resolve(main) });
+  fireEvent.drop(screen.getByRole("tree").parentElement as HTMLElement);
+  await vi.waitFor(() => expect(report).toHaveBeenCalledWith(new Error(enUS.assets.dropSelf)));
+  expect((await client.call("world.hierarchy", {})).order).toHaveLength(4);
+  dragged.set(undefined);
 });

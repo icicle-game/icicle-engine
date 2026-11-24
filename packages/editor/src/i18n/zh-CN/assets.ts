@@ -18,4 +18,8 @@ export const assets: Messages["assets"] = {
   warnings: "警告",
   fileAssetsLabel: "文件的资产",
   importSettings: "导入设置",
+  dropNoTarget: "请把材质拖到带 MeshRenderer 或 Sprite 的实体上。",
+  dropDerived: "这个实体由所在的 Scene Instance 生成，改动不会被保存。",
+  dropSelf: "Scene 不能包含它自己的实例。",
+  dropMissingComponent: (p) => `这个 App 没有 ${p.component}。`,
 };

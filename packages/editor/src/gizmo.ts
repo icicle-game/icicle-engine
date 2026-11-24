@@ -127,7 +127,10 @@ function toCamera(view: ViewInfo, p: Vec3): number[] {
 }
 
 /** The world-space ray through a window pixel: where it starts and which way it goes. */
-function ray({ view: v, projection: p, viewport: [vx, vy, vw, vh] }: ViewInfo, [px, py]: Vec3) {
+export function ray(
+  { view: v, projection: p, viewport: [vx, vy, vw, vh] }: ViewInfo,
+  [px, py]: Vec3,
+): { start: number[]; direction: number[] } {
   const nx = (((px as number) - (vx as number)) / (vw as number)) * 2 - 1;
   const ny = 1 - (((py as number) - (vy as number)) / (vh as number)) * 2;
   const [sx, sy] = [nx / (p[0] as number), ny / (p[5] as number)];

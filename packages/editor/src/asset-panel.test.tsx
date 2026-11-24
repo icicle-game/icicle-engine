@@ -4,6 +4,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type AssetFile, assetBrowser, type ImporterInfo } from "./asset-browser.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
+import { dragged } from "./drag.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 
@@ -105,7 +106,7 @@ function session(paths = projectPaths, files: Record<string, AssetFile> = { [cra
     },
   } as InspectionClient;
   const assets = assetBrowser(client);
-  return { assets, subscribe: async () => () => {}, report: vi.fn() };
+  return { client, assets, subscribe: async () => () => {}, report: vi.fn() };
 }
 
 async function showPanel(of = session()) {
@@ -282,4 +283,37 @@ test("in the pseudo locale every text of the panel comes from its messages", asy
   await settle();
   filter("zzz");
   expect(untranslated(container)).toEqual([]);
+});
+
+test("a file row dragged shares what it drops until the drag ends: a model its Scene, an Asset row itself", async () => {
+  const tri: AssetFile = {
+    path: "models/tri.glb",
+    assets: [
+      { path: "models/tri.glb#mesh/Tri", kind: "icicle.mesh" },
+      { path: "models/tri.glb#scene", kind: "icicle.scene" },
+    ],
+  };
+  await showPanel(session(projectPaths, { [crate.path]: crate, [tri.path]: tri }));
+  const row = document.querySelector('[data-path="models/tri.glb"] > button') as HTMLElement;
+  fireEvent.dragStart(row);
+  expect(dragged.get()?.path).toBe("models/tri.glb");
+  expect(await dragged.get()?.asset).toEqual({
+    ref: "icicle.scene:models/tri.glb#scene",
+    kind: "icicle.scene",
+    name: "tri",
+  });
+  fireEvent.dragEnd(row);
+  expect(dragged.get()).toBeUndefined();
+
+  click(document.querySelector('[data-path="sprites/crate.png"] > button') as HTMLElement);
+  await settle();
+  const frame = document.querySelector('[data-asset="sprites/crate.png#frame/left"] > button');
+  fireEvent.dragStart(frame as HTMLElement);
+  expect(await dragged.get()?.asset).toEqual({
+    ref: "icicle.sprite:sprites/crate.png#frame/left",
+    kind: "icicle.sprite",
+    name: "left",
+  });
+  fireEvent.dragEnd(frame as HTMLElement);
+  expect(dragged.get()).toBeUndefined();
 });

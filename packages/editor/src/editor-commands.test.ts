@@ -1,7 +1,12 @@
 // The test serves a real App to the commands' Session and stands in for the Host and the UI.
 import {
+  AssetKindKind,
+  asset,
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
+  definePlugin,
   type Host,
   type HostApp,
   InspectionPlugin,
@@ -34,6 +39,22 @@ import type { Theme } from "./theme/choice.ts";
 import { undoStack } from "./undo-stack.ts";
 import type { ViewMode } from "./viewport.ts";
 
+/** Stands in for the Plugin that owns Materials and the Components that take them. */
+const Materials = definePlugin({
+  name: "icicle.materials",
+  build(app) {
+    app.add(AssetKindKind, {
+      id: "icicle.material",
+      extensions: [".imaterial"],
+      decode: () => ({}),
+    });
+    app.add(
+      ComponentKind,
+      component("icicle.MeshRenderer", 1, { material: asset("icicle.material") }),
+    );
+  },
+});
+
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
 async function setUp(more: Partial<CommandContext> = {}) {
   const files = new Map<string, Uint8Array>();
@@ -48,7 +69,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       list: async () => [...files.keys()],
     },
   };
-  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin], host });
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, Materials], host });
   await app.start();
   const calls: LoggedCall[] = [];
   const client = createInspectionClient(logCalls(() => serveInspection(app), calls)());
@@ -119,7 +140,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       instance: "p",
       status,
     });
-  return { app, client, session, ctx, commands, calls, run, report, playing };
+  return { app, client, session, ctx, commands, calls, run, report, playing, files };
 }
 
 const camelCase = (id: string) =>
@@ -628,4 +649,58 @@ test("a new Scene shows every Entity again", async () => {
   hiding.isolate(["barrel"]);
   await run("scene.new");
   expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
+});
+
+test("Apply to Selection gives the selected Material to every selected Entity that takes one, as one Undo Group", async () => {
+  const { client, session, run, files } = await setUp();
+  files.set("materials/red.imaterial", new TextEncoder().encode("{}"));
+  await client.call("world.apply", {
+    ops: ["a", "b", "c"].map((sceneId) => ({
+      op: "spawn" as const,
+      components: { "icicle.MeshRenderer": {} },
+      sceneId,
+    })),
+  });
+  await client.call("world.spawn_entity", { components: {}, sceneId: "bare" });
+  await session.tree.load();
+  await session.inspect.select(["a", "bare", "b", "c"]);
+  await session.assets.select("materials/red.imaterial");
+  const material = async (entity: string) =>
+    (await client.call("world.get_components", { entity })).components["icicle.MeshRenderer"];
+
+  expect(await run("asset.applyToSelection")).toContain("world.apply");
+  for (const e of ["a", "b", "c"])
+    expect(await material(e)).toEqual({ material: "icicle.material:materials/red.imaterial" });
+  await session.undo.undo();
+  for (const e of ["a", "b", "c"]) expect(await material(e)).toEqual({ material: null });
+  expect(session.undo.undoable()).toBe(false);
+});
+
+test("Apply to Selection with no selected Entity that takes the Asset says so", async () => {
+  const { client, session, commands, files } = await setUp();
+  files.set("materials/red.imaterial", new TextEncoder().encode("{}"));
+  await client.call("world.spawn_entity", { components: {}, sceneId: "bare" });
+  await session.tree.load();
+  await session.inspect.select("bare");
+  await session.assets.select("materials/red.imaterial");
+  await expect(commands.get("asset.applyToSelection").run()).rejects.toThrow(
+    enUS.assets.dropNoTarget,
+  );
+});
+
+test("Place in Scene drops the selected file at the middle of the focused cell of the viewport", async () => {
+  const place = vi.fn(async () => {});
+  const { session, run, files, commands } = await setUp({
+    viewport: () => ({ focusSelection: vi.fn(), place }),
+  });
+  expect(commands.get("asset.place").enabled?.()).toBe(false);
+  files.set("scenes/level.iscene", new TextEncoder().encode(""));
+  await session.assets.select("scenes/level.iscene");
+  expect(commands.get("asset.place").enabled?.()).toBe(true);
+  await run("asset.place");
+  expect(place).toHaveBeenCalledWith({
+    ref: "icicle.scene:scenes/level.iscene",
+    kind: "icicle.scene",
+    name: "level",
+  });
 });

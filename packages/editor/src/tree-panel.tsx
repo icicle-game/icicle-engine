@@ -11,6 +11,8 @@ import {
   Show,
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
+import { dropAsset } from "./asset-drop.ts";
+import { dragged } from "./drag.ts";
 import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
 import { type EntityKind, entityKinds, kindOf } from "./entity-kind.ts";
 import {
@@ -44,6 +46,7 @@ import {
   Video,
   Weight,
 } from "./theme/icons.ts";
+import { type DropAt, dropAt, takesChildren } from "./tree-drop.ts";
 import { matches, parseFilter, toggleWord } from "./tree-filter.ts";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
@@ -245,9 +248,32 @@ export function TreePanel(props: {
           }
         : { op: "remove", entity: entityRef(child), components: ["icicle.ChildOf"] },
     ]);
+  /** Where a drop on `row`, or on none past the rows, lands. */
+  const landing = (row: TreeEntity | undefined, event: DragEvent): DropAt => {
+    if (!row) return { parent: undefined, before: undefined };
+    const entities = tree.entities();
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const kids = kidsOf(row.entity);
+    const parent = row.parent !== undefined && entities.has(row.parent) ? row.parent : undefined;
+    const siblings = kidsOf(parent) ?? [];
+    const next = siblings[siblings.indexOf(row) + 1]?.entity;
+    return dropAt(row, event.clientY - box.top, box.height, {
+      open: isOpen(row) && kids !== undefined,
+      ...(kids?.[0] && { firstChild: kids[0].entity }),
+      ...(next !== undefined && { next }),
+      takesChildren: takesChildren(row, entities),
+    });
+  };
   const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
+    const drag = dragged.get();
+    if (drag?.kind === "asset") {
+      const at = landing(parent, event);
+      const target = "into" in at ? { on: at.into, place: { parent: at.into } } : { place: at };
+      drag.asset.then((asset) => asset && dropAsset(props.session, asset, target)).catch(report);
+      return;
+    }
     const child = tree.entities().get(Number(event.dataTransfer?.getData("text/plain")));
     if (child && child.entity !== parent?.entity) reparent(child, parent).catch(report);
   };
