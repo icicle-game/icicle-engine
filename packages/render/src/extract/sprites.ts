@@ -43,6 +43,7 @@ import { sortKey } from "../sprites/sort-key.ts";
 import { SortedSprites } from "../sprites/sorted-sprites.ts";
 import { uploadWords } from "../storage-words.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
+import { drawn, InheritedVisibility, VisibilityPlugin } from "./visibility.ts";
 
 /** The Sort Key of the Entity's Sorting and position; derived each Step. */
 export const SortKey: Component<{ readonly hi: Field<number>; readonly lo: Field<number> }> =
@@ -86,7 +87,7 @@ export const Sprite: Component<{
     flags: u32,
     material: asset("icicle.material"),
   },
-  { track: true, requires: [Transform, Sorting] },
+  { track: true, requires: [Transform, Sorting, InheritedVisibility] },
 );
 export type Sprite = ComponentValue<typeof Sprite>;
 
@@ -331,7 +332,7 @@ export const SpritePool: ObjectResource<SpritePool> = objectResource<SpritePool>
 const extract: System = system(
   "icicle.sprite.extract",
   {
-    sprites: query([read(Sprite), read(GlobalTransform), read(SortKey)]),
+    sprites: query([read(Sprite), read(GlobalTransform), read(SortKey), read(InheritedVisibility)]),
     alive: query([read(Sprite)]),
     added: readMessages(added(Sprite)),
     removed: readMessages(removed(Sprite)),
@@ -342,7 +343,12 @@ const extract: System = system(
     // Checking the Entity still has a Sprite makes the result independent of message order.
     for (const { entity } of added) if (alive.get(entity)) p.allocate(entity);
     for (const { entity } of removed) if (!alive.get(entity)) p.free(entity);
-    sprites.forEach((sprite, global, key, e) => {
+    sprites.forEach((sprite, global, key, inherited, e) => {
+      if (!drawn(inherited)) {
+        p.free(e);
+        return;
+      }
+      p.allocate(e);
       p.write(e, sprite, global.matrix, key);
     });
     p.sort();
@@ -352,7 +358,7 @@ const extract: System = system(
 /** Sprites and their Sort Keys, and the Sprite Pool that Extract keeps in step with them. */
 export const SpritePlugin: Plugin = definePlugin({
   name: "icicle.sprite",
-  requires: [TransformPlugin, RenderAssetsPlugin],
+  requires: [TransformPlugin, RenderAssetsPlugin, VisibilityPlugin],
   build(app) {
     app
       .add(ComponentKind, SortKey)
@@ -362,7 +368,7 @@ export const SpritePlugin: Plugin = definePlugin({
       .add(ResourceKind, SpritePool)
       .add(PerfCounterKind, {
         id: "icicle.render.sprites",
-        // Before GPU culling: every Sprite in the Sprite Pool.
+        // Before GPU culling: every drawn Sprite, those in the Sprite Pool.
         read: (app) => app.world.resource(SpritePool)?.sorted.slots.length ?? 0,
       })
       .addSystems(PostUpdate, [keys], { after: ["icicle.transform"] })

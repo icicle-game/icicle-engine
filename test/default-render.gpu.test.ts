@@ -33,6 +33,7 @@ import {
   RenderPlugins,
   Sorting,
   Sprite,
+  Visibility,
 } from "@icicle-engine/render";
 import { decode } from "fast-png";
 import { expect, test } from "vitest";
@@ -377,7 +378,7 @@ test("render.pick returns the topmost Sprite drawn at a pixel, and none where it
       [Sorting, { order }],
     );
   sprite("back", 0, [-0.2, -0.05], { color: [0.9, 0.8, 0.1, 1], size: [0.3, 0.3] });
-  sprite("front", 1, [0, 0.1], { color: [0.1, 0.3, 0.9, 1], size: [0.3, 0.3] });
+  const front = sprite("front", 1, [0, 0.1], { color: [0.1, 0.3, 0.9, 1], size: [0.3, 0.3] });
   sprite("half", 2, [-0.15, -0.15], {
     texture,
     size: [0.4, 0.1],
@@ -393,6 +394,12 @@ test("render.pick returns the topmost Sprite drawn at a pixel, and none where it
   expect(await pickAt(40, 47)).toBe("half");
   expect(await pickAt(48, 47)).toBe("half");
   expect(await pickAt(80, 10)).toBeNull();
+
+  // Hidden, the front Sprite lets the one under it be picked.
+  world.insert(front, Visibility, { mode: "hidden" });
+  app.step(1 / 60);
+  expect(await pickAt(38, 30)).toBe("back");
+  expect(await pickAt(50, 20)).toBeNull();
   await app.dispose();
 });
 
