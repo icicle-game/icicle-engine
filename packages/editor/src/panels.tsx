@@ -1,139 +1,18 @@
-import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
+import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-import type { Session } from "./app-sessions.ts";
+import { type Accessor, createMemo, createUniqueId, For, Show } from "solid-js";
 import { assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
-import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
 import { entityName, type TreeEntity } from "./entity-tree.ts";
 import { blank, type FieldEditor } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
-import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
-import { Minus, Plus, X } from "./theme/icons.ts";
+import { Plus, X } from "./theme/icons.ts";
 import { IconButton } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { NumberField } from "./ui/number-field.tsx";
 import { PropertyRow } from "./ui/property-row.tsx";
 import { Select } from "./ui/select.tsx";
 import { VectorField } from "./ui/vector-field.tsx";
-
-/** Entities are named by Scene Id where they have one. */
-const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
-  sceneId ?? entity;
-
-/** A row of a list, kept for as long as its Entity is. */
-const byEntity = (e: TreeEntity) => e.entity;
-
-export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Element {
-  const { undo, tree, inspect, report } = props.session;
-  const children = createMemo(() => {
-    const entities = tree.entities();
-    const children = new Map<number | undefined, TreeEntity[]>();
-    for (const e of entities.values()) {
-      const parent = e.parent !== undefined && entities.has(e.parent) ? e.parent : undefined;
-      const siblings = children.get(parent) ?? [];
-      siblings.push(e);
-      children.set(parent, siblings);
-    }
-    return children;
-  });
-
-  const [menu, setMenu] = createSignal<MenuAt>();
-  /** Opens the row's context menu on its Entity, made the Selection first. */
-  const rowMenu = async (e: TreeEntity, x: number, y: number, back: HTMLElement) => {
-    await inspect.select(e.entity);
-    setMenu({ items: treeRowMenu, x, y, back });
-  };
-  /** Makes `child` a child of `parent`, or a root without one. */
-  const reparent = (child: TreeEntity, parent?: TreeEntity) =>
-    undo.apply([
-      parent
-        ? {
-            op: "insert",
-            entity: ref(child),
-            components: { "icicle.ChildOf": { parent: ref(parent) } },
-          }
-        : { op: "remove", entity: ref(child), components: ["icicle.ChildOf"] },
-    ]);
-  const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const child = tree.entities().get(Number(event.dataTransfer?.getData("text/plain")));
-    if (child && child.entity !== parent?.entity) reparent(child, parent).catch(report);
-  };
-
-  const node = (e: Accessor<TreeEntity>) => (
-    <li data-entity={e().entity}>
-      <button
-        type="button"
-        draggable="true"
-        translate="no"
-        aria-current={e().entity === inspect.selected()?.entity ? "true" : "false"}
-        onClick={() => inspect.select(e().entity).catch(report)}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          rowMenu(e(), event.clientX, event.clientY, event.currentTarget).catch(report);
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
-          event.preventDefault();
-          const row = event.currentTarget;
-          const box = row.getBoundingClientRect();
-          rowMenu(e(), box.left, box.bottom, row).catch(report);
-        }}
-        onDragStart={(event) => event.dataTransfer?.setData("text/plain", String(e().entity))}
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => dropOn(e())(event)}
-      >
-        {entityName(e())}
-      </button>
-      <Show when={children().get(e().entity)}>
-        {(kids) => (
-          <ul>
-            <For each={kids()} keyed={byEntity}>
-              {node}
-            </For>
-          </ul>
-        )}
-      </Show>
-    </li>
-  );
-
-  return (
-    <>
-      <header>
-        <h2>{m().tree.title}</h2>
-        <CommandButton ui={props.ui} id="entity.spawn">
-          <Plus />
-        </CommandButton>
-        <CommandButton ui={props.ui} id="entity.despawn">
-          <Minus />
-        </CommandButton>
-      </header>
-      {/* Dropping outside every row detaches the Entity from its parent. */}
-      <ul
-        class="roots"
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={dropOn()}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          setMenu({ items: treeBackgroundMenu, x: event.clientX, y: event.clientY });
-        }}
-      >
-        <For each={children().get(undefined)} keyed={byEntity}>
-          {node}
-        </For>
-      </ul>
-      <ContextMenu
-        ui={props.ui}
-        label={m().tree.actionsLabel}
-        at={menu()}
-        onClose={() => setMenu(undefined)}
-      />
-    </>
-  );
-}
 
 /** The datalist of every Scene Id in the tree, which Entity fields pick from. */
 export const SCENE_IDS = "scene-ids";

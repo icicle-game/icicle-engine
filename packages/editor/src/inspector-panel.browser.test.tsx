@@ -12,6 +12,7 @@ import type { Session } from "./app-sessions.ts";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
+import type { CommandUi } from "./menu.tsx";
 import { undoStack } from "./undo-stack.ts";
 
 afterEach(cleanup);
@@ -39,7 +40,7 @@ async function inspectAt(width: number) {
   await session.inspect.select("crate");
   render(() => (
     <div style={{ width: `${width}px` }}>
-      <InspectorPanel session={session} />
+      <InspectorPanel session={session} ui={{ mac: false } as CommandUi} />
     </div>
   ));
   const name = screen.getByText("rotation").getBoundingClientRect();

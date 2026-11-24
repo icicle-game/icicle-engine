@@ -8,7 +8,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { duplicateOps, entityName, entityTree } from "./entity-tree.ts";
+import { entityName, entityTree } from "./entity-tree.ts";
 
 async function start() {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
@@ -140,60 +140,5 @@ test("reads of several Entities that land together all show in the tree", async 
   expect([...tree.entities().values()]).toEqual([
     { entity: a, sceneId: "a" },
     { entity: b, sceneId: "b" },
-  ]);
-});
-
-const schemas = {
-  "icicle.Transform": { "x-icicle": { derived: false } },
-  "icicle.GlobalTransform": { "x-icicle": { derived: true } },
-  "icicle.ChildOf": { "x-icicle": { derived: false } },
-  "icicle.SceneId": { "x-icicle": { derived: false } },
-  "icicle.SceneInstance": { "x-icicle": { derived: false } },
-};
-const t = { translation: [1, 2, 3] };
-const g = { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] };
-
-test("a duplicate copies the Entity and its subtree in one batch, each child under its parent's copy", () => {
-  const ops = duplicateOps(
-    [
-      {
-        entity: 5,
-        sceneId: "level/crate-2",
-        components: {
-          "icicle.Transform": t,
-          "icicle.GlobalTransform": g,
-          "icicle.ChildOf": { parent: 1 },
-          "icicle.SceneId": "level/crate-2",
-        },
-      },
-      { entity: 6, components: { "icicle.Transform": t, "icicle.ChildOf": { parent: 5 } } },
-      { entity: 7, sceneId: "bolt", components: { "icicle.ChildOf": { parent: 6 } } },
-    ],
-    schemas,
-    (name) => `${name}-9`,
-  );
-  expect(ops).toEqual([
-    {
-      op: "spawn",
-      components: { "icicle.Transform": t, "icicle.ChildOf": { parent: 1 } },
-      sceneId: "crate-9",
-    },
-    { op: "spawn", components: { "icicle.Transform": t, "icicle.ChildOf": { parent: "~0" } } },
-    { op: "spawn", components: { "icicle.ChildOf": { parent: "~1" } }, sceneId: "bolt-9" },
-  ]);
-});
-
-test("a duplicate of a Scene Instance leaves out its derived descendants", () => {
-  const ops = duplicateOps(
-    [
-      { entity: 5, components: { "icicle.Transform": t, "icicle.SceneInstance": { scene: 3 } } },
-      { entity: 6, components: { "icicle.Transform": t, "icicle.ChildOf": { parent: 5 } } },
-      { entity: 7, components: { "icicle.ChildOf": { parent: 6 } } },
-    ],
-    schemas,
-    (name) => name,
-  );
-  expect(ops).toEqual([
-    { op: "spawn", components: { "icicle.Transform": t, "icicle.SceneInstance": { scene: 3 } } },
   ]);
 });

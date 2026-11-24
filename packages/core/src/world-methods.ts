@@ -552,6 +552,68 @@ const worldSpawnEntity = single(
   "Spawns an Entity with these Components, and a Scene Id if given.",
 );
 
+/**
+ * The ops that copy an Entity and its subtree. Entity fields that point into the subtree point at
+ * the copies; a field pointing at a copy spawned later goes in after every spawn. A copy with a
+ * Scene Id gets `<id without -n>-<lowest free n>`.
+ */
+function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
+  // Breadth first, so each parent spawns before its children; a Scene Instance spawns its own.
+  const subtree = [root];
+  for (const e of subtree) {
+    if (!w.locate(e)[0].components.some((c) => c.sceneInstance)) subtree.push(...w.children(e));
+  }
+  const taken = new Set(sceneIds(w).keys());
+  const fresh = (id: string): string => {
+    const base = id.replace(/-\d+$/, "");
+    let n = 1;
+    while (taken.has(`${base}-${n}`)) n++;
+    taken.add(`${base}-${n}`);
+    return `${base}-${n}`;
+  };
+  const spawns: WorldOp[] = [];
+  const inserts: WorldOp[] = [];
+  subtree.forEach((e, i) => {
+    const components: Record<string, JsonValue> = {};
+    const ahead: Record<string, JsonValue> = {};
+    for (const [c, value] of snapshot(w, e)) {
+      if (!restorable(c) || c === SceneId) continue;
+      let later = false;
+      const json = encode(w, c, value, (x) => {
+        const j = subtree.indexOf(x);
+        if (j >= i) later = true;
+        return j < 0 ? x : `~${j}`;
+      });
+      (later ? ahead : components)[c.id] = json;
+    }
+    const sceneId = sceneIdOf(w, e);
+    spawns.push({
+      op: "spawn",
+      components,
+      ...(sceneId !== undefined && { sceneId: fresh(sceneId) }),
+    });
+    if (Object.keys(ahead).length > 0)
+      inserts.push({ op: "insert", entity: `~${i}`, components: ahead });
+  });
+  return [...spawns, ...inserts];
+}
+
+const worldDuplicate: InspectionMethod<Params<"world.duplicate">, Result<"world.duplicate">> = {
+  id: "world.duplicate",
+  summary:
+    "Copies an Entity and its subtree under the same parent and returns the copy and the ops that undo it. Entity fields that point into the subtree point into the copy; each copy with a Scene Id gets <id>-<lowest free n>; derived Components and a Scene Instance's subtree are left to the engine.",
+  effect: "write",
+  params: schema.object({ entity: entityRef }),
+  result: schema.object({ ...entityShape, ...applied }) as never,
+  handle({ entity }, app) {
+    const w = app.world as WorldData;
+    const ops = duplicateOps(w, resolveEntity(w, entity, "entity"));
+    const { results, inverse } = applyOps(w, ops, () => "entity");
+    restoreInvalidPreview(w);
+    return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
+  },
+};
+
 /** The values of the Entity's Components, all or the named ones it has. */
 function readComponents(
   w: WorldData,
@@ -732,6 +794,7 @@ export const worldMethods: readonly InspectionMethod<never, unknown>[] = [
     "world.mutate_components",
     "Changes Components the Entity has by a JSON Merge Patch of each value; an object patches an array item by item, keyed by index.",
   ),
+  worldDuplicate,
   worldGetComponents,
   worldQuery,
   worldGetResources,

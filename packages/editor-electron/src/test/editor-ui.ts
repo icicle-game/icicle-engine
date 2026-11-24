@@ -103,8 +103,8 @@ export function editorUi(page: Page): EditorUi {
       await ui.treeRow(name).click({ button: "right" });
       await menuItem(item).click();
     },
-    treeRow: (name) => tree.locator("li > button", { hasText: new RegExp(`^${name}$`) }),
-    selectedTreeRow: () => tree.locator("[aria-current=true]"),
+    treeRow: (name) => tree.locator("[role=treeitem]", { hasText: new RegExp(`^${name}$`) }),
+    selectedTreeRow: () => tree.locator("[role=treeitem][aria-selected=true]"),
     inspected: (component) => inspector.locator(`[data-component="${component}"]`),
     async componentMenu(component, item) {
       await inspector

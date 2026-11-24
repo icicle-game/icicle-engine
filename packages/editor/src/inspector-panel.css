@@ -55,36 +55,6 @@
   white-space: nowrap;
 }
 
-/* Under the button that opens it, ending where the button ends. */
-.icicle-menu {
-  position-area: block-end span-inline-start;
-  position-try-fallbacks: flip-block, flip-inline;
-  inset: auto;
-  min-width: 160px;
-  margin: var(--space-2) 0 0;
-  padding: var(--space-4) 0;
-  border: 1px solid var(--border-overlay);
-  border-radius: var(--radius-overlay);
-  background: var(--bg-overlay);
-  box-shadow: var(--shadow-overlay);
-  color: var(--text-primary);
-}
-.icicle-menu > [role="menuitem"] {
-  display: block;
-  width: 100%;
-  height: var(--size-control);
-  padding: 0 var(--space-8);
-  border: 0;
-  background: none;
-  color: inherit;
-  text-align: start;
-  white-space: nowrap;
-}
-.icicle-menu > [role="menuitem"]:is(:hover, :focus-visible) {
-  background: var(--selection-bg-focused);
-  outline: none;
-}
-
 .icicle-inspector .icicle-add-component {
   width: 100%;
   margin-top: var(--space-8);

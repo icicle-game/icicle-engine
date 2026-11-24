@@ -26,11 +26,11 @@ import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap } from "./keymap.ts";
 import { editorPanels, type LayoutStore, type PanelDef } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
-import { TreePanel } from "./panels.tsx";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
 import { Pause, Play, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
+import { TreePanel } from "./tree-panel.tsx";
 import { Banner } from "./ui/banner.tsx";
 import { Select } from "./ui/select.tsx";
 import { controlViewport, type GizmoAxes, type ViewportControl } from "./viewport.ts";
@@ -108,7 +108,6 @@ const css = `
 .icicle-editor header { display: flex; gap: var(--space-4); align-items: center; }
 .icicle-editor header h2, .icicle-editor .grow { flex: 1; min-width: 0; }
 .icicle-editor ul { list-style: none; margin: 0; padding-inline-start: var(--size-indent); }
-.icicle-editor .roots { padding: 0; min-height: 100%; }
 .icicle-editor li > button {
   border: 0; background: none; padding: var(--space-2) var(--space-4); white-space: nowrap;
   border-radius: var(--radius-control); outline-offset: -2px;
@@ -262,7 +261,7 @@ export function startEditor(
       ),
       inspector: () => (
         <Show when={session()} keyed fallback={<h2>{m().inspector.title}</h2>}>
-          {(s) => <InspectorPanel session={s} />}
+          {(s) => <InspectorPanel session={s} ui={ui} />}
         </Show>
       ),
       assets: () => (

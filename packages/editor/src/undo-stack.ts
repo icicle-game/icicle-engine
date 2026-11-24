@@ -18,6 +18,8 @@ export interface UndoStack {
    * last one join its Undo Group instead.
    */
   apply(ops: readonly WorldOp[], gesture?: object): Promise<Applied>;
+  /** Takes a write another method made, by the inverse it returned, as a new Undo Group. */
+  record(inverse: readonly WorldOp[]): void;
   undo(): Promise<void>;
   redo(): Promise<void>;
   /**
@@ -76,6 +78,10 @@ export function undoStack(client: InspectionClient): UndoStack {
       if (group.ops.length > 0) done.set([...done.get().slice(0, joins ? -1 : undefined), group]);
       undone.set([]);
       return applied;
+    },
+    record(inverse) {
+      if (inverse.length > 0) done.set([...done.get(), { ops: inverse }]);
+      undone.set([]);
     },
     undo: () => move(done, undone),
     redo: () => move(undone, done),
