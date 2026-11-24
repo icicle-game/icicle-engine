@@ -107,6 +107,11 @@ test("tsconfig references match internal dependencies", () => {
   expect(problems).toEqual([]);
 });
 
+test("core's only third-party runtime dependency is its TOML parser", () => {
+  const core = packages.find((p) => p.dir === "core");
+  expect(core?.runtime.filter((d) => !d.startsWith(scope))).toEqual(["smol-toml"]);
+});
+
 test("webgpu is a dependency of host-node only", () => {
   const problems = [...packages, ...examples]
     .filter((w) => !(w.kind === "packages" && w.dir === "host-node"))
