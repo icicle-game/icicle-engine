@@ -35,6 +35,26 @@ const webgpuFlags = [
 const emulateColorScheme: BrowserCommand<["light" | "dark" | null]> = ({ page }, colorScheme) =>
   page.emulateMedia({ colorScheme });
 
+/**
+ * Drags the real mouse over the element `selector` finds in the test's frame, from one point to
+ * another, each given as fractions of its box, in `steps` moves.
+ */
+const mouseDrag: BrowserCommand<[string, [number, number], [number, number], number?]> = async (
+  context,
+  selector,
+  from,
+  to,
+  steps = 10,
+) => {
+  const box = await (await context.frame()).locator(selector).boundingBox();
+  if (!box) throw new Error(`Nothing to drag: ${selector} is not shown.`);
+  const at = ([x, y]: [number, number]) => [box.x + x * box.width, box.y + y * box.height] as const;
+  await context.page.mouse.move(...at(from));
+  await context.page.mouse.down();
+  await context.page.mouse.move(...at(to), { steps });
+  await context.page.mouse.up();
+};
+
 const config: ViteUserConfig = defineConfig({
   test: {
     projects: [
@@ -127,6 +147,7 @@ const config: ViteUserConfig = defineConfig({
               driveShowcaseDev,
               runShowcaseBuild,
               emulateColorScheme,
+              mouseDrag,
             },
           },
         },

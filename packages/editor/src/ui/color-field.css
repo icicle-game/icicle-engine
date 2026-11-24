@@ -1,0 +1,107 @@
+/* A swatch and its hex in a row; the swatch's color lies over a checkerboard that shows its alpha. */
+.icicle-color-field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.icicle-color-swatch {
+  background:
+    linear-gradient(var(--color), var(--color)),
+    repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px;
+  flex: none;
+  width: 40px;
+  height: var(--size-control);
+  padding: 0;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+}
+/* Colors that differ: stripes, not any one of them. */
+.icicle-color-swatch[data-mixed] {
+  background: repeating-linear-gradient(45deg, var(--checker-a) 0 4px, var(--checker-b) 0 8px);
+}
+.icicle-color-swatch:hover {
+  border-color: var(--border-strong);
+}
+.icicle-color-hex {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Above the Dock's floating groups, as its menus are. */
+.icicle-color-picker {
+  position: fixed;
+  z-index: 2000;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  width: 240px;
+  padding: var(--space-8);
+  background: var(--bg-overlay);
+  border: 1px solid var(--border-overlay);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-overlay);
+  color: var(--text-primary);
+  font-size: var(--font-sm);
+  line-height: var(--line-sm);
+}
+/* White to the hue across, black down. */
+.icicle-color-square {
+  position: relative;
+  height: 140px;
+  border-radius: var(--radius-control);
+  background:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, hsl(var(--hue) 100% 50%));
+  outline-offset: 1px;
+  touch-action: none;
+  cursor: crosshair;
+}
+.icicle-color-thumb {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: 10px;
+  height: 10px;
+  border: 2px solid #fff;
+  border-radius: var(--radius-full);
+  box-shadow: 0 0 0 1px #000;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.icicle-range.icicle-color-hue::-webkit-slider-runnable-track,
+.icicle-range.icicle-color-alpha::-webkit-slider-runnable-track {
+  height: 8px;
+}
+.icicle-range.icicle-color-hue::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+}
+.icicle-range.icicle-color-alpha::-webkit-slider-runnable-track {
+  background:
+    linear-gradient(to right, transparent, var(--color)),
+    repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px;
+}
+.icicle-range.icicle-color-hue::-webkit-slider-thumb,
+.icicle-range.icicle-color-alpha::-webkit-slider-thumb {
+  box-sizing: border-box;
+  margin-top: -2px;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px #000;
+}
+/* On an overlay as light as they are, in the light theme, fields show their edges. */
+.icicle-color-picker .icicle-input:not(:hover, [aria-invalid="true"]) {
+  border-color: var(--border-control);
+}
+.icicle-color-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.icicle-color-space {
+  display: flex;
+  gap: var(--space-8);
+  margin-bottom: calc(-1 * var(--space-4));
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+}
