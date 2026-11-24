@@ -129,9 +129,10 @@ test("the layout is kept with the Project and comes back on reload", async () =>
 
 test("View › Reset Layout brings back the default layout", async () => {
   await ui.menu(enUS.shell.menuView, enUS.commands.viewResetLayout);
-  for (const title of [tree, viewport, assets, inspector]) {
+  for (const title of [tree, viewport, inspector]) {
     await expect.poll(() => ui.groupOf(title)).toEqual([title]);
   }
+  expect(await ui.groupOf(assets)).toEqual([assets, console]);
 });
 
 test("the Inspector closed and opened again from the View menu is back on the right, focused", async () => {
