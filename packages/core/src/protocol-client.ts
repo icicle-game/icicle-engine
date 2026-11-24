@@ -102,11 +102,17 @@ export interface InspectionMethods {
       limit?: number | undefined;
       /** The `next` of the previous page. */
       cursor?: string | undefined;
+      /** Also give each match's Component names. */
+      names?: boolean | undefined;
     };
     /** Matches in World iteration order; `next` is there when more remain. */
     result: {
       total: number;
-      entities: (EntityInfo & { components: ComponentValues })[];
+      entities: (EntityInfo & {
+        components: ComponentValues;
+        /** Every Component the Entity has, by registered name, sorted; only with `names`. */
+        names?: readonly string[];
+      })[];
       next?: string;
     };
   };
