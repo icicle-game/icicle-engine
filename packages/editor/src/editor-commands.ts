@@ -293,6 +293,8 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewLocalAxes,
       keys: ["X"],
       scope: ["viewport"],
+      // Only the Edit App has a Gizmo.
+      enabled: () => apps.shown() === "edit",
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },

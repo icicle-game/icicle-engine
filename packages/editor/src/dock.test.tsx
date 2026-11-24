@@ -35,6 +35,7 @@ const views = {
   viewport: view("viewport"),
   inspector: view("inspector"),
   assets: view("assets"),
+  viewportActions: () => <button type="button">viewport action</button>,
 };
 
 /** A Dock of the Editor's panels in a host of `width` × `height` CSS px. */
@@ -156,6 +157,19 @@ test("the viewport has no close button and no Close in its tab's menu; other pan
   };
   expect(menu("viewport")).toEqual(["Maximize", "Float"]);
   expect(menu("inspector")).toEqual(["Close", "Maximize", "Float"]);
+});
+
+test("a group's header holds its active panel's actions; the viewport's tab says which panel it is", async () => {
+  const { dock } = await setUp();
+  const header = () => panel(dock, "viewport").group.element;
+  within(header()).getByRole("button", { name: "viewport action" });
+  panel(dock, "tree").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
+  flush();
+  expect(within(header()).queryByRole("button", { name: "viewport action" })).toBeNull();
+  panel(dock, "viewport").api.setActive();
+  flush();
+  within(header()).getByRole("button", { name: "viewport action" });
+  expect(panel(dock, "viewport").view.tab.element.dataset.tab).toBe("viewport");
 });
 
 test("the active group maximizes and restores; a floating one does not", async () => {

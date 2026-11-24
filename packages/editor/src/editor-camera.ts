@@ -66,6 +66,15 @@ function metersPerPixel({ projection: p, distance }: EditorCamera, height: numbe
 /** A pivot this far ahead of a View's eye; a View says where it looks from, not at. */
 const pivotDistance = 10;
 
+/** Where the editor camera starts with no View to start from: looking at the origin, a little down. */
+export const defaultCamera: EditorCamera = {
+  pivot: [0, 0, 0],
+  yaw: 0,
+  pitch: -Math.PI / 8,
+  distance: pivotDistance,
+  projection: { kind: "perspective", fovY: Math.PI / 4, near: 0.1, far: 1000 },
+};
+
 /** The camera that sees what `view` sees, rolled level. */
 export function cameraFromView({ view: v, projection: p }: ViewInfo): EditorCamera {
   const at = (i: number) => v[i] as number;
