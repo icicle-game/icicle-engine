@@ -1,4 +1,5 @@
 import {
+  ChildOf,
   ComponentKind,
   createApp,
   definePlugin,
@@ -16,7 +17,8 @@ import { expect, test, vi } from "vitest";
 import { GeometryPool, type MeshData } from "../pools/geometry-pool.ts";
 import { InstancePool, type InstanceRecord } from "../pools/instance-pool.ts";
 import { readInstances } from "../test/decode.ts";
-import { MeshExtract, MeshRenderer, MeshRendererPlugin } from "./mesh-renderer.ts";
+import { Deformed, MeshExtract, MeshRenderer, MeshRendererPlugin } from "./mesh-renderer.ts";
+import { Visibility } from "./visibility.ts";
 
 /** A one-triangle Cluster per Section over three vertices. */
 const mesh = (sections: number): MeshData => ({
@@ -132,5 +134,50 @@ test("Extract keeps each Entity's slots, reuses freed ones, and uploads only cha
     record(at(3), 1, 30),
     record(at(4), 1, 40),
   ]);
+  session.device.destroy();
+});
+
+test("a MeshRenderer under a hidden parent gives up its slots and Deformer region until shown again", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const geometry = new GeometryPool(session);
+  const resident = geometry.add(mesh(2));
+  const instances = new InstancePool();
+  const regions = new Set<number>();
+  const app = createApp({ plugins: [TestPlugin] });
+  await app.start();
+  const { world } = app;
+  world.insertResource(MeshExtract, {
+    session,
+    instances,
+    resolve: () => ({ mesh: resident, materials: [1, 2] }),
+    deformer: {
+      place: (e) => {
+        regions.add(e);
+        return 7;
+      },
+      free: (e) => void regions.delete(e),
+    },
+  });
+  const parent = world.spawn([Transform]);
+  const deformed = world.spawn(
+    [MeshRenderer, { mesh: 1 }],
+    [Deformed],
+    [Transform],
+    [ChildOf, { parent }],
+  );
+  const plain = world.spawn([MeshRenderer, { mesh: 1 }], [Transform]);
+  app.step(0);
+  expect([instances.entities, [...regions]]).toEqual([2, [deformed]]);
+
+  world.insert(parent, Visibility, { mode: "hidden" });
+  app.step(0);
+  expect([instances.entities, [...regions]]).toEqual([1, []]);
+  expect(instances.slotsOf(deformed)).toBeUndefined();
+  expect(instances.slotsOf(plain)?.count).toBe(2);
+
+  world.insert(parent, Visibility, { mode: "inherited" });
+  app.step(0);
+  expect([instances.entities, [...regions]]).toEqual([2, [deformed]]);
+  expect(instances.slotsOf(deformed)?.count).toBe(2);
   session.device.destroy();
 });
