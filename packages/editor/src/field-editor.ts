@@ -41,6 +41,7 @@ export function fieldEditor(schema: unknown): FieldEditor {
   const meta = (s["x-icicle"] ?? {}) as {
     maxBytes?: number;
     entity?: boolean;
+    asset?: string;
     slider?: { min: number; max: number; step?: number };
     color?: { space: "linear" | "srgb"; premultiplied: boolean };
   };
@@ -58,6 +59,7 @@ export function fieldEditor(schema: unknown): FieldEditor {
     };
   }
   if (types.includes("boolean")) return { kind: "boolean" };
+  if (meta.asset) return { kind: "asset", assetKind: meta.asset };
   // An Asset field's pattern is `^(<Asset Kind, regex-escaped>:|$)`: a reference, or "" for none.
   const asset = typeof s.pattern === "string" && /^\^\((.+):\|\$\)$/.exec(s.pattern)?.[1];
   if (asset) return { kind: "asset", assetKind: asset.replace(/\\(.)/g, "$1") };

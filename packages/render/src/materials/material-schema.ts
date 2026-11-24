@@ -38,7 +38,9 @@ const notEvaluated = "Not evaluated yet: stored and validated, but it changes no
 
 // The field a param() wraps, which decides the stored type.
 const bases = new WeakMap<Field<unknown>, Field<unknown>>();
-export const baseOf = (field: Field<unknown>): Field<unknown> => bases.get(field) ?? field;
+/** The field that decides the stored type, seen through param() and core's hints such as color(), which keep its write. */
+export const baseOf = (field: Field<unknown>): Field<unknown> =>
+  bases.get(field) ?? [...wgslTypes.keys()].find((base) => base.write === field.write) ?? field;
 
 /** A Material Schema field with a default, a range or a description for authors and agents. */
 export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Field<V> {
@@ -54,7 +56,9 @@ export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Fi
     ...(items ? { items: { ...(items as JsonObject), ...range } } : range),
     ...(value !== undefined && { default: value as JsonObject[string] }),
     ...(description !== undefined && { description }),
-    ...(evaluated === false && { "x-icicle": { evaluated } }),
+    ...(evaluated === false && {
+      "x-icicle": { ...(field.json["x-icicle"] as JsonObject), evaluated },
+    }),
   };
   const wrapped = { ...field, json };
   bases.set(wrapped, baseOf(field));
@@ -68,7 +72,11 @@ export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Fi
 export const texture: Field<string | null> = {
   align: 4,
   size: 4,
-  json: { type: ["string", "null"], pattern: "^icicle\\.(texture|image):" },
+  json: {
+    type: ["string", "null"],
+    pattern: "^icicle\\.(texture|image):",
+    "x-icicle": { asset: "icicle.texture" },
+  },
   write: (words, at, value) => {
     if (value !== null) {
       throw new Error(
