@@ -36,6 +36,7 @@ export {
   asset,
   assetPath,
   bakedAssetSource,
+  longestClaim,
   memoryAssetSource,
   NotFoundError,
   parseAssetRef,

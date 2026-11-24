@@ -48,7 +48,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await editor?.close();
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  await rm(`${project}/assets/sprites/crate.png.import.json`, { force: true });
+  await rm(`${project}/assets/sprites/crate.png.iimport`, { force: true });
 });
 
 const worldHash = async () => ((await relayCall(editRpc, "world.hash")) as { hash: string }).hash;
