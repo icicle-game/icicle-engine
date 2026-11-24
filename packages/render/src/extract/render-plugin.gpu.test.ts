@@ -143,6 +143,7 @@ test("a paused App's screenshot re-renders the last completed Step: twice the sa
     name: "first",
     frame,
     view: "window",
+    window: "main",
     path: "out/first.png",
     width: 4,
     height: 2,

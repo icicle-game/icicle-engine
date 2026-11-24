@@ -329,6 +329,7 @@ async function renderScene(
     {
       id: "camera-1",
       camera: 1 as CameraView["camera"],
+      window: "main",
       path: forwardPlus.path,
       target,
       order: 0,

@@ -1,14 +1,14 @@
 import {
   definePlugin,
-  type Host,
   InspectionMethodKind,
   inspectionMethod,
   type Plugin,
+  type PresentationTarget,
   schema,
 } from "@icicle-engine/core";
 
 let device: GPUDevice | undefined;
-let target: Host["presentationTarget"];
+let target: PresentationTarget | undefined;
 
 /** A Game that clears its Host's presentation target to a color and reads the first pixel back. */
 const game: Plugin = definePlugin({
@@ -52,9 +52,10 @@ const game: Plugin = definePlugin({
   },
   async start({ host }) {
     const adapter = await host.gpu?.requestAdapter();
-    if (!(adapter && host.presentationTarget)) return;
+    const presented = host.presentationTargets?.get("main");
+    if (!(adapter && presented)) return;
     device = await adapter.requestDevice();
-    target = host.presentationTarget;
+    target = presented;
     target.configure({
       device,
       format: "rgba8unorm",

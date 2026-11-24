@@ -85,7 +85,10 @@ async function render2d(
     format: "rgba8unorm",
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
   });
-  const views: RenderViews = { targets: { window: target, paths: [path2d] }, views: [] };
+  const views: RenderViews = {
+    targets: { windows: new Map([["main", target]]), paths: [path2d] },
+    views: [],
+  };
   world.insertResource(RenderViews, views);
   const [camera, projection] = camera2d({ clearColor: [0.02, 0.02, 0.05, 1] });
   world.spawn(camera, [Projection, { ...projection[1], pixelsPerUnit: 10 }]);

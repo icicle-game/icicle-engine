@@ -97,7 +97,7 @@ test("two Views composite over one target in order: a clearing View, then an ove
   };
   const graph = createRenderGraph(session, { features: [view] });
   views = extractViews(app.world, {
-    window: target,
+    windows: new Map([["main", target]]),
     paths: [{ id: "test.path", features: ["test.view"] }],
   });
 

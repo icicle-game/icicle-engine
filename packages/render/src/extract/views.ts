@@ -1,5 +1,6 @@
 import {
   type App,
+  closest,
   definePlugin,
   Extract,
   IcicleError,
@@ -20,6 +21,40 @@ export interface RenderViews {
   views: readonly CameraView[];
   /** Each View's View Mode by View id, lit ones left out; ViewModePlugin refills it after `views`. */
   modes?: ReadonlyMap<string, ViewMode>;
+  /** Every Window, enabled or not, by id in the order they were added; absent, those of `targets`. */
+  windows?: ReadonlyMap<string, WindowState>;
+}
+
+/** A Window as the owner of the targets keeps it. */
+export interface WindowState {
+  readonly size: { readonly width: number; readonly height: number };
+  readonly enabled: boolean;
+  /** Where it presents; undefined when it renders to a texture of its own. */
+  readonly presented: unknown;
+}
+
+/** Every Window of `views`, enabled or not, by id in the order they were added. */
+export function windowsOf(views: RenderViews): ReadonlyMap<string, WindowState> {
+  return (
+    views.windows ??
+    new Map(
+      [...views.targets.windows].map(([id, { width, height }]) => [
+        id,
+        { size: { width, height }, enabled: true, presented: undefined },
+      ]),
+    )
+  );
+}
+
+/** `window`, failing with icicle.unknown_name at `path` unless `views` has that Window. */
+export function knownWindow(views: RenderViews, window: string, path = "window"): string {
+  const ids = [...windowsOf(views).keys()];
+  if (ids.includes(window)) return window;
+  throw new IcicleError("icicle.unknown_name", `The App has no Window "${window}".`, {
+    path,
+    candidates: closest(window, ids),
+    hint: "render.view_info lists the Windows.",
+  });
 }
 
 export const RenderViews: ObjectResource<RenderViews> = objectResource<RenderViews>(

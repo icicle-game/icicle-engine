@@ -2,7 +2,7 @@
 
 Edit Mode 是 App 的构建选项。在 Edit Mode 下不运行的 System 叫 **Simulation System**，判定规则是"按 Schedule 给默认值，System 可以显式改"：`fixedUpdate` 和 `update` 里的 System 默认是 Simulation System；`startup` 里的 System 也默认是，因为 Game 往往在那里生成实体，而 Edit Mode 的 World 只能来自 Scene；`first`、`postUpdate`、`last`、`extract`、`render` 里的 System 默认照常运行（Transform 传播、Sort Key、资产生效、Extract 都在这里）。任何 System 注册时都可以写 `edit: "run" | "skip"` 改掉默认值，例如引擎在 `startup` 里只建渲染资源的 System 写 `run`。判定结果写进 Schedule Report。Edit Mode 的 Driver 每次都以 `dt = 0` Step，于是不变式是：**Edit Mode 下 Step 任意多次，World Hash 不变**，World 只会被 Inspection Method 改变。这条不变式就是验收用例，第三方的派生 System 如果在 Edit Mode 下改了状态，测试会直接报出来。
 
-Editor 视口的状态都不进 World，而是渲染侧状态，经 `render.*` 方法设置，agent 同样可以用：**View Override**（`render.set_view_override`）替换一个 View 的相机位姿和投影，默认作用于渲染到主画面、order 最小的那个 Camera，其余 View 不变；**Highlight**（`render.set_highlight`）是一个只读 `icicle.sceneId` 的屏幕空间描边 Render Feature，所以 3D 任意 Shading Model 和 2D 精灵都能被高亮；**Debug Draw**（`render.debug_draw {layer, shapes}`）按图层画线条形状，可选是否做深度测试，Editor 的 gizmo 就是用它画的一层，命中判断和拖动换算在客户端用 `render.view_info` 的矩阵完成。这些状态随 App 销毁而消失，App 重建后由客户端重新设置。
+Editor 视口的状态都不进 World，而是渲染侧状态，经 `render.*` 方法设置，agent 同样可以用：**View Override**（`render.set_view_override`）替换一个 View 的相机位姿和投影，每个 Window 最多一份，默认作用于该 Window 上 order 最小的那个 View，其余 View 不变（修订：原为「渲染到主画面、order 最小的那个 Camera」，多 Window 见 ADR-0039）；**Highlight**（`render.set_highlight`）是一个只读 `icicle.sceneId` 的屏幕空间描边 Render Feature，所以 3D 任意 Shading Model 和 2D 精灵都能被高亮；**Debug Draw**（`render.debug_draw {layer, shapes}`）按图层画线条形状，可选是否做深度测试，Editor 的 gizmo 就是用它画的一层，命中判断和拖动换算在客户端用 `render.view_info` 的矩阵完成。这些状态随 App 销毁而消失，App 重建后由客户端重新设置。
 
 ## Considered Options
 

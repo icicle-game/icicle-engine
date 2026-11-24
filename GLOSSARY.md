@@ -382,6 +382,10 @@ _Avoid_: Render pipeline（与 GPU pipeline 对象撞名）, Renderer, Rendering
 从一个相机向一个目标的一次渲染，运行一条 Render Path。
 _Avoid_: Viewport, Render target, Camera（相机是 ECS 实体，View 是它的那次渲染）
 
+**Window**:
+App 呈现画面的一个目标，按 Window Id 区分，`main` 是 App 启动时就有的那个；可以由 Host 交给页面上的 canvas，也可以只是渲染侧自己的纹理。
+_Avoid_: Viewport, Surface, Canvas, Render target
+
 **Graph Snapshot**:
 一次编译后 Render Graph 的可序列化记录：Pass、Graph Resource、执行顺序、剔除结果与逐 Pass 统计。
 _Avoid_: Frame capture, Graph dump, Debug view

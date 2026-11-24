@@ -18,7 +18,7 @@ async function start() {
   await app.start();
   app.world.insertResource(RenderViews, {
     targets: {
-      window: texture(4, 2),
+      windows: new Map([["main", texture(4, 2)]]),
       images: new Map([[1, texture(2, 2)]]),
       paths: [{ id: "icicle.forwardPlus", features: [] }],
     },

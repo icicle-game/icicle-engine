@@ -202,6 +202,8 @@ export function clipFromWorld({
 /** One Camera's View this frame, as the render side keeps it after Extract. */
 export interface CameraView extends View {
   readonly camera: Entity;
+  /** The Window it renders to; undefined for a View onto an image. */
+  readonly window: string | undefined;
   readonly order: number;
   /** x, y, width and height in pixels, from the target's top-left corner. */
   readonly viewport: readonly [number, number, number, number];
@@ -215,7 +217,8 @@ export interface CameraView extends View {
 }
 
 export interface ViewTargets {
-  readonly window: GPUTexture;
+  /** This frame's texture of each enabled Window, by Window id in the order they were added. */
+  readonly windows: ReadonlyMap<string, GPUTexture>;
   /** Image targets by Texture Handle. */
   readonly images?: ReadonlyMap<number, GPUTexture>;
   /** The registered Render Paths. */
@@ -225,20 +228,24 @@ export interface ViewTargets {
 const cameras = query([read(Camera), read(Projection), read(GlobalTransform)]);
 
 /**
- * Every Camera's View in the order they run: Views onto images first, then onto the window; on
- * each, by ascending `order`, then by Entity rank. Views on one target with equal `order` list each
- * other as ties. A Camera with an empty viewport has no View.
+ * Every Camera's View in the order they run: Views onto images first, then onto each Window in
+ * `windows` order; on each, by ascending `order`, then by Entity rank. Views on one target with
+ * equal `order` list each other as ties. A Camera with an empty viewport has no View, and so has a
+ * window Camera while the `main` Window, which they all render to, is disabled.
  */
 export function extractViews(world: World, targets: ViewTargets): CameraView[] {
   const views: (CameraView & { readonly key: string })[] = [];
+  const windows = [...targets.windows.keys()];
   world.query(cameras).forEach((camera, projection, global, e) => {
     const path = targets.paths.find((p) => p.id === camera.path);
     if (!path) {
       throw new Error(`Camera ${e} runs Render Path "${camera.path}", which is not registered`);
     }
     const image = camera.target === "image";
-    const target = image ? targets.images?.get(camera.image) : targets.window;
+    const window = image ? undefined : "main";
+    const target = image ? targets.images?.get(camera.image) : targets.windows.get("main");
     if (!target) {
+      if (window) return;
       throw new Error(`Camera ${e} renders to image ${camera.image}, which has no texture`);
     }
     const [fx, fy, fw, fh] = camera.viewport;
@@ -248,9 +255,10 @@ export function extractViews(world: World, targets: ViewTargets): CameraView[] {
     const height = Math.round((fy + fh) * target.height) - y;
     if (width <= 0 || height <= 0) return;
     views.push({
-      key: image ? `image ${camera.image}` : "window",
+      key: image ? `image ${camera.image}` : `window:${window}`,
       id: `camera-${e}`,
       camera: e,
+      window,
       path,
       target,
       order: camera.order,
@@ -261,12 +269,8 @@ export function extractViews(world: World, targets: ViewTargets): CameraView[] {
       transform: global.matrix,
     });
   });
-  views.sort(
-    (a, b) =>
-      Number(a.key === "window") - Number(b.key === "window") ||
-      a.order - b.order ||
-      a.camera - b.camera,
-  );
+  const rank = (v: CameraView) => (v.window === undefined ? -1 : windows.indexOf(v.window));
+  views.sort((a, b) => rank(a) - rank(b) || a.order - b.order || a.camera - b.camera);
   return views.map(({ key, ...view }, i) => {
     const ties = views
       .filter((o, j) => j !== i && o.key === key && o.order === view.order)
