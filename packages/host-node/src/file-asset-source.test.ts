@@ -72,6 +72,19 @@ test("moves a file into new directories, removes the directories it leaves empty
   await expect(source.move?.("missing.png", "c.png")).rejects.toBeInstanceOf(NotFoundError);
 });
 
+test("removes a file and the directories it leaves empty, but never its root", async () => {
+  const root = await tempRoot();
+  const source = fileAssetSource("game.files", root);
+  await source.write?.("models/kit/a.png", new Uint8Array([1]));
+  await source.write?.("models/b.png", new Uint8Array([2]));
+  await source.remove?.("models/kit/a.png");
+  expect(await readdir(root)).toEqual(["models"]);
+  expect(await readdir(join(root, "models"))).toEqual(["b.png"]);
+  await source.remove?.("models/b.png");
+  expect(await readdir(root)).toEqual([]);
+  await expect(source.remove?.("models/b.png")).rejects.toBeInstanceOf(NotFoundError);
+});
+
 test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
   "refuses %j, which is outside its root",
   async (path) => {
@@ -80,6 +93,7 @@ test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
     await expect(source.write?.(path, new Uint8Array())).rejects.toThrow("outside");
     await expect(source.move?.(path, "a.txt")).rejects.toThrow("outside");
     await expect(source.move?.("a.txt", path)).rejects.toThrow("outside");
+    await expect(source.remove?.(path)).rejects.toThrow("outside");
   },
 );
 

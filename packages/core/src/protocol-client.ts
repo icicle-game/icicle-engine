@@ -405,10 +405,38 @@ export interface InspectionMethods {
     /**
      * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
      * authors, such as a `.iscene` or `.imaterial`, is written as that kind's canonical text,
-     * unchecked; other JSON is written indented.
+     * unchecked; other JSON is written indented. With `create`, fails when the file exists.
      */
-    params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };
+    params: {
+      path: string;
+      json?: JsonValue | undefined;
+      base64?: string | undefined;
+      create?: true | undefined;
+    };
     result: null;
+  };
+  "asset.read": {
+    /** An authored Asset, Import Settings or `.json` file's Asset Path. */
+    params: { path: string };
+    /** The file parsed: a `.json` file as JSON, any other as TOML, or as JSON when it starts with "{". */
+    result: { json: JsonValue };
+  };
+  "asset.delete": {
+    /** A file's Asset Path, or a directory's: every file under `<path>/`. */
+    params: { path: string; dryRun?: boolean | undefined };
+    result: {
+      /** Every file deleted, or that would be with dryRun; Import Settings files included. */
+      deleted: string[];
+      /**
+       * References left in the remaining authored Assets, Import Settings and the Project Manifest
+       * that name a deleted file.
+       */
+      broken: { file: string; ref: string }[];
+      /** Lines of the Game's code that mention a deleted path; listed, never changed. */
+      mentions: { file: string; line: number }[];
+      /** The reloads this queued: requested Assets of the deleted files fail at the start of a Step. */
+      reloaded: { ref: string; generation: number }[];
+    };
   };
   "asset.configure": {
     /**

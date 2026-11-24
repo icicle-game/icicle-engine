@@ -105,6 +105,19 @@ test("asset.move in an App the Host creates moves a file on disk through the dev
   expect(await (await fetch(`${base}/assets/notes/moved/c.json`)).json()).toEqual({ n: 2 });
 });
 
+test("asset.delete in an App the Host creates deletes a file on disk through the dev server", async () => {
+  await call("edit", "asset.write", { path: "notes/d.json", json: { n: 3 } });
+  expect(await call("edit", "asset.delete", { path: "notes/d.json" })).toEqual({
+    deleted: ["notes/d.json"],
+    broken: [],
+    mentions: [],
+    reloaded: [],
+  });
+  expect((await call("edit", "asset.list", { prefix: "notes/" })).paths).not.toContain(
+    "notes/d.json",
+  );
+});
+
 test("a change to the Game's code rebuilds the Edit App: generation +1, new code, same World Hash", async () => {
   const before = await hash();
   const { generation } = await edit();
