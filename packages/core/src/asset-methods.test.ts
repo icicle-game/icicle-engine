@@ -217,7 +217,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. asset.reload imports the file's Assets with them.",
+        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -299,6 +299,44 @@ test("rpc.discover describes the asset methods", async () => {
           },
         },
         "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state. For a file an Asset Kind claims, that kind, and the file as its Asset.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.file_changes",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "integer",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "type": "integer",
+              },
+              "paths": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "paths",
+              "cursor",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Reads, from a cursor, the Asset Paths of the files added, changed or removed, as the Asset Sources told of them or the App wrote them.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -869,7 +907,7 @@ test("rpc.discover describes the asset methods", async () => {
             "const": null,
           },
         },
-        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
+        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -1176,17 +1214,14 @@ test("a subscriber to asset.changes hears that a reload took effect, without ask
   ]);
 });
 
-test("asset.write changes a source file, and asset.reload brings the change in under the same Handle", async () => {
+test("asset.write changes a source file, whose Asset reloads under the same Handle at the start of a Step", async () => {
   const { app, client } = await connect({ "a.txt": "old" });
   const a = app.assets.load("game.text:a.txt");
   await app.assets.settled();
   app.step(0);
 
   expect(await client.call("asset.write", { path: "./a.txt", base64: btoa("new") })).toBeNull();
-  expect(await client.call("asset.reload", { ref: "game.text:a.txt" })).toEqual({
-    handle: a,
-    generation: 2,
-  });
+  expect(app.assets.info(a)).toMatchObject({ generation: 2, pending: true });
   await app.assets.settled();
   app.step(0);
   expect(app.assets.get(a)).toBe("new");

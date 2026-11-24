@@ -22,6 +22,11 @@ export const commands = {
   gizmoTranslate: "Move",
   gizmoRotate: "Rotate",
   gizmoScale: "Scale",
+  viewSnap: "Snap",
+  snapTranslateStep: (p: { step: string }): string => `Move by ${p.step} m`,
+  snapRotateStep: (p: { step: string }): string => `Rotate by ${p.step}°`,
+  snapScaleStep: (p: { step: string }): string => `Scale by ${p.step}`,
+  viewGrid: "Ground Grid",
   viewToggleHidden: (p: { hidden: boolean }): string =>
     p.hidden ? "Show Selection" : "Hide Selection",
   viewToggleIsolate: "Isolate Selection",

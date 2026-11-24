@@ -13,6 +13,7 @@ import {
   layoutMenu,
   type MenuItemId,
   presetTitles,
+  snapMenu,
   viewModeMenu,
 } from "./editor-commands.ts";
 import { fmt, m } from "./i18n/i18n.ts";
@@ -24,7 +25,9 @@ import {
   Columns2,
   Crosshair,
   Gauge,
+  Grid3x3,
   LayoutGrid,
+  Magnet,
   MousePointer2,
   Move,
   Pause,
@@ -283,6 +286,23 @@ function CameraMenu(props: { ui: CommandUi }): JSX.Element {
   );
 }
 
+/** A button showing whether Gizmo drags snap, which opens a menu to toggle that and pick the steps. */
+function SnapMenu(props: { ui: CommandUi }): JSX.Element {
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={snapMenu}
+      first="view.snap"
+      menuLabel={m().viewport.snap}
+      label={m().viewport.snapButton({
+        on: props.ui.commands.get("view.snap").checked?.() ?? false,
+      })}
+    >
+      <Magnet />
+    </HeaderMenu>
+  );
+}
+
 /** A button showing the View Mode, which opens a menu below it to pick another. */
 function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
   const mode = () =>
@@ -321,6 +341,10 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
       </CommandButton>
       <CommandButton ui={props.ui} id="view.localAxes">
         <Axis3d />
+      </CommandButton>
+      <SnapMenu ui={props.ui} />
+      <CommandButton ui={props.ui} id="view.grid">
+        <Grid3x3 />
       </CommandButton>
       <CommandButton ui={props.ui} id="view.focusSelection">
         <Crosshair />

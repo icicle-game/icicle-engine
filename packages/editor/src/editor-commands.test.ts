@@ -8,6 +8,7 @@ import {
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
+import { parse } from "smol-toml";
 import { createRoot, flush } from "solid-js";
 import { expect, onTestFinished, test, vi } from "vitest";
 import type { AppSessions, Session } from "./app-sessions.ts";
@@ -34,7 +35,9 @@ import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import type { Theme } from "./theme/choice.ts";
 import { undoStack } from "./undo-stack.ts";
+import { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
+import { snapPresets, viewportSettings } from "./viewport-settings.ts";
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
 async function setUp(more: Partial<CommandContext> = {}) {
@@ -114,6 +117,9 @@ async function setUp(more: Partial<CommandContext> = {}) {
       return profiler(apps.session);
     }),
     saveFile: vi.fn(),
+    viewportSettings: viewportSettings(
+      userFiles({ load: async () => undefined, save: vi.fn() }, report),
+    ),
     report,
     ...more,
   };
@@ -137,8 +143,10 @@ async function setUp(more: Partial<CommandContext> = {}) {
   return { app, client, session, ctx, commands, calls, run, report, playing, listeners };
 }
 
+/** A snap step's title is its kind's, the step its parameter. */
 const camelCase = (id: string) =>
   id
+    .replace(/^view\.snapStep\.(\w+)\..*$/, "snap.$1.step")
     .split(".")
     .map((part, i) => (i === 0 ? part : (part[0]?.toUpperCase() ?? "") + part.slice(1)))
     .join("");
@@ -211,7 +219,7 @@ test("a command's chords are the user's where they set them, else its defaults o
 
 test("each command's title is the message keyed by its id in camelCase, and each such message has its command", async () => {
   const { commands } = await setUp();
-  expect(commands.list.map((c) => camelCase(c.id)).sort()).toEqual(
+  expect([...new Set(commands.list.map((c) => camelCase(c.id)))].sort()).toEqual(
     Object.keys(enUS.commands).sort(),
   );
   expect(commands.get("scene.saveAs").title(enUS)).toBe("Save Scene As…");
@@ -250,6 +258,9 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "gizmo.translate",
       "gizmo.rotate",
       "gizmo.scale",
+      ...(["translate", "rotate", "scale"] as const).flatMap((kind) =>
+        snapPresets[kind].map((v) => `view.snapStep.${kind}.${v}`),
+      ),
     ].sort(),
   );
   // @ts-expect-error: no command has this id.
@@ -577,6 +588,69 @@ test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in E
   } finally {
     detach();
   }
+});
+
+/** User files in memory, beside the viewport's settings over them, not yet read. */
+function settingsFiles(files: Partial<Record<UserFileName, string>> = {}) {
+  const store: UserFileStore = {
+    load: async (name) => files[name],
+    save: async (name, text) => {
+      files[name] = text;
+    },
+  };
+  return { files, settings: viewportSettings(userFiles(store, vi.fn())) };
+}
+
+test("Snap and Ground Grid start off and on, and each toggle is kept in settings.toml's [viewport]", async () => {
+  const { files, settings } = settingsFiles();
+  const { commands } = await setUp({ viewportSettings: settings });
+  await settings.load();
+  const [snap, grid] = [commands.get("view.snap"), commands.get("view.grid")];
+  expect([snap.title(enUS), grid.title(enUS)]).toEqual(["Snap", "Ground Grid"]);
+  expect([snap.checked?.(), grid.checked?.()]).toEqual([false, true]);
+
+  await snap.run();
+  await grid.run();
+  expect([snap.checked?.(), grid.checked?.()]).toEqual([true, false]);
+  expect(parse(files["settings.toml"] ?? "")).toEqual({
+    viewport: { grid: false, snap: { enabled: true } },
+  });
+});
+
+test("a snap step picked from its menu is the one checked and is kept in settings.toml, the rest of the file as it was; a step the file has that the menu lacks checks none and still snaps", async () => {
+  const { files, settings } = settingsFiles({
+    "settings.toml": [
+      'theme = "light"',
+      "[viewport.snap]",
+      "enabled = true",
+      "translate = 0.5",
+      "rotate = 7",
+      "scale = -1",
+      'later = "kept"',
+    ].join("\n"),
+  });
+  const { commands } = await setUp({ viewportSettings: settings });
+  await settings.load();
+  const checked = (kind: keyof typeof snapPresets) =>
+    snapPresets[kind].filter((v) =>
+      commands.get(`view.snapStep.${kind}.${v}` as CommandId).checked?.(),
+    );
+  // A step that is no step at all is the default's.
+  expect(settings.steps()).toEqual({ translate: 0.5, rotate: 7, scale: 0.1 });
+  expect([checked("translate"), checked("rotate"), checked("scale")]).toEqual([[0.5], [], [0.1]]);
+  const thirty = commands.get("view.snapStep.rotate.30");
+  expect(thirty.radio).toBe(true);
+  expect(thirty.title(enUS)).toBe("Rotate by 30°");
+  expect(commands.get("view.snapStep.translate.0.25").title(enUS)).toBe("Move by 0.25 m");
+  expect(commands.get("view.snapStep.scale.0.05").title(enUS)).toBe("Scale by 0.05");
+
+  await thirty.run();
+  expect(checked("rotate")).toEqual([30]);
+  expect(settings.steps().rotate).toBe(30);
+  expect(parse(files["settings.toml"] ?? "")).toEqual({
+    theme: "light",
+    viewport: { snap: { enabled: true, translate: 0.5, rotate: 30, scale: -1, later: "kept" } },
+  });
 });
 
 test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {

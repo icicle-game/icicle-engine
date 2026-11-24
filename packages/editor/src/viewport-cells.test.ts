@@ -6,8 +6,10 @@ import { createEditorCommands } from "./editor-commands.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
+import { userFiles } from "./user-files.ts";
 import type { ViewportControl } from "./viewport.ts";
 import { viewportCells } from "./viewport-cells.ts";
+import { viewportSettings } from "./viewport-settings.ts";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -134,6 +136,9 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     mac: false,
     keyOverrides: state({}),
     theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
+    viewportSettings: viewportSettings(
+      userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
+    ),
     report: vi.fn(),
   });
   await commands.get("view.split.2").run();

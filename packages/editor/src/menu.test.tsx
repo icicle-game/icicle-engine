@@ -11,7 +11,9 @@ import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
 import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
+import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
+import { viewportSettings } from "./viewport-settings.ts";
 
 afterEach(async () => {
   cleanup();
@@ -58,6 +60,9 @@ function setUp(more: Partial<CommandContext> = {}) {
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
     theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
+    viewportSettings: viewportSettings(
+      userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
+    ),
     report: vi.fn(),
     ...more,
   };

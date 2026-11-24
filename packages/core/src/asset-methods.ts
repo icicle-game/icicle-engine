@@ -133,14 +133,11 @@ async function move(app: App, params: Params<"asset.move">): Promise<Result<"ass
     );
   }
   for (const m of moved) {
-    const source = store.mount(m.from) as NonNullable<ReturnType<AssetStore["mount"]>>;
-    const at = (p: string) => p.slice(source.prefix.length);
     await step({ move: m.from, to: m.to }, async () => {
-      await source.move?.(at(m.from), at(m.to));
+      await store.move(m.from, m.to);
       const text = rewritten.get(m.from);
       if (text !== undefined) await store.write(m.to, utf8.encode(text));
     });
-    store.rename(m.from, m.to);
   }
   return {
     moved,
@@ -344,6 +341,15 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     handle: ({ since = 0 }, app) => storeOf(app).changes(since),
   } satisfies InspectionMethod<Params<"asset.changes">, Result<"asset.changes">>,
   {
+    id: "asset.file_changes",
+    summary:
+      "Reads, from a cursor, the Asset Paths of the files added, changed or removed, as the Asset Sources told of them or the App wrote them.",
+    effect: "read",
+    params: schema.object({ since: schema.optional(schema.integer()) }),
+    result: schema.object({ paths: schema.array(schema.string()), cursor: schema.integer() }),
+    handle: ({ since = 0 }, app) => storeOf(app).fileChanges(since),
+  } satisfies InspectionMethod<Params<"asset.file_changes">, Result<"asset.file_changes">>,
+  {
     id: "asset.file",
     summary:
       "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state. For a file an Asset Kind claims, that kind, and the file as its Asset.",
@@ -510,7 +516,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
+      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -539,7 +545,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.configure",
     summary:
-      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. asset.reload imports the file's Assets with them.",
+      "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
