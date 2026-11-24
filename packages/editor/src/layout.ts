@@ -126,6 +126,19 @@ export function editorPanels(
   ];
 }
 
+/** A Layout the Editor comes with, which the user's own named Layouts never replace. */
+export interface LayoutPreset {
+  readonly id: string;
+  readonly title: (msg: Messages) => string;
+  /** Which panels it opens, each at its `home`, as the default Layout does. */
+  readonly open: (panel: PanelDef) => boolean;
+}
+
+/** The first is the default Layout. */
+export const layoutPresets: readonly LayoutPreset[] = [
+  { id: "default", title: (msg) => msg.dock.presetDefault, open: (p) => p.defaultOpen },
+];
+
 /**
  * The file's format; a version that differs makes the Editor show the default Layout. It goes up
  * when a panel is removed or renamed or dockview changes what it serializes, not for a new panel.
