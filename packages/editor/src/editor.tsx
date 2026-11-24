@@ -506,7 +506,7 @@ export function startEditor(
         </CommandButton>
       ),
       console: () => <ConsolePanel log={log} />,
-      consoleActions: () => <ConsoleActions log={log} />,
+      consoleActions: () => <ConsoleActions log={log} ui={ui} />,
     });
     return (
       <div
@@ -619,6 +619,7 @@ export function startEditor(
       panels,
       store: layout,
       viewport: cells.layout,
+      console: log.prefs,
       report,
     });
     dock.set(created);

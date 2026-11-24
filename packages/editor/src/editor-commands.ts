@@ -83,6 +83,7 @@ export const commandIds = [
   "run.step",
   "assets.refresh",
   "console.clear",
+  "console.clearOnPlay",
   "help.toggleDevTools",
   "shell.focusMenuBar",
 ] as const;
@@ -120,7 +121,12 @@ export interface CommandContext {
   readonly stats: State<boolean>;
   /** The focused cell of the Edit App's viewport, once set up. */
   readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
-  readonly console: { readonly entries: () => readonly unknown[]; clear(): void };
+  readonly console: {
+    readonly entries: () => readonly unknown[];
+    clear(): void;
+    /** Whether the Console is cleared as Play starts. */
+    readonly clearOnPlay: State<boolean>;
+  };
   readonly palette: { open(): void };
   readonly menuBar: { focus(): void };
   readonly theme: EditorTheme;
@@ -585,6 +591,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.consoleClear,
       enabled: () => ctx.console.entries().length > 0,
       run: () => ctx.console.clear(),
+    },
+    {
+      id: "console.clearOnPlay",
+      title: (msg) => msg.commands.consoleClearOnPlay,
+      checked: () => ctx.console.clearOnPlay.get(),
+      run: () => ctx.console.clearOnPlay.set(!ctx.console.clearOnPlay.get()),
     },
     {
       id: "help.toggleDevTools",

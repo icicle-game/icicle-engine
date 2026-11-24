@@ -47,6 +47,7 @@ export const commands: Messages["commands"] = {
   runStep: "单步",
   assetsRefresh: "刷新资产",
   consoleClear: "清空控制台",
+  consoleClearOnPlay: "运行时清空控制台",
   helpToggleDevTools: "切换开发者工具",
   shellFocusMenuBar: "聚焦菜单栏",
 };

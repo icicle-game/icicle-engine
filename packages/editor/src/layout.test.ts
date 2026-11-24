@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { defaultConsolePrefs } from "./console-log.ts";
 import {
   defaultViewportLayout,
   parseLayout,
@@ -45,6 +46,11 @@ test("a saved layout reads back as it was written, with the panels there were", 
     panels: ids,
     dock: dock(),
     viewport: { split: 1, focused: 0, presets: ["perspective", "top", "front", "right"] },
+    console: {
+      levels: { debug: false, info: true, warn: true, error: true },
+      collapse: true,
+      clearOnPlay: true,
+    },
   });
   // Indented, for a person reading the file.
   expect(text).toContain('\n  "version": 1');
@@ -101,12 +107,35 @@ test("the viewport's split and focused cell read back as written; missing or not
     "4",
     null,
   ]) {
-    expect(parseLayout(file({ viewport }), ids)).toEqual({
+    expect(parseLayout(file({ viewport }), ids)).toMatchObject({
       version: 1,
       panels: ids,
       dock: dock(),
       viewport: { split: 1, focused: 0, presets },
     });
+  }
+});
+
+test("the Console's level toggles, folding and Clear on Play read back as written; missing or any of them not valid, all read as the defaults", () => {
+  const written = {
+    levels: { debug: true, info: false, warn: true, error: true },
+    collapse: false,
+    clearOnPlay: false,
+  };
+  const text = serializeLayout(ids, dock() as never, defaultViewportLayout, written);
+  expect(parseLayout(text, ids)?.console).toEqual(written);
+  expect(parseLayout(file(), ids)?.console).toEqual(defaultConsolePrefs);
+  for (const console of [
+    { ...written, levels: { debug: true, info: false, warn: true } },
+    { ...written, levels: { ...written.levels, error: "yes" } },
+    { ...written, collapse: 1 },
+    { ...written, clearOnPlay: undefined },
+    "all",
+    null,
+  ]) {
+    const read = parseLayout(file({ console }), ids);
+    expect(read?.console).toEqual(defaultConsolePrefs);
+    expect(read?.dock).toEqual(dock());
   }
 });
 

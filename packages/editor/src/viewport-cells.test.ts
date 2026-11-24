@@ -120,7 +120,7 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     viewMode: cells.viewMode,
     viewportLayout: cells.layout,
     viewport: cells.control,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
     mac: false,

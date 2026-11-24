@@ -91,7 +91,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     viewMode: state<ViewMode>("lit"),
     viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
     mac: false,
@@ -400,7 +400,9 @@ test("Duplicate copies the Selection's subtree as one Undo Group and selects the
 });
 
 test("the panel and layout commands work the Dock, the Gizmo axes and the Console", async () => {
-  const { commands, ctx } = await setUp({ console: { entries: () => ["a"], clear: vi.fn() } });
+  const { commands, ctx } = await setUp({
+    console: { entries: () => ["a"], clear: vi.fn(), clearOnPlay: state(true) },
+  });
   commands.execute("view.showPanel.inspector");
   expect(ctx.dock.showPanel).toHaveBeenCalledWith("inspector");
   expect(commands.get("view.localAxes").checked?.()).toBe(false);
@@ -426,6 +428,16 @@ test("the theme commands choose the theme, one checked at a time, from the View 
   expect(checked()).toEqual(["theme.light"]);
   commands.execute("theme.system");
   expect(checked()).toEqual(["theme.system"]);
+});
+
+test("Clear Console on Play toggles whether the Console is cleared as Play starts, and shows checked while on", async () => {
+  const { commands, ctx } = await setUp();
+  const clearOnPlay = commands.get("console.clearOnPlay");
+  expect(clearOnPlay.title(enUS)).toBe("Clear Console on Play");
+  expect(clearOnPlay.checked?.()).toBe(true);
+  commands.execute("console.clearOnPlay");
+  expect(ctx.console.clearOnPlay.get()).toBe(false);
+  expect(clearOnPlay.checked?.()).toBe(false);
 });
 
 test("Statistics toggles the viewport's statistics, in Edit and in Play alike", async () => {

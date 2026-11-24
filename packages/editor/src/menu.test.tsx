@@ -45,7 +45,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     viewMode: state<ViewMode>("lit"),
     viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
     mac: false,
