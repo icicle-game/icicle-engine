@@ -30,6 +30,7 @@ import {
   nameProblem,
   namesIn,
 } from "./asset-browser.ts";
+import { droppedAsset, fileAsset } from "./asset-drop.ts";
 import { PanelWindow } from "./dock.tsx";
 import { type Dragged, dragged } from "./drag.ts";
 import {
@@ -291,14 +292,14 @@ const BESIDE = 560;
 
 /** The Project's source files, and the import of the selected one with its Import Settings. */
 export function AssetsPanel(props: {
-  session: Pick<Session, "assets" | "subscribe" | "report" | "scene">;
+  session: Pick<Session, "client" | "assets" | "subscribe" | "report" | "scene">;
   ui: CommandUi;
   /** Tells the user what a move did, where it does not show. */
   notify: (message: string) => void;
   /** Reactive; whether files may move: not during Play. */
   filesChangeable: () => boolean;
 }): JSX.Element {
-  const { assets: browser, subscribe, report } = props.session;
+  const { client, assets: browser, subscribe, report } = props.session;
   const view = assetView(browser);
   const [arrange, setArrange] = createSignal<"beside" | "stacked">("beside");
   /** The panel's size and its rows in view, watched from the window it is in. */
@@ -548,7 +549,14 @@ export function AssetsPanel(props: {
               aria-current={row.path === browser.selected() ? "true" : "false"}
               data-cut={isCut("file", row.path) ? "" : undefined}
               onClick={() => browser.select(row.path).catch(report)}
-              {...dragFrom(() => ({ kind: "asset", path: row.path }))}
+              {...dragFrom(() => ({
+                kind: "asset",
+                path: row.path,
+                // A file that cannot be read drops nothing.
+                asset: client
+                  .call("asset.file", { path: row.path })
+                  .then(fileAsset, () => undefined),
+              }))}
               {...rowMenu(target)}
             >
               {icon()}
@@ -885,8 +893,13 @@ function Details(props: {
                     assetKind: asset().kind,
                   }))}
                   onDragStart={(event) => {
-                    event.dataTransfer?.setData(assetPathType, asset().path);
-                    dragged.set({ kind: "asset", path: asset().path });
+                    const { kind, path } = asset();
+                    event.dataTransfer?.setData(assetPathType, path);
+                    dragged.set({
+                      kind: "asset",
+                      path,
+                      asset: Promise.resolve(droppedAsset(kind, path)),
+                    });
                   }}
                   onDragEnd={() => dragged.set(undefined)}
                 >

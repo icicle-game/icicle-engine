@@ -10,6 +10,7 @@ import type { Session } from "./app-sessions.ts";
 import { type AssetFile, assetBrowser, type ImporterInfo } from "./asset-browser.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { PanelWindow } from "./dock.tsx";
+import { dragged } from "./drag.ts";
 import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
@@ -17,6 +18,12 @@ import { attachKeymap } from "./keymap.ts";
 import type { CommandUi } from "./menu.tsx";
 import type { SceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
+
+/** What the drag going on drops, where it is an Asset's. */
+const droppedNow = () => {
+  const d = dragged.get();
+  return d?.kind === "asset" ? d.asset : undefined;
+};
 
 const png: ImporterInfo = {
   id: "icicle.png",
@@ -187,6 +194,9 @@ function session(
     }) as unknown as Session["subscribe"],
     report: vi.fn(),
     notify: vi.fn(),
+    place: vi.fn(async () => {}),
+    // No Entity selected.
+    inspect: { selected: () => undefined, selection: () => [] },
     scene,
     client,
     calls,
@@ -214,6 +224,7 @@ function commandsOf(of: Of, play = false): CommandUi {
     keyOverrides: state({}),
     report: of.report,
     notify: of.notify,
+    viewport: () => ({ place: of.place }),
   } as unknown as CommandContext);
   return { commands, mac: false };
 }
@@ -508,7 +519,7 @@ test("a name with / or #, an empty one or one taken is refused, saying why, and 
   const of = session();
   const ui = commandsOf(of);
   await showPanel(of, ui);
-  const detach = attachKeymap(document, ui.commands, false, () => "edit");
+  const detach = attachKeymap(document, ui.commands, false);
   try {
     fileRow("sprites/crate.png").focus();
     await press("F2");
@@ -565,7 +576,7 @@ test("Delete asks first, listing what breaks with the dry run, the focus on Canc
   );
   const ui = commandsOf(of);
   await showPanel(of, ui);
-  const detach = attachKeymap(document, ui.commands, false, () => "edit");
+  const detach = attachKeymap(document, ui.commands, false);
   try {
     fileRow("sprites/crate.png").focus();
     await press("Delete");
@@ -750,7 +761,7 @@ test("a folder cut shows dimmed and pastes into another folder; pasting it insid
   const of = session(["a/c/x.png", "b/y.png"]);
   const ui = commandsOf(of);
   await showPanel(of, ui);
-  const detach = attachKeymap(document, ui.commands, false, () => "edit");
+  const detach = attachKeymap(document, ui.commands, false);
   const paste = (on: Element) =>
     within(contextMenu(on)).getByRole("menuitem", { name: "Paste" }).getAttribute("aria-disabled");
   const closeMenu = () => fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
@@ -915,4 +926,57 @@ test("in the grid, a folder tile a drag stays over for 600 ms opens", async () =
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a file row dragged shares what it drops until the drag ends: a model its Scene, an Asset row itself", async () => {
+  const tri: AssetFile = {
+    path: "models/tri.glb",
+    assets: [
+      { path: "models/tri.glb#mesh/Tri", kind: "icicle.mesh" },
+      { path: "models/tri.glb#scene", kind: "icicle.scene" },
+    ],
+  };
+  await showPanel(session(projectPaths, { [crate.path]: crate, [tri.path]: tri }));
+  const row = document.querySelector('[data-path="models/tri.glb"] > button') as HTMLElement;
+  fireEvent.dragStart(row);
+  expect(dragged.get()?.path).toBe("models/tri.glb");
+  expect(await droppedNow()).toEqual({
+    ref: "icicle.scene:models/tri.glb#scene",
+    kind: "icicle.scene",
+    name: "tri",
+  });
+  fireEvent.dragEnd(row);
+  expect(dragged.get()).toBeUndefined();
+
+  click(document.querySelector('[data-path="sprites/crate.png"] > button') as HTMLElement);
+  await settle();
+  const frame = document.querySelector('[data-asset="sprites/crate.png#frame/left"] > button');
+  fireEvent.dragStart(frame as HTMLElement);
+  expect(await droppedNow()).toEqual({
+    ref: "icicle.sprite:sprites/crate.png#frame/left",
+    kind: "icicle.sprite",
+    name: "left",
+  });
+  fireEvent.dragEnd(frame as HTMLElement);
+  expect(dragged.get()).toBeUndefined();
+});
+
+test("an imported Asset's row places it in the Scene from its context menu, and offers to apply it to the Selection", async () => {
+  const of = session(["models/hero.vrm"], { [hero.path]: hero });
+  await showPanel(of);
+  click(fileRow("models/hero.vrm"));
+  await settle();
+  const menu = contextMenu(assetRow("models/hero.vrm#mesh/Body"));
+  expect(
+    within(menu)
+      .getByRole("menuitem", { name: "Apply to Selection" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  click(within(menu).getByRole("menuitem", { name: "Place in Scene" }));
+  await settle();
+  expect(of.place).toHaveBeenCalledWith({
+    ref: "icicle.mesh:models/hero.vrm#mesh/Body",
+    kind: "icicle.mesh",
+    name: "Body",
+  });
 });

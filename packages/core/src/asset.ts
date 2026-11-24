@@ -395,6 +395,13 @@ export interface AssetStore extends Assets {
    * change an Asset Source tells of does; a RangeError when no Asset Source can write it.
    */
   write(path: string, bytes: Uint8Array): Promise<void>;
+  /**
+   * Deletes source files in order through the Asset Sources that mount them, then reloads the
+   * Assets they fed as a change an Asset Source tells of does, those of the files themselves
+   * failing, and gives their Handles. A RangeError, deleting none, when no Asset Source can delete
+   * one; when a delete fails, the files deleted before it count as changed all the same.
+   */
+  remove(paths: readonly string[]): Promise<AssetHandle[]>;
   /** The enabled Importers. */
   importers(): readonly Importer[];
   /** The Asset Kind claiming the file's longest ending; undefined when none does. */
@@ -680,9 +687,10 @@ export function createAssets(
   };
   /**
    * Files added, changed or removed, by Asset Path: reloads, in Handle order, each requested Asset
-   * whose source file, Import Settings or import's reads are among them, except those `reloaded`.
+   * whose source file, Import Settings or import's reads are among them, except those `reloaded`,
+   * and gives the Handles it reloaded.
    */
-  const touched = (paths: readonly string[], reloaded = new Set<Entry>()): void => {
+  const touched = (paths: readonly string[], reloaded = new Set<Entry>()): AssetHandle[] => {
     fileChanges.push(...paths);
     if (fileChanges.length >= 2 * CHANGES_KEPT) {
       filesDropped += fileChanges.splice(0, CHANGES_KEPT).length;
@@ -690,6 +698,7 @@ export function createAssets(
     const changed = new Set(paths);
     // Imports under way may have read the old bytes; later requests import afresh.
     importing.clear();
+    const handles: AssetHandle[] = [];
     for (const entry of entries) {
       if (entry.path.startsWith("#") || entry.releasing || entry.state === "released") continue;
       if (reloaded.has(entry)) continue;
@@ -700,8 +709,10 @@ export function createAssets(
         entry.imported.dependencies?.some((d) => changed.has(d))
       ) {
         store.reload(entry.ref);
+        handles.push(entry.handle);
       }
     }
+    return handles;
   };
   const unwatch = sources.flatMap((s) =>
     s.watch ? [s.watch((paths) => touched(paths.map((p) => s.prefix + p)))] : [],
@@ -864,6 +875,24 @@ export function createAssets(
       if (!source?.write) throw new RangeError(`No writable Asset Source mounts "${path}".`);
       await source.write(path.slice(source.prefix.length), bytes);
       touched([path]);
+    },
+    async remove(paths) {
+      const unmounted = paths.find((p) => !mount(p)?.remove);
+      if (unmounted !== undefined) {
+        throw new RangeError(`No Asset Source can delete "${unmounted}".`);
+      }
+      const done: string[] = [];
+      try {
+        for (const path of paths) {
+          const source = mount(path) as AssetSource;
+          await source.remove?.(path.slice(source.prefix.length));
+          done.push(path);
+        }
+      } catch (e) {
+        if (done.length > 0) touched(done);
+        throw e;
+      }
+      return touched(done);
     },
     apply() {
       const events: ReturnType<AssetStore["apply"]> = [];

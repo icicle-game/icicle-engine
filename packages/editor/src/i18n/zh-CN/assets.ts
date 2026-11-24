@@ -39,4 +39,8 @@ export const assets: Messages["assets"] = {
   brokenMissingAsset: "文件中没有这个资产",
   brokenUnknownKind: "未知的资产种类",
   extractToEdit: "导入的材质需先提取才能编辑。",
+  dropNoTarget: "请把材质拖到带 MeshRenderer 或 Sprite 的实体上。",
+  dropDerived: "这个实体由所在的 Scene Instance 生成，改动不会被保存。",
+  dropSelf: "Scene 不能包含它自己的实例。",
+  dropMissingComponent: (p) => `这个 App 没有 ${p.component}。`,
 };

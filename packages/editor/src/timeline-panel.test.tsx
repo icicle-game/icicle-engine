@@ -72,7 +72,7 @@ function show(session: Session, shown: "edit" | "play" = "edit", timeline = sess
     },
   } as unknown as CommandContext);
   const ui: CommandUi = { commands, mac: false };
-  detach = attachKeymap(document, commands, false, () => shown);
+  detach = attachKeymap(document, commands, false);
   return render(() => (
     <>
       <button type="button">outside</button>

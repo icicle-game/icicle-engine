@@ -232,7 +232,7 @@ const hostApp = (appId: string): HostApp => ({
   status: "running",
 });
 
-test("the viewport's header toggles the Gizmo's local axes and focuses the Selection, in Edit alone", () => {
+test("the viewport's header toggles the Gizmo's local axes and focuses the Selection, in Edit and in Play", () => {
   const { axes, setApps } = header([hostApp("edit")]);
   const local = screen.getByRole("button", { name: "Local Gizmo Axes" });
   const focus = screen.getByRole("button", { name: "Focus Selection" });
@@ -244,11 +244,11 @@ test("the viewport's header toggles the Gizmo's local axes and focuses the Selec
   expect(focus.getAttribute("aria-disabled")).toBeNull();
 
   setApps([hostApp("edit"), hostApp("play")]);
-  expect(local.getAttribute("aria-disabled")).toBe("true");
-  expect(focus.getAttribute("aria-disabled")).toBe("true");
+  expect(local.getAttribute("aria-disabled")).toBeNull();
+  expect(focus.getAttribute("aria-disabled")).toBeNull();
   fireEvent.click(local);
   flush();
-  expect(axes.get()).toBe("local");
+  expect(axes.get()).toBe("world");
 });
 
 test("the viewport header's first buttons pick the Gizmo mode, one pressed at a time, in Edit and in Play, then toggle its local axes", () => {
@@ -426,19 +426,17 @@ test("the viewport header's Camera menu, between the Layout's and the View Mode'
   expect(button.getAttribute("aria-label")).toBe("Camera: Top");
 
   setApps([hostApp("edit"), hostApp("play")]);
-  expect(button.getAttribute("aria-disabled")).toBe("true");
-  expect(button.title).toBe("Camera: Top — Available in Edit mode");
+  expect(button.getAttribute("aria-disabled")).toBeNull();
 });
 
-test("5, 7, 1 and 3 set the focused cell's camera preset with the focus in the viewport, in Edit alone", () => {
+test("5, 7, 1 and 3 set the focused cell's camera preset with the focus in the viewport, in Edit and in Play", () => {
   const { commands, layout, setApps } = header([hostApp("edit")]);
   const panel = document.createElement("div");
   panel.dataset.panel = "viewport";
   const canvas = panel.appendChild(document.createElement("canvas"));
   canvas.tabIndex = 0;
   document.body.append(panel);
-  const shown = () => (commands.get("view.mode.lit").enabled?.() ? "edit" : "play");
-  const detach = attachKeymap(document, commands, false, shown);
+  const detach = attachKeymap(document, commands, false);
   onTestFinished(() => {
     detach();
     panel.remove();
@@ -457,18 +455,17 @@ test("5, 7, 1 and 3 set the focused cell's camera preset with the focus in the v
   expect(preset()).toBe("perspective");
   setApps([hostApp("edit"), hostApp("play")]);
   press(canvas, 1);
-  expect(preset()).toBe("perspective");
+  expect(preset()).toBe("front");
 });
 
-test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit alone, which the menu's button says", () => {
+test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit and in Play, which the menu's button says", () => {
   const { commands, viewMode, setApps } = header([hostApp("edit")]);
   const panel = document.createElement("div");
   panel.dataset.panel = "viewport";
   const canvas = panel.appendChild(document.createElement("canvas"));
   canvas.tabIndex = 0;
   document.body.append(panel);
-  const shown = () => (commands.get("view.mode.lit").enabled?.() ? "edit" : "play");
-  const detach = attachKeymap(document, commands, false, shown);
+  const detach = attachKeymap(document, commands, false);
   onTestFinished(() => {
     detach();
     panel.remove();
@@ -485,13 +482,10 @@ test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit a
 
   setApps([hostApp("edit"), hostApp("play")]);
   press(canvas, 1);
-  expect(viewMode.get()).toBe("instances");
-  const button = screen.getByRole("button", { name: "View Mode: Instances" });
-  expect(button.getAttribute("aria-disabled")).toBe("true");
-  expect(button.title).toBe("View Mode: Instances — Available in Edit mode");
-  fireEvent.click(button);
+  expect(viewMode.get()).toBe("lit");
   flush();
-  expect(screen.queryByRole("menu")).toBeNull();
+  const button = screen.getByRole("button", { name: "View Mode: Lit" });
+  expect(button.getAttribute("aria-disabled")).toBeNull();
 });
 
 test("in the pseudo locale the viewport's chrome has no text left untranslated", async () => {

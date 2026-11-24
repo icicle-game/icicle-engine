@@ -826,7 +826,7 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
   const files = {
     "props/panel.glb": await glb(quadAndTriangle()),
     "props/panel.glb.iimport":
-      'materials = { Red = "icicle.material:materials/red.imaterial", Glow = "" }\n',
+      '[materials]\nRed = "icicle.material:materials/red.imaterial"\nGlow = ""\n',
   };
   const result = await run(files, "props/panel.glb");
   expect(decodeBakedMesh(result.assets["mesh/Panel"]!).sections.map((s) => s.material)).toEqual([
@@ -850,7 +850,7 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
     },
   });
 
-  const bad = { ...files, "props/panel.glb.iimport": "materials = { Red = 3 }\n" };
+  const bad = { ...files, "props/panel.glb.iimport": "[materials]\nRed = 3\n" };
   await expect(run(bad, "props/panel.glb")).rejects.toThrow(
     'are invalid: materials.Red must be an "icicle.material" reference or ""',
   );
@@ -893,7 +893,7 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
   const remapped = await run(
     {
       "hero.vrm": await vrmFile(),
-      "hero.vrm.iimport": 'materials = { Face = "icicle.material:face.imaterial" }\n',
+      "hero.vrm.iimport": '[materials]\nFace = "icicle.material:face.imaterial"\n',
     },
     "hero.vrm",
   );

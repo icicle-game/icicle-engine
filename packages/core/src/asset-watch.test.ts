@@ -187,3 +187,15 @@ test("the App's own write of a file reloads the Assets it feeds at the start of 
   await settle();
   expect([app.assets.get(a), app.assets.get(t)]).toEqual(["PACK", "BLUE"]);
 });
+
+test("asset.delete's files enter asset.file_changes, and the Assets whose imports read them reload as after a write", async () => {
+  const { app, client, settle, listeners } = await watched({ "x.pack": "pack", "tex.txt": "red" });
+  listeners.clear();
+  const a = app.assets.load("game.text:x.pack#mesh/a");
+  await settle();
+  const { reloaded } = await client.call("asset.delete", { path: "tex.txt" });
+  expect(reloaded).toEqual([{ ref: "game.text:x.pack#mesh/a", generation: 2 }]);
+  expect((await client.call("asset.file_changes", {})).paths).toEqual(["tex.txt"]);
+  await settle();
+  expect(app.assets.info(a)).toMatchObject({ state: "failed", generation: 2 });
+});

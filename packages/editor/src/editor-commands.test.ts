@@ -1,7 +1,12 @@
 // The test serves a real App to the commands' Session and stands in for the Host and the UI.
 import {
+  AssetKindKind,
+  asset,
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
+  definePlugin,
   type Host,
   type HostApp,
   InspectionPlugin,
@@ -26,6 +31,7 @@ import {
 import { entityTree } from "./entity-tree.ts";
 import type { GizmoMode } from "./gizmo.ts";
 import { enUS } from "./i18n/en-US/index.ts";
+import { type LanguagePreference, locale, setLocale } from "./i18n/i18n.ts";
 import { inspector } from "./inspector.ts";
 import { attachKeymap, conflicts, type KeyOverrides, normalize } from "./keymap.ts";
 import { defaultViewportLayout, layoutPresets } from "./layout.ts";
@@ -39,6 +45,22 @@ import { undoStack } from "./undo-stack.ts";
 import { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
 import { snapPresets, viewportSettings } from "./viewport-settings.ts";
+
+/** Stands in for the Plugin that owns Materials and the Components that take them. */
+const Materials = definePlugin({
+  name: "icicle.materials",
+  build(app) {
+    app.add(AssetKindKind, {
+      id: "icicle.material",
+      extensions: [".imaterial"],
+      decode: () => ({}),
+    });
+    app.add(
+      ComponentKind,
+      component("icicle.MeshRenderer", 1, { material: asset("icicle.material") }),
+    );
+  },
+});
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
 async function setUp(more: Partial<CommandContext> = {}) {
@@ -54,7 +76,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       list: async () => [...files.keys()],
     },
   };
-  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin], host });
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, Materials], host });
   await app.start();
   const calls: LoggedCall[] = [];
   const client = createInspectionClient(logCalls(() => serveInspection(app), calls)());
@@ -168,6 +190,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     system,
     warn,
     layouts,
+    files,
   };
 }
 
@@ -263,7 +286,9 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.showPanel.game",
       "view.showPanel.timeline",
+      "view.showPanel.keymap",
       "view.mode.lit",
       "view.mode.unlit",
       "view.mode.lighting",
@@ -282,6 +307,9 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "theme.system",
       "theme.dark",
       "theme.light",
+      "language.system",
+      "language.enUS",
+      "language.zhCN",
       "gizmo.none",
       "gizmo.translate",
       "gizmo.rotate",
@@ -296,6 +324,23 @@ test("each command id has its command, one per panel shows it, one per View Mode
   // @ts-expect-error: menus hold command ids alone.
   const menu: Menu = { id: "file", title: () => "", items: ["scene.nothing"] };
   expect(menu.items).toHaveLength(1);
+});
+
+test("Mod+1… show the panels in order, Mod+7 left for the profiler; Keyboard Shortcuts, last in the View menu, has no chord", async () => {
+  const { commands } = await setUp();
+  const view = menus.find((menu) => menu.id === "view")?.items ?? [];
+  const shows = view.filter((id) => id.startsWith("view.showPanel."));
+  expect(shows.at(-1)).toBe("view.showPanel.keymap");
+  expect(shows.map((id) => commands.chords(id as CommandId))).toEqual([
+    ["Mod+1"],
+    ["Mod+2"],
+    ["Mod+3"],
+    ["Mod+4"],
+    ["Mod+5"],
+    ["Mod+6"],
+    ["Mod+8"],
+    [],
+  ]);
 });
 
 test("the palette finds commands by every word of the query in their menu, title or id", async () => {
@@ -563,13 +608,72 @@ test("the theme commands choose the theme, one checked at a time, from the View 
   const checked = () => ids.filter((id) => commands.get(id).checked?.());
   expect(ids.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
   expect(ids.map((id) => commands.get(id).keys)).toEqual([undefined, undefined, undefined]);
-  expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...ids]);
+  expect(menus.find((m) => m.id === "view")?.items.slice(-8, -4)).toEqual(["-", ...ids]);
   expect(checked()).toEqual(["theme.dark"]);
   commands.execute("theme.light");
   expect(ctx.theme.choose).toHaveBeenLastCalledWith("light");
   expect(checked()).toEqual(["theme.light"]);
   commands.execute("theme.system");
   expect(checked()).toEqual(["theme.system"]);
+});
+
+const languageIds = ["language.system", "language.enUS", "language.zhCN"] as const;
+
+/** The language commands over a stand-in for where the preference is kept. */
+async function withLanguage(preference: LanguagePreference, system: readonly string[]) {
+  const save = vi.fn(async (_: LanguagePreference) => {});
+  return { save, ...(await setUp({ language: { preference, system, save } })) };
+}
+
+test("the language commands are radio items at the end of the View menu, checked by the preference, shown only where it is kept", async () => {
+  const { commands } = await withLanguage("zh-CN", []);
+  const checked = () => languageIds.filter((id) => commands.get(id).checked?.());
+  expect(languageIds.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
+  expect(languageIds.map((id) => commands.get(id).visible?.() ?? true)).toEqual([true, true, true]);
+  expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...languageIds]);
+  expect(checked()).toEqual(["language.zhCN"]);
+  expect(commands.get("language.zhCN").title(enUS)).toBe("Language: 简体中文");
+
+  const none = await setUp();
+  expect(languageIds.map((id) => none.commands.get(id).visible?.())).toEqual([false, false, false]);
+});
+
+test("a language command switches the UI's locale, checks itself and keeps the preference", async () => {
+  try {
+    const { commands, save } = await withLanguage("system", ["en-US"]);
+    await commands.get("language.zhCN").run();
+    expect(locale()).toBe("zh-CN");
+    expect(save).toHaveBeenLastCalledWith("zh-CN");
+    expect(commands.get("language.zhCN").checked?.()).toBe(true);
+    expect(commands.get("language.system").checked?.()).toBe(false);
+  } finally {
+    await setLocale("en-US");
+  }
+});
+
+test("Language: System Default shows the system's first language shipped, en-US where Traditional Chinese is first", async () => {
+  try {
+    await setLocale("zh-CN");
+    const { commands, save } = await withLanguage("zh-CN", ["zh-TW", "en-US"]);
+    await commands.get("language.system").run();
+    expect(locale()).toBe("en-US");
+    expect(save).toHaveBeenLastCalledWith("system");
+  } finally {
+    await setLocale("en-US");
+  }
+});
+
+test("a preference that can't be kept is reported, and the UI stays in the language picked", async () => {
+  try {
+    const { commands, save, report } = await withLanguage("en-US", []);
+    save.mockRejectedValueOnce(new Error("disk full"));
+    commands.execute("language.zhCN");
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith(new Error("disk full")));
+    expect(locale()).toBe("zh-CN");
+    expect(commands.get("language.zhCN").checked?.()).toBe(true);
+  } finally {
+    await setLocale("en-US");
+  }
 });
 
 test("Clear Console on Play toggles whether the Console is cleared as Play starts, and shows checked while on", async () => {
@@ -587,7 +691,7 @@ test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in E
   document.body.innerHTML = `
     <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>
     <section data-panel="tree"><input id="name" type="text"></section>`;
-  const detach = attachKeymap(document, commands, false, () => "edit");
+  const detach = attachKeymap(document, commands, false);
   const press = (id: string, key: string) => {
     const target = document.getElementById(id) as HTMLElement;
     target.focus();
@@ -683,7 +787,7 @@ test("a snap step picked from its menu is the one checked and is kept in setting
   });
 });
 
-test("each panel's show command has Mod and its place in the View menu, the timeline last", async () => {
+test("each panel's show command has its place in the View menu, Mod through the timeline, then Keyboard Shortcuts with none", async () => {
   const { commands } = await setUp();
   const shows = commands.list.filter((c) => c.id.startsWith("view.showPanel."));
   expect(shows.map((c) => [c.id, c.keys])).toEqual([
@@ -692,7 +796,9 @@ test("each panel's show command has Mod and its place in the View menu, the time
     ["view.showPanel.inspector", ["Mod+3"]],
     ["view.showPanel.assets", ["Mod+4"]],
     ["view.showPanel.console", ["Mod+5"]],
-    ["view.showPanel.timeline", ["Mod+6"]],
+    ["view.showPanel.game", ["Mod+6"]],
+    ["view.showPanel.timeline", ["Mod+8"]],
+    ["view.showPanel.keymap", []],
   ]);
 });
 
@@ -880,7 +986,7 @@ test("Mod+C in the inspector copies the Component whose section has the focus, e
         <input id="field" type="text">
       </fieldset>
     </section>`;
-  const detach = attachKeymap(document, commands, false, () => "edit");
+  const detach = attachKeymap(document, commands, false);
   try {
     pressMod("header", "c");
     await vi.waitFor(() => expect(ctx.clipboard.copied()).toEqual(["icicle.ChildOf"]));
@@ -1060,4 +1166,58 @@ test("the Layout commands sit with Reset Layout in the View menu", () => {
     "layout.delete",
     "view.resetLayout",
   ]);
+});
+
+test("Apply to Selection gives the selected Material to every selected Entity that takes one, as one Undo Group", async () => {
+  const { client, session, run, files } = await setUp();
+  files.set("materials/red.imaterial", new TextEncoder().encode("{}"));
+  await client.call("world.apply", {
+    ops: ["a", "b", "c"].map((sceneId) => ({
+      op: "spawn" as const,
+      components: { "icicle.MeshRenderer": {} },
+      sceneId,
+    })),
+  });
+  await client.call("world.spawn_entity", { components: {}, sceneId: "bare" });
+  await session.tree.load();
+  await session.inspect.select(["a", "bare", "b", "c"]);
+  await session.assets.select("materials/red.imaterial");
+  const material = async (entity: string) =>
+    (await client.call("world.get_components", { entity })).components["icicle.MeshRenderer"];
+
+  expect(await run("asset.applyToSelection")).toContain("world.apply");
+  for (const e of ["a", "b", "c"])
+    expect(await material(e)).toEqual({ material: "icicle.material:materials/red.imaterial" });
+  await session.undo.undo();
+  for (const e of ["a", "b", "c"]) expect(await material(e)).toEqual({ material: null });
+  expect(session.undo.undoable()).toBe(false);
+});
+
+test("Apply to Selection with no selected Entity that takes the Asset says so", async () => {
+  const { client, session, commands, files } = await setUp();
+  files.set("materials/red.imaterial", new TextEncoder().encode("{}"));
+  await client.call("world.spawn_entity", { components: {}, sceneId: "bare" });
+  await session.tree.load();
+  await session.inspect.select("bare");
+  await session.assets.select("materials/red.imaterial");
+  await expect(commands.get("asset.applyToSelection").run()).rejects.toThrow(
+    enUS.assets.dropNoTarget,
+  );
+});
+
+test("Place in Scene drops the selected file at the middle of the focused cell of the viewport", async () => {
+  const place = vi.fn(async () => {});
+  const { session, run, files, commands } = await setUp({
+    viewport: () => ({ focusSelection: vi.fn(), place }),
+  });
+  expect(commands.get("asset.place").enabled?.()).toBe(false);
+  files.set("scenes/level.iscene", new TextEncoder().encode(""));
+  await session.assets.select("scenes/level.iscene");
+  expect(commands.get("asset.place").enabled?.()).toBe(true);
+  await run("asset.place");
+  expect(place).toHaveBeenCalledWith({
+    ref: "icicle.scene:scenes/level.iscene",
+    kind: "icicle.scene",
+    name: "level",
+  });
 });

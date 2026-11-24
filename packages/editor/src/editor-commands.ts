@@ -1,12 +1,21 @@
 import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { type AssetTarget, type AssetView, assetView, namesIn } from "./asset-browser.ts";
+import { assetMutation, droppedAsset, fileAsset } from "./asset-drop.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
+import type { DroppedAsset } from "./drag.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef, topmost } from "./entity-tree.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { fmt, m } from "./i18n/i18n.ts";
+import {
+  fmt,
+  type LanguagePreference,
+  languagePreferences,
+  m,
+  matchLocale,
+  setLocale,
+} from "./i18n/i18n.ts";
 import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
 import {
   type LayoutPreset,
@@ -25,6 +34,7 @@ import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
 import type { Timeline } from "./timeline.ts";
+import { derived } from "./tree-drop.ts";
 import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 import { type SnapKind, snapPresets, type ViewportSettings } from "./viewport-settings.ts";
@@ -111,6 +121,8 @@ export const commandIds = [
   "assets.extract",
   "assets.reimport",
   "assets.showBrokenRefs",
+  "asset.place",
+  "asset.applyToSelection",
   "console.clear",
   "console.clearOnPlay",
   "timeline.playPause",
@@ -132,7 +144,10 @@ export type CommandId =
   | `view.camera.${Preset}`
   | `theme.${Theme}`
   | `gizmo.${GizmoMode}`
-  | { [K in SnapKind]: `view.snapStep.${K}.${(typeof snapPresets)[K][number]}` }[SnapKind];
+  | { [K in SnapKind]: `view.snapStep.${K}.${(typeof snapPresets)[K][number]}` }[SnapKind]
+  | "language.system"
+  | "language.enUS"
+  | "language.zhCN";
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -166,14 +181,16 @@ export interface CommandContext {
   readonly axes: State<GizmoAxes>;
   /** What the Gizmo does: a session's choice, never saved. */
   readonly gizmo: State<GizmoMode>;
-  /** What the focused cell of the Edit App's viewport renders. */
+  /** What the focused cell of the Edit App's viewport renders, and the Play App's viewport. */
   readonly viewMode: State<ViewMode>;
   /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
   readonly viewportLayout: State<ViewportLayout>;
   /** Whether the viewport shows the statistics of the App it shows. */
   readonly stats: State<boolean>;
-  /** The focused cell of the Edit App's viewport, once set up. */
-  readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
+  /** The Viewport the viewport commands act on, once set up. */
+  readonly viewport: () =>
+    | { focusSelection(): Promise<void>; place(asset: DroppedAsset): Promise<void> }
+    | undefined;
   readonly console: {
     readonly entries: () => readonly unknown[];
     clear(): void;
@@ -191,6 +208,15 @@ export interface CommandContext {
   readonly theme: EditorTheme;
   /** The ground grid and snapping, kept in the user's settings. */
   readonly viewportSettings: ViewportSettings;
+  /** The user's language preference and where it is kept; without it the language commands are hidden. */
+  readonly language?:
+    | {
+        readonly preference: LanguagePreference;
+        /** The system's languages in order, as `navigator.languages` gives them. */
+        readonly system: readonly string[];
+        save(preference: LanguagePreference): Promise<void>;
+      }
+    | undefined;
   /** Without it, there is no opening another file or saving to a new one. */
   readonly pickScene?: PickScene | undefined;
   readonly shell?: { toggleDevTools(): void } | undefined;
@@ -220,6 +246,16 @@ const themeTitles: Readonly<Record<Theme, (msg: Messages) => string>> = {
   system: (msg) => msg.commands.themeSystem,
   dark: (msg) => msg.commands.themeDark,
   light: (msg) => msg.commands.themeLight,
+};
+const languageIds: Readonly<Record<LanguagePreference, CommandId>> = {
+  system: "language.system",
+  "en-US": "language.enUS",
+  "zh-CN": "language.zhCN",
+};
+const languageTitles: Readonly<Record<LanguagePreference, (msg: Messages) => string>> = {
+  system: (msg) => msg.commands.languageSystem,
+  "en-US": (msg) => msg.commands.languageEnUS,
+  "zh-CN": (msg) => msg.commands.languageZhCN,
 };
 const splitId = (split: Split): CommandId => `view.split.${split}`;
 const splitTitles: Readonly<Record<Split, (msg: Messages) => string>> = {
@@ -267,6 +303,8 @@ export const menus: readonly Menu[] = [
       "view.resetLayout",
       "-",
       ...themes.map(themeId),
+      "-",
+      ...languagePreferences.map((p) => languageIds[p]),
     ],
   },
   {
@@ -362,6 +400,9 @@ export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
 
 /** The context menu of a file's row in the asset panel. */
 export const assetFileMenu: readonly MenuItemId[] = [
+  "asset.place",
+  "asset.applyToSelection",
+  "-",
   "assets.reimport",
   "-",
   "assets.rename",
@@ -371,7 +412,12 @@ export const assetFileMenu: readonly MenuItemId[] = [
   "assets.delete",
 ];
 /** The context menu of the row of an Asset a file imports to, in the asset panel's details. */
-export const assetSubAssetMenu: readonly MenuItemId[] = ["assets.extract"];
+export const assetSubAssetMenu: readonly MenuItemId[] = [
+  "asset.place",
+  "asset.applyToSelection",
+  "-",
+  "assets.extract",
+];
 /** The context menu of a folder's row in the asset panel. */
 export const assetFolderMenu: readonly MenuItemId[] = [
   "assets.newMaterial",
@@ -433,6 +479,20 @@ export async function moveAsset(
  * Shell, or the UI's own state: the Scene file commands on the Edit App's Session, the rest on the
  * Session of the App shown.
  */
+/**
+ * Each panel's Mod+digit. Keyboard Shortcuts, opened seldom, has none; Mod+7 is left for the
+ * profiler panel.
+ */
+const panelDigits: Readonly<Partial<Record<PanelId, number>>> = {
+  tree: 1,
+  viewport: 2,
+  inspector: 3,
+  assets: 4,
+  console: 5,
+  game: 6,
+  timeline: 8,
+};
+
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell, layouts } =
     ctx;
@@ -453,6 +513,18 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     return apps.shown() === "edit" && s ? renderHidingOf(s.undo) : undefined;
   };
   const selectedRefs = () => apps.session()?.inspect.selection().map(entityRef) ?? [];
+  /**
+   * What the asset panel's row the commands act on drops, where it is an Asset's row; else what
+   * the selected file drops, unless the row is another file's.
+   */
+  const selectedAsset = () => {
+    const assets = apps.session()?.assets;
+    const t = assets && assetView(assets).target.get();
+    if (t?.kind === "asset") return droppedAsset(t.assetKind as string, t.path);
+    const file = assets?.file();
+    if (t?.kind === "file" && file?.path !== t.path) return undefined;
+    return file && fileAsset(file);
+  };
   /** Whether every selected Entity is hidden in the viewport. */
   const allHidden = () => {
     const refs = selectedRefs();
@@ -484,7 +556,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const showPanel = (id: PanelId): EditorCommand => ({
     id: showPanelId(id),
     title: panelShowTitles[id],
-    keys: [`Mod+${panelIds.indexOf(id) + 1}`],
+    keys: panelDigits[id] === undefined ? [] : [`Mod+${panelDigits[id]}`],
     scope: "global",
     run: () => dock.showPanel(id),
   });
@@ -493,9 +565,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     title: viewModeTitles[mode],
     keys: [`Alt+${i + 1}`],
     scope: ["viewport"],
-    // The Play App's View Mode is the Game's, or an agent's.
-    enabled: () => apps.shown() === "edit",
-    disabledReason: editOnly,
     checked: () => viewMode.get() === mode,
     radio: true,
     ...(mode === "normals" && { hint: (msg: Messages) => msg.viewport.viewModeNormalsHint }),
@@ -517,9 +586,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     title: presetTitles[preset],
     keys: [presetKeys[preset]],
     scope: ["viewport"],
-    // Only the Edit App has an editor camera.
-    enabled: () => apps.shown() === "edit",
-    disabledReason: editOnly,
     checked: () => focusedPreset() === preset,
     radio: true,
     run: () => {
@@ -566,7 +632,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
     title: splitTitles[split],
-    // Play shows the Game's one picture.
+    // During Play the viewport shows the Play App's one Viewport.
     enabled: () => apps.shown() === "edit",
     disabledReason: editOnly,
     checked: () => viewportLayout.get().split === split,
@@ -637,6 +703,22 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     checked: () => ctx.theme.get() === theme,
     radio: true,
     run: () => ctx.theme.choose(theme),
+  });
+
+  const { language } = ctx;
+  const preference = state(language?.preference ?? "system");
+  const setLanguage = (choice: LanguagePreference): EditorCommand => ({
+    id: languageIds[choice],
+    title: languageTitles[choice],
+    visible: () => language !== undefined,
+    checked: () => preference.get() === choice,
+    radio: true,
+    async run() {
+      if (!language) return;
+      preference.set(choice);
+      await setLocale(choice === "system" ? matchLocale(language.system) : choice);
+      await language.save(choice);
+    },
   });
 
   const list: EditorCommand[] = [
@@ -775,9 +857,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewFocusSelection,
       keys: ["F"],
       scope: ["viewport", "tree"],
-      // Only the Edit App has an editor camera.
-      enabled: () => selected() !== undefined && apps.shown() === "edit",
-      disabledReason: editOnly,
+      enabled: () => selected() !== undefined,
       run: () => ctx.viewport()?.focusSelection(),
     },
     {
@@ -785,9 +865,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewLocalAxes,
       keys: ["X"],
       scope: ["viewport"],
-      // Only the Edit App has a Gizmo.
-      enabled: () => apps.shown() === "edit",
-      disabledReason: editOnly,
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
@@ -943,6 +1020,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       },
     },
     ...themes.map(setTheme),
+    ...languagePreferences.map(setLanguage),
     {
       id: "run.toggle",
       title: (msg) => msg.commands.runToggle({ playing: play() !== undefined }),
@@ -1138,6 +1216,31 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
         const s = apps.session();
         if (s) assetView(s.assets).showingBroken.set(true);
       },
+    },
+    {
+      id: "asset.place",
+      title: (msg) => msg.commands.assetPlace,
+      // Only the Edit App has a viewport to place in.
+      enabled: () =>
+        apps.shown() === "edit" && ctx.viewport() !== undefined && selectedAsset() !== undefined,
+      disabledReason: editOnly,
+      run: () => ctx.viewport()?.place(selectedAsset() as DroppedAsset),
+    },
+    {
+      id: "asset.applyToSelection",
+      title: (msg) => msg.commands.assetApplyToSelection,
+      enabled: () => selected() !== undefined && selectedAsset() !== undefined,
+      run: shown(async ({ inspect, tree, undo }) => {
+        const asset = selectedAsset() as DroppedAsset;
+        const entities = tree.entities();
+        // An Entity a Scene Instance makes would not keep the change.
+        const ops = inspect.selection().flatMap((s) => {
+          const e = entities.get(s.entity);
+          return (e && !derived(e, entities) && assetMutation(asset, e)) || [];
+        });
+        if (ops.length === 0) throw new Error(m().assets.dropNoTarget);
+        await undo.apply(ops);
+      }),
     },
     {
       id: "console.clear",

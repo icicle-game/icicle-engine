@@ -106,8 +106,15 @@ async function connect(assets: Record<string, string> = heroFiles) {
   return { app, client, fail, read, host, snapshot };
 }
 
-test("extracting an imported Material writes it as its authored file, remaps the model to it and rewrites the references to it", async () => {
+test("extracting an imported Material writes it as its authored file, remaps the model to it and rewrites the references to it, and the model's loaded Assets reload with no asset.reload", async () => {
   const { app, client, read, host } = await connect();
+  const skin = app.assets.load("game.mat:models/hero.glb#material/Skin");
+  const body = app.assets.load("game.mesh:models/hero.glb#mesh/Body");
+  await app.assets.settled();
+  app.step(0);
+  expect(text(app.assets.get(body) as Uint8Array)).toBe("game.mat:models/hero.glb#material/Skin");
+  const { cursor } = await client.call("asset.changes", {});
+
   const result = await client.call("asset.extract", {
     ref: "game.mat:models/hero.glb#material/Skin",
     to: "materials/skin.imaterial",
@@ -129,22 +136,25 @@ whole = "game.mesh:models/hero.glb#mesh/Body"
     materials: { Skin: "game.mat:materials/skin.imaterial" },
   });
 
-  // Imported again, the model refers to the extracted file.
-  const body = await client.call("asset.load", { ref: "game.mesh:models/hero.glb#mesh/Body" });
+  // The remap written, the model's loaded Assets import again at the start of the next Step.
   await app.assets.settled();
   app.step(0);
-  expect(
-    await client.call("asset.info", { ref: "game.mesh:models/hero.glb#mesh/Body" }),
-  ).toMatchObject({
-    handle: body.handle,
+  expect(text(app.assets.get(body) as Uint8Array)).toBe("game.mat:materials/skin.imaterial");
+  expect(app.assets.info(body)).toMatchObject({
     settings: { materials: { Skin: "game.mat:materials/skin.imaterial" } },
   });
+  const { events } = await client.call("asset.changes", { since: cursor });
+  expect(events.map((e) => `${e.event} ${e.ref}`)).toEqual([
+    "reloaded game.mat:models/hero.glb#material/Skin",
+    "reloaded game.mesh:models/hero.glb#mesh/Body",
+  ]);
+  expect(app.assets.info(skin)).toMatchObject({ state: "ready" });
 });
 
 test("extracting a Material keeps the model's other remaps", async () => {
   const { client, read } = await connect({
     ...heroFiles,
-    "models/hero.glb.iimport": 'materials = { Eye = "game.mat:eye.imaterial" }\n',
+    "models/hero.glb.iimport": '[materials]\nEye = "game.mat:eye.imaterial"\n',
   });
   const { settings } = await client.call("asset.extract", {
     ref: "game.mat:models/hero.glb#material/Skin",

@@ -100,7 +100,6 @@ export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = define
       write: (path, bytes) => files.write(under(path), bytes),
       list: () => files.list(dir),
       move: (from, to) => files.move(under(from), under(to)),
-      remove: (path) => files.remove(under(path)),
       watch(onChange) {
         // The page passes on the dev server's file changes, relative to the Project root.
         const scope = globalThis as unknown as MessagePort;
@@ -117,6 +116,7 @@ export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = define
         scope.addEventListener("message", listener);
         return () => scope.removeEventListener("message", listener);
       },
+      remove: (path) => files.remove(under(path)),
     });
   },
 });

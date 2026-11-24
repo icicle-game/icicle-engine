@@ -294,7 +294,7 @@ e = ""
 /** The hero model with Import Settings, referred to from a Scene, the Project Manifest and itself. */
 const deletable = {
   "models/hero.vrm": "hero",
-  [`models/hero.vrm${importSettingsSuffix}`]: '{ "note": "game.text:models/hero.vrm#mesh/Body" }\n',
+  [`models/hero.vrm${importSettingsSuffix}`]: 'note = "game.text:models/hero.vrm#mesh/Body"\n',
   "models/kit/skin.imaterial": 'tex = "game.text:models/kit/skin.imaterial"\n',
   "scenes/a.iscene": `${scene}\n[[entities]]\nid = "none"\ncomponents."game.Label" = { text = "" }\n`,
   "other.vrm": "other",

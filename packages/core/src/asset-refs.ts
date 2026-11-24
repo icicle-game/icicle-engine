@@ -55,10 +55,24 @@ function mapStrings(value: JsonValue, to: ReadonlyMap<string, string>): JsonValu
 }
 
 /**
+ * The document with each reference to a file that `moved` maps rewritten to the new file, quoted
+ * tokens replaced in the text itself so formatting and comments stay; undefined when none changed.
+ * Throws when the text does not parse, or when the replacement would change other values too.
+ */
+export function rewriteRefs(
+  text: string,
+  moved: (file: string) => string | undefined,
+): string | undefined {
+  return rewriteStrings(text, (s) => {
+    const ref = refParts(s);
+    const file = ref && moved(ref.file);
+    return ref && file !== undefined ? `${ref.kind}:${file}${ref.name}` : undefined;
+  });
+}
+
+/**
  * The document with each reference that `to` maps (given its parts) replaced by the reference it
- * returns, quoted tokens replaced in the text itself so formatting and comments stay; undefined
- * when none changed. Throws when the text does not parse, or when the replacement would change
- * other values too.
+ * returns, as {@link rewriteStrings} replaces strings; undefined when none changed.
  */
 export function replaceRefs(
   text: string,
@@ -66,7 +80,7 @@ export function replaceRefs(
 ): string | undefined {
   return rewriteStrings(text, (s) => {
     const ref = refParts(s);
-    return ref ? to(ref) : undefined;
+    return ref && to(ref);
   });
 }
 
@@ -96,17 +110,6 @@ export function rewriteStrings(
     throw new Error("replacing its references would change other values");
   }
   return after;
-}
-
-/** The document with each reference to a file that `moved` maps rewritten to the new file, as `replaceRefs` does. */
-export function rewriteRefs(
-  text: string,
-  moved: (file: string) => string | undefined,
-): string | undefined {
-  return replaceRefs(text, ({ kind, file, name }) => {
-    const to = moved(file);
-    return to === undefined ? undefined : `${kind}:${to}${name}`;
-  });
 }
 
 /** A file that may hold references, with its text and the references in it. */

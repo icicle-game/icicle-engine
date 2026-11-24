@@ -450,8 +450,8 @@ export interface InspectionMethods {
      * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
      * authors, such as a `.iscene` or `.imaterial`, is written as that kind's canonical text,
      * and JSON for the `<file>.iimport` of a file an Importer claims as canonical TOML by its
-     * settings schema, unchecked; other JSON is written indented. With `create`, fails when the file
-     * exists.
+     * settings schema, unchecked; other JSON is written indented.
+     * With `create`, fails when the file exists.
      */
     params: {
       path: string;

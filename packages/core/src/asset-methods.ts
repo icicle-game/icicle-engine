@@ -182,26 +182,23 @@ async function remove(app: App, params: Params<"asset.delete">): Promise<Result<
     reloaded: [] as { ref: string; generation: number }[],
   };
   if (params.dryRun) return result;
-  const done: string[] = [];
-  for (const file of deleted) {
-    const source = store.mount(file) as NonNullable<ReturnType<AssetStore["mount"]>>;
-    try {
-      await source.remove?.(file.slice(source.prefix.length));
-    } catch (e) {
-      throw new IcicleError(
-        "icicle.bad_state",
-        `The delete stopped part way: ${(e as Error).message}`,
-        { details: { done } },
-      );
-    }
-    done.push(file);
-  }
-  // The requested Assets of the deleted files read them again, and so fail.
-  for (const [i, ref] of store.refs().entries()) {
-    if (!gone.has(parseAssetRef(ref).path.split("#", 1)[0] as string)) continue;
-    if (store.info(i + 1).state === "released") continue;
-    store.reload(ref);
-    result.reloaded.push({ ref, generation: store.info(i + 1).generation });
+  // The store reloads the requested Assets the files fed: those of the deleted files fail.
+  const handles = await store.remove(deleted).catch(async (e: Error) => {
+    const missing = await Promise.all(
+      deleted.map((file) =>
+        store.read(file).then(
+          () => false,
+          () => true,
+        ),
+      ),
+    );
+    throw new IcicleError("icicle.bad_state", `The delete stopped part way: ${e.message}`, {
+      details: { done: deleted.filter((_, i) => missing[i]) },
+    });
+  });
+  for (const handle of handles) {
+    const { ref, generation } = store.info(handle);
+    result.reloaded.push({ ref, generation });
   }
   return result;
 }
@@ -774,7 +771,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.extract",
     summary:
-      "Writes an imported Asset, such as a model's Material or #scene, as the authored file `to` of its kind, in canonical form, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings, so the model's import refers to the new file once asset.reload imports it again.",
+      "Writes an imported Asset, such as a model's Material or #scene, as the authored file `to` of its kind, in canonical form, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings. The requested Assets the written files feed reload, so the model's import refers to the new file from the start of a Step.",
     effect: "write",
     params: schema.object({ ref: schema.string(), to: schema.string() }),
     result: schema.object({

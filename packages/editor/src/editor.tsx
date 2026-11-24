@@ -25,10 +25,12 @@ import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx
 import { createDock, type Dock } from "./dock.tsx";
 import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
+import { gameView } from "./game-view.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
-import { locale, m } from "./i18n/i18n.ts";
+import { type LanguagePreference, locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
-import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
+import { attachKeymap, userKeymap } from "./keymap.ts";
+import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { namedLayouts } from "./named-layouts.ts";
@@ -37,11 +39,22 @@ import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { activeSnap } from "./snap.ts";
 import { state } from "./state.ts";
 import { editorTheme, type Theme } from "./theme/choice.ts";
-import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
+import {
+  Gamepad2,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  RotateCw,
+  Search,
+  Square,
+  StepForward,
+} from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { timelineTarget } from "./timeline.ts";
 import { TimelinePanel } from "./timeline-panel.tsx";
 import { TreePanel } from "./tree-panel.tsx";
+import { EmptyState } from "./ui/empty-state.tsx";
 import { QuickPick, type QuickPickSpec } from "./ui/quick-pick.tsx";
 import { type UserFileStore, userFiles } from "./user-files.ts";
 import { controlViewport, fitWindow, showSelection, viewModeTitles } from "./viewport.ts";
@@ -52,12 +65,18 @@ import { shownError, viewportState } from "./viewport-state.ts";
 import { pollStats, type ViewportStats } from "./viewport-stats.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
-export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
+export {
+  type LanguagePreference,
+  type Locale,
+  matchLocale,
+  parseLanguagePreference,
+  setLocale,
+} from "./i18n/i18n.ts";
 export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
 export { type StartError, type StartShell, showStartScreen } from "./start/start-screen.tsx";
 export type { Theme } from "./theme/choice.ts";
-export type { UserFileName, UserFileStore } from "./user-files.ts";
+export { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
 
 export interface EditorOptions {
   readonly connect: Connect;
@@ -65,6 +84,14 @@ export interface EditorOptions {
   readonly layout: LayoutStore;
   /** Where the user's own Editor files, kept for every Project, are. */
   readonly userFiles: UserFileStore;
+  /**
+   * The user's language preference, kept as `locale` in `settings.toml`, and the system's
+   * languages in order, as `navigator.languages` gives them; without it the language commands are
+   * hidden.
+   */
+  readonly language?:
+    | { readonly preference: LanguagePreference; readonly system: readonly string[] }
+    | undefined;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
   /** Tells the Shell the theme, so that what it draws natively follows, where it does. */
@@ -85,9 +112,9 @@ export interface EditorOptions {
 
 export interface Viewport {
   /**
-   * A new canvas in the viewport, sized to where it shows, for the Host to give the App `appId` as
-   * its Window `window`: the Edit App's Windows each in a cell, another App's `main` over the whole
-   * viewport; none for any other Window.
+   * A new canvas, sized to where it shows, for the Host to give the App `appId` as its Window
+   * `window`: the Edit App's Windows each in a cell of the viewport, another App's `viewport` over
+   * the whole viewport and its `main` in the Game view; none for any other Window.
    */
   canvas(appId: string, window: string): HTMLCanvasElement | undefined;
 }
@@ -109,13 +136,20 @@ const css = `
   box-sizing: border-box; height: 100%; overflow: auto; padding: var(--space-4) var(--space-8);
   background: var(--bg-panel); outline: none;
 }
-.dockview-theme-icicle .icicle-panel[data-panel=viewport] { padding: 0; overflow: hidden; }
+.dockview-theme-icicle .icicle-panel:is([data-panel=viewport], [data-panel=game]) {
+  padding: 0; overflow: hidden;
+}
 /* The frame is always 2px wide, so a change of mode never resizes the canvas inside it. */
-.icicle-editor .icicle-viewport {
+.icicle-editor :is(.icicle-viewport, .icicle-game) {
   position: relative; box-sizing: border-box; height: 100%; border: 2px solid transparent;
 }
-.icicle-editor[data-mode=play] .icicle-viewport { border-color: var(--play-fg); }
-.icicle-editor[data-play-status=paused] .icicle-viewport { border-style: dashed; }
+.icicle-editor[data-mode=play] :is(.icicle-viewport, .icicle-game) { border-color: var(--play-fg); }
+.icicle-editor[data-play-status=paused] :is(.icicle-viewport, .icicle-game) { border-style: dashed; }
+.icicle-editor .icicle-game { background: var(--bg-frame); }
+.icicle-editor .icicle-game > canvas { display: block; width: 100%; height: 100%; }
+.icicle-editor .icicle-game > canvas[hidden] { display: none; }
+.icicle-editor .icicle-game-frame { position: relative; height: 100%; }
+.icicle-editor .icicle-game-frame > .icicle-empty { position: absolute; inset: 0; }
 .icicle-editor[data-mode=play] .icicle-tab[data-tab=viewport] .icicle-tab-title::before {
   content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-end: var(--space-4);
   border-radius: 50%; background: var(--play-fg); vertical-align: middle;
@@ -140,7 +174,7 @@ const css = `
   font-size: 11px; color: var(--text-muted);
 }
 .icicle-editor .frames[data-split="1"] .cell-label { display: none; }
-/* Another App's canvas lies over the cells, which hide while it shows. */
+/* The Play App's viewport canvas lies over the cells, which hide while it shows. */
 .icicle-editor .frames > canvas { position: absolute; inset: 0; }
 .icicle-editor .frames canvas[hidden] { display: none; }
 /* The run controls stay in the middle; the Scene name shortens before it reaches them. */
@@ -210,6 +244,7 @@ export function startEditor(
     layout,
     userFiles: userFileStore,
     setTheme,
+    language,
     pickScene,
     toggleDevTools,
     platform = "other",
@@ -235,13 +270,14 @@ export function startEditor(
   void settings.load();
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
-  const cells = viewportCells(root.ownerDocument);
+  const game = gameView(root.ownerDocument);
+  const cells = viewportCells(root.ownerDocument, game);
   let owner: Owner | undefined;
   let dockHost: HTMLDivElement | undefined;
   let panels: PanelDef[] = [];
   const dock = state<Dock | undefined>(undefined);
   /** Whether the viewport panel shows, as far as the Dock is laid out. */
-  const viewportShown = () => dock.get()?.viewportShown() ?? true;
+  const viewportShown = () => dock.get()?.shown("viewport") ?? true;
   const axes = state<GizmoAxes>("world");
   const gizmo = state<GizmoMode>("translate");
   const stats = state(false);
@@ -265,9 +301,9 @@ export function startEditor(
   /** The document of the window the focus was last in: the page's or a popout window's. */
   let activeDocument = root.ownerDocument;
   const mac = platform === "mac";
-  /** The defaults until keymap.toml is read. */
-  const keyOverrides = state<KeyOverrides>({});
-  void readKeymap(prefs, mac, report).then(keyOverrides.set);
+  const keymap = userKeymap(prefs, mac, report);
+  /** Whether Reset All of the Keyboard Shortcuts waits on the user's answer. */
+  const confirmingKeys = state(false);
   const win = root.ownerDocument.defaultView as Window;
   const clipboard = componentClipboard(win.navigator.clipboard, (message) =>
     log.push({ level: "warn", source: "editor", message }),
@@ -303,10 +339,17 @@ export function startEditor(
     },
     theme,
     viewportSettings: settings,
+    language: language && {
+      ...language,
+      save: (preference: LanguagePreference) =>
+        prefs.update("settings.toml", (doc) => {
+          doc.locale = preference;
+        }),
+    },
     pickScene,
     shell: toggleDevTools && { toggleDevTools },
     mac,
-    keyOverrides,
+    keyOverrides: keymap.overrides,
     clipboard,
     focusedComponent: () => focusedComponent(root.ownerDocument),
     report,
@@ -318,9 +361,7 @@ export function startEditor(
       activeDocument = doc;
     };
     doc.addEventListener("focusin", focused);
-    const detach = attachKeymap(doc, commands, ui.mac, () =>
-      apps.shown() === "play" ? "play" : "edit",
-    );
+    const detach = attachKeymap(doc, commands, ui.mac);
     return () => {
       detach();
       doc.removeEventListener("focusin", focused);
@@ -337,6 +378,7 @@ export function startEditor(
     const session = createMemo(apps.session);
     const shown = createMemo(() => apps.apps().find((a) => a.appId === apps.shown()));
     const play = createMemo(() => apps.apps().find((a) => a.appId === "play"));
+    const playing = createMemo(() => play() !== undefined);
     /** Whether the Edit App has been listed yet: once it is, its leaving the list means it is gone. */
     let listed = false;
     const shownState = createMemo(() => {
@@ -407,7 +449,7 @@ export function startEditor(
           const { session, shown } = cellsShown;
           for (const i of shown) {
             if (i === 0 || added[i]?.get() === session) continue;
-            apps.addWindow(cellWindow(i)).then(
+            apps.addWindow("edit", cellWindow(i)).then(
               () => added[i]?.set(session),
               (e) => {
                 // A rebuild still under way after the retries: its new Session adds the Window.
@@ -510,26 +552,98 @@ export function startEditor(
       },
       error,
     });
-    // The Play App's Window follows the viewport too.
+    // During Play the Game view shows the Play App's `main` Window, and the viewport its
+    // `viewport` Window through an editor camera.
+    const playSession = createMemo(() => (apps.shown() === "play" ? apps.session() : undefined));
+    /** The Play App's Session its `viewport` Window was last added in. */
+    const playAdded = state<Session | undefined>(undefined);
+    createEffect(playSession, {
+      effect: (session) => {
+        if (!session) return;
+        apps.addWindow("play", "viewport").then(
+          () => playAdded.set(session),
+          (e) => {
+            // A Play App stopped or rebuilt meanwhile: its next Session adds the Window.
+            if (!(e instanceof IcicleError && e.kind === "icicle.bad_state")) report(e);
+          },
+        );
+      },
+      error,
+    });
     createMemo(() => {
-      const session = apps.shown() === "play" ? apps.session() : undefined;
-      const canvas = cells.element.querySelector<HTMLCanvasElement>('canvas[data-app="play"]');
+      const session = playSession();
+      if (session && playAdded.get() === session) showSelection(session, ["viewport"]);
+    });
+    createMemo(() => {
+      const session = playSession();
+      const canvas = game.querySelector<HTMLCanvasElement>('canvas[data-app="play"]');
       if (session && canvas) fitWindow(session.client, canvas, "main", report);
     });
+    // The Play App's Viewport, set up again on each of its builds; it starts from the camera of
+    // the cell focused as Play starts, and goes with the Play App.
+    createMemo(() => {
+      const session = playSession();
+      if (!session) cells.play = undefined;
+      if (!session || playAdded.get() !== session) return;
+      const canvas = cells.element.querySelector<HTMLCanvasElement>(
+        'canvas[data-app="play"][data-window="viewport"]',
+      );
+      if (!canvas) return;
+      const focused = () => cells.layout.get().focused;
+      const cell = untrack(() => cells.controls[focused()]);
+      const control = controlViewport(session, canvas, {
+        window: "viewport",
+        axes: axes.get,
+        mode: gizmo.get,
+        preset: () => cells.layout.get().presets[focused()] ?? "perspective",
+        viewMode: () => cells.viewModes[focused()]?.get() ?? "lit",
+        snap: (keys) => activeSnap(settings.snap(), settings.steps(), keys, mac),
+        grid: settings.grid,
+        carried: cells.play?.camera() ?? cell?.looking(),
+        perspective: cells.play?.perspective() ?? cell?.perspective(),
+        mac: platform === "mac",
+      });
+      cells.play = control;
+      fitWindow(session.client, canvas, "viewport", report, control.resized);
+    });
+    // Each Play Window renders only while its panel shows.
     createEffect(
       () => {
-        const session = apps.shown() === "play" ? apps.session() : undefined;
-        return session && { session, enabled: viewportShown() };
+        const session = playSession();
+        if (!session) return;
+        const windows = [{ window: "main", enabled: dock.get()?.shown("game") ?? true }];
+        if (playAdded.get() === session) {
+          windows.push({ window: "viewport", enabled: viewportShown() });
+        }
+        return { session, windows };
       },
       {
         effect: (play) => {
-          play?.session.client
-            .call("render.set_enabled", { window: "main", enabled: play.enabled })
-            .catch(report);
+          for (const params of play?.windows ?? []) {
+            play?.session.client.call("render.set_enabled", params).catch(report);
+          }
         },
         error,
       },
     );
+    // Run brings the Game view forward; Stop puts the viewport back where the Game view hid it.
+    let wasPlaying = false;
+    createEffect(() => [dock.get(), playing()] as const, {
+      effect: ([d, now]) => {
+        if (!d || now === wasPlaying) return;
+        wasPlaying = now;
+        if (now) return d.showPanel("game");
+        const gamePanel = d.api.getPanel("game");
+        if (
+          gamePanel &&
+          gamePanel.group.activePanel === gamePanel &&
+          d.api.getPanel("viewport")?.group === gamePanel.group
+        ) {
+          d.showPanel("viewport");
+        }
+      },
+      error,
+    });
     panels = editorPanels({
       tree: () => (
         <Show when={session()} keyed>
@@ -565,6 +679,19 @@ export function startEditor(
         </>
       ),
       viewportActions: () => <ViewportHeaderActions ui={ui} />,
+      game: () => (
+        <div class="icicle-game-frame">
+          {game}
+          {/* Over the Game's frame, which stays in the page for the next Play's canvas. */}
+          <Show when={!playing()}>
+            <EmptyState icon={<Gamepad2 />} title={m().game.empty}>
+              <CommandButton ui={ui} id="run.toggle">
+                <Play />
+              </CommandButton>
+            </EmptyState>
+          </Show>
+        </div>
+      ),
       inspector: () => (
         <Show when={session()} keyed>
           {(s) => <InspectorPanel session={s} ui={ui} clipboard={clipboard} />}
@@ -594,6 +721,8 @@ export function startEditor(
           {(s) => <TimelinePanel session={s} timeline={edit()?.timeline} ui={ui} />}
         </Show>
       ),
+      keymap: () => <KeymapPanel ui={ui} keymap={keymap} confirming={confirmingKeys} />,
+      keymapActions: () => <KeymapActions confirming={confirmingKeys} />,
     });
     return (
       <div

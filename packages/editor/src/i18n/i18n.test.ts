@@ -1,7 +1,7 @@
 import { createMemo, createRoot } from "solid-js";
 import { afterEach, expect, test } from "vitest";
 import type { Messages } from "./en-US/index.ts";
-import { fmt, locale, m, matchLocale, setLocale } from "./i18n.ts";
+import { fmt, locale, m, matchLocale, parseLanguagePreference, setLocale } from "./i18n.ts";
 import { pseudoLocalize } from "./pseudo.ts";
 
 afterEach(async () => {
@@ -78,6 +78,14 @@ test("in zh-CN messages, units and plurals are Chinese", async () => {
   expect(m().tree.title).toBe("实体");
   expect(fmt().unit(3.5, "millisecond")).toBe("3.5毫秒");
   expect(m().console.counts({ errors: 2, warnings: 1 })).toBe("2 个错误、1 个警告。显示控制台");
+});
+
+test("a stored language preference reads back as a shipped real locale, or else as the system's", () => {
+  expect(parseLanguagePreference("zh-CN")).toBe("zh-CN");
+  expect(parseLanguagePreference("en-US")).toBe("en-US");
+  for (const value of ["system", "en-XA", "fr", undefined, 3]) {
+    expect(parseLanguagePreference(value)).toBe("system");
+  }
 });
 
 test("the pseudo locale is matched only by its exact tag", () => {

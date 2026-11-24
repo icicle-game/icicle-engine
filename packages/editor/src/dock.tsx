@@ -73,8 +73,8 @@ const mirrored = ["lang", "dir", "data-theme"];
 export interface Dock extends DockControl {
   readonly api: DockviewApi;
   layout(): string;
-  /** Reactive; whether the viewport is its group's active tab and no other group is maximized. */
-  readonly viewportShown: () => boolean;
+  /** Reactive; whether the panel is open, its group's active tab, and no other group is maximized. */
+  shown(id: PanelId): boolean;
   dispose(): void;
 }
 
@@ -103,9 +103,16 @@ const sides = {
   right: "right",
 } as const satisfies Record<PanelDef["home"]["direction"], Position>;
 
-/** Where `panel` goes beside `reference`: never among the viewport's tabs, below it instead. */
+/**
+ * Where `panel` goes beside `reference`: among the viewport's tabs only for a panel whose `near`
+ * names the viewport, below it instead for one that falls back to it.
+ */
 const homeSide = (panel: PanelDef, reference: string | undefined) =>
-  reference === "viewport" && panel.home.direction === "within" ? "below" : panel.home.direction;
+  reference === "viewport" &&
+  panel.home.direction === "within" &&
+  !panel.home.near.includes("viewport")
+    ? "below"
+    : panel.home.direction;
 
 const positions: Readonly<Record<Position, (msg: Messages) => string>> = {
   top: (msg) => msg.dock.a11yTop,
@@ -336,8 +343,8 @@ export async function createDock(
   /** Each open popout window's undoing of what readied it. */
   const popouts = new Map<Window, () => void>();
 
-  /** Opens the panel where it goes by default. */
-  const add = (panel: PanelDef) => {
+  /** Opens the panel where it goes by default; `inactive` leaves its group's active tab as it is. */
+  const add = (panel: PanelDef, inactive = false) => {
     const { near, size } = panel.home;
     const reference =
       near.find((id) => api.getPanel(id)) ?? (near.length > 0 ? "viewport" : undefined);
@@ -355,6 +362,7 @@ export async function createDock(
           ? { direction: direction === "within" ? "right" : direction }
           : { referencePanel: reference, direction },
       ...(size === undefined ? {} : { [across]: size }),
+      inactive,
     });
   };
 
@@ -459,7 +467,7 @@ export async function createDock(
     // Maximizing is for the moment, not kept.
     api.exitMaximizedGroup();
     for (const panel of panels) {
-      if (panel.defaultOpen && !file.panels.includes(panel.id)) add(panel);
+      if (panel.defaultOpen && !file.panels.includes(panel.id)) add(panel, true);
     }
   };
   if (file) settle(file);
@@ -515,22 +523,23 @@ export async function createDock(
     }),
   );
 
-  const viewportShown = state(false);
+  const shown = state<ReadonlySet<string>>(new Set());
   // A panel's own visibility misses another group being maximized; its group's has it.
-  const showViewport = () => {
-    const panel = api.getPanel("viewport");
-    viewportShown.set(
-      panel !== undefined && panel.group.activePanel === panel && panel.group.api.isVisible,
+  const showPanels = () => {
+    const now = new Set(
+      api.panels.filter((p) => p.group.activePanel === p && p.group.api.isVisible).map((p) => p.id),
     );
+    const before = shown.get();
+    if (now.size !== before.size || [...now].some((id) => !before.has(id))) shown.set(now);
   };
-  showViewport();
+  showPanels();
   const subscriptions = [
     api.onDidLayoutChange(() => {
       changed();
-      showViewport();
+      showPanels();
     }),
-    api.onDidActivePanelChange(showViewport),
-    api.onDidMaximizedGroupChange(showViewport),
+    api.onDidActivePanelChange(showPanels),
+    api.onDidMaximizedGroupChange(showPanels),
     api.onDidMaximizedGroupChange(() => maximized.set(api.hasMaximizedGroup())),
     api.onDidActiveGroupChange(activeGroupChanged),
     api.onDidLayoutChange(activeGroupChanged),
@@ -573,7 +582,7 @@ export async function createDock(
     togglePopout: () => togglePopout(api.activeGroup),
     popped: popped.get,
     canPopOut: canPopOut.get,
-    viewportShown: viewportShown.get,
+    shown: (id) => shown.get().has(id),
     dispose() {
       clearTimeout(saving);
       win.removeEventListener("beforeunload", unloading);

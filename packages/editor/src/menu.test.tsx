@@ -252,13 +252,13 @@ test("the button of a command that works in Edit mode only says so in its toolti
     apps: { ...setUp().ctx.apps, shown: () => "play" },
   });
   render(() => (
-    <CommandButton ui={ui} id="view.localAxes">
+    <CommandButton ui={ui} id="view.split.2">
       <svg />
     </CommandButton>
   ));
-  const axes = screen.getByRole("button", { name: "Local Gizmo Axes" });
-  expect(axes.getAttribute("aria-disabled")).toBe("true");
-  expect(axes.title).toBe("Local Gizmo Axes (X) — Available in Edit mode");
+  const split = screen.getByRole("button", { name: "Two Viewports" });
+  expect(split.getAttribute("aria-disabled")).toBe("true");
+  expect(split.title).toBe("Two Viewports — Available in Edit mode");
 });
 
 test("a busy command's button says so", () => {
@@ -403,4 +403,18 @@ test("in the pseudo locale the menus, buttons and palette take every text from t
   flush();
   expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(5);
   expect(untranslated(container)).toEqual([]);
+});
+
+test("Language: 简体中文 in the View menu turns the menus Chinese in place, the page kept", async () => {
+  const save = vi.fn(async () => {});
+  const { ui } = setUp({ language: { preference: "system", system: ["en-US"], save } });
+  const { container } = render(() => <MenuBar ui={ui} />);
+  const bar = screen.getByRole("menubar");
+  fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /^Language: 简体中文/ }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith("zh-CN"));
+  flush();
+  expect(within(bar).getByRole("menuitem", { name: "文件" })).toBeDefined();
+  expect(container.contains(bar)).toBe(true);
 });
