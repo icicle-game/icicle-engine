@@ -75,14 +75,14 @@ interface Run {
 }
 
 /** An App of the default render Plugins showing a glTF cube, a textured Sprite over it and a Debug Draw line. */
-async function start(): Promise<Run> {
+async function start(gpu: GPU = navigator.gpu): Promise<Run> {
   const images = new Map<string, RgbaImage>();
   const host: Host = {
     sharedMemory: false,
     threads: false,
     canBlock: false,
     coreBudget: 1,
-    gpu: navigator.gpu,
+    gpu,
     async writeImage(path, image) {
       images.set(path, image);
     },
@@ -267,5 +267,43 @@ test("after the GPU device is lost, an Asset released before stays released: the
   expect(app.assets.info(checker).state).toBe("released");
   const after = await lossy.shot();
   expect(Buffer.from(after.data).equals(Buffer.from(before.data))).toBe(true);
+  await app.dispose();
+});
+
+test("when no new device can be had after the GPU device is lost, the App keeps stepping and render calls say the rebuild failed", async () => {
+  let adapters = 0;
+  // The first adapter is the real one; after the loss the GPU is gone.
+  const gpu = {
+    requestAdapter: (options?: GPURequestAdapterOptions) =>
+      adapters++ === 0 ? navigator.gpu.requestAdapter(options) : Promise.resolve(null),
+  } as GPU;
+  const lossy = await start(gpu);
+  const { app, client } = lossy;
+  await settle(lossy);
+  const { cursor } = await client.call("log.read", {});
+
+  const lost = app.world.resource(Renderer) as Renderer;
+  lost.session.device.destroy();
+  await lost.session.device.lost;
+  const failed = async () =>
+    (await client.call("log.read", { since: cursor })).records.some((r) => r.level === "error");
+  for (let i = 0; i < 200 && !(await failed()); i++) {
+    lossy.step();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  lossy.step();
+
+  const { records } = await client.call("log.read", { since: cursor });
+  expect(records.map((r) => [r.level, r.msg])).toEqual([
+    ["warn", "The GPU device was lost; rebuilding the render side on a new one."],
+    ["error", "Rebuilding the render side failed: No WebGPU adapter is available"],
+  ]);
+  const gone = {
+    kind: "icicle.bad_state",
+    message:
+      "The GPU device was lost and rebuilding the render side failed: No WebGPU adapter is available",
+  };
+  await expect(client.call("render.screenshot", {})).rejects.toMatchObject(gone);
+  await expect(client.call("render.graph_snapshot")).rejects.toMatchObject(gone);
   await app.dispose();
 });

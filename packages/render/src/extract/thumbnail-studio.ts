@@ -26,7 +26,7 @@ import { AssetResidency, meshMaterialSlot } from "./asset-residency.ts";
 import { type CameraView, type Projection, projectionMatrix } from "./camera.ts";
 import type { MeshExtractTarget } from "./mesh-renderer.ts";
 import type { Rgba } from "./preview.ts";
-import { Renderer, readPixels } from "./render-plugin.ts";
+import { liveRenderer, Renderer, readPixels } from "./render-plugin.ts";
 import {
   Pool,
   type Sorting,
@@ -234,13 +234,7 @@ function live(app: App): { renderer: Renderer; residency: AssetResidency } {
   if (!renderer || !residency) {
     throw new IcicleError("icicle.bad_state", "The App renders nothing: its Host has no GPU.");
   }
-  if (renderer.rebuilding) {
-    throw new IcicleError(
-      "icicle.bad_state",
-      "The GPU device was lost; the render side is rebuilding on a new one.",
-      { hint: "Step the App until render.graph_snapshot answers, then try again." },
-    );
-  }
+  liveRenderer(app);
   if (!renderer.enabled) {
     throw new IcicleError("icicle.bad_state", "Rendering is disabled.", {
       hint: 'Call render.set_enabled {"enabled": true}.',

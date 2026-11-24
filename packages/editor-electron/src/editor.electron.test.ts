@@ -71,6 +71,21 @@ test("the Editor page is cross-origin isolated", async () => {
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
 });
 
+test("a menu opened and closed 20 times leaves the GPU process, and with it the Apps' devices, running", async () => {
+  await editor.evaluate(({ app }) => {
+    const counted = globalThis as { gpuGone?: number };
+    counted.gpuGone = 0;
+    app.on("child-process-gone", (_event, { type }) => {
+      if (type === "GPU") counted.gpuGone = (counted.gpuGone ?? 0) + 1;
+    });
+  });
+  // A menu is a rounded panel with a blurred shadow, drawn by the GPU process.
+  for (let i = 0; i < 20; i++) await ui.command("Undo").isEnabled();
+  // A crash is reported to the main process a moment after the frame that caused it.
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  expect(await editor.evaluate(() => (globalThis as { gpuGone?: number }).gpuGone)).toBe(0);
+});
+
 test("the Editor opens the Project in an Edit App that agents see through the Relay", async () => {
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));
