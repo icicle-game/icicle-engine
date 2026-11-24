@@ -21,6 +21,7 @@ export const timeline = {
   timeLabel: "Animation time",
   timeValue: (p: { seconds: number }): string =>
     unit(p.seconds, "second", { unitDisplay: "long", ...seconds }),
+  summaryRow: "Summary",
   readOnlyInPlay: "Running: read only",
   emptyNoInstance: "Select a Scene Instance to preview its animation.",
   emptyNoPlayer: "Select an Entity with an Animation Player to follow it.",

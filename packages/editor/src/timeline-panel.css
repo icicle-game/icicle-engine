@@ -40,10 +40,48 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+.icicle-timeline-sheet {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.icicle-timeline-names {
+  flex: none;
+  width: 160px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+  font-size: var(--font-sm);
+}
+/* Over the names scrolled under the ruler. */
+.icicle-timeline-corner {
+  position: sticky;
+  top: 0;
+  height: var(--ruler-height);
+  border-bottom: 1px solid var(--border-subtle);
+  box-sizing: border-box;
+  background: var(--bg-panel);
+}
+.icicle-timeline-names > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.icicle-timeline-names li {
+  height: var(--row-height);
+  padding: 0 var(--space-8);
+  overflow: hidden;
+  line-height: var(--row-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.icicle-timeline-names li:first-child {
+  color: var(--text-primary);
+}
 .icicle-timeline-ruler {
   position: relative;
   flex: 1;
-  min-height: 0;
+  min-width: 0;
   background: var(--bg-input);
   cursor: ew-resize;
   touch-action: none;

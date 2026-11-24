@@ -815,6 +815,8 @@ test("the timeline's commands play and move the Edit App's preview from keys in 
     step: vi.fn(async () => {}),
     toStart: vi.fn(async () => {}),
     toEnd: vi.fn(async () => {}),
+    previousKey: vi.fn(async () => {}),
+    nextKey: vi.fn(async () => {}),
   };
   const { commands, session, playing } = await setUp();
   Object.assign(session, { timeline });
@@ -822,6 +824,8 @@ test("the timeline's commands play and move the Edit App's preview from keys in 
     "timeline.playPause",
     "timeline.stepBack",
     "timeline.stepForward",
+    "timeline.previousKey",
+    "timeline.nextKey",
     "timeline.toStart",
     "timeline.toEnd",
     "timeline.toggleLoop",
@@ -830,10 +834,15 @@ test("the timeline's commands play and move the Edit App's preview from keys in 
     [["Space"], ["timeline"]],
     [["ArrowLeft", ","], ["timeline"]],
     [["ArrowRight", "."], ["timeline"]],
+    [["Shift+ArrowLeft"], ["timeline"]],
+    [["Shift+ArrowRight"], ["timeline"]],
     [["Home"], ["timeline"]],
     [["End"], ["timeline"]],
     [undefined, ["timeline"]],
   ]);
+  commands.execute("timeline.previousKey");
+  commands.execute("timeline.nextKey");
+  expect([timeline.previousKey, timeline.nextKey].map((f) => f.mock.calls.length)).toEqual([1, 1]);
 
   commands.execute("timeline.playPause");
   expect(timeline.play).toHaveBeenCalledOnce();

@@ -18,6 +18,7 @@ export const timeline: Messages["timeline"] = {
   framesOfTotal: (p) => `第 ${number(p.frame)} 帧 / 共 ${number(p.total)} 帧`,
   timeLabel: "动画时间",
   timeValue: (p) => unit(p.seconds, "second", { unitDisplay: "long", ...seconds }),
+  summaryRow: "汇总",
   readOnlyInPlay: "运行中只读",
   emptyNoInstance: "选中一个场景实例以预览动画。",
   emptyNoPlayer: "选中一个带动画播放器的实体以跟随它。",

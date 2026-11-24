@@ -57,6 +57,7 @@ export { default as SkipForward } from "@lucide/solid/icons/skip-forward";
 export { default as Square } from "@lucide/solid/icons/square";
 export { default as SquareDashed } from "@lucide/solid/icons/square-dashed";
 export { default as SquareMousePointer } from "@lucide/solid/icons/square-mouse-pointer";
+export { default as StepBack } from "@lucide/solid/icons/step-back";
 export { default as StepForward } from "@lucide/solid/icons/step-forward";
 export { default as Trash2 } from "@lucide/solid/icons/trash";
 export { default as TriangleAlert } from "@lucide/solid/icons/triangle-exclamation-point";
