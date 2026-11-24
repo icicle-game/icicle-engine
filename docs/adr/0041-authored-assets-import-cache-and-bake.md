@@ -12,7 +12,7 @@
 
 加载是异步的，但只在 Step 开头生效：`assets.load` 立即返回 Handle；已完成的加载在 `first` Schedule 的第一个 System 里按请求顺序生效，并写出资产事件；状态是 loading、ready、failed 之一；没就绪的网格不画，没就绪或失败的纹理先指向占位纹理；Headless run 的固定步长 Driver 在每次 Step 前等待 `settled()`。重新加载就地替换数据，Handle 不变。Asset Source 可以报告文件变化：开发期 dev server 监听资产目录，把变化转给页面和 Editor 里的 App。源文件、它的 Import Settings，或它的导入读过的任何文件一变，受影响的 Asset 就重新加载，仍在 Step 开头生效。Headless run 和 `icicle serve` 不监听。
 
-`icicle bake` 在发行前运行：它导入资产目录下的每个源文件（命中 Import Cache 就复用），把每个 Asset 的 Baked Data 和每个作者资产的原文按内容 hash 命名写出，再写 Asset Manifest（Asset Path → 文件）。发行版的 Host 发现 Asset Manifest 时，挂一个只按 manifest 读 Baked Data 的 Asset Source，不运行 Importer。作者资产在发行包里仍是 TOML 原文。
+`icicle bake` 在发行前运行（`vite build` 之后，因为 Vite 会清空输出目录）：它先做 `asset.broken_refs` 的检查，再导入资产目录下的每个源文件（命中 Import Cache 就复用），把每个 Asset 的 Baked Data 和其余文件（作者资产等，Import Settings 除外）的原文按内容 hash 命名写到 `<out>/baked/`，最后写 Asset Manifest `<out>/baked/manifest.json`（Asset Path → 文件）。有断引用或导入失败时列出问题、以退出码 1 结束，不写 Asset Manifest。发行版的 Host（浏览器的 `openProject`、Node 的 `icicle run <dir>`）在 Project 根下发现 `baked/manifest.json` 时，挂一个只按 manifest 读 Baked Data 的 Asset Source，不运行 Importer；Project Manifest 里位于资产目录下的起始 Scene 也按 manifest 读出。作者资产在发行包里仍是 TOML 原文。`icicle bake` 是开发工具，打包的 Editor 不带它。
 
 ## Considered Options
 

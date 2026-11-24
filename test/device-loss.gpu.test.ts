@@ -100,7 +100,7 @@ async function start(gpu: GPU = navigator.gpu): Promise<Run> {
       height: 2,
       data: new Uint8Array([w, k, w, k, k, w, k, w].flat()),
     }),
-    "tint.material.json": JSON.stringify({
+    "tint.imaterial": JSON.stringify({
       shadingModel: "icicle.unlit@1",
       params: { baseColorFactor: [1, 0.3, 0.1, 1] },
     }),
@@ -134,7 +134,7 @@ async function start(gpu: GPU = navigator.gpu): Promise<Run> {
       Sprite,
       {
         texture: assets.load("icicle.texture:checker.png"),
-        material: assets.load("icicle.material:tint.material.json"),
+        material: assets.load("icicle.material:tint.imaterial"),
         size: [0.4, 0.2],
       },
     ],

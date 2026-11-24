@@ -136,7 +136,7 @@ test("after a reload spawns a Scene Instance's subtree again, undo and redo act 
         entities: [{ id: "Crate", components: { "game.Health": { hp } } }],
       }),
     );
-  const files = memoryAssetSource("game.files", { "crate.scene.json": crate(5) });
+  const files = memoryAssetSource("game.files", { "crate.iscene": crate(5) });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -148,7 +148,7 @@ test("after a reload spawns a Scene Instance's subtree again, undo and redo act 
   await app.start();
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.spawn_entity", {
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
     sceneId: "left",
   });
   await app.assets.settled();
@@ -161,8 +161,8 @@ test("after a reload spawns a Scene Instance's subtree again, undo and redo act 
   const before = (await read()).entity;
 
   // The edit goes into the Scene file, which then takes effect anew.
-  await files.write?.("crate.scene.json", crate(7));
-  await client.call("asset.reload", { ref: "icicle.scene:crate.scene.json" });
+  await files.write?.("crate.iscene", crate(7));
+  await client.call("asset.reload", { ref: "icicle.scene:crate.iscene" });
   await app.assets.settled();
   app.step(0);
   expect((await read()).entity).not.toBe(before);

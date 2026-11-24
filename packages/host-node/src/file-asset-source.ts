@@ -5,6 +5,7 @@ import {
   type AddressedPlugin,
   type AssetSource,
   AssetSourceKind,
+  bakedAssetSource,
   definePlugin,
   type HostFiles,
   NotFoundError,
@@ -24,6 +25,25 @@ export const assetDirectory = (root: string): AddressedPlugin => ({
   export: "AssetDirectoryPlugin",
   config: { root },
   plugin: AssetDirectoryPlugin,
+});
+
+/** Serves what `icicle bake` wrote to the directory `root` as the baked Asset Source `icicle.baked`. */
+export const BakedDirectoryPlugin: Plugin<{ root: string }> = definePlugin({
+  name: "icicle.baked",
+  defaults: { root: "." },
+  build: (app, { root }) =>
+    void app.add(
+      AssetSourceKind,
+      bakedAssetSource("icicle.baked", fileAssetSource("icicle.baked", root).read),
+    ),
+});
+
+/** BakedDirectoryPlugin over `root`, by address, so Task Pool Workers can import it again. */
+export const bakedDirectory = (root: string): AddressedPlugin => ({
+  module: import.meta.url,
+  export: "BakedDirectoryPlugin",
+  config: { root },
+  plugin: BakedDirectoryPlugin,
 });
 
 /**

@@ -123,7 +123,7 @@ test("a Scene Instance's subtree spawned again by a reload keeps the Selection o
         entities: [{ id: "Crate", components: { "game.Health": { hp } } }],
       }),
     );
-  const files = memoryAssetSource("game.files", { "crate.scene.json": crate(5) });
+  const files = memoryAssetSource("game.files", { "crate.iscene": crate(5) });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -144,7 +144,7 @@ test("a Scene Instance's subtree spawned again by a reload keeps the Selection o
   const inspect = inspector(client);
   await client.call("rpc.subscribe", { method: "world.changes" });
   await client.call("world.spawn_entity", {
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
     sceneId: "left",
   });
   await app.assets.settled();
@@ -153,8 +153,8 @@ test("a Scene Instance's subtree spawned again by a reload keeps the Selection o
   await inspect.select("left/Crate");
   const before = inspect.selected()?.entity;
 
-  await files.write?.("crate.scene.json", crate(9));
-  await client.call("asset.reload", { ref: "icicle.scene:crate.scene.json" });
+  await files.write?.("crate.iscene", crate(9));
+  await client.call("asset.reload", { ref: "icicle.scene:crate.iscene" });
   await app.assets.settled();
   app.step(0);
   await Promise.all(updates.splice(0));

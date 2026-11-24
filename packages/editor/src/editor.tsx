@@ -19,6 +19,7 @@ import {
 import { appSessions, type Connect, type Session } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { CommandPalette } from "./command-palette.tsx";
+import { componentClipboard, focusedComponent } from "./component-clipboard.ts";
 import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
@@ -249,6 +250,10 @@ export function startEditor(
   /** The defaults until keymap.toml is read. */
   const keyOverrides = state<KeyOverrides>({});
   void readKeymap(prefs, mac, report).then(keyOverrides.set);
+  const win = root.ownerDocument.defaultView as Window;
+  const clipboard = componentClipboard(win.navigator.clipboard, (message) =>
+    log.push({ level: "warn", source: "editor", message }),
+  );
   const commands = createEditorCommands({
     apps,
     // The commands that work the Dock do nothing until it is laid out.
@@ -279,6 +284,8 @@ export function startEditor(
     shell: toggleDevTools && { toggleDevTools },
     mac,
     keyOverrides,
+    clipboard,
+    focusedComponent: () => focusedComponent(root.ownerDocument),
     report,
   });
   const ui: CommandUi = { commands, mac };
@@ -521,7 +528,7 @@ export function startEditor(
       viewportActions: () => <ViewportHeaderActions ui={ui} />,
       inspector: () => (
         <Show when={session()} keyed>
-          {(s) => <InspectorPanel session={s} ui={ui} />}
+          {(s) => <InspectorPanel session={s} ui={ui} clipboard={clipboard} />}
         </Show>
       ),
       assets: () => (

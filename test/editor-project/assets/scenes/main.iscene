@@ -1,0 +1,16 @@
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "fixture.path"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1000.0
+far = 1000.0

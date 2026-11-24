@@ -54,7 +54,7 @@ test("an agent creates a Play App, steps it and disposes it, and the Edit App's 
     await call(undefined, "host.create_app", {
       appId: "play",
       mode: "play",
-      scene: "assets/scenes/main.scene.json",
+      scene: "assets/scenes/main.iscene",
       paused: true,
     }),
   ).toMatchObject({ appId: "play", mode: "play", generation: 0, status: "paused" });
@@ -66,7 +66,7 @@ test("an agent creates a Play App, steps it and disposes it, and the Edit App's 
 });
 
 test("the Play flow: scene.save to a Project path, then host.create_app on that file", async () => {
-  const path = ".icicle/editor/play.scene.json";
+  const path = ".icicle/editor/play.iscene";
   await call("edit", "world.spawn_entity", { sceneId: "added", components: {} });
   expect(await call("edit", "scene.save", { path })).toEqual({ path, uncovered: [] });
   await call(undefined, "host.create_app", {
@@ -80,7 +80,7 @@ test("the Play flow: scene.save to a Project path, then host.create_app on that 
 });
 
 test("an App the Host creates reads and writes assets under the Project's asset root", async () => {
-  expect(await call("edit", "asset.list")).toEqual({ paths: ["scenes/main.scene.json"] });
+  expect(await call("edit", "asset.list")).toEqual({ paths: ["scenes/main.iscene"] });
   await call("edit", "asset.write", { path: "notes/a.json", json: { n: 1 } });
   expect(await call("edit", "asset.list", { prefix: "notes/" })).toEqual({
     paths: ["notes/a.json"],

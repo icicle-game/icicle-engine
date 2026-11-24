@@ -142,16 +142,16 @@ test("with the toon Plugin a toon Material loads, warning once about the params 
   const material = (params: JsonObject) =>
     JSON.stringify({ shadingModel: "icicle.toon@1", params });
   const app = await appWith({
-    "skin.material.json": material({ shadeColorFactor: [0.6, 0.4, 0.4], shadingToonyFactor: 0.5 }),
-    "hair.material.json": material({
+    "skin.imaterial": material({ shadeColorFactor: [0.6, 0.4, 0.4], shadingToonyFactor: 0.5 }),
+    "hair.imaterial": material({
       shadeColorFactor: [0.2, 0.2, 0.5],
       matcapFactor: [1, 1, 1],
       rimLightingMixFactor: 0.5,
       matcapTexture: "icicle.texture:hair-matcap.png",
     }),
   });
-  const skin = app.assets.load("icicle.material:skin.material.json");
-  const hair = app.assets.load("icicle.material:hair.material.json");
+  const skin = app.assets.load("icicle.material:skin.imaterial");
+  const hair = app.assets.load("icicle.material:hair.imaterial");
   await app.assets.settled();
   app.step(0);
 
