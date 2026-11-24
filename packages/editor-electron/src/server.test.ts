@@ -77,6 +77,7 @@ test("the Editor's fonts and icons load on a Project outside the engine's worksp
   const theme = await (await get(editor.replace("editor.tsx", "theme/theme.css?direct"))).text();
   expect(theme).toContain("font-family: 'Inter Variable'");
   expect(theme).toContain("font-family: 'JetBrains Mono Variable'");
+  expect(theme).toContain("font-family: 'Noto Sans SC Variable'");
   const font = /url\(([^)]+\.woff2)\)/.exec(theme)?.[1] ?? "";
   expect((await get(font)).headers.get("content-type")).toBe("font/woff2");
 
