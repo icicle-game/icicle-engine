@@ -45,6 +45,7 @@ import { commands } from "./commands.ts";
 import { console } from "./console.ts";
 import { dock } from "./dock.ts";
 import { inspector } from "./inspector.ts";
+import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
 import { shell } from "./shell.ts";
 import { tree } from "./tree.ts";
@@ -60,4 +61,5 @@ export const zhCN: Messages = {
   console,
   commands,
   keys,
+  keymap,
 };

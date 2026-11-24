@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { filterCommands } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
-import { chordsOf, formatChord } from "./keymap.ts";
+import { formatChord } from "./keymap.ts";
 import type { CommandUi } from "./menu.tsx";
 
 const optionId = (i: number) => `icicle-palette-${i}`;
@@ -80,7 +80,7 @@ export function CommandPalette(props: { ui: CommandUi; onClose: () => void }): J
       >
         <For each={found()}>
           {(item, i) => {
-            const chord = () => chordsOf(item.command, props.ui.mac)[0];
+            const chord = () => props.ui.commands.chords(item.command.id)[0];
             return (
               <button
                 type="button"
