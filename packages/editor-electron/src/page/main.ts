@@ -32,7 +32,7 @@ const shell = (
   }
 ).icicleShell;
 // Kept with the Project, on this machine, like the Editor's other files under `.icicle/`.
-const layoutFile = ".icicle/editor/layout.json";
+const layoutFile = ".icicle/editor/layout.toml";
 const userFile = (name: string) => new URL(`/__icicle/editor/user/${name}`, location.origin);
 viewport = startEditor(document.body, {
   connect: calls ? logCalls(connect, calls) : connect,
