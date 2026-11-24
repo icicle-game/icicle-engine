@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseToml, projectText } from "@icicle-engine/core";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { main } from "./cli.ts";
 
@@ -81,7 +82,7 @@ test("a shot without its Golden Image fails the run with exit code 1", async () 
 test("run loads the Scene and Run Script, saves the end Scene, and checks --expect-hash", async () => {
   const scene = join(dir, "main.scene.json");
   const script = join(dir, "checks.run.json");
-  const save = join(dir, "end.scene.json");
+  const save = join(dir, "end.iscene");
   await writeFile(
     scene,
     JSON.stringify({
@@ -109,7 +110,7 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
     frames: 3,
     expects: [{ index: 0, ok: true }],
   });
-  const saved = JSON.parse(await readFile(save, "utf8"));
+  const saved = parseToml(await readFile(save, "utf8"));
   expect(saved.entities).toEqual([{ id: "a", components: { "game.Counter": { n: 8 } } }]);
 
   const again = ["run", game, "--scene", save, "--frames", "0", "--seed", "7"];
@@ -119,11 +120,11 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
 
 test("an end Scene saved after Entities were spawned and despawned loads back in a new process with the run's World Hash", async () => {
   const churn = fileURLToPath(new URL("./test/game-churn.ts", import.meta.url));
-  const save = join(dir, "end.scene.json");
+  const save = join(dir, "end.iscene");
   const first = await icicle("run", churn, "--frames", "10", "--save", save);
   expect(first.code).toBe(0);
   const { worldHash } = JSON.parse(first.stdout);
-  expect(JSON.parse(await readFile(save, "utf8")).entities).toHaveLength(7);
+  expect(parseToml(await readFile(save, "utf8")).entities).toHaveLength(7);
 
   const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
   const child = spawn(process.execPath, [bin, "run", churn, "--scene", save, "--frames", "0"]);
@@ -395,8 +396,8 @@ async function project() {
     game: "src/game.ts",
     assets: "assets",
     startScene: "assets/scenes/main.scene.json",
-  };
-  await writeFile(join(dir, "icicle.json"), JSON.stringify(manifest));
+  } as const;
+  await writeFile(join(dir, "project.iproject"), projectText(manifest));
   return manifest;
 }
 
@@ -431,7 +432,7 @@ test("serve of a Project directory answers host.project with its Project Manifes
   expect(JSON.parse(stdout)).toEqual(manifest);
   const path = ".icicle/editor/play.scene.json";
   await icicle("rpc", "--url", url, "scene.save", JSON.stringify({ path }));
-  expect(JSON.parse(await readFile(join(dir, path), "utf8"))).toMatchObject({
+  expect(parseToml(await readFile(join(dir, path), "utf8"))).toMatchObject({
     entities: [{ id: "a" }],
   });
 });
@@ -443,12 +444,97 @@ test("schema of a Project directory describes its Game", async () => {
 });
 
 test("a directory with an invalid Project Manifest exits 2", async () => {
-  await writeFile(join(dir, "icicle.json"), JSON.stringify({ format: "icicle.project@1" }));
+  await writeFile(join(dir, "project.iproject"), 'format = "icicle.project@1"\n');
   const { code, stdout } = await icicle("run", dir);
   expect(code).toBe(2);
   expect(JSON.parse(stdout)).toMatchObject({
     errors: [{ kind: "icicle.invalid_input", path: "game" }],
   });
+});
+
+test("a Project Manifest that is not TOML exits 2 naming its line and column", async () => {
+  await writeFile(join(dir, "project.iproject"), 'format = "icicle.project@1"\ngame = \n');
+  const { code, stdout } = await icicle("run", dir);
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout)).toMatchObject({
+    errors: [{ kind: "icicle.invalid_input", message: expect.stringContaining("line 2, column") }],
+  });
+});
+
+test("a directory with only icicle.json is no Project, and the error points at icicle migrate", async () => {
+  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
+  await writeFile(join(dir, "icicle.json"), JSON.stringify(manifest));
+  const { code, stdout } = await icicle("run", dir);
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout)).toMatchObject({
+    errors: [{ kind: "icicle.invalid_input", hint: expect.stringContaining("icicle migrate") }],
+  });
+});
+
+/** Makes `dir` a Project of the old kind, with `icicle.json`, whose Game code mentions that file. */
+async function oldProject(manifest: object) {
+  await mkdir(join(dir, "src"));
+  const code = '// Reads icicle.json at startup.\nexport default { name: "game", build() {} };\n';
+  await writeFile(join(dir, "src", "game.ts"), code);
+  await writeFile(join(dir, "icicle.json"), JSON.stringify(manifest));
+  return code;
+}
+
+test("migrate turns icicle.json into project.iproject, lists Game code that mentions it, and then has nothing to do", async () => {
+  const code = await oldProject({
+    settings: { import: { scale: 2 } },
+    startScene: "assets/scenes/main.scene.json",
+    assets: "assets",
+    game: "src/game.ts",
+    format: "icicle.project@1",
+  });
+  const first = await icicle("migrate", dir);
+  expect(first).toEqual({
+    code: 0,
+    stdout: [
+      "icicle.json → project.iproject",
+      "mentions:",
+      "  src/game.ts:1: // Reads icicle.json at startup.",
+      "",
+    ].join("\n"),
+    stderr: "",
+  });
+  expect(await readFile(join(dir, "project.iproject"), "utf8")).toBe(
+    [
+      'format = "icicle.project@1"',
+      'game = "src/game.ts"',
+      'assets = "assets"',
+      'startScene = "assets/scenes/main.scene.json"',
+      "",
+      "[settings.import]",
+      "scale = 2",
+      "",
+    ].join("\n"),
+  );
+  await expect(stat(join(dir, "icicle.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(dir, "src", "game.ts"), "utf8")).toBe(code);
+  const again = await icicle("migrate", dir);
+  expect(again.code).toBe(0);
+  expect(again.stdout.split("\n")[0]).toBe("Nothing to migrate.");
+});
+
+test.each([
+  ["an invalid", JSON.stringify({ format: "icicle.project@1", assets: "assets" })],
+  ["a non-JSON", "{ format"],
+])("migrate of %s icicle.json exits 1 and leaves the Project as it was", async (_, text) => {
+  await oldProject({});
+  await writeFile(join(dir, "icicle.json"), text);
+  const { code, stderr } = await icicle("migrate", dir);
+  expect(code).toBe(1);
+  expect(stderr).toContain("icicle.json");
+  expect(await readFile(join(dir, "icicle.json"), "utf8")).toBe(text);
+  await expect(stat(join(dir, "project.iproject"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("migrate of a directory with no Project Manifest exits 1", async () => {
+  const { code, stderr } = await icicle("migrate", dir);
+  expect(code).toBe(1);
+  expect(stderr).toContain("project.iproject");
 });
 
 /** Starts `icicle serve` over HTTP in a plain Node process and resolves to its endpoint. */

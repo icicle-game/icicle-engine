@@ -62,6 +62,8 @@ export interface AssetKind<T = unknown> {
   readonly extensions?: readonly string[];
   /** The layout version of its Baked Data, 0 by default; raise it when the layout changes, so imports are made anew. */
   readonly bakedVersion?: number;
+  /** The canonical authored file of its JSON form: the shape `decode` reads as JSON. */
+  author?(json: JsonValue, registry: Registry): Uint8Array;
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
@@ -192,7 +194,7 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function asset(kind: string): Field<AssetHandle> {
   return {
     ...u32,
-    json: { type: ["string", "null"], pattern: `^${escapeRegExp(kind)}:` },
+    json: { type: ["string", "null"], pattern: `^(${escapeRegExp(kind)}:|$)` },
     asset: kind,
   };
 }

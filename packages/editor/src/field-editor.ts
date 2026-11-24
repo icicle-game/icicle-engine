@@ -31,8 +31,8 @@ export function fieldEditor(schema: unknown): FieldEditor {
   if (types.includes("number")) return { kind: "number", integer: false };
   if (types.includes("integer")) return { kind: "number", integer: true };
   if (types.includes("boolean")) return { kind: "boolean" };
-  // An Asset field's pattern is `^<Asset Kind, regex-escaped>:`.
-  const asset = typeof s.pattern === "string" && /^\^(.+):$/.exec(s.pattern)?.[1];
+  // An Asset field's pattern is `^(<Asset Kind, regex-escaped>:|$)`: a reference, or "" for none.
+  const asset = typeof s.pattern === "string" && /^\^\((.+):\|\$\)$/.exec(s.pattern)?.[1];
   if (asset) return { kind: "asset", assetKind: asset.replace(/\\(.)/g, "$1") };
   if (types.includes("string")) {
     const { maxBytes } = meta;

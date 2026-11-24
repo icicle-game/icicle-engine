@@ -20,9 +20,9 @@ test("the viewport opens until the Edit App is listed, then edits", () => {
 });
 
 test("a Project that failed to open says why", () => {
-  expect(viewportState({ failed: "no icicle.json" }, [], "edit")).toEqual({
+  expect(viewportState({ failed: "no project.iproject" }, [], "edit")).toEqual({
     kind: "failed",
-    message: "no icicle.json",
+    message: "no project.iproject",
   });
 });
 

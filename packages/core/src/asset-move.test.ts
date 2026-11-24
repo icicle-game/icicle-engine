@@ -51,12 +51,12 @@ components."game.Label" = { text = 'game.text:models/hero.vrm' }
 `;
 
 const project = {
-  "icicle.json": `{
-  "format": "icicle.project@1",
-  "game": "src/main.ts",
-  "assets": "assets",
-  "settings": { "hero": "game.text:models/hero.vrm" }
-}
+  "project.iproject": `format = "icicle.project@1"
+game = "src/main.ts"
+assets = "assets"
+
+[settings]
+hero = "game.text:models/hero.vrm"   # the hero model
 `,
   "src/main.ts": 'import x from "y";\nconst hero = "game.text:models/hero.vrm";\n',
   "src/util.ts": 'export const other = "models/other.vrm";\n',
@@ -147,8 +147,8 @@ test("asset.move moves a file with its Import Settings and rewrites every refere
   );
   expect(await read("chars/hero.vrm")).toBe("hero");
   expect(await read("notes.txt")).toBe("game.text:models/hero.vrm\n");
-  expect(host.text("icicle.json")).toBe(
-    project["icicle.json"].replace("models/hero.vrm", "chars/hero.vrm"),
+  expect(host.text("project.iproject")).toBe(
+    project["project.iproject"].replace("models/hero.vrm", "chars/hero.vrm"),
   );
   expect(host.text("src/main.ts")).toBe(project["src/main.ts"]);
   expect((await client.call("asset.list", { prefix: "models/" })).paths).toEqual([]);

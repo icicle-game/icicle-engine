@@ -19,16 +19,19 @@ import {
   type JsonObject,
   type LogLevel,
   loadScene,
+  noProjectManifestHint,
   type PluginRef,
   type ProjectManifest,
-  parseProjectManifest,
+  parseDocument,
   projectManifestFile,
+  projectManifestOf,
   type RunScript,
   runScript,
   type Scene,
   SceneError,
   type StepOutcome,
   saveScene,
+  sceneText,
   serveInspection,
   Time,
   type WorldDifference,
@@ -184,10 +187,14 @@ export function toRunError(e: unknown): RunError {
   return JSON.parse(JSON.stringify({ code, kind, message, hint, path, candidates, details }));
 }
 
-async function readJson<T>(source: T | string, what: string): Promise<T> {
+async function readJson<T>(
+  source: T | string,
+  what: string,
+  parse: (text: string) => unknown = JSON.parse,
+): Promise<T> {
   if (typeof source !== "string") return source;
   try {
-    return JSON.parse(await readFile(source, "utf8"));
+    return parse(await readFile(source, "utf8")) as T;
   } catch (e) {
     throw new IcicleError(
       "icicle.invalid_input",
@@ -216,10 +223,15 @@ export async function openProject(
   dir: string,
 ): Promise<{ readonly root: string; readonly manifest: ProjectManifest } | undefined> {
   if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return undefined;
-  const manifest = parseProjectManifest(
-    await readJson<unknown>(join(dir, projectManifestFile), "Project Manifest"),
-  );
-  return { root: resolve(dir), manifest };
+  const file = join(dir, projectManifestFile);
+  const text = await readFile(file, "utf8").catch((e: Error) => {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the Project Manifest "${file}": ${e.message}`,
+      { hint: noProjectManifestHint },
+    );
+  });
+  return { root: resolve(dir), manifest: projectManifestOf(text) };
 }
 
 /** `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start Scene. */
@@ -277,7 +289,7 @@ export async function startApp(
     root,
   } = await projectInputs(inputs);
   const plugin = await loadGame(game);
-  const loaded = scene && (await readJson(scene, "Scene"));
+  const loaded = scene && (await readJson(scene, "Scene", parseDocument));
   // Task Pool Workers import the roots again, so the Parallel Executor and a third-party one, which
   // may take the Task Pool, get them by address. The Game is addressed only then, so `auto` keeps a
   // Headless run on the App Thread.
@@ -405,7 +417,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     }
     if (options.save) {
       await mkdir(dirname(options.save), { recursive: true });
-      const text = `${JSON.stringify(saveScene(app.world).scene, null, 2)}\n`;
+      const text = sceneText(saveScene(app.world).scene, app.registry);
       await writeWhole(options.save, new TextEncoder().encode(text));
     }
   } catch (e) {

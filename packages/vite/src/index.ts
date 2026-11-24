@@ -18,8 +18,9 @@ import {
   type EndpointFile,
   endpointFile,
   type ProjectManifest,
-  parseProjectManifest,
   projectManifestFile,
+  projectManifestOf,
+  projectText,
 } from "@icicle-engine/core";
 import {
   type EnvironmentModuleNode,
@@ -48,7 +49,7 @@ export interface IcicleOptions {
 /** The Project Manifest of the Project at `root`, or nothing without a valid one. */
 function manifestOf(root: string): ProjectManifest | undefined {
   try {
-    return parseProjectManifest(JSON.parse(readFileSync(join(root, projectManifestFile), "utf8")));
+    return projectManifestOf(readFileSync(join(root, projectManifestFile), "utf8"));
   } catch {
     return undefined;
   }
@@ -142,7 +143,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       this.emitFile({
         type: "asset",
         fileName: projectManifestFile,
-        source: JSON.stringify({ ...manifest, game: this.getFileName(game) }, null, 2),
+        source: projectText({ ...manifest, game: this.getFileName(game) }),
       });
       for (const path of await listInside(root, manifest.assets)) {
         this.emitFile({

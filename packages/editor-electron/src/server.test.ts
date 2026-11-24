@@ -12,12 +12,14 @@ import { outsideProject } from "./test/outside-project.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 
-test("a directory with a Project Manifest is a Project, and one without it is none", async () => {
+test("a directory with a Project Manifest is a Project, one with only icicle.json is old, and one with neither is none", async () => {
   expect(projectDirState(project)).toBe("project");
   const empty = await mkdtemp(join(tmpdir(), "icicle-not-a-project-"));
   onTestFinished(() => rm(empty, { recursive: true, force: true }));
   expect(projectDirState(empty)).toBe("none");
   expect(projectDirState(join(empty, "missing"))).toBe("none");
+  await writeFile(join(empty, "icicle.json"), JSON.stringify({ format: "icicle.project@1" }));
+  expect(projectDirState(empty)).toBe("old");
 });
 
 test("the Project's dev server serves the Editor page cross-origin isolated, with its modules", async () => {

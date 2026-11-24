@@ -1,9 +1,14 @@
 import type { JsonObject } from "./component.ts";
 import { IcicleError, type ProjectManifest } from "./protocol-client.ts";
 import { schema } from "./schema.ts";
+import { parseToml, TomlSyntaxError, tomlText } from "./toml.ts";
 
 /** The Project Manifest's file name in the Project root. */
-export const projectManifestFile = "icicle.json";
+export const projectManifestFile = "project.iproject";
+
+/** The hint for a directory without a Project Manifest. */
+export const noProjectManifestHint =
+  "A Project with icicle.json is converted by `icicle migrate <dir>`.";
 
 /** A path relative to the Project root that stays inside it. */
 const inside = () =>
@@ -29,7 +34,7 @@ const manifestSchema = schema.object({
   ),
 });
 
-/** Checks parsed `icicle.json`; fails with `icicle.invalid_input` at the first bad field. */
+/** Checks a parsed Project Manifest; fails with `icicle.invalid_input` at the first bad field. */
 export function parseProjectManifest(json: unknown): ProjectManifest {
   const mismatch = manifestSchema.check(json, "");
   if (mismatch) {
@@ -39,3 +44,19 @@ export function parseProjectManifest(json: unknown): ProjectManifest {
   }
   return json as ProjectManifest;
 }
+
+/** The Project Manifest in `text`; fails with `icicle.invalid_input` when it is not TOML or not valid. */
+export function projectManifestOf(text: string): ProjectManifest {
+  let json: unknown;
+  try {
+    json = parseToml(text);
+  } catch (e) {
+    if (!(e instanceof TomlSyntaxError)) throw e;
+    throw new IcicleError("icicle.invalid_input", `Invalid Project Manifest: ${e.message}`);
+  }
+  return parseProjectManifest(json);
+}
+
+/** The canonical TOML text of a Project Manifest. */
+export const projectText = (manifest: ProjectManifest): string =>
+  tomlText(manifest as unknown as JsonObject, manifestSchema.json);
