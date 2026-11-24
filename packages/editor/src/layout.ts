@@ -1,9 +1,10 @@
 /**
- * The Layout file, `.icicle/editor/layout.json` in the Project: how the Dock's panels were arranged
- * when the Editor last saved it, kept on this machine.
+ * The Layout file, `.icicle/editor/layout.toml` in the Project: how the Dock's panels, popout
+ * windows among them, were arranged when the Editor last saved it, kept on this machine.
  */
 import type { JSX } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
+import { parse, stringify } from "smol-toml";
 import { type ConsolePrefs, defaultConsolePrefs } from "./console-log.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
@@ -125,11 +126,24 @@ export function editorPanels(
   ];
 }
 
+/** A Layout the Editor comes with, which the user's own named Layouts never replace. */
+export interface LayoutPreset {
+  readonly id: string;
+  readonly title: (msg: Messages) => string;
+  /** Which panels it opens, each at its `home`, as the default Layout does. */
+  readonly open: (panel: PanelDef) => boolean;
+}
+
+/** The first is the default Layout. */
+export const layoutPresets: readonly LayoutPreset[] = [
+  { id: "default", title: (msg) => msg.dock.presetDefault, open: (p) => p.defaultOpen },
+];
+
 /**
  * The file's format; a version that differs makes the Editor show the default Layout. It goes up
  * when a panel is removed or renamed or dockview changes what it serializes, not for a new panel.
  */
-export const LAYOUT_VERSION = 1;
+export const LAYOUT_VERSION = 2;
 
 /** How many cells the viewport panel is split into. */
 export type Split = 1 | 2 | 4;
@@ -225,28 +239,28 @@ export function serializeLayout(
   console: ConsolePrefs = defaultConsolePrefs,
 ): string {
   const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport, console };
-  return JSON.stringify(file, null, 2);
+  return stringify(file);
 }
 
 /**
- * The Layout in `text`, or none where it cannot be restored as written: not JSON, another version,
- * a panel the Editor does not have, or no viewport. Groups popped out into windows are left out.
+ * The Layout in `text`, or none where it cannot be restored as written: not TOML, another version,
+ * a panel the Editor does not have, or no viewport.
  */
 export function parseLayout(text: string, panelIds: readonly string[]): LayoutFile | undefined {
-  let file: Partial<LayoutFile> | null;
+  let file: Partial<LayoutFile>;
   try {
-    file = JSON.parse(text);
+    file = parse(text) as Partial<LayoutFile>;
   } catch {
     return undefined;
   }
-  if (file?.version !== LAYOUT_VERSION || !Array.isArray(file.panels)) return undefined;
+  if (file.version !== LAYOUT_VERSION || !Array.isArray(file.panels)) return undefined;
   const panels = file.dock?.panels;
   if (typeof panels !== "object" || panels === null || !("viewport" in panels)) return undefined;
   const known = Object.entries(panels).every(
     ([id, panel]) => panelIds.includes(id) && panel.contentComponent === id,
   );
   if (!known) return undefined;
-  const { popoutGroups: _, ...dock } = file.dock as SerializedDockview;
+  const dock = file.dock as SerializedDockview;
   const viewport = parseViewportLayout(file.viewport);
   const console = parseConsolePrefs(file.console);
   return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport, console };

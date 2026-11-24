@@ -347,8 +347,24 @@ Editor 中可停靠的一块界面，有固定的 Panel Id，同时只有一个�
 _Avoid_: Window, Tool window, Pane
 
 **Layout**:
-Panel 在 Dock 中的排列，按 Project 存在本机。
+Panel 在 Dock 和 Popout 中的排列；当前的按 Project 存在本机，命名的存在用户级。
 _Avoid_: Workspace, Perspective
+
+**Named Layout**:
+以名字保存、在任何 Project 里都能应用的 Layout；内置的叫预设，随 Editor 版本提供，用户的存在用户配置目录。
+_Avoid_: Saved workspace, Layout preset（预设只指内置的那些）
+
+**Popout**:
+从 Dock 弹出、放在独立 OS 窗口里的 Panel 组；关闭窗口就回到 Dock。
+_Avoid_: Window（Window 是 App 的呈现目标）, Detached panel, Floating window（浮动是 Dock 内的状态）
+
+**Keymap**:
+Editor Command 到组合键的绑定：命令自带默认值，用户可以按命令整条替换。
+_Avoid_: Keybindings, Shortcuts config, Hotkeys
+
+**User Preferences**:
+跟着用户、不属于任何 Project 的 Editor 设置：主题、语言、Keymap、Named Layout。
+_Avoid_: Editor settings（容易和 Project 的设置混淆）, Config
 
 **Viewport**:
 Editor 视口 Panel 里的一格，显示 Edit App 的一个 Window，有自己的编辑器相机、相机预设和 View Mode；视口命令作用于焦点格。
