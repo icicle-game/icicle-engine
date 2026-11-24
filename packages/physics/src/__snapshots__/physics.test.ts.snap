@@ -25,6 +25,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "properties": {
         "density": {
           "default": 1000,
+          "minimum": 0,
           "type": "number",
         },
         "flags": {
@@ -35,7 +36,14 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "friction": {
           "default": 0.20000000298023224,
+          "minimum": 0,
           "type": "number",
+          "x-icicle": {
+            "slider": {
+              "max": 1,
+              "min": 0,
+            },
+          },
         },
         "halfExtents": {
           "default": [
@@ -44,6 +52,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
             0.5,
           ],
           "items": {
+            "minimum": 0,
             "type": "number",
           },
           "maxItems": 3,
@@ -52,6 +61,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "halfHeight": {
           "default": 0.5,
+          "minimum": 0,
           "type": "number",
         },
         "layers": {
@@ -68,11 +78,20 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "radius": {
           "default": 0.5,
+          "minimum": 0,
           "type": "number",
         },
         "restitution": {
           "default": 0,
+          "maximum": 1,
+          "minimum": 0,
           "type": "number",
+          "x-icicle": {
+            "slider": {
+              "max": 1,
+              "min": 0,
+            },
+          },
         },
         "shape": {
           "default": "box",
@@ -120,6 +139,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "properties": {
         "density": {
           "default": 1000,
+          "minimum": 0,
           "type": "number",
         },
         "flags": {
@@ -130,7 +150,14 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "friction": {
           "default": 0.20000000298023224,
+          "minimum": 0,
           "type": "number",
+          "x-icicle": {
+            "slider": {
+              "max": 1,
+              "min": 0,
+            },
+          },
         },
         "halfExtents": {
           "default": [
@@ -138,6 +165,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
             0.5,
           ],
           "items": {
+            "minimum": 0,
             "type": "number",
           },
           "maxItems": 2,
@@ -146,6 +174,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "halfHeight": {
           "default": 0.5,
+          "minimum": 0,
           "type": "number",
         },
         "layers": {
@@ -162,11 +191,20 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "radius": {
           "default": 0.5,
+          "minimum": 0,
           "type": "number",
         },
         "restitution": {
           "default": 0,
+          "maximum": 1,
+          "minimum": 0,
           "type": "number",
+          "x-icicle": {
+            "slider": {
+              "max": 1,
+              "min": 0,
+            },
+          },
         },
         "shape": {
           "default": "circle",
@@ -602,6 +640,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "properties": {
         "angularDamping": {
           "default": 0.05000000074505806,
+          "minimum": 0,
           "type": "number",
         },
         "flags": {
@@ -624,10 +663,12 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "linearDamping": {
           "default": 0.05000000074505806,
+          "minimum": 0,
           "type": "number",
         },
         "mass": {
           "default": 0,
+          "minimum": 0,
           "type": "number",
         },
       },
@@ -665,6 +706,7 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
       "properties": {
         "angularDamping": {
           "default": 0.05000000074505806,
+          "minimum": 0,
           "type": "number",
         },
         "flags": {
@@ -687,10 +729,12 @@ exports[`the contract's schemas and layouts stay as published 1`] = `
         },
         "linearDamping": {
           "default": 0.05000000074505806,
+          "minimum": 0,
           "type": "number",
         },
         "mass": {
           "default": 0,
+          "minimum": 0,
           "type": "number",
         },
       },

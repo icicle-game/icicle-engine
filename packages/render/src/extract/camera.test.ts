@@ -2,6 +2,7 @@ import {
   createApp,
   createInspectionClient,
   InspectionPlugin,
+  jsonSchema,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
@@ -17,6 +18,12 @@ import {
   type Projection,
   projectionMatrix,
 } from "./camera.ts";
+
+test("a Camera's clear color is a linear, premultiplied RGBA color", () => {
+  expect(jsonSchema(Camera).properties).toMatchObject({
+    clearColor: { "x-icicle": { color: { space: "linear", premultiplied: true } } },
+  });
+});
 
 /** Normalized device coordinates of a view-space point under a column-major 4x4 matrix. */
 function ndc(m: readonly number[], [x, y, z]: readonly number[]): number[] {

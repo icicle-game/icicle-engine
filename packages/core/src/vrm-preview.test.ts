@@ -2,10 +2,16 @@ import { expect, test } from "vitest";
 import { type AnimationClipData, encodeAnimationClip, targetId } from "./animation.ts";
 import { type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
+import type { Entity, Tuple } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
-import { createInspectionClient, type ExpressionState } from "./protocol-client.ts";
-import { VrmPlugin } from "./vrm.ts";
+import {
+  createInspectionClient,
+  type ExpressionState,
+  type IcicleError,
+} from "./protocol-client.ts";
+import { sceneIds } from "./scene.ts";
+import { Expressions, VrmPlugin } from "./vrm.ts";
 
 const FACE = targetId("Face");
 
@@ -325,9 +331,18 @@ test("vrm.expression_state reads 0 inputs in Edit Mode without an Expression lay
 
 test("in Play Mode vrm.expression_state reads icicle.vrm.Expressions after the Step, with the look weights an expression Look At wrote", async () => {
   const { app, client } = await faces("play");
-  await client.call("world.mutate_components", {
-    entity: "a",
-    components: { "icicle.vrm.Expressions": { weights: weights({ 0: 2, 10: 1 }) } },
+  const over = { "icicle.vrm.Expressions": { weights: weights({ 0: 2, 10: 1 }) } };
+  expect(
+    await client
+      .call("world.mutate_components", { entity: "a", components: over })
+      .catch((e: IcicleError) => e),
+  ).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.icicle.vrm.Expressions.weights[0]",
+  });
+  // A System may still write a weight above 1, which the Step clamps.
+  app.world.insert(sceneIds(app.world).get("a") as Entity, Expressions, {
+    weights: weights({ 0: 2, 10: 1 }) as Tuple<number, 128>,
   });
   await client.call("world.insert_components", {
     entity: "a",

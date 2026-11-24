@@ -339,7 +339,7 @@ test("a method that throws answers with its IcicleError, or icicle.method_failed
   });
 });
 
-test("registry.schema gives the JSON Schema of each Component, Resource and Message with defaults", async () => {
+test("registry.schema gives the JSON Schema of each Component, Resource and Message with defaults, and the Plugin that registered each Component", async () => {
   const Health = component("game.Health", 2, { hp: f32, mood: enumOf("calm", "angry") });
   const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
   const Hit = message("game.Hit", { damage: u32 });
@@ -370,12 +370,15 @@ test("registry.schema gives the JSON Schema of each Component, Resource and Mess
       derived: false,
       tag: false,
       requires: ["game.Health"],
+      plugin: "game.kinds",
     },
   });
   expect(components["game.Health"]).toMatchObject({
     properties: { mood: { enum: ["calm", "angry"], default: "calm" } },
   });
-  expect(components["icicle.SceneId"]).toMatchObject({ "x-icicle": { object: true } });
+  expect(components["icicle.SceneId"]).toMatchObject({
+    "x-icicle": { object: true, plugin: "icicle.app" },
+  });
   expect(resources["icicle.Rng"]).toMatchObject({
     properties: { state: { type: "integer", default: 0 } },
     "x-icicle": { version: 1, object: false, state: true },

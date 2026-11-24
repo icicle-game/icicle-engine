@@ -647,12 +647,28 @@ export function decodeFields(
           (v as number) >= (json.minimum as number) &&
           (v as number) <= (json.maximum as number)
         : typeof v === "number";
-    if (ok) return v;
-    return json.type === "integer"
-      ? fail(at, "must be an integer in range", {
-          hint: `It is an integer from ${json.minimum} to ${json.maximum}.`,
-        })
-      : fail(at, "must be a number");
+    if (!ok) {
+      return json.type === "integer"
+        ? fail(at, "must be an integer in range", {
+            hint: `It is an integer from ${json.minimum} to ${json.maximum}.`,
+          })
+        : fail(at, "must be a number");
+    }
+    const min = json.minimum as number | undefined;
+    const max = json.maximum as number | undefined;
+    if (
+      (min === undefined || (v as number) >= min) &&
+      (max === undefined || (v as number) <= max)
+    ) {
+      return v;
+    }
+    const range =
+      min === undefined ? `at most ${max}` : max === undefined ? `at least ${min}` : undefined;
+    return range
+      ? fail(at, `must be ${range}`, { hint: `It is a number of ${range}.` })
+      : fail(at, `must be a number from ${min} to ${max}`, {
+          hint: `It is a number from ${min} to ${max}.`,
+        });
   };
   const leaves = (f: Field<unknown>, v: unknown, at: string): unknown => {
     const { of } = f;
