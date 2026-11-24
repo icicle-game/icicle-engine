@@ -126,6 +126,8 @@ export interface InspectionMethods {
   "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
   "world.mutate_components": { params: OpParams<"mutate">; result: AppliedOne };
   "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
+  /** The copy of the Entity, which heads a copy of its subtree. */
+  "world.duplicate": { params: { entity: EntityRef }; result: AppliedOne };
   "world.insert_resources": {
     params: { resources: ComponentValues };
     result: Omit<Applied, "results">;

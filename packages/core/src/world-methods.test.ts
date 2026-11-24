@@ -29,12 +29,13 @@ const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
 const Target = component("game.Target", 1, { of: entity });
 const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
 const Label = component("game.Label", 1, { text: fixedString(8) });
+const Seen = component("game.Seen", 1, { n: u32 }, { derived: true });
 
 function connect() {
   const game = definePlugin({
     name: "game",
     build(app) {
-      for (const c of [Health, Mood, Target, Body, Label]) app.add(ComponentKind, c);
+      for (const c of [Health, Mood, Target, Body, Label, Seen]) app.add(ComponentKind, c);
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -478,6 +479,105 @@ test("asset fields travel as reference strings, which load the Asset", async () 
     kind: "icicle.invalid_params",
     path: "components.game.Label.text",
   });
+});
+
+test("world.duplicate copies the subtree beside it, Entity fields within it pointing into the copy, with fresh Scene Ids", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "level", components: {} },
+      { op: "spawn", sceneId: "crate-2", components: {} },
+      {
+        op: "spawn",
+        sceneId: "crate-1",
+        components: {
+          "icicle.ChildOf": { parent: "level" },
+          "game.Health": { hp: 2 },
+          "game.Seen": { n: 7 },
+        },
+      },
+      {
+        op: "spawn",
+        sceneId: "lid.001",
+        components: { "icicle.ChildOf": { parent: "~2" }, "game.Target": { of: "~2" } },
+      },
+      {
+        op: "spawn",
+        components: { "icicle.ChildOf": { parent: "~3" }, "game.Target": { of: "level" } },
+      },
+      // Points ahead, at an Entity spawned after it.
+      { op: "insert", entity: "crate-1", components: { "game.Target": { of: "lid.001" } } },
+    ],
+  });
+  const before = await client.call("world.hash");
+
+  const copy = await client.call("world.duplicate", { entity: "crate-1" });
+  expect(copy.sceneId).toBe("crate-3");
+  const read = async (entity: string | number) =>
+    (await client.call("world.get_components", { entity })).components;
+  const level = (await client.call("world.get_components", { entity: "level" })).entity;
+  const lid = (await client.call("world.get_components", { entity: "lid.001-1" })).entity;
+  expect(await read("crate-3")).toEqual({
+    "icicle.ChildOf": { parent: level },
+    "game.Health": { hp: 2, max: 0 },
+    "game.Target": { of: lid },
+    "icicle.SceneId": "crate-3",
+  });
+  expect(await read("lid.001-1")).toMatchObject({
+    "icicle.ChildOf": { parent: copy.entity },
+    "game.Target": { of: copy.entity },
+  });
+  const bolts = await client.call("world.query", {
+    with: ["icicle.ChildOf"],
+    without: ["icicle.SceneId"],
+  });
+  expect(bolts.entities.map((e) => e.components["icicle.ChildOf"])).toContainEqual({ parent: lid });
+
+  await client.call("world.apply", { ops: copy.inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("world.duplicate of a Scene Instance copies only the instance, which spawns its own subtree", async () => {
+  const scene = {
+    format: "icicle.scene@1",
+    components: { "game.Health": 1 },
+    entities: [{ id: "Crate", components: { "game.Health": { hp: 5 } } }],
+  };
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, Health);
+      app.add(
+        AssetSourceKind,
+        memoryAssetSource("game.files", { "crate.scene.json": JSON.stringify(scene) }),
+      );
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.spawn_entity", {
+    sceneId: "box",
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+  });
+  await app.assets.settled();
+  app.step(0);
+
+  const copy = await client.call("world.duplicate", { entity: "box" });
+  expect(copy.inverse).toEqual([
+    {
+      op: "despawn",
+      entity: "box-1",
+      expect: {
+        "icicle.SceneId": "box-1",
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" },
+      },
+    },
+  ]);
+  await app.assets.settled();
+  app.step(0);
+  const crates = await client.call("world.query", { with: ["game.Health"] });
+  expect(crates.entities.map((e) => e.sceneId).sort()).toEqual(["box-1/Crate", "box/Crate"]);
 });
 
 test("undoing a despawn of a Scene Instance respawns only the instance, which spawns its subtree again", async () => {
