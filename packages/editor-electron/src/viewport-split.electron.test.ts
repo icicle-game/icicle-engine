@@ -19,6 +19,8 @@ let base: string;
 let editor: ElectronApplication;
 let page: Page;
 let ui: EditorUi;
+/** The triangle's Entity that a click in the second cell selects. */
+let body: number;
 
 /** POSTs one JSON-RPC call to the Relay, as an agent would. */
 async function call(path: string, method: string, params: object = {}): Promise<unknown> {
@@ -120,11 +122,50 @@ const translation = async (entity: number) =>
     }
   ).components["icicle.Transform"].translation;
 const nextFrame = () => page.evaluate(() => new Promise(requestAnimationFrame));
+const cellLabel = (camera: string) =>
+  enUS.viewport.cellLabel({ camera, mode: enUS.commands.viewModeLit });
 
-test("Two Viewports shows the main Window and a second one side by side, each presenting", async () => {
+/** Drags the x handle of the Gizmo on `entity` in cell `i`, as `view` shows it, along x. */
+async function dragAlongX(i: number, view: View, entity: number): Promise<void> {
+  const global = (
+    (await editCall("world.get_components", { entity })) as {
+      components: { "icicle.GlobalTransform": { matrix: number[] } };
+    }
+  ).components["icicle.GlobalTransform"].matrix;
+  const at = [3, 7, 11].map((i) => global[i] as number);
+  const origin = land(view, at);
+  const along = land(view, [(at[0] as number) + 1, at[1] as number, at[2] as number]);
+  const unit = [0, 1].map((i) => (along[i] as number) - (origin[i] as number));
+  const length = Math.hypot(unit[0] as number, unit[1] as number);
+  const step = (pixels: number) =>
+    [0, 1].map((i) => (origin[i] as number) + ((unit[i] as number) / length) * pixels);
+  const [fromX, fromY] = await onPage(i, view, step(40));
+  const [toX, toY] = await onPage(i, view, step(140));
+  await page.mouse.move(fromX, fromY);
+  await page.mouse.down();
+  for (let frame = 1; frame <= 10; frame++) {
+    await page.mouse.move(
+      fromX + ((toX - fromX) * frame) / 10,
+      fromY + ((toY - fromY) * frame) / 10,
+    );
+    await nextFrame();
+  }
+  await page.mouse.up();
+}
+
+test("Two Viewports shows the main Window and a second one side by side, each presenting, the second labelled with its camera preset", async () => {
   await ui.viewportLayout(enUS.commands.viewSplit2);
   await expect.poll(enabled).toEqual(["main", "viewport-2"]);
   expect((await viewInfo()).windows.every((w) => w.presented)).toBe(true);
+  // The second cell starts on Top, which sees the triangle at the origin edge on; Front faces it.
+  await expect(ui.viewportCellLabel(1).textContent()).resolves.toBe(
+    cellLabel(enUS.commands.viewCameraTop),
+  );
+  await ui.viewportCell(1).focus();
+  await page.keyboard.press("1");
+  await expect
+    .poll(() => ui.viewportCellLabel(1).textContent())
+    .toBe(cellLabel(enUS.commands.viewCameraFront));
   const [left, right] = [
     await ui.viewportCell(0).boundingBox(),
     await ui.viewportCell(1).boundingBox(),
@@ -173,32 +214,10 @@ test("a click in the second cell picks what it shows there, and dragging that ce
   const { pixel, entity } = await triangleInSecondCell(view);
   await page.mouse.click(...(await onPage(1, view, pixel)));
   await expect.poll(ui.selection).toBe("Body");
+  body = entity;
 
   const start = await translation(entity);
-  const global = (
-    (await editCall("world.get_components", { entity })) as {
-      components: { "icicle.GlobalTransform": { matrix: number[] } };
-    }
-  ).components["icicle.GlobalTransform"].matrix;
-  const at = [3, 7, 11].map((i) => global[i] as number);
-  const origin = land(view, at);
-  const along = land(view, [(at[0] as number) + 1, at[1] as number, at[2] as number]);
-  const unit = [0, 1].map((i) => (along[i] as number) - (origin[i] as number));
-  const length = Math.hypot(unit[0] as number, unit[1] as number);
-  const step = (pixels: number) =>
-    [0, 1].map((i) => (origin[i] as number) + ((unit[i] as number) / length) * pixels);
-  const [fromX, fromY] = await onPage(1, view, step(40));
-  const [toX, toY] = await onPage(1, view, step(140));
-  await page.mouse.move(fromX, fromY);
-  await page.mouse.down();
-  for (let frame = 1; frame <= 10; frame++) {
-    await page.mouse.move(
-      fromX + ((toX - fromX) * frame) / 10,
-      fromY + ((toY - fromY) * frame) / 10,
-    );
-    await nextFrame();
-  }
-  await page.mouse.up();
+  await dragAlongX(1, view, entity);
   await expect
     .poll(async () => (await translation(entity))[0])
     .toBeGreaterThan((start[0] as number) + 0.01);
@@ -215,10 +234,54 @@ test("F with the focus in the second cell moves that cell's camera alone", async
   expect((await viewOf("main")).view).toEqual(mainView);
 });
 
+test("7 turns the focused cell's camera straight down, orthographic; there the x handle moves along x alone, the right button pans without turning, and 5 goes back to perspective", async () => {
+  const projectionKind = async () => (await viewOf("main")).projection[15];
+  await ui.viewportCell(0).focus();
+  await page.keyboard.press("5");
+  await expect.poll(projectionKind).toBe(0);
+  await page.keyboard.press("7");
+  await expect.poll(projectionKind).toBe(1);
+  // The view matrix's third row is the camera's back, which looks down -Y.
+  expect((await viewOf("main")).view[6]).toBeCloseTo(1, 6);
+  const top = (await viewOf("main")).view;
+  await page.keyboard.press("f");
+  await expect.poll(async () => (await viewOf("main")).view).not.toEqual(top);
+
+  const start = await translation(body);
+  await dragAlongX(0, await viewOf("main"), body);
+  await expect
+    .poll(async () => (await translation(body))[0])
+    .toBeGreaterThan((start[0] as number) + 0.01);
+  const [, y, z] = await translation(body);
+  expect([y, z]).toEqual(start.slice(1));
+
+  const before = (await viewOf("main")).view;
+  const box = await ui.viewportCell(0).boundingBox();
+  const [cx, cy] = [(box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2];
+  await page.mouse.move(cx, cy);
+  await page.mouse.down({ button: "right" });
+  for (let frame = 1; frame <= 10; frame++) {
+    await page.mouse.move(cx + 6 * frame, cy + 3 * frame);
+    await nextFrame();
+  }
+  await page.mouse.up({ button: "right" });
+  await expect.poll(async () => (await viewOf("main")).view).not.toEqual(before);
+  const after = (await viewOf("main")).view;
+  for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) {
+    expect(after[i]).toBeCloseTo(before[i] as number, 6);
+  }
+
+  await page.keyboard.press("5");
+  await expect.poll(projectionKind).toBe(0);
+});
+
 test("Four Viewports renders four Windows; One Viewport then shows the focused cell alone and disables the rest; Two focuses the first cell", async () => {
   await ui.viewportLayout(enUS.commands.viewSplit4);
   const all = ["main", "viewport-2", "viewport-3", "viewport-4"];
   await expect.poll(enabled).toEqual(all);
+  // The fourth cell starts on Right, which sees the triangle edge on, as Top does.
+  await ui.viewportCell(3).focus();
+  await page.keyboard.press("1");
   for (const window of all) await expect.poll(() => likelyBlank(window)).toBe(false);
 
   await ui.viewportCell(2).focus();
@@ -259,12 +322,15 @@ test("Play shows the Play App's one canvas over the whole viewport, with the Lay
   await expect.poll(enabled).toEqual(["main", "viewport-2"]);
 });
 
-test("the split is kept with the Layout and comes back on reload", async () => {
+test("the split and the cells' camera presets are kept with the Layout and come back on reload", async () => {
   await expect
     .poll(async () => JSON.parse(await readFile(layoutFile, "utf8").catch(() => "{}")).viewport)
-    .toEqual({ split: 2, focused: 0 });
+    .toEqual({ split: 2, focused: 0, presets: ["perspective", "front", "front", "front"] });
   await page.reload();
   await expect.poll(enabled, { timeout: 60_000 }).toEqual(["main", "viewport-2"]);
+  await expect
+    .poll(() => ui.viewportCellLabel(1).textContent())
+    .toBe(cellLabel(enUS.commands.viewCameraFront));
   expect(
     await page
       .locator(`[aria-label="${enUS.viewport.layoutButton({ layout: enUS.commands.viewSplit2 })}"]`)

@@ -6,7 +6,15 @@
 import "./viewport-chrome.css";
 import type { JSX } from "@solidjs/web";
 import { createSignal, Match, Show, Switch } from "solid-js";
-import { type CommandId, layoutMenu, type MenuItemId, viewModeMenu } from "./editor-commands.ts";
+import { presets } from "./editor-camera.ts";
+import {
+  type CommandId,
+  cameraMenu,
+  layoutMenu,
+  type MenuItemId,
+  presetTitles,
+  viewModeMenu,
+} from "./editor-commands.ts";
 import { fmt, m } from "./i18n/i18n.ts";
 import { splits } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
@@ -254,6 +262,23 @@ function LayoutMenu(props: { ui: CommandUi }): JSX.Element {
   );
 }
 
+/** A button showing the focused cell's camera preset, which opens a menu below it to pick another. */
+function CameraMenu(props: { ui: CommandUi }): JSX.Element {
+  const preset = () =>
+    presets.find((p) => props.ui.commands.get(`view.camera.${p}`).checked?.()) ?? "perspective";
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={cameraMenu}
+      first="view.camera.perspective"
+      menuLabel={m().viewport.camera}
+      label={m().viewport.cameraButton({ camera: presetTitles[preset()](m()) })}
+    >
+      {presetTitles[preset()](m())}
+    </HeaderMenu>
+  );
+}
+
 /** A button showing the View Mode, which opens a menu below it to pick another. */
 function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
   const mode = () =>
@@ -285,6 +310,7 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
         <Crosshair />
       </CommandButton>
       <LayoutMenu ui={props.ui} />
+      <CameraMenu ui={props.ui} />
       <ViewModeMenu ui={props.ui} />
       <CommandButton ui={props.ui} id="view.stats">
         <Gauge />

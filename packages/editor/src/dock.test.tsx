@@ -173,6 +173,22 @@ test("the viewport has no close button and no Close in its tab's menu; other pan
   expect(menu("inspector")).toEqual(["Close", "Maximize", "Float"]);
 });
 
+test("Float floats a panel at the size its group had, so its header's actions still fit beside its tab", async () => {
+  const { dock, host } = await setUp();
+  const tab = panel(dock, "viewport").view.tab.element;
+  tab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const float = [...host.ownerDocument.querySelectorAll<HTMLElement>(".dv-context-menu-item")].find(
+    (item) => item.textContent === "Float",
+  );
+  float?.click();
+  flush();
+  const group = panel(dock, "viewport").group;
+  expect(group.api.location.type).toBe("floating");
+  // happy-dom lays out no floating group: its box says the size it was given.
+  const box = group.element.closest<HTMLElement>(".dv-resize-container");
+  expect([box?.style.width, box?.style.height]).toEqual(["720px", "580px"]);
+});
+
 test("a group's header holds its active panel's actions; the viewport's tab says which panel it is", async () => {
   const { dock } = await setUp();
   const header = () => panel(dock, "viewport").group.element;
@@ -351,16 +367,16 @@ test("the Console opens among the assets' tabs, or under the viewport with the a
 test("the viewport's split comes back with the saved layout, and a new split is saved once it has stayed put", async () => {
   vi.useFakeTimers();
   const first = await setUp();
-  first.viewport.set({ split: 4, focused: 3 });
+  first.viewport.set({ ...defaultViewportLayout, split: 4, focused: 3 });
   flush();
   await vi.advanceTimersByTimeAsync(300);
   expect(first.saves).toEqual([]);
   await vi.advanceTimersByTimeAsync(300);
   const saved = first.saves.at(-1) as string;
-  expect(JSON.parse(saved).viewport).toEqual({ split: 4, focused: 3 });
+  expect(JSON.parse(saved).viewport).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
 
   const { viewport, saves } = await setUp({ saved });
-  expect(viewport.get()).toEqual({ split: 4, focused: 3 });
+  expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
   await vi.advanceTimersByTimeAsync(1000);
   expect(saves).toEqual([]);
 });

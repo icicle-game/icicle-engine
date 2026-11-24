@@ -183,7 +183,7 @@ test("each command's title is the message keyed by its id in camelCase, and each
   expect(commands.get("scene.saveAs").title(enUS)).toBe("Save Scene As…");
 });
 
-test("each command id has its command, one per panel shows it, one per View Mode and per split sets it, and an id with none does not compile", async () => {
+test("each command id has its command, one per panel shows it, one per View Mode, split and camera preset sets it, and an id with none does not compile", async () => {
   const { commands } = await setUp();
   expect(commands.list.map((c) => c.id).sort()).toEqual(
     [
@@ -204,6 +204,10 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.split.1",
       "view.split.2",
       "view.split.4",
+      "view.camera.perspective",
+      "view.camera.top",
+      "view.camera.front",
+      "view.camera.right",
     ].sort(),
   );
   // @ts-expect-error: no command has this id.

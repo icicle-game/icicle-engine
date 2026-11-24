@@ -278,11 +278,11 @@ test("the viewport header's View Mode menu, before the statistics, shows the mod
   );
 });
 
-test("the viewport header's Layout menu, before the View Mode's, shows the split and sets another, in Edit alone", () => {
+test("the viewport header's Layout menu, before the Camera's, shows the split and sets another, in Edit alone", () => {
   const { container, layout, setApps } = header([hostApp("edit")]);
   const button = screen.getByRole("button", { name: "Viewport Layout: One Viewport" });
   const buttons = [...container.querySelectorAll("button")];
-  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 3);
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 4);
   expect(button.getAttribute("aria-haspopup")).toBe("menu");
 
   fireEvent.click(button);
@@ -294,10 +294,10 @@ test("the viewport header's Layout menu, before the View Mode's, shows the split
     ["Two Viewports", "false"],
     ["Four Viewports", "false"],
   ]);
-  layout.set({ split: 4, focused: 3 });
+  layout.set({ ...defaultViewportLayout, split: 4, focused: 3 });
   fireEvent.click(screen.getByRole("menuitemradio", { name: "Two Viewports" }));
   flush();
-  expect(layout.get()).toEqual({ split: 2, focused: 0 });
+  expect(layout.get()).toEqual({ ...defaultViewportLayout, split: 2, focused: 0 });
   expect(button.getAttribute("aria-label")).toBe("Viewport Layout: Two Viewports");
 
   setApps([hostApp("edit"), hostApp("play")]);
@@ -306,6 +306,72 @@ test("the viewport header's Layout menu, before the View Mode's, shows the split
   fireEvent.click(button);
   flush();
   expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("the viewport header's Camera menu, between the Layout's and the View Mode's, shows the focused cell's preset and sets it, in Edit alone", () => {
+  const { container, layout, setApps } = header([hostApp("edit")]);
+  const button = screen.getByRole("button", { name: "Camera: Perspective" });
+  const buttons = [...container.querySelectorAll("button")];
+  expect(buttons.indexOf(button as HTMLButtonElement)).toBe(buttons.length - 3);
+  expect(button.textContent).toBe("Perspective");
+
+  layout.set({ ...defaultViewportLayout, split: 4, focused: 2 });
+  flush();
+  expect(button.getAttribute("aria-label")).toBe("Camera: Front");
+  fireEvent.click(button);
+  flush();
+  screen.getByRole("menu", { name: "Camera" });
+  const items = screen.getAllByRole("menuitemradio");
+  expect(
+    items.map((i) => [
+      i.getAttribute("aria-label"),
+      i.getAttribute("aria-checked"),
+      i.getAttribute("aria-keyshortcuts"),
+    ]),
+  ).toEqual([
+    ["Perspective", "false", "5"],
+    ["Top", "false", "7"],
+    ["Front", "true", "1"],
+    ["Right", "false", "3"],
+  ]);
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "Top" }));
+  flush();
+  expect(layout.get().presets).toEqual(["perspective", "top", "top", "right"]);
+  expect(button.getAttribute("aria-label")).toBe("Camera: Top");
+
+  setApps([hostApp("edit"), hostApp("play")]);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.title).toBe("Camera: Top — Available in Edit mode");
+});
+
+test("5, 7, 1 and 3 set the focused cell's camera preset with the focus in the viewport, in Edit alone", () => {
+  const { commands, layout, setApps } = header([hostApp("edit")]);
+  const panel = document.createElement("div");
+  panel.dataset.panel = "viewport";
+  const canvas = panel.appendChild(document.createElement("canvas"));
+  canvas.tabIndex = 0;
+  document.body.append(panel);
+  const shown = () => (commands.get("view.mode.lit").enabled?.() ? "edit" : "play");
+  const detach = attachKeymap(document, commands, false, shown);
+  onTestFinished(() => {
+    detach();
+    panel.remove();
+  });
+  const press = (target: HTMLElement, digit: number) =>
+    fireEvent.keyDown(target, { key: String(digit), code: `Digit${digit}` });
+  const preset = () => layout.get().presets[layout.get().focused];
+
+  press(document.body, 7);
+  expect(preset()).toBe("perspective");
+  press(canvas, 7);
+  expect(preset()).toBe("top");
+  press(canvas, 3);
+  expect(preset()).toBe("right");
+  press(canvas, 5);
+  expect(preset()).toBe("perspective");
+  setApps([hostApp("edit"), hostApp("play")]);
+  press(canvas, 1);
+  expect(preset()).toBe("perspective");
 });
 
 test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit alone, which the menu's button says", () => {

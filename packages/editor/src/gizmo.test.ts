@@ -57,11 +57,14 @@ test("the handles are 80 pixels long on screen however far the Gizmo is", () => 
   ]);
 });
 
+/** Off to the side, where no handle points at the perspective View's eye. */
+const aside = [3, 3, 0];
+
 test("the Gizmo draws each handle as a line from its origin, red x, green y, blue z, over the scene", () => {
-  const gizmo = translateGizmo(perspectiveView, [0, 0, 0]);
+  const gizmo = translateGizmo(perspectiveView, aside);
   const shapes = gizmoShapes(gizmo);
   expect(shapes.map((s) => s.kind === "polyline" && s.points)).toEqual(
-    gizmo.ends.map((end) => [[0, 0, 0], end]),
+    gizmo.ends.map((end) => [aside, end]),
   );
   expect(shapes.map((s) => s.depthTest)).toEqual([false, false, false]);
   const [x, y, z] = shapes.map(({ color: [r, g, b] }) => [r, g, b] as number[]);
@@ -71,7 +74,7 @@ test("the Gizmo draws each handle as a line from its origin, red x, green y, blu
 });
 
 test("the Gizmo's handles are the axis colors the inspector's fields use, opaque", () => {
-  const shapes = gizmoShapes(translateGizmo(perspectiveView, [0, 0, 0]));
+  const shapes = gizmoShapes(translateGizmo(perspectiveView, aside));
   expect(shapes.map((s) => s.color.map((c) => Math.round(c * 255)))).toEqual([
     [0xff, 0x5a, 0x5f, 255],
     [0x7e, 0xd3, 0x21, 255],
@@ -87,6 +90,21 @@ test("a pixel within a few pixels of a handle hits that handle's axis; one away 
   expect(hitAxis(perspectiveView, gizmo, [260, 100])).toBe(-1);
   // Past the tip of the x handle.
   expect(hitAxis(perspectiveView, gizmo, [300, 150])).toBe(-1);
+});
+
+test("a handle pointing at the camera, under 8 pixels long on screen, is neither drawn nor grabbed", () => {
+  // Looking down -X, the x handle (last here) is a dot at the origin, (200, 150).
+  const gizmo = translateGizmo(
+    orthographicView,
+    [0, 0, 0],
+    [
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 0, 0],
+    ],
+  );
+  expect(gizmoShapes(gizmo).map((s) => s.points[1])).toEqual(gizmo.ends.slice(0, 2));
+  expect(hitAxis(orthographicView, gizmo, [200, 150])).toBe(1);
 });
 
 test("the point along an axis under a pixel is where the ray through that pixel passes nearest the axis", () => {

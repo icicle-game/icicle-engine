@@ -12,6 +12,10 @@ export const viewport = {
   dismiss: "Dismiss",
   layout: "Viewport Layout",
   layoutButton: (p: { layout: string }): string => `Viewport Layout: ${p.layout}`,
+  camera: "Camera",
+  cameraButton: (p: { camera: string }): string => `Camera: ${p.camera}`,
+  /** Over a cell of a split viewport: its camera preset and View Mode. */
+  cellLabel: (p: { camera: string; mode: string }): string => `${p.camera} · ${p.mode}`,
   viewMode: "View Mode",
   viewModeButton: (p: { mode: string }): string => `View Mode: ${p.mode}`,
   viewModeNormalsHint: "Vertex normals, without normal maps",

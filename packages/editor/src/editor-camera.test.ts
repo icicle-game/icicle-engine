@@ -1,10 +1,12 @@
 import { expect, test } from "vitest";
 import {
   cameraFromView,
+  defaultCamera,
   type EditorCamera,
   focus,
   orbit,
   pan,
+  presetCamera,
   viewOverride,
   zoom,
 } from "./editor-camera.ts";
@@ -89,11 +91,52 @@ test("panning moves the scene with the pointer: a pixel is a pixel's worth of me
   );
 });
 
-test("zooming scales the distance to the pivot, and an orthographic camera's height with it", () => {
+test("zooming scales a perspective camera's distance to the pivot, an orthographic camera's height alone", () => {
   expectClose(viewOverride(zoom(start, 0.5)).transform.translation, [0, 0, 0]);
   const ortho = viewOverride(zoom(cameraFromView(orthographicView), 2));
-  expectClose(ortho.transform.translation, [13, 0, 0]);
+  expectClose(ortho.transform.translation, [3, 0, 0]);
   expect(ortho.projection.height).toBeCloseTo(12, 6);
+});
+
+test("an orthographic preset looks along its axis at the pivot from 500 m, seeing as much as the perspective camera did", () => {
+  // The start camera's pivot is (0, 0, -5); 10 m away, its 45° field of view spans 20 * tan(22.5°).
+  const projection = {
+    kind: "orthographic",
+    height: 20 * Math.tan(Math.PI / 8),
+    near: 0.1,
+    far: 1000,
+  };
+  // Top: down -Y, with -Z up the screen.
+  expectClose(viewOverride(presetCamera(start, "top")), {
+    transform: { translation: [0, 500, -5], rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] },
+    projection,
+  });
+  // Front: from +Z down -Z.
+  expectClose(viewOverride(presetCamera(start, "front")), {
+    transform: { translation: [0, 0, 495], rotation: [0, 0, 0, 1] },
+    projection,
+  });
+  // Right: from +X down -X.
+  expectClose(viewOverride(presetCamera(start, "right")), {
+    transform: { translation: [500, 0, -5], rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2] },
+    projection,
+  });
+});
+
+test("one orthographic preset to another keeps the pivot and how much it sees", () => {
+  const top = zoom(pan(presetCamera(start, "top"), 30, 0, 300), 2);
+  const front = presetCamera(top, "front");
+  expectClose(front.pivot, top.pivot);
+  expect(front.projection.height).toBeCloseTo(top.projection.height as number, 6);
+  expectClose(presetCamera(top, "top"), top);
+});
+
+test("the perspective preset goes back to the perspective camera left, or else looks at the same pivot the default way", () => {
+  const top = presetCamera(start, "top");
+  expectClose(presetCamera(top, "perspective", start), start);
+  expectClose(presetCamera(start, "perspective"), start);
+  const moved = pan(top, 30, 0, 300);
+  expectClose(presetCamera(moved, "perspective"), { ...defaultCamera, pivot: moved.pivot });
 });
 
 test("focusing on a box looks at its center from where the whole box fits the view", () => {

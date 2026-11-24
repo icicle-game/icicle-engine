@@ -11,7 +11,9 @@ import {
   type EditorCamera,
   focus,
   orbit,
+  type Preset,
   pan,
+  presetCamera,
   type ViewInfo,
   viewOverride,
   zoom,
@@ -56,6 +58,8 @@ export interface ViewportControl {
   camera(): EditorCamera | undefined;
   /** The camera it looks through now: the editor camera, or else its View's. */
   looking(): EditorCamera | undefined;
+  /** The perspective camera the perspective preset goes back to, if it left one. */
+  perspective(): EditorCamera | undefined;
   focusSelection(): Promise<void>;
   /** Hears that the window is now `size` pixels. */
   resized(size: readonly number[]): void;
@@ -132,12 +136,15 @@ export function showSelection(session: Session): void {
  * Makes `canvas`, where the Edit App presents its Window `window`, a Viewport, through Inspection
  * Methods alone. A click picks the Selection, which carries the translate Gizmo; dragging a Gizmo
  * handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles run
- * along the world's axes or the Selection's own. The right button orbits the editor camera, the
- * middle button pans it, the wheel zooms it, and `focusSelection` points it at the Selection. With
- * no Camera rendering to the Window, the editor camera starts from `carried`, or else a default one.
- * The View the editor camera looks through renders in `viewMode`. On a new build of the App, set
- * it up again with its editor camera as `carried`, to send that camera and the rest of the Window's
- * render-side state to the new App.
+ * along the world's axes or the Selection's own. The right button orbits the editor camera, or
+ * pans an orthographic one, the middle button pans it, the wheel zooms it, and `focusSelection`
+ * points it at the Selection. The editor camera looks through `preset`, from `carried` where given,
+ * or else the Window's Camera or, with none, a default one; on the perspective preset it starts as
+ * `carried` is, and a change back to that preset goes back to the last perspective camera,
+ * `perspective` at first. The View the editor camera looks through
+ * renders in `viewMode`. On a new build of the App, set it up again with its editor camera as
+ * `carried` and its `perspective`, to send that camera and the rest of the Window's render-side
+ * state to the new App.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
 export function controlViewport(
@@ -146,13 +153,17 @@ export function controlViewport(
   {
     window,
     axes,
+    preset,
     viewMode,
     carried,
+    perspective,
   }: {
     window: string;
     axes: () => GizmoAxes;
+    preset: () => Preset;
     viewMode: () => ViewMode;
     carried?: EditorCamera | undefined;
+    perspective?: EditorCamera | undefined;
   },
 ): ViewportControl {
   const { client, inspect, undo, report } = session;
@@ -224,13 +235,18 @@ export function controlViewport(
     };
     return run;
   };
+  /** `from` as `to` looks through it, remembering a perspective camera it leaves. */
+  const toPreset = (from: EditorCamera, to: Preset) => {
+    if (from.projection.kind === "perspective" && to !== "perspective") perspective = from;
+    return presetCamera(from, to, perspective);
+  };
   const drawGizmo = latest(async () => {
     const { views } = (await client.call("render.view_info")) as { views: View[] };
     const mine = views.filter((v) => v.window === window);
     view = mine.find((v) => v.override) ?? mine[0];
-    if (!view && !camera) {
-      // Nothing renders to the window until an editor camera does.
-      camera = defaultCamera;
+    if (!camera && (!view || preset() !== "perspective")) {
+      // Nothing renders to the window until an editor camera does, nor along an axis.
+      camera = toPreset(view ? cameraFromView(view) : defaultCamera, preset());
       sendCamera();
       return;
     }
@@ -255,8 +271,21 @@ export function controlViewport(
     sendCamera();
   };
 
-  if (camera) sendCamera();
   const error = (e: unknown) => report(e as Error);
+  /** The preset the editor camera last looked through; none before the first. */
+  let applied: Preset | undefined;
+  createEffect(preset, {
+    effect: (to) => {
+      const first = applied === undefined;
+      applied = to;
+      // A carried camera stays as it is in perspective, even one an orthographic Camera left.
+      // With no camera yet, the View that drawGizmo reads first decides it.
+      if (first && to === "perspective") {
+        if (camera) sendCamera();
+      } else moveCamera((from) => toPreset(from, to));
+    },
+    error,
+  });
   createEffect(
     () => {
       inspect.components();
@@ -316,8 +345,13 @@ export function controlViewport(
       last = e;
       moved ||= Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 3;
       if (!moved) return;
-      if (down.button === 2) moveCamera((c) => orbit(c, -dx * turn, -dy * turn));
-      if (down.button === 1) moveCamera((c) => pan(c, dx, dy, canvas.clientHeight));
+      if (down.button === 1 || down.button === 2) {
+        moveCamera((c) =>
+          down.button === 2 && c.projection.kind === "perspective"
+            ? orbit(c, -dx * turn, -dy * turn)
+            : pan(c, dx, dy, canvas.clientHeight),
+        );
+      }
       if (axis >= 0 && grabbed && dragView && start) {
         const along = (p: number[]) => alongAxis(dragView, grabbed, axis, p);
         const meters = along(pixel(e)) - along(from);
@@ -345,6 +379,7 @@ export function controlViewport(
   return {
     camera: () => camera,
     looking: () => camera ?? (view && cameraFromView(view)),
+    perspective: () => perspective,
     focusSelection,
     resized(to) {
       size = [...to];
