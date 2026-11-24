@@ -11,6 +11,7 @@ import {
   type MaterialMapper,
   MaterialMapperKind,
   memoryAssetSource,
+  parseDocument,
   SceneInstance,
   serveInspection,
   Transform,
@@ -221,7 +222,7 @@ test("extracting a glTF's Material writes canonical TOML that loads to the impor
     settings: { materials: { Red: "icicle.material:materials/red.imaterial" } },
   });
   expect(await text("materials/red.imaterial")).toMatch(/^shadingModel = "icicle\.pbr@1"\n/);
-  expect(JSON.parse(await text("tri.glb.import.json"))).toEqual({
+  expect(parseDocument(await text("tri.glb.iimport"))).toEqual({
     materials: { Red: "icicle.material:materials/red.imaterial" },
   });
 
