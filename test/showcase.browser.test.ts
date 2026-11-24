@@ -44,9 +44,10 @@ test("7. on the showcase's dev server an agent pauses its browser App, edits it 
   expect(mutate).toMatchObject({ code: 0, out: { sceneId: "mascot" } });
   expect(shot).toMatchObject({
     code: 0,
-    // Paused, the shot is the frame before the edit and says so.
-    out: { path: ".icicle/out/browser.png", likelyBlank: false, stale: true },
+    out: { path: ".icicle/out/browser.png", likelyBlank: false },
   });
+  // Paused, the App redrew the edit, so the shot is not stale.
+  expect(shot.out).not.toHaveProperty("stale");
   expect(shot.out).not.toHaveProperty("failedPipelines");
   expect(written).toBeGreaterThan(100);
 });
