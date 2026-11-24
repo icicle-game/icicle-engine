@@ -32,7 +32,8 @@ const colors = (png: Uint8Array) => {
 /**
  * Starts the showcase's dev server from its own Vite config, as `pnpm --filter
  * @icicle-engine/example-showcase dev` does, opens its page, and once its App runs calls
- * `app.info`, `app.pause`, `world.mutate_components` and `render.screenshot` through the Relay.
+ * `app.info`, `app.pause`, `world.mutate_components` and, once the App redrew the edit,
+ * `render.screenshot` through the Relay.
  * Returns each call's exit code and result, and the colors of the file the screenshot wrote.
  */
 export const driveShowcaseDev: BrowserCommand<[]> = async (ctx) => {
@@ -54,21 +55,24 @@ export const driveShowcaseDev: BrowserCommand<[]> = async (ctx) => {
     });
     const url = `${base}/__icicle/rpc`;
     // The real-time Driver does not wait for Assets: wait until every MeshRenderer is resident.
-    const instances = async () =>
-      (
-        (await rpc(url, "perf.read", { names: ["icicle.render.instances"] })).out.counters as {
-          "icicle.render.instances": number;
-        }
-      )["icicle.render.instances"];
-    for (let tries = 0; tries < 120 && (await instances()) < 8; tries++) {
+    const counter = async (name: string) =>
+      ((await rpc(url, "perf.read", { names: [name] })).out.counters as Record<string, number>)[
+        name
+      ] as number;
+    for (let tries = 0; tries < 120 && (await counter("icicle.render.instances")) < 8; tries++) {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
     const info = await rpc(url, "app.info");
     const pause = await rpc(url, "app.pause");
+    const frames = await counter("icicle.render.frames");
     const mutate = await rpc(url, "world.mutate_components", {
       entity: "mascot",
       components: { "icicle.Transform": { translation: [0.2, 0.5, 0.4] } },
     });
+    // The paused App redraws the edit at its next frame.
+    for (let tries = 0; tries < 100 && (await counter("icicle.render.frames")) <= frames; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     const shot = await rpc(url, "render.screenshot", { name: "browser" });
     const file = join(root, String(shot.out.path));
     const written = colors(await readFile(file));
