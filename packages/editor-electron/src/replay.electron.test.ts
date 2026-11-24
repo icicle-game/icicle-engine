@@ -331,7 +331,17 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
     // Over HTTP an agent pulls the Change Feed instead: a subscription pushes, and writes nothing.
     if (method === "rpc.subscribe") continue;
     const path = `/__icicle/rpc${appId ? `/${appId}` : ""}`;
-    const { error } = await post(path, method, params);
+    let { error } = await post(path, method, params);
+    // A Thumbnail whose Assets' requests have yet to take effect, as the Editor's had by then: an
+    // agent asks again, as the error's hint says.
+    if (!before && error?.data?.kind === "icicle.thumbnail_pending") {
+      await expect
+        .poll(async () => {
+          ({ error } = await post(path, method, params));
+          return error?.data?.kind;
+        })
+        .not.toBe("icicle.thumbnail_pending");
+    }
     if (error && !before) failed.push({ index, appId, method, params, error });
     // The Editor waits for asset.changes to report the Asset ready before reading it; an agent
     // waits for asset.info to say its request took effect, at a Step the replay cannot time.

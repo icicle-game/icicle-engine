@@ -143,6 +143,19 @@ test("Esc closes a menu and gives the focus back to its menu bar item; a disable
   expect(document.activeElement).toBe(edit);
 });
 
+test("Esc on the menu bar itself leaves it, giving the focus back to where it was before", () => {
+  const { ui } = setUp();
+  const before = outside();
+  render(() => <MenuBar ui={ui} />);
+  const file = screen.getByRole("menuitem", { name: "File" });
+  file.focus();
+  key(file, "ArrowDown");
+  key(document.activeElement as Element, "Escape");
+  expect(document.activeElement).toBe(file);
+  key(file, "Escape");
+  expect(document.activeElement).toBe(before);
+});
+
 test("a command button is named by its command's title, shows its shortcut, and runs it", () => {
   const { ui, ran } = setUp();
   render(() => (
@@ -174,6 +187,20 @@ test("a command button is named by its command's title, shows its shortcut, and 
   expect(ran).toEqual(["palette.open", "edit.undo"]);
   // Hidden without a Shell.
   expect(screen.queryByRole("button", { name: "Toggle Developer Tools" })).toBeNull();
+});
+
+test("the button of a command that works in Edit mode only says so in its tooltip during Play", () => {
+  const { ui } = setUp({
+    apps: { ...setUp().ctx.apps, shown: () => "play" },
+  });
+  render(() => (
+    <CommandButton ui={ui} id="view.localAxes">
+      <svg />
+    </CommandButton>
+  ));
+  const axes = screen.getByRole("button", { name: "Local Gizmo Axes" });
+  expect(axes.getAttribute("aria-disabled")).toBe("true");
+  expect(axes.title).toBe("Local Gizmo Axes (X) — Available in Edit mode");
 });
 
 test("a busy command's button says so", () => {

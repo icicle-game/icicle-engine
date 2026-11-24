@@ -9,6 +9,7 @@
   background: var(--bg-input);
   color: var(--text-primary);
   outline-offset: -2px;
+  text-overflow: ellipsis;
   transition: border-color var(--duration-fast) var(--ease-standard);
 }
 .icicle-input::placeholder {

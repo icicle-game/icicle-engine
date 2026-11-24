@@ -28,7 +28,7 @@ import { editorPanels, type LayoutStore, type PanelDef } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
-import { Pause, Play, Search, Square, StepForward } from "./theme/icons.ts";
+import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
 import { controlViewport, fitWindow, type GizmoAxes, type ViewportControl } from "./viewport.ts";
@@ -93,18 +93,22 @@ const css = `
 .icicle-editor .frames { width: 100%; height: 100%; }
 .icicle-editor .frames canvas { display: block; width: 100%; height: 100%; }
 .icicle-editor .frames canvas[hidden] { display: none; }
+/* The run controls stay in the middle; the Scene name shortens before it reaches them. */
 .icicle-editor [data-region=toolbar] {
-  grid-row: 1; display: flex; gap: var(--space-4); align-items: center; background: var(--bg-header);
-  position: relative;
+  grid-row: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: var(--space-8); align-items: center; background: var(--bg-header);
 }
-.icicle-editor .icicle-run-controls {
-  position: absolute; left: 50%; translate: -50% 0; display: flex; gap: var(--space-2);
-}
+.icicle-editor .icicle-toolbar-start { display: flex; align-items: center; min-width: 0; }
+.icicle-editor .icicle-toolbar-end { display: flex; justify-content: flex-end; }
+.icicle-editor .icicle-run-controls { display: flex; gap: var(--space-2); }
 .icicle-editor[data-mode=play] [data-region=toolbar] { box-shadow: inset 0 -2px var(--play-fg); }
 .icicle-editor[data-mode=play] .icicle-run-controls [data-command="run.toggle"] {
   background: var(--play-bg); color: var(--play-fg);
 }
-.icicle-editor .icicle-scene-name { padding: 0 var(--space-8); color: var(--text-secondary); white-space: nowrap; }
+.icicle-editor .icicle-scene-name {
+  min-width: 0; padding: 0 var(--space-8); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--text-secondary);
+}
 .icicle-editor [data-region=prompts] { grid-row: 2; display: flex; flex-direction: column; gap: 1px; }
 .icicle-editor [data-region=prompts] .icicle-banner { border-radius: 0; padding-block: var(--space-4); }
 .icicle-editor .icicle-dock { grid-row: 3; min-height: 0; }
@@ -119,8 +123,6 @@ const css = `
 .icicle-editor .icicle-app-state { padding: 0 var(--space-8); border-radius: var(--radius-full); }
 .icicle-editor[data-mode=play] .icicle-app-state { background: var(--play-bg); color: var(--play-fg); }
 .icicle-editor [data-region=status] .icicle-warning { color: var(--warning-fg); }
-.icicle-editor header { display: flex; gap: var(--space-4); align-items: center; }
-.icicle-editor header h2, .icicle-editor .grow { flex: 1; min-width: 0; }
 .icicle-editor ul { list-style: none; margin: 0; padding-inline-start: var(--size-indent); }
 .icicle-editor li > button {
   border: 0; background: none; padding: var(--space-2) var(--space-4); white-space: nowrap;
@@ -238,6 +240,20 @@ export function startEditor(
     createEffect(
       () => {
         const scene = edit()?.scene;
+        if (!scene) return;
+        const name = scene.path()?.split("/").pop() ?? m().shell.untitled;
+        return m().shell.windowTitle({ scene: name, unsaved: scene.unsaved() });
+      },
+      {
+        effect: (title) => {
+          if (title) root.ownerDocument.title = title;
+        },
+        error,
+      },
+    );
+    createEffect(
+      () => {
+        const scene = edit()?.scene;
         return scene && { path: scene.path() };
       },
       {
@@ -274,7 +290,7 @@ export function startEditor(
     });
     panels = editorPanels({
       tree: () => (
-        <Show when={session()} keyed fallback={<h2>{m().tree.title}</h2>}>
+        <Show when={session()} keyed>
           {(s) => <TreePanel session={s} ui={ui} />}
         </Show>
       ),
@@ -289,16 +305,31 @@ export function startEditor(
           />
         </div>
       ),
+      treeActions: () => (
+        <>
+          <CommandButton ui={ui} id="entity.spawn">
+            <Plus />
+          </CommandButton>
+          <CommandButton ui={ui} id="entity.despawn">
+            <Minus />
+          </CommandButton>
+        </>
+      ),
       viewportActions: () => <ViewportHeaderActions ui={ui} />,
       inspector: () => (
-        <Show when={session()} keyed fallback={<h2>{m().inspector.title}</h2>}>
+        <Show when={session()} keyed>
           {(s) => <InspectorPanel session={s} ui={ui} />}
         </Show>
       ),
       assets: () => (
-        <Show when={session()} keyed fallback={<h2>{m().assets.title}</h2>}>
+        <Show when={session()} keyed>
           {(s) => <AssetsPanel session={s} />}
         </Show>
+      ),
+      assetsActions: () => (
+        <CommandButton ui={ui} id="assets.refresh">
+          <RotateCw />
+        </CommandButton>
       ),
       console: () => <ConsolePanel log={log} />,
       consoleActions: () => <ConsoleActions log={log} />,
@@ -314,11 +345,13 @@ export function startEditor(
           {css}
         </style>
         <div data-region="toolbar">
-          <MenuBar ui={ui} />
-          {/* The Scene file commands act on the Edit App's, during Play too. */}
-          <Show when={edit()} keyed>
-            {(s) => <SceneName session={s} />}
-          </Show>
+          <div class="icicle-toolbar-start">
+            <MenuBar ui={ui} />
+            {/* The Scene file commands act on the Edit App's, during Play too. */}
+            <Show when={edit()} keyed>
+              {(s) => <SceneName session={s} />}
+            </Show>
+          </div>
           <div role="toolbar" class="icicle-run-controls" aria-label={m().shell.runControlsLabel}>
             <CommandButton ui={ui} id="run.toggle">
               {play() ? <Square /> : <Play />}
@@ -330,10 +363,11 @@ export function startEditor(
               <StepForward />
             </CommandButton>
           </div>
-          <span class="grow" />
-          <CommandButton ui={ui} id="palette.open">
-            <Search />
-          </CommandButton>
+          <div class="icicle-toolbar-end">
+            <CommandButton ui={ui} id="palette.open">
+              <Search />
+            </CommandButton>
+          </div>
         </div>
         <Show when={paletteOpen.get()}>
           <CommandPalette ui={ui} onClose={() => paletteOpen.set(false)} />

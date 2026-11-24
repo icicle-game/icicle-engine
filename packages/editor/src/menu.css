@@ -1,5 +1,6 @@
 .icicle-menubar {
   display: flex;
+  flex: none;
   align-items: center;
 }
 .icicle-menubar-item {
@@ -59,10 +60,6 @@
 .icicle-palette-option[aria-selected="true"] {
   background: var(--selection-bg-focused);
 }
-.icicle-menu-item[aria-disabled="true"],
-.icicle-palette-option[aria-disabled="true"] {
-  color: var(--text-disabled);
-}
 .icicle-menu-check {
   display: inline-flex;
   width: var(--size-icon);
@@ -77,6 +74,21 @@
 .icicle-menu-keys {
   margin-inline-start: auto;
   color: var(--text-muted);
+}
+.icicle-menu-item:is(:hover, :focus) .icicle-menu-keys,
+.icicle-palette-option[aria-selected="true"] .icicle-menu-keys {
+  color: var(--text-on-selection-secondary);
+}
+/* A disabled item takes the focus, without looking as if it would run. */
+.icicle-menu-item[aria-disabled="true"],
+.icicle-palette-option[aria-disabled="true"],
+.icicle-menu-item[aria-disabled="true"] .icicle-menu-keys,
+.icicle-palette-option[aria-disabled="true"] .icicle-menu-keys {
+  color: var(--text-disabled);
+}
+.icicle-menu-item[aria-disabled="true"]:is(:hover, :focus),
+.icicle-palette-option[aria-disabled="true"][aria-selected="true"] {
+  background: var(--control-bg-hover);
 }
 .icicle-menu-separator {
   height: 0;

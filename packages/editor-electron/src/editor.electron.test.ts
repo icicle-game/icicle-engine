@@ -624,13 +624,18 @@ describe("the viewport", () => {
 
 const saved = ".icicle/test/saved.scene.json";
 
-test("a Scene saved as a file runs headless to the same World Hash, and undoing to the save point leaves nothing unsaved", async () => {
+/** The title of the Editor's window, as the OS shows it. */
+const windowTitle = () =>
+  editor.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle());
+
+test("a Scene saved as a file runs headless to the same World Hash, and undoing to the save point leaves nothing unsaved; the window's title follows its name and changes", async () => {
   await editor.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
   }, `${project}/${saved}`);
   await expect.poll(ui.unsaved).toBe("true");
   await ui.command("Save As…").click();
   await expect.poll(ui.unsaved).toBe("false");
+  await expect.poll(windowTitle).toBe("saved.scene.json — icicle editor");
   const { stdout } = await run(process.execPath, [
     ...[cli, "run", project, "--scene", `${project}/${saved}`, "--frames", "0"],
   ]);
@@ -641,6 +646,7 @@ test("a Scene saved as a file runs headless to the same World Hash, and undoing 
   await x.fill("2");
   await x.press("Enter");
   await expect.poll(ui.unsaved).toBe("true");
+  await expect.poll(windowTitle).toBe("saved.scene.json • — icicle editor");
   await ui.command("Undo").click();
   await expect.poll(ui.unsaved).toBe("false");
 });
@@ -681,6 +687,47 @@ test("the Command Palette runs a command typed into it: save, then Enter saves t
   await page.keyboard.type("save");
   await page.keyboard.press("Enter");
   await expect.poll(ui.unsaved).toBe("false");
+});
+
+test("one edit by the keyboard alone: an Entity picked in the tree, a field changed in the inspector, saved from the menu bar, then Run and Stop", async () => {
+  const focused = () =>
+    page.evaluate(() => {
+      const at = document.activeElement;
+      return at?.getAttribute("aria-label") ?? at?.textContent ?? "";
+    });
+  /** Presses `key` until the focus is on `name`. */
+  const pressTo = async (key: string, name: string) => {
+    for (let i = 0; i < 40 && (await focused()) !== name; i++) await page.keyboard.press(key);
+    expect(await focused()).toBe(name);
+  };
+  await page.keyboard.press("Control+1");
+  // Past the filter to the row that takes the Tab, then up to the first row.
+  await pressTo("Tab", enUS.tree.filterLabel);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Home");
+  await pressTo("ArrowDown", "post");
+  await page.keyboard.press("Enter");
+  await expect.poll(ui.selection).toBe("post");
+
+  await page.keyboard.press("Control+3");
+  await pressTo("Tab", "translation[0]");
+  await page.keyboard.type("5");
+  await page.keyboard.press("Enter");
+  await expect.poll(ui.unsaved).toBe("true");
+
+  await page.keyboard.press("F10");
+  expect(await focused()).toBe(enUS.shell.menuFile);
+  await page.keyboard.press("ArrowDown");
+  await pressTo("ArrowDown", enUS.commands.sceneSave);
+  await page.keyboard.press("Enter");
+  await expect.poll(ui.unsaved).toBe("false");
+  // Back where the edit was made.
+  expect(await focused()).toBe("translation[0]");
+
+  await page.keyboard.press("F5");
+  await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
+  await page.keyboard.press("F5");
+  await expect.poll(ui.appShown).toMatchObject({ mode: "edit" });
 });
 
 test("a tree row's context menu duplicates its Entity, which one undo takes back", async () => {
@@ -758,7 +805,7 @@ test("a Material row in view shows its new Thumbnail once the Texture it draws r
   const file = `${project}/assets/${path}`;
   const material = `icicle.material:${path}#material/Paint`;
   const texture = `icicle.texture:${path}#texture/0`;
-  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
+  const refresh = ui.command(enUS.commands.assetsRefresh);
   onTestFinished(async () => {
     await rm(file, { force: true });
     await refresh.click();
@@ -812,7 +859,7 @@ test("the asset browser requests the Assets of the rows in view only, and releas
   const image = await readFile(`${project}/assets/sprites/crate.png`);
   await mkdir(`${project}/assets/tiles`, { recursive: true });
   await Promise.all(tiles.map((tile) => writeFile(`${project}/assets/${tile}`, image)));
-  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
+  const refresh = ui.command(enUS.commands.assetsRefresh);
   onTestFinished(async () => {
     await rm(`${project}/assets/tiles`, { recursive: true, force: true });
     await refresh.click();
@@ -1035,7 +1082,7 @@ test("a newly imported glTF Mesh shows its Thumbnail when its pending Material t
   const ref = `icicle.mesh:${path}#mesh/Tri`;
   const material = `icicle.material:${path}#material/default`;
   const edit = "/__icicle/rpc/edit";
-  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
+  const refresh = ui.command(enUS.commands.assetsRefresh);
   onTestFinished(async () => {
     await relayCall(edit, "fixture.finish_thumbnail_material");
     await rm(file, { force: true });

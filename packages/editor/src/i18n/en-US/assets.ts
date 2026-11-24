@@ -1,6 +1,5 @@
 export const assets = {
   title: "Assets",
-  refresh: "Refresh Assets",
   pathLabel: "Folder",
   rootLabel: "Asset root",
   filterLabel: "Filter files",

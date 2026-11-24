@@ -20,7 +20,7 @@ const catalogs = {
 
 export type Locale = keyof typeof catalogs;
 
-export const locales: readonly Locale[] = Object.keys(catalogs) as Locale[];
+const locales: readonly Locale[] = Object.keys(catalogs) as Locale[];
 
 /** Never matched by language alone: only asked for by name. */
 const PSEUDO: Locale = "en-XA";

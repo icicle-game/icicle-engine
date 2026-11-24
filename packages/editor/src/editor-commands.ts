@@ -22,6 +22,8 @@ export interface EditorCommand {
   readonly scope?: KeyScope;
   /** Reactive; true by default. A disabled command shows greyed out and does not run. */
   readonly enabled?: () => boolean;
+  /** Reactive; why it is disabled, where that is worth telling: its button's tooltip says so. */
+  readonly disabledReason?: (msg: Messages) => string | undefined;
   /** Reactive; false hides it from menus, buttons and the palette, and frees its keys. */
   readonly visible?: () => boolean;
   /** Reactive; a checkbox item in menus and `aria-pressed` on its button. */
@@ -136,6 +138,8 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
   const selected = () => apps.session()?.inspect.selected();
+  const editOnly = (msg: Messages) =>
+    apps.shown() === "edit" ? undefined : msg.shell.editModeOnly;
   /** Runs `then` on the Session, which the command's `enabled` has made sure of. */
   const shown = (then: (s: Session) => Promise<unknown>) => async () => {
     await then(apps.session() as Session);
@@ -273,6 +277,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       scope: ["viewport", "tree"],
       // Only the Edit App has an editor camera.
       enabled: () => selected() !== undefined && apps.shown() === "edit",
+      disabledReason: editOnly,
       run: () => ctx.viewport()?.focusSelection(),
     },
     {
@@ -282,6 +287,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       scope: ["viewport"],
       // Only the Edit App has a Gizmo.
       enabled: () => apps.shown() === "edit",
+      disabledReason: editOnly,
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },

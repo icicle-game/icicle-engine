@@ -207,7 +207,6 @@ export async function createDock(
                 setMaximized(group.api.isMaximized()),
               ),
               group.api.onDidLocationChange((e) => setDocked(e.location.type === "grid")),
-              group.api.onDidActivePanelChange((e) => setActive(e.panel?.id)),
             ];
             onCleanup(() => {
               for (const s of subscriptions) s.dispose();
