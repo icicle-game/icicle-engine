@@ -90,6 +90,18 @@ export interface InspectionMethods {
     };
   };
   "perf.profile": { params: Record<never, never>; result: StepProfile };
+  "perf.profiles": {
+    params: {
+      /** The `cursor` of the previous read; the oldest kept by default. */
+      since?: number | undefined;
+      /** 300 by default. */
+      limit?: number | undefined;
+      /** Also give each Step's spans; false by default. */
+      spans?: boolean | undefined;
+    };
+    /** Kept Step Profiles from `since` on, oldest first; `cursor` is the Step number after the last one given. */
+    result: { cursor: number; profiles: StepProfileEntry[] };
+  };
   "world.hash": {
     /** `detail` adds each Entity and Resource, so two Worlds can be compared item by item. */
     params: { detail?: boolean | undefined };
@@ -551,6 +563,21 @@ export interface ExecutorChoice {
 export interface StepProfile {
   readonly spans: readonly StepProfileSpan[];
   readonly schedules: readonly ScheduleProfile[];
+}
+
+/** One Step's Step Profile, as `perf.profiles` keeps it. */
+export interface StepProfileEntry {
+  /** Its Step number. */
+  readonly step: number;
+  /** `Time.frame` during the Step, as its log records carry; Edit Mode Steps all share one. */
+  readonly frame: number;
+  /** When the Step began, on the Host clock the spans use. */
+  readonly startMs: number;
+  /** The Step's wall time, its Schedules and the end of its Messages. */
+  readonly wallMs: number;
+  readonly schedules: readonly ScheduleProfile[];
+  /** Only with `spans: true`. */
+  readonly spans?: readonly StepProfileSpan[] | undefined;
 }
 
 /** Executed work on one thread, such as a Task Pool task or a System Run on the App Thread. */
