@@ -2,6 +2,7 @@ import { createMemo, createRoot } from "solid-js";
 import { afterEach, expect, test } from "vitest";
 import type { Messages } from "./en-US/index.ts";
 import { fmt, locale, m, matchLocale, setLocale } from "./i18n.ts";
+import { pseudoLocalize } from "./pseudo.ts";
 
 afterEach(async () => {
   await setLocale("en-US");
@@ -25,18 +26,27 @@ test("once setLocale resolves, messages and the memos reading them are in the ne
 
   await setLocale("en-XA");
   expect(locale()).toBe("en-XA");
-  expect(m().tree.title).toMatch(/^\[Éñţîţîéš ~+\]$/);
-  expect(title()).toMatch(/^\[Éñţîţîéš ~+\]$/);
+  expect(m().tree.title).toMatch(/^\[Éñţîţîéš [一二三四五六七八九十]+\]$/);
+  expect(title()).toMatch(/^\[Éñţîţîéš [一二三四五六七八九十]+\]$/);
   expect(runs).toBe(2);
 });
 
 test("the pseudo locale accents, lengthens and brackets messages, and keeps their parameters", async () => {
   await setLocale("en-XA");
   expect(m().inspector.removeComponent({ component: "fixture.Spin" })).toMatch(
-    /^\[Ŕéɱöṽé fixture\.Spin ~+\]$/,
+    /^\[Ŕéɱöṽé fixture\.Spin [一二三四五六七八九十]+\]$/,
   );
   // Numbers outside messages format as in en-US.
   expect(fmt().number(1200.5)).toBe("1,200.5");
+});
+
+test("the pseudo locale pads with Han characters, and accents only the text parts of rich text", () => {
+  const catalog = pseudoLocalize({
+    title: "Entities",
+    rich: ["Press ", { key: "Ctrl" }, " now"],
+  });
+  expect(catalog.title).toBe("[Éñţîţîéš 一二三四]");
+  expect(catalog.rich).toEqual(["[", "Ƥŕéšš ", { key: "Ctrl" }, " ñöŵ", " 一二三]"]);
 });
 
 test("a later locale switch wins over an earlier one still loading", async () => {
