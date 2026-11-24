@@ -34,6 +34,8 @@ import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
+import { timelineTarget } from "./timeline.ts";
+import { TimelinePanel } from "./timeline-panel.tsx";
 import { TreePanel } from "./tree-panel.tsx";
 import {
   controlViewport,
@@ -347,6 +349,20 @@ export function startEditor(
       const session = edit();
       if (session) showSelection(session);
     });
+    // The timeline targets the selected Scene Instance, or the one the selected Entity is in. Each
+    // its own memo, so the preview is retargeted only when one of them changes.
+    const target = createMemo(() => {
+      const s = edit();
+      return s && timelineTarget(s.inspect.selected(), s.inspect.components(), s.tree.entities());
+    });
+    const targetEntity = createMemo(() => target()?.entity);
+    const targetScene = createMemo(() => target()?.scene);
+    createEffect(() => [edit(), targetEntity(), targetScene()] as const, {
+      effect: ([session, entity, scene]) => {
+        session?.timeline?.target(entity, scene).catch(report);
+      },
+      error,
+    });
     // Each cell's Viewport, set up again on each build of the Edit App: the old App took its
     // render-side state (editor camera, Gizmo, Window size) with it, and its canvas is a new copy.
     // What a build's Viewport watches stops when the next one is set up.
@@ -486,6 +502,11 @@ export function startEditor(
       ),
       console: () => <ConsolePanel log={log} />,
       consoleActions: () => <ConsoleActions log={log} />,
+      timeline: () => (
+        <Show when={session()} keyed>
+          {(s) => <TimelinePanel session={s} timeline={edit()?.timeline} ui={ui} />}
+        </Show>
+      ),
     });
     return (
       <div

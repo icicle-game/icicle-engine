@@ -25,10 +25,10 @@ const runOn = (session: Session, action: () => Promise<void>) => () =>
 
 /** Replaces the World, which leaves nothing to undo or hidden, and ends the Pose Preview. */
 export async function replace(
-  { preview, undo }: Session,
+  { timeline, undo }: Session,
   load: () => Promise<void>,
 ): Promise<void> {
-  await preview?.clear();
+  await timeline?.clear();
   await load();
   undo.clear();
   renderHidingOf(undo).showAll();

@@ -15,6 +15,7 @@ export const commands = {
   viewShowPanelInspector: "Inspector",
   viewShowPanelAssets: "Assets",
   viewShowPanelConsole: "Console",
+  viewShowPanelTimeline: "Timeline",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
   viewToggleHidden: (p: { hidden: boolean }): string =>
@@ -44,6 +45,12 @@ export const commands = {
   runStep: "Step",
   assetsRefresh: "Refresh Assets",
   consoleClear: "Clear Console",
+  timelinePlayPause: "Play",
+  timelineStepBack: "Previous Frame",
+  timelineStepForward: "Next Frame",
+  timelineToStart: "Go to Start",
+  timelineToEnd: "Go to End",
+  timelineToggleLoop: "Loop",
   helpToggleDevTools: "Toggle Developer Tools",
   shellFocusMenuBar: "Focus Menu Bar",
 };

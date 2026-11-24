@@ -16,7 +16,7 @@ const same = [
   "viewport.stats.requested",
   "console.count",
   // Text that Intl formats in the catalog's locale, a file name with the brand, and two names.
-  "inspector.timeValue",
+  "timeline.timeValue",
   "shell.windowTitle",
   "viewport.cellLabel",
 ];
