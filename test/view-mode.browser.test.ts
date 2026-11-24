@@ -1,9 +1,22 @@
 import { expect, test } from "vitest";
-import { gray, modeScene, pixel, spriteScene, viewModeProperties } from "./view-mode-scene.ts";
+import {
+  gray,
+  modeScene,
+  pixel,
+  spriteScene,
+  viewModeProperties,
+  wireframeProperties,
+} from "./view-mode-scene.ts";
 
 test("each View Mode of the 3D path shows its debug image on the page's GPU", async () => {
   const scene = await modeScene(navigator.gpu);
   await viewModeProperties(scene);
+  await scene.app.dispose();
+});
+
+test("Wireframe and Lit Wireframe draw every opaque triangle's edges on the page's GPU", async () => {
+  const scene = await modeScene(navigator.gpu);
+  await wireframeProperties(scene);
   await scene.app.dispose();
 });
 

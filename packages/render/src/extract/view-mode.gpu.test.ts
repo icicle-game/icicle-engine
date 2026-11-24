@@ -9,6 +9,7 @@ import {
 import { expect, test } from "vitest";
 import { camera3d } from "./camera.ts";
 import { RenderPlugins } from "./render-plugins.ts";
+import type { ViewMode } from "./view-mode.ts";
 
 async function start() {
   const app = createApp({
@@ -31,7 +32,7 @@ async function start() {
 test("render.set_view_mode changes the View's mode and the frame's passes but not the World", async () => {
   const { app, client } = await start();
   /** The next frame's passes by feature, after setting `mode`. */
-  const passes = async (mode: "lit" | "unlit" | "lighting" | "normals") => {
+  const passes = async (mode: ViewMode) => {
     const hash = worldHash(app.world).hash;
     await client.call("render.set_view_mode", { mode });
     expect(worldHash(app.world).hash).toBe(hash);
@@ -52,5 +53,14 @@ test("render.set_view_mode changes the View's mode and the frame's passes but no
     ["icicle.debug_view", `${view}/debugView`],
   ]);
   expect(normals.hash).not.toBe(lit.hash);
+  // Wireframe draws its edges before the Hull Outline, which it leaves out; Lit Wireframe keeps it.
+  const ids = async (mode: ViewMode) =>
+    (await passes(mode)).passes.map(([, id]) => id?.split("/")[1]);
+  const shaded = ["prepass", "opaque", "wireframe", "outline"];
+  expect((await ids("litWireframe")).filter((id) => shaded.includes(id ?? ""))).toEqual(shaded);
+  expect(await ids("wireframe")).toEqual(
+    (await ids("litWireframe")).filter((id) => id !== "outline"),
+  );
+  expect(await ids("lit")).toEqual((await ids("litWireframe")).filter((id) => id !== "wireframe"));
   await app.dispose();
 });
