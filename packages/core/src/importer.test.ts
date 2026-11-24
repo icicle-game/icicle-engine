@@ -542,7 +542,7 @@ test("asset.configure changes the Import Settings in effect by a JSON Merge Patc
   const client = await configuring({ "x.marked": "x", "a.txt": "ab" });
   expect(
     await client.call("asset.configure", { path: "x.marked", patch: { marks: { "1": "B" } } }),
-  ).toEqual({ settings: { marks: ["a", "B"] } });
+  ).toEqual({ settings: { marks: ["a", "B"] }, reloaded: [] });
   const file = await client.call("asset.file", { path: "x.marked" });
   expect(file.settings).toEqual({ marks: ["a", "B"] });
   expect(file.error).toBeUndefined();
@@ -550,6 +550,7 @@ test("asset.configure changes the Import Settings in effect by a JSON Merge Patc
   await client.call("asset.configure", { path: "a.txt", patch: { suffix: "!" } });
   expect(await client.call("asset.configure", { path: "a.txt", patch: { suffix: null } })).toEqual({
     settings: { suffix: "" },
+    reloaded: [],
   });
   expect((await client.call("asset.file", { path: "a.txt" })).settings).toEqual({ suffix: "" });
 });

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
+import { type AssetKind, AssetKindKind, AssetSourceKind, memoryAssetSource } from "./asset.ts";
 import { ComponentKind, component, f32 } from "./component.ts";
 import {
   type DriveOptions,
@@ -317,4 +318,36 @@ test("a Redraw that throws logs the error and leaves the Driver paused; the next
   await mark(2);
   frame(48);
   expect(runs()).toBe(3);
+});
+
+test("asset.preview on a paused App takes effect at the Redraw it asks for, without a Step", async () => {
+  const note: AssetKind<string> = {
+    id: "game.note",
+    extensions: [".note"],
+    decode: (bytes) => new TextDecoder().decode(bytes),
+    author: (json) => new TextEncoder().encode(JSON.stringify(json)),
+  };
+  const notes = definePlugin({
+    name: "game",
+    build: (b) =>
+      void b
+        .add(ComponentKind, Mark)
+        .add(AssetKindKind, note)
+        .add(AssetSourceKind, memoryAssetSource("game.files", { "n.note": '{"v":1}' })),
+  });
+  const { app, client, frame, requested, time } = await pausedDriven(notes);
+  const n = app.assets.load("game.note:n.note");
+  await app.assets.settled();
+  await client.call("app.step");
+
+  const { generation } = await client.call("asset.preview", {
+    ref: "game.note:n.note",
+    json: { v: 2 },
+  });
+  await app.assets.settled();
+  expect(requested()).toBe(1);
+  frame(48);
+  expect(app.assets.info(n)).toMatchObject({ generation, pending: false, previewed: true });
+  expect(app.assets.get(n)).toBe('{"v":2}');
+  expect(time().frame).toBe(2);
 });

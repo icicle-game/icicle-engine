@@ -316,6 +316,8 @@ export interface InspectionMethods {
       warnings?: string[] | undefined;
       /** Whether its data came from the Import Cache instead of an import. */
       cached?: true | undefined;
+      /** Whether its data is from asset.preview, not from its file. */
+      previewed?: true | undefined;
       /** What its Asset Kind shows of a ready Asset's data, such as an Animation Clip's duration and Channels. */
       details?: JsonValue | undefined;
     };
@@ -459,7 +461,14 @@ export interface InspectionMethods {
       base64?: string | undefined;
       create?: true | undefined;
     };
-    result: null;
+    /** The reloads this queued: the requested Assets the file feeds, taking effect at the start of a Step. */
+    result: { reloaded: { ref: string; generation: number }[] };
+  };
+  "asset.preview": {
+    /** An authored Asset: `"<Asset Kind>:<path>"`, where the path is a file its kind claims. */
+    params: { ref: string; json: JsonValue };
+    /** Takes effect at the start of a Step, as a reload does; the file stays as it is. */
+    result: { handle: number; generation: number };
   };
   "asset.read": {
     /** An authored Asset, Import Settings or `.json` file's Asset Path. */
@@ -491,8 +500,12 @@ export interface InspectionMethods {
      * them to `<file>.iimport` as canonical TOML.
      */
     params: { path: string; patch: JsonObject };
-    /** The Import Settings in effect after the change. */
-    result: { settings: JsonValue };
+    result: {
+      /** The Import Settings in effect after the change. */
+      settings: JsonValue;
+      /** The reloads this queued: the file's requested Assets, taking effect at the start of a Step. */
+      reloaded: { ref: string; generation: number }[];
+    };
   };
   "asset.move": {
     /** A file's Asset Path, or a directory's (every file under `<from>/`); `to` names the new place. */

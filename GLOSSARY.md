@@ -733,6 +733,10 @@ _Avoid_: Asset ID, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
 代码直接创建、没有源文件的 Asset，引用写作 `<Asset Kind>:#<名字>`；和加载一样在下一次 Step 开头生效，再次创建时新数据原地替换旧数据。例如 VRM 实例按需克隆的 Material。World Hash 按内容计入它，与名字和 Handle 无关；Scene 把它内联成对象（Asset Kind 的 `inline` 给出，Material 就是 Material JSON），加载时以内容 hash 命名为 `#inline/<hash>`；种类没有 `inline` 时保存报错并给出字段路径。
 _Avoid_: Runtime asset, Dynamic asset, Generated asset
 
+**Asset Preview**:
+不写文件、临时换给一个 Authored Asset 的数据；和加载一样在下一次 Step 开头生效，之后任何重新加载都以文件内容取代它。
+_Avoid_: Draft, Live edit, Override, Dirty asset
+
 **Asset Source**:
 由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入、移动和变更通知；提供 Baked Data 的 Asset Source 让加载不运行 Importer。它区分"文件不存在"与"读取失败"：不存在等于没有这个文件，读取失败是错误。
 _Avoid_: File system, VFS, Storage, Loader
