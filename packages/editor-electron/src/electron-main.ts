@@ -1,9 +1,9 @@
 /**
- * The Electron main process: one window on the Editor page, the Project's dev server in a utility
- * process it forks, the native dialogs the page asks for and its native theme. It holds no World,
- * speaks no protocol and reads or writes no Project file; the page does everything else. Run as
- * `electron electron-main.ts [<projectDir>]`, or packaged as `icicle-editor [<projectDir>]`; without
- * a Project, the window shows the start screen.
+ * The Electron main process: one window on the Editor page, with the popout windows its Dock
+ * opens, the Project's dev server in a utility process it forks, the native dialogs the page asks
+ * for and its native theme. It holds no World, speaks no protocol and reads or writes no Project
+ * file; the page does everything else. Run as `electron electron-main.ts [<projectDir>]`, or
+ * packaged as `icicle-editor [<projectDir>]`; without a Project, the window shows the start screen.
  */
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -16,10 +16,13 @@ import {
   ipcMain,
   Menu,
   nativeTheme,
+  screen,
   type UtilityProcess,
   utilityProcess,
+  type WebContents,
 } from "electron";
 import { editorUrl, projectArg, type StartReason } from "./open-project.ts";
+import { onScreen, popoutOpen } from "./popout-window.ts";
 import type { FromServer, ToServer } from "./server-process.ts";
 import { userConfigDir } from "./user-dir.ts";
 
@@ -154,11 +157,23 @@ void app.whenReady().then(() => {
     webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
   });
   const { webContents } = window;
-  // The window shows the current dev server and nothing else.
-  webContents.on("will-navigate", (event, target) => {
-    if (new URL(target).origin !== origin) event.preventDefault();
+  // The window shows the current dev server and nothing else, and so do the Dock's popout windows.
+  const sameOrigin = (contents: WebContents) =>
+    contents.on("will-navigate", (event, target) => {
+      if (new URL(target).origin !== origin) event.preventDefault();
+    });
+  sameOrigin(webContents);
+  webContents.setWindowOpenHandler(({ url: target }) =>
+    origin ? popoutOpen(target, new URL(origin)) : { action: "deny" },
+  );
+  const main = window;
+  webContents.on("did-create-window", (popout) => {
+    sameOrigin(popout.webContents);
+    popout.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    // A Layout saved with a display since gone would open it out of sight.
+    const workAreas = screen.getAllDisplays().map((d) => d.workArea);
+    popout.setBounds(onScreen(popout.getBounds(), workAreas, main.getBounds()));
   });
-  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   // The page offers to recover its World when loaded with `recover`.
   webContents.on("render-process-gone", () => {
     const page = new URL(webContents.getURL());

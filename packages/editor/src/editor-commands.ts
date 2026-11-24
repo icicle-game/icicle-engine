@@ -80,6 +80,7 @@ export const commandIds = [
   "view.stats",
   "view.maximizePanel",
   "view.resetLayout",
+  "view.popOut",
   "run.toggle",
   "run.togglePause",
   "run.step",
@@ -109,6 +110,12 @@ export interface DockControl {
   toggleMaximize(): void;
   readonly maximized: () => boolean;
   readonly hasActiveGroup: () => boolean;
+  /** Pops the active group out into a window of its own, or returns it to the main window. */
+  togglePopout(): void;
+  /** Reactive; whether the active group is in a window of its own. */
+  readonly popped: () => boolean;
+  /** Reactive; whether there is an active group and it holds no panel showing an App's canvas. */
+  readonly canPopOut: () => boolean;
 }
 
 /** What the commands act on: Sessions and the Host through the Apps, the Shell, and UI state. */
@@ -200,6 +207,7 @@ export const menus: readonly Menu[] = [
       "view.stats",
       "-",
       "view.maximizePanel",
+      "view.popOut",
       "view.resetLayout",
       "-",
       ...themes.map(themeId),
@@ -574,6 +582,13 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       enabled: dock.hasActiveGroup,
       checked: dock.maximized,
       run: () => dock.toggleMaximize(),
+    },
+    {
+      id: "view.popOut",
+      title: (msg) => msg.commands.viewPopOut({ popped: dock.popped() }),
+      enabled: dock.canPopOut,
+      disabledReason: (msg) => (dock.hasActiveGroup() ? msg.dock.popOutCanvas : undefined),
+      run: () => dock.togglePopout(),
     },
     {
       id: "view.resetLayout",
