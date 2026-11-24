@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
-import { consoleLog } from "./console-log.ts";
+import { type ConsoleLog, consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
+import type { EditorCommand } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
+import type { CommandUi } from "./menu.tsx";
 
 afterEach(async () => {
   cleanup();
@@ -14,12 +16,26 @@ afterEach(async () => {
 /** 13:04:05 local time. */
 const at = new Date(2026, 0, 1, 13, 4, 5).getTime();
 
+/** The one command the Console's header shows, as the Editor's commands have it. */
+function commandUi(log: ConsoleLog): CommandUi {
+  const command: EditorCommand = {
+    id: "console.clearOnPlay",
+    title: (msg) => msg.commands.consoleClearOnPlay,
+    checked: log.clearOnPlay.get,
+    run: () => log.clearOnPlay.set(!log.clearOnPlay.get()),
+  };
+  return {
+    mac: false,
+    commands: { list: [command], get: () => command, execute: () => void command.run() },
+  };
+}
+
 function setUp() {
   const log = consoleLog(() => at);
   const { container } = render(() => (
     <>
       <div data-testid="actions">
-        <ConsoleActions log={log} />
+        <ConsoleActions log={log} ui={commandUi(log)} />
       </div>
       <ConsolePanel log={log} />
     </>
@@ -48,21 +64,58 @@ test("each message shows its time, App, source and text; the Editor's own have n
   expect(screen.queryByText("No messages.")).toBeNull();
 });
 
-test("the header's level filter narrows the messages, and Clear empties them", () => {
+test("the header's level toggles, search, From and folding narrow the messages; Clear on Play toggles; Clear empties them", () => {
   const { log, rows, actions } = setUp();
   log.push(
-    { level: "info", source: "s", message: "i" },
-    { level: "warn", source: "s", message: "w" },
-    { level: "error", source: "s", message: "e" },
+    { app: "edit", level: "debug", source: "game.spin", message: "d" },
+    { app: "edit", level: "info", source: "game.spin", message: "i" },
+    { app: "play", level: "warn", source: "icicle.physics", message: "w" },
+    { app: "play", level: "warn", source: "icicle.physics", message: "w" },
+    { level: "error", source: "editor", message: "e" },
   );
   flush();
-  const filter = actions.getByRole("combobox", { name: "Show" }) as HTMLSelectElement;
-  fireEvent.change(filter, { target: { value: "warn" } });
+  // The message, and its count where it stands for more.
+  const message = () =>
+    rows().map((r) => (r.at(-1)?.startsWith("×") ? r.slice(-2).join(" ") : r.at(-1)));
+  expect(message()).toEqual(["i", "w ×2", "e"]);
+
+  fireEvent.click(actions.getByRole("button", { name: "Debug: 1" }));
+  fireEvent.click(actions.getByRole("button", { name: "Warnings: 2" }));
   flush();
-  expect(rows().map((r) => r.at(-1))).toEqual(["w", "e"]);
-  fireEvent.change(filter, { target: { value: "error" } });
+  expect(log.view.get().levels).toEqual({ debug: true, info: true, warn: false, error: true });
+  expect(message()).toEqual(["d", "i", "e"]);
+
+  fireEvent.input(actions.getByRole("searchbox", { name: "Filter messages" }), {
+    target: { value: "SPIN" },
+  });
   flush();
-  expect(rows().map((r) => r.at(-1))).toEqual(["e"]);
+  expect(message()).toEqual(["d", "i"]);
+  fireEvent.input(actions.getByRole("searchbox"), { target: { value: "" } });
+
+  const from = actions.getByRole("combobox", { name: "From" }) as HTMLSelectElement;
+  expect([...from.options].map((o) => [o.value, o.textContent])).toEqual([
+    ["all", "All"],
+    ["app:edit", "Edit"],
+    ["app:play", "Play"],
+    ["source:game.spin", "game.spin"],
+    ["source:icicle.physics", "icicle.physics"],
+    ["source:editor", "editor"],
+  ]);
+  fireEvent.change(from, { target: { value: "source:editor" } });
+  flush();
+  expect(message()).toEqual(["e"]);
+  fireEvent.change(from, { target: { value: "app:play" } });
+  fireEvent.click(actions.getByRole("button", { name: "Warnings: 2" }));
+  fireEvent.click(actions.getByRole("button", { name: "Collapse repeats" }));
+  flush();
+  expect(message()).toEqual(["w", "w"]);
+
+  const clearOnPlay = actions.getByRole("button", { name: "Clear Console on Play" });
+  expect(clearOnPlay.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(clearOnPlay);
+  flush();
+  expect(log.clearOnPlay.get()).toBe(false);
+  expect(clearOnPlay.getAttribute("aria-pressed")).toBe("false");
 
   fireEvent.click(actions.getByRole("button", { name: "Clear Console" }));
   flush();
@@ -94,7 +147,20 @@ test("the status bar counts errors and warnings in one button that opens the Con
 
 test("in another locale the Console's own words change and the messages stay as they are", async () => {
   const { log, container } = setUp();
-  log.push({ app: "edit", level: "info", source: "fixture.spin", message: "spun" });
+  const slow = {
+    app: "play",
+    level: "warn",
+    source: "physics",
+    message: "slow",
+    data: { ms: 9 },
+  } as const;
+  log.push(
+    { app: "edit", level: "info", source: "fixture.spin", message: "spun" },
+    { ...slow, frame: 1 },
+    { ...slow, frame: 2 },
+  );
+  flush();
+  fireEvent.click(screen.getByRole("button", { name: "Show data" }));
   await setLocale("en-XA");
   flush();
   expect(untranslated(container)).toEqual([]);

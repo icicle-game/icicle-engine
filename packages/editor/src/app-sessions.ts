@@ -6,6 +6,7 @@ import {
   type InspectionClient,
   type InspectionMethods,
   type JsonObject,
+  type JsonValue,
   type Send,
 } from "@icicle-engine/core/protocol-client";
 import { type AssetBrowser, assetBrowser } from "./asset-browser.ts";
@@ -121,7 +122,7 @@ async function whileAnswering(client: InspectionClient, done: Promise<void>): Pr
 /**
  * The Editor's Apps, each with a Session of its own that follows it through rebuilds; every
  * change to them comes from the Host's `host.apps_changed`, so what agents do shows too. Each
- * build's log from info up, and each new last error of an App, go to `log`.
+ * build's log from debug up, and each new last error of an App, go to `log`, which Play's start may clear.
  */
 export function appSessions(
   connect: Connect,
@@ -176,6 +177,9 @@ export function appSessions(
   }
 
   function follow(list: readonly HostApp[]): void {
+    // Before the Play App's own log and last error, and also for a Play an agent started.
+    const isPlay = (a: HostApp) => a.appId === "play";
+    if (list.some(isPlay) && !apps.get().some(isPlay)) log?.playStarted();
     for (const { appId, lastError } of list) {
       const before = apps.get().find((a) => a.appId === appId)?.lastError;
       if (lastError !== undefined && lastError !== before) {
@@ -252,9 +256,10 @@ export function appSessions(
                 source: r.source,
                 message: r.msg,
                 frame: r.frame,
+                ...(r.data === undefined ? {} : { data: r.data as JsonValue }),
               })),
             ),
-          { level: "info" },
+          { level: "debug" },
         );
       }
       const { components: schemas } = await client.call("registry.schema");

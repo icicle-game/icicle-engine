@@ -44,6 +44,7 @@ export const commands = {
   runStep: "Step",
   assetsRefresh: "Refresh Assets",
   consoleClear: "Clear Console",
+  consoleClearOnPlay: "Clear Console on Play",
   helpToggleDevTools: "Toggle Developer Tools",
   shellFocusMenuBar: "Focus Menu Bar",
 };
