@@ -1,8 +1,9 @@
 import { expect, test } from "vitest";
 import { type AppMode, createApp } from "./app.ts";
+import type { JsonObject, JsonValue } from "./component.ts";
 import { InspectionMethodKind, InspectionPlugin, inspectionMethod } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
-import { type RunScript, runScript } from "./run-script.ts";
+import { type RunScript, readRunScript, runScript, runScriptText } from "./run-script.ts";
 import { schema } from "./schema.ts";
 import { Time } from "./time.ts";
 
@@ -207,5 +208,77 @@ test("a failing call records its error, fails its expect and the run goes on", a
         expect: { ok: true },
       },
     ],
+  });
+});
+
+const nullsToml = `format = "icicle.run@1"
+
+[[steps]]
+frame = 1
+call = "game.echo"
+
+[steps.params]
+target = { "$null" = true }
+items = [1, { "$null" = true }]
+
+[steps.expect]
+target = { "$null" = true }
+items = [1, { "$null" = true }]
+`;
+
+test('a Run Script file writes null as { "$null" = true } and reads it back as null, from TOML or JSON', () => {
+  const script: RunScript = {
+    format: "icicle.run@1",
+    steps: [
+      {
+        frame: 1,
+        call: "game.echo",
+        params: { target: null, items: [1, null] },
+        expect: { target: null, items: [1, null] },
+      },
+    ],
+  };
+  expect(runScriptText(script)).toBe(nullsToml);
+  expect(readRunScript(nullsToml)).toEqual(script);
+  const json = {
+    format: "icicle.run@1",
+    steps: [{ frame: 1, call: "a", params: { x: { $null: true } } }],
+  };
+  expect(readRunScript(JSON.stringify(json))).toEqual({
+    format: "icicle.run@1",
+    steps: [{ frame: 1, call: "a", params: { x: null } }],
+  });
+});
+
+test("a null read from a Run Script file reaches the method as null, and an expected null demands null", async () => {
+  const echo = inspectionMethod({
+    id: "game.echo",
+    summary: "Returns its params.",
+    effect: "read",
+    params: schema.object({ target: schema.raw<JsonValue>({}), items: schema.raw<JsonValue>({}) }),
+    result: schema.raw<JsonObject>({}),
+    handle: (params) => params,
+  });
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({ name: "game", build: (b) => void b.add(InspectionMethodKind, echo) }),
+    ],
+  });
+  await app.start();
+  const report = await runScript(app, readRunScript(nullsToml));
+  expect(report.steps[0]).toMatchObject({
+    result: { target: null, items: [1, null] },
+    expect: { ok: true },
+  });
+  const given = readRunScript(nullsToml.replace('target = { "$null" = true }', "target = 0"));
+  expect(given.steps[0]?.params).toEqual({ target: 0, items: [1, null] });
+  const zero = await runScript(app, {
+    ...given,
+    steps: [{ ...given.steps[0], frame: 2 } as never],
+  });
+  expect(zero.steps[0]?.expect).toEqual({
+    ok: false,
+    diff: [{ path: "target", expected: null, actual: 0 }],
   });
 });

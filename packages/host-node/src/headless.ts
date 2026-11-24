@@ -26,6 +26,7 @@ import {
   projectManifestFile,
   projectManifestOf,
   type RunScript,
+  readRunScript,
   runScript,
   type Scene,
   SceneError,
@@ -360,7 +361,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   let perf: RunResult["perf"] = null;
   try {
     const script = options.script
-      ? await readJson(options.script, "Run Script")
+      ? await readJson(options.script, "Run Script", readRunScript)
       : { format: "icicle.run@1" as const, steps: [] };
     // The Host writes shots under the root of its IO, the Project directory of a Project run.
     const { root = "." } = await projectInputs(options);
@@ -505,7 +506,7 @@ export async function diffRuns(
           app: apps[i] as App,
           dt: run.dt,
           send: serveInspection(apps[i] as App),
-          steps: script ? (await readJson(script, "Run Script")).steps : [],
+          steps: script ? (await readJson(script, "Run Script", readRunScript)).steps : [],
         };
       }),
     );

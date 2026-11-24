@@ -12,7 +12,9 @@ import {
   projectManifestOf,
   projectText,
   type Registry,
+  readRunScript,
   rewriteStrings,
+  runScriptText,
   tomlText,
 } from "@icicle-engine/core";
 import { loadGame } from "./headless.ts";
@@ -24,7 +26,9 @@ const oldSuffix = /\.(scene|material)\.json(?=#|$)/;
 /** A string naming an old Scene or Material file, as a path or a reference, renamed to its new file. */
 const renamed = (s: string): string => s.replace(oldSuffix, ".i$1");
 /** The old file names that Game code may mention. */
-const oldNames = /icicle\.json|\.(scene|material)\.json/;
+const oldNames = /icicle\.json|\.(scene|material|run)\.json/;
+/** The old suffix of a Run Script file. */
+const oldRunScript = /\.run\.json$/;
 
 /** A line of Game code that mentions an old file name. */
 export interface Mention {
@@ -77,6 +81,12 @@ export async function migrateProject(dir: string): Promise<Migration> {
     await convertAsset(dir, from, to, registry);
     moved.push([from, to]);
   }
+  for await (const path of projectFiles(dir, oldRunScript)) {
+    const from = relative(dir, path).split(sep).join("/");
+    const to = from.replace(oldRunScript, ".irun");
+    await convertRunScript(dir, from, to);
+    moved.push([from, to]);
+  }
   return { moved, mentions: await mentions(dir, dirname(join(dir, manifest.game))) };
 }
 
@@ -117,6 +127,24 @@ async function convertAsset(dir: string, from: string, to: string, registry: Reg
   }
   await replace(dir, from, to, text, json, parseDocument);
 }
+
+async function convertRunScript(dir: string, from: string, to: string) {
+  let json: unknown;
+  let text: string;
+  try {
+    const old = await readFile(join(dir, from), "utf8");
+    const script = readRunScript(rewriteStrings(old, renamed) ?? old);
+    json = nullsMarked(script);
+    text = runScriptText(script);
+  } catch (e) {
+    throw new Error(`Cannot convert ${from}: ${(e as Error).message}`);
+  }
+  // A Run Script's null is meant (an expect that demands null), so compare it, not left out.
+  await replace(dir, from, to, text, json, (t) => nullsMarked(readRunScript(t)));
+}
+
+const nullsMarked = (value: unknown): unknown =>
+  JSON.parse(JSON.stringify(value), (_, v) => (v === null ? { $null: true } : v));
 
 /** Writes `text` as `to`, then deletes `from` once `to` reads back as `expected`. */
 async function replace(

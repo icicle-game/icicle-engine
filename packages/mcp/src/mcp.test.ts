@@ -182,7 +182,7 @@ test("icicle_run runs a Run Script file in a fresh App and returns the Run Resul
   const mcp = await connect("2026-07-28");
   const result = await mcp.callTool({
     name: "icicle_run",
-    arguments: { script: "checks.run.json", seed: 3 },
+    arguments: { script: "checks.irun", seed: 3 },
   });
   expect(result.isError).toBeFalsy();
   expect(result.structuredContent).toMatchObject({

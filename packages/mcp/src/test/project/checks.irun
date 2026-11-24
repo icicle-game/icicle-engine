@@ -1,0 +1,21 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 0
+call = "world.spawn_entity"
+
+[steps.params]
+sceneId = "probe"
+
+[steps.params.components."game.Counter"]
+n = 5
+
+[[steps]]
+frame = 2
+call = "world.get_components"
+
+[steps.params]
+entity = "probe"
+
+[steps.expect.components."game.Counter"]
+n = 7

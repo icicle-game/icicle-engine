@@ -1,3 +1,5 @@
+// Run Script files are read where the Host reads files; the MCP server reaches core only through the protocol.
+export { readRunScript } from "@icicle-engine/core";
 export { endpointUrl } from "./endpoint.ts";
 export { fileAssetSource, writeWhole } from "./file-asset-source.ts";
 export {
