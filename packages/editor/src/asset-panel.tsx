@@ -34,6 +34,7 @@ import { assetBackgroundMenu, assetFileMenu, assetFolderMenu } from "./editor-co
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
+import { MaterialPanel } from "./material-panel.tsx";
 import { type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
 import { Field } from "./panels.tsx";
 import {
@@ -275,6 +276,8 @@ const BESIDE = 560;
 export function AssetsPanel(props: {
   session: Pick<Session, "assets" | "subscribe" | "report" | "scene">;
   ui: CommandUi;
+  /** Where Materials are edited: the Edit App's Session, and the other Apps' that preview edits too. */
+  materials?: MaterialSessions | undefined;
 }): JSX.Element {
   const { assets: browser, subscribe, report, scene } = props.session;
   const view = assetView(browser);
@@ -644,7 +647,9 @@ export function AssetsPanel(props: {
           )}
         </Show>
         <Show when={browser.selected()} fallback={<EmptyLine>{m().assets.noSelection}</EmptyLine>}>
-          {(path) => <Details path={path()} browser={browser} report={report} />}
+          {(path) => (
+            <Details path={path()} browser={browser} report={report} materials={props.materials} />
+          )}
         </Show>
       </div>
       <ContextMenu
@@ -657,16 +662,47 @@ export function AssetsPanel(props: {
   );
 }
 
+interface MaterialSessions {
+  readonly edit: () => Session | undefined;
+  readonly others: () => readonly Session[];
+}
+
 function Details(props: {
   path: string;
   browser: AssetBrowser;
   report: Session["report"];
+  materials?: MaterialSessions | undefined;
 }): JSX.Element {
-  const { browser, report } = props;
+  const material = () => {
+    const claim = props.browser.claim(props.path);
+    return claim !== undefined && "kind" in claim && claim.kind === "icicle.material";
+  };
+  const edit = () => (material() ? props.materials?.edit() : undefined);
   return (
     <>
       <h3 translate="no">{fileName(props.path)}</h3>
       <p translate="no">{props.path}</p>
+      <Show when={edit()} keyed fallback={<Import {...props} />}>
+        {(session) => (
+          <Show when={props.path} keyed>
+            {(path) => (
+              <MaterialPanel
+                path={path}
+                sessions={{ edit: session, others: props.materials?.others ?? (() => []) }}
+              />
+            )}
+          </Show>
+        )}
+      </Show>
+    </>
+  );
+}
+
+/** The selected source file's import: its Importer, Assets and Import Settings. */
+function Import(props: { browser: AssetBrowser; report: Session["report"] }): JSX.Element {
+  const { browser, report } = props;
+  return (
+    <>
       <Show when={browser.file()}>
         {(file) => (
           <>

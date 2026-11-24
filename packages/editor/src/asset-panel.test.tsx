@@ -352,6 +352,20 @@ test("a file no Importer claims says so", async () => {
   expect(document.querySelector("[data-settings]")).toBeNull();
 });
 
+test("a selected Material file shows the Material editor in place of an import", async () => {
+  const of = session([...projectPaths, "m.imaterial"]);
+  const s = of as unknown as Session;
+  render(() => (
+    <AssetsPanel session={of} ui={commandsOf(of)} materials={{ edit: () => s, others: () => [] }} />
+  ));
+  await settle();
+  click(document.querySelector('li[data-path="m.imaterial"] > button') as HTMLElement);
+  await settle();
+  expect(document.querySelector("[data-material-editor]")).not.toBeNull();
+  expect(screen.queryByText("No Importer claims this file.")).toBeNull();
+  expect(of.calls.some((c) => c.method === "asset.load")).toBe(true);
+});
+
 test("an empty asset root says so", async () => {
   await showPanel(session([]));
   expect(screen.getByText("No source files in the asset root.")).toBeTruthy();

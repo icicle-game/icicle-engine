@@ -32,4 +32,9 @@ export const assets: Messages["assets"] = {
   cancel: "取消",
   stopPlayToChange: "停止运行后才能修改文件。",
   openSceneUndeletable: "不能删除当前打开的 Scene。",
+  shadingModel: "着色模型",
+  params: "参数",
+  renderState: "渲染状态",
+  switches: "开关",
+  materialPreview: (p) => `${p.name} 的预览`,
 };

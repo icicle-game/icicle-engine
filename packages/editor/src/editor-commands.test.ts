@@ -135,6 +135,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     ),
     clipboard: componentClipboard(system, warn),
     focusedComponent: () => focusedComponent(document),
+    focusedMaterial: () => undefined,
     report,
     ...more,
   };

@@ -19,6 +19,7 @@ import {
   splitTo,
   type ViewportLayout,
 } from "./layout.ts";
+import type { MaterialEditor } from "./material-editor.ts";
 import { layoutName, type NamedLayouts } from "./named-layouts.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
@@ -189,6 +190,8 @@ export interface CommandContext {
   readonly clipboard: ComponentClipboard;
   /** The Component whose inspector section holds the focus, if one does. */
   readonly focusedComponent: () => string | undefined;
+  /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
+  readonly focusedMaterial: () => MaterialEditor | undefined;
   readonly report: (error: Error) => void;
 }
 
@@ -583,16 +586,28 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       id: "edit.undo",
       title: (msg) => msg.commands.editUndo,
       keys: ["Mod+Z"],
-      enabled: () => apps.session()?.undo.undoable() ?? false,
-      run: shown((s) => s.undo.undo()),
+      enabled: () => {
+        const material = ctx.focusedMaterial();
+        return material ? material.undoable() : (apps.session()?.undo.undoable() ?? false);
+      },
+      run: async () => {
+        const material = ctx.focusedMaterial();
+        await (material ? material.undo() : (apps.session() as Session).undo.undo());
+      },
     },
     {
       id: "edit.redo",
       title: (msg) => msg.commands.editRedo,
       keys: ["Mod+Shift+Z", "Ctrl+Y"],
       mac: ["Mod+Shift+Z"],
-      enabled: () => apps.session()?.undo.redoable() ?? false,
-      run: shown((s) => s.undo.redo()),
+      enabled: () => {
+        const material = ctx.focusedMaterial();
+        return material ? material.redoable() : (apps.session()?.undo.redoable() ?? false);
+      },
+      run: async () => {
+        const material = ctx.focusedMaterial();
+        await (material ? material.redo() : (apps.session() as Session).undo.redo());
+      },
     },
     {
       id: "entity.spawn",

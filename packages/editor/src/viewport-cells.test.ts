@@ -143,6 +143,7 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     ),
     clipboard: {} as never,
     focusedComponent: () => undefined,
+    focusedMaterial: () => undefined,
     report: vi.fn(),
   });
   await commands.get("view.split.2").run();
