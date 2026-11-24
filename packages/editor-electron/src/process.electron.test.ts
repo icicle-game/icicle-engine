@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, onTestFinished, test } from "vitest";
+import { electronTestArgs } from "./electron-test-args.ts";
 import { launchEditor } from "./test/launch-editor.ts";
 import { testProject } from "./test/outside-project.ts";
 
@@ -37,8 +38,10 @@ test("the Editor serves the Project from a utility process of its own, and its E
   expect(existsSync(endpointFile)).toBe(false);
 });
 
-test("the main process turns on Vulkan, joined to the features Playwright gives, and Dawn's unrounded GPU timestamps", async () => {
-  const { editor } = await launchEditor();
+test("the main process turns on Vulkan, joined to the features Playwright gives, and Dawn's unrounded GPU timestamps, joined to the Dawn features turned off on its command line", async () => {
+  const { editor } = await launchEditor({
+    args: [...electronTestArgs(), "--disable-dawn-features=disallow_unsafe_apis"],
+  });
   onTestFinished(() => editor.close());
   const [features = "", dawn] = await editor.evaluate(({ app }) => [
     app.commandLine.getSwitchValue("enable-features"),
@@ -46,7 +49,7 @@ test("the main process turns on Vulkan, joined to the features Playwright gives,
   ]);
   expect(features.split(",")).toContain("Vulkan");
   expect(features.split(",").length).toBeGreaterThan(1);
-  expect(dawn).toBe("timestamp_quantization");
+  expect(dawn).toBe("disallow_unsafe_apis,timestamp_quantization");
 });
 
 test("a directory that is no Project opens the start screen, which says so, and no dev server on it", async () => {
