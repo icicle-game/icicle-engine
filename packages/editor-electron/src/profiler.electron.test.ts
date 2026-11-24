@@ -72,7 +72,8 @@ test("the Profiler opens from the View menu, records the Edit App's frames with 
   await page.keyboard.press("End");
   await frameWithGpuTimes();
   const passes = ui.profiler().locator("[role=tabpanel] tbody tr");
-  await expect.poll(() => passes.count(), { timeout: 10_000 }).toBeGreaterThan(0);
+  // Timed passes come a few frames after GPU Pass Timing turns on; SwiftShader frames are slow.
+  await expect.poll(() => passes.count(), { timeout: 30_000 }).toBeGreaterThan(0);
   // The Editor turns Dawn's rounding of timestamps off.
   expect(await ui.profiler().getByText(enUS.profiler.quantized).count()).toBe(0);
   const editStep = await summaryStep();

@@ -612,7 +612,7 @@ test("while Play is paused, the viewport picks and outlines what it shows, and a
   expect(await translation(body)).toEqual(before);
   // Saved so, for the reload that follows.
   await expect
-    .poll(async () => (await readFile(layoutFile, "utf8")).includes('"activeView": "viewport"'))
+    .poll(async () => (await readFile(layoutFile, "utf8")).includes('activeView = "viewport"'))
     .toBe(true);
 });
 
