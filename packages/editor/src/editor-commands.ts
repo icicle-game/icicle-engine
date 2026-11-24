@@ -1,5 +1,6 @@
-import type { WorldOp } from "@icicle-engine/core/protocol-client";
+import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
+import { type AssetTarget, type AssetView, assetView, namesIn } from "./asset-browser.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef, topmost } from "./entity-tree.ts";
@@ -91,6 +92,12 @@ export const commandIds = [
   "run.togglePause",
   "run.step",
   "assets.refresh",
+  "assets.newMaterial",
+  "assets.newScene",
+  "assets.newFolder",
+  "assets.rename",
+  "assets.duplicate",
+  "assets.delete",
   "console.clear",
   "console.clearOnPlay",
   "help.toggleDevTools",
@@ -303,6 +310,32 @@ export const treeRowMenu: readonly MenuItemId[] = [
 /** The context menu of the Entity tree outside its rows. */
 export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
 
+/** The context menu of a file's row in the asset panel. */
+export const assetFileMenu: readonly MenuItemId[] = [
+  "assets.rename",
+  "assets.duplicate",
+  "-",
+  "assets.delete",
+];
+/** The context menu of a folder's row in the asset panel. */
+export const assetFolderMenu: readonly MenuItemId[] = [
+  "assets.newMaterial",
+  "assets.newScene",
+  "assets.newFolder",
+  "-",
+  "assets.rename",
+  "-",
+  "assets.delete",
+];
+/** The context menu of the asset panel outside its rows. */
+export const assetBackgroundMenu: readonly MenuItemId[] = [
+  "assets.newMaterial",
+  "assets.newScene",
+  "assets.newFolder",
+  "-",
+  "assets.refresh",
+];
+
 /**
  * The Editor's commands. Each runs through Inspection Methods on a Session, Host Methods, the
  * Shell, or the UI's own state: the Scene file commands on the Edit App's Session, the rest on the
@@ -421,6 +454,47 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     checked: () => viewportLayout.get().split === split,
     radio: true,
     run: () => viewportLayout.set(splitTo(viewportLayout.get(), split)),
+  });
+
+  /** The asset panel's row its commands act on, in the panel of the App shown. */
+  const assetTarget = () => {
+    const assets = apps.session()?.assets;
+    return assets && assetView(assets).target.get();
+  };
+  /** The row, if it is a file's or a folder's. */
+  const named = (t: AssetTarget | undefined) => (t?.kind === "background" ? undefined : t);
+  // A move in one App would leave the other App's running references behind.
+  const filesChangeable = () => apps.shown() === "edit" && apps.session() !== undefined;
+  const stopPlay = (msg: Messages) =>
+    apps.shown() === "edit" ? undefined : msg.assets.stopPlayToChange;
+  /** Where a new file or folder goes: the folder whose row the command acts on, else the one open. */
+  const newIn = (view: AssetView) => {
+    const t = view.target.get();
+    return t && t.kind !== "file" ? t.path : view.folder.get();
+  };
+  /** Whether the row is the Scene file the Edit World was opened from, or a folder holding it. */
+  const holdsOpenScene = (t: AssetTarget) => {
+    const open = apps.edit()?.scene.path();
+    return open !== undefined && (open === t.path || open.startsWith(`${t.path}/`));
+  };
+  /** Writes a new authored file where `newIn` says, then selects it and edits its name. */
+  const newFile = (
+    id: CommandId,
+    title: (msg: Messages) => string,
+    stem: string,
+    ext: string,
+    json: (s: Session) => Promise<JsonValue>,
+  ): EditorCommand => ({
+    id,
+    title,
+    enabled: filesChangeable,
+    disabledReason: stopPlay,
+    run: shown(async (s) => {
+      const view = assetView(s.assets);
+      const path = await s.assets.create(newIn(view), stem, ext, await json(s));
+      await s.assets.select(path);
+      view.renaming.set({ kind: "file", path });
+    }),
   });
 
   const setTheme = (theme: Theme): EditorCommand => ({
@@ -704,6 +778,99 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.assetsRefresh,
       enabled: () => apps.session() !== undefined,
       run: shown((s) => s.assets.load()),
+    },
+    newFile(
+      "assets.newMaterial",
+      (msg) => msg.commands.assetsNewMaterial,
+      "New Material",
+      ".imaterial",
+      async (s) => {
+        const models = (await s.client.call("render.shading_models", {})) as { default: string };
+        return { shadingModel: models.default };
+      },
+    ),
+    newFile(
+      "assets.newScene",
+      (msg) => msg.commands.assetsNewScene,
+      "New Scene",
+      ".iscene",
+      async () => ({
+        format: "icicle.scene@1",
+        entities: [],
+      }),
+    ),
+    {
+      id: "assets.newFolder",
+      title: (msg) => msg.commands.assetsNewFolder,
+      enabled: filesChangeable,
+      disabledReason: stopPlay,
+      // An empty folder is the panel's alone until a file goes into it: the files list none.
+      run: shown(async (s) => {
+        const view = assetView(s.assets);
+        const at = newIn(view);
+        const taken = namesIn([...s.assets.paths(), ...view.folders.get()], at);
+        let name = "New Folder";
+        for (let n = 2; taken.has(name); n++) name = `New Folder ${n}`;
+        const path = at === "" ? name : `${at}/${name}`;
+        view.folders.set(new Set(view.folders.get()).add(path));
+        view.renaming.set({ kind: "folder", path });
+      }),
+    },
+    {
+      id: "assets.rename",
+      title: (msg) => msg.commands.assetsRename,
+      keys: ["F2"],
+      scope: ["assets"],
+      enabled: () => filesChangeable() && named(assetTarget()) !== undefined,
+      disabledReason: stopPlay,
+      run: () => {
+        const s = apps.session();
+        if (s) assetView(s.assets).renaming.set(named(assetTarget()));
+      },
+    },
+    {
+      id: "assets.duplicate",
+      title: (msg) => msg.commands.assetsDuplicate,
+      // Only an authored file reads as a document to copy.
+      visible: () => {
+        const t = assetTarget();
+        const claim = t?.kind === "file" ? apps.session()?.assets.claim(t.path) : undefined;
+        return claim !== undefined && "kind" in claim;
+      },
+      enabled: filesChangeable,
+      disabledReason: stopPlay,
+      run: shown(async (s) => {
+        const t = assetTarget() as AssetTarget;
+        await s.assets.select(await s.assets.duplicate(t.path));
+      }),
+    },
+    {
+      id: "assets.delete",
+      title: (msg) => msg.commands.assetsDelete,
+      keys: ["Delete"],
+      mac: ["Delete", "Backspace"],
+      scope: ["assets"],
+      enabled: () => {
+        const t = named(assetTarget());
+        return filesChangeable() && t !== undefined && !holdsOpenScene(t);
+      },
+      disabledReason: (msg) => {
+        const t = named(assetTarget());
+        return (
+          stopPlay(msg) ?? (t && holdsOpenScene(t) ? msg.assets.openSceneUndeletable : undefined)
+        );
+      },
+      run: shown(async (s) => {
+        const view = assetView(s.assets);
+        const t = named(view.target.get()) as AssetTarget;
+        const under = `${t.path}/`;
+        if (t.kind === "folder" && !s.assets.paths().some((p) => p.startsWith(under))) {
+          const kept = [...view.folders.get()].filter((f) => f !== t.path && !f.startsWith(under));
+          view.folders.set(new Set(kept));
+          return;
+        }
+        view.deleting.set({ ...t, ...(await s.assets.remove(t.path, true)) });
+      }),
     },
     {
       id: "console.clear",

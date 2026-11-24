@@ -68,12 +68,16 @@ const upper: Importer<{ suffix: string; loud: boolean }> = {
 const stops: (() => void)[] = [];
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
+  writtenThumbnails.length = 0;
 });
 
+/** The references of the Thumbnails `render.thumbnail` wrote as files. */
+const writtenThumbnails: string[] = [];
+
 /**
- * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` Asset's Thumbnail is its
- * text, as `preview.base64`, and a `game.list` Asset's that of the Assets it names, joined by
- * spaces, with `_` for each not ready; other Asset Kinds have no Thumbnailer.
+ * Stands in for RenderPlugin's `render.thumbnail`: a ready `game.text` or `game.note` Asset's
+ * Thumbnail is its text, as `preview.base64`, and a `game.list` Asset's that of the Assets it
+ * names, joined by spaces, with `_` for each not ready; other Asset Kinds have no Thumbnailer.
  */
 const thumbnail = inspectionMethod({
   id: "render.thumbnail",
@@ -83,10 +87,11 @@ const thumbnail = inspectionMethod({
     ref: schema.string(),
     size: schema.optional(schema.integer()),
     inline: schema.optional(schema.literal("preview")),
+    file: schema.optional(schema.literal(false)),
   }),
   result: schema.raw<unknown>({}),
-  handle({ ref }, app) {
-    if (!ref.startsWith("game.text:") && !ref.startsWith("game.list:")) {
+  handle({ ref, file }, app) {
+    if (!/^game\.(text|list|note):/.test(ref)) {
       throw new IcicleError("icicle.unknown_name", "No Thumbnailer draws it.", { path: "ref" });
     }
     const handle = (app.world.resource(AssetsResource) as AssetStore).refs().indexOf(ref) + 1;
@@ -103,6 +108,7 @@ const thumbnail = inspectionMethod({
       return ref.startsWith("game.list:") ? data.split(" ").map(drawn).join(" ") : data;
     };
     const base64 = drawn(ref);
+    if (file !== false) writtenThumbnails.push(ref);
     return { ref, generation, preview: { width: 1, height: 1, base64 } };
   },
 });
@@ -246,7 +252,7 @@ test("the selected file's Assets show each load and release of theirs that takes
 });
 
 test("changing an Import Setting writes the file's Import Settings and imports the App's Assets of it again", async () => {
-  const { app, browser } = await browse({ "a.txt": "ab" });
+  const { app, browser, sent } = await browse({ "a.txt": "ab" });
   const a = app.assets.load("game.text:a.txt");
   await browser.select("a.txt");
   await browser.configure({ suffix: "!" });
@@ -255,6 +261,8 @@ test("changing an Import Setting writes the file's Import Settings and imports t
     assets: [{ path: "a.txt", kind: "game.text", state: "ready" }],
   });
   expect(app.assets.get(a)).toBe("AB!");
+  // Writing the Import Settings reloads them, so the browser asks for no other reload.
+  expect(sent).not.toContain("asset.reload");
 });
 
 test("an Import Setting changed before the last change's import finished keeps that change", async () => {
@@ -481,7 +489,8 @@ test("only the files in view request their Assets and show Thumbnails", async ()
       ]),
     );
   const store = app.world.resource(AssetsResource) as AssetStore;
-  expect(store.refs()).toEqual(["game.text:t03.txt", "game.text:t04.txt"]);
+  // The two rows request their Assets at once, in either order.
+  expect([...store.refs()].sort()).toEqual(["game.text:t03.txt", "game.text:t04.txt"]);
 });
 
 test("Thumbnails that change in the same read of the asset changes all change", async () => {
@@ -511,6 +520,127 @@ test("a rename in the asset changes leaves the Thumbnails as they are", async ()
   ]);
 
   expect(browser.thumbnails()).toEqual(new Map([["a.txt", "data:image/png;base64,A"]]));
+});
+
+/** Authored `.note` files, whose Asset is their text, with a Thumbnailer. */
+const Notes = definePlugin({
+  name: "game.notes",
+  build: (app) =>
+    void app
+      .add(AssetKindKind, {
+        id: "game.note",
+        extensions: [".note"],
+        decode: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
+        author: (json: unknown) => new TextEncoder().encode(JSON.stringify(json)),
+      })
+      .add(defineKind<{ id: string }>("icicle.thumbnailer", { verbs: ["add"] }), {
+        id: "game.note",
+      }),
+});
+
+test("a new file takes its name, or the first number after it that no file in its folder has, and is listed", async () => {
+  const { app, browser } = await browse({ "New Note.note": "{}" }, [], [Notes]);
+  expect(await browser.create("", "New Note", ".note", { a: 1 })).toBe("New Note 2.note");
+  expect(await browser.create("sub", "New Note", ".note", {})).toBe("sub/New Note.note");
+  // A file written since the files were listed takes the name first; the next number is tried.
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  await store.write("New Note 3.note", new TextEncoder().encode("{}"));
+  expect(await browser.create("", "New Note", ".note", {})).toBe("New Note 4.note");
+  expect(browser.paths()).toEqual([
+    "New Note 2.note",
+    "New Note 3.note",
+    "New Note 4.note",
+    "New Note.note",
+    "sub/New Note.note",
+  ]);
+  expect(new TextDecoder().decode(await store.read("New Note 2.note"))).toBe('{"a":1}');
+});
+
+test("a copy of an authored file goes beside it, numbered from 2", async () => {
+  const { app, browser } = await browse({ "n/rock.note": '{ "a": 1 }' }, [], [Notes]);
+  expect(await browser.duplicate("n/rock.note")).toBe("n/rock 2.note");
+  expect(await browser.duplicate("n/rock.note")).toBe("n/rock 3.note");
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  expect(new TextDecoder().decode(await store.read("n/rock 3.note"))).toBe('{"a":1}');
+});
+
+test("a moved file is listed at its new place and stays selected there", async () => {
+  const { browser } = await browse({ "a.txt": "ab", "b.txt": "cd" });
+  await browser.select("a.txt");
+  const moved = await browser.move("a.txt", "sub/c.txt");
+  expect(moved.moved).toEqual([{ from: "a.txt", to: "sub/c.txt" }]);
+  expect(browser.paths()).toEqual(["b.txt", "sub/c.txt"]);
+  expect(browser.selected()).toBe("sub/c.txt");
+  await browser.move("sub", "deep/sub");
+  expect(browser.selected()).toBe("deep/sub/c.txt");
+});
+
+test("a deletion tried first changes nothing; done, its files leave the list and the Selection", async () => {
+  const { browser } = await browse({ "a.txt": "ab", "a.txt.iimport": "", "b.txt": "cd" });
+  await browser.select("a.txt");
+  expect(await browser.remove("a.txt", true)).toMatchObject({
+    deleted: ["a.txt", "a.txt.iimport"],
+  });
+  expect(browser.paths()).toEqual(["a.txt", "b.txt"]);
+  await browser.remove("a.txt");
+  expect(browser.paths()).toEqual(["b.txt"]);
+  expect(browser.selected()).toBeUndefined();
+});
+
+test("an authored file shows the Thumbnail of its own Asset, drawn without reading its import or writing a file", async () => {
+  const { browser, sent } = await browse(
+    { "a.note": "hi", "b.txt": "b" },
+    [],
+    [Thumbnails, TextThumbnailer, Notes],
+  );
+  await Promise.all([browser.view("a.note", true), browser.view("b.txt", true)]);
+  await expect
+    .poll(() => browser.thumbnails())
+    .toEqual(
+      new Map([
+        ["a.note", "data:image/png;base64,hi"],
+        ["b.txt", "data:image/png;base64,B"],
+      ]),
+    );
+  expect(writtenThumbnails).toEqual([]);
+  expect(browser.claim("a.note")).toEqual({ kind: "game.note" });
+  expect(browser.claim("b.txt")).toMatchObject({ importer: { id: "game.upper" } });
+  expect(browser.claim("c.md")).toBeUndefined();
+  // Only b.txt's import is read, for its first Asset a Thumbnailer draws.
+  expect(sent.filter((m) => m === "asset.file")).toHaveLength(1);
+});
+
+test("loads that take effect together draw a file's Thumbnail again once", async () => {
+  const { browser, sent } = await browse({ "a.txt": "a" }, [], [Thumbnails, TextThumbnailer]);
+  await browser.view("a.txt", true);
+  await expect.poll(() => browser.thumbnails().size).toBe(1);
+  // The drawing its first load took effect with is over.
+  for (let i = 0; i < 20; i++) await tick();
+  const before = sent.length;
+  const reloaded = {
+    ref: "game.text:a.txt",
+    handle: 1,
+    generation: 1,
+    event: "reloaded" as const,
+  };
+  browser.changed([reloaded]);
+  browser.changed([reloaded]);
+  browser.changed([reloaded]);
+  await expect.poll(() => sent.slice(before)).toContain("render.thumbnail");
+  for (let i = 0; i < 10; i++) await tick();
+  expect(sent.slice(before).filter((m) => m === "render.thumbnail")).toHaveLength(1);
+});
+
+test("files the asset file changes tell of are listed again, and the selected file's import read again", async () => {
+  const { app, browser } = await browse({ "a.txt": "ab" });
+  await browser.select("a.txt");
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  await store.write("b.txt", new TextEncoder().encode("cd"));
+  await store.write("b.txt.iimport", new TextEncoder().encode(""));
+  await store.write("a.txt.iimport", new TextEncoder().encode('suffix = "!"\n'));
+  await browser.filesChanged(["b.txt", "b.txt.iimport", "a.txt.iimport"]);
+  expect(browser.paths()).toEqual(["a.txt", "b.txt"]);
+  expect(browser.file()?.settings).toEqual({ suffix: "!", loud: true });
 });
 
 const Label = component("game.Label", 1, { text: asset("game.text") });

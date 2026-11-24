@@ -1134,6 +1134,45 @@ test("a Material row in view shows its new Thumbnail once the Texture it draws r
   expect(await shown()).toBe(await drawn());
 });
 
+test("New Material from a folder's context menu writes a Material file whose row shows it drawn as a ball, with no Thumbnail file written", async () => {
+  const edit = "/__icicle/rpc/edit";
+  const path = "models/New Material.imaterial";
+  const file = `${project}/assets/${path}`;
+  const ref = `icicle.material:${path}`;
+  onTestFinished(async () => {
+    await rm(file, { force: true });
+    await ui.command(enUS.commands.assetsRefresh).click();
+  });
+  await ui.fileList().locator('li[data-folder="models"] > button').click({ button: "right" });
+  await page.getByRole("menuitem", { name: enUS.commands.assetsNewMaterial, exact: true }).click();
+  // The new row edits its name; Esc keeps the one it has.
+  await page
+    .getByRole("textbox", { name: enUS.assets.renameLabel({ name: "New Material.imaterial" }) })
+    .press("Escape");
+  const models = (await relayCall(edit, "render.shading_models")) as { default: string };
+  expect(models.default).toMatch(/^icicle\.pbr@/);
+  await expect
+    .poll(async () => parseToml(await readFile(file, "utf8").catch(() => "")))
+    .toEqual({ shadingModel: models.default });
+
+  const row = ui.assetRow(path);
+  await row.scrollIntoViewIfNeeded();
+  const shown = () => row.locator("img[data-thumbnail]").getAttribute("src", { timeout: 0 });
+  const drawn = async () => {
+    const thumbnail = await relayCall(edit, "render.thumbnail", {
+      ref,
+      size: 64,
+      inline: "preview",
+      file: false,
+    });
+    return `data:image/png;base64,${(thumbnail as { preview: { base64: string } }).preview.base64}`;
+  };
+  await expect.poll(async () => (await shown()) === (await drawn())).toBe(true);
+  await expect(
+    readFile(`${project}/.icicle/thumbnails/icicle.material/${path}.64.png`),
+  ).rejects.toThrow();
+});
+
 test("the asset browser requests the Assets of the rows in view only, and releases those scrolled out of it", async () => {
   const edit = "/__icicle/rpc/edit";
   const tiles = Array.from({ length: 30 }, (_, i) => `tiles/${String(i).padStart(2, "0")}.png`);
@@ -1335,9 +1374,9 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
   expect(
     ((await relayCall(edit, "asset.info", { ref: mesh })) as { generation: number }).generation,
   ).toBeGreaterThanOrEqual(generation + 2);
-  expect(
-    parseToml(await readFile(`${project}/assets/models/tri.glb.iimport`, "utf8")),
-  ).toEqual({ outlineNormals: true });
+  expect(parseToml(await readFile(`${project}/assets/models/tri.glb.iimport`, "utf8"))).toEqual({
+    outlineNormals: true,
+  });
 });
 
 test("a newly imported glTF Mesh shows its Thumbnail when its pending Material takes effect", async () => {
