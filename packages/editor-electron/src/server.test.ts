@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
 import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { editorPage, editorPageUrl, serveProject } from "./server.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
@@ -143,4 +143,75 @@ test("an Editor page request becomes a /@fs/ URL of the page's file, from a Wind
   );
   expect(editorPageUrl("/opt/icicle/page/", "main.ts")).toBe("/@fs/opt/icicle/page/main.ts");
   expect(editorPageUrl("C:\\icicle\\page\\", "main.ts")).toBe("/@fs/C:/icicle/page/main.ts");
+});
+
+/** A dev server on the test Project keeping the user's files in a new directory, not made yet. */
+async function serveUserFiles() {
+  const temp = await mkdtemp(join(tmpdir(), "icicle-editor-user-"));
+  onTestFinished(() => rm(temp, { recursive: true, force: true }));
+  const userDir = join(temp, "config", "editor");
+  const server = await serveProject(project, { userDir });
+  onTestFinished(() => server.close());
+  const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
+  const at = (name: string) => `${base}/__icicle/editor/user/${name}`;
+  return { userDir, base, at };
+}
+
+test("a user file is read back as written, made with its directory on first write", async () => {
+  const { userDir, at } = await serveUserFiles();
+  expect((await fetch(at("settings.toml"))).status).toBe(404);
+  const text = 'theme = "light"\n# 注释\n';
+  expect((await fetch(at("settings.toml"), { method: "PUT", body: text })).status).toBe(204);
+  const read = await fetch(at("settings.toml"));
+  expect(read.status).toBe(200);
+  expect(read.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  expect(await read.text()).toBe(text);
+  expect(await readFile(join(userDir, "settings.toml"), "utf8")).toBe(text);
+});
+
+test("only the Editor's own user files are served, and nothing outside their directory", async () => {
+  const { userDir, at } = await serveUserFiles();
+  for (const name of ["other.toml", "..%2Fsettings.toml", "%2E%2E%2Fx", "settings.toml.tmp"]) {
+    expect((await fetch(at(name))).status, name).toBe(404);
+    expect((await fetch(at(name), { method: "PUT", body: "a = 1" })).status, name).toBe(404);
+  }
+  await expect(readFile(join(userDir, "..", "settings.toml"))).rejects.toThrow();
+  await expect(readFile(join(userDir, "..", "x"))).rejects.toThrow();
+});
+
+test("a user file there but not readable is an error, not a missing file to write over", async () => {
+  const { userDir, at } = await serveUserFiles();
+  await mkdir(join(userDir, "settings.toml"), { recursive: true });
+  expect((await fetch(at("settings.toml"))).status).toBe(500);
+});
+
+test("another site's page can neither read nor write the user's files", async () => {
+  const { base, at } = await serveUserFiles();
+  const headers = { Origin: "http://example.com" };
+  expect((await fetch(at("keymap.toml"), { method: "PUT", body: "", headers })).status).toBe(403);
+  expect((await fetch(at("keymap.toml"), { headers })).status).toBe(403);
+  const own = { Origin: base };
+  expect((await fetch(at("keymap.toml"), { method: "PUT", body: "", headers: own })).status).toBe(
+    204,
+  );
+});
+
+test("a user file over 1 MiB is refused and leaves the file as it was", async () => {
+  const { at } = await serveUserFiles();
+  await fetch(at("layouts.toml"), { method: "PUT", body: "a = 1\n" });
+  const big = "#".repeat(1024 * 1024 + 1);
+  expect((await fetch(at("layouts.toml"), { method: "PUT", body: big })).status).toBe(413);
+  expect(await (await fetch(at("layouts.toml"))).text()).toBe("a = 1\n");
+});
+
+test("without a directory of its own, the user's files are in the user's config directory", async () => {
+  const config = await mkdtemp(join(tmpdir(), "icicle-config-"));
+  onTestFinished(() => rm(config, { recursive: true, force: true }));
+  vi.stubEnv("ICICLE_CONFIG_DIR", config);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const server = await serveProject(project);
+  onTestFinished(() => server.close());
+  const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
+  await fetch(`${base}/__icicle/editor/user/keymap.toml`, { method: "PUT", body: "[bindings]\n" });
+  expect(await readFile(join(config, "editor", "keymap.toml"), "utf8")).toBe("[bindings]\n");
 });

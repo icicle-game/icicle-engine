@@ -42,4 +42,9 @@ export const shell = {
   disabledHint: (p: { hint: string; reason: string }): string => `${p.hint} — ${p.reason}`,
   /** A Command Palette entry: the command's menu and title. */
   paletteItem: (p: { category: string; title: string }): string => `${p.category}: ${p.title}`,
+  /** One of the user's own Editor files, such as settings.toml, is not TOML. */
+  userFileError: (p: { file: string; error: string }): string =>
+    `${p.file} couldn't be read (${p.error}). Changes to it won't be saved until it's fixed.`,
+  userFileSaveError: (p: { file: string; error: string }): string =>
+    `Saving ${p.file} failed: ${p.error}`,
 };
