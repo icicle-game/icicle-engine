@@ -19,6 +19,7 @@ const same = [
   "console.repeated",
   // Text that Intl formats in the catalog's locale, a file name with the brand, and two names.
   "timeline.timeValue",
+  "inspector.expressionPercent",
   "shell.windowTitle",
   "viewport.cellLabel",
   // The name of a color space.

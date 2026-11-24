@@ -17,6 +17,11 @@ const kinds: Record<Kind, readonly string[]> = {
   overrideLookAt: ["lookUp", "lookDown", "lookLeft", "lookRight"],
 };
 const kindNames = Object.keys(kinds) as Kind[];
+const kindText: Record<Kind, () => string> = {
+  overrideMouth: () => m().inspector.overrideMouth,
+  overrideBlink: () => m().inspector.overrideBlink,
+  overrideLookAt: () => m().inspector.overrideLookAt,
+};
 
 /** Why an Expression weighs less than its input: others' overrides of its kind, else being binary. */
 function whyOverridden(e: Expression, all: readonly Expression[]): string {
@@ -34,7 +39,7 @@ const overridesOf = (e: Expression) =>
       ? []
       : [
           (e[k] === "block" ? m().inspector.overrideBlock : m().inspector.overrideBlend)({
-            kind: m().inspector[k],
+            kind: kindText[k](),
           }),
         ],
   );
