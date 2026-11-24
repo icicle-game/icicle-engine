@@ -18,4 +18,9 @@ export const assets: Messages["assets"] = {
   warnings: "警告",
   fileAssetsLabel: "文件的资产",
   importSettings: "导入设置",
+  apply: "应用",
+  revert: "还原",
+  unapplied: "有未应用的修改",
+  remapImported: "使用导入的材质",
+  remapGone: "已不在文件中",
 };

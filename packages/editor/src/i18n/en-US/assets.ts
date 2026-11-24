@@ -16,4 +16,9 @@ export const assets = {
   warnings: "Warnings",
   fileAssetsLabel: "Assets of the file",
   importSettings: "Import Settings",
+  apply: "Apply",
+  revert: "Revert",
+  unapplied: "Unapplied changes",
+  remapImported: "Imported",
+  remapGone: "No longer in the file",
 };

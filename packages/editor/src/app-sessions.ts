@@ -288,7 +288,13 @@ export function appSessions(
       if (feeds.get(appId) !== feed) return;
       // A Play App's own Undo stack goes with it; the Edit App's lasts through its rebuilds.
       const undo = earlier?.undo ?? undoStack(client);
-      const assets = earlier?.assets ?? assetBrowser(client);
+      // Files change through the Edit App; a Play App imports them again as the watch reports them.
+      const assets =
+        earlier?.assets ??
+        assetBrowser(
+          client,
+          appId === "edit" ? undefined : () => sessions.get().get("edit")?.client,
+        );
       sessions.set(
         new Map(sessions.get()).set(appId, {
           client,

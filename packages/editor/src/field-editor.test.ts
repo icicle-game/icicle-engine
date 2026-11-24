@@ -7,7 +7,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { blank, fieldEditor, fieldPatch } from "./field-editor.ts";
+import { blank, fieldEditor, fieldPatch, mergePatch, morePatch } from "./field-editor.ts";
 
 // Field schemas as registry.schema returns them.
 test("numbers, integers, booleans, enums and strings each get their own editor", () => {
@@ -91,6 +91,17 @@ test("a color field is edited as a color, not as numbers; it starts black and op
 test("an Asset field edits a reference to an Asset of the kind its pattern names", () => {
   const texture = { type: ["string", "null"], pattern: "^(icicle\\.texture:|$)", default: null };
   expect(fieldEditor(texture)).toEqual({ kind: "asset", assetKind: "icicle.texture" });
+});
+
+test("an object whose properties are Asset references is a table of them, as a glTF's Material remaps", () => {
+  const materials = {
+    type: "object",
+    additionalProperties: { type: "string", pattern: "^(icicle\\.material:|$)" },
+  };
+  expect(fieldEditor(materials)).toEqual({ kind: "assetMap", assetKind: "icicle.material" });
+  expect(fieldEditor({ type: "object", additionalProperties: { type: "number" } })).toEqual({
+    kind: "json",
+  });
 });
 
 // Material params, as render.shading_models returns them.
@@ -254,4 +265,30 @@ test("a field patch names only the properties that changed, and null for one lef
     { name: "b", rect: [1, 0, 1, 1] },
   ];
   expect(fieldPatch(shown, next)).toEqual({ 0: { rect: { 2: 2 } }, 1: { anchor: null } });
+});
+
+test("a merge patch sets, deletes and patches properties, and patches array items by index", () => {
+  const settings = { a: 1, b: { c: 2, d: 3 }, marks: ["x", "y"], gone: true };
+  expect(mergePatch(settings, { a: 5, b: { d: null }, marks: { 1: "Y" }, gone: null })).toEqual({
+    a: 5,
+    b: { c: 2 },
+    marks: ["x", "Y"],
+  });
+  expect(settings).toEqual({ a: 1, b: { c: 2, d: 3 }, marks: ["x", "y"], gone: true });
+});
+
+test("a patch made more by another does to the settings what the two do one after the other", () => {
+  const settings = { a: 1, b: { c: 2 }, marks: ["x", "y", "z"], gone: true };
+  const cases: [JsonValue, JsonValue][] = [
+    [{ a: 2 }, { b: { c: 3 } }],
+    [{ b: { c: null } }, { b: { e: 1 } }],
+    [{ marks: { 0: "X" } }, { marks: { 2: "Z" } }],
+    [{ marks: ["p"] }, { marks: { 0: "q" } }],
+    [{ gone: null }, { a: null }],
+    [{ a: 3 }, { a: 4 }],
+  ];
+  for (const [first, then] of cases) {
+    const both = mergePatch(mergePatch(settings, first), then);
+    expect(mergePatch(settings, morePatch(first as never, then as never))).toEqual(both);
+  }
 });

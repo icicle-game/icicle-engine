@@ -5,6 +5,7 @@ import {
   importSettingsSuffix,
   type JsonObject,
 } from "@icicle-engine/core/protocol-client";
+import { morePatch } from "./field-editor.ts";
 import { state } from "./state.ts";
 
 export type AssetFile = InspectionMethods["asset.file"]["result"];
@@ -44,6 +45,8 @@ export interface AssetBrowser {
   readonly importer: () => ImporterInfo | undefined;
   /** The selected file's import: its Import Settings, and its Assets with their states. */
   readonly file: () => AssetFile | undefined;
+  /** Each file's Import Settings changes not applied yet, as one JSON Merge Patch of those in effect. */
+  readonly pending: () => ReadonlyMap<string, JsonObject>;
   /** Each file's Thumbnail as a PNG data URL: that of its first Asset with one, as render.thumbnail draws it. */
   readonly thumbnails: () => ReadonlyMap<string, string>;
   /** Lists the files and the Importers again, and draws again the Thumbnails of the files in view. */
@@ -57,17 +60,30 @@ export interface AssetBrowser {
   select(path: string | undefined): Promise<void>;
   /**
    * Changes the selected file's Import Settings by a JSON Merge Patch, as asset.configure takes it,
-   * imports again the Assets of it the App has requested, and waits until those imports take effect.
+   * and waits until the imports again of the Assets of it the App has requested take effect. A
+   * browser with an App that writes files writes through that App, and does not wait.
    */
   configure(patch: JsonObject): Promise<void>;
+  /** Adds a JSON Merge Patch to the selected file's changes not applied yet. */
+  stage(patch: JsonObject): void;
+  /** Changes the selected file's Import Settings by its changes not applied yet, as configure does. */
+  apply(): Promise<void>;
+  /** Drops the selected file's changes not applied yet. */
+  revert(): void;
   /** Hears the loads that took effect, as asset.changes reads them, and draws again the Thumbnails they change. */
   changed(events: readonly AssetChange[]): void;
   /** Makes no more calls; resolves once the calls the browser made are answered. */
   close(): Promise<void>;
 }
 
-/** The Project's source files and their imports, as the App `inspected` sees them. */
-export function assetBrowser(inspected: InspectionClient): AssetBrowser {
+/**
+ * The Project's source files and their imports, as the App `inspected` sees them; `writer` gives
+ * the App that writes them, such as the Edit App while `inspected` is the Play App.
+ */
+export function assetBrowser(
+  inspected: InspectionClient,
+  writer?: () => InspectionClient | undefined,
+): AssetBrowser {
   let closed = false;
   /** The calls made and not answered yet. */
   const calls = new Set<Promise<unknown>>();
@@ -88,6 +104,7 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
   const importer = state<ImporterInfo | undefined>(undefined);
   const file = state<AssetFile | undefined>(undefined);
   const thumbnails = state<ReadonlyMap<string, string>>(new Map());
+  const pending = state<ReadonlyMap<string, JsonObject>>(new Map());
   let importers: readonly ImporterInfo[] = [];
   /** The file each shown Thumbnail's Asset reference belongs to. */
   const shown = new Map<string, string>();
@@ -257,11 +274,34 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
     });
   }
 
+  /** Changes the file's Import Settings, after the changes before; see AssetBrowser.configure. */
+  function configure(path: string, patch: JsonObject): Promise<void> {
+    // One change at a time, so each reads the import of the one before.
+    return queued(async () => {
+      const other = writer?.();
+      if (other) await other.call("asset.configure", { path, patch });
+      else {
+        const { reloaded } = await client.call("asset.configure", { path, patch });
+        await Promise.all(reloaded.map(({ ref, generation }) => applies(ref, generation)));
+      }
+      await read(path);
+    });
+  }
+
+  /** Forgets the file's changes not applied yet. */
+  function drop(path: string): void {
+    if (!pending.get().has(path)) return;
+    const next = new Map(pending.get());
+    next.delete(path);
+    pending.set(next);
+  }
+
   return {
     paths: paths.get,
     selected: selected.get,
     importer: importer.get,
     file: file.get,
+    pending: pending.get,
     thumbnails: thumbnails.get,
     async load() {
       const [listed, claimants, registry, info] = await Promise.all([
@@ -305,21 +345,25 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
     },
     async configure(patch) {
       const path = selected.get();
-      if (path === undefined || importer.get() === undefined) return;
-      // One change at a time, so each reads the import of the one before.
-      await queued(async () => {
-        await client.call("asset.configure", { path, patch });
-        const requested = (file.get()?.assets ?? []).filter(
-          (a) => a.state !== undefined && a.state !== "released",
-        );
-        await Promise.all(
-          requested.map(async (a) => {
-            const ref = `${a.kind}:${a.path}`;
-            await applies(ref, (await client.call("asset.reload", { ref })).generation);
-          }),
-        );
-        await read(path);
-      });
+      if (path !== undefined && importer.get() !== undefined) await configure(path, patch);
+    },
+    stage(patch) {
+      const path = selected.get();
+      if (path === undefined || Object.keys(patch).length === 0) return;
+      const before = pending.get().get(path);
+      pending.set(new Map(pending.get()).set(path, before ? morePatch(before, patch) : patch));
+    },
+    async apply() {
+      const path = selected.get();
+      const patch = path === undefined ? undefined : pending.get().get(path);
+      if (path === undefined || !patch) return;
+      await configure(path, patch);
+      // Changes staged meanwhile stay, to apply next.
+      if (pending.get().get(path) === patch) drop(path);
+    },
+    revert() {
+      const path = selected.get();
+      if (path !== undefined) drop(path);
     },
     changed(all) {
       // A rename changes no data; the reload asset.move queues with it follows.
