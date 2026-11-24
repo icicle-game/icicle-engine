@@ -71,6 +71,20 @@ export function rewriteRefs(
 }
 
 /**
+ * The document with each reference that `to` maps (given its parts) replaced by the reference it
+ * returns, as {@link rewriteStrings} replaces strings; undefined when none changed.
+ */
+export function replaceRefs(
+  text: string,
+  to: (ref: NonNullable<ReturnType<typeof refParts>>) => string | undefined,
+): string | undefined {
+  return rewriteStrings(text, (s) => {
+    const ref = refParts(s);
+    return ref && to(ref);
+  });
+}
+
+/**
  * The document with each string value that `to` maps replaced, as {@link rewriteRefs} replaces
  * references; undefined when none changed.
  */

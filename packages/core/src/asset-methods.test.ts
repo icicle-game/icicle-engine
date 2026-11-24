@@ -222,6 +222,52 @@ test("rpc.discover describes the asset methods", async () => {
         "x-icicle-plugin": "icicle.inspection",
       },
       {
+        "name": "asset.extract",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "to",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+              },
+              "rewritten": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+              "settings": {},
+            },
+            "required": [
+              "path",
+              "rewritten",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Writes an imported Asset, such as a model's Material or #scene, as the authored file \`to\` of its kind, in canonical form, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings. The requested Assets the written files feed reload, so the model's import refers to the new file from the start of a Step.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
         "name": "asset.file",
         "paramStructure": "by-name",
         "params": [

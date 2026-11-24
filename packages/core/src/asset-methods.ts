@@ -8,9 +8,17 @@ import {
   parseAssetRef,
 } from "./asset.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
-import { gameMentions, refHolders, refParts, rewriteRefs, scanRefs } from "./asset-refs.ts";
+import {
+  gameMentions,
+  refHolders,
+  refParts,
+  replaceRefs,
+  rewriteRefs,
+  scanRefs,
+} from "./asset-refs.ts";
 import { importSettingsSuffix } from "./importer.ts";
 import type { InspectionMethod } from "./inspection.ts";
+import type { HostFiles } from "./plugin.ts";
 import { projectManifestFile } from "./project.ts";
 import {
   IcicleError,
@@ -21,7 +29,7 @@ import {
 import { closest } from "./registry.ts";
 import { isObject } from "./scene.ts";
 import { schema } from "./schema.ts";
-import { TomlValueError, tomlText } from "./toml.ts";
+import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
 import { mergePatch } from "./world-methods.ts";
 
 type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
@@ -244,6 +252,97 @@ function authored(app: App, path: string, value: JsonValue, param = "json"): Uin
 
 /** The last asset.configure of each App's Assets, which the next one waits for. */
 const configuring = new WeakMap<AssetStore, Promise<unknown>>();
+
+/** Merges the patch into a source file's Import Settings and writes them, after the configure before it. */
+function configure(app: App, path: string, patch: JsonObject): Promise<{ settings: JsonValue }> {
+  const store = storeOf(app);
+  const run = async () => {
+    const found = await store.settings(path);
+    if (!found) throw invalid("path", "is a file no Importer claims");
+    const settings = mergePatch(found.settings as JsonValue, patch, "patch");
+    const sidecar = `${path}${importSettingsSuffix}`;
+    await write(app, sidecar, authored(app, sidecar, settings, "patch"));
+    const defaults = found.importer.defaults as JsonObject;
+    return { settings: { ...defaults, ...(settings as JsonObject) } };
+  };
+  const done = (configuring.get(store) ?? Promise.resolve()).catch(() => {}).then(run);
+  configuring.set(store, done);
+  return done;
+}
+
+const decoder = new TextDecoder();
+
+/** Writes an imported Asset as an authored file and points references and its import at it, as asset.extract does. */
+async function extract(
+  app: App,
+  params: Params<"asset.extract">,
+): Promise<Result<"asset.extract">> {
+  const store = storeOf(app);
+  const ref = param("ref", () => store.canonical(params.ref));
+  const { kind: id, path } = parseAssetRef(ref);
+  const hash = path.indexOf("#");
+  if (hash <= 0) throw invalid("ref", "names no Asset imported from a source file");
+  const [file, name] = [path.slice(0, hash), path.slice(hash + 1)];
+  const kind = app.registry.entries(AssetKindKind).find((e) => e.enabled && e.id === id)?.value;
+  if (!kind?.author || !kind.extensions?.length) {
+    throw invalid("ref", `is of kind "${id}", which has no authored file format`);
+  }
+  const to = filePath(params.to, "to");
+  if (store.authoredKind(to) !== kind) {
+    const endings = kind.extensions.map((e) => `"${e}"`).join(" or ");
+    throw invalid("to", `must end with ${endings}, as "${id}" files do`);
+  }
+  if (
+    await store.read(to).then(
+      () => true,
+      () => false,
+    )
+  ) {
+    throw invalid("to", "names a file that exists");
+  }
+  const found = await store.importFile(file);
+  if (!found) throw invalid("ref", "names no Asset imported from a source file");
+  if (!found.result) throw invalid("ref", `names a file that does not import: ${found.error}`);
+  const bytes = found.result.assets[name];
+  const { importer } = found;
+  if (!bytes || (importer.kindOf?.(name) ?? importer.produces[0]) !== id) {
+    throw invalid("ref", `names no Asset "${file}" imports to`);
+  }
+  let authored: Uint8Array;
+  try {
+    authored = kind.author(parseDocument(decoder.decode(bytes)), app.registry);
+  } catch (e) {
+    const why = (e as Error).message;
+    throw new IcicleError("icicle.bad_state", `Cannot write "${ref}" as a "${id}" file: ${why}`);
+  }
+  const target = `${id}:${to}`;
+  const hostFiles = app.host.files;
+  const rewrites = (await refHolders(store, hostFiles)).flatMap((h) => {
+    let text: string | undefined;
+    try {
+      text = replaceRefs(h.text, (r) =>
+        `${r.kind}:${r.file}${r.name}` === ref ? target : undefined,
+      );
+    } catch (e) {
+      const why = (e as Error).message;
+      throw new IcicleError("icicle.bad_state", `Cannot rewrite "${h.file}": ${why}.`);
+    }
+    return text === undefined ? [] : [{ ...h, text }];
+  });
+  await write(app, to, authored);
+  for (const r of rewrites) {
+    const bytes = utf8.encode(r.text);
+    if (r.project) await (hostFiles as HostFiles).write(projectManifestFile, bytes);
+    else await store.write(r.file, bytes);
+  }
+  const patch = importer.remap?.(name, target);
+  const settings = patch && (await configure(app, file, patch)).settings;
+  return {
+    path: to,
+    rewritten: rewrites.map((r) => r.file).sort(),
+    ...(settings !== undefined && { settings }),
+  };
+}
 
 export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
@@ -564,22 +663,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       ),
     }),
     result: schema.object({ settings: json }),
-    handle(params, app) {
-      const store = storeOf(app);
-      const path = filePath(params.path);
-      const configure = async () => {
-        const found = await store.settings(path);
-        if (!found) throw invalid("path", "is a file no Importer claims");
-        const settings = mergePatch(found.settings as JsonValue, params.patch, "patch");
-        const sidecar = `${path}${importSettingsSuffix}`;
-        await write(app, sidecar, authored(app, sidecar, settings, "patch"));
-        const defaults = found.importer.defaults as JsonObject;
-        return { settings: { ...defaults, ...(settings as JsonObject) } };
-      };
-      const done = (configuring.get(store) ?? Promise.resolve()).catch(() => {}).then(configure);
-      configuring.set(store, done);
-      return done;
-    },
+    handle: (params, app) => configure(app, filePath(params.path), params.patch),
   } satisfies InspectionMethod<Params<"asset.configure">, Result<"asset.configure">>,
   {
     id: "asset.move",
@@ -595,6 +679,19 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     }),
     handle: (params, app) => move(app, params),
   } satisfies InspectionMethod<Params<"asset.move">, Result<"asset.move">>,
+  {
+    id: "asset.extract",
+    summary:
+      "Writes an imported Asset, such as a model's Material or #scene, as the authored file `to` of its kind, in canonical form, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings. The requested Assets the written files feed reload, so the model's import refers to the new file from the start of a Step.",
+    effect: "write",
+    params: schema.object({ ref: schema.string(), to: schema.string() }),
+    result: schema.object({
+      path: schema.string(),
+      rewritten: schema.array(schema.string()),
+      settings: schema.optional(json),
+    }),
+    handle: (params, app) => extract(app, params),
+  } satisfies InspectionMethod<Params<"asset.extract">, Result<"asset.extract">>,
   {
     id: "asset.broken_refs",
     summary:
