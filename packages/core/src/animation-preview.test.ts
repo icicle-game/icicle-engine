@@ -577,6 +577,80 @@ test("a preview lasts while the instance's next Scene loads and ends when it spa
   expect(await read(b)).toEqual([{ preview: null, instance: null }]);
 });
 
+/** Hips keys translation and rotation at partly the same times; the face keys its Morph weights at others. */
+const keyed: AnimationClipData = {
+  duration: 3,
+  targetPaths: { [HIPS]: "Hips", [FACE]: "Hips/Face" },
+  channels: [
+    { target: FACE, path: "morphWeights", times: [0.1, 1], values: [0, 0, 0, 1] },
+    { target: HIPS, path: "translation", times: [0, 1, 2], values: [0, 1, 0, 1, 1, 0, 2, 1, 0] },
+    {
+      target: HIPS,
+      path: "rotation",
+      times: [0, 0.5, 2],
+      values: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+    },
+  ],
+};
+
+test("animation.clip_keys gives each Animation Target's sorted Property Paths and merged f32 key times, in Target Id order", async () => {
+  const { app, client } = await puppets("edit", { "keyed.clip": encodeAnimationClip(keyed) });
+  await client.call("asset.load", { ref: "icicle.animationClip:keyed.clip" });
+  await app.assets.settled();
+  app.step(0);
+  await expect(
+    client.call("animation.clip_keys", { clip: "icicle.animationClip:./keyed.clip" }),
+  ).resolves.toEqual({
+    clip: "icicle.animationClip:keyed.clip",
+    duration: 3,
+    targets: [
+      {
+        target: HIPS,
+        targetPath: "Hips",
+        paths: ["rotation", "translation"],
+        times: [0, 0.5, 1, 2],
+      },
+      {
+        target: FACE,
+        targetPath: "Hips/Face",
+        paths: ["morphWeights"],
+        times: [0.10000000149011612, 1],
+      },
+    ],
+  });
+});
+
+test("animation.clip_keys reads in Play Mode and on a read-only connection, and leaves out Target paths a clip does not record", async () => {
+  const { app } = await puppets("play");
+  const readOnly = createInspectionClient(serveInspection(app, { readOnly: true }));
+  expect(await readOnly.call("animation.clip_keys", { clip: CLIP })).toEqual({
+    clip: CLIP,
+    duration: 2,
+    targets: [
+      { target: HIPS, paths: ["translation"], times: [0, 2] },
+      { target: FACE, paths: ["morphWeights"], times: [0, 2] },
+    ],
+  });
+  await app.dispose();
+});
+
+test.each([
+  ["a bad reference", "walk", "icicle.invalid_params", undefined],
+  ["another Asset Kind", "icicle.scene:puppet.scene.json", "icicle.invalid_params", undefined],
+  [
+    "a loading clip",
+    "icicle.animationClip:later.clip",
+    "icicle.bad_state",
+    "Step the App until it is ready, then call again.",
+  ],
+  ["a failed clip", "icicle.animationClip:missing.clip", "icicle.bad_state", undefined],
+])("animation.clip_keys with %s fails at clip", async (_, clip, kind, hint) => {
+  const { client } = await previewed();
+  const error = await client.call("animation.clip_keys", { clip }).catch((e) => e);
+  expect(error).toMatchObject({ kind, path: "clip" });
+  expect(error.hint).toBe(hint);
+});
+
 test("rpc.discover lists the pose preview methods of icicle.animation, its state a read, and a Plugin may replace them", async () => {
   const { client } = await puppets();
   const { methods } = await client.call("rpc.discover", {});
@@ -587,6 +661,7 @@ test("rpc.discover lists the pose preview methods of icicle.animation, its state
   ).toEqual([
     ["animation.clear_preview", "write", "icicle.animation"],
     ["animation.clear_preview_for", "write", "icicle.animation"],
+    ["animation.clip_keys", "read", "icicle.animation"],
     ["animation.preview", "write", "icicle.animation"],
     ["animation.preview_state", "read", "icicle.animation"],
   ]);

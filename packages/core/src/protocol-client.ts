@@ -90,6 +90,18 @@ export interface InspectionMethods {
     };
   };
   "perf.profile": { params: Record<never, never>; result: StepProfile };
+  "perf.profiles": {
+    params: {
+      /** The `cursor` of the previous read; the oldest kept by default. */
+      since?: number | undefined;
+      /** 300 by default. */
+      limit?: number | undefined;
+      /** Also give each Step's spans; false by default. */
+      spans?: boolean | undefined;
+    };
+    /** Kept Step Profiles from `since` on, oldest first; `cursor` is the Step number after the last one given. */
+    result: { cursor: number; profiles: StepProfileEntry[] };
+  };
   "world.hash": {
     /** `detail` adds each Entity and Resource, so two Worlds can be compared item by item. */
     params: { detail?: boolean | undefined };
@@ -172,6 +184,26 @@ export interface InspectionMethods {
     params: { entity?: EntityRef | undefined; since?: string | undefined };
     result: { cursor: string; updates: PosePreviewState[] };
   };
+  "animation.clip_keys": {
+    /** A ready Animation Clip. */
+    params: { clip: string };
+    result: {
+      /** The clip's canonical reference. */
+      clip: string;
+      /** Seconds. */
+      duration: number;
+      /** By Target Id, ascending. */
+      targets: readonly {
+        target: number;
+        /** The Animation Target's name path in the imported scene, when the clip records it. */
+        targetPath?: string | undefined;
+        /** The Property Paths its Channels drive, sorted. */
+        paths: readonly string[];
+        /** Every key time of its Channels, ascending, without repeats, in seconds. */
+        times: readonly number[];
+      }[];
+    };
+  };
   "registry.schema": {
     params: Record<never, never>;
     /** JSON Schemas by registered name, with engine metadata under `x-icicle`. */
@@ -252,6 +284,8 @@ export interface InspectionMethods {
     /** No `importer` and no import when no Importer claims the file. */
     result: {
       path: string;
+      /** The Asset Kind that claims it, whose Asset the file itself is. */
+      kind?: string | undefined;
       /** The `id@version` of the Importer that claims it. */
       importer?: string | undefined;
       /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.json`, even ones the Importer rejects. */
@@ -286,6 +320,13 @@ export interface InspectionMethods {
         settings: JsonValue;
         defaults: JsonValue;
       }[];
+    };
+  };
+  "asset.kinds": {
+    params: Record<never, never>;
+    result: {
+      /** Every Asset Kind, with the file endings of its authored files, like `[".iscene"]`. */
+      kinds: { id: string; extensions: string[] }[];
     };
   };
   "asset.load": {
@@ -551,6 +592,21 @@ export interface ExecutorChoice {
 export interface StepProfile {
   readonly spans: readonly StepProfileSpan[];
   readonly schedules: readonly ScheduleProfile[];
+}
+
+/** One Step's Step Profile, as `perf.profiles` keeps it. */
+export interface StepProfileEntry {
+  /** Its Step number. */
+  readonly step: number;
+  /** `Time.frame` during the Step, as its log records carry; Edit Mode Steps all share one. */
+  readonly frame: number;
+  /** When the Step began, on the Host clock the spans use. */
+  readonly startMs: number;
+  /** The Step's wall time, its Schedules and the end of its Messages. */
+  readonly wallMs: number;
+  readonly schedules: readonly ScheduleProfile[];
+  /** Only with `spans: true`. */
+  readonly spans?: readonly StepProfileSpan[] | undefined;
 }
 
 /** Executed work on one thread, such as a Task Pool task or a System Run on the App Thread. */

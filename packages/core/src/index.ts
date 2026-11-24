@@ -160,7 +160,7 @@ export {
   message,
   removed,
 } from "./message.ts";
-export { type PerfCounter, PerfCounterKind } from "./perf.ts";
+export { type PerfCounter, PerfCounterKind, StepNumber } from "./perf.ts";
 export {
   type AddressedPlugin,
   type AnyPlugin,
@@ -210,6 +210,7 @@ export {
   type ScheduleProfile,
   type Send,
   type StepProfile,
+  type StepProfileEntry,
   type StepProfileSpan,
   type WorldDetail,
   type WorldDifference,
