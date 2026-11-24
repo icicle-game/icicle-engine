@@ -14,6 +14,7 @@ afterAll(async () => {
   await commands.closeRelayPage("relay-project");
   await commands.relayWriteFile("relay-project", ".icicle", null);
   await commands.relayWriteFile("relay-project", "assets/notes", null);
+  await commands.relayWriteFile("relay-project", "assets/watched.png", null);
 });
 
 let id = 0;
@@ -155,4 +156,31 @@ test("host.rebuild_app on an Edit App holding a Camera carries the Camera over w
   expect(await call("edit", "world.get_components", { entity: "camera" })).toMatchObject({
     components: { "icicle.Camera": camera, "icicle.Projection": { kind: "orthographic" } },
   });
+});
+
+/** A PNG of `size` × `size` pixels, base64. */
+async function png(size: number): Promise<string> {
+  const canvas = new OffscreenCanvas(size, size);
+  (canvas.getContext("2d") as OffscreenCanvasRenderingContext2D).fillRect(0, 0, size, size);
+  const blob = await canvas.convertToBlob({ type: "image/png" });
+  return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+}
+
+test("a PNG rewritten outside the page reloads the texture an App loaded from it", async () => {
+  const ref = "icicle.texture:watched.png";
+  await commands.relayWriteFile("relay-project", "assets/watched.png", await png(1), "base64");
+  // Once the App has heard of the new file, a load reads it and no later report reloads it.
+  await expect
+    .poll(async () => (await call("edit", "asset.file_changes")).paths, { timeout: 10_000 })
+    .toContain("watched.png");
+  await call("edit", "asset.load", { ref });
+  await expect.poll(async () => (await call("edit", "asset.info", { ref })).state).toBe("ready");
+  const { cursor } = await call("edit", "asset.changes");
+
+  await commands.relayWriteFile("relay-project", "assets/watched.png", await png(2), "base64");
+  await expect
+    .poll(async () => (await call("edit", "asset.changes", { since: cursor })).events, {
+      timeout: 10_000,
+    })
+    .toEqual([expect.objectContaining({ ref, event: "reloaded" })]);
 });

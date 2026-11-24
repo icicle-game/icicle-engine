@@ -20,6 +20,10 @@ test("reads and writes files under its root", async () => {
   expect([...(await source.read("dir/b.bin"))]).toEqual([1, 2, 3]);
 });
 
+test("does not watch its files, so a Headless run reloads nothing on its own", async () => {
+  expect(fileAssetSource("game.files", await tempRoot()).watch).toBeUndefined();
+});
+
 test("a missing file fails to read with a NotFoundError; one that cannot be read fails otherwise", async () => {
   const root = await tempRoot();
   await mkdir(join(root, "dir"));

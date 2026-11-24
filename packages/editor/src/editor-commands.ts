@@ -4,7 +4,7 @@ import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef, topmost } from "./entity-tree.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { m } from "./i18n/i18n.ts";
+import { fmt, m } from "./i18n/i18n.ts";
 import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
 import {
   type PanelId,
@@ -20,6 +20,7 @@ import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
+import { type SnapKind, snapPresets, type ViewportSettings } from "./viewport-settings.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
 export interface EditorCommand {
@@ -74,6 +75,8 @@ export const commandIds = [
   "palette.open",
   "view.focusSelection",
   "view.localAxes",
+  "view.snap",
+  "view.grid",
   "view.toggleHidden",
   "view.toggleIsolate",
   "view.showAll",
@@ -99,7 +102,8 @@ export type CommandId =
   | `view.split.${Split}`
   | `view.camera.${Preset}`
   | `theme.${Theme}`
-  | `gizmo.${GizmoMode}`;
+  | `gizmo.${GizmoMode}`
+  | { [K in SnapKind]: `view.snapStep.${K}.${(typeof snapPresets)[K][number]}` }[SnapKind];
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -142,6 +146,8 @@ export interface CommandContext {
   readonly palette: { open(): void };
   readonly menuBar: { focus(): void };
   readonly theme: EditorTheme;
+  /** The ground grid and snapping, kept in the user's settings. */
+  readonly viewportSettings: ViewportSettings;
   /** Without it, there is no opening another file or saving to a new one. */
   readonly pickScene?: PickScene | undefined;
   readonly shell?: { toggleDevTools(): void } | undefined;
@@ -242,6 +248,25 @@ export const gizmoTitles: Readonly<Record<GizmoMode, (msg: Messages) => string>>
   scale: (msg) => msg.commands.gizmoScale,
 };
 export const gizmoModes = Object.keys(gizmoTitles) as GizmoMode[];
+
+const snapStepId = (kind: SnapKind, step: number) => `view.snapStep.${kind}.${step}` as CommandId;
+const snapKinds = Object.keys(snapPresets) as SnapKind[];
+const snapStepTitles: Readonly<
+  Record<SnapKind, (msg: Messages) => (p: { step: string }) => string>
+> = {
+  translate: (msg) => msg.commands.snapTranslateStep,
+  rotate: (msg) => msg.commands.snapRotateStep,
+  scale: (msg) => msg.commands.snapScaleStep,
+};
+
+/** The viewport header's Snap menu: the toggle, then each kind's steps. */
+export const snapMenu: readonly MenuItemId[] = [
+  "view.snap",
+  ...snapKinds.flatMap((kind): MenuItemId[] => [
+    "-",
+    ...snapPresets[kind].map((step) => snapStepId(kind, step)),
+  ]),
+];
 
 /** The viewport header's Camera menu. */
 export const cameraMenu: readonly MenuItemId[] = presets.map(presetId);
@@ -373,6 +398,13 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     checked: () => gizmo.get() === mode,
     radio: true,
     run: () => gizmo.set(mode),
+  });
+  const setSnapStep = (kind: SnapKind, step: number): EditorCommand => ({
+    id: snapStepId(kind, step),
+    title: (msg) => snapStepTitles[kind](msg)({ step: fmt().number(step) }),
+    checked: () => ctx.viewportSettings.steps()[kind] === step,
+    radio: true,
+    run: () => ctx.viewportSettings.set({ steps: { [kind]: step } }),
   });
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
@@ -526,6 +558,19 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
     ...gizmoModes.map(setGizmo),
+    {
+      id: "view.snap",
+      title: (msg) => msg.commands.viewSnap,
+      checked: () => ctx.viewportSettings.snap(),
+      run: () => ctx.viewportSettings.set({ snap: !ctx.viewportSettings.snap() }),
+    },
+    ...snapKinds.flatMap((kind) => snapPresets[kind].map((step) => setSnapStep(kind, step))),
+    {
+      id: "view.grid",
+      title: (msg) => msg.commands.viewGrid,
+      checked: () => ctx.viewportSettings.grid(),
+      run: () => ctx.viewportSettings.set({ grid: !ctx.viewportSettings.grid() }),
+    },
     ...viewModes.map(setViewMode),
     ...splits.map(setSplit),
     ...presets.map(setPreset),

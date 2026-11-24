@@ -111,13 +111,16 @@ export const relayPageWrite: BrowserCommand<[path: string, text: string]> = asyn
   }
 };
 
-/** Writes a file under `root` from Node, the way an agent or a code editor would; `null` removes it. */
+/**
+ * Writes a file under `root` from Node, the way an agent or a code editor would, its text in the
+ * encoding given (UTF-8 by default); `null` removes it.
+ */
 export const relayWriteFile: BrowserCommand<
-  [root: RelayRoot, path: string, text: string | null]
-> = (_, root, path, text) =>
+  [root: RelayRoot, path: string, text: string | null, encoding?: "base64"]
+> = (_, root, path, text, encoding) =>
   text === null
     ? rm(join(dirOf(root), path), { recursive: true, force: true })
-    : writeFile(join(dirOf(root), path), text);
+    : writeFile(join(dirOf(root), path), text, encoding ?? "utf8");
 
 /** The first bytes of the file at `path` under the relay page's root, which it then removes. */
 export const takeRelayFile: BrowserCommand<[path: string, bytes: number]> = async (

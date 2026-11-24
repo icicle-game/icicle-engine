@@ -155,6 +155,11 @@ hot?.on("icicle:game-changed", () => {
   }, 200);
 });
 
+// The dev server saw files under the Project's asset root change: every App Worker hears of them.
+hot?.on("icicle:files-changed", ({ paths }: { paths: string[] }) => {
+  for (const app of apps.values()) app.worker.postMessage({ filesChanged: paths });
+});
+
 interface ServerReply {
   readonly id: number;
   readonly error?: string;
