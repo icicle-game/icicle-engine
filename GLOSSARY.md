@@ -577,7 +577,7 @@ _Avoid_: Animated node, Binding, Bone target
 _Avoid_: Animator, Animation controller, Mixer, State machine
 
 **Pose Preview**:
-Edit Mode 里把一个 Animation Clip 在某一秒的采样姿态写进所选 Scene Instance 派生子树的 Transform 和 MorphWeights；每个 App 至多一个，结束时还原它写过、之后没有被改写的字段项，不经过 Animation Player。
+Edit Mode 里写进所选 Scene Instance 派生子树的临时姿态，分两层：Animation Clip 在某一秒的采样，以及 VRM Expression 的预览权重。每个 App 至多一个；结束时还原它写过、之后没有被改写的字段项；不经过 Animation Player，也不进 Scene 和 Undo。
 _Avoid_: Scrubbing, Preview mode, Animation preview player
 
 **Pose Modifier**:

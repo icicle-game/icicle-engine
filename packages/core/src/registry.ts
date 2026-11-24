@@ -109,6 +109,7 @@ export const reservedNamespaces: readonly string[] = [
   "input",
   "asset",
   "animation",
+  "vrm",
 ];
 const mayAddIn = (plugin: string, id: string): boolean =>
   namespaceOf(id) === namespaceOf(plugin) ||
