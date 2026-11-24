@@ -181,8 +181,9 @@ export async function createDock(
       return {
         element: content,
         init: (params) => {
-          // As the group pops out or returns, its content moves into the other window's document.
-          params.api.onDidLocationChange(() => setWhere(() => win()));
+          // As the group pops out or returns, its content moves into the other window's document:
+          // read once dockview has moved it.
+          params.api.onDidLocationChange(() => queueMicrotask(() => setWhere(() => win())));
           unmount = mount(owner, content, () => (
             <PanelWindow value={where}>{panel.view()}</PanelWindow>
           ));
