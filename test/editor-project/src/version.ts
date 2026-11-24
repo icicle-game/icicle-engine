@@ -1,2 +1,1 @@
-export const version = 0;
-throw new Error("broken build");
+export const version = 1;

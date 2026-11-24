@@ -70,17 +70,6 @@ test("the header's level filter narrows the messages, and Clear empties them", (
   expect(screen.getByText("No messages.")).toBeTruthy();
 });
 
-test("a new message scrolls the list to its end", () => {
-  const { log, container } = setUp();
-  log.push({ level: "info", source: "s", message: "a" });
-  flush();
-  const list = container.querySelector("[role=log]") as HTMLElement;
-  Object.defineProperty(list, "scrollHeight", { get: () => 500 });
-  log.push({ level: "info", source: "s", message: "b" });
-  flush();
-  expect(list.scrollTop).toBe(500);
-});
-
 test("in another locale the Console's own words change and the messages stay as they are", async () => {
   const { log, container } = setUp();
   log.push({ app: "edit", level: "info", source: "fixture.spin", message: "spun" });

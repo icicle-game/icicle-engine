@@ -30,7 +30,9 @@ export function ConsolePanel(props: { log: ConsoleLog }): JSX.Element {
   let list: HTMLDivElement | undefined;
   createEffect(
     () => props.log.shown().at(-1),
-    () => list?.scrollTo({ top: list.scrollHeight }),
+    () => {
+      if (list) list.scrollTop = list.scrollHeight;
+    },
   );
   return (
     <Show when={props.log.shown().length > 0} fallback={<EmptyLine>{m().console.empty}</EmptyLine>}>
