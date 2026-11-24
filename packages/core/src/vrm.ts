@@ -1,9 +1,16 @@
-import { AnimationPlugin, AnimationTarget, MorphWeights, targetId } from "./animation.ts";
+import {
+  AnimationPlugin,
+  AnimationTarget,
+  MorphWeights,
+  readyInstance,
+  targetId,
+} from "./animation.ts";
 import {
   type AssetContext,
   type AssetHandle,
   type AssetKind,
   AssetKindKind,
+  type AssetStore,
   AssetsResource,
   asset,
 } from "./asset.ts";
@@ -21,12 +28,27 @@ import {
   type Tuple,
   vec3f,
 } from "./component.ts";
+import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
+import { type InspectionMethod, InspectionMethodKind } from "./inspection-method.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
-import type { JsonObject } from "./protocol-client.ts";
+import {
+  type ExpressionLayer,
+  livePreview,
+  previewOf,
+  previews,
+  repose,
+} from "./pose-preview-state.ts";
+import {
+  type ExpressionState,
+  IcicleError,
+  type InspectionMethods,
+  type JsonObject,
+} from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
 import { spawnSceneInstances } from "./scene-instance.ts";
 import { First, PostUpdate } from "./schedule.ts";
+import { schema } from "./schema.ts";
 import {
   SpringChain,
   SpringCollider,
@@ -44,6 +66,7 @@ import {
   Transform,
 } from "./transform.ts";
 import type { World } from "./world.ts";
+import { entityRef, resolveEntity } from "./world-methods.ts";
 
 /** The preset Expressions, in the order of the VRM 1.0 schema; they take the first Expression indices. */
 const PRESETS = [
@@ -312,6 +335,20 @@ export const VrmModel: Component<{ readonly vrm: Field<AssetHandle> }> = compone
 );
 
 /**
+ * The input weights of a VRM root's Expressions, by index, while the Edit Mode pose preview has an
+ * Expression layer on it; the renderer blends the bound Materials by them.
+ */
+export const ExpressionPreview: Component<{ readonly weights: Field<Tuple<number, 128>> }> =
+  component(
+    "icicle.vrm.ExpressionPreview",
+    1,
+    { weights: array(f32, MAX_EXPRESSIONS) },
+    {
+      derived: true,
+    },
+  );
+
+/**
  * Where a VRM root's eyes look: at `target`'s position, at `point` in world space, or `off` to
  * leave the eyes to Clips and gameplay.
  */
@@ -386,6 +423,26 @@ function targetsUnder(
   return found;
 }
 
+/**
+ * The Morph weights that Expressions with these input weights set, by node, then Morph Target
+ * index: each the sum of its binds' weights times their Expressions' evaluated weights. Only the
+ * bound Morph Targets are set; the others stay with Clips and gameplay.
+ */
+function morphBinds(model: Vrm, weights: readonly number[]): Map<number, Map<number, number>> {
+  const evaluated = evaluateExpressions(model, weights);
+  const sums = new Map<number, Map<number, number>>();
+  model.expressions.forEach((e, i) => {
+    for (const b of e.morphTargetBinds) {
+      const sum = sums.get(b.node) ?? new Map<number, number>();
+      sums.set(
+        b.node,
+        sum.set(b.index, (sum.get(b.index) ?? 0) + b.weight * (evaluated[i] as number)),
+      );
+    }
+  });
+  return sums;
+}
+
 const expressionsSystem: System = system(
   "icicle.vrm.expressions",
   {
@@ -399,20 +456,8 @@ const expressionsSystem: System = system(
     roots.forEach((model, expressions, root) => {
       const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Vrm | undefined);
       if (!data) return;
-      const weights = evaluateExpressions(data, expressions.weights);
-      // Only the bound Morph Targets are set; the others stay with Clips and gameplay.
-      const sums = new Map<number, Map<number, number>>();
-      data.expressions.forEach((e, i) => {
-        for (const b of e.morphTargetBinds) {
-          const sum = sums.get(b.node) ?? new Map<number, number>();
-          sums.set(
-            b.node,
-            sum.set(b.index, (sum.get(b.index) ?? 0) + b.weight * (weights[i] as number)),
-          );
-        }
-      });
       const nodes = targetsUnder(root, hierarchy.children, (e) => targets.get(e)?.[0].id);
-      for (const [node, sum] of sums) {
+      for (const [node, sum] of morphBinds(data, expressions.weights)) {
         const e = nodes.get(node);
         const row = e === undefined ? undefined : morphs.get(e);
         if (!row) continue;
@@ -612,6 +657,160 @@ const lookAtSystem: System = system(
   { edit: "skip" },
 );
 
+type Method<M extends keyof InspectionMethods> = InspectionMethod<
+  InspectionMethods[M]["params"],
+  InspectionMethods[M]["result"]
+>;
+
+const invalid = (path: string, message: string): IcicleError =>
+  new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
+
+const clamp01 = (w: number | undefined) => Math.fround(Math.min(Math.max(w ?? 0, 0), 1));
+
+/** The Expression layer of `root`'s preview: it sets the bound Morph weights as Expressions do. */
+function expressionLayer(root: Entity, model: Vrm, weights: readonly number[]): ExpressionLayer {
+  return {
+    weights,
+    apply(world, write) {
+      const nodes = targetsUnder(root, world.children, (e) => world.get(e, AnimationTarget)?.id);
+      for (const [node, sum] of morphBinds(model, weights)) {
+        const e = nodes.get(node);
+        const value = e === undefined ? undefined : world.get(e, MorphWeights);
+        if (e === undefined || !value) continue;
+        const w = [...value.weights] as Tuple<number, 128>;
+        for (const [index, v] of sum) w[index] = v;
+        write(e, MorphWeights, { weights: w });
+      }
+      world.insert(root, ExpressionPreview, { weights: weights as Tuple<number, 128> });
+    },
+    end(world) {
+      if (world.alive(root)) world.remove(root, ExpressionPreview);
+    },
+  };
+}
+
+/** The `icicle.vrm` Asset and its canonical reference of VRM root `root`, if it is one and the Asset is ready. */
+function vrmOf(world: World, root: Entity): [Vrm, string] | undefined {
+  const handle = world.get(root, VrmModel)?.vrm;
+  if (!handle) return;
+  const store = world.resource(AssetsResource) as AssetStore;
+  const data = store.get(handle) as Vrm | undefined;
+  return data && [data, store.info(handle).ref];
+}
+
+/** What `vrm.expression_state` reads of `root`, or null when it is no VRM root with a ready Asset. */
+function expressionState(world: World, edit: boolean, root: Entity): ExpressionState | null {
+  const [model, ref] = vrmOf(world, root) ?? [];
+  if (!model || ref === undefined) return null;
+  const p = previews.get(world);
+  const layer = edit && p?.entity === root && livePreview(world, p) ? p.expressions : undefined;
+  const source = edit ? layer?.weights : world.get(root, Expressions)?.weights;
+  const input = model.expressions.map((_, i) => clamp01(source?.[i]));
+  const effective = evaluateExpressions(model, input);
+  return {
+    entity: root,
+    vrm: ref,
+    preview: layer !== undefined,
+    expressions: model.expressions.map((e, i) => ({
+      name: e.name,
+      isBinary: e.isBinary,
+      overrideMouth: e.overrideMouth,
+      overrideBlink: e.overrideBlink,
+      overrideLookAt: e.overrideLookAt,
+      input: input[i] as number,
+      effective: effective[i] as number,
+    })),
+  };
+}
+
+const override = schema.enum("none", "block", "blend");
+const expressionStateSchema = schema.object({
+  entity: schema.integer(),
+  vrm: schema.string(),
+  preview: schema.boolean(),
+  expressions: schema.array(
+    schema.object({
+      name: schema.string(),
+      isBinary: schema.boolean(),
+      overrideMouth: override,
+      overrideBlink: override,
+      overrideLookAt: override,
+      input: schema.number(),
+      effective: schema.number(),
+    }),
+  ),
+});
+
+const previewExpressions: Method<"vrm.preview_expressions"> = {
+  id: "vrm.preview_expressions",
+  summary:
+    "In Edit Mode, sets the Expression layer of the pose preview on a VRM root that is a Scene Instance: the bound Morph weights of its subtree become what Expressions with these input weights give. Expressions left out weigh 0; an empty list ends the layer and keeps the pose layer.",
+  effect: "write",
+  params: schema.object({
+    entity: entityRef,
+    weights: schema.array(schema.object({ name: schema.string(), weight: schema.number() })),
+  }),
+  result: expressionStateSchema,
+  handle(params, app) {
+    if (app.mode !== "edit") {
+      throw new IcicleError("icicle.bad_state", "Expression previews run only in Edit Mode.");
+    }
+    const { world } = app;
+    const root = resolveEntity(world, params.entity, "entity");
+    const handle = world.get(root, VrmModel)?.vrm;
+    if (handle === undefined) throw invalid("entity", `is Entity ${root}, which is not a VRM root`);
+    readyInstance(world, root);
+    const [model] = vrmOf(world, root) ?? [];
+    if (!model) {
+      const { ref, state, error } = (world.resource(AssetsResource) as AssetStore).info(handle);
+      throw new IcicleError(
+        "icicle.bad_state",
+        `VRM "${ref}" is ${state}${error === undefined ? "" : `: ${error}`}.`,
+        {
+          path: "entity",
+          details: { state },
+          ...(state === "loading" && { hint: "Step the App until it is ready, then call again." }),
+        },
+      );
+    }
+    const input = new Array<number>(MAX_EXPRESSIONS).fill(0);
+    const seen = new Set<string>();
+    params.weights.forEach(({ name, weight }, i) => {
+      const index = model.expressions.findIndex((e) => e.name === name);
+      if (index < 0) throw invalid(`weights.${i}.name`, `names no Expression of this VRM`);
+      if (seen.has(name)) throw invalid(`weights.${i}.name`, `names an Expression given before`);
+      seen.add(name);
+      input[index] = clamp01(weight);
+    });
+    const kept = previewOf(world, root);
+    kept?.expressions?.end?.(world);
+    const layer = params.weights.length > 0 ? expressionLayer(root, model, input) : undefined;
+    repose(world, root, kept?.pose, layer);
+    return expressionState(world, true, root) as ExpressionState;
+  },
+};
+
+const expressionStateMethod: Method<"vrm.expression_state"> = {
+  id: "vrm.expression_state",
+  summary:
+    "Reads each Expression of a VRM root: its input weight, from the Edit Mode preview or from icicle.vrm.Expressions in Play Mode, and its weight after isBinary and the overrides; with the cursor of an earlier read, only when they changed. Subscribe to follow them.",
+  effect: "read",
+  params: schema.object({ entity: entityRef, since: schema.optional(schema.string()) }),
+  result: schema.object({
+    cursor: schema.string(),
+    updates: schema.array(schema.union(expressionStateSchema, schema.literal(null))),
+  }),
+  handle({ entity, since }, app) {
+    const { world } = app;
+    let state: ExpressionState | null = null;
+    try {
+      state = expressionState(world, app.mode === "edit", resolveEntity(world, entity, "entity"));
+    } catch {} // A gone Entity reads as null.
+    const cursor = hash64(JSON.stringify(state));
+    return { cursor, updates: cursor === since ? [] : [state] };
+  },
+};
+
 /** The `icicle.vrm` Asset Kind, the VRM Components, and Expression evaluation in postUpdate. */
 export const VrmPlugin: Plugin = definePlugin({
   name: "icicle.vrm",
@@ -622,6 +821,9 @@ export const VrmPlugin: Plugin = definePlugin({
       .add(ComponentKind, VrmModel)
       .add(ComponentKind, Expressions)
       .add(ComponentKind, LookAt)
+      .add(ComponentKind, ExpressionPreview)
+      .add(InspectionMethodKind, previewExpressions)
+      .add(InspectionMethodKind, expressionStateMethod)
       .add(ComponentKind, SpringJoint)
       .add(ComponentKind, SpringChain)
       .add(ComponentKind, SpringColliderWorld)
