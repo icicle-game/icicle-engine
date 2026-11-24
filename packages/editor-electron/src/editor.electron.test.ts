@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
+import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
@@ -696,7 +697,7 @@ test("a Material row in view shows its new Thumbnail once the Texture it draws r
   const file = `${project}/assets/${path}`;
   const material = `icicle.material:${path}#material/Paint`;
   const texture = `icicle.texture:${path}#texture/0`;
-  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
   onTestFinished(async () => {
     await rm(file, { force: true });
     await refresh.click();
@@ -750,7 +751,7 @@ test("the asset browser requests the Assets of the rows in view only, and releas
   const image = await readFile(`${project}/assets/sprites/crate.png`);
   await mkdir(`${project}/assets/tiles`, { recursive: true });
   await Promise.all(tiles.map((tile) => writeFile(`${project}/assets/${tile}`, image)));
-  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
   onTestFinished(async () => {
     await rm(`${project}/assets/tiles`, { recursive: true, force: true });
     await refresh.click();
@@ -973,7 +974,7 @@ test("a newly imported glTF Mesh shows its Thumbnail when its pending Material t
   const ref = `icicle.mesh:${path}#mesh/Tri`;
   const material = `icicle.material:${path}#material/default`;
   const edit = "/__icicle/rpc/edit";
-  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
   onTestFinished(async () => {
     await relayCall(edit, "fixture.finish_thumbnail_material");
     await rm(file, { force: true });
