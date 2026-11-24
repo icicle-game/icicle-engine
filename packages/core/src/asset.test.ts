@@ -10,14 +10,17 @@ import {
   AssetsResource,
   asset,
   assetPath,
+  bakedAssetSource,
   memoryAssetSource,
   NotFoundError,
 } from "./asset.ts";
 import { array, ComponentKind, component, jsonSchema } from "./component.ts";
+import { type Importer, ImporterKind } from "./importer.ts";
 import { definePlugin } from "./plugin.ts";
 import { ResourceKind, resource } from "./resource.ts";
 import { loadScene, SceneError, saveScene, worldHash } from "./scene.ts";
 import { First } from "./schedule.ts";
+import { schema } from "./schema.ts";
 import { readMessages, system } from "./system.ts";
 
 const text: AssetKind<string> = {
@@ -351,6 +354,51 @@ test("a file whose extension another Asset Kind claims fails to load, naming bot
     error: '"a.gscene" is an Asset of kind "game.scene", not "game.text".',
   });
   expect(assets.get(right)).toBe("t");
+});
+
+test("a baked Asset Source serves each Asset by its Asset Manifest, and no Importer runs", async () => {
+  let imports = 0;
+  const pair: Importer = {
+    id: "game.pair",
+    version: 1,
+    extensions: [".pair"],
+    produces: ["game.text"],
+    settings: schema.raw({}),
+    defaults: {},
+    async import() {
+      imports++;
+      return {};
+    },
+  };
+  const manifest = {
+    format: "icicle.assetManifest@1",
+    assets: { "a.pair#left": "1.bin", "a.pair#right": "2.bin", "notes.txt": "3.bin" },
+  };
+  const baked = memoryAssetSource("game.baked", {
+    "manifest.json": JSON.stringify(manifest),
+    "1.bin": "L",
+    "2.bin": "R",
+    "3.bin": "N",
+  });
+  const source = bakedAssetSource("game.release", baked.read);
+  const game = definePlugin({
+    name: "game",
+    build: (app) =>
+      void app.add(AssetSourceKind, source).add(AssetKindKind, text).add(ImporterKind, pair),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const refs = ["a.pair#left", "a.pair#right", "notes.txt", "a.pair#gone"];
+  const handles = refs.map((p) => app.assets.load(`game.text:${p}`));
+  await app.assets.settled();
+  app.step(0);
+  expect(handles.slice(0, 3).map((h) => app.assets.get(h))).toEqual(["L", "R", "N"]);
+  expect(app.assets.info(handles[3] as number)).toMatchObject({
+    state: "failed",
+    error: 'No Baked Data for "a.pair#gone".',
+  });
+  expect(imports).toBe(0);
+  expect(await source.list?.()).toEqual(["notes.txt"]);
 });
 
 test("what a decode warns about shows in the Asset's info, once per load", async () => {

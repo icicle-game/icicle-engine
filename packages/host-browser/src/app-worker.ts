@@ -13,7 +13,7 @@ import {
   serveInspection,
 } from "@icicle-engine/core";
 import { describe, located } from "./errors.ts";
-import { projectAssets, workerFiles } from "./files.ts";
+import { bakedAssets, projectAssets, workerFiles } from "./files.ts";
 import { browserHost } from "./host.ts";
 
 // A dedicated worker's global scope talks to the page like a MessagePort.
@@ -49,6 +49,8 @@ interface Start {
   readonly root: string;
   /** The Project's asset root, served as the Asset Source `icicle.project`. */
   readonly assets?: string;
+  /** Whether the Project was baked: its `baked/` is served instead of the asset root. */
+  readonly baked?: boolean;
   readonly canvas?: OffscreenCanvas;
   readonly workers?: number;
   readonly paused?: boolean;
@@ -83,7 +85,9 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
         addressedDriver,
-        ...(assets === undefined ? [] : [projectAssets(root, assets)]),
+        ...(assets === undefined
+          ? []
+          : [data.baked ? bakedAssets(root) : projectAssets(root, assets)]),
         game,
       ],
       host: browserHost(globalThis, targets, workerFiles(root), uncaught),

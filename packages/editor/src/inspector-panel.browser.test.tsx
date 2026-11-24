@@ -9,6 +9,7 @@ import {
 import { cleanup, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, test } from "vitest";
 import type { Session } from "./app-sessions.ts";
+import { componentClipboard } from "./component-clipboard.ts";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
@@ -40,7 +41,11 @@ async function inspectAt(width: number) {
   await session.inspect.select("crate");
   render(() => (
     <div style={{ width: `${width}px` }}>
-      <InspectorPanel session={session} ui={{ mac: false } as CommandUi} />
+      <InspectorPanel
+        session={session}
+        ui={{ mac: false } as CommandUi}
+        clipboard={componentClipboard(navigator.clipboard, () => {})}
+      />
     </div>
   ));
   const name = screen.getByText("rotation").getBoundingClientRect();

@@ -79,8 +79,8 @@ test("a Game module runs on a Task Pool of the given size to the World Hash it r
 }, 30_000);
 
 test("runs N frames from a Scene and reports the Run Result, with the log as JSONL", async () => {
-  await writeFile(join(dir, "main.scene.json"), JSON.stringify(scene));
-  const result = await run({ scene: join(dir, "main.scene.json"), frames: 3, seed: 7 });
+  await writeFile(join(dir, "main.iscene"), JSON.stringify(scene));
+  const result = await run({ scene: join(dir, "main.iscene"), frames: 3, seed: 7 });
   expect(result).toMatchObject({
     ok: true,
     exitCode: 0,

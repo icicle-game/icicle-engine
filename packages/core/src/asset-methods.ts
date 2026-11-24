@@ -165,7 +165,6 @@ async function brokenRefs(app: App, prefix: string): Promise<Result<"asset.broke
       () => true,
       (e) => (e as Error | undefined)?.name !== "NotFoundError",
     );
-  // shortcut: imports each file a `#` reference names; read the names from the Import Cache once it lands.
   const names = async (file: string) => {
     const found = await store.importFile(file);
     if (!found) return [];
@@ -374,7 +373,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     async handle(params, app) {
       const path = filePath(params.path);
       const store = storeOf(app);
-      // shortcut: imports the file on every call; keep the last import per file if large glTFs make it slow.
+      // shortcut: rehashes the files its import read on every call; keep the last result per file if large glTFs make it slow.
       const found = await store.importFile(path);
       const { importer, settings, result, error } = found ?? {};
       const kindOf = importer?.kindOf ?? (() => importer?.produces[0] as string);

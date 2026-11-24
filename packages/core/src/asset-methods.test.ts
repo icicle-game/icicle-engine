@@ -920,7 +920,7 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
     "textures/b.png": "",
     "textures/a.png": "",
     "textures/a.png.import.json": "{}",
-    "scenes/main.scene.json": "{}",
+    "scenes/main.iscene": "{}",
     // The source mounted at "@game/" shadows this one.
     "@game/hidden.txt": "",
   });
@@ -929,7 +929,7 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
   });
   expect((await client.call("asset.list", {})).paths).toEqual([
     "@game/white.txt",
-    "scenes/main.scene.json",
+    "scenes/main.iscene",
     "textures/a.png",
     "textures/a.png.import.json",
     "textures/b.png",

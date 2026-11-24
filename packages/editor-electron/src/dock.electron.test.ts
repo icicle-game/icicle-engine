@@ -135,7 +135,7 @@ test("the Inspector closed and opened again from the View menu is back on the ri
 });
 
 test("a Scene with no Camera shows through a default editor camera, which the wheel zooms", async () => {
-  const scene = ".icicle/test/no-camera.scene.json";
+  const scene = ".icicle/test/no-camera.iscene";
   await mkdir(`${project}/.icicle/test`, { recursive: true });
   await writeFile(
     `${project}/${scene}`,

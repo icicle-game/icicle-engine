@@ -88,7 +88,7 @@ export interface AppSessions {
 }
 
 /** Where the Edit World goes for the Play App to load it. */
-const playScene = ".icicle/editor/play.scene.json";
+const playScene = ".icicle/editor/play.iscene";
 
 /** How long an App that answers nothing takes to count as stuck in a Step, in milliseconds. */
 const notResponding = 2000;

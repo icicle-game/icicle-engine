@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && icicle bake",
     "preview": "vite preview",
     "assets": "node scripts/generate-assets.ts"
   },
@@ -19,6 +19,7 @@
   },
   "devDependencies": {
     "@gltf-transform/core": "catalog:",
+    "@icicle-engine/cli": "workspace:^",
     "@icicle-engine/vite": "workspace:^",
     "@types/node": "catalog:",
     "fast-png": "catalog:",
