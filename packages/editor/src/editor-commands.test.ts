@@ -8,7 +8,8 @@ import {
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
-import { expect, test, vi } from "vitest";
+import { createRoot, flush } from "solid-js";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { assetBrowser } from "./asset-browser.ts";
 import { type LoggedCall, logCalls } from "./call-log.ts";
@@ -27,6 +28,7 @@ import { enUS } from "./i18n/en-US/index.ts";
 import { inspector } from "./inspector.ts";
 import { attachKeymap, conflicts, type KeyOverrides, normalize } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
+import { profiler } from "./profiler.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
@@ -53,9 +55,14 @@ async function setUp(more: Partial<CommandContext> = {}) {
   const calls: LoggedCall[] = [];
   const client = createInspectionClient(logCalls(() => serveInspection(app), calls)());
   const report = vi.fn();
+  /** The listener of each subscription the Session holds, by method. */
+  const listeners = new Map<string, (result: unknown) => void>();
   const session: Session = {
     client,
-    subscribe: async () => () => {},
+    subscribe: (async (method: string, listener: (result: unknown) => void) => {
+      listeners.set(method, listener);
+      return () => listeners.delete(method);
+    }) as Session["subscribe"],
     tree: entityTree(client),
     inspect: inspector(client),
     assets: assetBrowser(client),
@@ -99,6 +106,10 @@ async function setUp(more: Partial<CommandContext> = {}) {
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
     theme: { get: theme.get, choose: vi.fn(async (t: Theme) => theme.set(t)), load: vi.fn() },
+    profiler: createRoot((dispose) => {
+      onTestFinished(dispose);
+      return profiler(apps.session);
+    }),
     report,
     ...more,
   };
@@ -119,7 +130,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       instance: "p",
       status,
     });
-  return { app, client, session, ctx, commands, calls, run, report, playing };
+  return { app, client, session, ctx, commands, calls, run, report, playing, listeners };
 }
 
 const camelCase = (id: string) =>
@@ -165,12 +176,16 @@ const textEditing = (mac: boolean) =>
     "Mod+End",
   ].map((k) => normalize(k, mac));
 
+/** The Profiler's frame history steps by these keys, and nothing else in its panel moves by them. */
+const profilerKeys = ["ArrowLeft", "ArrowRight", "End"];
+
 test.each([false, true])("the default chords leave text editing alone (macOS: %s)", async (mac) => {
   const { commands } = await setUp({ mac });
   expect(conflicts(commands.list, mac)).toEqual([]);
   for (const c of commands.list) {
     for (const chord of commands.chords(c.id)) {
-      expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
+      const panelOwns = c.id.startsWith("profiler.") && profilerKeys.includes(chord);
+      if (!panelOwns) expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
       if (c.scope !== "global") continue;
       expect(chord, c.id).toMatch(/^(?:(?:Mod|Ctrl|Alt)\+.*|F(?:[1-9]|1[0-2]))$/);
       expect(textEditing(mac), `${c.id} ${chord}`).not.toContain(chord);
@@ -208,6 +223,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.showPanel.profiler",
       "view.mode.lit",
       "view.mode.unlit",
       "view.mode.lighting",
@@ -628,4 +644,85 @@ test("a new Scene shows every Entity again", async () => {
   hiding.isolate(["barrel"]);
   await run("scene.new");
   expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
+});
+
+test("the Profiler's commands record, follow the latest frame, step through frames and clear them; ←, → and End work only with focus in the Profiler", async () => {
+  const { commands, ctx, listeners } = await setUp();
+  const p = ctx.profiler;
+  const enabled = (id: CommandId) => commands.get(id).enabled?.() ?? true;
+  const record = commands.get("profiler.toggleRecord");
+  const frameIds = [
+    "profiler.toggleLive",
+    "profiler.previousFrame",
+    "profiler.nextFrame",
+    "profiler.latestFrame",
+    "profiler.clear",
+  ] as const;
+  expect(record.title(enUS)).toBe("Record");
+  expect(record.checked?.()).toBe(false);
+  expect(frameIds.map(enabled)).toEqual([false, false, false, false, false]);
+
+  commands.execute("profiler.toggleRecord");
+  flush();
+  await vi.waitFor(() => expect([...listeners.keys()]).toContain("render.gpu_profiles"));
+  expect(record.checked?.()).toBe(true);
+  expect(record.title(enUS)).toBe("Stop Recording");
+  listeners.get("perf.profiles")?.({
+    cursor: 3,
+    profiles: [0, 1, 2].map((step) => ({ step, frame: 0, startMs: 0, wallMs: 1, schedules: [] })),
+  });
+  expect(p.selected()).toBe(2);
+  expect(commands.get("profiler.toggleLive").checked?.()).toBe(true);
+  expect(frameIds.map(enabled)).toEqual([true, true, false, true, true]);
+
+  document.body.innerHTML = `
+    <div data-panel="profiler"><button id="in"></button></div>
+    <div data-panel="tree"><button id="out"></button></div>`;
+  const detach = attachKeymap(document, commands, false, () => "edit");
+  onTestFinished(detach);
+  const press = (id: string, key: string) => {
+    const target = document.getElementById(id) as HTMLElement;
+    target.focus();
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    flush();
+  };
+  press("out", "ArrowLeft");
+  expect([p.selected(), p.live.get()]).toEqual([2, true]);
+  press("in", "ArrowLeft");
+  expect([p.selected(), p.live.get()]).toEqual([1, false]);
+  expect(enabled("profiler.nextFrame")).toBe(true);
+  press("in", "ArrowLeft");
+  expect(p.selected()).toBe(0);
+  expect(enabled("profiler.previousFrame")).toBe(false);
+  press("in", "ArrowRight");
+  expect(p.selected()).toBe(1);
+  press("in", "End");
+  expect([p.selected(), p.live.get()]).toEqual([2, true]);
+
+  commands.execute("profiler.toggleLive");
+  flush();
+  expect([p.selected(), p.live.get()]).toEqual([2, false]);
+  commands.execute("profiler.clear");
+  flush();
+  expect(p.frames()).toEqual([]);
+  expect(frameIds.map(enabled)).toEqual([false, false, false, false, false]);
+});
+
+test("GPU Pass Timing shows checked while on, and is disabled where the App's GPU cannot time its work", async () => {
+  const { commands, ctx, listeners } = await setUp();
+  const timing = commands.get("profiler.togglePassTiming");
+  expect(timing.title(enUS)).toBe("GPU Pass Timing");
+  expect([timing.enabled?.(), timing.checked?.()]).toEqual([true, false]);
+  ctx.profiler.passTiming.set(true);
+  expect(timing.checked?.()).toBe(true);
+  commands.execute("profiler.toggleRecord");
+  flush();
+  await vi.waitFor(() => expect([...listeners.keys()]).toContain("render.gpu_profiles"));
+  listeners.get("render.gpu_profiles")?.({
+    cursor: 0,
+    profiles: [],
+    passTiming: true,
+    gpuUnavailable: "unsupported",
+  });
+  expect(timing.enabled?.()).toBe(false);
 });

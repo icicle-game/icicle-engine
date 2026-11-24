@@ -33,6 +33,8 @@
  * | Animation Clip / Pose Preview        | 动画片段 / 姿势预览            |
  * | Statistics                           | 统计（FPS、GPU、CPU 不译）     |
  * | Developer Tools                      | 开发者工具                     |
+ * | Profiler                             | 性能分析                       |
+ * | Step (its number) / System / Schedule / Pass | 不译                   |
  *
  * Style: full-width punctuation within sentences (，。：；“”) and `…` for an ellipsis; a half-width
  * space between Han characters and Latin letters or digits, none around full-width punctuation.
@@ -47,6 +49,7 @@ import { dock } from "./dock.ts";
 import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
+import { profiler } from "./profiler.ts";
 import { shell } from "./shell.ts";
 import { tree } from "./tree.ts";
 import { viewport } from "./viewport.ts";
@@ -59,6 +62,7 @@ export const zhCN: Messages = {
   inspector,
   assets,
   console,
+  profiler,
   commands,
   keys,
   keymap,

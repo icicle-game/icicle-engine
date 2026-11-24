@@ -62,6 +62,11 @@ export const color = {
   // The checkerboard under a translucent color swatch.
   "checker.a": "#808080",
   "checker.b": "#bfbfbf",
+  // Charts' marks, never under text.
+  "chart.fixed": "#3fb6a8",
+  "chart.simulation": "#5b8def",
+  "chart.render": "#c58af9",
+  "chart.gpu": "#f0b429",
 } as const;
 
 /** Translucent effects, never under text. */
@@ -124,6 +129,10 @@ export const lightColor: Record<keyof typeof color, string> = {
   "play.bg": "#ece3fb",
   "checker.a": "#808080",
   "checker.b": "#bfbfbf",
+  "chart.fixed": "#1b7f74",
+  "chart.simulation": "#2f64d0",
+  "chart.render": "#8c4fd0",
+  "chart.gpu": "#9a6a00",
 };
 
 /** The light theme's effects. */

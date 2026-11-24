@@ -7,6 +7,7 @@ import { type JSX, render } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
+  createRoot,
   Errored,
   flush,
   getOwner,
@@ -30,6 +31,8 @@ import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
+import { profiler } from "./profiler.ts";
+import { ProfilerActions, ProfilerPanel, type ProfilerTab } from "./profiler-panel.tsx";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
@@ -221,6 +224,9 @@ export function startEditor(
   const themeLoaded = theme.load();
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
+  // It watches the shown App for as long as the page lasts.
+  const profiling = createRoot(() => profiler(apps.session));
+  const profilerTab = state<ProfilerTab>("systems");
   const cells = viewportCells(root.ownerDocument);
   let owner: Owner | undefined;
   let dockHost: HTMLDivElement | undefined;
@@ -255,6 +261,7 @@ export function startEditor(
     viewportLayout: cells.layout,
     viewport: cells.control,
     console: log,
+    profiler: profiling,
     palette: { open: () => paletteOpen.set(true) },
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
@@ -506,6 +513,14 @@ export function startEditor(
       ),
       console: () => <ConsolePanel log={log} />,
       consoleActions: () => <ConsoleActions log={log} ui={ui} />,
+      profiler: () => <ProfilerPanel profiler={profiling} ui={ui} tab={profilerTab} />,
+      profilerActions: () => (
+        <ProfilerActions
+          profiler={profiling}
+          ui={ui}
+          app={session() ? (apps.shown() === "play" ? "play" : "edit") : undefined}
+        />
+      ),
     });
     return (
       <div

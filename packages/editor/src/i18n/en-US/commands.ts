@@ -15,6 +15,7 @@ export const commands = {
   viewShowPanelInspector: "Inspector",
   viewShowPanelAssets: "Assets",
   viewShowPanelConsole: "Console",
+  viewShowPanelProfiler: "Profiler",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
   gizmoNone: "Select",
@@ -52,6 +53,14 @@ export const commands = {
   assetsRefresh: "Refresh Assets",
   consoleClear: "Clear Console",
   consoleClearOnPlay: "Clear Console on Play",
+  profilerToggleRecord: (p: { recording: boolean }): string =>
+    p.recording ? "Stop Recording" : "Record",
+  profilerToggleLive: "Follow Latest Frame",
+  profilerTogglePassTiming: "GPU Pass Timing",
+  profilerPreviousFrame: "Previous Frame",
+  profilerNextFrame: "Next Frame",
+  profilerLatestFrame: "Latest Frame",
+  profilerClear: "Clear Profiler",
   helpToggleDevTools: "Toggle Developer Tools",
   shellFocusMenuBar: "Focus Menu Bar",
 };

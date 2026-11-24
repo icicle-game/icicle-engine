@@ -84,6 +84,14 @@ export interface EditorUi {
   statusError(): Locator;
   /** The id of the Dock panel the focus is in, if any. */
   focusedPanel(): Promise<string | null>;
+  /** The Profiler panel; the tables of its tabs are in its tab panel. */
+  profiler(): Locator;
+  /** The Profiler's line about the selected frame. */
+  profilerSummary(): Locator;
+  /** The Profiler's frame history, which takes ←, → and End with the focus. */
+  profilerHistory(): Locator;
+  /** Which App's frames the Profiler shows, in its header: Edit or Play. */
+  profilerApp(): Locator;
   posePreview(): Locator;
   clipPicker(): Locator;
   timeline(): Locator;
@@ -245,6 +253,11 @@ export function editorUi(page: Page): EditorUi {
       page.evaluate(
         () => document.activeElement?.closest("[data-panel]")?.getAttribute("data-panel") ?? null,
       ),
+    profiler: () => page.locator("[data-panel=profiler]"),
+    profilerSummary: () => ui.profiler().locator(".icicle-profiler-summary"),
+    profilerHistory: () =>
+      ui.profiler().getByRole("group", { name: enUS.profiler.historyLabel, exact: true }),
+    profilerApp: () => page.locator(".icicle-profiler-app"),
     posePreview: () => inspector.locator("[data-pose-preview]"),
     clipPicker: () => inspector.getByRole("combobox", { name: enUS.inspector.animationClipLabel }),
     timeline: () => inspector.getByRole("slider", { name: enUS.inspector.animationTimeLabel }),

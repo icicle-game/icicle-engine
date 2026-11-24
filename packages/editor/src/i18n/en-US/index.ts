@@ -11,6 +11,7 @@ import { dock } from "./dock.ts";
 import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
+import { profiler } from "./profiler.ts";
 import { shell } from "./shell.ts";
 import { tree } from "./tree.ts";
 import { viewport } from "./viewport.ts";
@@ -23,9 +24,22 @@ export const enUS: {
   inspector: typeof inspector;
   assets: typeof assets;
   console: typeof console;
+  profiler: typeof profiler;
   commands: typeof commands;
   keys: typeof keys;
   keymap: typeof keymap;
-} = { shell, dock, tree, viewport, inspector, assets, console, commands, keys, keymap };
+} = {
+  shell,
+  dock,
+  tree,
+  viewport,
+  inspector,
+  assets,
+  console,
+  profiler,
+  commands,
+  keys,
+  keymap,
+};
 
 export type Messages = typeof enUS;

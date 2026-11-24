@@ -44,6 +44,7 @@ const views = {
   inspector: view("inspector"),
   assets: view("assets"),
   console: view("console"),
+  profiler: view("profiler"),
   viewportActions: () => <button type="button">viewport action</button>,
 };
 
@@ -263,7 +264,7 @@ test("the layout is saved once it has stayed put for half a second", async () =>
   expect(saves).toHaveLength(1);
   expect(JSON.parse(saves[0] as string)).toMatchObject({
     version: 1,
-    panels: ["viewport", "assets", "tree", "inspector", "console"],
+    panels: ["viewport", "assets", "tree", "inspector", "console", "profiler"],
   });
   expect(Object.keys(JSON.parse(saves[0] as string).dock.panels).sort()).toEqual([
     "console",
@@ -347,6 +348,18 @@ test("on a short Dock the assets give the viewport room, down to 160 px", async 
     panels: ["assets*", "console"],
     size: [960, 160],
   });
+});
+
+test("the Profiler is not in the default layout and opens among the Console's tabs, or the assets' with the Console closed", async () => {
+  const { dock } = await setUp();
+  expect(dock.api.getPanel("profiler")).toBeUndefined();
+  dock.showPanel("profiler");
+  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "console", "profiler*"]);
+
+  panel(dock, "profiler").api.close();
+  panel(dock, "console").api.close();
+  dock.showPanel("profiler");
+  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "profiler*"]);
 });
 
 test("the Console opens among the assets' tabs, or under the viewport with the assets closed", async () => {

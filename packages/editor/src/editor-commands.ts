@@ -15,6 +15,7 @@ import {
   splitTo,
   type ViewportLayout,
 } from "./layout.ts";
+import type { Profiler } from "./profiler.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
@@ -85,6 +86,13 @@ export const commandIds = [
   "run.step",
   "assets.refresh",
   "console.clear",
+  "profiler.toggleRecord",
+  "profiler.toggleLive",
+  "profiler.togglePassTiming",
+  "profiler.previousFrame",
+  "profiler.nextFrame",
+  "profiler.latestFrame",
+  "profiler.clear",
   "console.clearOnPlay",
   "help.toggleDevTools",
   "shell.focusMenuBar",
@@ -132,6 +140,8 @@ export interface CommandContext {
     /** Whether the Console is cleared as Play starts. */
     readonly clearOnPlay: State<boolean>;
   };
+  /** The shown App's frames, which the Profiler panel shows. */
+  readonly profiler: Profiler;
   readonly palette: { open(): void };
   readonly menuBar: { focus(): void };
   readonly theme: EditorTheme;
@@ -376,6 +386,14 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     radio: true,
     run: () => viewportLayout.set(splitTo(viewportLayout.get(), split)),
   });
+
+  const { profiler } = ctx;
+  /** Where the selected frame is among the Profiler's frames; -1 with none selected. */
+  const selectedFrame = () => profiler.frames().findIndex((f) => f.step === profiler.selected());
+  const hasFrames = () => profiler.frames().length > 0;
+  /** Selects the frame `by` after the selected one, which the command's `enabled` has made sure of. */
+  const selectBy = (by: number) => () =>
+    profiler.select(profiler.frames()[selectedFrame() + by]?.step);
 
   const setTheme = (theme: Theme): EditorCommand => ({
     id: themeId(theme),
@@ -624,6 +642,62 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.consoleClear,
       enabled: () => ctx.console.entries().length > 0,
       run: () => ctx.console.clear(),
+    },
+    {
+      id: "profiler.toggleRecord",
+      title: (msg) => msg.commands.profilerToggleRecord({ recording: profiler.recording.get() }),
+      enabled: () => apps.session() !== undefined,
+      checked: () => profiler.recording.get(),
+      run: () => profiler.recording.set(!profiler.recording.get()),
+    },
+    {
+      id: "profiler.toggleLive",
+      title: (msg) => msg.commands.profilerToggleLive,
+      enabled: hasFrames,
+      checked: () => profiler.live.get(),
+      // Leaving it keeps the frame selected where it is.
+      run: () =>
+        profiler.live.get() ? profiler.select(profiler.selected()) : profiler.live.set(true),
+    },
+    {
+      id: "profiler.togglePassTiming",
+      title: (msg) => msg.commands.profilerTogglePassTiming,
+      enabled: () => profiler.gpu() === undefined,
+      checked: () => profiler.passTiming.get(),
+      run: () => profiler.passTiming.set(!profiler.passTiming.get()),
+    },
+    {
+      id: "profiler.previousFrame",
+      title: (msg) => msg.commands.profilerPreviousFrame,
+      keys: ["ArrowLeft"],
+      scope: ["profiler"],
+      enabled: () => selectedFrame() > 0,
+      run: selectBy(-1),
+    },
+    {
+      id: "profiler.nextFrame",
+      title: (msg) => msg.commands.profilerNextFrame,
+      keys: ["ArrowRight"],
+      scope: ["profiler"],
+      enabled: () => {
+        const i = selectedFrame();
+        return i >= 0 && i < profiler.frames().length - 1;
+      },
+      run: selectBy(1),
+    },
+    {
+      id: "profiler.latestFrame",
+      title: (msg) => msg.commands.profilerLatestFrame,
+      keys: ["End"],
+      scope: ["profiler"],
+      enabled: hasFrames,
+      run: () => profiler.live.set(true),
+    },
+    {
+      id: "profiler.clear",
+      title: (msg) => msg.commands.profilerClear,
+      enabled: hasFrames,
+      run: () => profiler.clear(),
     },
     {
       id: "console.clearOnPlay",

@@ -1,6 +1,6 @@
 import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
@@ -10,6 +10,7 @@ import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
 import { defaultViewportLayout, type ViewportLayout } from "./layout.ts";
 import type { CommandUi } from "./menu.tsx";
+import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import type { ViewMode } from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
@@ -180,6 +181,7 @@ function header(listed: HostApp[]) {
     viewportLayout: layout,
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
+    profiler: createRoot(() => profiler(() => undefined)),
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
     mac: false,

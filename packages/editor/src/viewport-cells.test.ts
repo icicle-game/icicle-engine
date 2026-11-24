@@ -1,8 +1,10 @@
 import { fireEvent } from "@solidjs/testing-library";
+import { createRoot } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
 import { defaultViewportLayout } from "./layout.ts";
+import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import type { ViewportControl } from "./viewport.ts";
 import { viewportCells } from "./viewport-cells.ts";
@@ -122,6 +124,7 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     viewportLayout: cells.layout,
     viewport: cells.control,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
+    profiler: createRoot(() => profiler(() => undefined)),
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
     mac: false,
