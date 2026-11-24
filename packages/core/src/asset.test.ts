@@ -9,6 +9,7 @@ import {
   type AssetStore,
   AssetsResource,
   asset,
+  assetPath,
   memoryAssetSource,
   NotFoundError,
 } from "./asset.ts";
@@ -108,6 +109,14 @@ test.each([
   const { assets } = await appWith(memoryAssetSource("game.files", {}));
   expect(() => assets.load(ref)).toThrow(message);
 });
+
+test.each(['a"b.png', "a\nb.png", "a.png#x\u0000"])(
+  "Asset Path %j cannot hold a quote or a control character",
+  (path) => {
+    expect(() => assetPath(path)).toThrow(RangeError);
+    expect(() => assetPath(path)).toThrow("cannot contain");
+  },
+);
 
 test("an Asset Path is read from the source with the longest matching prefix, without the prefix and name", async () => {
   const game = definePlugin({
@@ -327,6 +336,21 @@ test("a failed load reports why, at the start of a Step", async () => {
     error: 'No file "missing.txt".',
   });
   expect(events).toEqual(["failed 1"]);
+});
+
+test("a file whose extension another Asset Kind claims fails to load, naming both kinds", async () => {
+  const scene: AssetKind<string> = { ...text, id: "game.scene", extensions: [".gscene"] };
+  const files = memoryAssetSource("game.files", { "a.gscene": "s", "dir/b.gscene": "t" });
+  const { app, assets } = await appWith(files, scene);
+  const wrong = assets.load("game.text:a.gscene");
+  const right = assets.load("game.scene:dir/b.gscene");
+  await assets.settled();
+  app.step(0);
+  expect(assets.info(wrong)).toMatchObject({
+    state: "failed",
+    error: '"a.gscene" is an Asset of kind "game.scene", not "game.text".',
+  });
+  expect(assets.get(right)).toBe("t");
 });
 
 test("what a decode warns about shows in the Asset's info, once per load", async () => {
