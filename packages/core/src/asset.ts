@@ -255,6 +255,8 @@ export interface Assets {
 export interface AssetStore extends Assets {
   /** Validates a reference against the registered Asset Kinds and returns its canonical form. */
   canonical(ref: string): string;
+  /** The Handle of a requested reference, including released Assets. Validates as `canonical` does. */
+  lookup(ref: string): AssetHandle | undefined;
   /** Requests an inline Asset, sharing its existing request or data when already held. */
   loadInline(asset: InlineAsset): AssetHandle;
   /** The reference of each Handle, at index Handle - 1. */
@@ -587,6 +589,7 @@ export function createAssets(registry: Registry): AssetStore {
       });
     },
     canonical: (ref) => parse(ref).ref,
+    lookup: (ref) => byRef.get(parse(ref).ref)?.handle,
     importers: () => importers,
     async settings(file) {
       const importer = claimant(file);

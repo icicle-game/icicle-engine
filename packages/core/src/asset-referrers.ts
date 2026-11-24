@@ -102,25 +102,23 @@ export function unreferencedAssets(world: World, kind?: string): string[] {
  */
 export function cascadeRelease(world: World, ref: string): string[] {
   const assets = assetsOf(world as WorldData);
-  const refs = assets.refs();
-  const root = refs.indexOf(assets.canonical(ref)) + 1;
-  if (root === 0) return [];
+  const root = assets.lookup(ref);
+  if (root === undefined) return [];
   const references = assetReferences(world);
-  const chain = [root];
-  const inChain = (r: AssetReferrer) => "asset" in r && chain.includes(refs.indexOf(r.asset) + 1);
+  const chain = new Set([root]);
+  const inChain = (r: AssetReferrer) => "asset" in r && chain.has(assets.lookup(r.asset) ?? 0);
   // A dependency joins once its last referrer in the chain is visited, so it suffices to check then.
-  for (let i = 0; i < chain.length; i++) {
-    for (const h of assets.dependsOn(chain[i] as AssetHandle)) {
-      if (!chain.includes(h) && references.get(h)?.every(inChain)) chain.push(h);
+  for (const parent of chain) {
+    for (const h of assets.dependsOn(parent)) {
+      if (!chain.has(h) && references.get(h)?.every(inChain)) chain.add(h);
     }
   }
-  const [first, ...rest] = chain.map((h) => refs[h - 1] as string);
+  const rest = [...chain].slice(1).map((handle) => ({ handle, ...assets.info(handle) }));
+  rest.sort((a, b) => (a.ref < b.ref ? -1 : 1));
   const queued: string[] = [];
-  for (const r of [first as string, ...rest.sort()]) {
-    const handle = refs.indexOf(r) + 1;
-    const { generation } = assets.info(handle);
-    assets.release(r);
-    if (assets.info(handle).generation !== generation) queued.push(r);
+  for (const { ref, handle, generation } of [{ handle: root, ...assets.info(root) }, ...rest]) {
+    assets.release(ref);
+    if (assets.info(handle).generation !== generation) queued.push(ref);
   }
   return queued;
 }

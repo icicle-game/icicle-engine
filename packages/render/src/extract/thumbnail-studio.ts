@@ -694,7 +694,6 @@ const sceneThumbnailer: Thumbnailer = {
   async draw(app, asset, size) {
     const { renderer, residency } = live(app);
     const store = app.world.resource(AssetsResource) as AssetStore;
-    const handles = new Map(store.refs().map((ref, i) => [ref, i + 1]));
     const handleOf = (ref: SceneAssetValue | undefined): AssetHandle => {
       if (!ref) return 0;
       if (typeof ref !== "string") {
@@ -703,7 +702,7 @@ const sceneThumbnailer: Thumbnailer = {
         throw new IcicleError("icicle.bad_state", "The Scene's inline Asset could not be loaded.");
       }
       try {
-        const handle = handles.get(store.canonical(ref));
+        const handle = store.lookup(ref);
         if (handle !== undefined) return handle;
       } catch {}
       throw notResident(ref);
