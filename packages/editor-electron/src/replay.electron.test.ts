@@ -2,17 +2,13 @@ import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { LoggedCall } from "@icicle-engine/editor";
 import { enUS } from "@icicle-engine/editor/messages";
-import { _electron, type ElectronApplication, type Page } from "playwright";
-import type { ViteDevServer } from "vite";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { electronTestArgs } from "./electron-test-args.ts";
-import { serveProject } from "./server.ts";
 import { type EditorUi, editorUi } from "./test/editor-ui.ts";
+import { launchEditor } from "./test/launch-editor.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
 
-let server: ViteDevServer;
 let base: string;
 let editor: ElectronApplication;
 let page: Page;
@@ -45,19 +41,12 @@ const announced = async () =>
 beforeAll(async () => {
   // From the default layout, with nothing left of an earlier run.
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  server = await serveProject(project);
-  base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
-  editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?record&locale=en-US`],
-    env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
-  });
-  page = await editor.firstWindow();
+  ({ editor, page, base } = await launchEditor({ project, pageQuery: "record&locale=en-US" }));
   ui = editorUi(page);
 });
 
 afterAll(async () => {
   await editor?.close();
-  await server?.close();
   await rm(`${project}/.icicle`, { recursive: true, force: true });
   await rm(`${project}/assets/sprites/crate.png.import.json`, { force: true });
 });

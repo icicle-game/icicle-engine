@@ -2,19 +2,15 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
-import { _electron, type ElectronApplication, type Page } from "playwright";
-import type { ViteDevServer } from "vite";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { electronTestArgs } from "./electron-test-args.ts";
-import { serveProject } from "./server.ts";
 import { type EditorUi, editorUi } from "./test/editor-ui.ts";
+import { launchEditor } from "./test/launch-editor.ts";
 
 /** A Project whose start Scene holds one Camera, whose View the Game paints the left half of. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
 const layoutFile = `${project}/.icicle/editor/layout.json`;
 
-let server: ViteDevServer;
 let base: string;
 let editor: ElectronApplication;
 let page: Page;
@@ -37,13 +33,7 @@ const editCall = (method: string, params: object = {}) =>
 
 beforeAll(async () => {
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  server = await serveProject(project);
-  base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
-  editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?locale=en-US`],
-    env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
-  });
-  page = await editor.firstWindow();
+  ({ editor, page, base } = await launchEditor({ project, pageQuery: "locale=en-US" }));
   ui = editorUi(page);
   for (;;) {
     if ((await ui.treeRow("camera").count()) === 1) break;
@@ -61,7 +51,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await editor?.close();
-  await server?.close();
   await rm(`${project}/.icicle`, { recursive: true, force: true });
 });
 
