@@ -587,8 +587,8 @@ test("a deletion tried first changes nothing; done, its files leave the list and
   expect(browser.selected()).toBeUndefined();
 });
 
-test("an authored file shows the Thumbnail of its own Asset, drawn without reading its import or writing a file", async () => {
-  const { browser, sent } = await browse(
+test("an authored file shows the Thumbnail of its own Asset, drawn with no call failing and no file written", async () => {
+  const { browser, failed } = await browse(
     { "a.note": "hi", "b.txt": "b" },
     [],
     [Thumbnails, TextThumbnailer, Notes],
@@ -603,11 +603,10 @@ test("an authored file shows the Thumbnail of its own Asset, drawn without readi
       ]),
     );
   expect(writtenThumbnails).toEqual([]);
+  expect(failed).toEqual([]);
   expect(browser.claim("a.note")).toEqual({ kind: "game.note" });
   expect(browser.claim("b.txt")).toMatchObject({ importer: { id: "game.upper" } });
   expect(browser.claim("c.md")).toBeUndefined();
-  // Only b.txt's import is read, for its first Asset a Thumbnailer draws.
-  expect(sent.filter((m) => m === "asset.file")).toHaveLength(1);
 });
 
 test("loads that take effect together draw a file's Thumbnail again once", async () => {

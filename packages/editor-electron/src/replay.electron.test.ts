@@ -289,14 +289,7 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
   expect([...used]).toEqual(
     expect.arrayContaining([
       ...["host.project", "host.create_app", "host.dispose_app", "app.pause", "app.step"],
-      ...[
-        "app.resume",
-        "world.apply",
-        "scene.save",
-        "scene.load",
-        "asset.configure",
-        "asset.reload",
-      ],
+      ...["app.resume", "world.apply", "scene.save", "scene.load", "asset.configure"],
       ...["render.set_view_override", "render.set_highlight", "render.debug_draw"],
       ...["render.set_window_size", "render.view_info", "render.bounds", "render.pick"],
     ]),

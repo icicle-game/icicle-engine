@@ -370,26 +370,15 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
    */
   async function drawFile(path: string): Promise<void> {
     const claimed = claim(path);
-    let first: { ref: string; state: string | undefined } | undefined;
-    if (claimed && "kind" in claimed) {
-      if (!drawable.has(claimed.kind)) return;
-      const ref = `${claimed.kind}:${path}`;
-      // An Asset no client requested has no info.
-      const state = await client.call("asset.info", { ref }).then(
-        (info) => info.state,
-        () => undefined,
-      );
-      first = { ref, state };
-    } else {
-      if (!claimed?.importer.produces.some((kind) => drawable.has(kind))) return;
-      const { assets } = await client.call("asset.file", { path });
-      const asset = assets.find((a) => drawable.has(a.kind));
-      if (asset) first = { ref: `${asset.kind}:${asset.path}`, state: asset.state };
-    }
+    const kinds = !claimed ? [] : "kind" in claimed ? [claimed.kind] : claimed.importer.produces;
+    if (!kinds.some((kind) => drawable.has(kind))) return;
+    // Lists an authored file's own Asset too, with whether a client requested it.
+    const { assets } = await client.call("asset.file", { path });
+    const first = assets.find((a) => drawable.has(a.kind));
     if (!first) return;
-    const { ref, state } = first;
+    const ref = `${first.kind}:${first.path}`;
     shown.set(ref, path);
-    if (state === undefined || state === "released") owned.set(path, ref);
+    if (first.state === undefined || first.state === "released") owned.set(path, ref);
     show(path, await draw(path, ref));
   }
 
