@@ -2,8 +2,19 @@ import type { App } from "./app.ts";
 import type { InspectionMethod } from "./inspection.ts";
 import { IcicleError, type InspectionMethods } from "./protocol-client.ts";
 import { closest, defineKind, type Kind } from "./registry.ts";
+import { type ObjectResource, objectResource } from "./resource.ts";
 import { schema } from "./schema.ts";
 import { Time } from "./time.ts";
+
+/** The number of the Step running now, or of the last one between Steps: from 0, every Step counted, Edit Mode ones too. Machine state, never in a World Hash. */
+export interface StepNumber {
+  value: number;
+}
+export const StepNumber: ObjectResource<StepNumber> = objectResource<StepNumber>(
+  "icicle.StepNumber",
+  1,
+  { state: false },
+);
 
 /** A deterministic count, such as Entities or Draw Buckets, that any Plugin can register. */
 export interface PerfCounter {
@@ -26,6 +37,28 @@ type ReadParams = InspectionMethods["perf.read"]["params"];
 type ReadResult = InspectionMethods["perf.read"]["result"];
 const numbers = { type: "object", additionalProperties: { type: "number" } } as const;
 
+const spans = schema.array(
+  schema.object({
+    schedule: schema.string(),
+    iteration: schema.integer(),
+    system: schema.string(),
+    position: schema.integer(),
+    thread: schema.union(schema.literal("app"), schema.integer()),
+    startMs: schema.number(),
+    endMs: schema.number(),
+  }),
+);
+const schedules = schema.array(
+  schema.object({
+    schedule: schema.string(),
+    wallMs: schema.number(),
+    workMs: schema.number(),
+    concurrency: schema.number(),
+    criticalPathMs: schema.number(),
+    criticalPath: schema.array(schema.string()),
+  }),
+);
+
 export const perfProfile: InspectionMethod<
   InspectionMethods["perf.profile"]["params"],
   InspectionMethods["perf.profile"]["result"]
@@ -34,30 +67,46 @@ export const perfProfile: InspectionMethod<
   summary: "Reads spans and Schedule summaries from the last completed Step.",
   effect: "read",
   params: schema.object({}),
+  result: schema.object({ spans, schedules }),
+  handle: (_, app) => app.profile,
+};
+
+export const perfProfiles: InspectionMethod<
+  InspectionMethods["perf.profiles"]["params"],
+  InspectionMethods["perf.profiles"]["result"]
+> = {
+  id: "perf.profiles",
+  summary:
+    "Reads the Step Profiles of the last 300 Steps from a cursor, numbered by Step, Edit Mode Steps included; spans only when asked for.",
+  effect: "read",
+  params: schema.object({
+    since: schema.optional(schema.integer()),
+    limit: schema.optional(schema.integer()),
+    spans: schema.optional(schema.boolean()),
+  }),
   result: schema.object({
-    spans: schema.array(
+    cursor: schema.integer(),
+    profiles: schema.array(
       schema.object({
-        schedule: schema.string(),
-        iteration: schema.integer(),
-        system: schema.string(),
-        position: schema.integer(),
-        thread: schema.union(schema.literal("app"), schema.integer()),
+        step: schema.integer(),
+        frame: schema.integer(),
         startMs: schema.number(),
-        endMs: schema.number(),
-      }),
-    ),
-    schedules: schema.array(
-      schema.object({
-        schedule: schema.string(),
         wallMs: schema.number(),
-        workMs: schema.number(),
-        concurrency: schema.number(),
-        criticalPathMs: schema.number(),
-        criticalPath: schema.array(schema.string()),
+        schedules,
+        spans: schema.optional(spans),
       }),
     ),
   }),
-  handle: (_, app) => app.profile,
+  handle({ since = 0, limit = Infinity, spans = false }, app) {
+    const from = app.profiles.filter((p) => p.step >= since);
+    const given = from.slice(0, Math.max(0, limit));
+    const rest = from[given.length];
+    return {
+      // With nothing left to give, the cursor is the next Step's number, whether or not it is kept.
+      cursor: rest ? rest.step : (app.world.resource(StepNumber)?.value ?? -1) + 1,
+      profiles: given.map(({ spans: s, ...entry }) => (spans ? { ...entry, spans: s } : entry)),
+    };
+  },
 };
 
 export const perfRead: InspectionMethod<ReadParams, ReadResult> = {

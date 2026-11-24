@@ -347,6 +347,15 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.StepNumber",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "icicle.Assets",
           "kind": "icicle.resource",
           "overriddenBy": null,
@@ -459,7 +468,7 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
         "kind": "single",
         "reason": "The Host cannot share memory between threads.",
       },
-      "hash": "4f7b9822246a345c",
+      "hash": "24df3f7b94bfc445",
       "kinds": [
         {
           "id": "icicle.schedule",
