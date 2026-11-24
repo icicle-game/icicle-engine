@@ -223,6 +223,23 @@ test("the selection follows the newest frame while live; selecting a frame stops
   expect(p.selected()).toBeUndefined();
 });
 
+test("once the frames are cleared, or a new target App clears them, the selection follows the newest frame again", async () => {
+  const edit = fakeSession();
+  const play = fakeSession();
+  const { p, target } = await recording(edit.session);
+  edit.cpu(0, 1, 2);
+  p.select(1);
+  p.clear();
+  edit.cpu(3);
+  expect([p.live.get(), p.selected()]).toEqual([true, 3]);
+
+  p.select(3);
+  target.set(play.session);
+  await settle();
+  play.cpu(0, 1, 2, 3, 4);
+  expect([p.live.get(), p.selected()]).toEqual([true, 4]);
+});
+
 const schedule = (name: string, wallMs: number): ScheduleProfile => ({
   schedule: name,
   wallMs,

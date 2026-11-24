@@ -1,0 +1,111 @@
+/* Above the Editor's rule for every panel. */
+.icicle-editor .icicle-panel[data-panel="profiler"] {
+  padding: 0;
+}
+/* Its padding inside its full height, so an empty panel does not scroll. */
+.icicle-panel[data-panel="profiler"] > .icicle-empty {
+  box-sizing: border-box;
+}
+.icicle-profiler {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-8);
+}
+.icicle-profiler-history {
+  outline-offset: 2px;
+}
+.icicle-profiler-history:focus-visible {
+  outline: 2px solid var(--focus-ring);
+}
+.icicle-profiler-history > canvas {
+  display: block;
+  width: 100%;
+  cursor: pointer;
+}
+.icicle-profiler-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  font: var(--font-sm) / var(--line-sm) var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.icicle-profiler [role="tablist"] {
+  display: flex;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.icicle-profiler [role="tab"] {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: var(--space-2) var(--space-8);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+}
+.icicle-profiler [role="tab"]:hover {
+  color: var(--text-primary);
+}
+.icicle-profiler [role="tab"][aria-selected="true"] {
+  border-bottom-color: var(--accent-fg);
+  color: var(--text-primary);
+}
+.icicle-profiler-toolbar {
+  display: flex;
+  padding-block: var(--space-4);
+}
+.icicle-profiler-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--font-sm) / var(--line-sm) var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.icicle-profiler-table th {
+  position: sticky;
+  top: 0;
+  padding: 0 var(--space-8);
+  background: var(--bg-header);
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+  text-align: start;
+  white-space: nowrap;
+}
+.icicle-profiler-table th > button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.icicle-profiler-table th[aria-sort] {
+  color: var(--text-primary);
+}
+.icicle-profiler-table th[aria-sort="ascending"] > button::after {
+  content: " ▲";
+}
+.icicle-profiler-table th[aria-sort="descending"] > button::after {
+  content: " ▼";
+}
+.icicle-profiler-table td {
+  padding: 0 var(--space-8);
+  line-height: var(--line-sm);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.icicle-profiler-table :is(th, td):nth-child(n + 3) {
+  text-align: end;
+}
+.icicle-profiler-table tbody tr:hover {
+  background: var(--row-bg-hover);
+}
+.icicle-profiler-app {
+  padding: 0 var(--space-8);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+}
+.icicle-profiler-app[data-app="play"] {
+  color: var(--play-fg);
+}
+[data-command="profiler.toggleRecord"][aria-pressed="true"] svg {
+  color: var(--error-fg);
+  fill: var(--error-fg);
+}

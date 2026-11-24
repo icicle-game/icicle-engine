@@ -22,6 +22,7 @@ export const commands = {
   viewShowPanelAssets: "Assets",
   viewShowPanelConsole: "Console",
   viewShowPanelGame: "Game",
+  viewShowPanelProfiler: "Profiler",
   viewShowPanelTimeline: "Timeline",
   viewShowPanelKeymap: "Keyboard Shortcuts",
   viewFocusSelection: "Focus Selection",
@@ -96,6 +97,14 @@ export const commands = {
   timelineToStart: "Go to Start",
   timelineToEnd: "Go to End",
   timelineToggleLoop: "Loop",
+  profilerToggleRecord: (p: { recording: boolean }): string =>
+    p.recording ? "Stop Recording" : "Record",
+  profilerToggleLive: "Follow Latest Frame",
+  profilerTogglePassTiming: "GPU Pass Timing",
+  profilerPreviousFrame: "Previous Frame",
+  profilerNextFrame: "Next Frame",
+  profilerLatestFrame: "Latest Frame",
+  profilerClear: "Clear Profiler",
   helpToggleDevTools: "Toggle Developer Tools",
   shellFocusMenuBar: "Focus Menu Bar",
 };

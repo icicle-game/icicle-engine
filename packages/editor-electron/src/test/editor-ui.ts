@@ -102,6 +102,14 @@ export interface EditorUi {
   focusedPanel(): Promise<string | null>;
   /** The Timeline panel; its tab must be the one shown. */
   timelinePanel(): Locator;
+  /** The Profiler panel; the tables of its tabs are in its tab panel. */
+  profiler(): Locator;
+  /** The Profiler's line about the selected frame. */
+  profilerSummary(): Locator;
+  /** The Profiler's frame history, which takes ←, → and End with the focus. */
+  profilerHistory(): Locator;
+  /** Which App's frames the Profiler shows, in its header: Edit or Play. */
+  profilerApp(): Locator;
   clipPicker(): Locator;
   /** The timeline's ruler, a slider of the time. */
   timeline(): Locator;
@@ -293,6 +301,11 @@ export function editorUi(page: Page): EditorUi {
     clipPicker: () => timeline.getByRole("combobox", { name: enUS.timeline.clipLabel }),
     timeline: () => timeline.getByRole("slider", { name: enUS.timeline.timeLabel }),
     shownTime: () => timeline.locator(".icicle-timeline-readout"),
+    profiler: () => page.locator("[data-panel=profiler]"),
+    profilerSummary: () => ui.profiler().locator(".icicle-profiler-summary"),
+    profilerHistory: () =>
+      ui.profiler().getByRole("group", { name: enUS.profiler.historyLabel, exact: true }),
+    profilerApp: () => page.locator(".icicle-profiler-app"),
     tab: (title) =>
       page.locator(".dv-tab", {
         has: page.locator(".icicle-tab-title", { hasText: new RegExp(`^${title}$`) }),

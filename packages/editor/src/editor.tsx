@@ -7,6 +7,7 @@ import { type JSX, Portal, render } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
+  createRoot,
   Errored,
   flush,
   getOwner,
@@ -36,6 +37,8 @@ import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./lay
 import { focusedMaterialEditor } from "./material-panel.tsx";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { namedLayouts } from "./named-layouts.ts";
+import { profiler } from "./profiler.ts";
+import { ProfilerActions, ProfilerPanel, type ProfilerTab } from "./profiler-panel.tsx";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { activeSnap } from "./snap.ts";
@@ -273,6 +276,9 @@ export function startEditor(
   void settings.load();
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
+  // It watches the shown App for as long as the page lasts.
+  const profiling = createRoot(() => profiler(apps.session));
+  const profilerTab = state<ProfilerTab>("systems");
   const game = gameView(root.ownerDocument);
   const gameSettings = state(defaultGameSettings);
   /** The scale the Game view's Fit comes to, in percent. */
@@ -336,6 +342,7 @@ export function startEditor(
     viewportLayout: cells.layout,
     viewport: cells.control,
     console: log,
+    profiler: profiling,
     palette: { open: () => paletteOpen.set({ doc: activeDocument }) },
     quickPick: { open: (pick) => paletteOpen.set({ doc: activeDocument, pick }) },
     layouts,
@@ -735,6 +742,14 @@ export function startEditor(
       ),
       console: () => <ConsolePanel log={log} />,
       consoleActions: () => <ConsoleActions log={log} ui={ui} />,
+      profiler: () => <ProfilerPanel profiler={profiling} ui={ui} tab={profilerTab} />,
+      profilerActions: () => (
+        <ProfilerActions
+          profiler={profiling}
+          ui={ui}
+          app={session() ? (apps.shown() === "play" ? "play" : "edit") : undefined}
+        />
+      ),
       timeline: () => (
         <Show when={session()} keyed>
           {(s) => <TimelinePanel session={s} timeline={edit()?.timeline} ui={ui} />}

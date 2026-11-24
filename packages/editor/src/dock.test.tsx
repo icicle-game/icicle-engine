@@ -52,6 +52,7 @@ const views = {
   console: view("console"),
   timeline: view("timeline"),
   keymap: view("keymap"),
+  profiler: view("profiler"),
   viewportActions: () => <button type="button">viewport action</button>,
 };
 
@@ -291,12 +292,16 @@ test("the default preset brings back the default layout, as Reset Layout does, a
 
 test("a preset opens the panels it picks, each where it goes by default", async () => {
   const { dock } = await setUp();
-  dock.applyPreset({ id: "bare", title: () => "Bare", open: (p) => p.id !== "console" });
+  dock.applyPreset({
+    id: "bare",
+    title: () => "Bare",
+    open: (p) => p.id !== "console",
+  });
   expect(groups(dock).map((g) => g.panels)).toEqual(
     expect.arrayContaining([
       ["tree*"],
       ["viewport*", "game"],
-      ["assets*", "timeline"],
+      ["assets*", "profiler", "timeline"],
       ["inspector*", "keymap"],
     ]),
   );
@@ -365,7 +370,17 @@ test("the layout is saved once it has stayed put for half a second", async () =>
   expect(saves).toHaveLength(1);
   expect(read(saves[0])).toMatchObject({
     version: 2,
-    panels: ["viewport", "game", "assets", "tree", "inspector", "console", "timeline", "keymap"],
+    panels: [
+      "viewport",
+      "game",
+      "assets",
+      "tree",
+      "inspector",
+      "console",
+      "profiler",
+      "timeline",
+      "keymap",
+    ],
   });
   expect(Object.keys(read(saves[0]).dock.panels).sort()).toEqual([
     "console",
@@ -497,6 +512,23 @@ test("on a short Dock the assets give the viewport room, down to 160 px", async 
     panels: ["assets*", "console", "timeline"],
     size: [960, 160],
   });
+});
+
+test("the Profiler is not in the default layout and opens among the Console's tabs, or the assets' with the Console closed", async () => {
+  const { dock } = await setUp();
+  expect(dock.api.getPanel("profiler")).toBeUndefined();
+  dock.showPanel("profiler");
+  expect(groups(dock).map((g) => g.panels)).toContainEqual([
+    "assets",
+    "console",
+    "timeline",
+    "profiler*",
+  ]);
+
+  panel(dock, "profiler").api.close();
+  panel(dock, "console").api.close();
+  dock.showPanel("profiler");
+  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "timeline", "profiler*"]);
 });
 
 test("the Console opens among the assets' tabs, or under the viewport with the assets closed", async () => {

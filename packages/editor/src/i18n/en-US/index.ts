@@ -12,6 +12,7 @@ import { game } from "./game.ts";
 import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
+import { profiler } from "./profiler.ts";
 import { shell } from "./shell.ts";
 import { start } from "./start.ts";
 import { timeline } from "./timeline.ts";
@@ -28,6 +29,7 @@ export const enUS: {
   assets: typeof assets;
   console: typeof console;
   timeline: typeof timeline;
+  profiler: typeof profiler;
   commands: typeof commands;
   keys: typeof keys;
   keymap: typeof keymap;
@@ -41,6 +43,7 @@ export const enUS: {
   inspector,
   assets,
   console,
+  profiler,
   timeline,
   commands,
   keys,

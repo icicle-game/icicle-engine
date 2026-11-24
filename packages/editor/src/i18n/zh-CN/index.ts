@@ -35,6 +35,8 @@
  * | Animation Player / Timeline          | 动画播放器 / 时间轴            |
  * | Statistics                           | 统计（FPS、GPU、CPU 不译）     |
  * | Developer Tools                      | 开发者工具                     |
+ * | Profiler                             | 性能分析                       |
+ * | Step (its number) / System / Schedule / Pass | 不译                   |
  *
  * Style: full-width punctuation within sentences (，。：；“”) and `…` for an ellipsis; a half-width
  * space between Han characters and Latin letters or digits, none around full-width punctuation.
@@ -50,6 +52,7 @@ import { game } from "./game.ts";
 import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
+import { profiler } from "./profiler.ts";
 import { shell } from "./shell.ts";
 import { start } from "./start.ts";
 import { timeline } from "./timeline.ts";
@@ -66,6 +69,7 @@ export const zhCN: Messages = {
   assets,
   console,
   timeline,
+  profiler,
   commands,
   keys,
   keymap,

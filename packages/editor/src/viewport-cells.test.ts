@@ -1,10 +1,12 @@
 import { fireEvent } from "@solidjs/testing-library";
+import { createRoot } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
 import { gameView } from "./game-view.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { namedLayouts } from "./named-layouts.ts";
+import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewportControl } from "./viewport.ts";
@@ -146,6 +148,7 @@ function commandsOn(cells: ReturnType<typeof viewportCells>, shown: "edit" | "pl
     viewportLayout: cells.layout,
     viewport: cells.control,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
+    profiler: createRoot(() => profiler(() => undefined)),
     palette: { open: vi.fn() },
     quickPick: { open: vi.fn() },
     layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),

@@ -20,6 +20,14 @@ const same = [
   "game.sizeAspect",
   "game.sizeFixed",
   "game.scalePercent",
+  "profiler.unavailable",
+  "profiler.fps",
+  "profiler.columns.gpu",
+  // Step, System, Schedule and Pass are terms kept in English.
+  "profiler.historyTooltip",
+  "profiler.columns.system",
+  "profiler.columns.schedule",
+  "profiler.columns.pass",
   // Text that Intl formats in the catalog's locale, a file name with the brand, and two names.
   "timeline.timeValue",
   "inspector.expressionPercent",

@@ -78,12 +78,17 @@ export function profiler(session: () => Session | undefined): Profiler {
   const chosen = state<number | undefined>(undefined);
   const gpu = state<"none" | "unsupported" | undefined>(undefined);
   let target: Session | undefined;
+  /** No frame is left to select: the selection follows the newest to come. */
+  const clear = () => {
+    frames.set([]);
+    live.set(true);
+  };
 
   createEffect(() => ({ s: session(), on: recording.get() }), {
     effect: ({ s, on }) => {
       if (s !== target) {
         target = s;
-        frames.set([]);
+        clear();
         gpu.set(undefined);
       }
       if (!s || !on) return;
@@ -166,7 +171,7 @@ export function profiler(session: () => Session | undefined): Profiler {
       live.set(false);
     },
     gpu: gpu.get,
-    clear: () => frames.set([]),
+    clear,
   };
 }
 

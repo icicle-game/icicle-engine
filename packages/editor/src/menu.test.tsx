@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
-import { createSignal, flush, Show } from "solid-js";
+import { createRoot, createSignal, flush, Show } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { CommandPalette } from "./command-palette.tsx";
@@ -10,6 +10,7 @@ import type { KeyOverrides } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
 import { namedLayouts } from "./named-layouts.ts";
+import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
@@ -55,6 +56,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
+    profiler: createRoot(() => profiler(() => undefined)),
     palette: { open: vi.fn() },
     quickPick: { open: vi.fn() },
     layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),

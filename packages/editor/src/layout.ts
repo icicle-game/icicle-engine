@@ -21,6 +21,7 @@ export const panelShowTitles = {
   assets: (msg: Messages): string => msg.commands.viewShowPanelAssets,
   console: (msg: Messages): string => msg.commands.viewShowPanelConsole,
   game: (msg: Messages): string => msg.commands.viewShowPanelGame,
+  profiler: (msg: Messages): string => msg.commands.viewShowPanelProfiler,
   timeline: (msg: Messages): string => msg.commands.viewShowPanelTimeline,
   keymap: (msg: Messages): string => msg.commands.viewShowPanelKeymap,
 };
@@ -62,6 +63,7 @@ export interface PanelDef {
  * The Editor's panels with their views and header actions, in the order the default Layout adds
  * them: the Game view among the viewport's tabs, entities left of them and assets under both with
  * the console and the timeline among their tabs, the inspector the Dock's whole height on the right.
+ * The profiler opens among the console's tabs once asked for.
  */
 export function editorPanels(
   views: Readonly<Record<PanelId, () => JSX.Element>> & {
@@ -71,6 +73,7 @@ export function editorPanels(
     readonly assetsActions?: () => JSX.Element;
     readonly consoleActions?: () => JSX.Element;
     readonly keymapActions?: () => JSX.Element;
+    readonly profilerActions?: () => JSX.Element;
   },
 ): PanelDef[] {
   return [
@@ -140,6 +143,17 @@ export function editorPanels(
       minHeight: 120,
       home: { near: ["assets"], direction: "within", size: 220 },
       defaultOpen: true,
+    },
+    {
+      id: "profiler",
+      title: (msg) => msg.profiler.title,
+      view: views.profiler,
+      actions: views.profilerActions,
+      closable: true,
+      minWidth: 320,
+      minHeight: 160,
+      home: { near: ["console", "assets"], direction: "within" },
+      defaultOpen: false,
     },
     {
       id: "timeline",

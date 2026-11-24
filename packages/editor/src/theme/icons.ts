@@ -4,6 +4,7 @@
  */
 
 export { default as Activity } from "@lucide/solid/icons/activity";
+export { default as ArrowRightToLine } from "@lucide/solid/icons/arrow-right-to-line";
 export { default as Axis3d } from "@lucide/solid/icons/axis-3d";
 export { default as Bone } from "@lucide/solid/icons/bone";
 export { default as Box } from "@lucide/solid/icons/box";
@@ -31,6 +32,7 @@ export { default as Gauge } from "@lucide/solid/icons/gauge";
 export { default as Grid3x3 } from "@lucide/solid/icons/grid-3x3";
 export { default as Image } from "@lucide/solid/icons/image";
 export { default as Info } from "@lucide/solid/icons/info";
+export { default as Layers } from "@lucide/solid/icons/layers";
 export { default as LayoutGrid } from "@lucide/solid/icons/layout-grid";
 export { default as List } from "@lucide/solid/icons/list";
 export { default as ListFilter } from "@lucide/solid/icons/list-filter";
