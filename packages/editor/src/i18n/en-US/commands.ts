@@ -17,6 +17,7 @@ export const commands = {
   viewShowPanelConsole: "Console",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
+  viewStats: "Statistics",
   viewMaximizePanel: "Maximize Panel",
   viewResetLayout: "Reset Layout",
   runToggle: (p: { playing: boolean }): string => (p.playing ? "Stop" : "Run"),

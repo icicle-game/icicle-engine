@@ -55,6 +55,7 @@ export const commandIds = [
   "palette.open",
   "view.focusSelection",
   "view.localAxes",
+  "view.stats",
   "view.maximizePanel",
   "view.resetLayout",
   "run.toggle",
@@ -85,6 +86,8 @@ export interface CommandContext {
   readonly apps: AppSessions;
   readonly dock: DockControl;
   readonly axes: State<GizmoAxes>;
+  /** Whether the viewport shows the statistics of the App it shows. */
+  readonly stats: State<boolean>;
   /** The Edit App's viewport, once set up. */
   readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
   readonly console: { readonly entries: () => readonly unknown[]; clear(): void };
@@ -129,6 +132,7 @@ export const menus: readonly Menu[] = [
       "-",
       "view.focusSelection",
       "view.localAxes",
+      "view.stats",
       "-",
       "view.maximizePanel",
       "view.resetLayout",
@@ -158,7 +162,7 @@ export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
  * Session of the App shown.
  */
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, pickScene, shell } = ctx;
+  const { apps, dock, axes, stats, pickScene, shell } = ctx;
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
@@ -315,6 +319,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       disabledReason: editOnly,
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
+    },
+    {
+      id: "view.stats",
+      title: (msg) => msg.commands.viewStats,
+      checked: () => stats.get(),
+      run: () => stats.set(!stats.get()),
     },
     {
       id: "view.maximizePanel",
