@@ -93,6 +93,32 @@ test("an Asset field edits a reference to an Asset of the kind its pattern names
   expect(fieldEditor(texture)).toEqual({ kind: "asset", assetKind: "icicle.texture" });
 });
 
+// Material params, as render.shading_models returns them.
+test("a Material's texture param edits an icicle.texture reference, and its color params a color", () => {
+  const baseColorTexture = {
+    type: ["string", "null"],
+    pattern: "^icicle\\.(texture|image):",
+    "x-icicle": { asset: "icicle.texture" },
+    default: null,
+  };
+  expect(fieldEditor(baseColorTexture)).toEqual({ kind: "asset", assetKind: "icicle.texture" });
+  const baseColorFactor = {
+    type: "array",
+    items: { type: "number", minimum: 0, maximum: 1 },
+    minItems: 4,
+    maxItems: 4,
+    "x-icicle": { color: { space: "linear", premultiplied: false } },
+    default: [1, 1, 1, 1],
+    description: "Linear RGBA.",
+  };
+  expect(fieldEditor(baseColorFactor)).toEqual({
+    kind: "color",
+    alpha: true,
+    space: "linear",
+    premultiplied: false,
+  });
+});
+
 test("a nullable string without an Asset pattern stays a string", () => {
   expect(fieldEditor({ type: ["string", "null"], default: null })).toEqual({
     kind: "string",
