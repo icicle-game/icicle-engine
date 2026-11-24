@@ -107,6 +107,26 @@ test("a spawn undone and redone comes back under its Scene Id", async () => {
   expect((await agent.call("world.get_components", { entity: "lamp" })).sceneId).toBe("lamp");
 });
 
+test("a duplicate with unnamed children undoes, redoes and undoes again", async () => {
+  const { history, agent, hash } = await setup();
+  await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "crate" } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } } },
+    ],
+  });
+  const before = await hash();
+  history.record((await agent.call("world.duplicate", { entity: "crate" })).inverse);
+  const copied = await hash();
+
+  await history.undo();
+  expect(await hash()).toBe(before);
+  await history.redo();
+  expect(await hash()).toBe(copied);
+  await history.undo();
+  expect(await hash()).toBe(before);
+});
+
 test("after a reload spawns a Scene Instance's subtree again, undo and redo act on the new Entity of the same Scene Id", async () => {
   const crate = (hp: number) =>
     new TextEncoder().encode(
