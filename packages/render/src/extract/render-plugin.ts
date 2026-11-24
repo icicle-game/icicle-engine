@@ -27,6 +27,7 @@ import {
   ResourceKind,
   read,
   SceneId,
+  StepNumber,
   schema,
   system,
   Time,
@@ -39,6 +40,7 @@ import {
   createRenderGraph,
   type FrameStats,
   type FrameStatsCollector,
+  type GpuFrameProfile,
   type GpuSession,
   type GraphBuilder,
   type GraphSnapshot,
@@ -92,6 +94,17 @@ export const RenderPathKind: Kind<RenderPath> = defineKind<RenderPath>("icicle.r
   verbs: ["add", "replace"],
 });
 
+/** The GPU Frame Profiles `render.gpu_profiles` reads, and whether `render.set_pass_timing` turned pass timing on. */
+export interface GpuProfileLog {
+  passTiming: boolean;
+  /** The last 300 kept, oldest first. */
+  readonly kept: GpuFrameProfile[];
+  /** How many were ever kept: one past the cursor of the newest. */
+  count: number;
+  /** The Step number of the last frame Render ran for: a Redraw runs again under the same one. */
+  rendered: number;
+}
+
 /**
  * The render side's state: what the last Step's Extract handed it and the frame it rendered. A
  * device loss replaces it with one on a new GPU Session.
@@ -111,6 +124,8 @@ export interface Renderer {
   draws: number;
   /** Frame Stats of the frames Steps render on this GPU Session. */
   readonly frameStats: FrameStatsCollector;
+  /** The GPU Frame Profiles of window frames since the App started; survives a device loss. */
+  readonly gpuProfiles: GpuProfileLog;
   /**
    * Adds a Session Setup: runs `setup` with this Renderer, and after each device loss with the new
    * one before it renders a frame, in the order setups were added. Render-side state made from the
@@ -381,11 +396,15 @@ const renderFrame = system(
     const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
     if (!(renderer && views)) return;
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
+    const step = world.resource(StepNumber)?.value ?? -1;
+    // A Redraw keeps the Step's number, and timing it would keep a second profile under that number.
+    const redraw = step === renderer.gpuProfiles.rendered;
+    renderer.gpuProfiles.rendered = step;
     if (down(renderer) || !renderer.enabled) return;
     for (const w of renderer.windows.values()) w.target = views.targets.windows.get(w.id);
     renderer.graph.render(
       withImageCopies(views.views, renderer.images),
-      renderer.frameStats.frame(-1),
+      redraw ? undefined : renderer.frameStats.frame(step),
     );
     renderer.frames++;
     renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
@@ -1054,6 +1073,61 @@ const frameStats: InspectionMethod<Record<never, never>, FrameStats> = inspectio
   handle: (_, app) => liveRenderer(app).frameStats.read(),
 });
 
+type GpuProfilesParams = { since?: number | undefined; limit?: number | undefined };
+type GpuProfiles = {
+  /** Counts every GPU Frame Profile kept since the App started, across device losses. */
+  cursor: number;
+  profiles: GpuFrameProfile[];
+  /** Whether `render.set_pass_timing` turned pass timing on. */
+  passTiming: boolean;
+  /** Present when the device lacks timestamp-query, so no frame is ever timed. */
+  gpuUnavailable?: "unsupported";
+};
+
+// Neither fails while the render side rebuilds: a failed read would end an rpc.subscribe subscription.
+const readGpuProfiles: InspectionMethod<GpuProfilesParams, GpuProfiles> = inspectionMethod({
+  id: "render.gpu_profiles",
+  summary:
+    "Reads the GPU times of the last 300 timed window frames from a cursor, each with its Step number, and each pass's time while pass timing is on; a frame's times come a few Steps after it.",
+  effect: "read",
+  params: schema.object({
+    since: schema.optional(schema.integer()),
+    limit: schema.optional(schema.integer()),
+  }),
+  result: schema.raw<GpuProfiles>({ type: "object" }),
+  handle({ since = 0, limit = Infinity }, app) {
+    const { session, gpuProfiles: log } = rendererOf(app);
+    const oldest = log.count - log.kept.length;
+    const from = Math.max(since, oldest);
+    const given = log.kept.slice(from - oldest).slice(0, Math.max(0, limit));
+    return {
+      // Past the newest, the cursor is where the next one kept will be.
+      cursor: Math.min(from + given.length, log.count),
+      profiles: given,
+      passTiming: log.passTiming,
+      ...(!session.device.features.has("timestamp-query") && {
+        gpuUnavailable: "unsupported" as const,
+      }),
+    };
+  },
+});
+
+const setPassTiming: InspectionMethod<
+  { enabled: boolean },
+  Record<never, never>
+> = inspectionMethod({
+  id: "render.set_pass_timing",
+  summary:
+    "Turns per-pass GPU timing of window frames on or off; off at first. Each timed pass costs two timestamp queries.",
+  effect: "control",
+  params: schema.object({ enabled: schema.boolean() }),
+  result: schema.object({}),
+  handle({ enabled }, app) {
+    rendererOf(app).gpuProfiles.passTiming = enabled;
+    return {};
+  },
+});
+
 const pathSchema = {
   id: schema.string(),
   features: schema.array(schema.string()),
@@ -1142,6 +1216,8 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(InspectionMethodKind, ready)
       .add(InspectionMethodKind, graphSnapshot)
       .add(InspectionMethodKind, frameStats)
+      .add(InspectionMethodKind, readGpuProfiles)
+      .add(InspectionMethodKind, setPassTiming)
       .add(InspectionMethodKind, thumbnailMethod)
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
@@ -1188,6 +1264,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       ? { width: presented.canvas.width, height: presented.canvas.height }
       : { width, height };
     const windows = new Map([["main", newWindow("main", size, presented)]]);
+    const gpuProfiles: GpuProfileLog = { passTiming: false, kept: [], count: 0, rendered: -1 };
     let renderer: Renderer;
 
     /** The Renderer of a new GPU Session, its Render Graph built by its first frame. */
@@ -1234,9 +1311,15 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         draws: 0,
         // biome-ignore lint/style/noRestrictedGlobals: Frame Stats measure the machine, never the World, on the Host clock when it has one.
         frameStats: createFrameStats(session, () => host.now?.() ?? performance.now(), {
-          passTiming: () => false,
-          keep() {},
+          passTiming: () => gpuProfiles.passTiming,
+          keep(profile) {
+            gpuProfiles.kept.push(profile);
+            gpuProfiles.count++;
+            // shortcut: keeps the last 300 frames; raise it if a panel needs more history.
+            if (gpuProfiles.kept.length > 300) gpuProfiles.kept.shift();
+          },
         }),
+        gpuProfiles,
         onSession: async (setup) => {
           setups.push(setup);
           await setup(renderer);
@@ -1373,6 +1456,8 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.frame_stats": { params: Record<never, never>; result: FrameStats };
+    "render.gpu_profiles": { params: GpuProfilesParams; result: GpuProfiles };
+    "render.set_pass_timing": { params: { enabled: boolean }; result: Record<never, never> };
     "render.get_path": { params: { id: string }; result: PathParams };
     "render.set_path": { params: PathParams; result: PathParams };
     "render.set_window_size": { params: SetWindowSizeParams; result: Record<never, never> };
