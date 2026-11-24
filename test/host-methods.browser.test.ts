@@ -88,6 +88,23 @@ test("an App the Host creates reads and writes assets under the Project's asset 
   expect(await written.json()).toEqual({ n: 1 });
 });
 
+test("asset.move in an App the Host creates moves a file on disk through the dev server", async () => {
+  await call("edit", "asset.write", { path: "notes/b.json", json: { n: 2 } });
+  expect(
+    await call("edit", "asset.move", { from: "notes/b.json", to: "notes/moved/c.json" }),
+  ).toEqual({
+    moved: [{ from: "notes/b.json", to: "notes/moved/c.json" }],
+    rewritten: [],
+    project: false,
+    mentions: [],
+  });
+  expect((await call("edit", "asset.list", { prefix: "notes/" })).paths).toContain(
+    "notes/moved/c.json",
+  );
+  expect(await (await fetch(`${base}/assets/notes/moved/c.json`)).json()).toEqual({ n: 2 });
+  expect((await fetch(`${base}/assets/notes/b.json`)).ok).toBe(false);
+});
+
 test("a change to the Game's code rebuilds the Edit App: generation +1, new code, same World Hash", async () => {
   const before = await hash();
   const { generation } = await edit();

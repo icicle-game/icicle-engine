@@ -501,6 +501,18 @@ test("Thumbnails that change in the same read of the asset changes all change", 
   expect(browser.thumbnails()).toEqual(new Map([["c.txt", "data:image/png;base64,C"]]));
 });
 
+test("a rename in the asset changes leaves the Thumbnails as they are", async () => {
+  const { browser } = await browse({ "a.txt": "a" }, [], [Thumbnails, TextThumbnailer]);
+  void browser.view("a.txt", true);
+  await expect.poll(() => browser.thumbnails().size).toBe(1);
+
+  browser.changed([
+    { ref: "game.text:a.txt", handle: 1, generation: 1, event: "renamed", from: "game.text:z.txt" },
+  ]);
+
+  expect(browser.thumbnails()).toEqual(new Map([["a.txt", "data:image/png;base64,A"]]));
+});
+
 const Label = component("game.Label", 1, { text: asset("game.text") });
 const Labels = definePlugin({
   name: "game.labels",

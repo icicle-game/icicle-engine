@@ -267,13 +267,17 @@ export interface InspectionMethods {
     /** From the start by default. */
     params: { since?: number | undefined };
     result: {
-      /** Each load or release that took effect, in order: `generation` is the request's. */
+      /**
+       * Each load or release that took effect, in order: `generation` is the request's. A rename by
+       * asset.move gives the new `ref` and the old one as `from`.
+       */
       events: {
         ref: string;
         handle: number;
         generation: number;
-        event: "loaded" | "failed" | "reloaded" | "released";
+        event: "loaded" | "failed" | "reloaded" | "released" | "renamed";
         error?: string | undefined;
+        from?: string | undefined;
       }[];
       cursor: number;
     };
@@ -385,6 +389,32 @@ export interface InspectionMethods {
     params: { path: string; patch: JsonObject };
     /** The Import Settings in effect after the change. */
     result: { settings: JsonValue };
+  };
+  "asset.move": {
+    /** A file's Asset Path, or a directory's (every file under `<from>/`); `to` names the new place. */
+    params: { from: string; to: string };
+    result: {
+      /** Every file moved, Import Settings files included. */
+      moved: { from: string; to: string }[];
+      /** The Asset Paths of the files whose references were rewritten, at their new place if moved. */
+      rewritten: string[];
+      /** Whether the Project Manifest's references were rewritten. */
+      project: boolean;
+      /** Lines of the Game's code that mention an old path; listed, never changed. */
+      mentions: { file: string; line: number }[];
+    };
+  };
+  "asset.broken_refs": {
+    /** Only the files under this prefix, and then not the Project Manifest; every file by default. */
+    params: { prefix?: string | undefined };
+    result: {
+      broken: {
+        /** The Asset Path of the file holding the reference, or the Project Manifest's file name. */
+        file: string;
+        ref: string;
+        reason: "missing_file" | "missing_asset" | "unknown_kind";
+      }[];
+    };
   };
 }
 
