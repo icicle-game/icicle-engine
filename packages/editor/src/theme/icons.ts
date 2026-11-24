@@ -18,6 +18,7 @@ export { default as RotateCw } from "@lucide/solid/icons/rotate-cw";
 export { default as Search } from "@lucide/solid/icons/search";
 export { default as Square } from "@lucide/solid/icons/square";
 export { default as StepForward } from "@lucide/solid/icons/step-forward";
+export { default as Trash2 } from "@lucide/solid/icons/trash";
 export { default as TriangleAlert } from "@lucide/solid/icons/triangle-exclamation-point";
 export { default as Undo2 } from "@lucide/solid/icons/undo-2";
 export { default as X } from "@lucide/solid/icons/x";

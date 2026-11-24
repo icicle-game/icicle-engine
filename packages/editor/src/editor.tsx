@@ -17,6 +17,8 @@ import {
 } from "solid-js";
 import { appSessions, type Connect } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
+import { consoleLog } from "./console-log.ts";
+import { ConsoleActions, ConsolePanel } from "./console-panel.tsx";
 import { createDock } from "./dock.tsx";
 import type { EditorCamera } from "./editor-camera.ts";
 import { locale, m } from "./i18n/i18n.ts";
@@ -125,9 +127,13 @@ export function startEditor(
   /** Why the Project did not open; none while it opens or once it has. */
   const openError = state<string | undefined>(undefined);
   const problem = state("");
-  const report = (e: Error) => problem.set(e.message);
+  const log = consoleLog();
+  const report = (e: Error) => {
+    problem.set(e.message);
+    log.push({ level: "error", source: "editor", message: e.message });
+  };
   const recovering = state(false);
-  const apps = appSessions(connect, report);
+  const apps = appSessions(connect, report, log);
   // Holds the Apps' canvases. Neither Solid nor the Dock ever makes it again: the viewport panel
   // only shows it, and a canvas the Host has handed to an App cannot be made again.
   const frames = root.ownerDocument.createElement("div");
@@ -211,6 +217,8 @@ export function startEditor(
           {(s) => <AssetsPanel session={s} />}
         </Show>
       ),
+      console: () => <ConsolePanel log={log} />,
+      actions: { console: () => <ConsoleActions log={log} /> },
     });
     return (
       <div class="icicle-editor">
@@ -296,7 +304,10 @@ export function startEditor(
     });
     runWithOwner(owner as Owner, () => onCleanup(() => dock.dispose()));
     recovering.set(await apps.open({ path: scene, recover }));
-  })().catch((e: Error) => openError.set(e.message));
+  })().catch((e: Error) => {
+    openError.set(e.message);
+    log.push({ level: "error", source: "editor", message: e.message });
+  });
   return {
     canvas(appId) {
       // Left by an earlier App of that appId, now gone.

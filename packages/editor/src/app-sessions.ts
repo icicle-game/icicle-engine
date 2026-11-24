@@ -8,6 +8,7 @@ import {
   type Send,
 } from "@icicle-engine/core/protocol-client";
 import { type AssetBrowser, assetBrowser } from "./asset-browser.ts";
+import type { ConsoleLog } from "./console-log.ts";
 import { type EntityTree, entityTree } from "./entity-tree.ts";
 import { m } from "./i18n/i18n.ts";
 import { type Inspector, inspector } from "./inspector.ts";
@@ -113,9 +114,14 @@ async function whileAnswering(client: InspectionClient, done: Promise<void>): Pr
 
 /**
  * The Editor's Apps, each with a Session of its own that follows it through rebuilds; every
- * change to them comes from the Host's `host.apps_changed`, so what agents do shows too.
+ * change to them comes from the Host's `host.apps_changed`, so what agents do shows too. Each
+ * build's log from info up, and each new last error of an App, go to `log`.
  */
-export function appSessions(connect: Connect, report: (error: Error) => void): AppSessions {
+export function appSessions(
+  connect: Connect,
+  report: (error: Error) => void,
+  log?: ConsoleLog,
+): AppSessions {
   const apps = state<readonly HostApp[]>([]);
   const sessions = state<ReadonlyMap<string, Session>>(new Map());
   const shown = () => (apps.get().some((a) => a.appId === "play") ? "play" : "edit");
@@ -164,6 +170,12 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
   }
 
   function follow(list: readonly HostApp[]): void {
+    for (const { appId, lastError } of list) {
+      const before = apps.get().find((a) => a.appId === appId)?.lastError;
+      if (lastError !== undefined && lastError !== before) {
+        log?.push({ app: appId, level: "error", source: "host", message: lastError });
+      }
+    }
     apps.set(list);
     const edit = list.find((a) => a.appId === "edit")?.instance;
     const playing = list.some((a) => a.appId === "play");
@@ -223,6 +235,23 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
       if (feeds.get(appId) === feed) report(new Error(m().shell.appNotRespondingError({ appId })));
     }, notResponding);
     try {
+      // First, so a build that fails to load still shows its log.
+      if (log) {
+        await subscribe(
+          "log.read",
+          ({ records }) =>
+            log.push(
+              ...records.map((r) => ({
+                app: appId,
+                level: r.level,
+                source: r.source,
+                message: r.msg,
+                frame: r.frame,
+              })),
+            ),
+          { level: "info" },
+        );
+      }
       const { components: schemas } = await client.call("registry.schema");
       // The Edit App's Scene file, kept across its rebuilds; a Play App plays that Scene, and
       // its changes are not the file's.
