@@ -57,7 +57,7 @@ const config: ViteUserConfig = defineConfig({
           name: "editor",
           environment: "happy-dom",
           include: ["packages/editor/src/**/*.test.{ts,tsx}"],
-          exclude: ["**/*.browser.test.tsx"],
+          exclude: ["**/*.browser.test.{ts,tsx}"],
           // Left external, Node would load it and its @solidjs/web with the `node` condition: the
           // server build, whose render() throws.
           server: { deps: { inline: ["@solidjs/testing-library"] } },
