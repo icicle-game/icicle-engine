@@ -24,6 +24,7 @@ import {
 } from "./protocol-client.ts";
 import { Update } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
+import { TransformPlugin } from "./transform.ts";
 
 const Health = component("game.Health", 1, { hp: f32, max: u32 });
 const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
@@ -186,6 +187,99 @@ test("reparent under the Entity itself or its descendant, or before an Entity no
   expect(late).toMatchObject({ kind: "icicle.invalid_params", path: "ops[1].parent" });
   expect(await client.call("world.hash")).toEqual(before);
   expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+});
+
+/** An App with Transforms: roots A at (5, 0, 0) and B turned 90° about Y at (0, 0, 3), c under A. */
+async function placed() {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const half = Math.SQRT1_2;
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "A", components: { "icicle.Transform": { translation: [5, 0, 0] } } },
+      {
+        op: "spawn",
+        sceneId: "B",
+        components: {
+          "icicle.Transform": { rotation: [0, half, 0, half], translation: [0, 0, 3] },
+        },
+      },
+      {
+        op: "spawn",
+        sceneId: "c",
+        components: {
+          "icicle.ChildOf": { parent: "A" },
+          "icicle.Transform": {
+            translation: [1, 2, 0],
+            rotation: [0, 0, half, half],
+            scale: [1, 2, 3],
+          },
+        },
+      },
+    ],
+  });
+  app.step(0);
+  const get = async (component: string) =>
+    (await client.call("world.get_components", { entity: "c", components: [component] }))
+      .components[component] as Record<string, number[]>;
+  return { app, client, get };
+}
+
+const expectNear = (actual: number[] | undefined, expected: readonly number[]) => {
+  expect(actual).toHaveLength(expected.length);
+  actual?.forEach((v, i) => {
+    expect(Math.abs(v - (expected[i] as number))).toBeLessThan(1e-5);
+  });
+};
+
+test("reparent with keepWorldTransform keeps the world placement, and its inverse restores the Transform exactly", async () => {
+  const { app, client, get } = await placed();
+  const was = await get("icicle.Transform");
+  const world = (await get("icicle.GlobalTransform")).matrix as number[];
+
+  const { inverse } = await client.call("world.reparent_entity", {
+    entity: "c",
+    parent: "B",
+    keepWorldTransform: true,
+  });
+  expect(await get("icicle.Transform")).not.toEqual(was);
+  app.step(0);
+  expectNear((await get("icicle.GlobalTransform")).matrix, world);
+
+  await client.call("world.apply", { ops: inverse });
+  expect(await get("icicle.Transform")).toEqual(was);
+  expect(await hierarchy(client)).toEqual(["A", "c", "B"]);
+});
+
+test("keepWorldTransform follows a parent moved earlier in the same batch, not the GlobalTransform of the last Step", async () => {
+  const { client, get } = await placed();
+  await client.call("world.apply", {
+    ops: [
+      { op: "mutate", entity: "c", components: { "icicle.Transform": { translation: [1, 0, 0] } } },
+      { op: "reparent", entity: "A", parent: "B" },
+      { op: "reparent", entity: "c", parent: null, keepWorldTransform: true },
+    ],
+  });
+  // B turns A's (6, 0, 0) to (0, 0, -6), then moves it to (0, 0, -3).
+  const t = await get("icicle.Transform");
+  expectNear(t.translation, [0, 0, -3]);
+  expectNear(t.scale, [1, 2, 3]);
+});
+
+test("keepWorldTransform under a parent with a zero scale leaves the Transform as it was", async () => {
+  const { client, get } = await placed();
+  await client.call("world.apply", {
+    ops: [{ op: "mutate", entity: "B", components: { "icicle.Transform": { scale: [0, 1, 1] } } }],
+  });
+  const was = await get("icicle.Transform");
+  const { inverse } = await client.call("world.reparent_entity", {
+    entity: "c",
+    parent: "B",
+    keepWorldTransform: true,
+  });
+  expect(await get("icicle.Transform")).toEqual(was);
+  expect(inverse).toHaveLength(1);
 });
 
 test("undoing despawns of neighbouring siblings, or of a root, puts each back in its old place, round trip after round trip", async () => {
@@ -871,6 +965,8 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   app.step(0);
   const crates = async () => (await client.call("world.query", { with: ["game.Health"] })).total;
   expect(await crates()).toBe(1);
+  // The instance's subtree is listed too, though a Scene does not cover it.
+  expect(await hierarchy(client)).toEqual(["box", "box/Crate"]);
 
   const { inverse } = await client.call("world.despawn_entity", { entity: "box" });
   expect(inverse).toEqual([

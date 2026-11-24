@@ -122,6 +122,77 @@ export function globalMatrix(
   return (parent ? compose(parent, local(t)) : local(t)) as Tuple<number, 12>;
 }
 
+/** The determinant of a 3x4 matrix's 3x3 part. */
+const det3 = (m: readonly number[]): number =>
+  (m[0] as number) * ((m[5] as number) * (m[10] as number) - (m[6] as number) * (m[9] as number)) -
+  (m[1] as number) * ((m[4] as number) * (m[10] as number) - (m[6] as number) * (m[8] as number)) +
+  (m[2] as number) * ((m[4] as number) * (m[9] as number) - (m[5] as number) * (m[8] as number));
+
+/**
+ * The Transform that puts an Entity at world matrix `world` under a parent at world matrix
+ * `parent`; undefined when `parent` cannot be inverted or the result has a zero scale. Shear is
+ * dropped, as a Transform has none; a mirroring matrix gets a negative x scale.
+ */
+export function transformUnder(
+  world: readonly number[],
+  parent?: readonly number[],
+): Transform | undefined {
+  let m = world;
+  if (parent) {
+    const d = det3(parent);
+    if (!(Math.abs(d) >= 1e-12)) return undefined;
+    const [a, b, c, tx, e, f, g, ty, h, i, j, tz] = parent as Tuple<number, 12>;
+    // Inverse of the 3x3 part by cofactors; the translation goes back through it.
+    const r = [
+      (f * j - g * i) / d,
+      (c * i - b * j) / d,
+      (b * g - c * f) / d,
+      (g * h - e * j) / d,
+      (a * j - c * h) / d,
+      (c * e - a * g) / d,
+      (e * i - f * h) / d,
+      (b * h - a * i) / d,
+      (a * f - b * e) / d,
+    ] as Tuple<number, 9>;
+    const inverse = [0, 1, 2].flatMap((row) => {
+      const [x, y, z] = r.slice(row * 3, row * 3 + 3) as [number, number, number];
+      return [x, y, z, -(x * tx + y * ty + z * tz)];
+    });
+    m = compose(inverse, world);
+  }
+  const d = det3(m);
+  if (!(Math.abs(d) >= 1e-12)) return undefined;
+  const column = (k: number) => [m[k], m[4 + k], m[8 + k]] as [number, number, number];
+  const scale = [0, 1, 2].map((k) => Math.hypot(...column(k))) as Tuple<number, 3>;
+  if (d < 0) scale[0] = -scale[0];
+  const [[r00, r10, r20], [r01, r11, r21], [r02, r12, r22]] = scale.map((s, k) =>
+    column(k).map((v) => v / s),
+  ) as Tuple<Tuple<number, 3>, 3>;
+  // Shepperd: divide by the largest of 4w², 4x², 4y², 4z², so the square root stays well away from 0.
+  let q: [number, number, number, number];
+  const trace = r00 + r11 + r22;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1) * 2;
+    q = [(r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s, s / 4];
+  } else if (r00 > r11 && r00 > r22) {
+    const s = Math.sqrt(1 + r00 - r11 - r22) * 2;
+    q = [s / 4, (r01 + r10) / s, (r02 + r20) / s, (r21 - r12) / s];
+  } else if (r11 > r22) {
+    const s = Math.sqrt(1 + r11 - r00 - r22) * 2;
+    q = [(r01 + r10) / s, s / 4, (r12 + r21) / s, (r02 - r20) / s];
+  } else {
+    const s = Math.sqrt(1 + r22 - r00 - r11) * 2;
+    q = [(r02 + r20) / s, (r12 + r21) / s, s / 4, (r10 - r01) / s];
+  }
+  // Without shear the columns are orthonormal and q is a unit already; with it, renormalize.
+  const n = Math.hypot(...q) * (q[3] < 0 ? -1 : 1);
+  return {
+    translation: [m[3], m[7], m[11]] as Tuple<number, 3>,
+    rotation: q.map((v) => v / n) as Tuple<number, 4>,
+    scale,
+  };
+}
+
 /**
  * Recomputes the GlobalTransforms of `e` and its descendants from their Transforms, under the
  * parent's GlobalTransform matrix; for Systems that change Transforms after propagation.
