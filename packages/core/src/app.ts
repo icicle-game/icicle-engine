@@ -7,6 +7,7 @@ import {
   createAssets,
 } from "./asset.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
+import { FramePacing } from "./driver.ts";
 import {
   builtInExecutor,
   createScheduleRuns,
@@ -145,6 +146,7 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
       if (previous) app.order(ScheduleKind, id, { after: [previous] });
     });
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
+    app.add(ResourceKind, FramePacing);
     app.add(ComponentKind, ChildOf).add(ComponentKind, SceneId);
     app.add(ResourceKind, AssetsResource).add(MessageKind, AssetEvent);
     app.add(AssetKindKind, SceneAssetKind);
