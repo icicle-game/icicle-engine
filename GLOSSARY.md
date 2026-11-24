@@ -367,12 +367,15 @@ _Avoid_: Keybindings, Shortcuts config, Hotkeys
 _Avoid_: Editor settings（容易和 Project 的设置混淆）, Config
 
 **Viewport**:
-Editor 视口 Panel 里的一格，显示 Edit App 的一个 Window，有自己的编辑器相机、相机预设和 View Mode；视口命令作用于焦点格。
+Editor 视口 Panel 里的一格，用编辑器相机显示一个 App 的一个 Window：Edit 时是 Edit App 的 Window，各有相机预设和 View Mode；Play 时只有一格，显示 Play App。视口命令作用于焦点格。
 _Avoid_: View, Window, Split, Pane
 
 **Timeline**:
 Editor 中预览和查看 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、显示关键帧；Edit Mode 下驱动 Pose Preview，Play Mode 下只读跟随 Animation Player。
 _Avoid_: Dopesheet（那只是其中一部分）, Sequencer, Animation window
+**Game View**:
+Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。
+_Avoid_: Game window, Game panel, Play view
 
 **Editor Command**:
 Editor 命令注册表里的一项操作，有固定的 id；菜单、按钮、右键菜单、快捷键和 Command Palette 都由它生成，并经同一个入口运行。它不是 ECS 的 Commands。

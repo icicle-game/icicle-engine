@@ -81,7 +81,7 @@ function setUp(text?: string) {
     execute: (id) => void ran.push(id),
   };
   const ui = { commands, mac: false };
-  detach = attachKeymap(document, commands, false, () => "edit");
+  detach = attachKeymap(document, commands, false);
   const confirming = state(false);
   const { container } = render(() => (
     <>

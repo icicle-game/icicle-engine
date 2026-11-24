@@ -16,6 +16,7 @@
  * | Run / Stop / Pause / Resume / Step   | 运行 / 停止 / 暂停 / 继续 / 单步 |
  * | Game / World                         | 游戏 / 世界                    |
  * | Viewport / Inspector / Console       | 视口 / 检查器 / 控制台         |
+ * | Game View                            | 游戏（面板名）                 |
  * | Command Palette                      | 命令面板                       |
  * | Dock / Float / Maximize / Restore    | 停靠 / 浮动 / 最大化 / 还原    |
  * | Layout / Panel                       | 布局 / 面板                    |
@@ -45,6 +46,7 @@ import { assets } from "./assets.ts";
 import { commands } from "./commands.ts";
 import { console } from "./console.ts";
 import { dock } from "./dock.ts";
+import { game } from "./game.ts";
 import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
@@ -59,6 +61,7 @@ export const zhCN: Messages = {
   dock,
   tree,
   viewport,
+  game,
   inspector,
   assets,
   console,

@@ -284,6 +284,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.showPanel.game",
       "view.showPanel.timeline",
       "view.showPanel.keymap",
       "view.mode.lit",
@@ -323,7 +324,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
   expect(menu.items).toHaveLength(1);
 });
 
-test("Mod+1… show the panels in order; Keyboard Shortcuts, last in the View menu, has no chord", async () => {
+test("Mod+1… show the panels in order, Mod+7 left for the profiler; Keyboard Shortcuts, last in the View menu, has no chord", async () => {
   const { commands } = await setUp();
   const view = menus.find((menu) => menu.id === "view")?.items ?? [];
   const shows = view.filter((id) => id.startsWith("view.showPanel."));
@@ -335,6 +336,7 @@ test("Mod+1… show the panels in order; Keyboard Shortcuts, last in the View me
     ["Mod+4"],
     ["Mod+5"],
     ["Mod+6"],
+    ["Mod+8"],
     [],
   ]);
 });
@@ -687,7 +689,7 @@ test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in E
   document.body.innerHTML = `
     <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>
     <section data-panel="tree"><input id="name" type="text"></section>`;
-  const detach = attachKeymap(document, commands, false, () => "edit");
+  const detach = attachKeymap(document, commands, false);
   const press = (id: string, key: string) => {
     const target = document.getElementById(id) as HTMLElement;
     target.focus();
@@ -792,7 +794,8 @@ test("each panel's show command has its place in the View menu, Mod through the 
     ["view.showPanel.inspector", ["Mod+3"]],
     ["view.showPanel.assets", ["Mod+4"]],
     ["view.showPanel.console", ["Mod+5"]],
-    ["view.showPanel.timeline", ["Mod+6"]],
+    ["view.showPanel.game", ["Mod+6"]],
+    ["view.showPanel.timeline", ["Mod+8"]],
     ["view.showPanel.keymap", []],
   ]);
 });
@@ -981,7 +984,7 @@ test("Mod+C in the inspector copies the Component whose section has the focus, e
         <input id="field" type="text">
       </fieldset>
     </section>`;
-  const detach = attachKeymap(document, commands, false, () => "edit");
+  const detach = attachKeymap(document, commands, false);
   try {
     pressMod("header", "c");
     await vi.waitFor(() => expect(ctx.clipboard.copied()).toEqual(["icicle.ChildOf"]));

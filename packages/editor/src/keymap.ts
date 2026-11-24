@@ -245,29 +245,22 @@ const textEntry =
 /** Where keys belong to the element: text entry, and widgets that move by keys of their own. */
 const editing = `${textEntry}, [role=menu], [role=menubar], [role=dialog]`;
 
-function scopeMatches(scope: KeyScope, target: Element, shown: "edit" | "play"): boolean {
+function scopeMatches(scope: KeyScope, target: Element): boolean {
   if (scope === "global") return true;
-  if (target.closest(editing)) return false;
-  if (scope === "editor") return true;
   const panel = target.closest<HTMLElement>("[data-panel]")?.dataset.panel as PanelId | undefined;
-  // During Play the viewport's keys are kept for the Game.
-  return (
-    panel !== undefined && scope.includes(panel) && !(panel === "viewport" && shown === "play")
-  );
+  // The Game view's keys are the Game's.
+  if (target.closest(editing) || panel === "game") return false;
+  if (scope === "editor") return true;
+  return panel !== undefined && scope.includes(panel);
 }
 
 /**
  * Runs the command whose chord a key press on `doc` makes: the first in the list that is visible
- * and whose scope holds the focus. A disabled one takes the key and runs nothing. A global one
+ * and whose scope holds the focus; with the focus in the Game view, only a global one. A disabled one takes the key and runs nothing. A global one
  * first commits a text field with the focus by taking the focus from it and giving it back. Key presses handled already, held
  * down or composing text go by. Returns a function that detaches it.
  */
-export function attachKeymap(
-  doc: Document,
-  commands: EditorCommands,
-  mac: boolean,
-  shown: () => "edit" | "play",
-): () => void {
+export function attachKeymap(doc: Document, commands: EditorCommands, mac: boolean): () => void {
   const listener = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.repeat) return;
     const chord = chordOf(e, mac);
@@ -278,7 +271,7 @@ export function attachKeymap(
         (c) =>
           (c.visible?.() ?? true) &&
           commands.chords(c.id).includes(chord) &&
-          scopeMatches(c.scope ?? "editor", target, shown()),
+          scopeMatches(c.scope ?? "editor", target),
       );
     if (!found) return;
     e.preventDefault();

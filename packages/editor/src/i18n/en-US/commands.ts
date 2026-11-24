@@ -17,6 +17,7 @@ export const commands = {
   viewShowPanelInspector: "Inspector",
   viewShowPanelAssets: "Assets",
   viewShowPanelConsole: "Console",
+  viewShowPanelGame: "Game",
   viewShowPanelTimeline: "Timeline",
   viewShowPanelKeymap: "Keyboard Shortcuts",
   viewFocusSelection: "Focus Selection",

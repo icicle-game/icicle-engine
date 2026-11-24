@@ -23,10 +23,9 @@ afterEach(() => {
 });
 
 const views = Object.fromEntries(
-  (["tree", "viewport", "inspector", "assets", "console", "timeline"] as const).map((id) => [
-    id,
-    () => <p>{id}</p>,
-  ]),
+  (
+    ["tree", "viewport", "game", "inspector", "assets", "console", "timeline", "keymap"] as const
+  ).map((id) => [id, () => <p>{id}</p>]),
 ) as Record<PanelId, () => JSX.Element>;
 
 /** A Dock of the Editor's panels whose store holds `saved`. */
@@ -86,7 +85,7 @@ test("a layout with popout windows the browser blocks restores their groups into
   const first = await setUp();
   const json = popOut(popOut(first.dock.api.toJSON(), "inspector", 100), "tree", 200);
   const saved = serializeLayout(
-    ["viewport", "assets", "tree", "inspector", "console", "timeline"],
+    ["viewport", "game", "assets", "tree", "inspector", "console", "timeline", "keymap"],
     json,
   );
   // What window.open gives where the popup blocker stops it.

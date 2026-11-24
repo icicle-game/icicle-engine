@@ -18,6 +18,7 @@ export const commands: Messages["commands"] = {
   viewShowPanelInspector: "检查器",
   viewShowPanelAssets: "资产",
   viewShowPanelConsole: "控制台",
+  viewShowPanelGame: "游戏",
   viewShowPanelTimeline: "时间轴",
   viewShowPanelKeymap: "键盘快捷键",
   viewFocusSelection: "聚焦所选",
