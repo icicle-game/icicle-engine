@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body, #dock { margin: 0; width: 100%; height: 100%; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+<div id="dock"></div>
+<script src="dv.js"></script>
+<script>
+  const dv = window["dockview-core"];
+  const mode = new URLSearchParams(location.search).get("mode") ?? "webgpu";
+  const renderer = new URLSearchParams(location.search).get("renderer") ?? "always";
+  const canvas = document.createElement("canvas");
+  canvas.width = 200; canvas.height = 150;
+  const created = [];
+  const disposed = [];
+  const api = dv.createDockview(document.getElementById("dock"), {
+    theme: dv.themeDark,
+    createComponent: ({ id, name }) => {
+      created.push(id);
+      const element = document.createElement("div");
+      element.style.cssText = "width:100%;height:100%";
+      if (name === "viewport") element.append(canvas);
+      else element.textContent = id;
+      return { element, init() {}, dispose() { disposed.push(id); } };
+    },
+  });
+  api.addPanel({ id: "viewport", component: "viewport", title: "Viewport", renderer });
+  api.addPanel({ id: "inspector", component: "text", title: "Inspector", position: { direction: "right" } });
+  api.addPanel({ id: "console", component: "text", title: "Console", position: { referencePanel: "inspector" } });
+  const worker = new Worker("worker.js");
+  window.state = { canvas, api, created, disposed, isolated: crossOriginIsolated };
+  window.count = () => new Promise((r) => { worker.addEventListener("message", function f({ data }) { if ("frame" in data) { worker.removeEventListener("message", f); r(data.frame); } }); worker.postMessage("count"); });
+  window.ready = new Promise((r) => { worker.addEventListener("message", function f({ data }) { if (data.ready || data.error) { worker.removeEventListener("message", f); r(data); } }); });
+  const off = canvas.transferControlToOffscreen();
+  worker.postMessage({ canvas: off, mode }, [off]);
+</script>

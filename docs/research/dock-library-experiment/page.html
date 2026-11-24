@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; background: #fff; }
+  .slot { width: 200px; height: 150px; border: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+<div id="a" class="slot"></div>
+<div id="b" class="slot"></div>
+<script>
+  const mode = new URLSearchParams(location.search).get("mode") ?? "2d";
+  const canvas = document.createElement("canvas");
+  canvas.width = 200; canvas.height = 150;
+  document.getElementById("a").append(canvas);
+  const worker = new Worker("worker.js");
+  const resizes = [];
+  window.ro = new ResizeObserver((es) => { for (const e of es) resizes.push([e.contentRect.width, e.contentRect.height, e.target.ownerDocument === document ? "main" : "popup"]); });
+  ro.observe(canvas);
+  window.state = { canvas, worker, resizes, isolated: crossOriginIsolated };
+  window.count = () => new Promise((r) => { worker.addEventListener("message", function f({ data }) { if ("frame" in data) { worker.removeEventListener("message", f); r(data.frame); } }); worker.postMessage("count"); });
+  window.ready = new Promise((r) => { worker.addEventListener("message", function f({ data }) { if (data.ready || data.error) { worker.removeEventListener("message", f); r(data); } }); });
+  const off = canvas.transferControlToOffscreen();
+  worker.postMessage({ canvas: off, mode }, [off]);
+</script>
