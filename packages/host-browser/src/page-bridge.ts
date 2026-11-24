@@ -362,7 +362,11 @@ async function mountAs(
     workers,
     executor,
   }: MountOptions,
-  { scene, assets }: { scene?: unknown; assets?: string } = {},
+  {
+    scene,
+    assets,
+    createCanvas,
+  }: { scene?: unknown; assets?: string; createCanvas?: () => HTMLCanvasElement | undefined } = {},
 ): Promise<MountedApp> {
   if (apps.has(appId) || starting.has(appId)) {
     throw new IcicleError("icicle.bad_state", `An App with appId "${appId}" is already mounted.`, {
@@ -370,11 +374,13 @@ async function mountAs(
     });
   }
   starting.add(appId);
-  const canvas = given && untaken(given);
+  let canvas: HTMLCanvasElement | undefined;
   let worker: Worker;
   let kind: string;
   let instance: string;
   try {
+    const target = given ?? createCanvas?.();
+    canvas = target && untaken(target);
     ({ worker, kind, instance } = await startWorker(url, {
       inspect,
       mode,
@@ -415,7 +421,7 @@ async function mountAs(
   apps.set(appId, app);
   watch(app);
   changed();
-  return { appId, dispose: () => dispose(appId) };
+  return { appId, dispose: () => dispose(appId, app) };
 }
 
 /**
@@ -436,9 +442,8 @@ function absolute(executor: Executor, base: string | URL): Executor {
   return { module: new URL(executor.module, base).href, export: executor.export };
 }
 
-function dispose(appId: string): void {
-  const app = apps.get(appId);
-  if (!app) return;
+function dispose(appId: string, app: Mounted): void {
+  if (apps.get(appId) !== app) return;
   apps.delete(appId);
   stopWorker(app.worker);
   if (app.canvas) untaken(app.canvas);
@@ -458,10 +463,12 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
     });
   }
   const old = app.worker;
+  const isCurrent = () => apps.get(appId) === app && app.worker === old;
   // The old App Worker owns the canvas, so the new one draws to a copy that replaces it.
   const canvas = app.canvas?.cloneNode() as HTMLCanvasElement | undefined;
   try {
     const { scene } = await clientOf(old).call("scene.save");
+    if (!isCurrent()) throw new Error("it changed meanwhile");
     const { mode, paused, assets, workers } = app;
     const asked =
       executor === undefined ? app.executor : absolute(executor, project?.root ?? location.href);
@@ -476,7 +483,7 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
     });
     try {
       await clientOf(worker).call("scene.load", { scene, mode: "replace" });
-      if (apps.get(appId) !== app || app.worker !== old) throw new Error("it changed meanwhile");
+      if (!isCurrent()) throw new Error("it changed meanwhile");
     } catch (e) {
       stopWorker(worker);
       throw e;
@@ -496,10 +503,11 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
     app.canvas = canvas;
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
-    if (apps.get(appId) === app) {
-      app.lastError = reason;
-      changed();
+    if (!isCurrent()) {
+      throw new IcicleError("icicle.method_failed", `The App "${appId}" changed during rebuild.`);
     }
+    app.lastError = reason;
+    changed();
     throw new IcicleError(
       "icicle.method_failed",
       `Rebuilding "${appId}" failed, so it keeps running its earlier build: ${reason}`,
@@ -534,7 +542,6 @@ const methods = hostMethods({
     if (!project) throw noProject();
     const { root, manifest, options } = project;
     const loaded = scene === undefined ? undefined : await readScene(scene, root);
-    const canvas = options.canvas?.(appId);
     const url = String(new URL(manifest.game, root));
     await mountAs(
       url,
@@ -544,16 +551,16 @@ const methods = hostMethods({
         inspect: true,
         mode,
         paused,
-        ...(canvas && { canvas }),
         ...(executor !== undefined && { executor: absolute(executor, root) }),
       },
-      { scene: loaded, assets: manifest.assets },
+      { scene: loaded, assets: manifest.assets, createCanvas: () => options.canvas?.(appId) },
     );
     return hostApp(appId, apps.get(appId) as Mounted);
   },
   disposeApp({ appId }) {
-    if (!apps.has(appId)) throw unknownApp(appId);
-    dispose(appId);
+    const app = apps.get(appId);
+    if (!app) throw unknownApp(appId);
+    dispose(appId, app);
     return null;
   },
   rebuildApp: ({ appId, executor }) => rebuild(appId, executor),

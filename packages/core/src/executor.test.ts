@@ -8,7 +8,7 @@ import { query, read, write } from "./query.ts";
 import type { AppBuildError } from "./registry.ts";
 import { ResourceKind, resource } from "./resource.ts";
 import { worldHash } from "./scene.ts";
-import { FixedUpdate, Startup, Update } from "./schedule.ts";
+import { FixedUpdate, PostUpdate, Startup, Update } from "./schedule.ts";
 import {
   commands,
   type Params,
@@ -609,7 +609,9 @@ test("running a Schedule without beginning and ending exactly one Schedule Run o
     for (const r of s.systems) r.run();
     s.end();
   };
-  fails(2, 2);
+  expect(() => app.step(0)).toThrow(
+    'Executor "test.rogue" began another Schedule Run of "icicle.update" after ending the one requested by the App.',
+  );
   misstep = (ctx) => {
     ctx.begin(Update);
     ctx.begin(Update);
@@ -619,6 +621,20 @@ test("running a Schedule without beginning and ending exactly one Schedule Run o
   );
   misstep = (ctx) => ctx.single().run(Update);
   app.step(0);
+});
+
+test("an Executor can only open the Schedule Run its App requested during the Step", async () => {
+  let ctx: ExecutorContext | undefined;
+  const app = await appRunningUpdate(
+    (context) => {
+      ctx = context;
+      ctx.single().run(Update);
+      ctx.single().run(PostUpdate);
+    },
+    [writer],
+  );
+  expect(() => app.step(0)).toThrow(/icicle\.postUpdate.*icicle\.update/);
+  expect(() => ctx?.single().run(PostUpdate)).toThrow(/outside a Step/);
 });
 
 test("in Edit Mode a Schedule Run has no System Runs of Simulation Systems", async () => {

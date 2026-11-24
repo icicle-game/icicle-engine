@@ -51,6 +51,129 @@ test("build runs at creation; start runs in Plugin order with the Host; dispose 
   expect(log.slice(2)).toEqual(["start base 8", "start game 8", "dispose game", "dispose base"]);
 });
 
+test("disposing an App during a Plugin's start waits and disposes each started Plugin once", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const log: string[] = [];
+  const game = definePlugin({
+    name: "game",
+    build() {},
+    async start() {
+      entered.resolve();
+      await release.promise;
+      log.push("started");
+    },
+    dispose() {
+      log.push("disposed");
+    },
+  });
+  const app = createApp({ plugins: [game] });
+  const starting = app.start();
+  await entered.promise;
+  const disposed = Promise.all([app.dispose(), app.dispose()]);
+  const rejected = expect(starting).rejects.toThrow("The App was disposed during startup.");
+  release.resolve();
+  await disposed;
+  await rejected;
+  expect(log).toEqual(["started", "disposed"]);
+  expect(() => app.step(0)).toThrow(/it is disposed/);
+});
+
+test("disposing an App waiting for its Task Pool terminates the Worker and rejects startup", async () => {
+  let terminated = false;
+  const app = createApp({
+    plugins: [],
+    workers: 1,
+    executor: "parallel",
+    host: {
+      canBlock: true,
+      sharedMemory: true,
+      threads: true,
+      coreBudget: 1,
+      spawnTaskWorker: () => ({
+        onMessage() {},
+        postMessage() {},
+        terminate() {
+          terminated = true;
+        },
+      }),
+    },
+  });
+  const starting = expect(app.start()).rejects.toThrow("The App was disposed during startup.");
+  await app.dispose();
+  await starting;
+  expect(terminated).toBe(true);
+});
+
+test("a Plugin's failed cleanup still disposes earlier Plugins, the Executor and the Task Pool", async () => {
+  const log: string[] = [];
+  const host: Host = {
+    canBlock: true,
+    sharedMemory: true,
+    threads: true,
+    coreBudget: 1,
+    spawnTaskWorker: () => ({
+      onMessage: (listen) => listen({ type: "ready" }),
+      postMessage() {},
+      terminate: () => void log.push("worker"),
+    }),
+  };
+  const addressed = (name: string, dispose: () => void) => ({
+    module: import.meta.url,
+    export: name,
+    plugin: definePlugin({ name, build() {}, dispose }),
+  });
+  const failure = new Error("Plugin cleanup failed");
+  const app = createApp({
+    plugins: [
+      addressed("base", () => void log.push("base")),
+      addressed("game", () => {
+        log.push("game");
+        throw failure;
+      }),
+    ],
+    host,
+    executor(ctx) {
+      ctx.taskPool();
+      return { ...ctx.single(), dispose: () => void log.push("executor") };
+    },
+  });
+  await app.start();
+  const results = await Promise.allSettled([app.dispose(), app.dispose()]);
+  expect(log).toEqual(["game", "base", "executor", "worker"]);
+  expect(results).toEqual([
+    { status: "rejected", reason: failure },
+    { status: "rejected", reason: failure },
+  ]);
+});
+
+test("a failing App start cleans up the Plugins already started and reports the startup error", async () => {
+  const log: string[] = [];
+  const failure = new Error("Game startup failed");
+  const app = createApp({
+    plugins: [
+      definePlugin({
+        name: "base",
+        build() {},
+        dispose() {
+          log.push("base");
+          throw new Error("Base cleanup failed");
+        },
+      }),
+      definePlugin({
+        name: "game",
+        build() {},
+        start() {
+          throw failure;
+        },
+      }),
+    ],
+  });
+  await expect(app.start()).rejects.toBe(failure);
+  expect(log).toEqual(["base"]);
+  expect(() => app.step(0)).toThrow(/it is disposed/);
+});
+
 test("a Step is marked in progress, and a System cannot start another Step of its own App", async () => {
   let inner: unknown;
   const flags: boolean[] = [];

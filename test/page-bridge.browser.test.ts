@@ -218,6 +218,40 @@ test("host.rebuild_app swaps in a new App with the same World, the next generati
   expect(await listed()).toMatchObject({ instance: rebuilt.instance });
 });
 
+test("an overtaken rebuild cannot set the current App's lastError", async () => {
+  const appId = "concurrent-rebuild";
+  const mounted = await mount(gameA, { appId, inspect: true, mode: "edit", executor: "single" });
+  const host = createInspectionClient(connect());
+  try {
+    const results = await Promise.allSettled([
+      host.call("host.rebuild_app", { appId }),
+      host.call("host.rebuild_app", { appId }),
+    ]);
+    const [kept] = results.filter((r) => r.status === "fulfilled");
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const current = (await host.call("host.apps")).find((app) => app.appId === appId);
+    expect(current).toEqual(kept?.value);
+    expect(current?.lastError).toBeUndefined();
+  } finally {
+    mounted.dispose();
+  }
+});
+
+test("disposing an old mount does not dispose another App mounted on the same appId", async () => {
+  const appId = "reused";
+  const host = createInspectionClient(connect());
+  const earlier = await mount(gameA, { appId, inspect: true, executor: "single" });
+  await host.call("host.dispose_app", { appId });
+  const current = await mount(gameB, { appId, inspect: true, executor: "single" });
+  try {
+    earlier.dispose();
+    const client = createInspectionClient(connect(appId));
+    expect(await client.call("fixture.name")).toBe("b");
+  } finally {
+    current.dispose();
+  }
+});
+
 test("host.rebuild_app with an executor rebuilds the App on it; host.apps and app.info show the new one, and a later rebuild keeps it", async () => {
   await mount(gameA, { appId: "switched", inspect: true });
   const client = createInspectionClient(connect("switched"));

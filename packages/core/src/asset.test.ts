@@ -74,6 +74,27 @@ test("Asset Paths are canonical, so spellings of one path share a Handle", async
   expect(assets.load("game.text:dir/A.txt#part/0")).not.toBe(a);
 });
 
+test("an Asset Store lookup resolves a requested reference without requesting or retaining it", async () => {
+  const { app, assets, events } = await appWith(
+    memoryAssetSource("game.files", { "dir/a.txt": "hello" }),
+  );
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  const ref = "game.text:dir/a.txt";
+  const alias = "game.text:./dir//a.txt";
+  expect(store.lookup(alias)).toBeUndefined();
+  const handle = assets.load(ref);
+  expect(handle).toBe(1);
+  expect(store.lookup(alias)).toBe(handle);
+  await assets.settled();
+  app.step(0);
+  assets.release(ref);
+  expect(store.lookup(alias)).toBe(handle);
+  app.step(0);
+  expect(assets.info(handle).state).toBe("released");
+  expect(store.lookup(alias)).toBe(handle);
+  expect(events).toEqual(["loaded 1", "released 1"]);
+});
+
 test.each([
   ["game.text:../a.txt", 'Asset Path "../a.txt" cannot contain ".."'],
   ["game.text:dir\\a.txt", 'Asset Path "dir\\a.txt" must use forward slashes'],

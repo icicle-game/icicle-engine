@@ -634,32 +634,35 @@ function sceneDraws(
     }
     const byId = new Map(scene.entities.map((e) => [e.id, e.components as SceneComponents]));
     const worlds = new Map<string, readonly number[] | undefined>();
-    const worldOf = (id: string, seen = new Set<string>()): readonly number[] | undefined => {
+    const worldOf = (id: string): readonly number[] | undefined => {
       if (worlds.has(id)) return worlds.get(id);
-      const c = byId.get(id);
-      if (!c || !Object.keys(c).some((key) => withTransform.has(key))) {
-        worlds.set(id, undefined);
-        return undefined;
+      const path = new Map<string, Partial<Transform> | undefined>();
+      let cursor: string | undefined = id;
+      let world: readonly number[] | undefined;
+      // Collect ancestors first, then place from the nearest resolved ancestor down to id.
+      while (cursor !== undefined) {
+        if (worlds.has(cursor)) {
+          world = worlds.get(cursor);
+          break;
+        }
+        const components = byId.get(cursor);
+        if (!components || !Object.keys(components).some((key) => withTransform.has(key))) {
+          worlds.set(cursor, undefined);
+          break;
+        }
+        path.set(cursor, components["icicle.Transform"]);
+        const child = components["icicle.ChildOf"];
+        if (child === undefined) {
+          world = placement.world;
+          break;
+        }
+        const parent = child?.parent;
+        cursor = parent && !path.has(parent) ? parent : undefined;
       }
-      seen.add(id);
-      const child = c["icicle.ChildOf"];
-      const parent = child?.parent;
-      const t = c["icicle.Transform"];
-      const above =
-        parent && byId.has(parent) && !seen.has(parent)
-          ? worldOf(parent, seen)
-          : child === undefined
-            ? placement.world
-            : undefined;
-      const world = globalMatrix(
-        {
-          translation: t?.translation ?? [0, 0, 0],
-          rotation: t?.rotation ?? [0, 0, 0, 1],
-          scale: t?.scale ?? [1, 1, 1],
-        },
-        above,
-      );
-      worlds.set(id, world);
+      for (const [placed, transform] of [...path].reverse()) {
+        world = globalMatrix(transform ?? {}, world);
+        worlds.set(placed, world);
+      }
       return world;
     };
     for (const [id, components] of byId) {
@@ -694,7 +697,6 @@ const sceneThumbnailer: Thumbnailer = {
   async draw(app, asset, size) {
     const { renderer, residency } = live(app);
     const store = app.world.resource(AssetsResource) as AssetStore;
-    const handles = new Map(store.refs().map((ref, i) => [ref, i + 1]));
     const handleOf = (ref: SceneAssetValue | undefined): AssetHandle => {
       if (!ref) return 0;
       if (typeof ref !== "string") {
@@ -703,7 +705,7 @@ const sceneThumbnailer: Thumbnailer = {
         throw new IcicleError("icicle.bad_state", "The Scene's inline Asset could not be loaded.");
       }
       try {
-        const handle = handles.get(store.canonical(ref));
+        const handle = store.lookup(ref);
         if (handle !== undefined) return handle;
       } catch {}
       throw notResident(ref);

@@ -48,11 +48,10 @@ function filePath(given: string): string {
 /** The Handle of a requested Asset, failing with icicle.unknown_name for a reference none has. */
 function requested(app: App, ref: string): number {
   const store = storeOf(app);
-  const refs = store.refs();
-  const handle = refs.indexOf(param("ref", () => store.canonical(ref))) + 1;
-  if (handle === 0) {
+  const handle = param("ref", () => store.lookup(ref));
+  if (handle === undefined) {
     throw new IcicleError("icicle.unknown_name", `No Asset "${ref}" has been requested.`, {
-      candidates: closest(ref, refs),
+      candidates: closest(ref, store.refs()),
       hint: "Loading it, or setting an asset field to it, requests it.",
     });
   }
@@ -211,12 +210,15 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         path: name === "" ? path : `${path}#${name}`,
         kind: kindOf(name),
       }));
-      const refs = store.refs();
+      const requestedHere = new Map<string, number>();
       // Then the Assets requested of the file that the import did not make, as when it fails.
-      for (const ref of refs) {
+      for (const [i, ref] of store.refs().entries()) {
         const { kind, path: asset } = parseAssetRef(ref);
-        const listed = assets.some((a) => a.kind === kind && a.path === asset);
-        if (asset.split("#", 1)[0] === path && !listed) assets.push({ path: asset, kind });
+        if (asset.split("#", 1)[0] !== path) continue;
+        requestedHere.set(ref, i + 1);
+        if (!assets.some((a) => a.kind === kind && a.path === asset)) {
+          assets.push({ path: asset, kind });
+        }
       }
       return {
         path,
@@ -226,8 +228,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         ...(result && { dependencies: [...result.reads] }),
         ...(result && result.warnings.length > 0 && { warnings: [...result.warnings] }),
         assets: assets.map((a) => {
-          const handle = refs.indexOf(`${a.kind}:${a.path}`) + 1;
-          return { ...a, ...(handle > 0 && { state: store.info(handle).state }) };
+          const handle = requestedHere.get(`${a.kind}:${a.path}`);
+          return { ...a, ...(handle !== undefined && { state: store.info(handle).state }) };
         }),
       };
     },
@@ -300,15 +302,14 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     }),
     handle({ ref, cascade }, app) {
       const store = storeOf(app);
-      const refs = store.refs();
-      const handle = refs.indexOf(param("ref", () => store.canonical(ref))) + 1;
-      if (handle === 0) {
+      const handle = param("ref", () => store.lookup(ref));
+      if (handle === undefined) {
         throw new IcicleError(
           "icicle.invalid_params",
           'Invalid params: "ref" names no requested Asset.',
           {
             path: "ref",
-            candidates: closest(ref, refs),
+            candidates: closest(ref, store.refs()),
           },
         );
       }

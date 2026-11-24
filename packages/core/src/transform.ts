@@ -27,6 +27,9 @@ export const GlobalTransform: Component<{ readonly matrix: Field<Tuple<number, 1
   { derived: true },
 );
 
+const identityRotation: Tuple<number, 4> = [0, 0, 0, 1];
+const unitScale: Tuple<number, 3> = [1, 1, 1];
+
 /**
  * Translation, rotation and scale relative to the parent Entity, in meters; 2D and 3D alike.
  * `rotation` is a unit quaternion `[x, y, z, w]`. With no value it is the identity.
@@ -40,8 +43,8 @@ export const Transform: Component<{
   1,
   {
     translation: animatable(vec3f),
-    rotation: animatable(zeroReadsAs(vec4f, [0, 0, 0, 1]), "rotation"),
-    scale: animatable(zeroReadsAs(vec3f, [1, 1, 1])),
+    rotation: animatable(zeroReadsAs(vec4f, identityRotation), "rotation"),
+    scale: animatable(zeroReadsAs(vec3f, unitScale)),
   },
   { requires: [GlobalTransform] },
 );
@@ -77,10 +80,11 @@ export function angle2d(t: Readonly<Pick<Transform, "rotation">>): number {
 }
 
 /** Row-major 3x4 matrix of scale, then rotation, then translation; only + - *, so every host gets the same bits. */
-function local(t: Readonly<Transform>): number[] {
-  const [x, y, z, w] = t.rotation;
-  const [sx, sy, sz] = t.scale;
-  const [tx, ty, tz] = t.translation;
+function local({
+  rotation: [x, y, z, w] = identityRotation,
+  scale: [sx, sy, sz] = unitScale,
+  translation: [tx, ty, tz] = [0, 0, 0],
+}: Readonly<Partial<Transform>>): number[] {
   return [
     (1 - 2 * (y * y + z * z)) * sx,
     2 * (x * y - w * z) * sy,
@@ -110,9 +114,9 @@ function compose(a: readonly number[], b: readonly number[]): number[] {
   return m;
 }
 
-/** The GlobalTransform matrix of a Transform under a parent's GlobalTransform matrix, or of a root's without one. */
+/** Places a Transform under its parent, filling omitted fields with the Component's defaults. */
 export function globalMatrix(
-  t: Readonly<Transform>,
+  t: Readonly<Partial<Transform>>,
   parent?: readonly number[],
 ): Tuple<number, 12> {
   return (parent ? compose(parent, local(t)) : local(t)) as Tuple<number, 12>;

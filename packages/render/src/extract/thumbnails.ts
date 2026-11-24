@@ -112,9 +112,9 @@ function generationsOf(store: AssetStore, asset: AssetHandle): string | undefine
 
 /** The Handle of a ready Asset whose latest request took effect. */
 function readyAsset(store: AssetStore, ref: string): AssetHandle {
-  const handle = store.refs().indexOf(ref) + 1;
+  const handle = store.lookup(ref);
   const step = "Step the App until asset.info says it is ready.";
-  if (handle === 0) {
+  if (handle === undefined) {
     throw new IcicleError("icicle.bad_state", `Asset "${ref}" has not been requested.`, {
       hint: `Call asset.load {"ref": "${ref}"}, then ${step.toLowerCase()}`,
     });

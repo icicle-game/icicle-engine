@@ -27,8 +27,8 @@ export interface ExecutorContext {
   /** The most recent completed Step Profile, available for the next scheduling decision. */
   readonly profile: StepProfile;
   /**
-   * Opens a Schedule Run: fixes every System Run's tick from its position. Edit Mode and
-   * disabled Systems are already left out.
+   * Opens the Schedule Run requested by the App, once per call to run(): fixes every
+   * System Run's tick from its position. Edit Mode and disabled Systems are already left out.
    */
   begin(schedule: string): ScheduleRun;
   /** The App's Single-Thread Executor, for Executors that wrap it. */
@@ -208,6 +208,7 @@ class Run implements SystemRun {
   }
   start(): number {
     const { world, systems, options } = this.owner;
+    this.owner.assertOpen();
     if (this.state !== "ready") {
       throw new Error(
         `Executor "${options.kind()}" started System "${this.id}" twice in one Schedule Run.`,
@@ -233,6 +234,7 @@ class Run implements SystemRun {
     return this.sliced ? this.slices.length : 1;
   }
   runSlices(from: number, to: number): void {
+    this.owner.assertOpen();
     const { slices } = this;
     if (this.given) {
       throw new Error(
@@ -270,6 +272,12 @@ class Run implements SystemRun {
     });
   }
   finish(): void {
+    this.owner.assertOpen();
+    if (this.state !== "started") {
+      throw new Error(
+        `Executor "${this.owner.options.kind()}" finished System "${this.id}" outside its start() and finish().`,
+      );
+    }
     const { count } = this;
     if (this.given && !this.handed) {
       const kind = this.owner.options.kind();
@@ -302,9 +310,8 @@ class Schedule implements ScheduleRun {
   readonly systems: Run[] = [];
   recording: ScheduleRecording | undefined;
   base = 0;
-  /** Schedule Runs of it begun and ended since the App last asked its Executor to run it. */
-  began = 0;
-  ended = 0;
+  began = false;
+  ended = false;
   readonly schedule: string;
   readonly world: WorldData;
   readonly options: ScheduleRunOptions;
@@ -350,6 +357,7 @@ class Schedule implements ScheduleRun {
     return this;
   }
   end(): void {
+    this.assertOpen();
     const unfinished = this.systems.find((r) => r.state !== "finished");
     if (unfinished) {
       throw new Error(
@@ -360,7 +368,18 @@ class Schedule implements ScheduleRun {
     this.world.tick = (this.base + this.systems.length + 1) >>> 0;
     this.sync();
     this.flushLogs();
-    this.ended++;
+    this.ended = true;
+  }
+  assertOpen(): void {
+    if (!this.began || this.ended) {
+      throw new Error(
+        `Executor "${this.options.kind()}" used the Schedule Run of "${this.schedule}" outside begin() and end().`,
+      );
+    }
+  }
+  abort(): void {
+    this.flushLogs();
+    for (const { params } of this.systems) params.commands.length = 0;
   }
   /** Writes the log records buffered so far by position, Slice, record, and forgets them. */
   flushLogs(): void {
@@ -414,7 +433,7 @@ export function createScheduleRuns(
       return [s.id, run] as const;
     }),
   );
-  let open: Schedule | undefined;
+  let active: Schedule | undefined;
   /** Waits out the Task Pool's tasks once a Schedule Run failed. */
   let settle = () => {};
   const named = (schedule: string): Schedule => {
@@ -424,34 +443,49 @@ export function createScheduleRuns(
   };
   return {
     begin(schedule) {
-      if (open && open.ended < open.began) {
+      if (!active) {
         throw new Error(
-          `Executor "${options.kind()}" began a Schedule Run of "${schedule}" before the one of "${open.schedule}" ended.`,
+          `Executor "${options.kind()}" began a Schedule Run of "${schedule}" outside a Step.`,
         );
       }
-      open = named(schedule);
-      open.began++;
-      return open.open();
+      if (active.schedule !== schedule) {
+        throw new Error(
+          `Executor "${options.kind()}" began a Schedule Run of "${schedule}" while asked to run "${active.schedule}".`,
+        );
+      }
+      if (active.ended) {
+        throw new Error(
+          `Executor "${options.kind()}" began another Schedule Run of "${schedule}" after ending the one requested by the App.`,
+        );
+      }
+      if (active.began) {
+        throw new Error(
+          `Executor "${options.kind()}" began a Schedule Run of "${schedule}" before the one of "${schedule}" ended.`,
+        );
+      }
+      active.began = true;
+      return active.open();
     },
     run(executor, schedule, recording) {
       const run = named(schedule);
-      open = undefined;
-      run.began = run.ended = 0;
+      active = run;
       run.recording = recording;
       try {
         executor.run(schedule);
+        if (!run.ended) {
+          throw new Error(
+            `Executor "${executor.kind}" returned from running Schedule "${schedule}" after beginning ${Number(run.began)} and ending 0 Schedule Runs of it; it must begin and end exactly one.`,
+          );
+        }
       } catch (e) {
         // No Worker may still write the Pages once the Step failed.
         settle();
-        run.flushLogs();
+        if (run.began) run.abort();
         throw e;
       } finally {
+        active = undefined;
+        run.began = run.ended = false;
         run.recording = undefined;
-      }
-      if (run.began !== 1 || run.ended !== 1) {
-        throw new Error(
-          `Executor "${executor.kind}" returned from running Schedule "${schedule}" after beginning ${run.began} and ending ${run.ended} Schedule Runs of it; it must begin and end exactly one.`,
-        );
       }
       if (recording) run.recordCriticalPath(recording);
     },
@@ -481,6 +515,7 @@ export function createScheduleRuns(
       };
       const submit = (r: SystemRun, from = 0, to = r.sliced ? (r as Run).slices.length : 0) => {
         const run = r as Run;
+        run.owner.assertOpen();
         const gave = `Executor "${options.kind()}" gave`;
         if (run.access.pinned) {
           throw new Error(

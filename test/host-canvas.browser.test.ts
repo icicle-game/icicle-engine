@@ -35,11 +35,24 @@ test("host.dispose_app blanks and frees the page's canvas: each later host.creat
   });
   document.body.append(view);
   // The page hands every App the canvas it first made, as an Editor page does.
-  await openProject({ root: "/test/canvas-project/", canvas: () => view });
+  let requested = 0;
+  await openProject({
+    root: "/test/canvas-project/",
+    canvas() {
+      requested++;
+      return view;
+    },
+  });
   const host = createInspectionClient(connect());
   for (let round = 1; round <= 3; round++) {
     await host.call("host.create_app", { appId: "play", mode: "play" });
     await drawn();
+    if (round === 1) {
+      await expect(
+        host.call("host.create_app", { appId: "play", mode: "play" }),
+      ).rejects.toMatchObject({ kind: "icicle.bad_state" });
+      expect(requested).toBe(1);
+    }
     if (round === 2) {
       await host.call("host.rebuild_app", { appId: "play" });
       await drawn();
