@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import type { Session } from "./app-sessions.ts";
+import type { AppSessions, Session } from "./app-sessions.ts";
 import { m } from "./i18n/i18n.ts";
 import type { State } from "./state.ts";
 import { Banner } from "./ui/banner.tsx";
@@ -46,57 +46,70 @@ export function SceneName(props: { session: Session }): JSX.Element {
 }
 
 /**
- * What the Scene's commands wait on the user for: a conflict met by an undo or redo, and
- * whether to keep the World recovered after the Editor crashed.
+ * What the Scene's commands wait on the user for: a conflict met by an undo or redo of the App
+ * shown, and whether to keep the Edit App's World recovered after the Editor crashed.
  */
-export function ScenePrompts(props: { session: Session; recovering: State<boolean> }): JSX.Element {
-  const { session, recovering } = props;
-  const { undo, scene } = session;
-  const run = (action: () => Promise<void>) => runOn(session, action);
+export function ScenePrompts(props: {
+  apps: Pick<AppSessions, "session" | "edit">;
+  recovering: State<boolean>;
+}): JSX.Element {
+  const { apps, recovering } = props;
   return (
     <>
-      <Show when={undo.conflict()}>
-        {(conflict) => (
+      <Show when={apps.session()} keyed>
+        {(session) => (
+          <Show when={session.undo.conflict()}>
+            {(conflict) => (
+              <Banner
+                tone="warning"
+                role="alertdialog"
+                actions={
+                  <>
+                    <Button onClick={runOn(session, () => session.undo.resolve("force"))}>
+                      {m().shell.force}
+                    </Button>
+                    <Button onClick={runOn(session, () => session.undo.resolve("discard"))}>
+                      {m().shell.discard}
+                    </Button>
+                  </>
+                }
+              >
+                {/* The engine's own error, where it does not say which Component. */}
+                <span translate={"error" in conflict() ? "no" : undefined}>
+                  {conflictText(conflict())}
+                </span>
+              </Banner>
+            )}
+          </Show>
+        )}
+      </Show>
+      {/* The recovered World is the Edit App's, during Play too. */}
+      <Show when={recovering.get() && apps.edit()} keyed>
+        {(session) => (
           <Banner
             tone="warning"
             role="alertdialog"
             actions={
               <>
-                <Button onClick={run(() => undo.resolve("force"))}>{m().shell.force}</Button>
-                <Button onClick={run(() => undo.resolve("discard"))}>{m().shell.discard}</Button>
+                <Button onClick={() => recovering.set(false)}>{m().shell.keep}</Button>
+                <Button
+                  onClick={runOn(session, () => {
+                    recovering.set(false);
+                    const { scene } = session;
+                    const path = scene.path();
+                    return replace(session, () =>
+                      path === undefined ? scene.create() : scene.open(path),
+                    );
+                  })}
+                >
+                  {m().shell.revertToFile}
+                </Button>
               </>
             }
           >
-            {/* The engine's own error, where it does not say which Component. */}
-            <span translate={"error" in conflict() ? "no" : undefined}>
-              {conflictText(conflict())}
-            </span>
+            <span>{m().shell.recovered}</span>
           </Banner>
         )}
-      </Show>
-      <Show when={recovering.get()}>
-        <Banner
-          tone="warning"
-          role="alertdialog"
-          actions={
-            <>
-              <Button onClick={() => recovering.set(false)}>{m().shell.keep}</Button>
-              <Button
-                onClick={run(() => {
-                  recovering.set(false);
-                  const path = scene.path();
-                  return replace(session, () =>
-                    path === undefined ? scene.create() : scene.open(path),
-                  );
-                })}
-              >
-                {m().shell.revertToFile}
-              </Button>
-            </>
-          }
-        >
-          <span>{m().shell.recovered}</span>
-        </Banner>
       </Show>
     </>
   );

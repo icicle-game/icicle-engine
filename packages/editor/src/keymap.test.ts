@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import type { EditorCommand, EditorCommands } from "./editor-commands.ts";
+import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { ariaChord, attachKeymap, chordOf, conflicts, formatChord, normalize } from "./keymap.ts";
 
@@ -62,8 +62,9 @@ test("aria-keyshortcuts names Mod Meta on macOS and Control elsewhere", () => {
   expect(ariaChord("Ctrl+P", true)).toBe("Control+P");
 });
 
+// Stand-in commands go by made-up ids.
 const command = (id: string, more: Partial<EditorCommand> = {}): EditorCommand => ({
-  id,
+  id: id as CommandId,
   title: () => id,
   run: () => {},
   ...more,

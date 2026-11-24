@@ -1,13 +1,4 @@
-.icicle-slider {
-  display: grid;
-  grid-template-columns: 1fr 56px;
-  gap: var(--space-8);
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-}
-/* The range input alone, also where a range shows without a number field beside it. */
-.icicle-slider input[type="range"],
+/* A native range input, filled up to its value by the `--fill` percentage its owner sets. */
 .icicle-range {
   appearance: none;
   width: 100%;
@@ -17,7 +8,6 @@
   background: transparent;
   outline-offset: 1px;
 }
-.icicle-slider input[type="range"]::-webkit-slider-runnable-track,
 .icicle-range::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: var(--radius-full);
@@ -27,7 +17,6 @@
     var(--slider-track) var(--fill, 0%)
   );
 }
-.icicle-slider input[type="range"]::-webkit-slider-thumb,
 .icicle-range::-webkit-slider-thumb {
   appearance: none;
   width: 12px;
@@ -36,7 +25,6 @@
   border-radius: var(--radius-full);
   background: var(--slider-thumb);
 }
-.icicle-slider input[type="range"]:disabled::-webkit-slider-thumb,
 .icicle-range:disabled::-webkit-slider-thumb {
   background: var(--text-disabled);
 }

@@ -14,11 +14,11 @@ import { assetBrowser } from "./asset-browser.ts";
 import { type LoggedCall, logCalls } from "./call-log.ts";
 import {
   type CommandContext,
+  type CommandId,
+  commandIds,
   createEditorCommands,
   filterCommands,
-  menus,
-  treeBackgroundMenu,
-  treeRowMenu,
+  type Menu,
 } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
@@ -72,7 +72,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
   };
   const ctx: CommandContext = {
     apps,
-    layout: {
+    dock: {
       showPanel: vi.fn(),
       resetLayout: vi.fn(),
       toggleMaximize: vi.fn(),
@@ -89,7 +89,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
   };
   const commands = createEditorCommands(ctx);
   /** Runs the command and waits for what it calls. */
-  const run = async (id: string) => {
+  const run = async (id: CommandId) => {
     calls.length = 0;
     await commands.get(id).run();
     return calls.map((c) => c.method);
@@ -176,11 +176,23 @@ test("each command's title is the message keyed by its id in camelCase, and each
   expect(commands.get("scene.saveAs").title(enUS)).toBe("Save Scene As…");
 });
 
-test("menus hold only commands there are", async () => {
+test("each command id has its command, one per panel shows it, and an id with none does not compile", async () => {
   const { commands } = await setUp();
-  const ids = [...menus.flatMap((m) => m.items), ...treeRowMenu, ...treeBackgroundMenu];
-  for (const id of ids.filter((id) => id !== "-")) expect(() => commands.get(id)).not.toThrow();
+  expect(commands.list.map((c) => c.id).sort()).toEqual(
+    [
+      ...commandIds,
+      "view.showPanel.tree",
+      "view.showPanel.viewport",
+      "view.showPanel.inspector",
+      "view.showPanel.assets",
+      "view.showPanel.console",
+    ].sort(),
+  );
+  // @ts-expect-error: no command has this id.
   expect(() => commands.get("scene.nothing")).toThrow();
+  // @ts-expect-error: menus hold command ids alone.
+  const menu: Menu = { id: "file", title: () => "", items: ["scene.nothing"] };
+  expect(menu.items).toHaveLength(1);
 });
 
 test("the palette finds commands by every word of the query in their menu, title or id", async () => {
@@ -209,7 +221,7 @@ test("the palette lists neither hidden commands nor a Shell's commands without o
 test("a command runs only while it is enabled, and what goes wrong is reported", async () => {
   const { commands, ctx, report } = await setUp();
   commands.execute("view.maximizePanel");
-  expect(ctx.layout.toggleMaximize).toHaveBeenCalledOnce();
+  expect(ctx.dock.toggleMaximize).toHaveBeenCalledOnce();
   commands.execute("edit.undo");
   await vi.waitFor(() => expect(report).not.toHaveBeenCalled());
 
@@ -217,7 +229,7 @@ test("a command runs only while it is enabled, and what goes wrong is reported",
     throw new Error("no layout");
   });
   const { commands: broken, report: reported } = await setUp({
-    layout: { ...ctx.layout, resetLayout: failing },
+    dock: { ...ctx.dock, resetLayout: failing },
   });
   broken.execute("view.resetLayout");
   await vi.waitFor(() => expect(reported).toHaveBeenCalledWith(new Error("no layout")));
@@ -225,7 +237,7 @@ test("a command runs only while it is enabled, and what goes wrong is reported",
 
 test("a disabled command does not run", async () => {
   const { commands, ctx } = await setUp({
-    layout: {
+    dock: {
       showPanel: vi.fn(),
       resetLayout: vi.fn(),
       toggleMaximize: vi.fn(),
@@ -235,7 +247,7 @@ test("a disabled command does not run", async () => {
   });
   expect(commands.get("view.maximizePanel").enabled?.()).toBe(false);
   commands.execute("view.maximizePanel");
-  expect(ctx.layout.toggleMaximize).not.toHaveBeenCalled();
+  expect(ctx.dock.toggleMaximize).not.toHaveBeenCalled();
 });
 
 test("commands reach the World through Inspection Methods alone", async () => {
@@ -289,7 +301,7 @@ test("while Run or Stop is under way, Run is busy and every run command is disab
   const { commands, ctx, playing } = await setUp();
   let started!: () => void;
   vi.mocked(ctx.apps.play).mockReturnValue(new Promise<void>((resolve) => (started = resolve)));
-  const ids = ["run.toggle", "run.togglePause", "run.step"];
+  const ids = ["run.toggle", "run.togglePause", "run.step"] as const;
   const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
   const toggle = commands.get("run.toggle");
   expect(toggle.busy?.()).toBe(false);
@@ -348,7 +360,7 @@ test("Duplicate copies the Selection's subtree as one Undo Group and selects the
 test("the panel and layout commands work the Dock, the Gizmo axes and the Console", async () => {
   const { commands, ctx } = await setUp({ console: { entries: () => ["a"], clear: vi.fn() } });
   commands.execute("view.showPanel.inspector");
-  expect(ctx.layout.showPanel).toHaveBeenCalledWith("inspector");
+  expect(ctx.dock.showPanel).toHaveBeenCalledWith("inspector");
   expect(commands.get("view.localAxes").checked?.()).toBe(false);
   commands.execute("view.localAxes");
   expect(ctx.axes.get()).toBe("local");

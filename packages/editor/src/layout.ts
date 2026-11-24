@@ -6,8 +6,21 @@ import type { JSX } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
 import type { Messages } from "./i18n/en-US/index.ts";
 
-/** The Dock's panels, by panel id; each is the only one of its kind. */
-export type PanelId = "tree" | "viewport" | "inspector" | "assets" | "console";
+/**
+ * The Dock's panels by panel id, each the only one of its kind, in the order the View menu lists
+ * them and Mod+1… show them, with the title of the command that shows each.
+ */
+export const panelShowTitles = {
+  tree: (msg: Messages): string => msg.commands.viewShowPanelTree,
+  viewport: (msg: Messages): string => msg.commands.viewShowPanelViewport,
+  inspector: (msg: Messages): string => msg.commands.viewShowPanelInspector,
+  assets: (msg: Messages): string => msg.commands.viewShowPanelAssets,
+  console: (msg: Messages): string => msg.commands.viewShowPanelConsole,
+};
+
+export type PanelId = keyof typeof panelShowTitles;
+
+export const panelIds = Object.keys(panelShowTitles) as PanelId[];
 
 /** A panel the Dock can hold. */
 export interface PanelDef {

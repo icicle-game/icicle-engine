@@ -10,7 +10,7 @@ import type { ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { electronTestArgs } from "./electron-test-args.ts";
 import { serveProject } from "./server.ts";
-import { type EditorUi, editorUi } from "./test/editor-ui.ts";
+import { type EditorUi, editorUi, editorUiByScript } from "./test/editor-ui.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
@@ -126,7 +126,7 @@ const componentsOf = async (entity: string | number) =>
   ).components;
 
 test("an Entity an agent spawns through the Relay is in the entity tree a frame later", async () => {
-  const shown = await page.evaluate(async () => {
+  const entity = await page.evaluate(async () => {
     const response = await fetch("/__icicle/rpc/edit", {
       method: "POST",
       body: JSON.stringify({
@@ -138,9 +138,9 @@ test("an Entity an agent spawns through the Relay is in the entity tree a frame 
     });
     const { result } = (await response.json()) as { result: { entity: number } };
     await new Promise(requestAnimationFrame);
-    return document.querySelector(`[data-panel=tree] [data-entity="${result.entity}"]`) !== null;
+    return result.entity;
   });
-  expect(shown).toBe(true);
+  expect(await ui.treeEntity(entity).count()).toBe(1);
 });
 
 test("a Transform field changed in the inspector is what agents read through the Relay", async () => {
@@ -651,6 +651,28 @@ test("a Scene saved as a file runs headless to the same World Hash, and undoing 
   await expect.poll(ui.unsaved).toBe("false");
 });
 
+test("a command that fails shows its error in the status bar, which opens the Console on the same message", async () => {
+  const outside = "/elsewhere/lost.scene.json";
+  await editor.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+  }, outside);
+  onTestFinished(async () => {
+    await editor.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, `${project}/${saved}`);
+    await ui.tab("Assets").click();
+  });
+  await ui.command("Save As…").click();
+  const error = ui.statusError();
+  const message = enUS.shell.outsideProjectError({ path: outside });
+  await expect.poll(() => error.textContent()).toBe(message);
+  expect(await error.getAttribute("title")).toBe(message);
+
+  await error.click();
+  await expect.poll(() => ui.consoleMessage(message).count()).toBe(1);
+  await expect.poll(ui.focusedPanel).toBe("console");
+});
+
 test("during Play, File › Save saves the Edit World, not the Play World", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
     components: { "icicle.Transform": {} },
@@ -866,20 +888,11 @@ test("the asset browser requests the Assets of the rows in view only, and releas
   });
   await refresh.click();
   const list = ui.fileList();
-  const rows = list.locator('li[data-path^="tiles/"]');
+  const rows = ui.assetRows("tiles/");
   await expect.poll(() => rows.count()).toBe(tiles.length);
 
   /** The tiles whose rows the list shows now. */
-  const inView = () =>
-    list.evaluate((element) => {
-      const { top, bottom } = element.getBoundingClientRect();
-      return [...element.querySelectorAll<HTMLElement>('li[data-path^="tiles/"]')]
-        .filter(
-          (row) =>
-            row.getBoundingClientRect().bottom > top && row.getBoundingClientRect().top < bottom,
-        )
-        .map((row) => row.dataset.path as string);
-    });
+  const inView = () => ui.assetRowsInView("tiles/");
   const residency = async () =>
     (await relayCall(edit, "render.residency")) as {
       groups: { bytes: { used: number } }[];
@@ -967,15 +980,7 @@ test("array Import Settings gain, change and lose items in the form; edits of di
   const button = (name: string) => settings.getByRole("button", { name, exact: true });
   const field = (label: string) => settings.getByLabel(label, { exact: true });
   /** Enters each value in its field in one go, before any of them is read back. */
-  const enterAtOnce = (values: Record<string, string>) =>
-    settings.evaluate((form, values) => {
-      for (const [label, value] of Object.entries(values)) {
-        const input = form.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
-        if (!input) throw new Error(`There is no field ${label}.`);
-        input.value = value;
-        input.dispatchEvent(new Event("change"));
-      }
-    }, values);
+  const enterAtOnce = (values: Record<string, string>) => ui.enterAtOnce(settings, values);
 
   // An optional array of numbers, and an optional array of objects.
   await button("Add nineSlice").click();
@@ -1320,7 +1325,7 @@ test("when the changed Game throws, the old Edit App runs on and the viewport an
 
   await writeVersion('export const version = 0;\nthrow new Error("broken build");\n');
   await expect.poll(() => error.textContent()).toContain("broken build");
-  await ui.errorCount().click();
+  await ui.consoleCounts().click();
   await expect.poll(() => ui.consoleMessage("broken build").count()).toBeGreaterThan(0);
   await ui.tab("Assets").click();
   expect(await editApp()).toMatchObject({ generation, status: "running" });
@@ -1684,24 +1689,19 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
     if (pid) process.kill(pid, "SIGKILL");
   });
   // Playwright gives up on a crashed page, so the main process reads the reloaded one.
-  const inPage = (script: string) =>
+  const reloaded = editorUiByScript((script) =>
     editor.evaluate(
       ({ webContents }, script) => webContents.getAllWebContents()[0]?.executeJavaScript(script),
       script,
-    );
-  await expect
-    .poll(() => inPage(`({ ...document.querySelector("[data-region=status]")?.dataset })`))
-    .toMatchObject({ appMode: "edit", appStatus: "running" });
+    ),
+  );
+  await expect.poll(reloaded.appShown).toMatchObject({ appMode: "edit", appStatus: "running" });
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));
 
   expect(await worldHash()).toBe(before);
   // Recovered, so unsaved: the file holds the World from before. The status shows the Edit App
   // once the Host lists it; its Session, and so the Scene bar, comes after.
-  await expect
-    .poll(() => inPage(`document.querySelector("[data-unsaved]")?.dataset.unsaved`))
-    .toBe("true");
-  await expect
-    .poll(() => inPage(`document.querySelector("[role=alertdialog]")?.textContent`))
-    .toContain("The Editor closed unexpectedly");
+  await expect.poll(reloaded.unsaved).toBe("true");
+  await expect.poll(reloaded.prompts).toContain("The Editor closed unexpectedly");
 });

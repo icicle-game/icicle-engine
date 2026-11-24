@@ -5,7 +5,7 @@
 import "./menu.css";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { type EditorCommands, menus } from "./editor-commands.ts";
+import { type CommandId, type EditorCommands, type MenuItemId, menus } from "./editor-commands.ts";
 import { m } from "./i18n/i18n.ts";
 import { ariaChord, chordsOf, formatChord } from "./keymap.ts";
 import { Check } from "./theme/icons.ts";
@@ -23,7 +23,7 @@ export interface MenuAction {
 }
 
 /** A command's id, `"-"` for a separator, or an action. */
-type Item = string | MenuAction;
+type Item = MenuItemId | MenuAction;
 
 /** The visible items of `items`, with a separator only ever between two of them. */
 function shownItems(ui: CommandUi, items: readonly Item[]): Item[] {
@@ -39,14 +39,18 @@ function shownItems(ui: CommandUi, items: readonly Item[]): Item[] {
 }
 
 /** The command's first chord on the platform, as shown and as `aria-keyshortcuts` writes it. */
-function shortcut(ui: CommandUi, id: string): { shown: string; aria: string } | undefined {
+function shortcut(ui: CommandUi, id: CommandId): { shown: string; aria: string } | undefined {
   const chord = chordsOf(ui.commands.get(id), ui.mac)[0];
   return chord === undefined
     ? undefined
     : { shown: formatChord(chord, ui.mac, m()), aria: ariaChord(chord, ui.mac) };
 }
 
-function MenuItem(props: { ui: CommandUi; id: string; onRun: (id: string) => void }): JSX.Element {
+function MenuItem(props: {
+  ui: CommandUi;
+  id: CommandId;
+  onRun: (id: CommandId) => void;
+}): JSX.Element {
   const command = () => props.ui.commands.get(props.id);
   const enabled = () => command().enabled?.() ?? true;
   const checked = () => command().checked?.();
@@ -113,7 +117,7 @@ function MenuList(props: {
   let menu!: HTMLDivElement;
   const entries = () => [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
   const run = (item: Item) => {
-    if (typeof item !== "string" || (props.ui.commands.get(item).enabled?.() ?? true))
+    if (typeof item !== "string" || (props.ui.commands.get(item as CommandId).enabled?.() ?? true))
       props.onRun(item);
   };
   onSettled(() => {
@@ -155,7 +159,7 @@ function MenuList(props: {
         {(item) => (
           <Show when={item() !== "-"} fallback={<hr class="icicle-menu-separator" />}>
             {typeof item() === "string" ? (
-              <MenuItem ui={props.ui} id={item() as string} onRun={run} />
+              <MenuItem ui={props.ui} id={item() as CommandId} onRun={run} />
             ) : (
               <ActionItem action={item() as MenuAction} onRun={run} />
             )}
@@ -246,7 +250,7 @@ export function MenuBar(props: { ui: CommandUi }): JSX.Element {
                   onRun={(command) => {
                     setOpen(undefined);
                     giveBack();
-                    props.ui.commands.execute(command as string);
+                    props.ui.commands.execute(command as CommandId);
                   }}
                   onClose={(back) => {
                     setOpen(undefined);
@@ -295,7 +299,7 @@ export function ContextMenu(props: {
             const back = at().back;
             props.onClose();
             back?.focus();
-            if (typeof item === "string") props.ui.commands.execute(item);
+            if (typeof item === "string") props.ui.commands.execute(item as CommandId);
             else item.run();
           }}
           onClose={(giveBack) => {
@@ -315,7 +319,7 @@ export function ContextMenu(props: {
  */
 export function CommandButton(props: {
   ui: CommandUi;
-  id: string;
+  id: CommandId;
   children: JSX.Element;
 }): JSX.Element {
   const command = () => props.ui.commands.get(props.id);

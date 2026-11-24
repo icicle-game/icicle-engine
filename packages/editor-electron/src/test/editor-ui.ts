@@ -17,6 +17,8 @@ export interface EditorUi {
   openMenu(): Locator;
   /** The tree's row of an Entity, by the name it shows. */
   treeRow(name: string): Locator;
+  /** The tree's row of an Entity, by its number. */
+  treeEntity(entity: number): Locator;
   selectedTreeRow(): Locator;
   /** The inspector's form of one Component. */
   inspected(component: string): Locator;
@@ -28,6 +30,10 @@ export interface EditorUi {
   assetRow(path: string): Locator;
   /** The scrolling list of the asset browser's source files. */
   fileList(): Locator;
+  /** The file list's rows of the source files whose Asset Paths start with `prefix`. */
+  assetRows(prefix: string): Locator;
+  /** The Asset Paths starting with `prefix` whose rows the file list shows now, scrolled as it is. */
+  assetRowsInView(prefix: string): Promise<string[]>;
   /** The selected source file's row of one Asset, by its path and fragment; all of them with none. */
   assetFile(path?: string): Locator;
   /** The selected source file's Import Settings form. */
@@ -49,8 +55,12 @@ export interface EditorUi {
   appError(): Locator;
   /** The Console's messages that hold `text`; the Console's tab must be the one shown. */
   consoleMessage(text: string): Locator;
-  /** The status bar's count of the Console's errors, which opens the Console. */
-  errorCount(): Locator;
+  /** The status bar's counts of the Console's errors and warnings, which open the Console. */
+  consoleCounts(): Locator;
+  /** The status bar's latest error of a call, which opens the Console. */
+  statusError(): Locator;
+  /** The id of the Dock panel the focus is in, if any. */
+  focusedPanel(): Promise<string | null>;
   posePreview(): Locator;
   clipPicker(): Locator;
   timeline(): Locator;
@@ -66,6 +76,26 @@ export interface EditorUi {
   select(name: string): Promise<void>;
   /** Types a new `value` into an inspector field and commits it. */
   enter(field: Locator, value: string): Promise<void>;
+  /** Commits a value to each field of `form`, by field name, in one go, before any is read back. */
+  enterAtOnce(form: Locator, values: Record<string, string>): Promise<void>;
+}
+
+/**
+ * What a test reads of the Editor where Playwright cannot reach its page, as once the renderer
+ * crashed and reloaded: `run` runs each script in the page and gives back what it returns.
+ */
+export function editorUiByScript(run: (script: string) => Promise<unknown>) {
+  return {
+    /** The mode and status of the App the viewport shows, as `EditorUi.appShown`. */
+    appShown: (): Promise<unknown> =>
+      run(`({ ...document.querySelector("[data-region=status]")?.dataset })`),
+    /** As `EditorUi.unsaved`. */
+    unsaved: (): Promise<unknown> =>
+      run(`document.querySelector("[data-unsaved]")?.dataset.unsaved`),
+    /** The text of the prompts that wait on the user, if any. */
+    prompts: (): Promise<unknown> =>
+      run(`document.querySelector("[data-region=prompts]")?.textContent`),
+  };
 }
 
 /** The commands the tests name that run from a menu: the menu's title and the item's. */
@@ -82,6 +112,7 @@ export function editorUi(page: Page): EditorUi {
   const assets = page.locator("[data-panel=assets]");
   const viewport = page.locator("[data-panel=viewport]");
   const toolbar = page.locator("[data-region=toolbar]");
+  const status = page.locator("[data-region=status]");
   const commandButtons = page.locator("button[data-command]");
   const menuItem = (item: string) => page.locator(`[role=menu]:visible [aria-label="${item}"]`);
   const openMenu = (menu: string) =>
@@ -114,6 +145,7 @@ export function editorUi(page: Page): EditorUi {
       await menuItem(item).click();
     },
     treeRow: (name) => tree.locator("[role=treeitem]", { hasText: new RegExp(`^${name}$`) }),
+    treeEntity: (entity) => tree.locator(`[data-entity="${entity}"]`),
     selectedTreeRow: () => tree.locator("[role=treeitem][aria-selected=true]"),
     inspected: (component) => inspector.locator(`[data-component="${component}"]`),
     async componentMenu(component, item) {
@@ -125,12 +157,23 @@ export function editorUi(page: Page): EditorUi {
     selection: () => inspector.locator("[data-selection]").textContent(),
     assetRow: (path) => assets.locator(`li[data-path="${path}"] > button`),
     fileList: () => assets.locator("[data-files]"),
+    assetRows: (prefix) => ui.fileList().locator(`li[data-path^="${prefix}"]`),
+    assetRowsInView: (prefix) =>
+      ui.assetRows(prefix).evaluateAll((rows) => {
+        const list = rows[0]?.closest("[data-files]");
+        if (!list) return [];
+        const { top, bottom } = list.getBoundingClientRect();
+        return rows
+          .filter((row) => row.getBoundingClientRect().bottom > top)
+          .filter((row) => row.getBoundingClientRect().top < bottom)
+          .map((row) => (row as HTMLElement).dataset.path as string);
+      }),
     assetFile: (path) =>
       assets.locator(path ? `[data-assets] li[data-asset="${path}"]` : "[data-assets] li"),
     settings: () => assets.locator("[data-settings]"),
     unsaved: () => page.locator("[data-unsaved]").getAttribute("data-unsaved"),
     appShown: () =>
-      page.locator("[data-region=status]").evaluate((bar: HTMLElement) => ({
+      status.evaluate((bar: HTMLElement) => ({
         mode: bar.dataset.appMode,
         status: bar.dataset.appStatus,
       })),
@@ -149,7 +192,12 @@ export function editorUi(page: Page): EditorUi {
     appError: () => viewport.locator("[role=alert]"),
     consoleMessage: (text) =>
       page.locator("[data-panel=console] [role=log] > *", { hasText: text }),
-    errorCount: () => page.locator("[data-region=status] button[data-level=error]"),
+    consoleCounts: () => status.locator(".icicle-console-counts"),
+    statusError: () => status.locator("[role=alert] button"),
+    focusedPanel: () =>
+      page.evaluate(
+        () => document.activeElement?.closest("[data-panel]")?.getAttribute("data-panel") ?? null,
+      ),
     posePreview: () => inspector.locator("[data-pose-preview]"),
     clipPicker: () => inspector.getByRole("combobox", { name: enUS.inspector.animationClipLabel }),
     timeline: () => inspector.getByRole("slider", { name: enUS.inspector.animationTimeLabel }),
@@ -177,6 +225,16 @@ export function editorUi(page: Page): EditorUi {
     async enter(field, value) {
       await field.fill(value);
       await field.press("Enter");
+    },
+    async enterAtOnce(form, values) {
+      await form.evaluate((form, values) => {
+        for (const [label, value] of Object.entries(values)) {
+          const input = form.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+          if (!input) throw new Error(`There is no field ${label}.`);
+          input.value = value;
+          input.dispatchEvent(new Event("change"));
+        }
+      }, values);
     },
   };
   return ui;

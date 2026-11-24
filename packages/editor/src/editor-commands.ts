@@ -1,9 +1,9 @@
-import type { EntityRef } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
+import { entityRef } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { KeyScope } from "./keymap.ts";
-import type { PanelId } from "./layout.ts";
+import { type PanelId, panelIds, panelShowTitles } from "./layout.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import type { GizmoAxes } from "./viewport.ts";
@@ -11,7 +11,7 @@ import type { GizmoAxes } from "./viewport.ts";
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
 export interface EditorCommand {
   /** Stable and untranslated, `<subject>.<verb>`; the title's message key is its camelCase. */
-  readonly id: string;
+  readonly id: CommandId;
   /** Called while rendering, so it may read state: a toggle's title follows it. */
   readonly title: (msg: Messages) => string;
   /** Chords like "Mod+Shift+Z"; the first is the one shown. */
@@ -36,10 +36,38 @@ export interface EditorCommand {
 export interface EditorCommands {
   readonly list: readonly EditorCommand[];
   /** Throws for an id no command has. */
-  get(id: string): EditorCommand;
+  get(id: CommandId): EditorCommand;
   /** Runs the command if it is visible and enabled, reporting what went wrong. */
-  execute(id: string): void;
+  execute(id: CommandId): void;
 }
+
+/** The commands' ids, but those of the commands that show a panel, which follow the panels. */
+export const commandIds = [
+  "scene.new",
+  "scene.open",
+  "scene.save",
+  "scene.saveAs",
+  "edit.undo",
+  "edit.redo",
+  "entity.spawn",
+  "entity.duplicate",
+  "entity.despawn",
+  "palette.open",
+  "view.focusSelection",
+  "view.localAxes",
+  "view.maximizePanel",
+  "view.resetLayout",
+  "run.toggle",
+  "run.togglePause",
+  "run.step",
+  "assets.refresh",
+  "console.clear",
+  "help.toggleDevTools",
+  "shell.focusMenuBar",
+] as const;
+
+/** The id of one of the Editor's commands: menus, buttons and `get` take no other. */
+export type CommandId = (typeof commandIds)[number] | `view.showPanel.${PanelId}`;
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -55,7 +83,7 @@ export interface DockControl {
 /** What the commands act on: Sessions and the Host through the Apps, the Shell, and UI state. */
 export interface CommandContext {
   readonly apps: AppSessions;
-  readonly layout: DockControl;
+  readonly dock: DockControl;
   readonly axes: State<GizmoAxes>;
   /** The Edit App's viewport, once set up. */
   readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
@@ -72,8 +100,13 @@ export interface CommandContext {
 export interface Menu {
   readonly id: string;
   readonly title: (msg: Messages) => string;
-  readonly items: readonly string[];
+  readonly items: readonly MenuItemId[];
 }
+
+/** A command's id, or "-" between groups. */
+export type MenuItemId = CommandId | "-";
+
+const showPanelId = (id: PanelId): CommandId => `view.showPanel.${id}`;
 
 export const menus: readonly Menu[] = [
   {
@@ -92,11 +125,7 @@ export const menus: readonly Menu[] = [
     items: [
       "palette.open",
       "-",
-      "view.showPanel.tree",
-      "view.showPanel.viewport",
-      "view.showPanel.inspector",
-      "view.showPanel.assets",
-      "view.showPanel.console",
+      ...panelIds.map(showPanelId),
       "-",
       "view.focusSelection",
       "view.localAxes",
@@ -114,18 +143,14 @@ export const menus: readonly Menu[] = [
 ];
 
 /** The context menu of a row of the Entity tree, which selects its Entity first. */
-export const treeRowMenu: readonly string[] = [
+export const treeRowMenu: readonly MenuItemId[] = [
   "view.focusSelection",
   "-",
   "entity.duplicate",
   "entity.despawn",
 ];
 /** The context menu of the Entity tree outside its rows. */
-export const treeBackgroundMenu: readonly string[] = ["entity.spawn"];
-
-/** Entities are named by Scene Id where they have one. */
-const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
-  sceneId ?? entity;
+export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
 
 /**
  * The Editor's commands. Each runs through Inspection Methods on a Session, Host Methods, the
@@ -133,7 +158,7 @@ const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityR
  * Session of the App shown.
  */
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, layout, axes, pickScene, shell } = ctx;
+  const { apps, dock, axes, pickScene, shell } = ctx;
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
@@ -161,11 +186,11 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     if (path !== undefined) await s.scene.save(path);
   };
   const showPanel = (id: PanelId): EditorCommand => ({
-    id: `view.showPanel.${id}`,
-    title: panelTitles[id],
+    id: showPanelId(id),
+    title: panelShowTitles[id],
     keys: [`Mod+${panelIds.indexOf(id) + 1}`],
     scope: "global",
-    run: () => layout.showPanel(id),
+    run: () => dock.showPanel(id),
   });
 
   const list: EditorCommand[] = [
@@ -245,7 +270,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: shown(async ({ client, inspect, undo }) => {
         const root = inspect.selected();
         if (!root) return;
-        const copy = await client.call("world.duplicate", { entity: ref(root) });
+        const copy = await client.call("world.duplicate", { entity: entityRef(root) });
         undo.record(copy.inverse);
         await inspect.select(copy.entity);
       }),
@@ -259,7 +284,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       enabled: () => selected() !== undefined,
       run: shown(async ({ undo, inspect }) => {
         const entity = inspect.selected();
-        if (entity) await undo.apply([{ op: "despawn", entity: ref(entity) }]);
+        if (entity) await undo.apply([{ op: "despawn", entity: entityRef(entity) }]);
       }),
     },
     {
@@ -294,14 +319,14 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     {
       id: "view.maximizePanel",
       title: (msg) => msg.commands.viewMaximizePanel,
-      enabled: layout.hasActiveGroup,
-      checked: layout.maximized,
-      run: () => layout.toggleMaximize(),
+      enabled: dock.hasActiveGroup,
+      checked: dock.maximized,
+      run: () => dock.toggleMaximize(),
     },
     {
       id: "view.resetLayout",
       title: (msg) => msg.commands.viewResetLayout,
-      run: () => layout.resetLayout(),
+      run: () => dock.resetLayout(),
     },
     {
       id: "run.toggle",
@@ -367,7 +392,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   ];
 
   const byId = new Map(list.map((c) => [c.id, c]));
-  const get = (id: string): EditorCommand => {
+  const get = (id: CommandId): EditorCommand => {
     const command = byId.get(id);
     if (!command) throw new Error(`No Editor Command ${id}.`);
     return command;
@@ -383,15 +408,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     },
   };
 }
-
-const panelIds: readonly PanelId[] = ["tree", "viewport", "inspector", "assets", "console"];
-const panelTitles: Readonly<Record<PanelId, (msg: Messages) => string>> = {
-  tree: (msg) => msg.commands.viewShowPanelTree,
-  viewport: (msg) => msg.commands.viewShowPanelViewport,
-  inspector: (msg) => msg.commands.viewShowPanelInspector,
-  assets: (msg) => msg.commands.viewShowPanelAssets,
-  console: (msg) => msg.commands.viewShowPanelConsole,
-};
 
 /**
  * The visible commands whose menu, title and id hold every word of `query`, each labelled as the

@@ -3,11 +3,11 @@
 `packages/editor` 的界面改用 Solid 2，原地替换 Preact，包名、`exports` 和 `startEditor` 等对外 API 不变。
 
 - **版本**：`solid-js` 和 `@solidjs/web` 2.0.3，`@solidjs/vite-plugin` 3.0.1，catalog 里精确钉版本。升级时跑一遍完整闸门（`pnpm verify` 和 `pnpm test:electron`）。
-- **编译**：Solid 插件只挂在 `editorPage()` 上，`include` 限定为 Editor 包的 `.tsx`，并设 `performanceTracks: false`、`refresh: false`。Game 模块的编译结果不受影响，Project 自己的页面也不会被注入任何东西。
+- **编译**：Solid 插件只挂在 `editorPage()` 上，`include` 限定为 Editor 包的 `.tsx`，外加 `@lucide/solid` 发布的 `dist/source/**/*.jsx`（它只发布未编译的 JSX，留给使用方的 Solid 编译器按同一版本编译），并设 `performanceTracks: false`、`refresh: false`。Game 模块的编译结果不受影响，Project 自己的页面也不会被注入任何东西。
 - **逻辑与界面的边界**（写在 `state.ts` 的注释里）：
   1. 逻辑模块（`src/*.ts`，不含 JSX）的可观察状态只用 `state()`：权威值放在普通变量里，写完立刻读到新值；读取经一个版本号 signal 被追踪，同一 tick 的多次写合并成一次 flush。派生值写成普通函数，不用 `createMemo`，因为 memo 在 flush 之前读到的是旧值。逻辑模块里不建 `createRoot`。
   2. 逻辑方法只能从事件处理函数、effect 的 apply、`await` 之后，或者 owner 之外调用。在组件体或 memo 的 compute 里调用会写 signal，Solid 2 会直接抛错。工厂函数构造时不调用 `set`。
-  3. 组件自己的 UI 状态照常用 `createSignal`/`createStore`，只有逻辑模块会读回的状态才用 `state()`。
+  3. 组件自己的 UI 状态照常用 `createSignal`/`createStore`，只有逻辑模块会读回的状态才用 `state()`。例外：要比组件活得久的 UI 状态（如 Edit App 重建后面板重新创建时要保留的折叠、过滤和滚动位置）挂在 Session 级对象上（`keptWith`），也用 `state()`，因为每次重新创建的组件都要读回它。
   4. 不用 Solid 的异步 memo 和 transition：它们依赖"已提交值"，与 `state()` 读最新值的模型不一致。
 - **测试**：Editor 包的全部测试在 vitest 的 `editor` 项目里跑（happy-dom 加 Solid 插件），包括不 import Solid 的纯函数模块。
 

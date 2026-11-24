@@ -116,10 +116,13 @@ const css = `
   grid-row: 4; display: flex; gap: var(--space-12); align-items: center; background: var(--bg-frame);
   color: var(--text-secondary); font-size: var(--font-xs); line-height: var(--line-xs);
 }
-.icicle-editor [data-region=status] [role=alert] {
-  min-width: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--error-fg);
+.icicle-editor [data-region=status] [role=alert] { display: flex; min-width: 0; margin-inline-start: auto; }
+.icicle-editor [data-region=status] [role=alert] > button {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0;
+  padding: 0 var(--space-4); border-radius: var(--radius-control); background: none;
+  color: var(--error-fg); font: inherit;
 }
+.icicle-editor [data-region=status] [role=alert] > button:hover { background: var(--row-bg-hover); }
 .icicle-editor .icicle-app-state { padding: 0 var(--space-8); border-radius: var(--radius-full); }
 .icicle-editor[data-mode=play] .icicle-app-state { background: var(--play-bg); color: var(--play-fg); }
 .icicle-editor [data-region=status] .icicle-warning { color: var(--warning-fg); }
@@ -187,7 +190,7 @@ export function startEditor(
   const commands = createEditorCommands({
     apps,
     // The commands that work the Dock do nothing until it is laid out.
-    layout: {
+    dock: {
       showPanel: (id) => dock?.showPanel(id),
       resetLayout: () => dock?.resetLayout(),
       toggleMaximize: () => dock?.toggleMaximize(),
@@ -373,9 +376,7 @@ export function startEditor(
           <CommandPalette ui={ui} onClose={() => paletteOpen.set(false)} />
         </Show>
         <div data-region="prompts">
-          <Show when={session()} keyed>
-            {(s) => <ScenePrompts session={s} recovering={recovering} />}
-          </Show>
+          <ScenePrompts apps={apps} recovering={recovering} />
         </div>
         <div class="icicle-dock" ref={dockHost} />
         <footer
@@ -407,7 +408,13 @@ export function startEditor(
           </Show>
           {/* Mostly the engine's own errors, which are data. */}
           <span role="alert" translate="no">
-            {problem.get()}
+            <Show when={problem.get()}>
+              {(message) => (
+                <button type="button" title={message()} onClick={showConsole}>
+                  {message()}
+                </button>
+              )}
+            </Show>
           </span>
           <ConsoleCounts log={log} onOpen={showConsole} />
         </footer>

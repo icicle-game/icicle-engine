@@ -16,7 +16,7 @@ import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
 import { Field } from "./panels.tsx";
-import { type State, state } from "./state.ts";
+import { keptWith, type State, state } from "./state.ts";
 import {
   ChevronRight,
   File as FileIcon,
@@ -87,16 +87,12 @@ interface View {
 
 // Kept with the browser, so the panel made again after the App's rebuild, or reopened, shows the
 // files as it left them.
-const views = new WeakMap<AssetBrowser, View>();
-
-function viewOf(browser: AssetBrowser): View {
-  let view = views.get(browser);
-  if (!view) {
-    view = { folder: state(""), query: state(""), display: state("list"), scroll: 0 };
-    views.set(browser, view);
-  }
-  return view;
-}
+const viewOf = keptWith<AssetBrowser, View>(() => ({
+  folder: state(""),
+  query: state(""),
+  display: state("list"),
+  scroll: 0,
+}));
 
 /** The folder at `path` ("a/b", "" for the root), none if there is none. */
 const folderAt = (root: Folder, path: string): Folder | undefined =>
