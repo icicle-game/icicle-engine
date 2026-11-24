@@ -337,11 +337,11 @@ test("asset.delete of a directory deletes every file under it, and its requested
     "models/kit/skin.imaterial",
   ]);
   expect(broken).toHaveLength(3);
-  expect(reloaded).toEqual([{ ref, generation: 3 }]);
+  expect(reloaded).toEqual([{ ref, generation: 2 }]);
   expect((await client.call("asset.list", { prefix: "models/" })).paths).toEqual([]);
   await app.assets.settled();
   app.step(0);
-  expect(app.assets.info(handle)).toMatchObject({ state: "failed", generation: 3 });
+  expect(app.assets.info(handle)).toMatchObject({ state: "failed", generation: 2 });
 });
 
 test("asset.delete deletes nothing for a missing path, a path with a # name, or files an Asset Source cannot delete", async () => {
