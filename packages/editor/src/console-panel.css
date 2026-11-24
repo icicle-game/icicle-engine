@@ -56,3 +56,24 @@
 .icicle-group-actions .icicle-select {
   field-sizing: content;
 }
+.icicle-console-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  border: 0;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-control);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.icicle-console-count:hover {
+  background: var(--row-bg-hover);
+}
+.icicle-console-count[data-level="error"] > svg {
+  color: var(--error-fg);
+}
+.icicle-console-count[data-level="warn"] > svg {
+  color: var(--warning-fg);
+}

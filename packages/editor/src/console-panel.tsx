@@ -80,3 +80,28 @@ export function ConsoleActions(props: { log: ConsoleLog }): JSX.Element {
     </>
   );
 }
+
+/** The status bar's counts of errors and warnings in the Console; each opens it. */
+export function ConsoleCounts(props: { log: ConsoleLog; onOpen: () => void }): JSX.Element {
+  return (
+    <>
+      <Show when={props.log.counts().error > 0}>
+        <button
+          type="button"
+          class="icicle-console-count"
+          data-level="error"
+          onClick={props.onOpen}
+        >
+          <CircleX />
+          {m().console.errorCount({ count: props.log.counts().error })}
+        </button>
+      </Show>
+      <Show when={props.log.counts().warn > 0}>
+        <button type="button" class="icicle-console-count" data-level="warn" onClick={props.onOpen}>
+          <TriangleAlert />
+          {m().console.warningCount({ count: props.log.counts().warn })}
+        </button>
+      </Show>
+    </>
+  );
+}

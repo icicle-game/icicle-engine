@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { consoleLog } from "./console-log.ts";
-import { ConsoleActions, ConsolePanel } from "./console-panel.tsx";
+import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 
@@ -68,6 +68,22 @@ test("the header's level filter narrows the messages, and Clear empties them", (
   flush();
   expect(log.entries()).toEqual([]);
   expect(screen.getByText("No messages.")).toBeTruthy();
+});
+
+test("the status bar counts errors and warnings, each opening the Console, and shows none of either", () => {
+  const log = consoleLog();
+  const opened = vi.fn();
+  render(() => <ConsoleCounts log={log} onOpen={opened} />);
+  expect(screen.queryAllByRole("button")).toEqual([]);
+  log.push(
+    { level: "error", source: "s", message: "e1" },
+    { level: "error", source: "s", message: "e2" },
+    { level: "warn", source: "s", message: "w" },
+  );
+  flush();
+  fireEvent.click(screen.getByRole("button", { name: "2 errors" }));
+  fireEvent.click(screen.getByRole("button", { name: "1 warning" }));
+  expect(opened).toHaveBeenCalledTimes(2);
 });
 
 test("in another locale the Console's own words change and the messages stay as they are", async () => {
