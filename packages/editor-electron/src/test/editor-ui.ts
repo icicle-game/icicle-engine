@@ -66,6 +66,8 @@ export interface EditorUi {
   viewportLayout(split: string): Promise<void>;
   /** The Edit App's canvas in cell `i` of the viewport, 0 to 3. */
   viewportCell(i: number): Locator;
+  /** The label over cell `i` of the viewport, naming its camera preset and View Mode. */
+  viewportCellLabel(i: number): Locator;
   /** The viewport's statistics of the App shown, while they are on. */
   stats(): Locator;
   /** The value of one row of the viewport's statistics, by its label. */
@@ -227,6 +229,7 @@ export function editorUi(page: Page): EditorUi {
       await menuItem(split).click();
     },
     viewportCell: (i) => viewport.locator(`[data-cell="${i}"] canvas`),
+    viewportCellLabel: (i) => viewport.locator(`[data-cell="${i}"] .cell-label`),
     stats: () => viewport.getByLabel(enUS.viewport.stats.title, { exact: true }),
     stat: (label) => ui.stats().locator(`dt:text-is("${label}") + dd`),
     viewportCanvas: (appId) =>

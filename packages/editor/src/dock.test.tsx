@@ -351,16 +351,16 @@ test("the Console opens among the assets' tabs, or under the viewport with the a
 test("the viewport's split comes back with the saved layout, and a new split is saved once it has stayed put", async () => {
   vi.useFakeTimers();
   const first = await setUp();
-  first.viewport.set({ split: 4, focused: 3 });
+  first.viewport.set({ ...defaultViewportLayout, split: 4, focused: 3 });
   flush();
   await vi.advanceTimersByTimeAsync(300);
   expect(first.saves).toEqual([]);
   await vi.advanceTimersByTimeAsync(300);
   const saved = first.saves.at(-1) as string;
-  expect(JSON.parse(saved).viewport).toEqual({ split: 4, focused: 3 });
+  expect(JSON.parse(saved).viewport).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
 
   const { viewport, saves } = await setUp({ saved });
-  expect(viewport.get()).toEqual({ split: 4, focused: 3 });
+  expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
   await vi.advanceTimersByTimeAsync(1000);
   expect(saves).toEqual([]);
 });

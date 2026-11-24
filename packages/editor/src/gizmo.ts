@@ -18,11 +18,14 @@ export interface Gizmo {
   readonly origin: Vec3;
   readonly axes: readonly Vec3[];
   readonly ends: readonly Vec3[];
+  /** Whether each handle is long enough on screen to draw and grab: not one pointing at the camera. */
+  readonly shown: readonly boolean[];
 }
 
 /** How long a handle looks on screen, and how near a pixel must be to grab it, in pixels. */
 const handlePixels = 80;
 const grabPixels = 6;
+const shortestPixels = 8;
 // Debug Draw writes colors to the target as they are, which on the canvas is as displayed: sRGB.
 const colors = (["axis.x", "axis.y", "axis.z"] as const).map((axis) => [
   ...[1, 3, 5].map((i) => Number.parseInt(color[axis].slice(i, i + 2), 16) / 255),
@@ -110,28 +113,36 @@ export function translateGizmo(
   // Meters a pixel spans at the origin's depth: clip w is that depth, or 1 for an orthographic View.
   const meters =
     (2 * project(view, origin).w) / ((view.projection[5] as number) * (view.viewport[3] as number));
-  return {
-    origin,
-    axes,
-    ends: axes.map((axis) => origin.map((v, i) => v + (axis[i] as number) * handlePixels * meters)),
-  };
+  const ends = axes.map((axis) =>
+    origin.map((v, i) => v + (axis[i] as number) * handlePixels * meters),
+  );
+  const at = project(view, origin).pixel;
+  const shown = ends.map(
+    (end) => Math.hypot(...sub(project(view, end).pixel, at)) >= shortestPixels,
+  );
+  return { origin, axes, ends, shown };
 }
 
-export function gizmoShapes({ origin, ends }: Gizmo): Polyline[] {
-  return ends.map((end, axis) => ({
-    kind: "polyline",
-    points: [origin, end],
-    color: colors[axis] as number[],
-    depthTest: false,
-  }));
+export function gizmoShapes({ origin, ends, shown }: Gizmo): Polyline[] {
+  return ends
+    .map(
+      (end, axis): Polyline => ({
+        kind: "polyline",
+        points: [origin, end],
+        color: colors[axis] as number[],
+        depthTest: false,
+      }),
+    )
+    .filter((_, axis) => shown[axis]);
 }
 
 /** The axis whose handle is nearest `pixel` within `grabPixels`, or -1 for none. */
-export function hitAxis(view: ViewInfo, { origin, ends }: Gizmo, pixel: Vec3): number {
+export function hitAxis(view: ViewInfo, { origin, ends, shown }: Gizmo, pixel: Vec3): number {
   const a = project(view, origin).pixel;
   let hit = -1;
   let nearest = grabPixels;
   ends.forEach((end, axis) => {
+    if (!shown[axis]) return;
     const ab = sub(project(view, end).pixel, a);
     const ap = sub(pixel, a);
     const t = Math.max(0, Math.min(1, dot(ap, ab) / (dot(ab, ab) || 1)));

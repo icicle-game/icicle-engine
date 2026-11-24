@@ -132,13 +132,53 @@ export function pan(camera: EditorCamera, dx: number, dy: number, height: number
   return { ...camera, pivot: add(add(camera.pivot, right, -dx * m), up, dy * m) };
 }
 
-/** Moves the camera `factor` times as far from its pivot; an orthographic one sees as much more. */
+/**
+ * Moves the camera `factor` times as far from its pivot; an orthographic one sees as much more and
+ * stays where it is, so what it sees stays in front of its far plane.
+ */
 export function zoom(camera: EditorCamera, factor: number): EditorCamera {
   const { projection: p } = camera;
+  return p.kind === "orthographic"
+    ? { ...camera, projection: { ...p, height: (p.height as number) * factor } }
+    : { ...camera, distance: camera.distance * factor };
+}
+
+/** A Viewport's camera presets: perspective, which turns freely, and three orthographic axis views. */
+export const presets = ["perspective", "top", "front", "right"] as const;
+
+export type Preset = (typeof presets)[number];
+
+/** Where each orthographic preset looks: top down -Y, front from +Z, right from +X. */
+const presetLooks = {
+  top: { yaw: 0, pitch: -Math.PI / 2 },
+  front: { yaw: 0, pitch: 0 },
+  right: { yaw: Math.PI / 2, pitch: 0 },
+};
+
+/**
+ * The camera `preset` looks through, from `camera`. An orthographic preset looks along its axis at
+ * the same pivot, seeing about as much as `camera` does. The perspective preset keeps a perspective
+ * `camera`, or else goes back to `perspective`, the perspective camera left, or with none, looks
+ * at the pivot the default way.
+ */
+export function presetCamera(
+  camera: EditorCamera,
+  preset: Preset,
+  perspective?: EditorCamera,
+): EditorCamera {
+  const p = camera.projection;
+  if (preset === "perspective") {
+    return p.kind === "perspective"
+      ? camera
+      : (perspective ?? { ...defaultCamera, pivot: camera.pivot });
+  }
+  const height = p.kind === "perspective" ? metersPerPixel(camera, 1) : (p.height as number);
   return {
-    ...camera,
-    distance: camera.distance * factor,
-    projection: p.kind === "orthographic" ? { ...p, height: (p.height as number) * factor } : p,
+    pivot: camera.pivot,
+    ...presetLooks[preset],
+    // Far enough back that the scene around the pivot is in front of it.
+    distance: 500,
+    projection: { kind: "orthographic", height, near: 0.1, far: 1000 },
   };
 }
 

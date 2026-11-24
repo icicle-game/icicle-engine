@@ -21,7 +21,7 @@ import { CommandPalette } from "./command-palette.tsx";
 import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
-import { createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands, presetTitles } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap } from "./keymap.ts";
@@ -33,7 +33,13 @@ import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from 
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
 import { viewHidingOf } from "./view-hiding.ts";
-import { controlViewport, fitWindow, type GizmoAxes, showSelection } from "./viewport.ts";
+import {
+  controlViewport,
+  fitWindow,
+  type GizmoAxes,
+  showSelection,
+  viewModeTitles,
+} from "./viewport.ts";
 import { cellIndexes, cellWindow, viewportCells } from "./viewport-cells.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { shownError, viewportState } from "./viewport-state.ts";
@@ -113,6 +119,11 @@ const css = `
   border: 1px solid var(--focus-ring);
 }
 .icicle-editor .frames canvas { display: block; width: 100%; height: 100%; }
+.icicle-editor .frames .cell-label {
+  position: absolute; inset-inline-start: var(--space-8); top: var(--space-4); pointer-events: none;
+  font-size: 11px; color: var(--text-muted);
+}
+.icicle-editor .frames[data-split="1"] .cell-label { display: none; }
 /* Another App's canvas lies over the cells, which hide while it shows. */
 .icicle-editor .frames > canvas { position: absolute; inset: 0; }
 .icicle-editor .frames canvas[hidden] { display: none; }
@@ -344,18 +355,30 @@ export function startEditor(
         const canvas = cells.canvasOf(i);
         if (!canvas) return;
         const window = cellWindow(i);
-        // A new cell starts where the first one looks from.
+        // A new cell starts where the first one looks from, through its own preset.
         const carried = cells.controls[i]?.camera() ?? cells.controls[0]?.looking();
         const control = controlViewport(session, canvas, {
           window,
           axes: axes.get,
+          preset: () => cells.layout.get().presets[i] ?? "perspective",
           viewMode: () => cells.viewModes[i]?.get() ?? "lit",
           carried,
+          perspective: cells.controls[i]?.perspective(),
         });
         cells.controls[i] = control;
         fitWindow(session.client, canvas, window, report, control.resized);
       });
     }
+    createEffect(
+      () =>
+        cellIndexes.map((i) =>
+          m().viewport.cellLabel({
+            camera: presetTitles[cells.layout.get().presets[i] ?? "perspective"](m()),
+            mode: viewModeTitles[cells.viewModes[i]?.get() ?? "lit"](m()),
+          }),
+        ),
+      { effect: cells.label, error },
+    );
     // A Window renders only while its cell and the viewport panel show.
     createEffect(
       () => {

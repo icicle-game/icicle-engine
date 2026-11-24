@@ -2,6 +2,7 @@ import { fireEvent } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
+import { defaultViewportLayout } from "./layout.ts";
 import { state } from "./state.ts";
 import type { ViewportControl } from "./viewport.ts";
 import { viewportCells } from "./viewport-cells.ts";
@@ -46,14 +47,14 @@ test("the split shows its cells, one cell the focused one alone; Play shows the 
   cells.show("edit");
   expect(shown()).toEqual(["0"]);
   expect([edit.hidden, play.hidden]).toEqual([false, true]);
-  cells.layout.set({ split: 4, focused: 2 });
+  cells.layout.set({ ...defaultViewportLayout, split: 4, focused: 2 });
   cells.show("edit");
   expect(shown()).toEqual(["0", "1", "2*", "3"]);
   expect(cells.element.dataset.split).toBe("4");
-  cells.layout.set({ split: 2, focused: 1 });
+  cells.layout.set({ ...defaultViewportLayout, split: 2, focused: 1 });
   cells.show("edit");
   expect(shown()).toEqual(["0", "1*"]);
-  cells.layout.set({ split: 1, focused: 3 });
+  cells.layout.set({ ...defaultViewportLayout, split: 1, focused: 3 });
   cells.show("edit");
   expect(shown()).toEqual(["3"]);
 
@@ -69,7 +70,7 @@ test("the split shows its cells, one cell the focused one alone; Play shows the 
 
 test("a canvas made for a Window of the App shown shows at once, one of another App only when it shows", () => {
   const { cells } = setUp();
-  cells.layout.set({ split: 2, focused: 0 });
+  cells.layout.set({ ...defaultViewportLayout, split: 2, focused: 0 });
   cells.show("edit");
   expect(cells.canvas("edit", "viewport-2")?.hidden).toBe(false);
   expect(cells.canvas("play", "main")?.hidden).toBe(true);
@@ -77,12 +78,12 @@ test("a canvas made for a Window of the App shown shows at once, one of another 
 
 test("a press in a cell or the focus moving into it focuses the cell", () => {
   const { cells, cell, shown } = setUp();
-  cells.layout.set({ split: 4, focused: 0 });
+  cells.layout.set({ ...defaultViewportLayout, split: 4, focused: 0 });
   const canvas = cells.canvas("edit", "viewport-3") as HTMLCanvasElement;
   fireEvent.pointerDown(canvas, { button: 2 });
-  expect(cells.layout.get()).toEqual({ split: 4, focused: 2 });
+  expect(cells.layout.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 2 });
   fireEvent.focusIn(cell(3));
-  expect(cells.layout.get()).toEqual({ split: 4, focused: 3 });
+  expect(cells.layout.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
   cells.show("edit");
   expect(shown()).toEqual(["0", "1", "2", "3*"]);
 });
@@ -92,6 +93,7 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
   const control = (): ViewportControl => ({
     camera: () => undefined,
     looking: () => undefined,
+    perspective: () => undefined,
     focusSelection: vi.fn(async () => {}),
     resized: () => {},
   });

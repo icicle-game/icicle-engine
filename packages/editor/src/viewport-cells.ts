@@ -1,6 +1,6 @@
 /**
  * The viewport panel's cells, each a Viewport: one Window of the Edit App, with its own editor
- * camera and View Mode. The viewport commands act on the focused cell.
+ * camera, camera preset and View Mode. The viewport commands act on the focused cell.
  */
 import { defaultViewportLayout, shownCells, type ViewportLayout } from "./layout.ts";
 import { type State, state } from "./state.ts";
@@ -30,6 +30,8 @@ export interface ViewportCells {
    * the Edit App's in its cell, another App's `main` over the whole viewport; none for any other.
    */
   canvas(appId: string, window: string): HTMLCanvasElement | undefined;
+  /** Labels the cells, in cell order; the labels show while the viewport is split. */
+  label(texts: readonly string[]): void;
   /** The canvas in cell `i`, once its Window has one. */
   canvasOf(i: number): HTMLCanvasElement | undefined;
   /**
@@ -48,6 +50,9 @@ export function viewportCells(doc: Document): ViewportCells {
     cell.className = "cell";
     cell.dataset.cell = String(i);
     cell.dataset.window = cellWindow(i);
+    const label = doc.createElement("span");
+    label.className = "cell-label";
+    cell.append(label);
     element.append(cell);
     return cell;
   });
@@ -94,6 +99,11 @@ export function viewportCells(doc: Document): ViewportCells {
       return canvas;
     },
     canvasOf,
+    label(texts) {
+      cells.forEach((cell, i) => {
+        (cell.querySelector(".cell-label") as HTMLElement).textContent = texts[i] ?? "";
+      });
+    },
     show(shown) {
       shownApp = shown;
       const { split } = layout.get();

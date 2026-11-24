@@ -327,7 +327,7 @@ Panel 在 Dock 中的排列，按 Project 存在本机。
 _Avoid_: Workspace, Perspective
 
 **Viewport**:
-Editor 视口 Panel 里的一格，显示 Edit App 的一个 Window，有自己的编辑器相机和 View Mode；视口命令作用于焦点格。
+Editor 视口 Panel 里的一格，显示 Edit App 的一个 Window，有自己的编辑器相机、相机预设和 View Mode；视口命令作用于焦点格。
 _Avoid_: View, Window, Split, Pane
 
 **Editor Command**:

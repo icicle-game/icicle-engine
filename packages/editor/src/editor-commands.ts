@@ -1,4 +1,5 @@
 import type { AppSessions, Session } from "./app-sessions.ts";
+import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
@@ -88,7 +89,8 @@ export type CommandId =
   | (typeof commandIds)[number]
   | `view.showPanel.${PanelId}`
   | `view.mode.${ViewMode}`
-  | `view.split.${Split}`;
+  | `view.split.${Split}`
+  | `view.camera.${Preset}`;
 
 /** The Dock as commands work it. */
 export interface DockControl {
@@ -108,7 +110,7 @@ export interface CommandContext {
   readonly axes: State<GizmoAxes>;
   /** What the focused cell of the Edit App's viewport renders. */
   readonly viewMode: State<ViewMode>;
-  /** How many cells the viewport panel shows, and which has the focus. */
+  /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
   readonly viewportLayout: State<ViewportLayout>;
   /** Whether the viewport shows the statistics of the App it shows. */
   readonly stats: State<boolean>;
@@ -185,6 +187,19 @@ export const menus: readonly Menu[] = [
 
 /** The viewport header's Layout menu. */
 export const layoutMenu: readonly MenuItemId[] = splits.map(splitId);
+
+/** Each camera preset's title. */
+export const presetTitles: Readonly<Record<Preset, (msg: Messages) => string>> = {
+  perspective: (msg) => msg.commands.viewCameraPerspective,
+  top: (msg) => msg.commands.viewCameraTop,
+  front: (msg) => msg.commands.viewCameraFront,
+  right: (msg) => msg.commands.viewCameraRight,
+};
+
+const presetId = (preset: Preset): CommandId => `view.camera.${preset}`;
+
+/** The viewport header's Camera menu. */
+export const cameraMenu: readonly MenuItemId[] = presets.map(presetId);
 
 /** The viewport header's View Mode menu. */
 export const viewModeMenu: readonly MenuItemId[] = [
@@ -273,6 +288,33 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     radio: true,
     ...(mode === "normals" && { hint: (msg: Messages) => msg.viewport.viewModeNormalsHint }),
     run: () => viewMode.set(mode),
+  });
+  // The number pad's keys in Blender and Godot; the digits above the letters work alike.
+  const presetKeys: Readonly<Record<Preset, string>> = {
+    perspective: "5",
+    top: "7",
+    front: "1",
+    right: "3",
+  };
+  const focusedPreset = () => {
+    const { presets, focused } = viewportLayout.get();
+    return presets[focused];
+  };
+  const setPreset = (preset: Preset): EditorCommand => ({
+    id: presetId(preset),
+    title: presetTitles[preset],
+    keys: [presetKeys[preset]],
+    scope: ["viewport"],
+    // Only the Edit App has an editor camera.
+    enabled: () => apps.shown() === "edit",
+    disabledReason: editOnly,
+    checked: () => focusedPreset() === preset,
+    radio: true,
+    run: () => {
+      const layout = viewportLayout.get();
+      const presets = layout.presets.map((p, i) => (i === layout.focused ? preset : p));
+      viewportLayout.set({ ...layout, presets });
+    },
   });
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
@@ -410,6 +452,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     },
     ...viewModes.map(setViewMode),
     ...splits.map(setSplit),
+    ...presets.map(setPreset),
     {
       id: "view.toggleHidden",
       title: (msg) => {
