@@ -2,6 +2,7 @@ import {
   type Component,
   ComponentKind,
   type ComponentValue,
+  color,
   component,
   definePlugin,
   type Entity,
@@ -83,8 +84,7 @@ export const Camera: Component<{
     viewport: zeroReadsAs(vec4f, [0, 0, 1, 1]),
     /** `none` keeps what earlier Views drew, so the View overlays them. */
     clear: enumOf("color", "none"),
-    /** Premultiplied. */
-    clearColor: zeroReadsAs(vec4f, [0, 0, 0, 1]),
+    clearColor: color(zeroReadsAs(vec4f, [0, 0, 0, 1]), { premultiplied: true }),
     /** The render layers it sees, one bit each. */
     layers: zeroReadsAs(u32, 1),
     /** The registered id of the Render Path its View runs. */

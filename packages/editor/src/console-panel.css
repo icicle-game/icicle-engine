@@ -1,5 +1,5 @@
 /* Above the Editor's rule for every panel. */
-.icicle-editor .icicle-panel[data-panel="console"] {
+.dockview-theme-icicle .icicle-panel[data-panel="console"] {
   padding: 0;
   overflow: hidden;
 }

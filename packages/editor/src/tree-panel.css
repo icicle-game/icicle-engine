@@ -1,4 +1,4 @@
-.icicle-editor .icicle-panel[data-panel="tree"] {
+.dockview-theme-icicle .icicle-panel[data-panel="tree"] {
   padding: 0;
   overflow: hidden;
 }
@@ -23,7 +23,7 @@
   overflow: auto;
   padding: 0 var(--space-4) var(--space-8);
 }
-.icicle-editor .icicle-tree ul {
+.dockview-theme-icicle .icicle-tree ul {
   padding: 0;
 }
 .icicle-tree-row {

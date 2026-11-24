@@ -173,7 +173,30 @@ test("the viewport has no close button and no Close in its tab's menu; other pan
     return labels;
   };
   expect(menu("viewport")).toEqual(["Maximize", "Float"]);
-  expect(menu("inspector")).toEqual(["Close", "Maximize", "Float"]);
+  expect(menu("inspector")).toEqual(["Close", "Maximize", "Float", "Pop Out"]);
+});
+
+test("a group holding the viewport cannot pop out, by its tab's menu or by Pop Out; any other can", async () => {
+  const { dock, host } = await setUp();
+  const menu = (id: PanelId) => {
+    panel(dock, id).view.tab.element.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+    const labels = [...host.ownerDocument.querySelectorAll(".dv-context-menu-item")].map(
+      (item) => item.textContent,
+    );
+    host.ownerDocument.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    return labels;
+  };
+  panel(dock, "tree").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
+  flush();
+  expect(menu("tree")).not.toContain("Pop Out");
+  panel(dock, "tree").api.setActive();
+  expect(dock.canPopOut()).toBe(false);
+  panel(dock, "inspector").api.setActive();
+  expect(dock.canPopOut()).toBe(true);
+  expect(dock.popped()).toBe(false);
+  expect(menu("inspector")).toContain("Pop Out");
 });
 
 test("Float floats a panel at the size its group had, so its header's actions still fit beside its tab", async () => {

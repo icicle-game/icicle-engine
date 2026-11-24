@@ -2,6 +2,8 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { AssetKindKind, AssetSourceKind, asset, memoryAssetSource } from "./asset.ts";
 import {
+  array,
+  bounds,
   ComponentKind,
   component,
   entity,
@@ -32,12 +34,18 @@ const Target = component("game.Target", 1, { of: entity });
 const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
 const Label = component("game.Label", 1, { text: fixedString(8) });
 const Seen = component("game.Seen", 1, { n: u32 }, { derived: true });
+const Bouncy = component("game.Bouncy", 1, {
+  restitution: bounds(f32, { min: 0, max: 1 }),
+  friction: bounds(f32, { min: 0 }),
+  drag: bounds(f32, { max: 2 }),
+  weights: bounds(array(f32, 2), { min: 0, max: 1 }),
+});
 
 function connect() {
   const game = definePlugin({
     name: "game",
     build(app) {
-      for (const c of [Health, Mood, Target, Body, Label, Seen]) app.add(ComponentKind, c);
+      for (const c of [Health, Mood, Target, Body, Label, Seen, Bouncy]) app.add(ComponentKind, c);
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -593,6 +601,44 @@ test("a bad field fails with its path, and the field names, values or range that
     path: "components.game.Health.max",
     hint: "It is an integer from 0 to 4294967295.",
   });
+});
+
+test("a number outside its field's hard range fails at its path, through every write", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "game.Bouncy": { restitution: 1, friction: 7, drag: -3, weights: [0, 1] } },
+  });
+  const hash = await client.call("world.hash");
+  const fail = (bouncy: JsonValue) =>
+    client
+      .call("world.mutate_components", { entity, components: { "game.Bouncy": bouncy } })
+      .catch((e: IcicleError) => e);
+
+  expect(await fail({ restitution: 1.5 })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Bouncy.restitution",
+    message: 'Invalid params: "components.game.Bouncy.restitution" must be a number from 0 to 1.',
+    hint: "It is a number from 0 to 1.",
+  });
+  expect(await fail({ friction: -0.5 })).toMatchObject({
+    path: "components.game.Bouncy.friction",
+    hint: "It is a number of at least 0.",
+  });
+  expect(await fail({ drag: 2.5 })).toMatchObject({
+    path: "components.game.Bouncy.drag",
+    hint: "It is a number of at most 2.",
+  });
+  expect(await fail({ weights: { 1: 2 } })).toMatchObject({
+    path: "components.game.Bouncy.weights[1]",
+  });
+  expect(
+    await client
+      .call("world.apply", {
+        ops: [{ op: "insert", entity, components: { "game.Bouncy": { restitution: -1 } } }],
+      })
+      .catch((e: IcicleError) => e),
+  ).toMatchObject({ path: "ops[0].components.game.Bouncy.restitution" });
+  expect(await client.call("world.hash")).toEqual(hash);
 });
 
 test("a fixed-length string field reads and writes as its text; one longer than its bytes fails at its path", async () => {

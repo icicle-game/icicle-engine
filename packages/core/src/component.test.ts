@@ -1,8 +1,11 @@
 import { expect, expectTypeOf, test } from "vitest";
 import {
+  animatable,
   array,
+  bounds,
   ComponentKind,
   type ComponentValue,
+  color,
   component,
   type Entity,
   entity,
@@ -15,10 +18,12 @@ import {
   mat3x4f,
   mat4x3f,
   objectComponent,
+  slider,
   tag,
   u32,
   vec2f,
   vec3f,
+  vec4f,
   zeroReadsAs,
 } from "./component.ts";
 import { AppBuildError, createRegistryBuilder } from "./registry.ts";
@@ -179,6 +184,63 @@ test("a field with a default reads all-zero words as that default and keeps ever
   size.write(words, 2, [0.5, 0.5]);
   expect([...words.u32]).toEqual([0, 0, 0, 0]);
   expect(size.json).toEqual({ ...vec2f.json, default: [0.5, 0.5] });
+});
+
+test("bounds and slider mark a scalar's JSON Schema, and each item's of a vector or fixed-length array", () => {
+  expect(bounds(f32, { min: 0, max: 1 }).json).toEqual({ type: "number", minimum: 0, maximum: 1 });
+  expect(bounds(f32, { min: 0 }).json).toEqual({ type: "number", minimum: 0 });
+  expect(slider(f32, { min: 0, max: 1, step: 0.5 }).json).toEqual({
+    type: "number",
+    "x-icicle": { slider: { min: 0, max: 1, step: 0.5 } },
+  });
+
+  const weights = animatable(slider(bounds(array(f32, 4), { min: 0, max: 1 }), { min: 0, max: 1 }));
+  expect(weights.json).toEqual({
+    type: "array",
+    items: { type: "number", minimum: 0, maximum: 1, "x-icicle": { slider: { min: 0, max: 1 } } },
+    minItems: 4,
+    maxItems: 4,
+    "x-icicle": { animatable: true },
+  });
+  expect(weights.of?.json).toEqual(weights.json.items);
+
+  const extents = bounds(zeroReadsAs(vec3f, [0.5, 0.5, 0.5]), { min: 0 });
+  expect(extents.json).toMatchObject({ default: [0.5, 0.5, 0.5], items: { minimum: 0 } });
+  expect(extents.json).not.toHaveProperty("minimum");
+  // The hints change no storage: all-zero words still read as the default.
+  expect(
+    extents.read({ f32: new Float32Array(4), u32: new Uint32Array(4), i32: new Int32Array(4) }, 0),
+  ).toEqual([0.5, 0.5, 0.5]);
+});
+
+test("Field Hints nest with zeroReadsAs and animatable in any order without losing x-icicle keys", () => {
+  const friction = animatable(
+    bounds(slider(zeroReadsAs(f32, 0.2), { min: 0, max: 1 }), { min: 0 }),
+  );
+  expect(friction.json).toEqual({
+    type: "number",
+    default: 0.2,
+    minimum: 0,
+    "x-icicle": { slider: { min: 0, max: 1 }, animatable: true },
+  });
+  const tint = color(animatable(zeroReadsAs(vec4f, [1, 1, 1, 1])), { premultiplied: true });
+  expect(tint.json["x-icicle"]).toEqual({
+    animatable: true,
+    color: { space: "linear", premultiplied: true },
+  });
+  expect(tint.animatable).toBe("value");
+});
+
+test("color marks an RGB or RGBA field, linear and straight unless told otherwise; anything else is a RangeError", () => {
+  expect(color(vec3f).json["x-icicle"]).toEqual({
+    color: { space: "linear", premultiplied: false },
+  });
+  expect(color(vec4f, { space: "srgb" }).json["x-icicle"]).toEqual({
+    color: { space: "srgb", premultiplied: false },
+  });
+  expect(() => color(f32)).toThrow(RangeError);
+  expect(() => color(vec2f)).toThrow(RangeError);
+  expect(() => color(array(u32, 3))).toThrow(RangeError);
 });
 
 test("a fixed-length string holds up to its byte count of UTF-8, zero-padded, and says so in its JSON Schema", () => {
