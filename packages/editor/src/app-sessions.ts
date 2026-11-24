@@ -4,16 +4,39 @@ import {
   type HostApp,
   type InspectionClient,
   type InspectionMethods,
+  type JsonObject,
   type Send,
 } from "@icicle-engine/core/protocol-client";
-import { computed, type ReadonlySignal, signal } from "@preact/signals";
-import { assetBrowser } from "./asset-browser.ts";
-import { entityTree } from "./entity-tree.ts";
-import { inspector } from "./inspector.ts";
-import type { Session } from "./panels.tsx";
-import { clearPosePreview, posePreview } from "./pose-preview.ts";
-import { recoveryPath, sceneFile } from "./scene-file.ts";
-import { undoStack } from "./undo-stack.ts";
+import { type AssetBrowser, assetBrowser } from "./asset-browser.ts";
+import { type EntityTree, entityTree } from "./entity-tree.ts";
+import { type Inspector, inspector } from "./inspector.ts";
+import { clearPosePreview, type PosePreview, posePreview } from "./pose-preview.ts";
+import { recoveryPath, type SceneFile, sceneFile } from "./scene-file.ts";
+import { state } from "./state.ts";
+import { type UndoStack, undoStack } from "./undo-stack.ts";
+
+/** What the panels work with once the Edit App is open. */
+export interface Session {
+  readonly client: InspectionClient;
+  /** With params, delivers the initial cursor read too. Returns a function to unsubscribe. */
+  readonly subscribe: <M extends keyof InspectionMethods>(
+    method: M,
+    listener: (result: InspectionMethods[M]["result"]) => void,
+    params?: JsonObject,
+  ) => Promise<() => void>;
+  readonly tree: EntityTree;
+  readonly inspect: Inspector;
+  readonly assets: AssetBrowser;
+  /** `registry.schema` of each Component. */
+  readonly schemas: Readonly<Record<string, JsonObject>>;
+  /** Scene edits go through it so they can be undone. */
+  readonly undo: UndoStack;
+  readonly scene: SceneFile;
+  /** Only the Edit App's Session has one. */
+  readonly preview?: PosePreview | undefined;
+  /** Shows what went wrong with a call. */
+  readonly report: (error: Error) => void;
+}
 
 /**
  * Opens a client of the App `appId`, or of the Host alone without one, on the same endpoint
@@ -26,18 +49,18 @@ export type Connect = (
 
 export interface AppSessions {
   /** The Host's Apps, as `host.apps_changed` last listed them. */
-  readonly apps: ReadonlySignal<readonly HostApp[]>;
+  readonly apps: () => readonly HostApp[];
   /** The App the Editor shows: the Play App while there is one, else the Edit App. */
-  readonly shown: ReadonlySignal<string>;
+  readonly shown: () => string;
   /** The Session of the App shown, once it has loaded. */
-  readonly session: ReadonlySignal<Session | undefined>;
+  readonly session: () => Session | undefined;
   /** The Edit App's Session, once it has loaded. */
-  readonly edit: ReadonlySignal<Session | undefined>;
+  readonly edit: () => Session | undefined;
   /**
    * Whether the Edit App was rebuilt, or created again, on new Game code since the Play App was
    * created: the Play App runs the earlier code until it stops.
    */
-  readonly playOutdated: ReadonlySignal<boolean>;
+  readonly playOutdated: () => boolean;
   /**
    * Creates the Edit App on the Scene file `path`, the Project's start Scene by default; with
    * `recover`, on its recovery Scene where there is one. Resolves to whether it recovered.
@@ -92,9 +115,9 @@ async function whileAnswering(client: InspectionClient, done: Promise<void>): Pr
  * change to them comes from the Host's `host.apps_changed`, so what agents do shows too.
  */
 export function appSessions(connect: Connect, report: (error: Error) => void): AppSessions {
-  const apps = signal<readonly HostApp[]>([]);
-  const sessions = signal<ReadonlyMap<string, Session>>(new Map());
-  const shown = computed(() => (apps.value.some((a) => a.appId === "play") ? "play" : "edit"));
+  const apps = state<readonly HostApp[]>([]);
+  const sessions = state<ReadonlyMap<string, Session>>(new Map());
+  const shown = () => (apps.get().some((a) => a.appId === "play") ? "play" : "edit");
   /** Each App's build the Editor follows, by Instance Id, and who hears its subscriptions' results. */
   const feeds = new Map<
     string,
@@ -107,7 +130,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     recovered: false,
   };
   /** The Edit App's Instance Id when the Play App was created from it. */
-  const playedFrom = signal<string | undefined>(undefined);
+  const playedFrom = state<string | undefined>(undefined);
   /** The Instance Id of the Edit App told to stop rendering, while it is hidden. */
   let hidden: string | undefined;
 
@@ -140,13 +163,13 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
   }
 
   function follow(list: readonly HostApp[]): void {
-    apps.value = list;
+    apps.set(list);
     const edit = list.find((a) => a.appId === "edit")?.instance;
     const playing = list.some((a) => a.appId === "play");
-    if (!playing) playedFrom.value = undefined;
-    else if (edit !== undefined && playedFrom.value === undefined) {
-      playedFrom.value = edit;
-      sessions.value.get("edit")?.preview?.cancelPending();
+    if (!playing) playedFrom.set(undefined);
+    else if (edit !== undefined && playedFrom.get() === undefined) {
+      playedFrom.set(edit);
+      sessions.get().get("edit")?.preview?.cancelPending();
       clearPosePreview(clientOf("edit")).catch(report);
     }
     // The Edit App is hidden during Play; each new build of it renders until told otherwise.
@@ -157,10 +180,10 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     for (const appId of feeds.keys()) {
       if (!list.some((a) => a.appId === appId)) {
         feeds.delete(appId);
-        const next = new Map(sessions.value);
+        const next = new Map(sessions.get());
         next.get(appId)?.preview?.dispose();
         next.delete(appId);
-        sessions.value = next;
+        sessions.set(next);
       }
     }
     for (const app of list) {
@@ -188,10 +211,10 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
     };
     const tree = entityTree(client);
     const inspect = inspector(client);
-    const earlier = sessions.value.get(appId);
-    const edit = sessions.value.get("edit");
+    const earlier = sessions.get().get(appId);
+    const edit = sessions.get().get("edit");
     // The Selection, by Scene Id: from the App's earlier build, or from the Edit App into Play.
-    const selected = (earlier ?? edit)?.inspect.selected.value?.sceneId;
+    const selected = (earlier ?? edit)?.inspect.selected()?.sceneId;
     feeds.set(appId, feed);
     earlier?.preview?.dispose();
     // A Game stuck in a Step answers nothing; the Host still disposes its App at once.
@@ -221,25 +244,27 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
       // A Play App's own Undo stack goes with it; the Edit App's lasts through its rebuilds.
       const undo = earlier?.undo ?? undoStack(client);
       const assets = earlier?.assets ?? assetBrowser(client);
-      sessions.value = new Map(sessions.value).set(appId, {
-        client,
-        subscribe,
-        tree,
-        inspect,
-        assets,
-        schemas,
-        undo,
-        scene,
-        preview:
-          appId === "edit"
-            ? posePreview(
-                client,
-                (entity, receive) => subscribe("animation.preview_state", receive, { entity }),
-                instance,
-              )
-            : undefined,
-        report,
-      });
+      sessions.set(
+        new Map(sessions.get()).set(appId, {
+          client,
+          subscribe,
+          tree,
+          inspect,
+          assets,
+          schemas,
+          undo,
+          scene,
+          preview:
+            appId === "edit"
+              ? posePreview(
+                  client,
+                  (entity, receive) => subscribe("animation.preview_state", receive, { entity }),
+                  instance,
+                )
+              : undefined,
+          report,
+        }),
+      );
     } catch (e) {
       if (feeds.get(appId) === feed) report(e as Error);
     } finally {
@@ -248,15 +273,13 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
   }
 
   return {
-    apps,
+    apps: apps.get,
     shown,
-    session: computed(() => sessions.value.get(shown.value)),
-    edit: computed(() => sessions.value.get("edit")),
-    playOutdated: computed(
-      () =>
-        playedFrom.value !== undefined &&
-        apps.value.find((a) => a.appId === "edit")?.instance !== playedFrom.value,
-    ),
+    session: () => sessions.get().get(shown()),
+    edit: () => sessions.get().get("edit"),
+    playOutdated: () =>
+      playedFrom.get() !== undefined &&
+      apps.get().find((a) => a.appId === "edit")?.instance !== playedFrom.get(),
     async open({ path: reopen, recover = false } = {}) {
       const { startScene } = await host.call("host.project");
       const path = reopen ?? startScene;
@@ -281,7 +304,7 @@ export function appSessions(connect: Connect, report: (error: Error) => void): A
       await host.call("host.create_app", { appId: "play", mode: "play", scene: playScene });
     },
     async stop() {
-      const play = sessions.value.get("play");
+      const play = sessions.get().get("play");
       if (play) await whileAnswering(play.client, play.assets.close());
       await host.call("host.dispose_app", { appId: "play" });
     },

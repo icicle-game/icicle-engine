@@ -4,7 +4,7 @@ import {
   type InspectionMethods,
   type JsonObject,
 } from "@icicle-engine/core/protocol-client";
-import { type ReadonlySignal, signal } from "@preact/signals";
+import { state } from "./state.ts";
 
 export type AssetFile = InspectionMethods["asset.file"]["result"];
 export type AssetChange = InspectionMethods["asset.changes"]["result"]["events"][number];
@@ -36,15 +36,15 @@ export function folderTree(paths: readonly string[]): Folder {
 
 export interface AssetBrowser {
   /** The Asset Paths of the source files, sorted; Import Settings files are left out. */
-  readonly paths: ReadonlySignal<readonly string[]>;
+  readonly paths: () => readonly string[];
   /** The selected source file. */
-  readonly selected: ReadonlySignal<string | undefined>;
+  readonly selected: () => string | undefined;
   /** The Importer that claims the selected file, if one does. */
-  readonly importer: ReadonlySignal<ImporterInfo | undefined>;
+  readonly importer: () => ImporterInfo | undefined;
   /** The selected file's import: its Import Settings, and its Assets with their states. */
-  readonly file: ReadonlySignal<AssetFile | undefined>;
+  readonly file: () => AssetFile | undefined;
   /** Each file's Thumbnail as a PNG data URL: that of its first Asset with one, as render.thumbnail draws it. */
-  readonly thumbnails: ReadonlySignal<ReadonlyMap<string, string>>;
+  readonly thumbnails: () => ReadonlyMap<string, string>;
   /** Lists the files and the Importers again, and draws again the Thumbnails of the files in view. */
   load(): Promise<void>;
   /**
@@ -82,11 +82,11 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
       return answer;
     },
   };
-  const paths = signal<readonly string[]>([]);
-  const selected = signal<string | undefined>(undefined);
-  const importer = signal<ImporterInfo | undefined>(undefined);
-  const file = signal<AssetFile | undefined>(undefined);
-  const thumbnails = signal<ReadonlyMap<string, string>>(new Map());
+  const paths = state<readonly string[]>([]);
+  const selected = state<string | undefined>(undefined);
+  const importer = state<ImporterInfo | undefined>(undefined);
+  const file = state<AssetFile | undefined>(undefined);
+  const thumbnails = state<ReadonlyMap<string, string>>(new Map());
   let importers: readonly ImporterInfo[] = [];
   /** The file each shown Thumbnail's Asset reference belongs to. */
   const shown = new Map<string, string>();
@@ -132,16 +132,16 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
   /** Reads the selected file's import, unless another file was selected meanwhile. */
   async function read(path: string): Promise<void> {
     const read = await client.call("asset.file", { path });
-    if (selected.value !== path) return;
-    file.value = read;
-    importer.value = importers.find((i) => `${i.id}@${i.version}` === read.importer);
+    if (selected.get() !== path) return;
+    file.set(read);
+    importer.set(importers.find((i) => `${i.id}@${i.version}` === read.importer));
   }
 
   const show = (path: string, url: string | undefined) => {
-    const next = new Map(thumbnails.value);
+    const next = new Map(thumbnails.get());
     if (url === undefined) next.delete(path);
     else next.set(path, url);
-    thumbnails.value = next;
+    thumbnails.set(next);
   };
 
   /** The Asset Kinds a Thumbnailer draws, as the Registry Report lists them. */
@@ -257,11 +257,11 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
   }
 
   return {
-    paths,
-    selected,
-    importer,
-    file,
-    thumbnails,
+    paths: paths.get,
+    selected: selected.get,
+    importer: importer.get,
+    file: file.get,
+    thumbnails: thumbnails.get,
     async load() {
       const [listed, claimants, registry, info] = await Promise.all([
         client.call("asset.list", {}),
@@ -284,7 +284,7 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
           .filter((e) => e.kind === "icicle.thumbnailer" && e.enabled)
           .map((e) => e.id),
       );
-      paths.value = listed.paths.filter((p) => !p.endsWith(".import.json"));
+      paths.set(listed.paths.filter((p) => !p.endsWith(".import.json")));
       for (const path of visible) void later(path, true, () => drawFile(path));
     },
     view(path, inView) {
@@ -297,18 +297,18 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
       return later(path, inView, () => (inView ? drawFile(path) : leave(path)));
     },
     async select(path) {
-      selected.value = path;
-      importer.value = undefined;
-      file.value = undefined;
+      selected.set(path);
+      importer.set(undefined);
+      file.set(undefined);
       if (path !== undefined) await read(path);
     },
     async configure(patch) {
-      const path = selected.value;
-      if (path === undefined || importer.value === undefined) return;
+      const path = selected.get();
+      if (path === undefined || importer.get() === undefined) return;
       // One change at a time, so each reads the import of the one before.
       await queued(async () => {
         await client.call("asset.configure", { path, patch });
-        const requested = (file.value?.assets ?? []).filter(
+        const requested = (file.get()?.assets ?? []).filter(
           (a) => a.state !== undefined && a.state !== "released",
         );
         await Promise.all(
@@ -337,7 +337,7 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
           show(path, undefined);
         }
       }
-      const selectedFile = file.value;
+      const selectedFile = file.get();
       if (!selectedFile) return;
       const states = new Map(
         events.map((e) => [
@@ -346,13 +346,13 @@ export function assetBrowser(inspected: InspectionClient): AssetBrowser {
         ]),
       );
       if (!selectedFile.assets.some((a) => states.has(`${a.kind}:${a.path}`))) return;
-      file.value = {
+      file.set({
         ...selectedFile,
         assets: selectedFile.assets.map((a) => {
           const state = states.get(`${a.kind}:${a.path}`);
           return state === undefined ? a : { ...a, state };
         }),
-      };
+      });
     },
     async close() {
       closed = true;

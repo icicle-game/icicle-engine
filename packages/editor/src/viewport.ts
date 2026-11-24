@@ -1,5 +1,6 @@
 import type { EntityRef } from "@icicle-engine/core/protocol-client";
-import { effect, type ReadonlySignal } from "@preact/signals";
+import { effect } from "@preact/signals";
+import type { Session } from "./app-sessions.ts";
 import {
   cameraFromView,
   type EditorCamera,
@@ -19,7 +20,6 @@ import {
   parentDelta,
   translateGizmo,
 } from "./gizmo.ts";
-import type { Session } from "./panels.tsx";
 
 type View = ViewInfo & { readonly target: "window" | "image"; readonly override: boolean };
 
@@ -41,7 +41,7 @@ const turn = 0.01;
 export function controlViewport(
   session: Session,
   canvas: HTMLCanvasElement,
-  axes: ReadonlySignal<GizmoAxes>,
+  axes: () => GizmoAxes,
   carried?: EditorCamera,
 ): () => EditorCamera | undefined {
   const { client, inspect, undo, report } = session;
@@ -52,15 +52,15 @@ export function controlViewport(
   let size = [canvas.width, canvas.height];
 
   const selectedRef = (): EntityRef | undefined => {
-    const s = inspect.selected.value;
+    const s = inspect.selected();
     return s && (s.sceneId ?? s.entity);
   };
   const translation = () =>
-    (inspect.components.value["icicle.Transform"] as { translation: number[] } | undefined)
+    (inspect.components()["icicle.Transform"] as { translation: number[] } | undefined)
       ?.translation;
   /** The Gizmo on the Selection, if it has a Transform: at its world position. */
   const gizmo = (): Gizmo | undefined => {
-    const global = inspect.components.value["icicle.GlobalTransform"] as
+    const global = inspect.components()["icicle.GlobalTransform"] as
       | { matrix: number[] }
       | undefined;
     const m = global?.matrix;
@@ -71,13 +71,13 @@ export function controlViewport(
       translateGizmo(
         view,
         [m[3], m[7], m[11]] as number[],
-        axes.value === "local" ? localAxes(m) : undefined,
+        axes() === "local" ? localAxes(m) : undefined,
       )
     );
   };
   /** The GlobalTransform matrix of the Selection's parent, or none for a root. */
   const parentMatrix = async (): Promise<number[] | undefined> => {
-    const parent = (inspect.components.value["icicle.ChildOf"] as { parent: number } | undefined)
+    const parent = (inspect.components()["icicle.ChildOf"] as { parent: number } | undefined)
       ?.parent;
     if (parent === undefined) return undefined;
     const { components } = await client.call("world.get_components", { entity: parent });
@@ -134,12 +134,12 @@ export function controlViewport(
 
   if (camera) sendCamera();
   effect(() => {
-    const s = inspect.selected.value;
+    const s = inspect.selected();
     client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
   });
   effect(() => {
-    void inspect.components.value;
-    void axes.value;
+    void inspect.components();
+    void axes();
     drawGizmo();
   });
   let resizing: ReturnType<typeof setTimeout> | undefined;

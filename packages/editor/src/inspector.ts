@@ -6,13 +6,13 @@ import {
   IcicleError,
   type InspectionClient,
 } from "@icicle-engine/core/protocol-client";
-import { type ReadonlySignal, signal } from "@preact/signals";
+import { state } from "./state.ts";
 
 export interface Inspector {
   /** The Selection: one Entity, or none. */
-  readonly selected: ReadonlySignal<EntityInfo | undefined>;
+  readonly selected: () => EntityInfo | undefined;
   /** Every Component of the selected Entity, with its values. */
-  readonly components: ReadonlySignal<ComponentValues>;
+  readonly components: () => ComponentValues;
   select(entity: EntityRef | undefined): Promise<void>;
   /** Rereads the selected Entity when a read of the Change Feed touches it. */
   apply(changes: Changes): Promise<void>;
@@ -26,8 +26,8 @@ const gone = (e: unknown): undefined => {
 
 /** The selected Entity of the World `client` inspects, kept in sync by the Change Feed reads it is given. */
 export function inspector(client: InspectionClient): Inspector {
-  const selected = signal<EntityInfo | undefined>(undefined);
-  const components = signal<ComponentValues>({});
+  const selected = state<EntityInfo | undefined>(undefined);
+  const components = state<ComponentValues>({});
   /** The last select asked for, by number and Entity; only its read is shown. */
   let asked = 0;
   let wanted: EntityRef | undefined;
@@ -44,20 +44,20 @@ export function inspector(client: InspectionClient): Inspector {
     shown = mine;
     const { components: values = {}, ...info } = read ?? {};
     const next = read && (info as EntityInfo);
-    const was = selected.value;
+    const was = selected.get();
     // A reread of the same Entity keeps the Selection, so what follows it is not sent again.
-    if (next?.entity !== was?.entity || next?.sceneId !== was?.sceneId) selected.value = next;
-    components.value = values;
+    if (next?.entity !== was?.entity || next?.sceneId !== was?.sceneId) selected.set(next);
+    components.set(values);
   }
 
   return {
-    selected,
-    components,
+    selected: selected.get,
+    components: components.get,
     select,
     async apply({ structural, changed }) {
       // The Selection is changing: read the Entity it changes to afresh instead.
       if (shown !== asked) return select(wanted);
-      const { entity, sceneId } = selected.value ?? {};
+      const { entity, sceneId } = selected.get() ?? {};
       if (entity === undefined) return;
       // The Selection follows its Scene Id to an Entity spawned again under it, as a Scene
       // Instance's subtree is on a reload.

@@ -59,12 +59,12 @@ test("loading reads every Entity, page by page, with its Scene Id and parent", a
   const tree = entityTree(createInspectionClient(serveInspection(app)));
   await tree.load();
 
-  expect(tree.entities.value.size).toBe(152);
-  expect(tree.entities.value.get(crate as number)).toEqual({
+  expect(tree.entities().size).toBe(152);
+  expect(tree.entities().get(crate as number)).toEqual({
     entity: crate,
     sceneId: "level/crate",
   });
-  expect(tree.entities.value.get(lid as number)).toEqual({ entity: lid, parent: crate });
+  expect(tree.entities().get(lid as number)).toEqual({ entity: lid, parent: crate });
 });
 
 test("the tree follows another client's spawns, reparents and despawns through the Change Feed", async () => {
@@ -87,9 +87,9 @@ test("the tree follows another client's spawns, reparents and despawns through t
     components: { "icicle.Transform": {} },
   });
   // A spawn is in the tree as soon as its notification is, before the Editor asks about it.
-  expect(tree.entities.value.get(child.entity)).toEqual({ entity: child.entity });
+  expect(tree.entities().get(child.entity)).toEqual({ entity: child.entity });
   await settled();
-  expect(tree.entities.value.get(parent.entity)).toEqual({
+  expect(tree.entities().get(parent.entity)).toEqual({
     entity: parent.entity,
     sceneId: "parent",
   });
@@ -99,12 +99,39 @@ test("the tree follows another client's spawns, reparents and despawns through t
     components: { "icicle.ChildOf": { parent: "parent" } },
   });
   await settled();
-  expect(tree.entities.value.get(child.entity)).toEqual({
+  expect(tree.entities().get(child.entity)).toEqual({
     entity: child.entity,
     parent: parent.entity,
   });
 
   await agent.call("world.despawn_entity", { entity: "parent" });
   await settled();
-  expect([...tree.entities.value.keys()]).toEqual([]);
+  expect([...tree.entities().keys()]).toEqual([]);
+});
+
+test("reads of several Entities that land together all show in the tree", async () => {
+  const { app, agent } = await start();
+  const tree = entityTree(createInspectionClient(serveInspection(app)));
+  await tree.load();
+  const { results } = await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "a" },
+      { op: "spawn", components: {}, sceneId: "b" },
+    ],
+  });
+  const [a, b] = results.map((r) => r?.entity as number) as [number, number];
+
+  await tree.apply({
+    cursor: "",
+    structural: [
+      { kind: "spawn", entity: a, components: [], sceneId: "a" },
+      { kind: "spawn", entity: b, components: [], sceneId: "b" },
+    ],
+    changed: [],
+  });
+
+  expect([...tree.entities().values()]).toEqual([
+    { entity: a, sceneId: "a" },
+    { entity: b, sceneId: "b" },
+  ]);
 });

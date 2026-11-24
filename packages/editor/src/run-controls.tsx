@@ -9,7 +9,7 @@ export function RunControls({
   apps: AppSessions;
   report: (error: Error) => void;
 }): JSX.Element {
-  const play = apps.apps.value.find((a) => a.appId === "play");
+  const play = apps.apps().find((a) => a.appId === "play");
   const act = (action: () => Promise<void>) => () => action().catch(report);
   return (
     <>

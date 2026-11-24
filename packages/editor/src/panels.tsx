@@ -1,43 +1,12 @@
-import type {
-  EntityRef,
-  InspectionClient,
-  InspectionMethods,
-  JsonObject,
-  JsonValue,
-} from "@icicle-engine/core/protocol-client";
+import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { type AssetBrowser, assetPathType } from "./asset-browser.ts";
+import type { Session } from "./app-sessions.ts";
+import { assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
-import { type EntityTree, entityName, type TreeEntity } from "./entity-tree.ts";
+import { entityName, type TreeEntity } from "./entity-tree.ts";
 import { blank, type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
-import type { Inspector } from "./inspector.ts";
 import type { PosePreview } from "./pose-preview.ts";
-import type { SceneFile } from "./scene-file.ts";
-import type { UndoStack } from "./undo-stack.ts";
-
-/** What the panels work with once the Edit App is open. */
-export interface Session {
-  readonly client: InspectionClient;
-  /** With params, delivers the initial cursor read too. Returns a function to unsubscribe. */
-  readonly subscribe: <M extends keyof InspectionMethods>(
-    method: M,
-    listener: (result: InspectionMethods[M]["result"]) => void,
-    params?: JsonObject,
-  ) => Promise<() => void>;
-  readonly tree: EntityTree;
-  readonly inspect: Inspector;
-  readonly assets: AssetBrowser;
-  /** `registry.schema` of each Component. */
-  readonly schemas: Readonly<Record<string, JsonObject>>;
-  /** Scene edits go through it so they can be undone. */
-  readonly undo: UndoStack;
-  readonly scene: SceneFile;
-  /** Only the Edit App's Session has one. */
-  readonly preview?: PosePreview | undefined;
-  /** Shows what went wrong with a call. */
-  readonly report: (error: Error) => void;
-}
 
 /** Entities are named by Scene Id where they have one. */
 const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
@@ -45,7 +14,7 @@ const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityR
 
 export function TreePanel({ session }: { session: Session }): JSX.Element {
   const { undo, tree, inspect, report } = session;
-  const entities = tree.entities.value;
+  const entities = tree.entities();
   const children = new Map<number | undefined, TreeEntity[]>();
   for (const e of entities.values()) {
     const parent = e.parent !== undefined && entities.has(e.parent) ? e.parent : undefined;
@@ -53,7 +22,7 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
     siblings.push(e);
     children.set(parent, siblings);
   }
-  const selected = inspect.selected.value;
+  const selected = inspect.selected();
 
   const spawn = async () => {
     const sceneId = tree.freshSceneId("icicle.Transform");
@@ -125,9 +94,9 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
 
 export function InspectorPanel({ session }: { session: Session }): JSX.Element {
   const { undo, tree, inspect, schemas, preview, report } = session;
-  const entities = tree.entities.value;
-  const selected = inspect.selected.value;
-  const values = inspect.components.value;
+  const entities = tree.entities();
+  const selected = inspect.selected();
+  const values = inspect.components();
   const addable = Object.entries(schemas).filter(
     ([name, s]) => !(name in values) && !meta(s).derived && !meta(s).object,
   );
@@ -217,11 +186,11 @@ function PosePreviewPanel({
   preview: PosePreview;
   report: (error: Error) => void;
 }): JSX.Element {
-  const clips = preview.clips.value;
-  const clip = preview.clip.value;
-  const duration = preview.duration.value;
-  const time = preview.time.value;
-  const sliderTime = preview.sliderTime.value ?? 0;
+  const clips = preview.clips();
+  const clip = preview.clip();
+  const duration = preview.duration();
+  const time = preview.time();
+  const sliderTime = preview.sliderTime() ?? 0;
   const slider = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     const input = slider.current;
@@ -237,7 +206,7 @@ function PosePreviewPanel({
         <button
           type="button"
           aria-label="Clear Pose Preview"
-          disabled={!preview.supported.value}
+          disabled={!preview.supported()}
           onClick={() => preview.clear().catch(report)}
         >
           ×
@@ -247,7 +216,7 @@ function PosePreviewPanel({
         <span>clip</span>
         <select
           aria-label="Animation Clip"
-          disabled={!preview.supported.value || clips.length === 0}
+          disabled={!preview.supported() || clips.length === 0}
           value={clip ?? ""}
           onChange={({ currentTarget: { value } }) =>
             (value === "" ? preview.clear() : preview.pick(value)).catch(report)
@@ -271,7 +240,7 @@ function PosePreviewPanel({
           step="any"
           ref={slider}
           defaultValue="0"
-          disabled={!preview.ready.value || duration === undefined}
+          disabled={!preview.ready() || duration === undefined}
           aria-valuetext={time === undefined ? undefined : `${time.toFixed(2)} seconds`}
           onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
         />
@@ -281,7 +250,7 @@ function PosePreviewPanel({
           {time.toFixed(2)} s / {duration.toFixed(2)} s
         </output>
       )}
-      {preview.status.value && <p role="status">{preview.status.value}</p>}
+      {preview.status() && <p role="status">{preview.status()}</p>}
     </fieldset>
   );
 }

@@ -43,20 +43,20 @@ async function setup() {
 test("the Scene is unsaved after a change, and saved again once saved or changed back", async () => {
   const { client, files, moveTo } = await setup();
   const scene = await sceneFile(client, "assets/main.scene.json");
-  expect(scene.unsaved.value).toBe(false);
+  expect(scene.unsaved()).toBe(false);
 
   await moveTo(3);
   await scene.changed();
-  expect(scene.unsaved.value).toBe(true);
+  expect(scene.unsaved()).toBe(true);
   await moveTo(0);
   await scene.changed();
-  expect(scene.unsaved.value).toBe(false);
+  expect(scene.unsaved()).toBe(false);
 
   await moveTo(3);
   await scene.changed();
   files.clear();
   await scene.save();
-  expect(scene.unsaved.value).toBe(false);
+  expect(scene.unsaved()).toBe(false);
   expect(files.has("assets/main.scene.json")).toBe(true);
 });
 
@@ -68,15 +68,15 @@ test("a new Scene is empty and has no file until saved as one; opening a file re
   const scene = await sceneFile(client, "assets/main.scene.json");
 
   await scene.create();
-  expect(scene.path.value).toBeUndefined();
+  expect(scene.path()).toBeUndefined();
   expect((await client.call("world.query", { with: [] })).total).toBe(0);
   await expect(scene.save()).rejects.toThrow();
   await scene.save("assets/new.scene.json");
-  expect(scene.path.value).toBe("assets/new.scene.json");
+  expect(scene.path()).toBe("assets/new.scene.json");
 
   await scene.open("assets/other.scene.json");
-  expect(scene.path.value).toBe("assets/other.scene.json");
-  expect(scene.unsaved.value).toBe(false);
+  expect(scene.path()).toBe("assets/other.scene.json");
+  expect(scene.unsaved()).toBe(false);
   expect(await hash()).toBe(other);
 });
 
@@ -89,8 +89,8 @@ test("a change saves the Scene's recovery Scene once changes pause; a World reco
   await vi.waitFor(() => expect(files.has(recoveryPath("assets/main.scene.json"))).toBe(true));
 
   const recovered = await sceneFile(client, "assets/main.scene.json", { recovered: true });
-  expect(recovered.unsaved.value).toBe(true);
-  expect(recovered.path.value).toBe("assets/main.scene.json");
+  expect(recovered.unsaved()).toBe(true);
+  expect(recovered.path()).toBe("assets/main.scene.json");
   expect(recoveryPath(undefined)).toBe(".icicle/editor/recovery/untitled.scene.json");
 });
 

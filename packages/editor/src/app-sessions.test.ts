@@ -23,9 +23,8 @@ import {
   targetId,
 } from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
-import { appSessions } from "./app-sessions.ts";
+import { appSessions, type Session } from "./app-sessions.ts";
 import { type LoggedCall, logCalls } from "./call-log.ts";
-import type { Session } from "./panels.tsx";
 
 /** Whether each App renders, as `render.set_enabled` last left it. */
 const rendering = new WeakMap<App, boolean>();
@@ -206,7 +205,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
 }
 
 const names = (sessions: ReturnType<typeof appSessions>) =>
-  [...(sessions.session.value?.tree.entities.value.values() ?? [])].map((e) => e.sceneId);
+  [...(sessions.session()?.tree.entities().values() ?? [])].map((e) => e.sceneId);
 
 test("opening creates the Edit App on the start Scene and shows its Session", async () => {
   const host = await fakeHost();
@@ -215,28 +214,28 @@ test("opening creates the Edit App on the start Scene and shows its Session", as
 
   expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
   await expect.poll(() => names(sessions)).toEqual(["crate"]);
-  expect(sessions.shown.value).toBe("edit");
+  expect(sessions.shown()).toBe("edit");
 });
 
 test("playing shows a Play App of the Edit World with the Selection carried over; stopping leaves the Edit World as it was", async () => {
   const host = await fakeHost();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
   await sessions.open();
-  await expect.poll(() => sessions.session.value).toBeDefined();
-  const edit = sessions.session.value;
+  await expect.poll(() => sessions.session()).toBeDefined();
+  const edit = sessions.session();
   await edit?.inspect.select("crate");
   const before = await host.agent("edit").call("world.hash");
 
   await sessions.play();
-  expect(sessions.shown.value).toBe("play");
-  await expect.poll(() => sessions.session.value?.inspect.selected.value?.sceneId).toBe("crate");
+  expect(sessions.shown()).toBe("play");
+  await expect.poll(() => sessions.session()?.inspect.selected()?.sceneId).toBe("crate");
   await host.agent("play").call("world.spawn_entity", { components: {}, sceneId: "bullet" });
   await expect.poll(() => names(sessions)).toContain("bullet");
 
   await sessions.stop();
   expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
-  expect(sessions.session.value).toBe(edit);
-  expect(edit?.inspect.selected.value?.sceneId).toBe("crate");
+  expect(sessions.session()).toBe(edit);
+  expect(edit?.inspect.selected()?.sceneId).toBe("crate");
   expect(await host.agent("edit").call("world.hash")).toEqual(before);
 });
 
@@ -244,18 +243,18 @@ test("after a rebuild the Session follows the new build: the Selection stays on 
   const host = await fakeHost();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
   await sessions.open();
-  await expect.poll(() => sessions.session.value).toBeDefined();
-  const first = sessions.session.value;
+  await expect.poll(() => sessions.session()).toBeDefined();
+  const first = sessions.session();
   await first?.inspect.select("crate");
 
   await host.agent().call("host.rebuild_app", { appId: "edit" });
-  await expect.poll(() => sessions.session.value).not.toBe(first);
-  expect(sessions.session.value?.inspect.selected.value?.sceneId).toBe("crate");
+  await expect.poll(() => sessions.session()).not.toBe(first);
+  expect(sessions.session()?.inspect.selected()?.sceneId).toBe("crate");
   await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
   await expect.poll(() => names(sessions)).toContain("lamp");
   // Panels subscribe the new build through its Session.
   const heard: unknown[] = [];
-  await sessions.session.value?.subscribe("world.changes", (changes) => heard.push(changes));
+  await sessions.session()?.subscribe("world.changes", (changes) => heard.push(changes));
   await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "post" });
   await expect.poll(() => heard.length).toBe(1);
 });
@@ -264,13 +263,38 @@ test("a change made to a rebuilt Edit App before the Editor follows it still lea
   const host = await fakeHost();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
   await sessions.open();
-  await expect.poll(() => sessions.session.value).toBeDefined();
-  const first = sessions.session.value;
+  await expect.poll(() => sessions.session()).toBeDefined();
+  const first = sessions.session();
 
   await host.agent().call("host.rebuild_app", { appId: "edit" });
   await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
-  await expect.poll(() => sessions.session.value).not.toBe(first);
-  expect(first?.scene.unsaved.value).toBe(true);
+  await expect.poll(() => sessions.session()).not.toBe(first);
+  expect(first?.scene.unsaved()).toBe(true);
+});
+
+test("two Apps whose Sessions finish loading together both get their Session", async () => {
+  const host = await fakeHost();
+  // Each App's first read of its World waits until both Apps have asked for theirs.
+  const both = Promise.withResolvers<void>();
+  const asking = new Set<string>();
+  const connect: typeof host.connect = (appId, options) => {
+    const send = host.connect(appId, options);
+    return async (message) => {
+      const answer = await send(message);
+      if (appId !== undefined && JSON.parse(message).method === "world.query") {
+        asking.add(appId);
+        if (asking.size === 2) both.resolve();
+        await both.promise;
+      }
+      return answer;
+    };
+  };
+  const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await host.agent().call("host.create_app", { appId: "play", mode: "play" });
+
+  await expect.poll(() => sessions.edit() && sessions.session()).toBeDefined();
+  expect(sessions.session()).not.toBe(sessions.edit());
 });
 
 test("when the Play App answers nothing for 2 s the Editor says so, and Stop still disposes it", async () => {
@@ -290,7 +314,7 @@ test("when the Play App answers nothing for 2 s the Editor says so, and Stop sti
     vi.useRealTimers();
   }
   await sessions.stop();
-  expect(sessions.shown.value).toBe("edit");
+  expect(sessions.shown()).toBe("edit");
   expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
 });
 
@@ -300,8 +324,8 @@ test("Stop lets the Play App answer the calls its asset browser made before disp
   const sessions = appSessions(logCalls(host.connect, calls), (e) => expect.unreachable(e.message));
   await sessions.open();
   await sessions.play();
-  await expect.poll(() => sessions.session.value).toBeDefined();
-  const play = sessions.session.value as Session;
+  await expect.poll(() => sessions.session()).toBeDefined();
+  const play = sessions.session() as Session;
   const release = host.hold("asset.list");
   const loading = play.assets.load();
   const stopping = sessions.stop();
@@ -322,9 +346,9 @@ test("Stop disposes a Play App that gets stuck while its asset browser waits for
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
   await sessions.open();
   await sessions.play();
-  await expect.poll(() => sessions.session.value).toBeDefined();
+  await expect.poll(() => sessions.session()).toBeDefined();
   host.stick("play");
-  void (sessions.session.value as Session).assets.load().catch(() => undefined);
+  void (sessions.session() as Session).assets.load().catch(() => undefined);
   const apps = async () => (await host.agent().call("host.apps")).map((a) => a.appId);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
@@ -346,7 +370,7 @@ test("Stop disposes a stuck Play App at once, asking it nothing, when its asset 
   const sessions = appSessions(logCalls(host.connect, calls), (e) => expect.unreachable(e.message));
   await sessions.open();
   await sessions.play();
-  await expect.poll(() => sessions.session.value).toBeDefined();
+  await expect.poll(() => sessions.session()).toBeDefined();
   host.stick("play");
   const before = calls.length;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -366,27 +390,27 @@ test("when the Edit App is rebuilt during Play, the Play App runs on and is mark
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
   await sessions.open();
   await sessions.play();
-  expect(sessions.playOutdated.value).toBe(false);
+  expect(sessions.playOutdated()).toBe(false);
 
   await host.agent().call("host.rebuild_app", { appId: "edit" });
-  expect(sessions.playOutdated.value).toBe(true);
+  expect(sessions.playOutdated()).toBe(true);
   await sessions.stop();
-  expect(sessions.playOutdated.value).toBe(false);
+  expect(sessions.playOutdated()).toBe(false);
   await sessions.play();
-  expect(sessions.playOutdated.value).toBe(false);
+  expect(sessions.playOutdated()).toBe(false);
 });
 
 test("when a rebuild fails, the Session stays on the old build and the App's lastError says why", async () => {
   const host = await fakeHost();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
   await sessions.open();
-  await expect.poll(() => sessions.session.value).toBeDefined();
-  const first = sessions.session.value;
+  await expect.poll(() => sessions.session()).toBeDefined();
+  const first = sessions.session();
 
   host.breakGame(true);
   await expect(host.agent().call("host.rebuild_app", { appId: "edit" })).rejects.toThrow();
-  expect(sessions.apps.value[0]?.lastError).toBe("broken build");
-  expect(sessions.session.value).toBe(first);
+  expect(sessions.apps()[0]?.lastError).toBe("broken build");
+  expect(sessions.session()).toBe(first);
   await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
   await expect.poll(() => names(sessions)).toContain("lamp");
 });
@@ -417,7 +441,7 @@ test("an Edit App disposed and created again under its appId during Play is a ne
   await host.agent().call("host.dispose_app", { appId: "edit" });
   await host.agent().call("host.create_app", { appId: "edit", mode: "edit" });
   await expect.poll(() => host.renders("edit")).toBe(false);
-  expect(sessions.playOutdated.value).toBe(true);
+  expect(sessions.playOutdated()).toBe(true);
 });
 
 /** An Animation Clip and its rig, served to Apps built by the Host. */
@@ -481,7 +505,7 @@ test("entering Play clears the Edit App's preview while its Editor Session is at
   const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
   try {
     await sessions.open();
-    expect(sessions.edit.value).toBeUndefined();
+    expect(sessions.edit()).toBeUndefined();
     const agent = host.agent("edit");
     const { entity } = await agent.call("world.spawn_entity", {
       components: { "icicle.SceneInstance": { scene } },
@@ -493,7 +517,7 @@ test("entering Play clears the Edit App's preview while its Editor Session is at
     expect((await agent.call("animation.preview_state")).updates[0]?.preview).toBeNull();
   } finally {
     schema.resolve();
-    await expect.poll(() => sessions.edit.value).toBeDefined();
+    await expect.poll(() => sessions.edit()).toBeDefined();
   }
 });
 
@@ -514,7 +538,7 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
     });
   const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
   await sessions.open();
-  await expect.poll(() => sessions.edit.value).toBeDefined();
+  await expect.poll(() => sessions.edit()).toBeDefined();
   const agent = host.agent("edit");
   const { entity } = await agent.call("world.spawn_entity", {
     sceneId: "dancer",
@@ -526,20 +550,20 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
   }
   await loadClip();
 
-  const previous = sessions.edit.value as Session;
+  const previous = sessions.edit() as Session;
   await previous.inspect.select(entity);
   await previous.preview?.target(entity, scene);
   await agent.call("animation.preview", { entity, clip, time: 0.5 });
-  expect(previous.preview?.time.value).toBe(0.5);
+  expect(previous.preview?.time()).toBe(0.5);
   delayNotifications = true;
   await agent.call("animation.preview", { entity, clip, time: 1 });
   delayNotifications = false;
   expect(deliveries.length).toBeGreaterThan(0);
 
   await host.agent().call("host.rebuild_app", { appId: "edit" });
-  await expect.poll(() => sessions.edit.value).not.toBe(previous);
-  const current = sessions.edit.value as Session;
-  const selected = current.inspect.selected.value;
+  await expect.poll(() => sessions.edit()).not.toBe(previous);
+  const current = sessions.edit() as Session;
+  const selected = current.inspect.selected();
   expect(selected?.sceneId).toBe("dancer");
   await loadClip();
   await current.preview?.target(selected?.entity, scene);
@@ -547,7 +571,7 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
 
   for (const deliver of deliveries) deliver();
   await previous.preview?.target(undefined);
-  expect(previous.preview?.time.value).toBeUndefined();
-  expect(current.preview?.time.value).toBe(1.5);
+  expect(previous.preview?.time()).toBeUndefined();
+  expect(current.preview?.time()).toBe(1.5);
   expect((await agent.call("animation.preview_state")).updates[0]?.preview?.time).toBe(1.5);
 });

@@ -1,10 +1,11 @@
 import type { JsonObject } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "preact";
 import { useEffect, useMemo } from "preact/hooks";
+import type { Session } from "./app-sessions.ts";
 import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
-import { Field, type Session } from "./panels.tsx";
+import { Field } from "./panels.tsx";
 
 const css = `
 .icicle-editor [data-panel=assets] { display: grid; grid-template: auto 1fr / 240px 1fr; gap: 0 8px; }
@@ -36,8 +37,8 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
     browser.load().catch(report);
     subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
   }, [browser, subscribe, report]);
-  const selected = browser.selected.value;
-  const thumbnails = browser.thumbnails.value;
+  const selected = browser.selected();
+  const thumbnails = browser.thumbnails();
 
   const folder = ({ folders, files }: Folder): JSX.Element => (
     <ul>
@@ -87,17 +88,17 @@ export function AssetsPanel({ session }: { session: Session }): JSX.Element {
           ↻
         </button>
       </header>
-      <div>{folder(folderTree(browser.paths.value))}</div>
+      <div>{folder(folderTree(browser.paths()))}</div>
       <div>{selected !== undefined && <Details browser={browser} report={report} />}</div>
     </>
   );
 }
 
 function Details({ browser, report }: { browser: AssetBrowser; report: Session["report"] }) {
-  const importer = browser.importer.value;
-  const file = browser.file.value;
+  const importer = browser.importer();
+  const file = browser.file();
   const rows: [string, string | undefined][] = [
-    ["File", browser.selected.value],
+    ["File", browser.selected()],
     ["Importer", file?.importer],
     ["Error", file?.error],
     ["Reads", file?.dependencies?.join(", ")],
