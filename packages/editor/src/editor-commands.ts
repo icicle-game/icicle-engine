@@ -6,6 +6,7 @@ import type { KeyScope } from "./keymap.ts";
 import { type PanelId, panelIds, panelShowTitles } from "./layout.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
+import { viewHidingOf } from "./view-hiding.ts";
 import { type GizmoAxes, type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
@@ -59,6 +60,9 @@ export const commandIds = [
   "palette.open",
   "view.focusSelection",
   "view.localAxes",
+  "view.toggleHidden",
+  "view.toggleIsolate",
+  "view.showAll",
   "view.stats",
   "view.maximizePanel",
   "view.resetLayout",
@@ -141,6 +145,11 @@ export const menus: readonly Menu[] = [
       "-",
       "view.focusSelection",
       "view.localAxes",
+      "-",
+      "view.toggleHidden",
+      "view.toggleIsolate",
+      "view.showAll",
+      "-",
       "view.stats",
       "-",
       "view.maximizePanel",
@@ -172,6 +181,8 @@ export const viewModeMenu: readonly MenuItemId[] = [
 /** The context menu of a row of the Entity tree, which selects its Entity first. */
 export const treeRowMenu: readonly MenuItemId[] = [
   "view.focusSelection",
+  "view.toggleHidden",
+  "view.toggleIsolate",
   "-",
   "entity.duplicate",
   "entity.despawn",
@@ -190,6 +201,15 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
   const selected = () => apps.session()?.inspect.selected();
+  /** The Edit App's viewport hiding, while the Edit App is shown: Play shows the Game as it is. */
+  const hiding = () => {
+    const s = apps.edit();
+    return apps.shown() === "edit" && s ? viewHidingOf(s.undo) : undefined;
+  };
+  const selectedRef = () => {
+    const s = selected();
+    return s && entityRef(s);
+  };
   const editOnly = (msg: Messages) =>
     apps.shown() === "edit" ? undefined : msg.shell.editModeOnly;
   /** Runs `then` on the Session, which the command's `enabled` has made sure of. */
@@ -357,6 +377,51 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
     ...viewModes.map(setViewMode),
+    {
+      id: "view.toggleHidden",
+      title: (msg) => {
+        const s = selectedRef();
+        return msg.commands.viewToggleHidden({
+          hidden: s !== undefined && (hiding()?.hidden().has(s) ?? false),
+        });
+      },
+      keys: ["H"],
+      scope: ["tree", "viewport"],
+      enabled: () => hiding() !== undefined && selected() !== undefined,
+      disabledReason: editOnly,
+      run: () => {
+        const s = selectedRef();
+        if (s !== undefined) hiding()?.toggle(s);
+      },
+    },
+    {
+      id: "view.toggleIsolate",
+      title: (msg) => msg.commands.viewToggleIsolate,
+      keys: ["Shift+H"],
+      scope: ["tree", "viewport"],
+      enabled: () => {
+        const h = hiding();
+        return h !== undefined && (selected() !== undefined || h.isolated() !== undefined);
+      },
+      disabledReason: editOnly,
+      checked: () => hiding()?.isolated() !== undefined,
+      run: () => {
+        const h = hiding();
+        h?.isolate(h.isolated() === undefined ? selectedRef() : undefined);
+      },
+    },
+    {
+      id: "view.showAll",
+      title: (msg) => msg.commands.viewShowAll,
+      keys: ["Alt+H"],
+      scope: ["tree", "viewport"],
+      enabled: () => {
+        const h = hiding();
+        return h !== undefined && (h.hidden().size > 0 || h.isolated() !== undefined);
+      },
+      disabledReason: editOnly,
+      run: () => hiding()?.showAll(),
+    },
     {
       id: "view.stats",
       title: (msg) => msg.commands.viewStats,

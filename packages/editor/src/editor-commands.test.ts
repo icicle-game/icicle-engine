@@ -27,6 +27,7 @@ import { conflicts, normalize } from "./keymap.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import { undoStack } from "./undo-stack.ts";
+import { viewHidingOf } from "./view-hiding.ts";
 import type { ViewMode } from "./viewport.ts";
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
@@ -393,4 +394,63 @@ test("Statistics toggles the viewport's statistics, in Edit and in Play alike", 
   expect(stats.enabled?.() ?? true).toBe(true);
   commands.execute("view.stats");
   expect(ctx.stats.get()).toBe(false);
+});
+
+test("H hides the Selection and shows it again, Shift+H isolates it until pressed again, Alt+H shows all; none touch the World", async () => {
+  const { client, session, commands, calls, playing } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "crate" },
+      { op: "spawn", components: {}, sceneId: "barrel" },
+    ],
+  });
+  const hiding = viewHidingOf(session.undo);
+  const ids = ["view.toggleHidden", "view.toggleIsolate", "view.showAll"] as const;
+  const [hide, isolate] = ids.map((id) => commands.get(id));
+  const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
+  expect(ids.map((id) => commands.get(id).keys)).toEqual([["H"], ["Shift+H"], ["Alt+H"]]);
+  expect(enabled()).toEqual([false, false, false]);
+  await session.inspect.select("crate");
+  expect(enabled()).toEqual([true, true, false]);
+  expect(hide?.title(enUS)).toBe("Hide Selection");
+  calls.length = 0;
+
+  commands.execute("view.toggleHidden");
+  expect([...hiding.hidden()]).toEqual(["crate"]);
+  expect(hide?.title(enUS)).toBe("Show Selection");
+  expect(enabled()).toEqual([true, true, true]);
+  commands.execute("view.toggleHidden");
+  expect(hiding.hidden().size).toBe(0);
+
+  expect(isolate?.checked?.()).toBe(false);
+  commands.execute("view.toggleIsolate");
+  expect(hiding.isolated()).toBe("crate");
+  expect(isolate?.checked?.()).toBe(true);
+  // Pressed again, it ends the isolation whatever is selected.
+  await session.inspect.select(undefined);
+  expect(enabled()).toEqual([false, true, true]);
+  commands.execute("view.toggleIsolate");
+  expect(hiding.isolated()).toBeUndefined();
+
+  await session.inspect.select("barrel");
+  commands.execute("view.toggleHidden");
+  commands.execute("view.toggleIsolate");
+  commands.execute("view.showAll");
+  expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
+  // The selecting reads the Entity; hiding calls nothing.
+  expect(calls.map((c) => c.method)).toEqual(["world.get_components"]);
+
+  commands.execute("view.toggleHidden");
+  playing("running");
+  expect(enabled()).toEqual([false, false, false]);
+  expect(hide?.disabledReason?.(enUS)).toBe(enUS.shell.editModeOnly);
+});
+
+test("a new Scene shows every Entity again", async () => {
+  const { session, run } = await setUp();
+  const hiding = viewHidingOf(session.undo);
+  hiding.toggle("crate");
+  hiding.isolate("barrel");
+  await run("scene.new");
+  expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
 });

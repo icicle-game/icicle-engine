@@ -17,6 +17,10 @@ export const commands = {
   viewShowPanelConsole: "Console",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
+  viewToggleHidden: (p: { hidden: boolean }): string =>
+    p.hidden ? "Show Selection" : "Hide Selection",
+  viewToggleIsolate: "Isolate Selection",
+  viewShowAll: "Show All",
   viewStats: "Statistics",
   viewModeLit: "Lit",
   viewModeUnlit: "Unlit",

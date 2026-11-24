@@ -7,8 +7,15 @@ import { expect } from "vitest";
  * so a change to the UI's markup changes this file and leaves what the tests assert as it is.
  */
 export interface EditorUi {
-  /** A command by its name, as a toolbar or panel header button or a menu's item runs it. */
-  command(name: string): { click(): Promise<void>; isEnabled(): Promise<boolean> };
+  /**
+   * A command by its name, as a toolbar or panel header button or a menu's item runs it; a
+   * button's `pressed` is its `aria-pressed`.
+   */
+  command(name: string): {
+    click(): Promise<void>;
+    isEnabled(): Promise<boolean>;
+    pressed(): Promise<string | null>;
+  };
   /** Runs an item of a menu of the menu bar, both by their titles. */
   menu(menu: string, item: string): Promise<void>;
   /** Runs an item of a tree row's context menu. */
@@ -19,6 +26,8 @@ export interface EditorUi {
   openMenu(): Locator;
   /** The tree's row of an Entity, by the name it shows. */
   treeRow(name: string): Locator;
+  /** The eye on a tree row, by the name the row shows, which hides its Entity in the viewport. */
+  treeEye(name: string): Locator;
   /** The tree's row of an Entity, by its number. */
   treeEntity(entity: number): Locator;
   selectedTreeRow(): Locator;
@@ -130,7 +139,11 @@ export function editorUi(page: Page): EditorUi {
       const route = inMenus[name];
       if (!route) {
         const button = page.getByRole("button", { name, exact: true }).and(commandButtons);
-        return { click: () => button.click(), isEnabled: () => button.isEnabled() };
+        return {
+          click: () => button.click(),
+          isEnabled: () => button.isEnabled(),
+          pressed: () => button.getAttribute("aria-pressed"),
+        };
       }
       const [menu, item] = route;
       return {
@@ -141,6 +154,7 @@ export function editorUi(page: Page): EditorUi {
           await page.keyboard.press("Escape");
           return enabled;
         },
+        pressed: () => Promise.reject(new Error(`${name} runs from a menu, not a button.`)),
       };
     },
     async menu(menu, item) {
@@ -157,6 +171,7 @@ export function editorUi(page: Page): EditorUi {
       await ui.openMenu().getByRole("menuitem", { name: kind, exact: true }).click();
     },
     treeRow: (name) => tree.locator("[role=treeitem]", { hasText: new RegExp(`^${name}$`) }),
+    treeEye: (name) => ui.treeRow(name).locator(".icicle-tree-eye"),
     treeEntity: (entity) => tree.locator(`[data-entity="${entity}"]`),
     selectedTreeRow: () => tree.locator("[role=treeitem][aria-selected=true]"),
     inspected: (component) => inspector.locator(`[data-component="${component}"]`),
