@@ -178,7 +178,13 @@ export {
   type TaskPort,
   type TaskWorker,
 } from "./plugin.ts";
-export { parseProjectManifest, projectManifestFile } from "./project.ts";
+export {
+  noProjectManifestHint,
+  parseProjectManifest,
+  projectManifestFile,
+  projectManifestOf,
+  projectText,
+} from "./project.ts";
 export {
   type Applied,
   type AppliedOne,

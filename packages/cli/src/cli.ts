@@ -18,6 +18,8 @@ import {
   endpointUrl,
   exitCodeOf,
   loadGame,
+  type Migration,
+  migrateProject,
   projectInputs,
   type RunOptions,
   runHeadless,
@@ -44,7 +46,8 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "serve") return await serveCommand(rest, io);
     if (command === "rpc") return await rpc(rest, io);
     if (command === "diff") return await diff(rest, io);
-    throw usage(`Unknown command "${command}"; use run, serve, rpc, schema or diff.`);
+    if (command === "migrate") return await migrate(rest, io);
+    throw usage(`Unknown command "${command}"; use run, serve, rpc, schema, diff or migrate.`);
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
     const error = toRunError(parseFailed ? usage((e as Error).message) : e);
@@ -243,6 +246,30 @@ async function diff(args: string[], io: Io): Promise<number> {
   const exitCode = result.frame === null ? 0 : 1;
   io.stdout.write(`${JSON.stringify({ ok: exitCode === 0, exitCode, ...result })}\n`);
   return exitCode;
+}
+
+/**
+ * Converts a Project's JSON files to TOML ones, printing `old → new` per file, then the lines of
+ * Game code that still mention an old name; exits 1 at the first file it cannot convert.
+ */
+async function migrate(args: string[], io: Io): Promise<number> {
+  const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
+  const [dir = ".", ...extra] = positionals;
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
+  let migration: Migration;
+  try {
+    migration = await migrateProject(dir);
+  } catch (e) {
+    io.stderr.write(`${(e as Error).message}\n`);
+    return 1;
+  }
+  const { moved, mentions } = migration;
+  const lines =
+    moved.length > 0 ? moved.map(([from, to]) => `${from} → ${to}`) : ["Nothing to migrate."];
+  if (mentions.length > 0)
+    lines.push("mentions:", ...mentions.map((m) => `  ${m.file}:${m.line}: ${m.text}`));
+  io.stdout.write(`${lines.join("\n")}\n`);
+  return 0;
 }
 
 /** `--http` alone serves on the default port; it may name `[host:]port`. */

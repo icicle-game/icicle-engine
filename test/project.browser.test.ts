@@ -12,7 +12,7 @@ declare module "vitest/browser" {
 // on a machine the rest of the suite loads, that takes over a minute.
 const timeout = 180_000;
 
-test("a production build of a Project starts its Edit App from icicle.json, and its Play App steps to the same World Hash as on the dev server", {
+test("a production build of a Project starts its Edit App from its Project Manifest, and its Play App steps to the same World Hash as on the dev server", {
   timeout,
 }, async () => {
   const dev = await commands.runProjectPage("dev");

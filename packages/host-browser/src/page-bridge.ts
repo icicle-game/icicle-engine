@@ -6,10 +6,11 @@ import {
   type HostApp,
   hostMethods,
   IcicleError,
+  noProjectManifestHint,
   type ProjectManifest,
   parseDocument,
-  parseProjectManifest,
   projectManifestFile,
+  projectManifestOf,
   type Scene,
   type Send,
   serveHost,
@@ -227,10 +228,10 @@ export async function openProject(options: ProjectOptions = {}): Promise<Project
   const response = await fetch(url);
   if (!response.ok) {
     throw new IcicleError("icicle.invalid_input", `No Project Manifest at ${url}.`, {
-      hint: `Serve a Project directory, one with ${projectManifestFile}, from the dev server.`,
+      hint: `Serve a Project directory, one with ${projectManifestFile}, from the dev server. ${noProjectManifestHint}`,
     });
   }
-  const manifest = parseProjectManifest(await response.json());
+  const manifest = projectManifestOf(await response.text());
   project = { root, manifest, options };
   announce();
   return manifest;

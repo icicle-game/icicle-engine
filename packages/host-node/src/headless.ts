@@ -19,11 +19,12 @@ import {
   type JsonObject,
   type LogLevel,
   loadScene,
+  noProjectManifestHint,
   type PluginRef,
   type ProjectManifest,
   parseDocument,
-  parseProjectManifest,
   projectManifestFile,
+  projectManifestOf,
   type RunScript,
   runScript,
   type Scene,
@@ -222,10 +223,15 @@ export async function openProject(
   dir: string,
 ): Promise<{ readonly root: string; readonly manifest: ProjectManifest } | undefined> {
   if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return undefined;
-  const manifest = parseProjectManifest(
-    await readJson<unknown>(join(dir, projectManifestFile), "Project Manifest"),
-  );
-  return { root: resolve(dir), manifest };
+  const file = join(dir, projectManifestFile);
+  const text = await readFile(file, "utf8").catch((e: Error) => {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the Project Manifest "${file}": ${e.message}`,
+      { hint: noProjectManifestHint },
+    );
+  });
+  return { root: resolve(dir), manifest: projectManifestOf(text) };
 }
 
 /** `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start Scene. */

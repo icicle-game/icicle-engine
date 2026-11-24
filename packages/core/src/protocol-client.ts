@@ -870,7 +870,7 @@ export interface HostAppsChanged {
   readonly params: { readonly apps: readonly HostApp[] };
 }
 
-/** `icicle.json` in the Project root; its paths are relative to that root. */
+/** `project.iproject` in the Project root; its paths are relative to that root. */
 export interface ProjectManifest {
   readonly format: "icicle.project@1";
   /** The Game module: its default export is the Game's Plugin. */
