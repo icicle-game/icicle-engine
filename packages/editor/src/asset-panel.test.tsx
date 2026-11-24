@@ -43,6 +43,28 @@ const gltf: ImporterInfo = {
   defaults: {},
 };
 
+/** Slices a sheet into named frames. */
+const sheet: ImporterInfo = {
+  id: "game.sheet",
+  version: 1,
+  extensions: [".sheet"],
+  produces: ["game.frame"],
+  settings: {
+    type: "object",
+    properties: {
+      slices: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { name: { type: "string" }, size: { type: "number" } },
+          required: ["name", "size"],
+        },
+      },
+    },
+  },
+  defaults: { slices: [] },
+};
+
 const hero: AssetFile = {
   path: "models/hero.glb",
   importer: "icicle.gltf@5",
@@ -135,7 +157,7 @@ function fakeApp(paths: readonly string[], files: Record<string, AssetFile>, cal
         case "asset.list":
           return { paths };
         case "asset.importers":
-          return { importers: [png, gltf] };
+          return { importers: [png, gltf, sheet] };
         case "registry.report":
           return { entries: [] };
         case "app.info":
@@ -503,4 +525,29 @@ test("in Play, Apply sends asset.configure to the Edit App", async () => {
   await settle();
   expect(configures(of.calls)).toEqual([]);
   expect(configures(edit)).toHaveLength(1);
+});
+
+test("fields of one array item changed at once, before the form is drawn again, all land", async () => {
+  const path = "ui/icons.sheet";
+  const icons: AssetFile = {
+    path,
+    importer: "game.sheet@1",
+    settings: { slices: [{ name: "a", size: 1 }] },
+    assets: [],
+  };
+  const of = session([path], { [path]: icons });
+  await showPanel(of);
+  await selectFile(path);
+  const name = within(settingsBox()).getByLabelText("slices[0].name") as HTMLInputElement;
+  const size = within(settingsBox()).getByLabelText("slices[0].size") as HTMLInputElement;
+  name.value = "b";
+  fireEvent.change(name);
+  size.value = "2";
+  fireEvent.change(size);
+  flush();
+  click(within(settingsBox()).getByRole("button", { name: "Apply" }));
+  await settle();
+  expect(configures(of.calls)).toEqual([
+    ["asset.configure", { path, patch: { slices: { 0: { name: "b", size: 2 } } } }],
+  ]);
 });

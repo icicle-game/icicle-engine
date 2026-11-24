@@ -424,12 +424,15 @@ function Details(props: {
       <Show when={browser.file() && browser.importer()} keyed>
         {(importer) => {
           const staged = () => browser.pending().get(props.path);
-          // Those in effect with the changes not applied yet.
-          const settings = () =>
-            mergePatch(
-              browser.file()?.settings ?? importer.defaults ?? {},
-              staged() ?? {},
-            ) as JsonObject;
+          // Those in effect with the changes not applied yet, as last drawn: fields changed at once
+          // each patch what they showed, so all their changes land.
+          const settings = createMemo(
+            () =>
+              mergePatch(
+                browser.file()?.settings ?? importer.defaults ?? {},
+                staged() ?? {},
+              ) as JsonObject,
+          );
           /** The names after `#<kind>/` of the file's Assets of the kind, as `material/Skin` remaps by `Skin`. */
           const names = (kind: string) =>
             (browser.file()?.assets ?? []).flatMap(({ kind: k, path }) => {

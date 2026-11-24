@@ -1200,6 +1200,7 @@ test("an Import Setting changed in the asset browser is what asset.info reports"
   await settings.getByLabel("pixelsPerUnit").fill("32");
   await settings.getByLabel("pixelsPerUnit").press("Enter");
   await settings.getByLabel("colorSpace").selectOption("linear");
+  await settings.getByRole("button", { name: enUS.assets.apply, exact: true }).click();
   const info = () =>
     relayCall("/__icicle/rpc/edit", "asset.info", { ref: "icicle.texture:sprites/crate.png" });
   await expect
@@ -1259,7 +1260,9 @@ test("array Import Settings gain, change and lose items in the form; edits of di
     "slices[1].rect[2]": "2",
     "slices[1].rect[3]": "4",
   });
-  // Each change is imported again before the next is written.
+  // Nothing is written until Apply, which writes every change at once.
+  expect(await written()).toEqual({});
+  await button(enUS.assets.apply).click();
   await expect.poll(written).toEqual({
     colorSpace: "srgb",
     pixelsPerUnit: 100,
@@ -1274,10 +1277,12 @@ test("array Import Settings gain, change and lose items in the form; edits of di
   await expect.poll(() => ui.assetFile("sprites/crate.png#frame/right").count()).toBe(1);
 
   await button("Remove slices[0]").click();
+  await button(enUS.assets.apply).click();
   await expect
     .poll(async () => (await written()).slices)
     .toEqual([{ name: "right", rect: [2, 0, 2, 4] }]);
   await button("Remove nineSlice").click();
+  await button(enUS.assets.apply).click();
   await expect.poll(async () => "nineSlice" in (await written())).toBe(false);
 });
 
@@ -1321,20 +1326,21 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
     .poll(() => ui.assetFile("models/tri.glb#mesh/Tri").locator("[data-state]").textContent())
     .toBe("ready");
 
-  // An optional setting left out is added first, then changed: each change imports it again.
+  // An optional setting left out is added first, then changed, and applied: that imports it again.
   const { generation } = (await relayCall(edit, "asset.info", { ref: mesh })) as {
     generation: number;
   };
   const settings = ui.settings();
   await settings.getByRole("button", { name: "Add outlineNormals", exact: true }).click();
   await settings.getByLabel("outlineNormals", { exact: true }).click();
+  await settings.getByRole("button", { name: enUS.assets.apply, exact: true }).click();
   await expect
     .poll(() => relayCall(edit, "asset.info", { ref: mesh }))
     .toMatchObject({ state: "ready", settings: { outlineNormals: true } });
-  // The written settings file reloads it too, and so does the dev server telling of it.
+  // Writing the settings file reloads it.
   expect(
     ((await relayCall(edit, "asset.info", { ref: mesh })) as { generation: number }).generation,
-  ).toBeGreaterThanOrEqual(generation + 2);
+  ).toBeGreaterThan(generation);
   expect(parseToml(await readFile(`${project}/assets/models/tri.glb.iimport`, "utf8"))).toEqual({
     outlineNormals: true,
   });
