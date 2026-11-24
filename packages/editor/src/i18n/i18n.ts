@@ -41,6 +41,16 @@ export function locale(): Locale {
   return active().locale;
 }
 
+/** What the user picked: a shipped real locale, or the system's languages. */
+export type LanguagePreference = "system" | Exclude<Locale, "en-XA">;
+
+export const languagePreferences: readonly LanguagePreference[] = ["system", "en-US", "zh-CN"];
+
+/** A stored value read back: anything not offered, `en-XA` included, is "system". */
+export function parseLanguagePreference(value: unknown): LanguagePreference {
+  return languagePreferences.find((p) => p === value) ?? "system";
+}
+
 /** Formatters for the active locale, for numbers outside messages. */
 export function fmt(): Formatters {
   return formatters(locale() === PSEUDO ? "en-US" : locale());

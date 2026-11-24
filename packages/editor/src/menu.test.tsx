@@ -404,3 +404,17 @@ test("in the pseudo locale the menus, buttons and palette take every text from t
   expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(5);
   expect(untranslated(container)).toEqual([]);
 });
+
+test("Language: 简体中文 in the View menu turns the menus Chinese in place, the page kept", async () => {
+  const save = vi.fn(async () => {});
+  const { ui } = setUp({ language: { preference: "system", system: ["en-US"], save } });
+  const { container } = render(() => <MenuBar ui={ui} />);
+  const bar = screen.getByRole("menubar");
+  fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /^Language: 简体中文/ }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith("zh-CN"));
+  flush();
+  expect(within(bar).getByRole("menuitem", { name: "文件" })).toBeDefined();
+  expect(container.contains(bar)).toBe(true);
+});

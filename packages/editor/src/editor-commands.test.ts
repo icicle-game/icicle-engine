@@ -31,6 +31,7 @@ import {
 import { entityTree } from "./entity-tree.ts";
 import type { GizmoMode } from "./gizmo.ts";
 import { enUS } from "./i18n/en-US/index.ts";
+import { type LanguagePreference, locale, setLocale } from "./i18n/i18n.ts";
 import { inspector } from "./inspector.ts";
 import { attachKeymap, conflicts, type KeyOverrides, normalize } from "./keymap.ts";
 import { defaultViewportLayout, layoutPresets } from "./layout.ts";
@@ -303,6 +304,9 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "theme.system",
       "theme.dark",
       "theme.light",
+      "language.system",
+      "language.enUS",
+      "language.zhCN",
       "gizmo.none",
       "gizmo.translate",
       "gizmo.rotate",
@@ -600,13 +604,72 @@ test("the theme commands choose the theme, one checked at a time, from the View 
   const checked = () => ids.filter((id) => commands.get(id).checked?.());
   expect(ids.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
   expect(ids.map((id) => commands.get(id).keys)).toEqual([undefined, undefined, undefined]);
-  expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...ids]);
+  expect(menus.find((m) => m.id === "view")?.items.slice(-8, -4)).toEqual(["-", ...ids]);
   expect(checked()).toEqual(["theme.dark"]);
   commands.execute("theme.light");
   expect(ctx.theme.choose).toHaveBeenLastCalledWith("light");
   expect(checked()).toEqual(["theme.light"]);
   commands.execute("theme.system");
   expect(checked()).toEqual(["theme.system"]);
+});
+
+const languageIds = ["language.system", "language.enUS", "language.zhCN"] as const;
+
+/** The language commands over a stand-in for where the preference is kept. */
+async function withLanguage(preference: LanguagePreference, system: readonly string[]) {
+  const save = vi.fn(async (_: LanguagePreference) => {});
+  return { save, ...(await setUp({ language: { preference, system, save } })) };
+}
+
+test("the language commands are radio items at the end of the View menu, checked by the preference, shown only where it is kept", async () => {
+  const { commands } = await withLanguage("zh-CN", []);
+  const checked = () => languageIds.filter((id) => commands.get(id).checked?.());
+  expect(languageIds.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
+  expect(languageIds.map((id) => commands.get(id).visible?.() ?? true)).toEqual([true, true, true]);
+  expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...languageIds]);
+  expect(checked()).toEqual(["language.zhCN"]);
+  expect(commands.get("language.zhCN").title(enUS)).toBe("Language: 简体中文");
+
+  const none = await setUp();
+  expect(languageIds.map((id) => none.commands.get(id).visible?.())).toEqual([false, false, false]);
+});
+
+test("a language command switches the UI's locale, checks itself and keeps the preference", async () => {
+  try {
+    const { commands, save } = await withLanguage("system", ["en-US"]);
+    await commands.get("language.zhCN").run();
+    expect(locale()).toBe("zh-CN");
+    expect(save).toHaveBeenLastCalledWith("zh-CN");
+    expect(commands.get("language.zhCN").checked?.()).toBe(true);
+    expect(commands.get("language.system").checked?.()).toBe(false);
+  } finally {
+    await setLocale("en-US");
+  }
+});
+
+test("Language: System Default shows the system's first language shipped, en-US where Traditional Chinese is first", async () => {
+  try {
+    await setLocale("zh-CN");
+    const { commands, save } = await withLanguage("zh-CN", ["zh-TW", "en-US"]);
+    await commands.get("language.system").run();
+    expect(locale()).toBe("en-US");
+    expect(save).toHaveBeenLastCalledWith("system");
+  } finally {
+    await setLocale("en-US");
+  }
+});
+
+test("a preference that can't be kept is reported, and the UI stays in the language picked", async () => {
+  try {
+    const { commands, save, report } = await withLanguage("en-US", []);
+    save.mockRejectedValueOnce(new Error("disk full"));
+    commands.execute("language.zhCN");
+    await vi.waitFor(() => expect(report).toHaveBeenCalledWith(new Error("disk full")));
+    expect(locale()).toBe("zh-CN");
+    expect(commands.get("language.zhCN").checked?.()).toBe(true);
+  } finally {
+    await setLocale("en-US");
+  }
 });
 
 test("Clear Console on Play toggles whether the Console is cleared as Play starts, and shows checked while on", async () => {

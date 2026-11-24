@@ -26,7 +26,7 @@ import { createDock, type Dock } from "./dock.tsx";
 import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
-import { locale, m } from "./i18n/i18n.ts";
+import { type LanguagePreference, locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap, userKeymap } from "./keymap.ts";
 import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
@@ -53,12 +53,18 @@ import { shownError, viewportState } from "./viewport-state.ts";
 import { pollStats, type ViewportStats } from "./viewport-stats.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
-export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
+export {
+  type LanguagePreference,
+  type Locale,
+  matchLocale,
+  parseLanguagePreference,
+  setLocale,
+} from "./i18n/i18n.ts";
 export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
 export { type StartError, type StartShell, showStartScreen } from "./start/start-screen.tsx";
 export type { Theme } from "./theme/choice.ts";
-export type { UserFileName, UserFileStore } from "./user-files.ts";
+export { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
 
 export interface EditorOptions {
   readonly connect: Connect;
@@ -66,6 +72,14 @@ export interface EditorOptions {
   readonly layout: LayoutStore;
   /** Where the user's own Editor files, kept for every Project, are. */
   readonly userFiles: UserFileStore;
+  /**
+   * The user's language preference, kept as `locale` in `settings.toml`, and the system's
+   * languages in order, as `navigator.languages` gives them; without it the language commands are
+   * hidden.
+   */
+  readonly language?:
+    | { readonly preference: LanguagePreference; readonly system: readonly string[] }
+    | undefined;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
   /** Tells the Shell the theme, so that what it draws natively follows, where it does. */
@@ -211,6 +225,7 @@ export function startEditor(
     layout,
     userFiles: userFileStore,
     setTheme,
+    language,
     pickScene,
     toggleDevTools,
     platform = "other",
@@ -304,6 +319,13 @@ export function startEditor(
     },
     theme,
     viewportSettings: settings,
+    language: language && {
+      ...language,
+      save: (preference: LanguagePreference) =>
+        prefs.update("settings.toml", (doc) => {
+          doc.locale = preference;
+        }),
+    },
     pickScene,
     shell: toggleDevTools && { toggleDevTools },
     mac,
