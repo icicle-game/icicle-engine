@@ -326,8 +326,16 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
         entities: [{ id: "bulb", components }],
       }),
     );
+  const { cursor } = (await relayCall(editRpc, "asset.file_changes")) as { cursor: number };
   await writeScene({ "icicle.Transform": { translation: [1, 0, 0] } });
   onTestFinished(() => rm(file, { force: true }));
+  // Once the App has heard of the new file, no later report of it reloads the spawned Scene.
+  await expect
+    .poll(async () => {
+      const changes = await relayCall(editRpc, "asset.file_changes", { since: cursor });
+      return (changes as { paths: string[] }).paths;
+    })
+    .toContain("scenes/bulb.iscene");
   const { entity: instance } = (await relayCall(editRpc, "world.spawn_entity", {
     components: { "icicle.SceneInstance": { scene: "icicle.scene:scenes/bulb.iscene" } },
     sceneId: "fixtures",
@@ -350,11 +358,11 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
     .toEqual([4, 0, 0]);
   const before = (await bulb()).entity;
 
-  // The edit goes into the Scene file, with a Component more, and the file takes effect anew.
+  // The edit goes into the Scene file, with a Component more, and the rewritten file takes effect anew.
   await writeScene({ "icicle.Transform": { translation: [4, 0, 0] }, "fixture.Spin": {} });
-  await relayCall(editRpc, "asset.reload", { ref: "icicle.scene:scenes/bulb.iscene" });
-  await expect.poll(async () => (await bulb()).entity).not.toBe(before);
+  await expect.poll(async () => (await bulb()).components["fixture.Spin"]).toBeDefined();
   const { entity } = await bulb();
+  expect(entity).not.toBe(before);
   await expect.poll(() => ui.inspected("fixture.Spin").count()).toBe(1);
   expect(await ui.selection()).toBe("bulb");
   const current = ui.selectedTreeRow();
