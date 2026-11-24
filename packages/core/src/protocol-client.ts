@@ -252,6 +252,8 @@ export interface InspectionMethods {
     /** No `importer` and no import when no Importer claims the file. */
     result: {
       path: string;
+      /** The Asset Kind that claims it, whose Asset the file itself is. */
+      kind?: string | undefined;
       /** The `id@version` of the Importer that claims it. */
       importer?: string | undefined;
       /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.json`, even ones the Importer rejects. */
@@ -286,6 +288,13 @@ export interface InspectionMethods {
         settings: JsonValue;
         defaults: JsonValue;
       }[];
+    };
+  };
+  "asset.kinds": {
+    params: Record<never, never>;
+    result: {
+      /** Every Asset Kind, with the file endings of its authored files, like `[".iscene"]`. */
+      kinds: { id: string; extensions: string[] }[];
     };
   };
   "asset.load": {
