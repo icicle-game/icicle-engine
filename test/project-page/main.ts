@@ -1,4 +1,4 @@
-import { createInspectionClient } from "@icicle-engine/core/protocol-client";
+import { createInspectionClient, startScenePath } from "@icicle-engine/core/protocol-client";
 import { connect, openProject } from "@icicle-engine/host-browser";
 
 /** What the page's Apps report: the Play App's after its Steps, the Edit App's log. */
@@ -12,7 +12,7 @@ export interface ProjectRun {
 
 // What an Editor page does on load, then a Play App on the start Scene, stepped a few times.
 try {
-  const { startScene } = await openProject();
+  const startScene = startScenePath(await openProject());
   const host = createInspectionClient(connect());
   await host.call("host.create_app", { appId: "edit", mode: "edit", scene: startScene });
   await host.call("host.create_app", {

@@ -8,6 +8,7 @@ import {
   type JsonObject,
   type JsonValue,
   type Send,
+  startScenePath,
 } from "@icicle-engine/core/protocol-client";
 import { type AssetBrowser, assetBrowser } from "./asset-browser.ts";
 import type { ConsoleLog } from "./console-log.ts";
@@ -325,8 +326,7 @@ export function appSessions(
       playedFrom.get() !== undefined &&
       apps.get().find((a) => a.appId === "edit")?.instance !== playedFrom.get(),
     async open({ path: reopen, recover = false } = {}) {
-      const { startScene } = await host.call("host.project");
-      const path = reopen ?? startScene;
+      const path = reopen ?? startScenePath(await host.call("host.project"));
       const create = (scene: string | undefined) =>
         host.call("host.create_app", { appId: "edit", mode: "edit", scene });
       // A new App, not a load into this one: that keeps the World Hash it had before the crash.

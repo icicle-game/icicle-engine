@@ -1,12 +1,15 @@
-import type { JsonObject } from "./protocol-client.ts";
+import { importSettingsSuffix, type JsonObject } from "./protocol-client.ts";
 import { defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
+import { parseToml } from "./toml.ts";
+
+export { importSettingsSuffix };
 
 /** Everything an Importer may read. */
 export interface ImportContext<S> {
   /** The source file's Asset Path. */
   readonly path: string;
-  /** The Importer's defaults overlaid with the source file's `<file>.import.json`. */
+  /** The Importer's defaults overlaid with the source file's `<file>.iimport`. */
   readonly settings: S;
   /** Reads a file by Asset Path, the source file included, and records it as a dependency. */
   read(path: string): Promise<Uint8Array>;
@@ -88,10 +91,7 @@ export interface ImportResult {
   readonly warnings: readonly string[];
 }
 
-/** What a source file's name ends with in the name of its Import Settings file. */
-export const importSettingsSuffix = ".import.json";
-
-/** A source file's Import Settings: the Importer's defaults overlaid with its `.import.json`, unchecked. */
+/** A source file's Import Settings: the Importer's defaults overlaid with its `.iimport` (TOML), unchecked. */
 export async function importSettings<S>(
   importer: Importer<S>,
   path: string,
@@ -99,18 +99,18 @@ export async function importSettings<S>(
 ): Promise<S> {
   const sidecar = `${path}${importSettingsSuffix}`;
   let given: Record<string, unknown> = {};
-  const json = await read(sidecar).then(
+  const toml = await read(sidecar).then(
     (bytes) => new TextDecoder().decode(bytes),
     (e) => {
       if ((e as Error | undefined)?.name === "NotFoundError") return undefined;
       throw new Error(`"${sidecar}" could not be read: ${e instanceof Error ? e.message : e}`);
     },
   );
-  if (json !== undefined) {
+  if (toml !== undefined) {
     try {
-      given = JSON.parse(json);
+      given = parseToml(toml);
     } catch (e) {
-      throw new Error(`"${sidecar}" is not JSON: ${e instanceof Error ? e.message : e}`);
+      throw new Error(`"${sidecar}" is not TOML: ${e instanceof Error ? e.message : e}`);
     }
   }
   // Names the Importer for whoever reads the file; the extension already chose it.
