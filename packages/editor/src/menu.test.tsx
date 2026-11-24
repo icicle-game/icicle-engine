@@ -8,6 +8,7 @@ import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
 import { state } from "./state.ts";
+import type { ViewMode } from "./viewport.ts";
 
 afterEach(async () => {
   cleanup();
@@ -38,6 +39,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     },
     axes: state<"world" | "local">("local"),
     stats: state(false),
+    viewMode: state<ViewMode>("lit"),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn() },
     palette: { open: vi.fn() },

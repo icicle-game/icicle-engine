@@ -51,6 +51,8 @@ export interface EditorUi {
   mode(): Promise<{ mode: string | undefined; status: string | undefined; frame: string }>;
   /** The badge on the viewport that says whether the Game is playing or paused. */
   modeBadge(): Locator;
+  /** Picks a View Mode, by its title, in the viewport header's menu. */
+  viewMode(mode: string): Promise<void>;
   /** The viewport's statistics of the App shown, while they are on. */
   stats(): Locator;
   /** The value of one row of the viewport's statistics, by its label. */
@@ -197,6 +199,10 @@ export function editorUi(page: Page): EditorUi {
         };
       }),
     modeBadge: () => viewport.locator("[role=status]"),
+    async viewMode(mode) {
+      await page.locator(`[aria-haspopup=menu][aria-label^="${enUS.viewport.viewMode}:"]`).click();
+      await menuItem(mode).click();
+    },
     stats: () => viewport.getByLabel(enUS.viewport.stats.title, { exact: true }),
     stat: (label) => ui.stats().locator(`dt:text-is("${label}") + dd`),
     viewportCanvas: (appId) =>
