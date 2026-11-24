@@ -1,6 +1,5 @@
 /* dockview's theme variables, every one from a token. */
 .dockview-theme-icicle {
-  color-scheme: dark;
   --dv-group-view-background-color: var(--bg-panel);
   --dv-tabs-and-actions-container-background-color: var(--bg-header);
   --dv-tabs-and-actions-container-height: var(--size-tab);

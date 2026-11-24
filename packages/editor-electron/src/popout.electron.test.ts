@@ -77,7 +77,7 @@ async function dropZoneOver(title: string, target: ReturnType<Page["locator"]>):
   const at = { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 };
   const dragged = await page.evaluateHandle(() => new DataTransfer());
   await ui.tab(title).dispatchEvent("dragstart", { dataTransfer: dragged });
-  const over = await target.evaluateHandle((t) => new t.ownerDocument.defaultView!.DataTransfer());
+  const over = await target.page().evaluateHandle(() => new DataTransfer());
   await target.dispatchEvent("dragenter", { dataTransfer: over, ...at });
   await target.dispatchEvent("dragover", { dataTransfer: over, ...at });
   const shown = await target.evaluate((t) =>

@@ -41,11 +41,15 @@ export const commands = {
   viewResetLayout: "Reset Layout",
   viewPopOut: (p: { popped: boolean }): string =>
     p.popped ? "Return to Main Window" : "Pop Out to New Window",
+  themeSystem: "Follow System Theme",
+  themeDark: "Dark Theme",
+  themeLight: "Light Theme",
   runToggle: (p: { playing: boolean }): string => (p.playing ? "Stop" : "Run"),
   runTogglePause: (p: { paused: boolean }): string => (p.paused ? "Resume" : "Pause"),
   runStep: "Step",
   assetsRefresh: "Refresh Assets",
   consoleClear: "Clear Console",
+  consoleClearOnPlay: "Clear Console on Play",
   helpToggleDevTools: "Toggle Developer Tools",
   shellFocusMenuBar: "Focus Menu Bar",
 };

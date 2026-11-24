@@ -7,7 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { type CommandId, type EditorCommands, type MenuItemId, menus } from "./editor-commands.ts";
 import { m } from "./i18n/i18n.ts";
-import { ariaChord, chordsOf, formatChord } from "./keymap.ts";
+import { ariaChord, formatChord } from "./keymap.ts";
 import { Check } from "./theme/icons.ts";
 
 /** The commands, and whether chords show as on macOS. */
@@ -40,7 +40,7 @@ function shownItems(ui: CommandUi, items: readonly Item[]): Item[] {
 
 /** The command's first chord on the platform, as shown and as `aria-keyshortcuts` writes it. */
 function shortcut(ui: CommandUi, id: CommandId): { shown: string; aria: string } | undefined {
-  const chord = chordsOf(ui.commands.get(id), ui.mac)[0];
+  const chord = ui.commands.chords(id)[0];
   return chord === undefined
     ? undefined
     : { shown: formatChord(chord, ui.mac, m()), aria: ariaChord(chord, ui.mac) };

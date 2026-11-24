@@ -6,6 +6,7 @@ import { CommandPalette } from "./command-palette.tsx";
 import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
+import type { KeyOverrides } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
 import { state } from "./state.ts";
@@ -47,9 +48,12 @@ function setUp(more: Partial<CommandContext> = {}) {
     viewMode: state<ViewMode>("lit"),
     viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state<KeyOverrides>({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
     ...more,
   };
@@ -84,6 +88,37 @@ const key = (target: Element, key: string, init: KeyboardEventInit = {}) => {
 };
 
 const item = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
+
+test("a menu item, a button and the palette show the chord the user bound, following each change", () => {
+  const keyOverrides = state<KeyOverrides>({ "scene.save": ["Mod+Alt+S"] });
+  const { ui } = setUp({ keyOverrides, pickScene: vi.fn() });
+  render(() => (
+    <>
+      <MenuBar ui={ui} />
+      <CommandButton ui={ui} id="scene.save">
+        <svg />
+      </CommandButton>
+      <CommandPalette ui={ui} onClose={() => {}} />
+    </>
+  ));
+  fireEvent.click(screen.getByRole("menuitem", { name: "File" }));
+  flush();
+  const save = screen.getByRole("menuitem", { name: "Save Scene" });
+  expect(save.getAttribute("aria-keyshortcuts")).toBe("Control+Alt+S");
+  expect(save.textContent).toContain("Ctrl+Alt+S");
+  const button = screen.getByRole("button", { name: "Save Scene" });
+  expect(button.title).toBe("Save Scene (Ctrl+Alt+S)");
+  expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+Alt+S");
+  const option = screen
+    .getAllByRole("option")
+    .find((o) => o.firstElementChild?.textContent === "File: Save Scene") as HTMLElement;
+  expect(option.textContent).toContain("Ctrl+Alt+S");
+  keyOverrides.set({});
+  flush();
+  expect(save.getAttribute("aria-keyshortcuts")).toBe("Control+S");
+  expect(button.title).toBe("Save Scene (Ctrl+S)");
+  expect(option.textContent).toContain("Ctrl+S");
+});
 
 test("a menu shows its commands with their shortcuts, greyed out while disabled, checked where on", () => {
   const { ui } = setUp();

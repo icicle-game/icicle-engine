@@ -190,6 +190,7 @@ export {
   type EntityInfo,
   type EntityRef,
   type ExecutorChoice,
+  type ExpressionState,
   endpointFile,
   type HostApp,
   type HostAppsChanged,
@@ -339,6 +340,7 @@ export {
   transform2d,
 } from "./transform.ts";
 export {
+  ExpressionPreview,
   Expressions,
   evaluateExpressions,
   LookAt,

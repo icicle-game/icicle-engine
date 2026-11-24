@@ -1,7 +1,7 @@
 /**
  * The Electron main process: one window on the Editor page of a Project's dev server, with the
- * popout windows its Dock opens, and the
- * native dialogs that pick its Scene files, and its developer tools. It holds no World, speaks no
+ * popout windows its Dock opens, and the native dialogs that pick its Scene files, its developer
+ * tools and its native theme. It holds no World, speaks no
  * protocol and reads or writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
  * the Project directory in ICICLE_EDITOR_PROJECT (the current directory by default).
  */
@@ -63,8 +63,12 @@ Menu.setApplicationMenu(
     ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }])
     : null,
 );
-// The native title bar, dark like the page.
+// The native title bar, menus and the page's `prefers-color-scheme` follow the page's theme: dark
+// until the page reads the one the user chose.
 nativeTheme.themeSource = "dark";
+ipcMain.on("icicle-editor:set-theme", (_, theme: unknown) => {
+  if (theme === "system" || theme === "dark" || theme === "light") nativeTheme.themeSource = theme;
+});
 
 app.on("window-all-closed", () => app.quit());
 // Not a top-level await: Electron becomes ready only after the main module has finished loading.
