@@ -5,8 +5,8 @@ import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { KeyScope } from "./keymap.ts";
 import type { PanelId } from "./layout.ts";
-import type { PickScene } from "./scene-bar.tsx";
-import type { State } from "./state.ts";
+import { type PickScene, replace } from "./scene-bar.tsx";
+import { type State, state } from "./state.ts";
 import type { GizmoAxes } from "./viewport.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
@@ -27,6 +27,8 @@ export interface EditorCommand {
   readonly visible?: () => boolean;
   /** Reactive; a checkbox item in menus and `aria-pressed` on its button. */
   readonly checked?: () => boolean;
+  /** Reactive; while true, what it started is under way and its button says so. */
+  readonly busy?: () => boolean;
   readonly run: () => Promise<void> | void;
 }
 
@@ -132,6 +134,8 @@ const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityR
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const { apps, layout, axes, pickScene, shell } = ctx;
   const play = () => apps.apps().find((a) => a.appId === "play");
+  /** Whether a Play App is being created or disposed. */
+  const starting = state(false);
   const selected = () => apps.session()?.inspect.selected();
   /** Runs `then` on the Session, which the command's `enabled` has made sure of. */
   const shown = (then: (s: Session) => Promise<unknown>) => async () => {
@@ -139,12 +143,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   };
   const edit = (then: (s: Session) => Promise<unknown>) => async () => {
     await then(apps.edit() as Session);
-  };
-  /** Replaces the World, which leaves nothing to undo and ends the Pose Preview. */
-  const replace = async (s: Session, load: () => Promise<void>) => {
-    await s.preview?.clear();
-    await load();
-    s.undo.clear();
   };
   /** Asks the Shell for a Scene file in the Project; none if cancelled. */
   const pick = async (purpose: "open" | "save"): Promise<string | undefined> => {
@@ -229,7 +227,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+Shift+N"],
       enabled: () => apps.session() !== undefined,
       run: shown(async ({ tree, undo, inspect }) => {
-        const sceneId = tree.freshSceneId("icicle.Transform");
+        const sceneId = tree.freshSceneId("Transform");
         const { results } = await undo.apply([
           { op: "spawn", components: { "icicle.Transform": {} }, sceneId },
         ]);
@@ -315,15 +313,23 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.runToggle({ playing: play() !== undefined }),
       keys: ["F5", "Mod+P"],
       scope: "global",
-      enabled: () => apps.edit() !== undefined,
-      run: () => (play() ? apps.stop() : apps.play()),
+      enabled: () => apps.edit() !== undefined && !starting.get(),
+      busy: starting.get,
+      run: async () => {
+        starting.set(true);
+        try {
+          await (play() ? apps.stop() : apps.play());
+        } finally {
+          starting.set(false);
+        }
+      },
     },
     {
       id: "run.togglePause",
       title: (msg) => msg.commands.runTogglePause({ paused: play()?.status === "paused" }),
       keys: ["F6"],
       scope: "global",
-      enabled: () => play() !== undefined,
+      enabled: () => play() !== undefined && !starting.get(),
       run: () => apps.control(play()?.status === "paused" ? "app.resume" : "app.pause"),
     },
     {
@@ -331,7 +337,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.runStep,
       keys: ["F7"],
       scope: "global",
-      enabled: () => play()?.status === "paused",
+      enabled: () => play()?.status === "paused" && !starting.get(),
       run: () => apps.control("app.step"),
     },
     {

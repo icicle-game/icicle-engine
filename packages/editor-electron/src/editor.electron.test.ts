@@ -645,6 +645,64 @@ test("a Scene saved as a file runs headless to the same World Hash, and undoing 
   await expect.poll(ui.unsaved).toBe("false");
 });
 
+test("during Play, File › Save saves the Edit World, not the Play World", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "edit-only",
+  });
+  await expect.poll(ui.unsaved).toBe("true");
+  const edited = await worldHash();
+  await ui.command("Run").click();
+  await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
+  await relayCall("/__icicle/rpc/play", "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "play-only",
+  });
+
+  await ui.menu(enUS.shell.menuFile, enUS.commands.sceneSave);
+  await expect.poll(ui.unsaved).toBe("false");
+  const file = await readFile(`${project}/${saved}`, "utf8");
+  expect(file).toContain("edit-only");
+  expect(file).not.toContain("play-only");
+  const { stdout } = await run(process.execPath, [
+    ...[cli, "run", project, "--scene", `${project}/${saved}`, "--frames", "0"],
+  ]);
+  expect(JSON.parse(stdout).worldHash).toBe(edited);
+
+  await ui.command("Stop").click();
+  await expect.poll(ui.appShown).toMatchObject({ mode: "edit" });
+});
+
+test("the Command Palette runs a command typed into it: save, then Enter saves the Scene", async () => {
+  await ui.select("post");
+  await ui.enter(ui.inspected("icicle.Transform").getByLabel("translation[0]"), "3");
+  await expect.poll(ui.unsaved).toBe("true");
+  await page.keyboard.press("Control+Shift+P");
+  await page.keyboard.type("save");
+  await page.keyboard.press("Enter");
+  await expect.poll(ui.unsaved).toBe("false");
+});
+
+test("a tree row's context menu duplicates its Entity, which one undo takes back", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": { translation: [1, 2, 3] } },
+    sceneId: "lantern",
+  });
+  await expect.poll(() => ui.treeRow("lantern").count()).toBe(1);
+  await ui.treeMenu("lantern", enUS.commands.entityDuplicate);
+  await expect.poll(ui.selection).toBe("lantern-1");
+  expect((await componentsOf("lantern-1"))["icicle.Transform"]?.translation).toEqual([1, 2, 3]);
+  // The menu gave the focus back to the row, where the chord undoes in the World.
+  await page.keyboard.press("Control+Z");
+  await expect.poll(() => ui.treeRow("lantern-1").count()).toBe(0);
+  // From the keyboard too, at the row.
+  await ui.treeRow("lantern").focus();
+  await page.keyboard.press("Shift+F10");
+  await expect.poll(() => ui.openMenu().getAttribute("aria-label")).toBe(enUS.tree.actionsLabel);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => ui.openMenu().count()).toBe(0);
+});
+
 test("an image dragged from the asset browser onto a Sprite's texture is the reference agents read", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
     components: { "icicle.Sprite": {} },

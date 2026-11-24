@@ -69,10 +69,10 @@ export interface EntityTree {
   /** Brings the tree up to date with one read of the Change Feed. */
   apply(changes: Changes): Promise<void>;
   /**
-   * `<short name of component>-<n>`, with the lowest n no Entity of the tree has and none handed
-   * out before has, so spawns quicker than the Change Feed get Scene Ids of their own.
+   * `<name>-<n>`, with the lowest n no Entity of the tree has and none handed out before has, so
+   * spawns quicker than the Change Feed get Scene Ids of their own.
    */
-  freshSceneId(component: string): string;
+  freshSceneId(name: string): string;
 }
 
 const select = ["icicle.ChildOf"];
@@ -112,9 +112,8 @@ export function entityTree(client: InspectionClient): EntityTree {
 
   return {
     entities: entities.get,
-    freshSceneId(component) {
+    freshSceneId(name) {
       const taken = new Set([...entities.get().values()].flatMap((e) => e.sceneId ?? []));
-      const name = component.slice(component.lastIndexOf(".") + 1);
       let n = 1;
       while (taken.has(`${name}-${n}`) || handedOut.has(`${name}-${n}`)) n++;
       handedOut.add(`${name}-${n}`);
