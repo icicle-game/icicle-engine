@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotFoundError } from "@icicle-engine/core";
@@ -53,12 +53,33 @@ test("lists every file under its root by forward-slash path", async () => {
   expect((await source.list?.())?.sort()).toEqual(["a.txt", "dir/sub/b.png"]);
 });
 
+test("moves a file into new directories, removes the directories it leaves empty, and never replaces a file", async () => {
+  const root = await tempRoot();
+  const source = fileAssetSource("game.files", root);
+  await source.write?.("models/kit/a.png", new Uint8Array([1]));
+  await source.write?.("models/b.png", new Uint8Array([2]));
+  await source.move?.("models/kit/a.png", "chars/new/a.png");
+  expect([...(await readFile(join(root, "chars/new/a.png")))]).toEqual([1]);
+  expect((await readdir(root)).sort()).toEqual(["chars", "models"]);
+  expect(await readdir(join(root, "models"))).toEqual(["b.png"]);
+  await source.move?.("models/b.png", "b.png");
+  expect((await readdir(root)).sort()).toEqual(["b.png", "chars"]);
+
+  await expect(source.move?.("b.png", "chars/new/a.png")).rejects.toThrow(
+    '"chars/new/a.png" already exists.',
+  );
+  expect([...(await readFile(join(root, "b.png")))]).toEqual([2]);
+  await expect(source.move?.("missing.png", "c.png")).rejects.toBeInstanceOf(NotFoundError);
+});
+
 test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
   "refuses %j, which is outside its root",
   async (path) => {
     const source = fileAssetSource("game.files", await tempRoot());
     await expect(source.read(path)).rejects.toThrow(`"${path}" is outside the Asset Source root`);
     await expect(source.write?.(path, new Uint8Array())).rejects.toThrow("outside");
+    await expect(source.move?.(path, "a.txt")).rejects.toThrow("outside");
+    await expect(source.move?.("a.txt", path)).rejects.toThrow("outside");
   },
 );
 

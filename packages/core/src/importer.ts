@@ -88,13 +88,16 @@ export interface ImportResult {
   readonly warnings: readonly string[];
 }
 
+/** What a source file's name ends with in the name of its Import Settings file. */
+export const importSettingsSuffix = ".import.json";
+
 /** A source file's Import Settings: the Importer's defaults overlaid with its `.import.json`, unchecked. */
 export async function importSettings<S>(
   importer: Importer<S>,
   path: string,
   read: (path: string) => Promise<Uint8Array>,
 ): Promise<S> {
-  const sidecar = `${path}.import.json`;
+  const sidecar = `${path}${importSettingsSuffix}`;
   let given: Record<string, unknown> = {};
   const json = await read(sidecar).then(
     (bytes) => new TextDecoder().decode(bytes),
