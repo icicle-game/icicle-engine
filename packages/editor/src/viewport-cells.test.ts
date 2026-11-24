@@ -60,9 +60,11 @@ test("the split shows its cells, one cell the focused one alone; Play shows the 
   cells.show("play");
   expect(shown()).toEqual([]);
   expect([edit.hidden, play.hidden]).toEqual([true, false]);
-  // Neither, while the App shown is not listed.
+  // Neither canvas while the App shown is not listed, as while the Edit App opens; the cells keep
+  // their places, so a canvas made then is made at its cell's size.
   cells.show(undefined);
   expect([edit.hidden, play.hidden]).toEqual([true, true]);
+  expect(shown()).toEqual(["3"]);
 });
 
 test("a canvas made for a Window of the App shown shows at once, one of another App only when it shows", () => {

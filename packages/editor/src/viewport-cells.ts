@@ -32,7 +32,10 @@ export interface ViewportCells {
   canvas(appId: string, window: string): HTMLCanvasElement | undefined;
   /** The canvas in cell `i`, once its Window has one. */
   canvasOf(i: number): HTMLCanvasElement | undefined;
-  /** Shows the canvases of the App `shown`, if it is listed: the Edit App's in the cells the layout shows. */
+  /**
+   * Shows the canvases of the App `shown`, none when no App is: the cells the layout shows, all
+   * hidden while another App's canvas shows instead.
+   */
   show(shown: string | undefined): void;
 }
 
@@ -94,7 +97,8 @@ export function viewportCells(doc: Document): ViewportCells {
     show(shown) {
       shownApp = shown;
       const { split } = layout.get();
-      const visible = shown === "edit" ? shownCells(layout.get()) : [];
+      // The cells keep their places while no App shows, so a canvas made then has its cell's size.
+      const visible = shown === undefined || shown === "edit" ? shownCells(layout.get()) : [];
       element.dataset.split = String(split);
       cells.forEach((cell, i) => {
         cell.hidden = !visible.includes(i);

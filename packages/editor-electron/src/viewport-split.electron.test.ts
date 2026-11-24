@@ -159,6 +159,16 @@ async function triangleInSecondCell(view: View): Promise<{ pixel: number[]; enti
 
 test("a click in the second cell picks what it shows there, and dragging that cell's Gizmo x handle moves it along x", async () => {
   await ui.select("camera");
+  // The View once its Window has taken the size of the cell's canvas.
+  const cellSize = () =>
+    ui
+      .viewportCell(1)
+      .evaluate((c) =>
+        [c.clientWidth, c.clientHeight].map((v) => Math.round(v * devicePixelRatio)),
+      );
+  await expect
+    .poll(async () => (await viewOf("viewport-2")).viewport.slice(2))
+    .toEqual(await cellSize());
   const view = await viewOf("viewport-2");
   const { pixel, entity } = await triangleInSecondCell(view);
   await page.mouse.click(...(await onPage(1, view, pixel)));
