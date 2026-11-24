@@ -18,6 +18,10 @@ _Avoid_: Module, Addon, Extension, Mod
 把 App 推进一帧的唯一原语；本帧的 `dt` 由调用方作为输入给出。
 _Avoid_: Tick, Update
 
+**Step Number**:
+App 构建以来第几次 Step，从 0 起，Edit Mode 的 Step 也计。和 Time 的 frame 不同，Edit Mode 不推进 frame。取决于运行过程，不进 World Hash。
+_Avoid_: Frame number（那是 Time 的 frame）, Tick
+
 **Driver**:
 决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
@@ -201,7 +205,7 @@ App 构建后导出的调度记录，可以序列化：每个 Schedule 的线性
 _Avoid_: Schedule graph, Schedule dump, Plan
 
 **Step Profile**:
-最近一次 Step 里每个 System Run 在哪个线程上、何时开始和结束的记录，以及由此得出的每个 Schedule 的并发度和关键路径；取决于机器与负载，不参与 World Hash。
+一次 Step 里每个 System Run 在哪个线程上、何时开始和结束的记录，以及由此得出的每个 Schedule 的并发度和关键路径。App 保留最近若干次 Step 的 Step Profile，按 Step Number 读取。取决于机器与负载，不参与 World Hash。
 _Avoid_: Trace（Trace 指空间查询）, Timeline, Flame graph
 
 **World Hash**:
