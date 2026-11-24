@@ -851,7 +851,7 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
 
   const files = {
     "hero.vrm": await vrmFile(),
-    "hero.vrm.import.json": '{ "outlineNormals": false }',
+    "hero.vrm.iimport": "outlineNormals = false\n",
   };
   const off = await run(files, "hero.vrm");
   expect(decodeBakedMesh(off.assets["mesh/Face"]!).outlineNormals).toBeUndefined();

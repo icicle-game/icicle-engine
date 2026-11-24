@@ -33,9 +33,9 @@ test("a server that answers a missing file with its HTML page fails the read, as
   const page = new Response("<!doctype html>", { headers: { "content-type": "text/html" } });
   const fetching = vi.spyOn(globalThis, "fetch").mockResolvedValue(page);
   try {
-    await expect(
-      fetchAssetSource("game.files", fixtures).read("hero.glb.import.json"),
-    ).rejects.toThrow('"hero.glb.import.json" could not be fetched: the server sent an HTML page');
+    await expect(fetchAssetSource("game.files", fixtures).read("hero.glb.iimport")).rejects.toThrow(
+      '"hero.glb.iimport" could not be fetched: the server sent an HTML page',
+    );
   } finally {
     fetching.mockRestore();
   }
@@ -57,15 +57,15 @@ test("a missing file, or an HTML page in its place, fails to read with a NotFoun
     new Response("<!doctype html>", { headers: { "content-type": "text/html" } }),
   );
   try {
-    expect(await source.read("a.png.import.json").catch((e) => e)).toBeInstanceOf(NotFoundError);
+    expect(await source.read("a.png.iimport").catch((e) => e)).toBeInstanceOf(NotFoundError);
   } finally {
     page.mockRestore();
   }
   const broken = answer(new Response("", { status: 500, statusText: "Internal Server Error" }));
   try {
-    const failed = await source.read("a.png.import.json").catch((e) => e);
+    const failed = await source.read("a.png.iimport").catch((e) => e);
     expect(failed).toMatchObject({
-      message: '"a.png.import.json" could not be fetched: 500 Internal Server Error',
+      message: '"a.png.iimport" could not be fetched: 500 Internal Server Error',
     });
     expect(failed).not.toBeInstanceOf(NotFoundError);
   } finally {

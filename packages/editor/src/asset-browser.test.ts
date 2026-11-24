@@ -211,7 +211,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
 test("the asset browser lists the source files, not their Import Settings files", async () => {
   const { browser } = await browse({
     "notes/a.txt": "ab",
-    "notes/a.txt.import.json": "{}",
+    "notes/a.txt.iimport": "",
     "scenes/main.iscene": "{}",
   });
   expect(browser.paths()).toEqual(["notes/a.txt", "scenes/main.iscene"]);

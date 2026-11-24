@@ -1,5 +1,5 @@
 import { mkdir, readFile, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type AddressedPlugin,
@@ -23,6 +23,7 @@ import {
   noProjectManifestHint,
   type PluginRef,
   type ProjectManifest,
+  parseAssetRef,
   parseDocument,
   projectManifestFile,
   projectManifestOf,
@@ -34,6 +35,7 @@ import {
   saveScene,
   sceneText,
   serveInspection,
+  startScenePath,
   Time,
   type WorldDifference,
   worldDetail,
@@ -255,10 +257,11 @@ export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> 
           () => undefined,
         )
       : undefined;
-  const start = manifest.startScene && join(root, manifest.startScene);
-  const asset = start && relative(join(root, manifest.assets), start).split(sep).join("/");
+  const start = startScenePath(manifest);
+  const asset = manifest.startScene && parseAssetRef(manifest.startScene).path;
   const bakedStart = asset && baked && Object.hasOwn(baked, asset) && baked[asset];
-  const scene = inputs.scene ?? (bakedStart ? join(bakedDir, bakedStart) : start);
+  const scene =
+    inputs.scene ?? (bakedStart ? join(bakedDir, bakedStart) : start && join(root, start));
   return {
     ...inputs,
     game: join(root, manifest.game),
