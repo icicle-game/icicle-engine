@@ -57,8 +57,7 @@ export function editorPage(): Plugin[] {
       // Vite then serves the page's files itself, with the Project's headers and HMR client.
       server.middlewares.use((req, _res, next) => {
         if (req.url?.startsWith(editorPath)) {
-          const file = req.url.slice(editorPath.length);
-          req.url = `/@fs${pageDir}${file === "" || file.startsWith("?") ? `index.html${file}` : file}`;
+          req.url = editorPageUrl(pageDir, req.url.slice(editorPath.length));
         }
         next();
       });
@@ -75,6 +74,16 @@ export function editorPage(): Plugin[] {
       refresh: false,
     }),
   ];
+}
+
+/**
+ * The `/@fs/` URL Vite serves a file of the Editor page from, for `file` (a path with its query)
+ * under `/__icicle/editor/`: a Windows directory has a drive letter and backslashes, which Vite
+ * reads only as `/@fs/C:/…`.
+ */
+export function editorPageUrl(dir: string, file: string): string {
+  const path = dir.replaceAll("\\", "/").replace(/^\//, "");
+  return `/@fs/${path}${file === "" || file.startsWith("?") ? `index.html${file}` : file}`;
 }
 
 /**

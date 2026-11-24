@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
 import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
 import { expect, onTestFinished, test } from "vitest";
-import { editorPage, serveProject } from "./server.ts";
+import { editorPage, editorPageUrl, serveProject } from "./server.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 
@@ -134,4 +134,13 @@ test("the Project's own pages are served with nothing of the Editor's added", as
   const html = await readFile(join(project, "host.html"), "utf8");
   const server = await serve([editorPage()]);
   expect(await server.transformIndexHtml("/host.html", html)).not.toContain("solid");
+});
+
+test("an Editor page request becomes a /@fs/ URL of the page's file, from a Windows directory too", () => {
+  expect(editorPageUrl("/opt/icicle/page/", "")).toBe("/@fs/opt/icicle/page/index.html");
+  expect(editorPageUrl("/opt/icicle/page/", "?scene=a")).toBe(
+    "/@fs/opt/icicle/page/index.html?scene=a",
+  );
+  expect(editorPageUrl("/opt/icicle/page/", "main.ts")).toBe("/@fs/opt/icicle/page/main.ts");
+  expect(editorPageUrl("C:\\icicle\\page\\", "main.ts")).toBe("/@fs/C:/icicle/page/main.ts");
 });
