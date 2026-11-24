@@ -1,9 +1,10 @@
 import { createRoot, flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
+import { defaultCamera } from "./editor-camera.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { state } from "./state.ts";
-import { showSelection } from "./viewport.ts";
+import { controlViewport, showSelection } from "./viewport.ts";
 
 let dispose = () => {};
 afterEach(() => dispose());
@@ -51,4 +52,58 @@ test("given Windows, as during Play, the Highlight goes to those Windows alone a
     { method: "render.set_highlight", params: { entities: [], windows: ["viewport"] } },
     { method: "render.set_highlight", params: { entities: [7], windows: ["viewport"] } },
   ]);
+});
+
+test("a Viewport whose Window has no View yet, as a paused App's before its next Redraw, looks again until it has one and then draws the ground grid", async () => {
+  vi.useFakeTimers();
+  try {
+    const calls: { method: string; params: unknown }[] = [];
+    let views: object[] = [];
+    const session = {
+      client: {
+        call: vi.fn(async (method: string, params: unknown) => {
+          calls.push({ method, params });
+          return method === "render.view_info" ? { views, windows: [] } : null;
+        }),
+      },
+      inspect: { selected: () => undefined, selection: () => [], components: () => ({}) },
+      undo: {},
+      report: (e: Error) => expect.unreachable(e.message),
+    } as unknown as Session;
+    dispose = createRoot((d) => {
+      controlViewport(session, document.createElement("canvas"), {
+        window: "viewport",
+        mac: false,
+        axes: () => "world",
+        mode: () => "translate",
+        preset: () => "perspective",
+        viewMode: () => "lit",
+        snap: () => undefined,
+        grid: () => true,
+        carried: defaultCamera,
+      });
+      return d;
+    });
+    flush();
+    await vi.advanceTimersByTimeAsync(50);
+    const grid = {
+      method: "render.set_grid",
+      params: { window: "viewport", grid: { plane: "xz" } },
+    };
+    expect(calls).not.toContainEqual(grid);
+    views = [
+      {
+        window: "viewport",
+        override: true,
+        path: "icicle.forwardPlus",
+        viewport: [0, 0, 300, 150],
+        view: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1],
+        projection: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0.1, 0],
+      },
+    ];
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toContainEqual(grid);
+  } finally {
+    vi.useRealTimers();
+  }
 });

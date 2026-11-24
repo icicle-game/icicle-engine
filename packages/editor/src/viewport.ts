@@ -265,11 +265,20 @@ export function controlViewport(
   };
   /** The ground grid last sent, as JSON. */
   let gridSent: string | undefined;
+  /** How many times running the Window has been found with no View; a resize starts over. */
+  let looks = 0;
+  let looking: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(looking));
   // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
   const drawGizmo = latest(async () => {
     const { views } = (await client.call("render.view_info")) as { views: View[] };
     const mine = views.filter((v) => v.window === window);
     view = mine.find((v) => v.override) ?? mine[0];
+    // A Window just shown, or a paused App's before its Redraw, has no View yet: look again.
+    // shortcut: gives up after 5 s with none, as for a Window disabled for good; a resize retries.
+    clearTimeout(looking);
+    looks = view ? 0 : looks + 1;
+    if (!view && looks <= 50) looking = setTimeout(drawGizmo, 100);
     if (!camera && (!view || preset() !== "perspective")) {
       // Nothing renders to the window until an editor camera does, nor along an axis.
       camera = toPreset(view ? cameraFromView(view) : defaultCamera, preset());
@@ -439,6 +448,7 @@ export function controlViewport(
     },
     resized(to) {
       size = [...to];
+      looks = 0;
       // The next Step resizes the View, and the Gizmo's handles must keep their length in it.
       clearTimeout(redrawing);
       redrawing = setTimeout(drawGizmo, 100);
