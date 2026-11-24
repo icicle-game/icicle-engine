@@ -22,6 +22,16 @@ export const FramePacing: ObjectResource<FramePacing> = objectResource<FramePaci
   { state: false },
 );
 
+/** Asks the Driver of a paused App for one Redraw at the next frame; machine state, never in a World Hash. */
+export interface RedrawRequest {
+  request(): void;
+}
+export const RedrawRequest: ObjectResource<RedrawRequest> = objectResource<RedrawRequest>(
+  "icicle.RedrawRequest",
+  1,
+  { state: false },
+);
+
 export interface DriveOptions {
   /** Starts paused, stepping only by `app.step` until `app.resume`. */
   readonly paused?: boolean;
@@ -34,6 +44,8 @@ interface Driving {
   last?: number | undefined;
   /** Each run of frames has its own number, so a frame requested before a pause never steps. */
   run: number;
+  /** The run whose Redraw frame is requested and has not redrawn yet. */
+  redrawRun?: number | undefined;
   requestFrame?: ((callback: (now: number) => void) => unknown) | undefined;
   onPausedChange?: ((paused: boolean, reason?: string) => void) | undefined;
 }
@@ -77,6 +89,34 @@ function loop(app: App, state: Driving): void {
     }
     state.last = now;
     requestFrame(frame);
+  };
+  requestFrame(frame);
+}
+
+/** Redraws a paused App at the next frame, once however many requests come before it. */
+function requestRedraw(app: App): void {
+  const state = driving.get(app);
+  const requestFrame = state?.requestFrame;
+  if (!(state?.paused && requestFrame) || state.redrawRun === state.run) return;
+  const mine = state.run;
+  state.redrawRun = mine;
+  const frame = () => {
+    // app.resume and stopDriver start another run, which drops this frame.
+    if (mine !== state.run || !state.paused) return;
+    if (app.world.resource(FramePacing)?.ready() === false) {
+      requestFrame(frame);
+      return;
+    }
+    state.redrawRun = undefined;
+    try {
+      app.redraw();
+    } catch (e) {
+      app.log.write(
+        "error",
+        "host",
+        `The Driver could not redraw the paused App: ${(e as Error).message}`,
+      );
+    }
   };
   requestFrame(frame);
 }
@@ -179,6 +219,7 @@ export function drive(
 ): void {
   const state = stateOf(app);
   Object.assign(state, { paused, requestFrame, onPausedChange, last: undefined });
+  app.world.insertResource(RedrawRequest, { request: () => requestRedraw(app) });
   if (!paused) loop(app, state);
 }
 
