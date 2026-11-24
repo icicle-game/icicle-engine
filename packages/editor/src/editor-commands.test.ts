@@ -12,6 +12,7 @@ import { expect, test, vi } from "vitest";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { assetBrowser } from "./asset-browser.ts";
 import { type LoggedCall, logCalls } from "./call-log.ts";
+import { componentClipboard, focusedComponent } from "./component-clipboard.ts";
 import {
   type CommandContext,
   type CommandId,
@@ -53,6 +54,15 @@ async function setUp(more: Partial<CommandContext> = {}) {
   const calls: LoggedCall[] = [];
   const client = createInspectionClient(logCalls(() => serveInspection(app), calls)());
   const report = vi.fn();
+  /** Stands in for the system clipboard. */
+  const system = {
+    text: "",
+    writeText: async (text: string) => {
+      system.text = text;
+    },
+    readText: async () => system.text,
+  };
+  const warn = vi.fn();
   const session: Session = {
     client,
     subscribe: async () => () => {},
@@ -99,6 +109,8 @@ async function setUp(more: Partial<CommandContext> = {}) {
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
     theme: { get: theme.get, choose: vi.fn(async (t: Theme) => theme.set(t)), load: vi.fn() },
+    clipboard: componentClipboard(system, warn),
+    focusedComponent: () => focusedComponent(document),
     report,
     ...more,
   };
@@ -119,7 +131,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       instance: "p",
       status,
     });
-  return { app, client, session, ctx, commands, calls, run, report, playing };
+  return { app, client, session, ctx, commands, calls, run, report, playing, system, warn };
 }
 
 const camelCase = (id: string) =>
@@ -628,4 +640,135 @@ test("a new Scene shows every Entity again", async () => {
   hiding.isolate(["barrel"]);
   await run("scene.new");
   expect([hiding.hidden().size, hiding.isolated()]).toEqual([0, undefined]);
+});
+
+/** Presses Ctrl and `key` with the focus on the element of id `id`. */
+const pressMod = (id: string, key: "c" | "v") => {
+  const target = document.getElementById(id) as HTMLElement;
+  target.focus();
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key,
+      code: `Key${key.toUpperCase()}`,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+};
+
+test("Mod+C in the inspector copies the Component whose section has the focus, else every Component of the Active Entity, and leaves a text field to copy natively", async () => {
+  const { client, session, commands, ctx, system, calls } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "icicle.Transform": {} }, sceneId: "crate" },
+      {
+        op: "spawn",
+        components: {
+          "icicle.Transform": { translation: [1, 2, 3] },
+          "icicle.ChildOf": { parent: "crate" },
+        },
+        sceneId: "lid",
+      },
+    ],
+  });
+  await session.inspect.select("lid");
+  document.body.innerHTML = `
+    <section data-panel="inspector" id="panel" tabindex="-1">
+      <fieldset data-component="icicle.ChildOf">
+        <legend><button id="header" type="button"></button></legend>
+        <input id="field" type="text">
+      </fieldset>
+    </section>`;
+  const detach = attachKeymap(document, commands, false, () => "edit");
+  try {
+    pressMod("header", "c");
+    await vi.waitFor(() => expect(ctx.clipboard.copied()).toEqual(["icicle.ChildOf"]));
+    expect(system.text).toContain('[components."icicle.ChildOf"]');
+    expect(system.text).not.toContain("icicle.Transform");
+
+    pressMod("panel", "c");
+    // icicle.ChildOf is the Entity tree's, so copying every Component leaves it out.
+    await vi.waitFor(() => expect(ctx.clipboard.copied()).toEqual(["icicle.Transform"]));
+    expect(system.text).toContain('[components."icicle.Transform"]');
+
+    system.text = "typed";
+    calls.length = 0;
+    pressMod("field", "c");
+    pressMod("field", "v");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(system.text).toBe("typed");
+    expect(calls).toEqual([]);
+  } finally {
+    detach();
+    document.body.innerHTML = "";
+  }
+});
+
+test("Paste Components pastes the snippet on the clipboard into every selected Entity as one Undo Group", async () => {
+  const { client, session, commands, run, system } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        components: { "icicle.Transform": { translation: [1, 2, 3] } },
+        sceneId: "crate",
+      },
+      ...["a", "b", "c"].map((sceneId) => ({
+        op: "spawn" as const,
+        components: { "icicle.Transform": {} },
+        sceneId,
+      })),
+    ],
+  });
+  await session.inspect.select("crate");
+  await commands.get("inspector.copyComponents").run();
+  expect(system.text).toContain("translation");
+  await session.inspect.select(["a", "b", "c"]);
+  const before = await client.call("world.hash");
+
+  expect(await run("inspector.pasteComponents")).toEqual(["scene.paste_components"]);
+  const translation = async (entity: string) =>
+    (
+      (await client.call("world.get_components", { entity })).components["icicle.Transform"] as {
+        translation: number[];
+      }
+    ).translation;
+  for (const e of ["a", "b", "c"]) expect(await translation(e)).toEqual([1, 2, 3]);
+
+  await session.undo.undo();
+  expect(await client.call("world.hash")).toEqual(before);
+  expect(session.undo.undoable()).toBe(false);
+});
+
+test("pasting text that is no Component Snippet reports the engine's error and leaves the World as it was", async () => {
+  const { client, session, commands, report, system } = await setUp();
+  await client.call("world.apply", {
+    ops: [{ op: "spawn", components: { "icicle.Transform": {} }, sceneId: "crate" }],
+  });
+  await session.inspect.select("crate");
+  const before = await client.call("world.hash");
+  system.text = "hello";
+  commands.execute("inspector.pasteComponents");
+  await vi.waitFor(() =>
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ kind: "icicle.invalid_params" })),
+  );
+  expect(await client.call("world.hash")).toEqual(before);
+  expect(session.undo.undoable()).toBe(false);
+});
+
+test("Copy and Paste Components need a Selection, show in the palette with their chords, and in no menu of the menu bar", async () => {
+  const { commands, session, client } = await setUp();
+  const ids = ["inspector.copyComponents", "inspector.pasteComponents"] as const;
+  expect(ids.map((id) => commands.get(id).enabled?.())).toEqual([false, false]);
+  await client.call("world.apply", { ops: [{ op: "spawn", components: {}, sceneId: "crate" }] });
+  await session.inspect.select("crate");
+  expect(ids.map((id) => commands.get(id).enabled?.())).toEqual([true, true]);
+  expect(ids.map((id) => commands.chords(id))).toEqual([["Mod+C"], ["Mod+V"]]);
+  expect(filterCommands(commands.list, "components", enUS, "en-US").map((f) => f.label)).toEqual([
+    "Copy Components",
+    "Paste Components",
+  ]);
+  expect(menus.flatMap((m) => m.items)).not.toContain("inspector.copyComponents");
+  expect(menus.flatMap((m) => m.items)).not.toContain("inspector.pasteComponents");
 });

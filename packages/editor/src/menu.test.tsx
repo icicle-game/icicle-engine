@@ -52,6 +52,8 @@ function setUp(more: Partial<CommandContext> = {}) {
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
     theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
+    clipboard: {} as never,
+    focusedComponent: () => undefined,
     report: vi.fn(),
     ...more,
   };
