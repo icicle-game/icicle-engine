@@ -10,6 +10,7 @@ import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
 import { defaultViewportLayout, type ViewportLayout } from "./layout.ts";
 import type { CommandUi } from "./menu.tsx";
+import { namedLayouts } from "./named-layouts.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
@@ -173,7 +174,9 @@ function header(listed: HostApp[]) {
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
@@ -189,6 +192,9 @@ function header(listed: HostApp[]) {
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
+    quickPick: { open: vi.fn() },
+    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
+    notify: vi.fn(),
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state({}),

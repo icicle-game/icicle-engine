@@ -29,7 +29,10 @@ import type { DockControl } from "./editor-commands.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import {
+  type LayoutFile,
+  type LayoutPreset,
   type LayoutStore,
+  layoutPresets,
   type PanelDef,
   type PanelId,
   parseLayout,
@@ -66,9 +69,10 @@ export const PanelWindow: Context<Accessor<Window & typeof globalThis>> = create
 /** The root's attributes a popout window's root copies, as they change: language and theme. */
 const mirrored = ["lang", "dir", "data-theme"];
 
-/** What the commands work, and the Reset Layout among them saves the default Layout at once. */
+/** What the commands work: applying a preset saves the Layout at once. */
 export interface Dock extends DockControl {
   readonly api: DockviewApi;
+  layout(): string;
   /** Reactive; whether the viewport is its group's active tab and no other group is maximized. */
   readonly viewportShown: () => boolean;
   dispose(): void;
@@ -354,10 +358,10 @@ export async function createDock(
     });
   };
 
-  /** The default Layout, sized from the Dock's edge inwards: a split sizes in proportion before. */
-  const applyDefault = () => {
+  /** The preset's Layout, sized from the Dock's edge inwards: a split sizes in proportion before. */
+  const applyPreset = (preset: LayoutPreset = layoutPresets[0] as LayoutPreset) => {
     api.clear();
-    for (const panel of panels) if (panel.defaultOpen) add(panel);
+    for (const panel of panels) if (preset.open(panel)) add(panel);
     if (element.clientWidth > 0) api.layout(element.clientWidth, element.clientHeight);
     for (const panel of [...panels].reverse()) {
       const { direction, size } = panel.home;
@@ -448,25 +452,28 @@ export async function createDock(
   await api.popoutRestorationPromise;
   restoring = false;
   if (blockedOnRestore) report(new Error(m().dock.popoutBlocked));
-  if (file) {
+  /** What the Layout file has besides dockview's own, once dockview has restored that. */
+  const settle = (file: LayoutFile) => {
     viewport.set(file.viewport);
     console.set(file.console);
-  }
-  if (!file) {
-    applyDefault();
-    if (text !== undefined) report(new Error(m().dock.layoutReset));
-  } else {
     // Maximizing is for the moment, not kept.
     api.exitMaximizedGroup();
     for (const panel of panels) {
       if (panel.defaultOpen && !file.panels.includes(panel.id)) add(panel);
     }
+  };
+  if (file) settle(file);
+  else {
+    applyPreset();
+    if (text !== undefined) report(new Error(m().dock.layoutReset));
   }
 
   let failed = false;
+  const layout = () =>
+    serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get());
   const save = () => {
     if (closing) return;
-    store.save(serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get())).then(
+    store.save(layout()).then(
       () => {
         failed = false;
       },
@@ -540,10 +547,25 @@ export async function createDock(
       panel?.api.setActive();
       (panel?.view.content.element as HTMLElement | undefined)?.focus();
     },
-    resetLayout() {
-      applyDefault();
+    applyPreset(preset) {
+      applyPreset(preset);
       clearTimeout(saving);
       save();
+    },
+    layout,
+    restore(text) {
+      const file = parseLayout(text, [...byId.keys()]);
+      if (!file) return false;
+      const before = api.toJSON();
+      try {
+        api.fromJSON(file.dock);
+      } catch {
+        // dockview has cleared the Dock by then.
+        api.fromJSON(before);
+        return false;
+      }
+      settle(file);
+      return true;
     },
     toggleMaximize: () => toggleMaximize(api.activeGroup),
     maximized: maximized.get,

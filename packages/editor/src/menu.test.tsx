@@ -9,6 +9,7 @@ import { untranslated } from "./i18n/untranslated.ts";
 import type { KeyOverrides } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
+import { namedLayouts } from "./named-layouts.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
@@ -37,7 +38,9 @@ function setUp(more: Partial<CommandContext> = {}) {
     apps,
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
@@ -53,6 +56,9 @@ function setUp(more: Partial<CommandContext> = {}) {
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
+    quickPick: { open: vi.fn() },
+    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
+    notify: vi.fn(),
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
@@ -343,7 +349,7 @@ test("the Command Palette lists the commands matching what is typed, and Enter r
   expect(options()).toEqual(["View: Reset Layout"]);
   key(input, "Enter");
   expect(ran).toEqual(["view.resetLayout"]);
-  expect(ctx.dock.resetLayout).toHaveBeenCalledOnce();
+  expect(ctx.dock.applyPreset).toHaveBeenCalledOnce();
   expect(open()).toBe(false);
   expect(document.activeElement).toBe(before);
 });

@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
 import { defaultViewportLayout } from "./layout.ts";
+import { namedLayouts } from "./named-layouts.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewportControl } from "./viewport.ts";
@@ -112,7 +113,9 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     apps,
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
@@ -128,6 +131,9 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     viewport: cells.control,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
     palette: { open: vi.fn() },
+    quickPick: { open: vi.fn() },
+    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
+    notify: vi.fn(),
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state({}),

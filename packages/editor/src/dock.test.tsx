@@ -11,10 +11,13 @@ import {
   defaultViewportLayout,
   editorPanels,
   type LayoutStore,
+  layoutPresets,
   type PanelId,
   type ViewportLayout,
 } from "./layout.ts";
 import { state } from "./state.ts";
+
+const defaultPreset = layoutPresets[0] as (typeof layoutPresets)[number];
 
 /** How often each panel's view was made, and how often one was let go. */
 let made: Record<string, number>;
@@ -249,11 +252,11 @@ test("the active group maximizes and restores; a floating one does not", async (
   expect(dock.maximized()).toBe(false);
 });
 
-test("Reset Layout brings back the default layout and saves it at once", async () => {
+test("the default preset brings back the default layout, as Reset Layout does, and saves it at once", async () => {
   const { dock, saves } = await setUp();
   panel(dock, "tree").api.close();
   panel(dock, "inspector").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
-  dock.resetLayout();
+  dock.applyPreset(defaultPreset);
   expect(groups(dock)).toEqual(
     expect.arrayContaining([
       { panels: ["tree*"], size: [240, 580] },
@@ -265,6 +268,53 @@ test("Reset Layout brings back the default layout and saves it at once", async (
   expect(dock.api.groups).toHaveLength(4);
   expect(saves).toHaveLength(1);
   expect(read(saves[0]).dock).toEqual(dock.api.toJSON());
+});
+
+test("a preset opens the panels it picks, each where it goes by default", async () => {
+  const { dock } = await setUp();
+  dock.applyPreset({ id: "bare", title: () => "Bare", open: (p) => p.id !== "console" });
+  expect(groups(dock).map((g) => g.panels)).toEqual(
+    expect.arrayContaining([["tree*"], ["viewport*"], ["assets*"], ["inspector*"]]),
+  );
+  expect(dock.api.getPanel("console")).toBeUndefined();
+});
+
+test("a Layout's text applied comes back as it was saved, panels, groups and viewport split, and is saved half a second later", async () => {
+  vi.useFakeTimers();
+  const first = await setUp();
+  panel(first.dock, "tree").api.close();
+  panel(first.dock, "inspector").api.moveTo({
+    group: panel(first.dock, "viewport").group,
+    position: "center",
+  });
+  first.viewport.set({ ...defaultViewportLayout, split: 2, focused: 1 });
+  flush();
+  const named = first.dock.layout();
+  const shape = groups(first.dock).map((g) => g.panels);
+
+  const { dock, viewport, saves } = await setUp();
+  expect(dock.restore(named)).toBe(true);
+  flush();
+  expect(groups(dock).map((g) => g.panels)).toEqual(shape);
+  expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 2, focused: 1 });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(saves).toEqual([]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(read(saves.at(-1)).dock).toEqual(dock.api.toJSON());
+  expect(read(saves.at(-1)).viewport).toEqual({ ...defaultViewportLayout, split: 2, focused: 1 });
+});
+
+test("a Layout's text that cannot be restored leaves the Layout as it was", async () => {
+  const { dock } = await setUp();
+  panel(dock, "tree").api.close();
+  const before = dock.api.toJSON();
+  expect(dock.restore(dock.layout().replace("version = 2", "version = 1"))).toBe(false);
+  expect(dock.api.toJSON()).toEqual(before);
+  // Of this version, but not a grid dockview can lay out.
+  const broken = read(dock.layout());
+  broken.dock.grid.root = { type: "branch", data: [{ type: "leaf", data: { views: ["nope"] } }] };
+  expect(dock.restore(stringify(broken))).toBe(false);
+  expect(dock.api.toJSON()).toEqual(before);
 });
 
 test("tabs follow the locale", async () => {
@@ -306,15 +356,15 @@ test("once the page starts to unload, the layout is no longer saved: closing pop
   panel(dock, "tree").api.close();
   window.dispatchEvent(new Event("beforeunload"));
   panel(dock, "assets").api.close();
-  dock.resetLayout();
+  dock.applyPreset(defaultPreset);
   await vi.advanceTimersByTimeAsync(1000);
   expect(saves).toEqual([]);
 });
 
 test("a layout that cannot be saved is said once, not on every change after", async () => {
   const { dock, report } = await setUp({ unwritable: true });
-  dock.resetLayout();
-  dock.resetLayout();
+  dock.applyPreset(defaultPreset);
+  dock.applyPreset(defaultPreset);
   await vi.waitFor(() => expect(report).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(report).toHaveBeenCalledExactlyOnceWith(new Error("Saving the layout failed: read-only"));
@@ -352,7 +402,7 @@ test("a saved layout comes back as it was, not maximized, with panels the user c
 
 test("a panel the saved layout did not know of yet opens where it goes by default", async () => {
   const { dock, saves } = await setUp();
-  dock.resetLayout();
+  dock.applyPreset(defaultPreset);
   const file = read(saves[0]);
   delete file.dock.panels.tree;
   file.panels = ["viewport", "assets", "inspector", "console"];
@@ -458,6 +508,6 @@ test("the viewport is shown while it is its group's active tab and no other grou
   dock.api.exitMaximizedGroup();
   expect(dock.viewportShown()).toBe(true);
   panel(dock, "inspector").api.setActive();
-  dock.resetLayout();
+  dock.applyPreset(defaultPreset);
   expect(dock.viewportShown()).toBe(true);
 });

@@ -30,6 +30,7 @@ import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
+import { namedLayouts } from "./named-layouts.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { activeSnap } from "./snap.ts";
@@ -38,6 +39,7 @@ import { editorTheme, type Theme } from "./theme/choice.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
+import { QuickPick, type QuickPickSpec } from "./ui/quick-pick.tsx";
 import { type UserFileStore, userFiles } from "./user-files.ts";
 import { controlViewport, fitWindow, showSelection, viewModeTitles } from "./viewport.ts";
 import { cellIndexes, cellWindow, viewportCells } from "./viewport-cells.ts";
@@ -241,8 +243,21 @@ export function startEditor(
   const stats = state(false);
   /** The shown App's statistics while they are on. */
   const shownStats = state<ViewportStats | undefined>(undefined);
-  /** The document the Command Palette is open in, the one the focus was last in as it opened. */
-  const paletteOpen = state<Document | undefined>(undefined);
+  /**
+   * The document the Command Palette, or another Quick Pick, is open in: the one the focus was last
+   * in as it opened.
+   */
+  const paletteOpen = state<{ doc: Document; pick?: QuickPickSpec } | undefined>(undefined);
+  const layouts = namedLayouts(prefs);
+  void layouts.load();
+  /** What a command last told the user it did, for a while. */
+  const notice = state("");
+  let noticeShown: ReturnType<typeof setTimeout> | undefined;
+  const notify = (message: string) => {
+    notice.set(message);
+    clearTimeout(noticeShown);
+    noticeShown = setTimeout(() => notice.set(""), 5000);
+  };
   /** The document of the window the focus was last in: the page's or a popout window's. */
   let activeDocument = root.ownerDocument;
   const mac = platform === "mac";
@@ -254,7 +269,9 @@ export function startEditor(
     // The commands that work the Dock do nothing until it is laid out.
     dock: {
       showPanel: (id) => dock.get()?.showPanel(id),
-      resetLayout: () => dock.get()?.resetLayout(),
+      applyPreset: (preset) => dock.get()?.applyPreset(preset),
+      layout: () => dock.get()?.layout(),
+      restore: (text) => dock.get()?.restore(text) ?? false,
       toggleMaximize: () => dock.get()?.toggleMaximize(),
       maximized: () => dock.get()?.maximized() ?? false,
       hasActiveGroup: () => dock.get()?.hasActiveGroup() ?? false,
@@ -269,7 +286,10 @@ export function startEditor(
     viewportLayout: cells.layout,
     viewport: cells.control,
     console: log,
-    palette: { open: () => paletteOpen.set(activeDocument) },
+    palette: { open: () => paletteOpen.set({ doc: activeDocument }) },
+    quickPick: { open: (pick) => paletteOpen.set({ doc: activeDocument, pick }) },
+    layouts,
+    notify,
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
     },
@@ -573,10 +593,14 @@ export function startEditor(
           </div>
         </div>
         <Show when={paletteOpen.get()} keyed>
-          {(doc) => {
-            const palette = () => (
-              <CommandPalette ui={ui} onClose={() => paletteOpen.set(undefined)} />
-            );
+          {({ doc, pick }) => {
+            const close = () => paletteOpen.set(undefined);
+            const palette = () =>
+              pick ? (
+                <QuickPick {...pick} onClose={close} />
+              ) : (
+                <CommandPalette ui={ui} onClose={close} />
+              );
             // In a popout window, its own: the focus stays in that window.
             return doc === root.ownerDocument ? (
               palette()
@@ -616,6 +640,7 @@ export function startEditor(
           <Show when={apps.playOutdated()}>
             <span class="icicle-warning">{m().shell.playOutdated}</span>
           </Show>
+          <span role="status">{notice.get()}</span>
           {/* Mostly the engine's own errors, which are data. */}
           <span role="alert" translate="no">
             <Show when={problem.get()}>
