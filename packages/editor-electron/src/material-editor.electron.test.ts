@@ -66,9 +66,12 @@ afterAll(async () => {
   await rm(`${project}/.icicle`, { recursive: true, force: true });
 });
 
-/** How many pixels of the viewport shown are mostly of the channel `c` (0 red, 1 green, 2 blue). */
-async function pixelsOf(c: number): Promise<number> {
-  const shot = decode(await ui.viewportCanvas().screenshot());
+/**
+ * How many pixels of the viewport shown, or of the Game view in Play, are mostly of the channel `c`
+ * (0 red, 1 green, 2 blue).
+ */
+async function pixelsOf(c: number, play = false): Promise<number> {
+  const shot = decode(await (play ? ui.gameCanvas() : ui.viewportCanvas()).screenshot());
   let count = 0;
   for (let i = 0; i < shot.width * shot.height; i++) {
     const px = shot.data.slice(shot.channels * i, shot.channels * i + 3);
@@ -127,11 +130,11 @@ test("dragging a Material's hue changes the viewport and the preview as it goes,
 test("in Play the same drag recolors the triangle in the Play App; after Stop the Edit App's Material is its file", async () => {
   await ui.command("Run").click();
   await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
-  await expect.poll(() => pixelsOf(1)).toBeGreaterThan(triangle);
-  const blue = await pixelsOf(2);
+  await expect.poll(() => pixelsOf(1, true)).toBeGreaterThan(triangle);
+  const blue = await pixelsOf(2, true);
   await openPicker();
   await dragHue(240);
-  await expect.poll(() => pixelsOf(2)).toBeGreaterThan(blue + triangle);
+  await expect.poll(() => pixelsOf(2, true)).toBeGreaterThan(blue + triangle);
   await page.mouse.up();
   await expect.poll(async () => (await fileColor())[2]).toBeGreaterThan(0.9);
   await page.keyboard.press("Escape");
