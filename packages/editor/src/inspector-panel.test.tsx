@@ -1,6 +1,8 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
+  bounds,
   ComponentKind,
+  color,
   component,
   createApp,
   createInspectionClient,
@@ -8,7 +10,9 @@ import {
   f32,
   InspectionPlugin,
   serveInspection,
+  slider,
   TransformPlugin,
+  vec4f,
 } from "@icicle-engine/core";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -71,6 +75,58 @@ function drag(target: Element, dx: number, keys: { shiftKey?: boolean; ctrlKey?:
   }
 }
 const release = () => dispatchEvent(new PointerEvent("pointerup"));
+
+/**
+ * The inspector on an Entity `ball` whose `game.Ball` has `friction` 0.2 (at least 0, slid from 0
+ * to 1), `restitution` 0 (from 0 to 1) and `tint`, a linear premultiplied RGBA color that is sRGB
+ * pure red at half alpha.
+ */
+async function inspectBall() {
+  const game = definePlugin({
+    name: "game",
+    build: (app) =>
+      void app.add(
+        ComponentKind,
+        component("game.Ball", 1, {
+          friction: slider(bounds(f32, { min: 0 }), { min: 0, max: 1 }),
+          restitution: slider(bounds(f32, { min: 0, max: 1 }), { min: 0, max: 1 }),
+          tint: color(vec4f, { premultiplied: true }),
+        }),
+      ),
+  });
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const { components: schemas } = await client.call("registry.schema");
+  await client.call("world.spawn_entity", {
+    components: {
+      "game.Ball": { friction: 0.2, restitution: 0, tint: [0.5, 0, 0, 0.5] },
+    },
+    sceneId: "ball",
+  });
+  const session = {
+    client,
+    schemas,
+    tree: entityTree(client),
+    inspect: inspector(client),
+    undo: undoStack(client),
+    report: (e: Error) => {
+      throw e;
+    },
+  } as unknown as Session;
+  await session.inspect.select("ball");
+  const { container } = render(() => <InspectorPanel session={session} ui={noCommands} />);
+  const ball = async () =>
+    (await client.call("world.get_components", { entity: "ball" })).components["game.Ball"] as {
+      friction: number;
+      restitution: number;
+      tint: number[];
+    };
+  return { session, container, ball };
+}
+
+const swatchOf = (field: string) =>
+  screen.getByRole("button", { name: enUS.inspector.colorLabel({ field }) });
 
 test("dragging a number's name sideways changes it, ten times finer with Shift", async () => {
   const { session, speed } = await inspectWheel();
@@ -204,6 +260,104 @@ test("the Pose Preview shows for a Scene Instance selected alone, not for severa
   await session.inspect.select("right");
   flush();
   expect(target).toHaveBeenLastCalledWith(right, undefined);
+});
+
+test("a slider beside a field's number moves it, one slide one Undo Group", async () => {
+  const { session, ball } = await inspectBall();
+  const range = screen.getByRole("slider", {
+    name: enUS.inspector.sliderLabel({ field: "friction" }),
+  }) as HTMLInputElement;
+  for (const value of ["0.3", "0.6"]) {
+    range.value = value;
+    fireEvent.input(range);
+  }
+  fireEvent.change(range);
+  await vi.waitFor(async () => expect((await ball()).friction).toBeCloseTo(0.6));
+  await session.undo.undo();
+  expect((await ball()).friction).toBeCloseTo(0.2);
+  expect(session.undo.undoable()).toBe(false);
+});
+
+test("the number beside a slider goes past its end, where the slider stops; a hard range clamps it", async () => {
+  const { session, ball } = await inspectBall();
+  const type = (label: string, text: string) => {
+    const input = screen.getByLabelText(label) as HTMLInputElement;
+    input.value = text;
+    fireEvent.change(input);
+  };
+  type("friction", "1.5");
+  await vi.waitFor(async () => expect((await ball()).friction).toBeCloseTo(1.5));
+  await session.inspect.select("ball");
+  flush();
+  const range = screen.getByRole("slider", {
+    name: enUS.inspector.sliderLabel({ field: "friction" }),
+  }) as HTMLInputElement;
+  expect(range.valueAsNumber).toBe(1);
+  type("restitution", "2");
+  await vi.waitFor(async () => expect((await ball()).restitution).toBe(1));
+  type("friction", "-1");
+  await vi.waitFor(async () => expect((await ball()).friction).toBe(0));
+});
+
+test("a color shows as a swatch and its hex; its picker edits it in sRGB and writes it back as stored", async () => {
+  const { ball } = await inspectBall();
+  expect((screen.getByLabelText("tint") as HTMLInputElement).value).toBe("#FF000080");
+  fireEvent.click(swatchOf("tint"));
+  flush();
+  // The channels as stored: linear, premultiplied.
+  expect((screen.getByLabelText("tint[0]") as HTMLInputElement).value).toBe("0.5");
+  expect(screen.getByText(enUS.inspector.linear)).toBeTruthy();
+  expect(screen.getByText(enUS.inspector.premultiplied)).toBeTruthy();
+  const square = screen.getByRole("slider", { name: enUS.inspector.saturationValue });
+  expect(square.getAttribute("aria-valuetext")).toBe(
+    enUS.inspector.saturationValueText({ saturation: 1, value: 1 }),
+  );
+  fireEvent.keyDown(square, { key: "ArrowDown" });
+  // sRGB 0.99, made linear and premultiplied by the half alpha.
+  await vi.waitFor(async () => expect((await ball()).tint[0]).toBeCloseTo(0.488701, 5));
+  expect((await ball()).tint[3]).toBe(0.5);
+  expect(screen.getByRole("slider", { name: enUS.inspector.hue })).toBeTruthy();
+  expect(screen.getByRole("slider", { name: enUS.inspector.alpha })).toBeTruthy();
+  // The picker lies outside the panel, over the whole window.
+  await setLocale("en-XA");
+  flush();
+  expect(untranslated(document.body)).toEqual([]);
+  await setLocale("en-US");
+  flush();
+
+  const hex = screen.getByLabelText(enUS.inspector.hexSrgb) as HTMLInputElement;
+  hex.value = "#FF0000FF";
+  fireEvent.change(hex);
+  await vi.waitFor(async () => expect((await ball()).tint).toEqual([1, 0, 0, 1]));
+});
+
+test("Esc closes the color picker and gives the focus back to its swatch", async () => {
+  await inspectBall();
+  fireEvent.click(swatchOf("tint"));
+  flush();
+  const square = screen.getByRole("slider", { name: enUS.inspector.saturationValue });
+  expect(document.activeElement).toBe(square);
+  fireEvent.keyDown(square, { key: "Escape" });
+  flush();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(swatchOf("tint"));
+});
+
+test("the color picker picks from the screen only where the browser can", async () => {
+  await inspectBall();
+  fireEvent.click(swatchOf("tint"));
+  flush();
+  expect(screen.queryByRole("button", { name: enUS.inspector.pickFromScreen })).toBeNull();
+  fireEvent.click(swatchOf("tint"));
+  flush();
+  vi.stubGlobal("EyeDropper", class {});
+  try {
+    fireEvent.click(swatchOf("tint"));
+    flush();
+    expect(screen.getByRole("button", { name: enUS.inspector.pickFromScreen })).toBeTruthy();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("in the pseudo locale every text of the inspector comes from its messages", async () => {

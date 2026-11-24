@@ -17,6 +17,8 @@ export function VectorField(props: {
   integer?: boolean | undefined;
   invalidText?: string | undefined;
   disabled?: boolean | undefined;
+  /** The least each component takes; one typed below it is clamped. */
+  min?: number | undefined;
 }): JSX.Element {
   return (
     <fieldset class="icicle-vector" aria-label={props.label} translate="no">
@@ -29,6 +31,7 @@ export function VectorField(props: {
             integer={props.integer}
             invalidText={props.invalidText}
             disabled={props.disabled}
+            min={props.min}
             commit={(v, gesture) =>
               props.commit(
                 props.value.map((old, j) => (j === i ? v : old)),
