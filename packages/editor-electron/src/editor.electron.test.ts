@@ -391,7 +391,7 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
 
 describe("the viewport", () => {
   interface View {
-    target: string;
+    window: string | null;
     override: boolean;
     mode: string;
     viewport: number[];
@@ -401,7 +401,7 @@ describe("the viewport", () => {
   /** The View on the window an editor camera overrides: the lowest-order one. */
   const windowView = async () =>
     ((await relayCall("/__icicle/rpc/edit", "render.view_info")) as { views: View[] }).views.find(
-      (v) => v.target === "window",
+      (v) => v.window === "main",
     ) as View;
   /** Where a world point lands in a View: its window pixel and its normalized device coordinates. */
   function land({ view, projection, viewport: [, , w = 0, h = 0] }: View, point: number[]) {
@@ -1248,9 +1248,9 @@ const framesOfEdit = async () =>
 const windowView = async () =>
   (
     (await relayCall(editRpc, "render.view_info")) as {
-      views: { target: string; override: boolean; mode: string; view: number[] }[];
+      views: { window: string | null; override: boolean; mode: string; view: number[] }[];
     }
-  ).views.find((v) => v.target === "window");
+  ).views.find((v) => v.window === "main");
 /** Whether the viewport shows a frame: a canvas no App presents to stays one flat color. */
 const presenting = async () => {
   const shot = decode(await ui.viewportCanvas().screenshot());
@@ -1367,9 +1367,9 @@ test("during Play the Play App's window follows the viewport's size, so its pict
       ),
     window: (
       (await relayCall(playRpc, "render.view_info")) as {
-        views: { target: string; size: number[] }[];
+        views: { window: string | null; size: number[] }[];
       }
-    ).views.find((v) => v.target === "window")?.size,
+    ).views.find((v) => v.window === "main")?.size,
   });
   const resizeBy = (dw: number, dh: number) =>
     editor.evaluate(

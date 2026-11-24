@@ -90,7 +90,7 @@ const playApp = async () =>
   );
 
 interface View {
-  target: string;
+  window: string | null;
   override: boolean;
   viewport: number[];
   view: number[];
@@ -98,7 +98,7 @@ interface View {
 }
 const windowView = async () =>
   ((await relayCall(editRpc, "render.view_info")) as { views: View[] }).views.find(
-    (v) => v.target === "window",
+    (v) => v.window === "main",
   ) as View;
 /** The window pixel a world point lands on in a View. */
 function pixelOf({ view, projection, viewport: [, , w = 0, h = 0] }: View, point: number[]) {

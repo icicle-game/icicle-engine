@@ -6,10 +6,22 @@
 import "./viewport-chrome.css";
 import type { JSX } from "@solidjs/web";
 import { createSignal, Match, Show, Switch } from "solid-js";
-import { viewModeMenu } from "./editor-commands.ts";
+import { type CommandId, layoutMenu, type MenuItemId, viewModeMenu } from "./editor-commands.ts";
 import { fmt, m } from "./i18n/i18n.ts";
+import { splits } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
-import { Axis3d, ChevronDown, Crosshair, Gauge, Pause, Play, X } from "./theme/icons.ts";
+import {
+  Axis3d,
+  ChevronDown,
+  Columns2,
+  Crosshair,
+  Gauge,
+  LayoutGrid,
+  Pause,
+  Play,
+  Square,
+  X,
+} from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button, IconButton } from "./ui/button.tsx";
 import { viewModes, viewModeTitles } from "./viewport.ts";
@@ -172,17 +184,21 @@ export function ViewportOverlay(props: {
   );
 }
 
-/** A button showing the View Mode, which opens a menu below it to pick another. */
-function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
+/** A header button labelled `label`, which opens the menu `items` below it; disabled with `first`. */
+function HeaderMenu(props: {
+  ui: CommandUi;
+  items: readonly MenuItemId[];
+  first: CommandId;
+  menuLabel: string;
+  label: string;
+  children: JSX.Element;
+}): JSX.Element {
   const [at, setAt] = createSignal<MenuAt>();
-  const lit = () => props.ui.commands.get("view.mode.lit");
-  const mode = () =>
-    viewModes.find((mode) => props.ui.commands.get(`view.mode.${mode}`).checked?.()) ?? "lit";
-  const enabled = () => lit().enabled?.() ?? true;
-  const label = () => m().viewport.viewModeButton({ mode: viewModeTitles[mode()](m()) });
+  const first = () => props.ui.commands.get(props.first);
+  const enabled = () => first().enabled?.() ?? true;
   const hint = () => {
-    const reason = enabled() ? undefined : lit().disabledReason?.(m());
-    return reason ? m().shell.disabledHint({ hint: label(), reason }) : label();
+    const reason = enabled() ? undefined : first().disabledReason?.(m());
+    return reason ? m().shell.disabledHint({ hint: props.label, reason }) : props.label;
   };
   return (
     <>
@@ -192,7 +208,7 @@ function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
         data-variant="ghost"
         aria-haspopup="menu"
         aria-expanded={at() ? "true" : "false"}
-        aria-label={label()}
+        aria-label={props.label}
         title={hint()}
         aria-disabled={enabled() ? undefined : "true"}
         // The focus stays in an open menu, which the click then closes.
@@ -203,20 +219,55 @@ function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
           setAt(
             at() || !enabled()
               ? undefined
-              : { items: viewModeMenu, x: box.left, y: box.bottom, back: button },
+              : { items: props.items, x: box.left, y: box.bottom, back: button },
           );
         }}
       >
-        {viewModeTitles[mode()](m())}
+        {props.children}
         <ChevronDown />
       </button>
       <ContextMenu
         ui={props.ui}
-        label={m().viewport.viewMode}
+        label={props.menuLabel}
         at={at()}
         onClose={() => setAt(undefined)}
       />
     </>
+  );
+}
+
+/** A button showing the viewport's split by its icon, which opens a menu to pick another. */
+function LayoutMenu(props: { ui: CommandUi }): JSX.Element {
+  const split = () =>
+    splits.find((split) => props.ui.commands.get(`view.split.${split}`).checked?.()) ?? 1;
+  const title = () => props.ui.commands.get(`view.split.${split()}`).title(m());
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={layoutMenu}
+      first="view.split.1"
+      menuLabel={m().viewport.layout}
+      label={m().viewport.layoutButton({ layout: title() })}
+    >
+      {split() === 1 ? <Square /> : split() === 2 ? <Columns2 /> : <LayoutGrid />}
+    </HeaderMenu>
+  );
+}
+
+/** A button showing the View Mode, which opens a menu below it to pick another. */
+function ViewModeMenu(props: { ui: CommandUi }): JSX.Element {
+  const mode = () =>
+    viewModes.find((mode) => props.ui.commands.get(`view.mode.${mode}`).checked?.()) ?? "lit";
+  return (
+    <HeaderMenu
+      ui={props.ui}
+      items={viewModeMenu}
+      first="view.mode.lit"
+      menuLabel={m().viewport.viewMode}
+      label={m().viewport.viewModeButton({ mode: viewModeTitles[mode()](m()) })}
+    >
+      {viewModeTitles[mode()](m())}
+    </HeaderMenu>
   );
 }
 
@@ -233,6 +284,7 @@ export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
       <CommandButton ui={props.ui} id="view.focusSelection">
         <Crosshair />
       </CommandButton>
+      <LayoutMenu ui={props.ui} />
       <ViewModeMenu ui={props.ui} />
       <CommandButton ui={props.ui} id="view.stats">
         <Gauge />

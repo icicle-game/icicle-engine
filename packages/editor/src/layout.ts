@@ -129,12 +129,47 @@ export function editorPanels(
  */
 export const LAYOUT_VERSION = 1;
 
+/** How many cells the viewport panel is split into. */
+export type Split = 1 | 2 | 4;
+
+export const splits: readonly Split[] = [1, 2, 4];
+
+/** The viewport panel's split and its focused cell, which viewport commands act on. */
+export interface ViewportLayout {
+  readonly split: Split;
+  /** 0 to 3: cell 0 is top left, 1 right of it, 2 and 3 below them. */
+  readonly focused: number;
+}
+
+export const defaultViewportLayout: ViewportLayout = { split: 1, focused: 0 };
+
+/** The cells a split shows: one cell maximizes the focused one. */
+export const shownCells = ({ split, focused }: ViewportLayout): number[] =>
+  split === 1 ? [focused] : split === 2 ? [0, 1] : [0, 1, 2, 3];
+
+/** The layout split into `split` cells, the first focused where the focused one is not shown. */
+export function splitTo(layout: ViewportLayout, split: Split): ViewportLayout {
+  const next = { split, focused: layout.focused };
+  return shownCells(next).includes(layout.focused) ? next : { split, focused: 0 };
+}
+
+function parseViewportLayout(value: unknown): ViewportLayout {
+  const layout = (value ?? {}) as ViewportLayout;
+  const valid =
+    splits.includes(layout.split) &&
+    [0, 1, 2, 3].includes(layout.focused) &&
+    shownCells(layout).includes(layout.focused);
+  return valid ? { split: layout.split, focused: layout.focused } : defaultViewportLayout;
+}
+
 export interface LayoutFile {
   readonly version: number;
   /** Every panel the Editor had when it saved, open or not: one missing from it is new since. */
   readonly panels: readonly string[];
   /** dockview's own `toJSON()`, as it gave it. */
   readonly dock: SerializedDockview;
+  /** Optional in the file: one missing or not valid reads as the default. */
+  readonly viewport: ViewportLayout;
 }
 
 /** Where the Layout file is read and written: the Project, through the page that starts the Editor. */
@@ -144,8 +179,12 @@ export interface LayoutStore {
   save(text: string): Promise<void>;
 }
 
-export function serializeLayout(panels: readonly string[], dock: SerializedDockview): string {
-  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock };
+export function serializeLayout(
+  panels: readonly string[],
+  dock: SerializedDockview,
+  viewport: ViewportLayout = defaultViewportLayout,
+): string {
+  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport };
   return JSON.stringify(file, null, 2);
 }
 
@@ -168,5 +207,6 @@ export function parseLayout(text: string, panelIds: readonly string[]): LayoutFi
   );
   if (!known) return undefined;
   const { popoutGroups: _, ...dock } = file.dock as SerializedDockview;
-  return { version: LAYOUT_VERSION, panels: file.panels, dock };
+  const viewport = parseViewportLayout(file.viewport);
+  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport };
 }
