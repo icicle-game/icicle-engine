@@ -9,7 +9,7 @@ App 的呈现目标从一个变成按 Window Id 区分的多个 **Window**，最
 - **方法**：`set_window_size`、`set_view_override`、`set_view_mode`、`screenshot`、`pick` 都加可选 `window`，缺省 `main`，未知 id 报 `icicle.unknown_name`。`set_enabled {window}` 只开关一个 Window；App 级的 `set_enabled` 仍是总开关。`view_info` 的每个 View 多 `window`，结果多 `windows`（id、尺寸、启用、是否呈现到 canvas）。`screenshot` 结果多 `window`，非 `main` 的默认文件名是 `frame-<f>-<window>`。
 - **禁用即不出帧**：禁用的 Window 没有 View、不调用 `getCurrentTexture()`，canvas 保留最后一帧；对它截图或拾取报 `icicle.bad_state`。
 - **重画只碰一个 Window**：截图和拾取只重画 image 上的 View 和所选 Window 的 View，画进新建的 capture 纹理。其他 Window 的 canvas 纹理在上一帧呈现后已经过期，重画时绝不能碰。
-- **Editor**：保持单个视口 Panel，在里面分 1 / 2 / 4 格，每格对应 Edit App 的一个 Window，有自己的编辑器相机、相机预设、View Mode、Gizmo 图层和拾取；不可见的格子和 Panel 禁用各自的 Window。Play 时只显示 Game 的单个画面。
+- **Editor**：保持单个视口 Panel，在里面分 1 / 2 / 4 格，每格对应 Edit App 的一个 Window，有自己的编辑器相机、相机预设、View Mode、Gizmo 图层和拾取；不可见的格子和 Panel 禁用各自的 Window。Play 时视口 Panel 只显示一格：Play App 的 `viewport` Window，以编辑器相机作 View Override，Play 中的点选、Gizmo 图层和 Highlight 都只作用于它；Play App 的 `main` 显示在独立的 Game 视图 Panel 里，Game 视图不点选，焦点在它上面时只有全局命令生效（修订：原为「Play 时只显示 Game 的单个画面」）。
 
 ## Considered Options
 
@@ -17,7 +17,7 @@ App 的呈现目标从一个变成按 Window Id 区分的多个 **Window**，最
 - **每个视口一个 App**：拒绝。多份 World、多份资源驻留，Editor 的编辑要同步到每个 App。
 - **渲染到 image 再拷贝到各 canvas**：拒绝。多一次拷贝，且仍要一个调度所有 canvas 的地方。
 - **只用 Host Method 增删 Window**：拒绝。违反先有 agent 能力（ADR-0020）；Node 下的 agent 无法测试多视口。
-- **多个可停靠的视口 Panel 或弹出窗口**：本轮不做。要改 Panel 单实例约定和 Layout 版本；渲染侧不用变。
+- **多个可停靠的视口 Panel 或弹出窗口**：本轮不做。要改 Panel 单实例约定和 Layout 版本；渲染侧不用变。Game 视图是另一种 Panel，不改 Panel 单实例的约定。
 
 ## Consequences
 

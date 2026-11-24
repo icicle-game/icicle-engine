@@ -17,6 +17,7 @@ export const panelShowTitles = {
   inspector: (msg: Messages): string => msg.commands.viewShowPanelInspector,
   assets: (msg: Messages): string => msg.commands.viewShowPanelAssets,
   console: (msg: Messages): string => msg.commands.viewShowPanelConsole,
+  game: (msg: Messages): string => msg.commands.viewShowPanelGame,
 };
 
 export type PanelId = keyof typeof panelShowTitles;
@@ -39,8 +40,8 @@ export interface PanelDef {
   readonly minHeight: number;
   /**
    * Where it opens, in the default Layout and when opened again: beside, or among the tabs of,
-   * the first of `near` that is open, the viewport when none is, though never among the
-   * viewport's tabs: below it instead. On the Dock's own edge with no `near`. `size` is its width
+   * the first of `near` that is open, the viewport when none is, though among the viewport's tabs
+   * only where `near` names it: below it instead. On the Dock's own edge with no `near`. `size` is its width
    * or height across that split, in CSS px.
    */
   readonly home: {
@@ -54,8 +55,8 @@ export interface PanelDef {
 
 /**
  * The Editor's panels with their views and header actions, in the order the default Layout adds
- * them: entities left of the viewport and assets under both with the console among their tabs,
- * the inspector the Dock's whole height on the right.
+ * them: the Game view among the viewport's tabs, entities left of them and assets under both with
+ * the console among their tabs, the inspector the Dock's whole height on the right.
  */
 export function editorPanels(
   views: Readonly<Record<PanelId, () => JSX.Element>> & {
@@ -76,6 +77,17 @@ export function editorPanels(
       minWidth: 320,
       minHeight: 200,
       home: { near: [], direction: "right" },
+      defaultOpen: true,
+    },
+    {
+      id: "game",
+      title: (msg) => msg.game.title,
+      view: views.game,
+      closable: true,
+      renderer: "always",
+      minWidth: 240,
+      minHeight: 160,
+      home: { near: ["viewport"], direction: "within" },
       defaultOpen: true,
     },
     {

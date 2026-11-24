@@ -13,8 +13,9 @@ import { type EditorUi, editorUi } from "./test/editor-ui.ts";
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
 const layoutFile = `${project}/.icicle/editor/layout.json`;
-const { viewport, inspector, assets, tree, console } = {
+const { viewport, game, inspector, assets, tree, console } = {
   viewport: enUS.viewport.title,
+  game: enUS.game.title,
   inspector: enUS.inspector.title,
   assets: enUS.assets.title,
   tree: enUS.tree.title,
@@ -81,11 +82,13 @@ async function expectPresenting(): Promise<void> {
   expect(await ui.viewportCanvas("edit").evaluate((c) => "first" in c.dataset)).toBe(true);
 }
 
-test("the Editor opens on the default layout: entities, viewport and inspector in groups of their own, the console among the assets' tabs", async () => {
+test("the Editor opens on the default layout: entities and inspector in groups of their own, the Game view among the viewport's tabs, the console among the assets'", async () => {
   await expect.poll(leftQuarter, { timeout: 60_000 }).toEqual([255, 0, 255]);
-  for (const title of [tree, viewport, inspector]) {
+  for (const title of [tree, inspector]) {
     expect(await ui.groupOf(title)).toEqual([title]);
   }
+  expect(await ui.groupOf(viewport)).toEqual([viewport, game]);
+  expect(await ui.activeTab(viewport)).toBe(true);
   expect(await ui.groupOf(assets)).toEqual([assets, console]);
 });
 
@@ -94,7 +97,7 @@ test("the viewport keeps its canvas and its frames through being covered by anot
     c.dataset.first = "";
   });
   await ui.tab(inspector).dragTo(ui.viewportCanvas());
-  await expect.poll(() => ui.groupOf(viewport)).toEqual([viewport, inspector]);
+  await expect.poll(() => ui.groupOf(viewport)).toEqual([viewport, game, inspector]);
   await ui.tab(viewport).click();
   await expectPresenting();
 
@@ -129,9 +132,10 @@ test("the layout is kept with the Project and comes back on reload", async () =>
 
 test("View › Reset Layout brings back the default layout", async () => {
   await ui.menu(enUS.shell.menuView, enUS.commands.viewResetLayout);
-  for (const title of [tree, viewport, inspector]) {
+  for (const title of [tree, inspector]) {
     await expect.poll(() => ui.groupOf(title)).toEqual([title]);
   }
+  expect(await ui.groupOf(viewport)).toEqual([viewport, game]);
   expect(await ui.groupOf(assets)).toEqual([assets, console]);
 });
 

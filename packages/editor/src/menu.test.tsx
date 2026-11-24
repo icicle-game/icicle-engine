@@ -200,13 +200,13 @@ test("the button of a command that works in Edit mode only says so in its toolti
     apps: { ...setUp().ctx.apps, shown: () => "play" },
   });
   render(() => (
-    <CommandButton ui={ui} id="view.localAxes">
+    <CommandButton ui={ui} id="view.split.2">
       <svg />
     </CommandButton>
   ));
-  const axes = screen.getByRole("button", { name: "Local Gizmo Axes" });
-  expect(axes.getAttribute("aria-disabled")).toBe("true");
-  expect(axes.title).toBe("Local Gizmo Axes (X) — Available in Edit mode");
+  const split = screen.getByRole("button", { name: "Two Viewports" });
+  expect(split.getAttribute("aria-disabled")).toBe("true");
+  expect(split.title).toBe("Two Viewports — Available in Edit mode");
 });
 
 test("a busy command's button says so", () => {

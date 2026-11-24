@@ -146,7 +146,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
       changed();
       return listed(appId);
     },
-    addWindow({ window }) {
+    addWindow({ appId, window }) {
       if (lostFor > 0) {
         lostFor--;
         throw new IcicleError(
@@ -154,7 +154,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
           "The GPU device was lost; the render side is rebuilding on a new one.",
         );
       }
-      if (!windows.includes(window)) windows.push(window);
+      if (!windows.includes(`${appId}/${window}`)) windows.push(`${appId}/${window}`);
       return null;
     },
   });
@@ -642,6 +642,7 @@ test("adding a Window while the render side rebuilds after a GPU device loss wai
   await sessions.open();
   host.loseDevice(2);
 
-  await sessions.addWindow("viewport-2");
-  expect(host.windows).toEqual(["viewport-2"]);
+  await sessions.addWindow("edit", "viewport-2");
+  await sessions.addWindow("play", "viewport");
+  expect(host.windows).toEqual(["edit/viewport-2", "play/viewport"]);
 });

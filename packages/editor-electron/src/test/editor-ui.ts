@@ -54,10 +54,15 @@ export interface EditorUi {
   /** The mode and status of the App the viewport shows, as the protocol names them. */
   appShown(): Promise<{ mode: string | undefined; status: string | undefined }>;
   /**
-   * The Editor's mode and the Play App's status, as the protocol names them, and the viewport
-   * frame's line style and color.
+   * The Editor's mode and the Play App's status, as the protocol names them, and the line style and
+   * color of the viewport's frame and the Game view's.
    */
-  mode(): Promise<{ mode: string | undefined; status: string | undefined; frame: string }>;
+  mode(): Promise<{
+    mode: string | undefined;
+    status: string | undefined;
+    frame: string;
+    gameFrame: string;
+  }>;
   /** The badge on the viewport that says whether the Game is playing or paused. */
   modeBadge(): Locator;
   /** Picks a View Mode, by its title, in the viewport header's menu. */
@@ -72,8 +77,15 @@ export interface EditorUi {
   stats(): Locator;
   /** The value of one row of the viewport's statistics, by its label. */
   stat(label: string): Locator;
-  /** The canvas of the App `appId`, or of the App shown. */
+  /**
+   * The viewport's canvas of the App `appId`, the Edit App's `main` Window or another App's
+   * `viewport` Window, or the one shown.
+   */
   viewportCanvas(appId?: string): Locator;
+  /** The Game view's canvas of the Play App's `main` Window. */
+  gameCanvas(): Locator;
+  /** Whether the Dock's tab of a panel, by its title, is its group's active tab. */
+  activeTab(title: string): Promise<boolean>;
   /** The last error of the App shown. */
   appError(): Locator;
   /** The Console's messages that hold `text`; the Console's tab must be the one shown. */
@@ -212,11 +224,15 @@ export function editorUi(page: Page): EditorUi {
       })),
     mode: () =>
       page.locator(".icicle-editor").evaluate((root: HTMLElement) => {
-        const frame = getComputedStyle(root.querySelector(".icicle-viewport") as Element);
+        const line = (selector: string) => {
+          const style = getComputedStyle(root.querySelector(selector) as Element);
+          return `${style.borderTopStyle} ${style.borderTopColor}`;
+        };
         return {
           mode: root.dataset.mode,
           status: root.dataset.playStatus,
-          frame: `${frame.borderTopStyle} ${frame.borderTopColor}`,
+          frame: line(".icicle-viewport"),
+          gameFrame: line(".icicle-game"),
         };
       }),
     modeBadge: () => viewport.locator("[role=status]"),
@@ -234,8 +250,13 @@ export function editorUi(page: Page): EditorUi {
     stat: (label) => ui.stats().locator(`dt:text-is("${label}") + dd`),
     viewportCanvas: (appId) =>
       viewport.locator(
-        appId ? `canvas[data-app="${appId}"][data-window="main"]` : "canvas:visible",
+        appId
+          ? `canvas[data-app="${appId}"][data-window="${appId === "edit" ? "main" : "viewport"}"]`
+          : "canvas:visible",
       ),
+    gameCanvas: () => page.locator('[data-panel=game] canvas[data-app="play"][data-window="main"]'),
+    activeTab: async (title) =>
+      (await ui.tab(title).getAttribute("class"))?.split(" ").includes("dv-active-tab") ?? false,
     appError: () => viewport.locator("[role=alert]"),
     consoleMessage: (text) =>
       page.locator("[data-panel=console] [role=log] > *", { hasText: text }),

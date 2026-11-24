@@ -95,18 +95,19 @@ test("on macOS a command's mac chords stand in for its keys", () => {
 });
 
 /** Commands that note each one run, and the page they listen on. */
-function setUp(list: EditorCommand[], shown: "edit" | "play" = "edit") {
+function setUp(list: EditorCommand[]) {
   document.body.innerHTML = `
     <section data-panel="tree"><button id="row">crate</button><input id="name" type="text"></section>
     <section data-panel="assets"><button id="asset">a.png</button></section>
-    <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>`;
+    <div data-panel="viewport"><canvas id="canvas" tabindex="0"></canvas></div>
+    <div data-panel="game"><canvas id="game" tabindex="0"></canvas></div>`;
   const ran: string[] = [];
   const commands: EditorCommands = {
     list,
     get: (id) => list.find((c) => c.id === id) as EditorCommand,
     execute: (id) => void ran.push(id),
   };
-  detach = attachKeymap(document, commands, false, () => shown);
+  detach = attachKeymap(document, commands, false);
   return ran;
 }
 let detach = () => {};
@@ -157,13 +158,18 @@ test("a panel binding fires only with focus in one of its panels", () => {
   expect(ran).toEqual(["entity.despawn"]);
 });
 
-test("during Play the viewport's focus fires no panel binding", () => {
-  const list = [command("view.focusSelection", { keys: ["F"], scope: ["viewport", "tree"] })];
-  const ran = setUp(list, "play");
-  pressOn("canvas", "f");
+test("with the focus in the Game view only global bindings fire; the Game keeps every other key", () => {
+  const ran = setUp([
+    command("view.focusSelection", { keys: ["F"], scope: ["viewport", "game"] }),
+    command("edit.undo", { keys: ["Mod+Z"] }),
+    command("run.toggle", { keys: ["F5"], scope: "global" }),
+  ]);
+  expect(pressOn("game", "f").defaultPrevented).toBe(false);
+  expect(pressOn("game", "z", { ctrlKey: true }).defaultPrevented).toBe(false);
   expect(ran).toEqual([]);
-  pressOn("row", "f");
-  expect(ran).toEqual(["view.focusSelection"]);
+  pressOn("game", "F5");
+  pressOn("canvas", "f");
+  expect(ran).toEqual(["run.toggle", "view.focusSelection"]);
 });
 
 test("a disabled command's chord is kept from the page but runs nothing", () => {

@@ -193,6 +193,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.showPanel.game",
       "view.mode.lit",
       "view.mode.unlit",
       "view.mode.lighting",

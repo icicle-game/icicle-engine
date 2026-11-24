@@ -22,6 +22,7 @@ export { default as Eye } from "@lucide/solid/icons/eye";
 export { default as EyeOff } from "@lucide/solid/icons/eye-off";
 export { default as File } from "@lucide/solid/icons/file";
 export { default as Folder } from "@lucide/solid/icons/folder";
+export { default as Gamepad2 } from "@lucide/solid/icons/gamepad-2";
 export { default as Gauge } from "@lucide/solid/icons/gauge";
 export { default as Image } from "@lucide/solid/icons/image";
 export { default as Info } from "@lucide/solid/icons/info";
