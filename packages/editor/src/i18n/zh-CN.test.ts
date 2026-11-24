@@ -20,8 +20,10 @@ const same = [
   "profiler.unavailable",
   "profiler.fps",
   "profiler.columns.gpu",
+  "profiler.threads.gpu",
   // Step, System, Schedule and Pass are terms kept in English.
   "profiler.historyTooltip",
+  "profiler.spanTooltip",
   "profiler.columns.system",
   "profiler.columns.schedule",
   "profiler.columns.pass",

@@ -63,6 +63,7 @@ export const commands = {
   profilerNextFrame: "Next Frame",
   profilerLatestFrame: "Latest Frame",
   profilerClear: "Clear Profiler",
+  profilerExport: "Export Chrome Trace…",
   helpToggleDevTools: "Toggle Developer Tools",
   shellFocusMenuBar: "Focus Menu Bar",
 };

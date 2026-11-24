@@ -113,6 +113,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
       onTestFinished(dispose);
       return profiler(apps.session);
     }),
+    saveFile: vi.fn(),
     report,
     ...more,
   };
@@ -734,6 +735,42 @@ test("the Profiler's commands record, follow the latest frame, step through fram
   flush();
   expect(p.frames()).toEqual([]);
   expect(frameIds.map(enabled)).toEqual([false, false, false, false, false]);
+});
+
+test("Export Chrome Trace saves the recorded frames as Chrome Trace JSON named by the shown App, once there are frames", async () => {
+  const saveFile = vi.fn<(name: string, data: Blob) => void>();
+  const { commands, ctx, listeners, playing } = await setUp({ saveFile });
+  const exporting = commands.get("profiler.export");
+  expect(exporting.title(enUS)).toBe("Export Chrome Trace…");
+  expect(exporting.enabled?.()).toBe(false);
+  commands.execute("profiler.toggleRecord");
+  flush();
+  await vi.waitFor(() => expect([...listeners.keys()]).toContain("perf.profiles"));
+  const profiles = [0, 1].map((step) => ({
+    step,
+    frame: 0,
+    startMs: step * 10,
+    wallMs: 1,
+    schedules: [],
+  }));
+  listeners.get("perf.profiles")?.({ cursor: 2, profiles });
+  expect(exporting.enabled?.()).toBe(true);
+
+  commands.execute("profiler.export");
+  playing("running");
+  commands.execute("profiler.export");
+  const saved = saveFile.mock.calls.map(([name]) => ({ name }));
+  const blobs = saveFile.mock.calls.map(([, data]) => data);
+  expect(saved[0]?.name).toMatch(/^icicle-profile-edit-\d{8}-\d{6}\.json$/);
+  expect(saved[1]?.name).toMatch(/^icicle-profile-play-\d{8}-\d{6}\.json$/);
+  expect(blobs[0]?.type).toBe("application/json");
+  const trace = JSON.parse((await blobs[0]?.text()) ?? "");
+  expect(trace.traceEvents[0].args.name).toBe("icicle Edit App");
+  expect(trace.traceEvents.filter((e: { cat?: string }) => e.cat === "step")).toHaveLength(2);
+  expect(JSON.parse((await blobs[1]?.text()) ?? "").traceEvents[0].args.name).toBe(
+    "icicle Play App",
+  );
+  expect(ctx.profiler.frames()).toHaveLength(2);
 });
 
 test("GPU Pass Timing shows checked while on, and is disabled where the App's GPU cannot time its work", async () => {

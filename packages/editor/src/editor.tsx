@@ -24,7 +24,7 @@ import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
 import { presetCamera } from "./editor-camera.ts";
-import { createEditorCommands, presetTitles } from "./editor-commands.ts";
+import { createEditorCommands, download, presetTitles } from "./editor-commands.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
@@ -230,7 +230,7 @@ export function startEditor(
   const apps = appSessions(connect, report, log);
   // It watches the shown App for as long as the page lasts.
   const profiling = createRoot(() => profiler(apps.session));
-  const profilerTab = state<ProfilerTab>("systems");
+  const profilerTab = state<ProfilerTab>("timeline");
   const cells = viewportCells(root.ownerDocument);
   let owner: Owner | undefined;
   let dockHost: HTMLDivElement | undefined;
@@ -272,6 +272,7 @@ export function startEditor(
     viewport: cells.control,
     console: log,
     profiler: profiling,
+    saveFile: (name, data) => download(root.ownerDocument, name, data),
     palette: { open: () => paletteOpen.set(activeDocument) },
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
