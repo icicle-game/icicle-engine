@@ -65,6 +65,7 @@ interface Window {
   id: string;
   enabled: boolean;
   presented: boolean;
+  grid: { plane: string } | null;
 }
 const viewInfo = async () =>
   (await editCall("render.view_info")) as { views: View[]; windows: Window[] };
@@ -165,6 +166,29 @@ test("Two Viewports shows the main Window and a second one side by side, each pr
     await expect.poll(() => likelyBlank(window)).toBe(false);
   }
   for (const cell of [0, 1]) await expect.poll(() => colors(cell)).toBeGreaterThan(1);
+});
+
+test("each cell draws the ground grid across what its preset looks at: xz in perspective and from the top, xy from the front; Ground Grid clears it, and a rebuild of the Edit App draws it again", async () => {
+  const planes = async () =>
+    Object.fromEntries((await viewInfo()).windows.map((w) => [w.id, w.grid?.plane ?? null]));
+  await expect.poll(planes).toEqual({ main: "xz", "viewport-2": "xy" });
+  await ui.viewportCell(1).focus();
+  await page.keyboard.press("7");
+  await expect.poll(planes).toEqual({ main: "xz", "viewport-2": "xz" });
+  await page.keyboard.press("1");
+  await expect.poll(planes).toEqual({ main: "xz", "viewport-2": "xy" });
+
+  const grid = ui.command(enUS.commands.viewGrid);
+  await grid.click();
+  await expect.poll(planes).toEqual({ main: null, "viewport-2": null });
+  await grid.click();
+  await expect.poll(planes).toEqual({ main: "xz", "viewport-2": "xy" });
+
+  const { generation } = (await call("/__icicle/rpc", "host.rebuild_app", { appId: "edit" })) as {
+    generation: number;
+  };
+  expect(generation).toBeGreaterThan(0);
+  await expect.poll(planes, { timeout: 30_000 }).toEqual({ main: "xz", "viewport-2": "xy" });
 });
 
 test("the viewport header has its tools on the left, after the tab, and its display options on the right, the statistics rightmost", async () => {

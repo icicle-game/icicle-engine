@@ -423,6 +423,9 @@ describe("the viewport", () => {
       },
       sceneId: "tile",
     });
+    // The pixels these tests count are the scene's, the Highlight's and the Gizmo's alone: the
+    // ground grid's x axis is the Gizmo's red.
+    await ui.command(enUS.commands.viewGrid).click();
   });
 
   /** The pixels of the default Highlight color, orange, in a screenshot. */
@@ -662,6 +665,29 @@ describe("the viewport", () => {
     const [qx = 0, qy = 0, qz = 0] = after.rotation;
     expect([qx, qy]).toEqual([0, 0]);
     expect(qz).toBeCloseTo(Math.SQRT1_2, 1);
+
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
+  test("with Ctrl held, dragging the z ring 62° turns the tile by whole 15° steps: 60°; one undo takes it back", async () => {
+    await ui.select("tile");
+    await canvas().focus();
+    await page.keyboard.press("e");
+    const hash = await worldHash();
+    const center = land(await windowView(), [2, 0, 0]).pixel;
+    await page.keyboard.down("Control");
+    try {
+      await drag(onRing(center, 45), onRing(center, 107));
+    } finally {
+      await page.keyboard.up("Control");
+    }
+
+    const degrees = async () => {
+      const [, , qz = 0, qw = 1] = (await tileTransform()).rotation;
+      return (2 * Math.atan2(qz, qw) * 180) / Math.PI;
+    };
+    await expect.poll(degrees).toBeCloseTo(60, 3);
 
     await ui.command("Undo").click();
     await expect.poll(worldHash).toBe(hash);
@@ -1297,11 +1323,11 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
   await settings.getByLabel("outlineNormals", { exact: true }).click();
   await expect
     .poll(() => relayCall(edit, "asset.info", { ref: mesh }))
-    .toMatchObject({
-      state: "ready",
-      generation: generation + 2,
-      settings: { outlineNormals: true },
-    });
+    .toMatchObject({ state: "ready", settings: { outlineNormals: true } });
+  // The written settings file reloads it too, and so does the dev server telling of it.
+  expect(
+    ((await relayCall(edit, "asset.info", { ref: mesh })) as { generation: number }).generation,
+  ).toBeGreaterThanOrEqual(generation + 2);
   expect(
     JSON.parse(await readFile(`${project}/assets/models/tri.glb.import.json`, "utf8")),
   ).toEqual({ outlineNormals: true });
