@@ -433,6 +433,17 @@ export interface InspectionMethods {
       mentions: { file: string; line: number }[];
     };
   };
+  "asset.extract": {
+    /** An imported Asset whose kind has an authored file format, like "icicle.material:models/hero.vrm#material/Skin"; `to` is the new file. */
+    params: { ref: string; to: string };
+    result: {
+      path: string;
+      /** Files whose references to `ref` now refer to `to`, as asset.move rewrites them: Asset Paths, and the Project Manifest's file name. */
+      rewritten: string[];
+      /** The source file's Import Settings after the remap, when one was set. */
+      settings?: JsonValue | undefined;
+    };
+  };
   "asset.broken_refs": {
     /** Only the files under this prefix, and then not the Project Manifest; every file by default. */
     params: { prefix?: string | undefined };

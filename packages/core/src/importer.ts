@@ -56,6 +56,11 @@ export interface Importer<S = unknown> {
   kindOf?(name: string): string;
   readonly settings: Schema<S>;
   readonly defaults: S;
+  /**
+   * The Import Settings JSON Merge Patch after which the import refers to `ref` wherever it referred
+   * to its Asset `name`, as asset.extract writes; undefined when it cannot.
+   */
+  remap?(name: string, ref: string): JsonObject | undefined;
   /** Baked Data by the name after `#`; `""` is the source file's own Asset. */
   import(ctx: ImportContext<S>): Promise<Readonly<Record<string, Uint8Array>>>;
 }

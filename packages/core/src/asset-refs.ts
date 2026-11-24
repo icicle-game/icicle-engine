@@ -55,33 +55,45 @@ function mapStrings(value: JsonValue, to: ReadonlyMap<string, string>): JsonValu
 }
 
 /**
- * The document with each reference to a file that `moved` maps rewritten to the new file, quoted
- * tokens replaced in the text itself so formatting and comments stay; undefined when none changed.
- * Throws when the text does not parse, or when the replacement would change other values too.
+ * The document with each reference that `to` maps (given its parts) replaced by the reference it
+ * returns, quoted tokens replaced in the text itself so formatting and comments stay; undefined
+ * when none changed. Throws when the text does not parse, or when the replacement would change
+ * other values too.
  */
-export function rewriteRefs(
+export function replaceRefs(
   text: string,
-  moved: (file: string) => string | undefined,
+  to: (ref: NonNullable<ReturnType<typeof refParts>>) => string | undefined,
 ): string | undefined {
   const before = parseDocument(text);
   const found = new Set<string>();
   strings(before, found);
-  const to = new Map<string, string>();
+  const into = new Map<string, string>();
   for (const s of found) {
     const ref = refParts(s);
-    const file = ref && moved(ref.file);
-    if (ref && file !== undefined) to.set(s, `${ref.kind}:${file}${ref.name}`);
+    const next = ref && to(ref);
+    if (next !== undefined) into.set(s, next);
   }
-  if (to.size === 0) return undefined;
+  if (into.size === 0) return undefined;
   let after = text;
-  for (const [from, into] of to) {
-    for (const q of ['"', "'"]) after = after.split(`${q}${from}${q}`).join(`${q}${into}${q}`);
+  for (const [from, next] of into) {
+    for (const q of ['"', "'"]) after = after.split(`${q}${from}${q}`).join(`${q}${next}${q}`);
   }
-  const expected = JSON.stringify(mapStrings(before, to));
+  const expected = JSON.stringify(mapStrings(before, into));
   if (JSON.stringify(parseDocument(after)) !== expected) {
     throw new Error("replacing its references would change other values");
   }
   return after;
+}
+
+/** The document with each reference to a file that `moved` maps rewritten to the new file, as `replaceRefs` does. */
+export function rewriteRefs(
+  text: string,
+  moved: (file: string) => string | undefined,
+): string | undefined {
+  return replaceRefs(text, ({ kind, file, name }) => {
+    const to = moved(file);
+    return to === undefined ? undefined : `${kind}:${to}${name}`;
+  });
 }
 
 /** A file that may hold references, with its text and the references in it. */
