@@ -31,6 +31,7 @@ import { state } from "./state.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
+import { viewHidingOf } from "./view-hiding.ts";
 import { controlViewport, fitWindow, type GizmoAxes, type ViewportControl } from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { shownError, viewportState } from "./viewport-state.ts";
@@ -308,7 +309,13 @@ export function startEditor(
     panels = editorPanels({
       tree: () => (
         <Show when={session()} keyed>
-          {(s) => <TreePanel session={s} ui={ui} />}
+          {(s) => (
+            <TreePanel
+              session={s}
+              ui={ui}
+              hiding={s === edit() ? viewHidingOf(s.undo) : undefined}
+            />
+          )}
         </Show>
       ),
       viewport: () => (

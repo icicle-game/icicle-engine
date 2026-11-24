@@ -8,9 +8,13 @@ import {
 } from "@icicle-engine/core/protocol-client";
 import { state } from "./state.ts";
 
-/** One Entity of the tree: its Scene Id and parent, if it has them, and its Components' names, sorted. */
+/**
+ * One Entity of the tree: its Scene Id, parent and Visibility mode, if it has them, and its
+ * Components' names, sorted.
+ */
 export interface TreeEntity extends EntityInfo {
   readonly parent?: number;
+  readonly visibility?: string;
   readonly components: readonly string[];
 }
 
@@ -21,6 +25,17 @@ export function entityName({ entity, sceneId }: EntityInfo): string {
 
 /** How calls name the Entity: by Scene Id where it has one, which lasts through rebuilds. */
 export const entityRef = ({ entity, sceneId }: EntityInfo): EntityRef => sceneId ?? entity;
+
+/** Whether the Game hides `e`: its Visibility, or an ancestor's, is hidden. */
+export function runtimeHidden(e: TreeEntity, entities: ReadonlyMap<number, TreeEntity>): boolean {
+  const seen = new Set<number>();
+  for (let at: TreeEntity | undefined = e; at && !seen.has(at.entity); ) {
+    if (at.visibility === "hidden") return true;
+    seen.add(at.entity);
+    at = at.parent === undefined ? undefined : entities.get(at.parent);
+  }
+  return false;
+}
 
 export interface EntityTree {
   /** Every Entity of the World by number. */
@@ -36,20 +51,23 @@ export interface EntityTree {
   freshSceneId(name: string): string;
 }
 
-const select = ["icicle.ChildOf"];
 /** The Components a tree node shows. */
 const shown = (components: readonly string[]) =>
-  components.includes("icicle.ChildOf") || components.includes("icicle.SceneId");
+  components.includes("icicle.ChildOf") ||
+  components.includes("icicle.SceneId") ||
+  components.includes("icicle.Visibility");
 
 const node = (
   { entity, sceneId, components }: EntityInfo & { components: ComponentValues },
   names: readonly string[],
 ): TreeEntity => {
   const parent = (components["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
+  const visibility = (components["icicle.Visibility"] as { mode: string } | undefined)?.mode;
   return {
     entity,
     ...(sceneId !== undefined && { sceneId }),
     ...(parent !== undefined && { parent }),
+    ...(visibility !== undefined && { visibility }),
     components: names,
   };
 };
@@ -57,8 +75,16 @@ const node = (
 /** Sorted by code point, as `world.query` sorts its names. */
 const sorted = (names: Iterable<string>) => [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-/** The Entities of the World `client` inspects, kept in sync by the Change Feed reads it is given. */
-export function entityTree(client: InspectionClient): EntityTree {
+/**
+ * The Entities of the World `client` inspects, kept in sync by the Change Feed reads it is given;
+ * with `visibility`, for an App that has the Visibility Component, their Visibility modes too.
+ */
+export function entityTree(
+  client: InspectionClient,
+  { visibility = false }: { visibility?: boolean } = {},
+): EntityTree {
+  // Reading a Component the App does not have fails.
+  const select = visibility ? ["icicle.ChildOf", "icicle.Visibility"] : ["icicle.ChildOf"];
   const entities = state<ReadonlyMap<number, TreeEntity>>(new Map());
   const edit = (change: (next: Map<number, TreeEntity>) => void) => {
     const next = new Map(entities.get());

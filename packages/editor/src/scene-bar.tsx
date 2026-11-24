@@ -6,6 +6,7 @@ import type { State } from "./state.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button } from "./ui/button.tsx";
 import type { UndoConflict } from "./undo-stack.ts";
+import { viewHidingOf } from "./view-hiding.ts";
 
 const conflictText = (c: UndoConflict) => ("error" in c ? c.error : m().shell.undoConflict(c));
 
@@ -22,7 +23,7 @@ export type PickScene = (
 const runOn = (session: Session, action: () => Promise<void>) => () =>
   action().catch(session.report);
 
-/** Replaces the World, which leaves nothing to undo and ends the Pose Preview. */
+/** Replaces the World, which leaves nothing to undo or hidden, and ends the Pose Preview. */
 export async function replace(
   { preview, undo }: Session,
   load: () => Promise<void>,
@@ -30,6 +31,7 @@ export async function replace(
   await preview?.clear();
   await load();
   undo.clear();
+  viewHidingOf(undo).showAll();
 }
 
 /** The Edit App's Scene file by name, and whether it has changes not saved yet. */

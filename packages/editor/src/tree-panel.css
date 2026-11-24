@@ -82,3 +82,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.icicle-tree-row[data-runtime-hidden] > .icicle-tree-name {
+  color: var(--text-muted);
+}
+.icicle-tree-eye {
+  display: grid;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--icon-default);
+  cursor: pointer;
+}
+.icicle-tree-eye > svg {
+  width: var(--size-icon);
+  height: var(--size-icon);
+}
+/* Shown always while it hides something; otherwise only on the row hovered, focused or selected. */
+.icicle-tree-eye:not([data-hidden]) {
+  opacity: 0;
+}
+.icicle-tree-row:is(:hover, :focus-visible, [aria-selected="true"]) > .icicle-tree-eye {
+  opacity: 1;
+}
+.icicle-tree-eye[data-hidden="inherited"] {
+  color: var(--text-disabled);
+}
