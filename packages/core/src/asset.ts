@@ -341,10 +341,12 @@ export interface AssetStore extends Assets {
   /** The Asset Source that mounts the file: the one of the longest matching prefix. */
   mount(file: string): AssetSource | undefined;
   /**
-   * Gives each Asset of the file `from`, its `#` names included, the reference of the file `to`,
-   * keeping its Handle and data, records it as renamed, and reloads it.
+   * Moves a source file through the Asset Source that mounts both paths, a RangeError when none
+   * can; then gives each Asset of the file `from`, its `#` names included, the reference of the
+   * file `to`, keeping its Handle and data, records it as renamed, and reloads it, and reloads the
+   * Assets the two paths feed as a change an Asset Source tells of does.
    */
-  rename(from: string, to: string): void;
+  move(from: string, to: string): Promise<void>;
   /**
    * Writes a source file through the Asset Source that mounts it, reloading the Assets it feeds as a
    * change an Asset Source tells of does; a RangeError when no Asset Source can write it.
@@ -633,9 +635,9 @@ export function createAssets(
   };
   /**
    * Files added, changed or removed, by Asset Path: reloads, in Handle order, each requested Asset
-   * whose source file, Import Settings or import's reads are among them.
+   * whose source file, Import Settings or import's reads are among them, except those `reloaded`.
    */
-  const touched = (paths: readonly string[]): void => {
+  const touched = (paths: readonly string[], reloaded = new Set<Entry>()): void => {
     fileChanges.push(...paths);
     if (fileChanges.length >= 2 * CHANGES_KEPT) {
       filesDropped += fileChanges.splice(0, CHANGES_KEPT).length;
@@ -645,6 +647,7 @@ export function createAssets(
     importing.clear();
     for (const entry of entries) {
       if (entry.path.startsWith("#") || entry.releasing || entry.state === "released") continue;
+      if (reloaded.has(entry)) continue;
       const file = entry.path.split("#", 1)[0] as string;
       if (
         changed.has(file) ||
@@ -786,7 +789,13 @@ export function createAssets(
     },
     read: readFile,
     mount,
-    rename(from, to) {
+    async move(from, to) {
+      const source = mount(from);
+      if (!source?.move || mount(to) !== source) {
+        throw new RangeError(`No Asset Source can move "${from}" to "${to}".`);
+      }
+      await source.move(from.slice(source.prefix.length), to.slice(source.prefix.length));
+      const renamed = new Set<Entry>();
       for (const entry of entries) {
         const [file, name] = entry.path.split("#") as [string, string?];
         if (file !== from) continue;
@@ -798,9 +807,12 @@ export function createAssets(
         const { ref, handle, generation } = entry;
         changes.push({ ref, handle, generation, event: "renamed", from: old });
         // Imported data may hold its own path, like a model's Scene its Materials' references.
-        if (!entry.releasing && (entry.state !== "released" || entry.pending))
+        if (!entry.releasing && (entry.state !== "released" || entry.pending)) {
           store.reload(entry.ref);
+          renamed.add(entry);
+        }
       }
+      touched([from, to], renamed);
     },
     async write(path, bytes) {
       const source = mount(path);

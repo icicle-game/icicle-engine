@@ -132,14 +132,11 @@ async function move(app: App, params: Params<"asset.move">): Promise<Result<"ass
     );
   }
   for (const m of moved) {
-    const source = store.mount(m.from) as NonNullable<ReturnType<AssetStore["mount"]>>;
-    const at = (p: string) => p.slice(source.prefix.length);
     await step({ move: m.from, to: m.to }, async () => {
-      await source.move?.(at(m.from), at(m.to));
+      await store.move(m.from, m.to);
       const text = rewritten.get(m.from);
       if (text !== undefined) await store.write(m.to, utf8.encode(text));
     });
-    store.rename(m.from, m.to);
   }
   return {
     moved,

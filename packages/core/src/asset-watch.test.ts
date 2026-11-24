@@ -165,6 +165,17 @@ test("asset.file_changes reads, from a cursor, the paths the Asset Sources told 
   });
 });
 
+test("asset.move's files enter asset.file_changes, and a moved Asset reloads once under its new reference", async () => {
+  const { app, client, settle } = await watched({ "y.txt": "why" });
+  const y = app.assets.load("game.text:y.txt");
+  await settle();
+  await client.call("asset.move", { from: "y.txt", to: "z/y.txt" });
+  expect((await client.call("asset.file_changes", {})).paths).toEqual(["y.txt", "z/y.txt"]);
+  await settle();
+  expect(app.assets.info(y)).toMatchObject({ ref: "game.text:z/y.txt", generation: 2 });
+  expect(app.assets.get(y)).toBe("why");
+});
+
 test("the App's own write of a file reloads the Assets it feeds at the start of a Step, with no Asset Source telling of it", async () => {
   const { app, client, settle, listeners } = await watched({ "x.pack": "pack", "tex.txt": "red" });
   listeners.clear();
