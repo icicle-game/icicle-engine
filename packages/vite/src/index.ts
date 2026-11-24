@@ -170,6 +170,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       let next = 0;
 
       if (manifestOf(root)) endpoint = endpointRecord(server, () => [...apps.keys()]);
+      tellFilesChanged(server);
       const forget = (page: PageClient) => {
         for (const [appId, owner] of apps) if (owner.page === page) apps.delete(appId);
         hosts.delete(page);
@@ -274,6 +275,33 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       });
     },
   };
+}
+
+/** The temporary file `writeInside` renames into place. */
+const writeTemp = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+/**
+ * Sends pages `icicle:files-changed {paths}` for the files added, changed or removed under the
+ * Project's asset root, relative to the Project root, gathered until none changes for 50 ms.
+ */
+function tellFilesChanged(server: ViteDevServer): void {
+  const root = server.config.root;
+  let changed = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    const manifest = manifestOf(root);
+    const assets = manifest && normalizePath(relative(root, resolve(root, manifest.assets)));
+    const paths = [...changed].filter((p) => assets !== undefined && p.startsWith(`${assets}/`));
+    changed = new Set();
+    if (paths.length > 0) server.ws.send("icicle:files-changed", { paths });
+  };
+  const onFile = (file: string) => {
+    if (writeTemp.test(file)) return;
+    changed.add(normalizePath(relative(root, file)));
+    clearTimeout(timer);
+    timer = setTimeout(flush, 50);
+  };
+  server.watcher.on("add", onFile).on("change", onFile).on("unlink", onFile);
 }
 
 /**

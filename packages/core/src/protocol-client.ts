@@ -297,6 +297,18 @@ export interface InspectionMethods {
       cursor: number;
     };
   };
+  "asset.file_changes": {
+    /** From the start by default. */
+    params: { since?: number | undefined };
+    result: {
+      /**
+       * The Asset Paths of the files added, changed or removed, in order, as the Asset Sources told
+       * of them or the App wrote them; only the newest 1000 to 2000 are kept.
+       */
+      paths: string[];
+      cursor: number;
+    };
+  };
   "asset.file": {
     /** A source file's Asset Path, without a `#` name. */
     params: { path: string };

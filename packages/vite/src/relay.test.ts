@@ -293,3 +293,36 @@ test("a request the App does not answer in time fails with icicle.timeout", asyn
     error: { code: -32010, data: { kind: "icicle.timeout" } },
   });
 });
+
+test("files changing under the Project's asset root reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
+  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "./assets/" };
+  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await mkdir(join(root, "assets", "tex"), { recursive: true });
+  await mkdir(join(root, ".icicle"), { recursive: true });
+  await serve();
+  const p = await page();
+  // The watcher may start after the server listens: write until it tells.
+  await expect
+    .poll(async () => {
+      await writeFile(join(root, "assets", "ready.txt"), String(Math.random()));
+      return p.inbox.some((m) => m.event === "icicle:files-changed");
+    })
+    .toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  p.inbox.length = 0;
+
+  await writeFile(join(root, ".icicle", "cache.bin"), "x");
+  await writeFile(join(root, "other.txt"), "x");
+  await writeFile(join(root, "assets", "tex", "a.png"), "x");
+  await writeFile(join(root, "assets", "b.png"), "x");
+  expect((await p.next("icicle:files-changed")).paths).toEqual(
+    expect.arrayContaining(["assets/tex/a.png", "assets/b.png"]),
+  );
+  await rm(join(root, "assets", "b.png"));
+  expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/b.png"] });
+  // A write through the Relay goes by a temporary file, which no page hears of.
+  p.send("icicle:write", { id: 1, path: "assets/c.txt", base64: btoa("c") });
+  expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/c.txt"] });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(p.inbox.filter((m) => m.event === "icicle:files-changed")).toEqual([]);
+});

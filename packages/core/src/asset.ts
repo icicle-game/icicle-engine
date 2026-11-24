@@ -7,6 +7,7 @@ import {
   type ImportResult,
   importAsset,
   importSettings,
+  importSettingsSuffix,
   MaterialMapperKind,
 } from "./importer.ts";
 import { type Message, message } from "./message.ts";
@@ -77,6 +78,8 @@ export interface AssetSource {
   write?(path: string, bytes: Uint8Array): Promise<void>;
   /** Every file's path, relative to the prefix. */
   list?(): Promise<string[]>;
+  /** Calls back with the paths, relative to the prefix, of files added, changed or removed; returns an unsubscribe. */
+  watch?(onChange: (paths: readonly string[]) => void): () => void;
 }
 
 /** What an Asset Source's `read` rejects with for a file that does not exist; known by its name. */
@@ -321,7 +324,10 @@ export interface AssetStore extends Assets {
   refs(): readonly string[];
   /** The Asset Paths of the source files under `prefix`, sorted. */
   list(prefix: string): Promise<string[]>;
-  /** Writes a source file through the Asset Source that mounts it; a RangeError when none can. */
+  /**
+   * Writes a source file through the Asset Source that mounts it, reloading the Assets it feeds as a
+   * change an Asset Source tells of does; a RangeError when no Asset Source can write it.
+   */
   write(path: string, bytes: Uint8Array): Promise<void>;
   /** The enabled Importers. */
   importers(): readonly Importer[];
@@ -360,6 +366,13 @@ export interface AssetStore extends Assets {
   apply(): { asset: AssetHandle; event: AssetEventKind }[];
   /** The loads and releases that took effect from the `since` cursor on, and the cursor after them. */
   changes(since: number): { events: AssetChange[]; cursor: number };
+  /**
+   * The Asset Paths of the files added, changed or removed from the `since` cursor on, as the Asset
+   * Sources told or the App wrote them, and the cursor after them.
+   */
+  fileChanges(since: number): { paths: string[]; cursor: number };
+  /** Stops listening to the Asset Sources' file changes. */
+  dispose(): void;
 }
 
 /** A request that took effect: the request of `generation` made the Asset `ref` loaded, failed, reloaded or released. */
@@ -441,6 +454,8 @@ export function createAssets(
   const changes: AssetChange[] = [];
   /** How many changes were dropped from the front; cursors count every change ever made. */
   let dropped = 0;
+  const fileChanges: string[] = [];
+  let filesDropped = 0;
 
   const parse = (ref: string) => {
     const { kind, path } = parseAssetRef(ref);
@@ -479,14 +494,17 @@ export function createAssets(
     const id = `${importer.id}\0${file}`;
     let running = importing.get(id);
     if (!running) {
-      running = importCached(file, {
+      const started = importCached(file, {
         importer,
         read: readFile,
         materialMappers,
         bakedVersion,
         ...(host.files && { files: host.files }),
         warn: host.warn ?? (() => {}),
-      }).finally(() => importing.delete(id));
+      }).finally(() => {
+        if (importing.get(id) === started) importing.delete(id);
+      });
+      running = started;
       importing.set(id, running);
     }
     return running;
@@ -588,6 +606,33 @@ export function createAssets(
     byRef.set(canonical, entry);
     return [entry, true];
   };
+  /**
+   * Files added, changed or removed, by Asset Path: reloads, in Handle order, each requested Asset
+   * whose source file, Import Settings or import's reads are among them.
+   */
+  const touched = (paths: readonly string[]): void => {
+    fileChanges.push(...paths);
+    if (fileChanges.length >= 2 * CHANGES_KEPT) {
+      filesDropped += fileChanges.splice(0, CHANGES_KEPT).length;
+    }
+    const changed = new Set(paths);
+    // Imports under way may have read the old bytes; later requests import afresh.
+    importing.clear();
+    for (const entry of entries) {
+      if (entry.path.startsWith("#") || entry.releasing || entry.state === "released") continue;
+      const file = entry.path.split("#", 1)[0] as string;
+      if (
+        changed.has(file) ||
+        changed.has(`${file}${importSettingsSuffix}`) ||
+        entry.imported.dependencies?.some((d) => changed.has(d))
+      ) {
+        store.reload(entry.ref);
+      }
+    }
+  };
+  const unwatch = sources.flatMap((s) =>
+    s.watch ? [s.watch((paths) => touched(paths.map((p) => s.prefix + p)))] : [],
+  );
   const entryOf = (handle: AssetHandle): Entry => {
     const entry = entries[handle - 1];
     if (!entry) throw new RangeError(`No Asset has Handle ${handle}.`);
@@ -718,6 +763,7 @@ export function createAssets(
       const source = mount(path);
       if (!source?.write) throw new RangeError(`No writable Asset Source mounts "${path}".`);
       await source.write(path.slice(source.prefix.length), bytes);
+      touched([path]);
     },
     apply() {
       const events: ReturnType<AssetStore["apply"]> = [];
@@ -774,6 +820,16 @@ export function createAssets(
     changes(since) {
       const from = Math.max(since, dropped);
       return { events: changes.slice(from - dropped), cursor: dropped + changes.length };
+    },
+    fileChanges(since) {
+      const from = Math.max(since, filesDropped);
+      return {
+        paths: fileChanges.slice(from - filesDropped),
+        cursor: filesDropped + fileChanges.length,
+      };
+    },
+    dispose() {
+      for (const stop of unwatch.splice(0)) stop();
     },
   };
   return store;

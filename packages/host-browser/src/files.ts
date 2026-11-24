@@ -89,6 +89,22 @@ export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = define
       read: (path) => files.read(under(path)),
       write: (path, bytes) => files.write(under(path), bytes),
       list: () => files.list(dir),
+      watch(onChange) {
+        // The page passes on the dev server's file changes, relative to the Project root.
+        const scope = globalThis as unknown as MessagePort;
+        const prefix = `${dir
+          .split("/")
+          .filter((s) => s !== "" && s !== ".")
+          .join("/")}/`;
+        const listener = ({ data }: MessageEvent<{ filesChanged?: readonly string[] }>) => {
+          const paths = data?.filesChanged
+            ?.filter((p) => p.startsWith(prefix))
+            .map((p) => p.slice(prefix.length));
+          if (paths?.length) onChange(paths);
+        };
+        scope.addEventListener("message", listener);
+        return () => scope.removeEventListener("message", listener);
+      },
     });
   },
 });

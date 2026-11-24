@@ -378,6 +378,7 @@ export function createApp(options: AppOptions): App {
       ),
       () => executor.dispose(),
       () => pool?.terminate(),
+      () => assets.dispose(),
     ];
     started.length = 0;
     const errors: unknown[] = [];

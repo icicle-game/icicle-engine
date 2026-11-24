@@ -1,0 +1,178 @@
+import { expect, test } from "vitest";
+import { createApp } from "./app.ts";
+import {
+  type AssetKind,
+  AssetKindKind,
+  type AssetSource,
+  AssetSourceKind,
+  memoryAssetSource,
+} from "./asset.ts";
+import { type Importer, ImporterKind } from "./importer.ts";
+import { InspectionPlugin, serveInspection } from "./inspection.ts";
+import { definePlugin } from "./plugin.ts";
+import { createInspectionClient } from "./protocol-client.ts";
+import { schema } from "./schema.ts";
+
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const text: AssetKind<string> = {
+  id: "game.text",
+  decode: (bytes) => new TextDecoder().decode(bytes),
+};
+
+/** Imports `x.pack` to three Assets, the texture from the `tex.txt` it reads too. */
+const pack: Importer<{ upper: boolean }> = {
+  id: "game.pack",
+  version: 1,
+  extensions: [".pack"],
+  produces: ["game.text"],
+  settings: schema.object({ upper: schema.boolean() }),
+  defaults: { upper: false },
+  async import(ctx) {
+    const [file, tex] = await Promise.all([ctx.read(ctx.path), ctx.read("tex.txt")]);
+    const cased = (b: Uint8Array) => {
+      const s = new TextDecoder().decode(b);
+      return utf8(ctx.settings.upper ? s.toUpperCase() : s);
+    };
+    return { "mesh/a": cased(file), "mesh/b": cased(file), "texture/t": cased(tex) };
+  },
+};
+
+/** An App over memory files whose Asset Source tells of changes when `change` is called. */
+async function watched(
+  files: Record<string, string>,
+  { prefix = "", gate }: { prefix?: string; gate?: (path: string) => Promise<void> } = {},
+) {
+  const memory = memoryAssetSource("game.files", files, prefix);
+  const listeners = new Set<(paths: readonly string[]) => void>();
+  const source: AssetSource = {
+    ...memory,
+    // What a read returns is the file as it was when the read began.
+    read: async (path) => {
+      const bytes = await memory.read(path);
+      await gate?.(path);
+      return bytes;
+    },
+    watch(onChange) {
+      listeners.add(onChange);
+      return () => void listeners.delete(onChange);
+    },
+  };
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "game",
+        build(app) {
+          app.add(AssetSourceKind, source).add(AssetKindKind, text).add(ImporterKind, pack);
+        },
+      }),
+    ],
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  /** Rewrites the files, then tells of the paths. */
+  const change = async (changed: Record<string, string>) => {
+    for (const [path, s] of Object.entries(changed)) await memory.write?.(path, utf8(s));
+    for (const l of listeners) l(Object.keys(changed));
+  };
+  const settle = async () => {
+    await app.assets.settled();
+    app.step(0);
+  };
+  return { app, client, change, settle, listeners };
+}
+
+const reloads = async (client: Awaited<ReturnType<typeof watched>>["client"], since: number) =>
+  (await client.call("asset.changes", { since })).events.map((e) => `${e.event} ${e.ref}`);
+
+test("a changed file the import read reloads the loaded Assets of the file that read it, and no others, at the start of a Step", async () => {
+  const { app, client, change, settle } = await watched({
+    "x.pack": "pack",
+    "tex.txt": "red",
+    "y.txt": "why",
+  });
+  const t = app.assets.load("game.text:x.pack#texture/t");
+  app.assets.load("game.text:x.pack#mesh/a");
+  app.assets.load("game.text:y.txt");
+  await settle();
+  const { cursor } = await client.call("asset.changes", {});
+
+  await change({ "tex.txt": "blue" });
+  await app.assets.settled();
+  expect(app.assets.get(t)).toBe("red");
+  expect(await reloads(client, cursor)).toEqual([]);
+  app.step(0);
+  expect(app.assets.get(t)).toBe("blue");
+  expect(await reloads(client, cursor)).toEqual([
+    "reloaded game.text:x.pack#texture/t",
+    "reloaded game.text:x.pack#mesh/a",
+  ]);
+});
+
+test("a changed Import Settings file reloads the Assets of its source file with the new settings", async () => {
+  const { app, client, change, settle } = await watched({ "x.pack": "pack", "tex.txt": "red" });
+  const a = app.assets.load("game.text:x.pack#mesh/a");
+  await settle();
+  const { cursor } = await client.call("asset.changes", {});
+  await change({ "x.pack.import.json": '{ "upper": true }' });
+  await settle();
+  expect(app.assets.get(a)).toBe("PACK");
+  expect(await reloads(client, cursor)).toEqual(["reloaded game.text:x.pack#mesh/a"]);
+});
+
+test("a change during an import makes the reload import afresh instead of sharing the import under way", async () => {
+  const gate = Promise.withResolvers<void>();
+  const read: string[] = [];
+  const { app, change, settle } = await watched(
+    { "x.pack": "pack", "tex.txt": "red" },
+    {
+      gate: (path) => {
+        read.push(path);
+        return gate.promise;
+      },
+    },
+  );
+  const a = app.assets.load("game.text:x.pack#mesh/a");
+  await expect.poll(() => read).toContain("x.pack");
+  await change({ "x.pack": "new" });
+  gate.resolve();
+  await settle();
+  expect(app.assets.get(a)).toBe("new");
+});
+
+test("a disposed App stops listening to its Asset Sources", async () => {
+  const { app, listeners } = await watched({});
+  expect(listeners.size).toBe(1);
+  await app.dispose();
+  expect(listeners.size).toBe(0);
+});
+
+test("asset.file_changes reads, from a cursor, the paths the Asset Sources told of and those the App wrote, under their prefix", async () => {
+  const { client, change } = await watched(
+    { "x.pack": "pack", "tex.txt": "red" },
+    { prefix: "lib/" },
+  );
+  expect(await client.call("asset.file_changes", {})).toEqual({ paths: [], cursor: 0 });
+  await change({ "tex.txt": "blue", "new.txt": "hi" });
+  const first = await client.call("asset.file_changes", {});
+  expect(first).toEqual({ paths: ["lib/tex.txt", "lib/new.txt"], cursor: 2 });
+
+  await client.call("asset.write", { path: "lib/./y.txt", base64: btoa("why") });
+  await client.call("asset.configure", { path: "lib/x.pack", patch: { upper: true } });
+  expect(await client.call("asset.file_changes", { since: first.cursor })).toEqual({
+    paths: ["lib/y.txt", "lib/x.pack.import.json"],
+    cursor: 4,
+  });
+});
+
+test("the App's own write of a file reloads the Assets it feeds at the start of a Step, with no Asset Source telling of it", async () => {
+  const { app, client, settle, listeners } = await watched({ "x.pack": "pack", "tex.txt": "red" });
+  listeners.clear();
+  const a = app.assets.load("game.text:x.pack#mesh/a");
+  const t = app.assets.load("game.text:x.pack#texture/t");
+  await settle();
+  await client.call("asset.write", { path: "tex.txt", base64: btoa("blue") });
+  await client.call("asset.configure", { path: "x.pack", patch: { upper: true } });
+  await settle();
+  expect([app.assets.get(a), app.assets.get(t)]).toEqual(["PACK", "BLUE"]);
+});
