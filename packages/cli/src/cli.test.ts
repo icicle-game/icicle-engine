@@ -681,6 +681,31 @@ test("migrate of a directory with no Project Manifest exits 1", async () => {
   expect(stderr).toContain("project.iproject");
 });
 
+test("bake writes the Project's Baked Data and Asset Manifest under --out and says how many Assets it baked", async () => {
+  await project();
+  const out = join(dir, "release");
+  const { code, stdout } = await icicle("bake", dir, "--out", out);
+  expect(code).toBe(0);
+  expect(stdout).toBe(`Baked 2 Assets into ${join(out, "baked")}.\n`);
+  const manifest = JSON.parse(await readFile(join(out, "baked", "manifest.json"), "utf8"));
+  expect(Object.keys(manifest.assets)).toEqual(["a.txt", "scenes/main.iscene"]);
+});
+
+test("bake exits 1 listing each broken reference", async () => {
+  await project();
+  await writeFile(
+    join(dir, "assets", "b.iscene"),
+    'format = "icicle.scene@1"\nref = "icicle.scene:gone.iscene"\n',
+  );
+  const { code, stdout, stderr } = await icicle("bake", dir);
+  expect(code).toBe(1);
+  expect(stdout).toBe("");
+  expect(stderr).toBe('b.iscene: "icicle.scene:gone.iscene" names a missing file.\n');
+  await expect(stat(join(dir, "dist", "baked", "manifest.json"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
 /** Starts `icicle serve` over HTTP in a plain Node process and resolves to its endpoint. */
 async function served(...flags: string[]) {
   const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));

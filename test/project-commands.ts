@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bake } from "@icicle-engine/host-node";
 import { icicle } from "@icicle-engine/vite";
 import { build, createServer, preview, type ResolvedServerUrls } from "vite";
 import type { BrowserCommand } from "vitest/node";
@@ -12,8 +13,8 @@ const root = fileURLToPath(new URL("./project-page", import.meta.url));
 
 /**
  * Starts a server for the Project, with a cache and build of its own: a cold dev server, or a
- * static server of a production build with cross-origin isolation headers, and the Content
- * Security Policy `csp` when given.
+ * static server of a production build and its bake with cross-origin isolation headers, and the
+ * Content Security Policy `csp` when given.
  */
 async function serve(how: "dev" | "build", csp?: string) {
   const cacheDir = await mkdtemp(join(tmpdir(), "icicle-vite-"));
@@ -35,6 +36,8 @@ async function serve(how: "dev" | "build", csp?: string) {
     server = await dev.listen();
   } else {
     await build({ ...config, plugins: [icicle()] });
+    const { problems } = await bake(root, { out: outDir });
+    if (problems.length > 0) throw new Error(`The bake failed: ${problems.join(" ")}`);
     // No icicle plugin: a plain static server, sending the headers its host must add.
     server = await preview({
       ...config,
