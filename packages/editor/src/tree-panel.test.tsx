@@ -1,7 +1,10 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
+  ComponentKind,
+  component,
   createApp,
   createInspectionClient,
+  definePlugin,
   InspectionPlugin,
   serveInspection,
   TransformPlugin,
@@ -25,17 +28,33 @@ afterEach(async () => {
   await setLocale("en-US");
 });
 
-/** The tree of a World with `shelf` > `box` > `nail`, and `barrel` beside the shelf. */
-async function showTree() {
-  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+/** Stands in for the Plugins that own Cameras and meshes. */
+const Kinds = definePlugin({
+  name: "icicle.kinds",
+  build(app) {
+    app.add(ComponentKind, component("icicle.Camera", 1, {}));
+    app.add(ComponentKind, component("icicle.MeshRenderer", 1, {}));
+  },
+});
+
+/**
+ * The tree of a World with `shelf` > `box` > `nail`, and `barrel` beside the shelf; with `kinds`,
+ * the nail is a Camera and the barrel a mesh.
+ */
+async function showTree(kinds = true) {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, Kinds] });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.apply", {
     ops: [
       { op: "spawn", components: {}, sceneId: "shelf" },
       { op: "spawn", components: { "icicle.ChildOf": { parent: "shelf" } }, sceneId: "box" },
-      { op: "spawn", components: { "icicle.ChildOf": { parent: "box" } }, sceneId: "nail" },
-      { op: "spawn", components: {}, sceneId: "barrel" },
+      {
+        op: "spawn",
+        components: { "icicle.ChildOf": { parent: "box" }, ...(kinds && { "icicle.Camera": {} }) },
+        sceneId: "nail",
+      },
+      { op: "spawn", components: kinds ? { "icicle.MeshRenderer": {} } : {}, sceneId: "barrel" },
     ],
   });
   const session = {
@@ -156,6 +175,53 @@ test("the filter shows the Entities whose names hold it, under their parents, op
   expect(names()).toEqual(["shelf", "box", "barrel"]);
 });
 
+test("a row shows what kind of Entity it is beside its name", async () => {
+  await showTree();
+  expect(row("nail").getAttribute("aria-description")).toBe(enUS.tree.kindCamera);
+  expect(row("barrel").getAttribute("aria-description")).toBe(enUS.tree.kindMesh);
+  expect(row("box").getAttribute("aria-description")).toBe(enUS.tree.kindEntity);
+});
+
+test("t: in the filter shows the Entities with a Component of that type, under their parents", async () => {
+  await showTree();
+  const filter = screen.getByRole("searchbox", { name: enUS.tree.filterLabel });
+  fireEvent.input(filter, { target: { value: "t:camera" } });
+  flush();
+  expect(names()).toEqual(["shelf", "box", "nail"]);
+  fireEvent.input(filter, { target: { value: "-t:camera" } });
+  flush();
+  expect(names()).toEqual(["shelf", "box", "barrel"]);
+});
+
+test("the type menu lists the kinds the tree has, and picking one adds its t: word or takes it out", async () => {
+  await showTree();
+  const filter = screen.getByRole("searchbox", { name: enUS.tree.filterLabel }) as HTMLInputElement;
+  const pick = (label: string) => {
+    fireEvent.click(screen.getByRole("button", { name: enUS.tree.filterByType }));
+    flush();
+    const menu = screen.getByRole("menu", { name: enUS.tree.filterByType });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((i) => i.textContent),
+    ).toEqual([enUS.tree.kindCamera, enUS.tree.kindMesh]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: label }));
+    flush();
+  };
+  pick(enUS.tree.kindCamera);
+  expect(filter.value).toBe("t:Camera");
+  expect(names()).toEqual(["shelf", "box", "nail"]);
+  pick(enUS.tree.kindCamera);
+  expect(filter.value).toBe("");
+  expect(names()).toEqual(["shelf", "box", "nail", "barrel"]);
+});
+
+test("the type menu's button is off while no Entity of the tree is of a kind", async () => {
+  await showTree(false);
+  const button = screen.getByRole("button", { name: enUS.tree.filterByType });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+});
+
 test("the panel made again for the App's next build shows the tree as it left it", async () => {
   const { session, container, unmount, ui } = await showTree();
   row("box").focus();
@@ -182,6 +248,11 @@ test("in the pseudo locale every text of the tree comes from its messages", asyn
   expect(untranslated(container)).toEqual([]);
   fireEvent.input(screen.getByRole("searchbox"), { target: { value: "lid" } });
   flush();
+  expect(untranslated(container)).toEqual([]);
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "" } });
+  fireEvent.click(container.querySelector(".icicle-tree-head [aria-haspopup=menu]") as Element);
+  flush();
+  expect(screen.getAllByRole("menuitem")).toHaveLength(2);
   expect(untranslated(container)).toEqual([]);
 });
 
