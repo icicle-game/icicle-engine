@@ -4,6 +4,7 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  type Entity,
   f32,
   InspectionPlugin,
   memoryAssetSource,
@@ -34,6 +35,7 @@ import {
   TextureTable,
   ToonPlugin,
   unlitShadingModel,
+  Visibility,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { forwardPlusScene, square } from "../packages/render/src/test/forward-plus-scene.ts";
@@ -576,9 +578,10 @@ const meshFile = (mesh: MeshData) =>
  * The Destination's 3D scene through the default render Plugins and the toon Plugin: on a PBR
  * floor, a PBR sphere, a toon sphere outlined in screen heights and a toon box outlined in
  * meters, whose shadow falls on the toon sphere; one sun with its cascade, hemisphere GI and
- * PBR Neutral. Returns the screenshot and the tier it ran at.
+ * PBR Neutral, its Assets settled. Returns the App, an Inspection Client on it, a screenshot
+ * function and the box.
  */
-async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | undefined]> {
+async function destinationApp(gpu: GPU) {
   const files = {
     "ball.mesh": meshFile(sphere()),
     "floor.mesh": meshFile(floor()),
@@ -635,7 +638,7 @@ async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | 
     translation: Vec3,
     scale: number,
     yaw = 0,
-  ): void => {
+  ): Entity =>
     world.spawn(
       [
         MeshRenderer,
@@ -653,11 +656,10 @@ async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | 
         },
       ],
     );
-  };
   place("floor", "floor", [0, 0, 0], 1);
   place("ball", "red", [-2.2, 0.8, 0.2], 0.8);
   place("ball", "peach", [0, 1, 0.2], 1);
-  place("box", "sky", [2, 0.65, 0.8], 0.65, Math.PI / 5);
+  const box = place("box", "sky", [2, 0.65, 0.8], 0.65, Math.PI / 5);
   // From (0, 3.2, 7.5), pitched down to look at (0, 0.8, 0).
   const pitch = -Math.atan2(2.4, 7.5);
   world.spawn(...camera3d({ clearColor: [0.42, 0.6, 0.85, 1] }), [
@@ -673,11 +675,21 @@ async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | 
   };
   const client = createInspectionClient(serveInspection(app));
   await assets.settled();
+  const shot = async () => {
+    const { path } = await client.call("render.screenshot", {});
+    return images.get(path) as RgbaImage;
+  };
+  return { app, client, shot, box };
+}
+
+/** The Destination 3D scene's screenshot after one Step, and the tier it ran at. */
+async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | undefined]> {
+  const { app, shot } = await destinationApp(gpu);
   app.step(1 / 60);
-  const { path } = await client.call("render.screenshot", {});
-  const tier = world.resource(Renderer)?.session.tier;
+  const image = await shot();
+  const tier = app.world.resource(Renderer)?.session.tier;
   await app.dispose();
-  return [images.get(path) as RgbaImage, tier];
+  return [image, tier];
 }
 
 test("the Destination 3D scene renders as its Golden Image, the same at T1 and forced T0", async () => {
@@ -688,6 +700,52 @@ test("the Destination 3D scene renders as its Golden Image, the same at T1 and f
   expect([t1Tier, t0Tier]).toEqual(["T1", "T0"]);
   expect(compareImages(t0, t1, { threshold: 1 / 255, ratio: 0 }).match).toBe(true);
   expect((await expectGolden(t1, golden)).status).toMatch(/^(match|updated)$/);
+});
+
+test("a hidden Mesh draws nothing, not its shadow nor its outline, cannot be picked or highlighted, and shown again draws as before", async () => {
+  const { app, client, shot, box } = await destinationApp(navigator.gpu);
+  const { world } = app;
+  const frame = async () => {
+    app.step(1 / 60);
+    return shot();
+  };
+  const instances = async () =>
+    (await client.call("perf.read", { names: ["icicle.render.instances"] })).counters[
+      "icicle.render.instances"
+    ];
+  const same = (a: RgbaImage, b: RgbaImage) =>
+    compareImages(a, b, { threshold: 1 / 255, ratio: 0 }).match;
+  const shown = await frame();
+  expect(await instances()).toBe(4);
+
+  world.insert(box, Visibility, { mode: "hidden" });
+  const hidden = await frame();
+  expect(same(shown, hidden)).toBe(false);
+  expect(await instances()).toBe(3);
+  // The middle of the pixels that changed right of the toon sphere, where the box was.
+  const covered: [number, number][] = [];
+  for (let i = 0; i < hidden.width * hidden.height; i++) {
+    const [x, y] = [i % hidden.width, Math.floor(i / hidden.width)];
+    const differs = [0, 1, 2].some((c) => hidden.data[4 * i + c] !== shown.data[4 * i + c]);
+    if (differs && x > hidden.width / 2 + 30) covered.push([x, y]);
+  }
+  const mid = (axis: 0 | 1) =>
+    Math.round(covered.reduce((sum, p) => sum + p[axis], 0) / covered.length);
+  const [x, y] = [mid(0), mid(1)];
+  expect((await client.call("render.pick", { x, y }))?.entity).not.toBe(box);
+  await client.call("render.set_highlight", { entities: [box], color: [1, 0, 1, 1] });
+  expect(same(await frame(), hidden)).toBe(true);
+  await client.call("render.set_highlight", { entities: [] });
+
+  world.insert(box, Visibility, { mode: "inherited" });
+  expect(same(await frame(), shown)).toBe(true);
+  expect(await instances()).toBe(4);
+  expect((await client.call("render.pick", { x, y }))?.entity).toBe(box);
+
+  // Hidden, the frame is the one without the box at all: none of its shadow or outline is left.
+  world.despawn(box);
+  expect(same(await frame(), hidden)).toBe(true);
+  await app.dispose();
 });
 
 test("the Destination 3D scene renders as its Golden Image at T2", async (context) => {

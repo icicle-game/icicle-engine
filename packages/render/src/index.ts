@@ -84,6 +84,12 @@ export {
   ViewOverridePlugin,
 } from "./extract/view-override.ts";
 export { RenderViews, RenderViewsPlugin } from "./extract/views.ts";
+export {
+  drawn,
+  InheritedVisibility,
+  Visibility,
+  VisibilityPlugin,
+} from "./extract/visibility.ts";
 export { VrmMaterialsPlugin } from "./extract/vrm-materials.ts";
 export { compositeFeature } from "./features/composite.ts";
 export {

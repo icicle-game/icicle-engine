@@ -70,8 +70,13 @@ test("loading reads every Entity, page by page, with its Scene Id and parent", a
   expect(tree.entities().get(crate as number)).toEqual({
     entity: crate,
     sceneId: "level/crate",
+    components: ["icicle.SceneId"],
   });
-  expect(tree.entities().get(lid as number)).toEqual({ entity: lid, parent: crate });
+  expect(tree.entities().get(lid as number)).toEqual({
+    entity: lid,
+    parent: crate,
+    components: ["icicle.ChildOf"],
+  });
 });
 
 test("the tree follows another client's spawns, reparents and despawns through the Change Feed", async () => {
@@ -94,11 +99,15 @@ test("the tree follows another client's spawns, reparents and despawns through t
     components: { "icicle.Transform": {} },
   });
   // A spawn is in the tree as soon as its notification is, before the Editor asks about it.
-  expect(tree.entities().get(child.entity)).toEqual({ entity: child.entity });
+  expect(tree.entities().get(child.entity)).toEqual({
+    entity: child.entity,
+    components: ["icicle.GlobalTransform", "icicle.Transform"],
+  });
   await settled();
   expect(tree.entities().get(parent.entity)).toEqual({
     entity: parent.entity,
     sceneId: "parent",
+    components: ["icicle.SceneId"],
   });
 
   await agent.call("world.insert_components", {
@@ -106,10 +115,19 @@ test("the tree follows another client's spawns, reparents and despawns through t
     components: { "icicle.ChildOf": { parent: "parent" } },
   });
   await settled();
+  // Reading the new parent back keeps the Component names the Change Feed gave.
   expect(tree.entities().get(child.entity)).toEqual({
     entity: child.entity,
     parent: parent.entity,
+    components: ["icicle.ChildOf", "icicle.GlobalTransform", "icicle.Transform"],
   });
+
+  await agent.call("world.remove_components", {
+    entity: child.entity,
+    components: ["icicle.GlobalTransform", "icicle.Transform"],
+  });
+  await settled();
+  expect(tree.entities().get(child.entity)?.components).toEqual(["icicle.ChildOf"]);
 
   await agent.call("world.despawn_entity", { entity: "parent" });
   await settled();
@@ -131,14 +149,14 @@ test("reads of several Entities that land together all show in the tree", async 
   await tree.apply({
     cursor: "",
     structural: [
-      { kind: "spawn", entity: a, components: [], sceneId: "a" },
-      { kind: "spawn", entity: b, components: [], sceneId: "b" },
+      { kind: "spawn", entity: a, components: ["icicle.SceneId"], sceneId: "a" },
+      { kind: "spawn", entity: b, components: ["icicle.SceneId"], sceneId: "b" },
     ],
     changed: [],
   });
 
   expect([...tree.entities().values()]).toEqual([
-    { entity: a, sceneId: "a" },
-    { entity: b, sceneId: "b" },
+    { entity: a, sceneId: "a", components: ["icicle.SceneId"] },
+    { entity: b, sceneId: "b", components: ["icicle.SceneId"] },
   ]);
 });

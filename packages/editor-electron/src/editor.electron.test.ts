@@ -738,8 +738,8 @@ test("one edit by the keyboard alone: an Entity picked in the tree, a field chan
     expect(await focused()).toBe(name);
   };
   await page.keyboard.press("Control+1");
-  // Past the filter to the row that takes the Tab, then up to the first row.
-  await pressTo("Tab", enUS.tree.filterLabel);
+  // Past the filter and its type menu to the row that takes the Tab, then up to the first row.
+  await pressTo("Tab", enUS.tree.filterByType);
   await page.keyboard.press("Tab");
   await page.keyboard.press("Home");
   await pressTo("ArrowDown", "post");
@@ -765,6 +765,20 @@ test("one edit by the keyboard alone: an Entity picked in the tree, a field chan
   await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
   await page.keyboard.press("F5");
   await expect.poll(ui.appShown).toMatchObject({ mode: "edit" });
+});
+
+test("the tree's type menu filters it to the Cameras, then back to every Entity", async () => {
+  await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+    components: { "icicle.Transform": {} },
+    sceneId: "lamp",
+  });
+  await expect.poll(() => ui.treeRow("lamp").count()).toBe(1);
+  await ui.filterTreeByType(enUS.tree.kindCamera);
+  await expect.poll(() => ui.treeRow("lamp").count()).toBe(0);
+  expect(await ui.treeRow("camera").getAttribute("aria-description")).toBe(enUS.tree.kindCamera);
+  await ui.filterTreeByType(enUS.tree.kindCamera);
+  await expect.poll(() => ui.treeRow("lamp").count()).toBe(1);
+  await relayCall("/__icicle/rpc/edit", "world.despawn_entity", { entity: "lamp" });
 });
 
 test("a tree row's context menu duplicates its Entity, which one undo takes back", async () => {

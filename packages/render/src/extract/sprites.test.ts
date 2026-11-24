@@ -18,6 +18,7 @@ import {
   SpritePool,
   spriteRecord,
 } from "./sprites.ts";
+import { Visibility } from "./visibility.ts";
 
 async function started() {
   const app = createApp({ plugins: [SpritePlugin] });
@@ -152,4 +153,22 @@ test("a Sprite of zero size takes its Texture's size in meters, scaled by its UV
   app.step(0);
   expect(record(pool, e)).toMatchObject({ size: [1.5, 2] });
   expect(record(pool, sized)).toMatchObject({ size: [7, 7] });
+});
+
+test("a hidden Sprite leaves the Sprite Pool and the draw order, and the others keep theirs", async () => {
+  const { app, world, pool } = await started();
+  const at = (z: number) => world.spawn([Sprite], [Transform, { translation: [0, 0, z] }]);
+  const [a, b, c] = [at(1), at(2), at(3)];
+  const drawn = () => pool.sorted.slots.map((slot) => pool.entityOf(slot));
+  app.step(0);
+  expect(drawn()).toEqual([a, b, c]);
+
+  world.insert(b, Visibility, { mode: "hidden" });
+  app.step(0);
+  expect(drawn()).toEqual([a, c]);
+  expect(pool.slotOf(b)).toBeUndefined();
+
+  world.insert(b, Visibility, { mode: "inherited" });
+  app.step(0);
+  expect(drawn()).toEqual([a, b, c]);
 });

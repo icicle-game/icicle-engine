@@ -268,6 +268,10 @@ _Avoid_: Debug View, Draw Mode, Shading Mode, Debug Draw（那是叠加的线条
 渲染侧记着的一组要描边强调的 Entity；不属于 World。
 _Avoid_: Selection（选择是客户端状态）, Outline（那是 Hull Outline）
 
+**Render Hiding**:
+渲染侧记着的一组不画的 Entity（或者只画的那一组）；不属于 World。
+_Avoid_: Visibility（那是状态）, Solo/Isolate（那是 Editor 对它的一种用法）
+
 **Debug Draw**:
 调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
 _Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
@@ -469,6 +473,14 @@ _Avoid_: Transform2D, Position, Node2D
 **GlobalTransform**:
 由 Transform 沿 Hierarchy 传播得到的世界空间仿射变换，属于派生数据。
 _Avoid_: World matrix, Model matrix, Absolute transform
+
+**Visibility**:
+Entity 的状态，可以让它和它的后代都不画；不影响模拟、物理和动画。
+_Avoid_: Active, Enabled
+
+**Inherited Visibility**:
+由 Visibility 沿 Hierarchy 推出的派生值；渲染只看它。
+_Avoid_: Effective visibility, Visible in hierarchy
 
 **Camera**:
 产生 View 的 Entity：决定投影、渲染目标、在同一目标上的合成次序和所跑的 Render Path。
