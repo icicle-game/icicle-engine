@@ -540,7 +540,7 @@ export type AppliedOne = EntityInfo & Omit<Applied, "results">;
 export interface Changes {
   readonly cursor: string;
   readonly structural: readonly {
-    readonly kind: "spawn" | "despawn" | "insert" | "remove";
+    readonly kind: "spawn" | "despawn" | "insert" | "remove" | "reorder";
     readonly entity: number;
     /** On a spawn or despawn, the Entity's Scene Id when it has one. */
     readonly sceneId?: string | undefined;

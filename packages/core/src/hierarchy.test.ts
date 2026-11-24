@@ -37,6 +37,52 @@ test("the Hierarchy lists each parent's children in the order they were attached
   expect(children(b as Entity)).toEqual([]);
 });
 
+test("roots keep the order they were spawned in, and reorder moves an Entity among its siblings", () => {
+  const { world } = worldWith();
+  const [a, b, c] = [0, 1, 2].map(() => world.spawn()) as [Entity, Entity, Entity];
+  expect(world.roots()).toEqual([a, b, c]);
+  world.reorder(c, a);
+  expect(world.roots()).toEqual([c, a, b]);
+  world.despawn(a);
+  expect(world.roots()).toEqual([c, b]);
+  world.reorder(c);
+  expect(world.roots()).toEqual([b, c]);
+
+  const [x, y, z] = [0, 1, 2].map(() => world.spawn([ChildOf, { parent: b }])) as Entity[];
+  world.reorder(z as Entity, x);
+  expect(world.children(b)).toEqual([z, x, y]);
+  expect(world.roots()).toEqual([b, c]);
+  expect(() => world.reorder(x as Entity, c)).toThrow(
+    `Entity ${c} is not a sibling of Entity ${x}, so it cannot go before it.`,
+  );
+  expect(() => world.reorder(c, x)).toThrow(
+    `Entity ${x} is not a sibling of Entity ${c}, so it cannot go before it.`,
+  );
+  expect(() => world.reorder(x as Entity, x)).toThrow();
+  expect(world.children(b)).toEqual([z, x, y]);
+});
+
+test("ChildOf naming the same parent keeps the place; another parent or none puts it last there", () => {
+  const { world } = worldWith();
+  const [p, q] = [world.spawn(), world.spawn()];
+  const [a, b, c] = [0, 1, 2].map(() => world.spawn([ChildOf, { parent: p }])) as [
+    Entity,
+    Entity,
+    Entity,
+  ];
+  world.insert(a, ChildOf, { parent: p });
+  expect(world.children(p)).toEqual([a, b, c]);
+  const d = world.spawn([ChildOf, { parent: q }]);
+  world.insert(a, ChildOf, { parent: q });
+  expect(world.children(q)).toEqual([d, a]);
+  world.remove(b, ChildOf);
+  expect(world.children(p)).toEqual([c]);
+  expect(world.roots()).toEqual([p, q, b]);
+  world.insert(b, ChildOf, { parent: p });
+  expect(world.roots()).toEqual([p, q]);
+  expect(world.children(p)).toEqual([c, b]);
+});
+
 test("despawning a parent despawns its descendants, with their Lifecycle Messages", async () => {
   const seen: Entity[] = [];
   let target: Entity = -1;

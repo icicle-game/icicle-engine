@@ -221,3 +221,26 @@ test("reads of several Entities that land together all show in the tree", async 
     { entity: b, sceneId: "b", components: ["icicle.SceneId"] },
   ]);
 });
+
+test("an Entity moved among its siblings keeps its Components in the tree", async () => {
+  const { app, agent } = await start();
+  const { results } = await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "p" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } }, sceneId: "c" },
+    ],
+  });
+  const c = results[1]?.entity as number;
+  const tree = entityTree(createInspectionClient(serveInspection(app)));
+  await tree.load();
+  const before = tree.entities().get(c);
+
+  await tree.apply({
+    cursor: "",
+    structural: [{ kind: "reorder", entity: c, components: ["icicle.ChildOf"] }],
+    changed: [],
+  });
+
+  expect(before?.components).toContain("icicle.ChildOf");
+  expect(tree.entities().get(c)).toEqual(before);
+});
