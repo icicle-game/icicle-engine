@@ -8,8 +8,10 @@ import {
   f32,
   InspectionPlugin,
   serveInspection,
+  Transform,
   TransformPlugin,
 } from "@icicle-engine/core";
+import type { JsonObject } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
@@ -31,20 +33,25 @@ afterEach(async () => {
 /** The inspector's menus run no Editor Command. */
 const noCommands = { mac: false } as CommandUi;
 
-/** The inspector on an Entity `wheel` with a Transform and a `game.Spin` of speed 1. */
-async function inspectWheel() {
+/**
+ * The inspector on an Entity `wheel` with the Components `wheel`: by default a Transform and a `game.Spin`
+ * of speed 1. Plugin `game` also has `game.Follow`, which requires a Transform.
+ */
+async function inspectWheel(
+  wheel: Record<string, JsonObject> = { "icicle.Transform": {}, "game.Spin": { speed: 1 } },
+) {
   const game = definePlugin({
     name: "game",
-    build: (app) => void app.add(ComponentKind, component("game.Spin", 1, { speed: f32 })),
+    build: (app) => {
+      app.add(ComponentKind, component("game.Spin", 1, { speed: f32 }));
+      app.add(ComponentKind, component("game.Follow", 1, {}, { requires: [Transform] }));
+    },
   });
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
   const { components: schemas } = await client.call("registry.schema");
-  await client.call("world.spawn_entity", {
-    components: { "icicle.Transform": {}, "game.Spin": { speed: 1 } },
-    sceneId: "wheel",
-  });
+  await client.call("world.spawn_entity", { components: wheel, sceneId: "wheel" });
   const session = {
     client,
     schemas,
@@ -147,6 +154,108 @@ test("a Component's menu is there only while open, and removes it", async () => 
   await vi.waitFor(async () => expect(Object.keys(await components())).not.toContain("game.Spin"));
 });
 
+/** Opens the Add Component list; what typing into it and pressing a key there does. */
+function openAddComponent() {
+  const button = screen.getByRole("button", { name: enUS.inspector.addComponent });
+  fireEvent.click(button);
+  flush();
+  const input = screen.getByRole("combobox", { name: enUS.inspector.searchComponents });
+  const key = (k: string) => {
+    fireEvent.keyDown(input, { key: k });
+    flush();
+  };
+  const type = (text: string) => {
+    fireEvent.input(input, { target: { value: text } });
+    flush();
+  };
+  const options = () =>
+    screen.queryAllByRole("option").map((o) => (o as HTMLElement).dataset.choice);
+  const open = () => screen.queryByRole("listbox") !== null;
+  return { button, input, key, type, options, open };
+}
+
+test("Add Component lists by Plugin what the Entity lacks, and Enter adds the one picked as one Undo Group", async () => {
+  const { session, components } = await inspectWheel();
+  const { button, input, key, type, options, open } = openAddComponent();
+  expect(document.activeElement).toBe(input);
+  const game = screen.getByRole("group", { name: "game" });
+  expect([...game.querySelectorAll("[role=option]")].map((o) => o.textContent)).toEqual([
+    "Followgame.Follow",
+  ]);
+  // On the Entity already, derived, or an Object Component: none is offered.
+  expect(options()).not.toContain("game.Spin");
+  expect(options()).not.toContain("icicle.Transform");
+  expect(options()).not.toContain("icicle.GlobalTransform");
+
+  type("ow ga");
+  expect(options()).toEqual(["game.Follow"]);
+  expect(input.getAttribute("aria-activedescendant")).toBe(screen.getByRole("option").id);
+  key("Enter");
+  expect(open()).toBe(false);
+  expect(document.activeElement).toBe(button);
+  await vi.waitFor(async () => expect(Object.keys(await components())).toContain("game.Follow"));
+  await session.undo.undo();
+  expect(Object.keys(await components())).not.toContain("game.Follow");
+});
+
+test("Add Component moves by arrows, says when nothing matches, and closes on Esc or when the focus leaves", async () => {
+  const { components } = await inspectWheel({});
+  let list = openAddComponent();
+  const first = list.options()[0];
+  list.key("ArrowDown");
+  list.key("ArrowUp");
+  list.key("ArrowUp");
+  // Up from the first wraps round to the last.
+  expect(list.input.getAttribute("aria-activedescendant")).toBe(
+    screen.getAllByRole("option").at(-1)?.id,
+  );
+  list.key("ArrowDown");
+  list.key("Enter");
+  await vi.waitFor(async () => expect(Object.keys(await components())).toContain(first));
+
+  list = openAddComponent();
+  list.type("zzz");
+  expect(screen.getByText(enUS.inspector.noMatchingComponents)).toBeTruthy();
+  list.key("Escape");
+  expect(list.open()).toBe(false);
+  expect(document.activeElement).toBe(list.button);
+
+  list = openAddComponent();
+  fireEvent.focusOut(list.input, { relatedTarget: document.body });
+  flush();
+  expect(list.open()).toBe(false);
+});
+
+test("Add Component names what a Component requires that the Entity lacks", async () => {
+  await inspectWheel({ "game.Spin": { speed: 1 } });
+  const { type } = openAddComponent();
+  type("follow");
+  expect(screen.getByRole("option").textContent).toContain(
+    enUS.inspector.alsoAdds({ components: ["Transform", "GlobalTransform"] }),
+  );
+});
+
+test("a Component another on the Entity requires cannot be removed, and its menu says by which", async () => {
+  const { components } = await inspectWheel({ "icicle.Transform": {}, "game.Follow": {} });
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: enUS.inspector.componentMenu({ component: "icicle.Transform" }),
+    }),
+  );
+  flush();
+  const remove = screen.getByRole("menuitem", {
+    name: enUS.inspector.removeComponentRequired({
+      component: "icicle.Transform",
+      by: ["game.Follow"],
+    }),
+  });
+  expect(remove.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(remove);
+  flush();
+  await Promise.resolve();
+  expect(Object.keys(await components())).toContain("icicle.Transform");
+});
+
 test("the inspector names the Entity it shows, and asks for one when there is none", async () => {
   const { session } = await inspectWheel();
   expect(screen.getByRole("heading").textContent).toBe("wheel");
@@ -209,6 +318,15 @@ test("the Pose Preview shows for a Scene Instance selected alone, not for severa
 test("in the pseudo locale every text of the inspector comes from its messages", async () => {
   const { container, session } = await inspectWheel();
   await setLocale("en-XA");
+  flush();
+  expect(untranslated(container)).toEqual([]);
+  fireEvent.click(container.querySelector("[aria-haspopup=dialog]") as Element);
+  flush();
+  expect(untranslated(container)).toEqual([]);
+  fireEvent.input(screen.getByRole("combobox"), { target: { value: "follow" } });
+  flush();
+  expect(untranslated(container)).toEqual([]);
+  fireEvent.input(screen.getByRole("combobox"), { target: { value: "zzz" } });
   flush();
   expect(untranslated(container)).toEqual([]);
   await session.inspect.select(undefined);

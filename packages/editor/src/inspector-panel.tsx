@@ -9,6 +9,8 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { requiredBy } from "./add-component.ts";
+import { AddComponent } from "./add-component-button.tsx";
 import type { Session } from "./app-sessions.ts";
 import { entityName, entityRef } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
@@ -76,6 +78,8 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
                   (schema.properties ?? {}) as Record<string, JsonValue>,
                 );
                 const value = () => (values()[name] ?? {}) as JsonObject;
+                // The engine would remove it; only the Editor keeps what another one requires.
+                const by = () => requiredBy(schemas, Object.keys(values()), name);
                 const mutate = (field: string, v: JsonValue, gesture?: object) =>
                   undo
                     .apply(
@@ -101,7 +105,10 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
                         label={m().inspector.componentMenu({ component: name })}
                         actions={[
                           {
-                            label: m().inspector.removeComponent({ component: name }),
+                            label: by().length
+                              ? m().inspector.removeComponentRequired({ component: name, by: by() })
+                              : m().inspector.removeComponent({ component: name }),
+                            disabled: by().length > 0,
                             run: () =>
                               undo
                                 .apply([
@@ -156,30 +163,18 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
             <Show when={preview && instance()}>
               <PosePreviewSection preview={preview as PosePreview} report={report} />
             </Show>
-            <select
-              class="icicle-select icicle-add-component"
-              aria-label={m().inspector.addComponentLabel}
-              value=""
-              onChange={(event) => {
-                const name = event.currentTarget.value;
-                event.currentTarget.value = "";
+            <AddComponent
+              schemas={schemas}
+              targets={[Object.keys(values())]}
+              onAdd={(name) =>
                 // Omitted fields take their schema default.
                 undo
                   .apply([
                     { op: "insert", entity: entity() as EntityRef, components: { [name]: {} } },
                   ])
-                  .catch(report);
-              }}
-            >
-              <option value="">{m().inspector.addComponent}</option>
-              <For
-                each={Object.entries(schemas).filter(
-                  ([name, s]) => !(name in values()) && !meta(s).derived && !meta(s).object,
-                )}
-              >
-                {([name]) => <option translate="no">{name}</option>}
-              </For>
-            </select>
+                  .catch(report)
+              }
+            />
             <datalist id={SCENE_IDS}>
               <For
                 each={[...tree.entities().values()].flatMap(({ sceneId }) =>

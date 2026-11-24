@@ -13,6 +13,8 @@ export function SearchBox(props: {
   placeholder?: string | undefined;
   /** Esc on an empty box: give focus back to what the box filters. */
   onLeave?: (() => void) | undefined;
+  /** The box picks from this listbox, its option `active` the one picked. */
+  listbox?: { readonly id: string; readonly active: string | undefined } | undefined;
 }): JSX.Element {
   let input!: HTMLInputElement;
   // Written only when the query changes, never over what is being typed.
@@ -25,11 +27,17 @@ export function SearchBox(props: {
   return (
     <span class="icicle-search">
       <Search />
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is combobox whenever aria-expanded is set */}
       <input
         ref={input}
         class="icicle-input"
         type="search"
         aria-label={props.label}
+        role={props.listbox && "combobox"}
+        aria-expanded={props.listbox && "true"}
+        aria-controls={props.listbox?.id}
+        aria-activedescendant={props.listbox?.active}
+        aria-autocomplete={props.listbox && "list"}
         placeholder={props.placeholder}
         onInput={(event) => props.onInput(event.currentTarget.value)}
         onKeyDown={(event) => {

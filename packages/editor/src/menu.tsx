@@ -20,6 +20,7 @@ export interface CommandUi {
 export interface MenuAction {
   readonly label: string;
   readonly run: () => void;
+  readonly disabled?: boolean;
 }
 
 /** A command's id, `"-"` for a separator, or an action. */
@@ -98,6 +99,7 @@ function ActionItem(props: { action: MenuAction; onRun: (item: Item) => void }):
       role="menuitem"
       class="icicle-menu-item"
       tabindex={-1}
+      aria-disabled={props.action.disabled ? "true" : undefined}
       onClick={() => props.onRun(props.action)}
     >
       <span class="icicle-menu-check" />
@@ -124,7 +126,11 @@ function MenuList(props: {
   let menu!: HTMLDivElement;
   const entries = () => [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
   const run = (item: Item) => {
-    if (typeof item !== "string" || (props.ui.commands.get(item as CommandId).enabled?.() ?? true))
+    if (
+      typeof item === "string"
+        ? (props.ui.commands.get(item as CommandId).enabled?.() ?? true)
+        : !item.disabled
+    )
       props.onRun(item);
   };
   onSettled(() => {

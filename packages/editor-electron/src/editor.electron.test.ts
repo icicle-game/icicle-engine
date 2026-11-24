@@ -217,7 +217,7 @@ test("Components are added and removed in the inspector", async () => {
   await ui.treeRow("barrel").click();
   // Selecting is a read away; adding before it lands would add to the Entity selected before.
   await expect.poll(ui.selection).toBe("barrel");
-  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("fixture.Spin");
+  await ui.addComponent("fixture.Spin");
   await expect
     .poll(async () => (await componentsOf("barrel"))["fixture.Spin"])
     .toEqual({ speed: 0, axis: [0, 0, 0], mode: "loop", label: "" });

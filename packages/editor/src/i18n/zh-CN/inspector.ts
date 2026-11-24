@@ -1,7 +1,7 @@
 import type { Messages } from "../en-US/index.ts";
 import { formatters } from "../format.ts";
 
-const { number, unit } = formatters("zh-CN");
+const { list, number, unit } = formatters("zh-CN");
 const seconds = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
 
 export const inspector: Messages["inspector"] = {
@@ -9,8 +9,13 @@ export const inspector: Messages["inspector"] = {
   empty: "选择一个实体来检查它。",
   componentMenu: (p) => `${p.component} 选项`,
   removeComponent: (p) => `删除 ${p.component}`,
+  removeComponentRequired: (p) => `删除 ${p.component}（${list(p.by)} 需要它）`,
   addComponent: "添加组件…",
   addComponentLabel: "添加组件",
+  searchComponents: "搜索组件",
+  clearSearch: "清除搜索",
+  noMatchingComponents: "没有匹配的组件",
+  alsoAdds: (p) => `还会添加 ${list(p.components)}`,
   addField: (p) => `添加 ${p.field}`,
   appendToField: (p) => `追加到 ${p.field}`,
   removeField: (p) => `删除 ${p.field}`,

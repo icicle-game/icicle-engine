@@ -35,6 +35,8 @@ export interface EditorUi {
   inspected(component: string): Locator;
   /** Runs one item of the menu of an inspected Component. */
   componentMenu(component: string, item: string): Promise<void>;
+  /** Adds a Component to the inspected Entity, found by its id in the Add Component list. */
+  addComponent(component: string): Promise<void>;
   /** The name of the Entity the inspector shows. */
   selection(): Promise<string | null>;
   /** The asset browser's row of a source file, by its Asset Path. */
@@ -186,6 +188,13 @@ export function editorUi(page: Page): EditorUi {
         .getByRole("button", { name: enUS.inspector.componentMenu({ component }), exact: true })
         .click();
       await inspector.getByRole("menuitem", { name: item, exact: true }).click();
+    },
+    async addComponent(component) {
+      await inspector.getByRole("button", { name: enUS.inspector.addComponent }).click();
+      await inspector
+        .getByRole("combobox", { name: enUS.inspector.searchComponents })
+        .fill(component);
+      await inspector.locator(`[role=option][data-choice="${component}"]`).click();
     },
     selection: () => inspector.locator("[data-selection]").textContent(),
     assetRow: (path) => assets.locator(`li[data-path="${path}"] > button`),
