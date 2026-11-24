@@ -167,7 +167,7 @@ interface ServerReply {
 }
 const asks = new Map<number, (reply: ServerReply) => void>();
 let nextAsk = 0;
-for (const event of ["icicle:write", "icicle:list", "icicle:move"]) {
+for (const event of ["icicle:write", "icicle:list", "icicle:move", "icicle:remove"]) {
   hot?.on(event, (reply: ServerReply) => {
     asks.get(reply.id)?.(reply);
     asks.delete(reply.id);
@@ -205,7 +205,9 @@ async function serveFiles(worker: Worker, request: FileRequest & { id: number })
         ? await askServer("icicle:list", { dir: path })
         : op === "move"
           ? await askServer("icicle:move", { from: path, to: request.to })
-          : await askServer("icicle:write", { path, base64: request.base64 });
+          : op === "remove"
+            ? await askServer("icicle:remove", { path })
+            : await askServer("icicle:write", { path, base64: request.base64 });
     worker.postMessage({ fileReply: { id, paths: reply.paths } });
   } catch (e) {
     worker.postMessage({ fileReply: { id, error: (e as Error).message } });

@@ -232,6 +232,15 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         }
       });
 
+      server.ws.on("icicle:remove", async ({ id, path }: RemoveRequest, page: PageClient) => {
+        try {
+          await removeInside(root, path);
+          page.send("icicle:remove", { id });
+        } catch (e) {
+          page.send("icicle:remove", { id, error: (e as Error).message });
+        }
+      });
+
       server.ws.on("icicle:list", async ({ id, dir }: ListRequest, page: PageClient) => {
         try {
           page.send("icicle:list", { id, paths: await listInside(root, dir) });
@@ -440,6 +449,12 @@ interface MoveRequest {
   readonly to: string;
 }
 
+interface RemoveRequest {
+  readonly id: number;
+  /** Relative to the Project root. */
+  readonly path: string;
+}
+
 interface ListRequest {
   readonly id: number;
   /** Relative to the Project root; `""` is the root itself. */
@@ -507,15 +522,27 @@ async function moveInside(root: string, from: string, to: string): Promise<void>
   if (await lstat(target).catch(() => undefined)) throw new Error(`"${to}" already exists.`);
   await mkdir(dirname(target), { recursive: true });
   await rename(source, target);
+  await pruneEmpty(root, dirname(source));
+}
+
+/** Deletes the file `path` (relative to `root`, which it may not leave), then the directories it leaves empty. */
+async function removeInside(root: string, path: string): Promise<void> {
+  const file = await inside(root, path);
+  await rm(file);
+  await pruneEmpty(root, dirname(file));
+}
+
+/** Removes `dir` and each parent of it that is empty, up to and without `root`. */
+async function pruneEmpty(root: string, dir: string): Promise<void> {
   const top = resolve(root);
-  for (let d = dirname(source); d !== top && within(top, d); d = dirname(d)) {
+  for (let d = dir; d !== top && within(top, d); d = dirname(d)) {
     if (
       !(await rmdir(d).then(
         () => true,
         () => false,
       ))
     )
-      break;
+      return;
   }
 }
 

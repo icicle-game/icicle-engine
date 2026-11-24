@@ -87,6 +87,8 @@ export interface AssetSource {
    * `to` exists, and with NotFoundError when `from` does not.
    */
   move?(from: string, to: string): Promise<void>;
+  /** Deletes a file, then each directory it leaves empty; NotFoundError when it does not exist. */
+  remove?(path: string): Promise<void>;
 }
 
 /** What an Asset Source's `read` rejects with for a file that does not exist; known by its name. */
@@ -266,6 +268,9 @@ export function memoryAssetSource(
       if (held.has(to)) throw new Error(`"${to}" already exists.`);
       held.delete(from);
       held.set(to, file);
+    },
+    remove: async (path) => {
+      if (!held.delete(path)) throw new NotFoundError(`No file "${path}".`);
     },
   };
 }
