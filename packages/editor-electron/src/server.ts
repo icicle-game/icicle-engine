@@ -1,5 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
@@ -14,9 +18,14 @@ import {
   type ViteDevServer,
 } from "vite";
 import { engineModule, engineRoot } from "./engine-resolve.ts";
+import { userConfigDir } from "./user-dir.ts";
 
 /** Where the dev server serves the Editor page. */
 export const editorPath = "/__icicle/editor/";
+/** Where the Editor page reads and writes the user's own Editor files, by name. */
+const userPath = `${editorPath}user/`;
+const userFileNames = new Set(["settings.toml", "keymap.toml", "layouts.toml"]);
+const maxUserFile = 1024 * 1024;
 
 const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
 const editorModule = vitePath(engineModule("@icicle-engine/editor") as URL);
@@ -43,12 +52,22 @@ async function resolveSolid(
   return (await this.resolve(source, importer, next)) ?? this.resolve(source, editorModule, next);
 }
 
+export interface EditorPageOptions {
+  /**
+   * The directory of the user's own Editor files (`settings.toml`, `keymap.toml`, `layouts.toml`):
+   * `editor/` in the user's config directory by default.
+   */
+  readonly userDir?: string | undefined;
+}
+
 /**
  * Serves the Editor page at `/__icicle/editor/` from this package, next to the Project's own files,
  * with the Editor's TSX compiled by Solid; the Game's modules and the Project's pages are left as
- * they are.
+ * they are. The page reads and writes the user's own Editor files at `/__icicle/editor/user/<name>`.
  */
-export function editorPage(): Plugin[] {
+export function editorPage({
+  userDir = join(userConfigDir(process.env, process.platform, homedir()), "editor"),
+}: EditorPageOptions = {}): Plugin[] {
   const page: Plugin = {
     name: "icicle-editor",
     config: () => ({
@@ -61,6 +80,10 @@ export function editorPage(): Plugin[] {
       optimizeDeps: { entries: [normalizePath(join(pageDir, "index.html"))] },
     }),
     configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (!req.url?.startsWith(userPath)) return next();
+        userFile(userDir, req, res).catch(next);
+      });
       // Vite then serves the page's files itself, with the Project's headers and HMR client.
       server.middlewares.use((req, _res, next) => {
         if (req.url?.startsWith(editorPath)) {
@@ -82,6 +105,48 @@ export function editorPage(): Plugin[] {
       refresh: false,
     }),
   ];
+}
+
+/** A GET or PUT of one of the user's Editor files, from this server's own pages alone. */
+async function userFile(dir: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const name = req.url?.slice(userPath.length).split("?")[0] ?? "";
+  const { origin, host } = req.headers;
+  const reply = (status: number) => {
+    res.statusCode = status;
+    res.end();
+  };
+  if (origin !== undefined && origin !== `http://${host}`) return reply(403);
+  if (!userFileNames.has(name)) return reply(404);
+  const file = join(dir, name);
+  if (req.method === "GET") {
+    // Only a missing file is a 404: the page writes over what it takes for none.
+    const text = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return undefined;
+      throw e;
+    });
+    if (text === undefined) return reply(404);
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    return void res.end(text);
+  }
+  if (req.method !== "PUT") return reply(405);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > maxUserFile) return reply(413);
+    chunks.push(chunk);
+  }
+  await mkdir(dir, { recursive: true });
+  // Whole or not at all: a reader never sees half a file.
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, Buffer.concat(chunks));
+    await rename(temp, file);
+  } catch (e) {
+    await rm(temp, { force: true });
+    throw e;
+  }
+  reply(204);
 }
 
 /**
@@ -136,11 +201,14 @@ function dockviewCss(): Plugin {
 }
 
 /** Starts a dev server on the Project directory that serves the Editor page; local clients only. */
-export async function serveProject(projectDir: string): Promise<ViteDevServer> {
+export async function serveProject(
+  projectDir: string,
+  options: EditorPageOptions = {},
+): Promise<ViteDevServer> {
   const server = await createServer({
     root: projectDir,
     configFile: false,
-    plugins: [icicle(), editorPage()],
+    plugins: [icicle(), editorPage(options)],
     server: { host: "127.0.0.1", port: 0 },
   });
   return server.listen();

@@ -35,6 +35,7 @@ import { state } from "./state.ts";
 import { Minus, Pause, Play, Plus, RotateCw, Search, Square, StepForward } from "./theme/icons.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
+import type { UserFileStore } from "./user-files.ts";
 import {
   controlViewport,
   fitWindow,
@@ -51,11 +52,14 @@ export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
 export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
+export type { UserFileName, UserFileStore } from "./user-files.ts";
 
 export interface EditorOptions {
   readonly connect: Connect;
   /** Where the Dock's Layout is kept. */
   readonly layout: LayoutStore;
+  /** Where the user's own Editor files, kept for every Project, are. */
+  readonly userFiles: UserFileStore;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
   /** The Shell's developer tools, where the Editor has them. */
