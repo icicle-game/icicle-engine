@@ -349,7 +349,7 @@ export interface InspectionMethods {
       kind?: string | undefined;
       /** The `id@version` of the Importer that claims it. */
       importer?: string | undefined;
-      /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.json`, even ones the Importer rejects. */
+      /** Its Import Settings: the Importer's defaults overlaid with `<file>.iimport`, even ones the Importer rejects. */
       settings?: JsonValue | undefined;
       /** Why the import failed. */
       error?: string | undefined;
@@ -377,7 +377,7 @@ export interface InspectionMethods {
         extensions: string[];
         /** Asset Kinds loaded through it. */
         produces: string[];
-        /** JSON Schema of its Import Settings, the contents of `<file>.import.json`. */
+        /** JSON Schema of its Import Settings, the contents of `<file>.iimport`. */
         settings: JsonValue;
         defaults: JsonValue;
       }[];
@@ -437,7 +437,8 @@ export interface InspectionMethods {
     /**
      * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
      * authors, such as a `.iscene` or `.imaterial`, is written as that kind's canonical text,
-     * unchecked; other JSON is written indented.
+     * and JSON for the `<file>.iimport` of a file an Importer claims as canonical TOML by its
+     * settings schema, unchecked; other JSON is written indented.
      */
     params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };
     result: null;
@@ -445,7 +446,8 @@ export interface InspectionMethods {
   "asset.configure": {
     /**
      * A source file's Asset Path, and a JSON Merge Patch of its Import Settings in effect: null
-     * deletes a setting, and an object patches an array item by item, keyed by index.
+     * deletes a setting, and an object patches an array item by item, keyed by index. Writes
+     * them to `<file>.iimport` as canonical TOML.
      */
     params: { path: string; patch: JsonObject };
     /** The Import Settings in effect after the change. */
@@ -917,6 +919,9 @@ export interface ProjectManifest {
 
 /** The Endpoint File's path in the Project root. */
 export const endpointFile = ".icicle/endpoint.json";
+
+/** What a source file's name ends with in the name of its Import Settings file. */
+export const importSettingsSuffix = ".iimport";
 
 /** What the Endpoint File holds: where a server running the Project's Apps serves them. */
 export interface EndpointFile {

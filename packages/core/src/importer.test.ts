@@ -108,13 +108,13 @@ test("a failed load writes an error log record with the Asset Path, the Importer
   expect(app.assets.info(1).importer).toBe("game.upper@1");
 });
 
-test("Import Settings come from the file's .import.json, and a reload imports with changed ones", async () => {
-  const files = { "a.txt": "ab", "a.txt.import.json": '{ "suffix": "!" }' };
+test("Import Settings come from the file's .iimport, and a reload imports with changed ones", async () => {
+  const files = { "a.txt": "ab", "a.txt.iimport": 'suffix = "!"\n' };
   const app = await appWith(files, upper);
   expect(await loaded(app, "game.text:a.txt")).toBe("AB!");
 
   const store = app.world.resource(AssetsResource) as AssetStore;
-  await store.write("a.txt.import.json", utf8('{ "importer": "game.upper@1", "suffix": "?" }'));
+  await store.write("a.txt.iimport", utf8('importer = "game.upper@1"\nsuffix = "?"\n'));
   const a = app.assets.reload("game.text:a.txt");
   await app.assets.settled();
   app.step(0);
@@ -136,17 +136,22 @@ function failingAt(files: Record<string, string>, path: string, error: Error) {
   return { source, written };
 }
 
-test("an .import.json that exists but cannot be read fails the import, naming the file and why", async () => {
-  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import.json", new Error("disk on fire"));
+test("an .iimport that exists but cannot be read fails the import, naming the file and why", async () => {
+  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.iimport", new Error("disk on fire"));
   const app = await appWith(source, upper);
   expect(await loaded(app, "game.text:a.txt")).toBe(
-    '"a.txt.import.json" could not be read: disk on fire',
+    '"a.txt.iimport" could not be read: disk on fire',
   );
 });
 
-test("a read rejected with any error named NotFoundError counts as no .import.json", async () => {
+test("a JSON .import.json beside the file is not read: the Importer's defaults apply", async () => {
+  const app = await appWith({ "a.txt": "ab", "a.txt.import.json": '{ "suffix": "!" }' }, upper);
+  expect(await loaded(app, "game.text:a.txt")).toBe("AB");
+});
+
+test("a read rejected with any error named NotFoundError counts as no .iimport", async () => {
   const absent = new DOMException("gone", "NotFoundError");
-  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.import.json", absent);
+  const { source } = failingAt({ "a.txt": "ab" }, "a.txt.iimport", absent);
   expect(await loaded(await appWith(source, upper), "game.text:a.txt")).toBe("AB");
 });
 
@@ -171,9 +176,9 @@ test("the import key changes with the Importer version, the Import Settings and 
   await source.write?.("b.txt", utf8("y"));
   const depChanged = await run();
   expect(depChanged.key).not.toBe(first.key);
-  await source.write?.("a.txt.import.json", utf8('{ "suffix": "" }'));
+  await source.write?.("a.txt.iimport", utf8('suffix = ""\n'));
   expect((await run()).key).toBe(depChanged.key);
-  await source.write?.("a.txt.import.json", utf8('{ "suffix": "!" }'));
+  await source.write?.("a.txt.iimport", utf8('suffix = "!"\n'));
   expect((await run()).key).not.toBe(depChanged.key);
 });
 
@@ -248,11 +253,11 @@ test("an outer Plugin replaces an Importer, but only with one producing the same
 });
 
 test.each([
-  ['{ "suffix": 1 }', 'Import Settings of "a.txt" are invalid: suffix must be a string.'],
-  ['{ "sufix": "" }', 'Import Settings of "a.txt" are invalid: sufix is not a known property.'],
-  ["{", '"a.txt.import.json" is not JSON'],
-])("Import Settings %s fail the load", async (json, message) => {
-  const app = await appWith({ "a.txt": "ab", "a.txt.import.json": json }, upper);
+  ["suffix = 1", 'Import Settings of "a.txt" are invalid: suffix must be a string.'],
+  ['sufix = ""', 'Import Settings of "a.txt" are invalid: sufix is not a known property.'],
+  ['suffix = "!"\nsuffix = "?"', '"a.txt.iimport" is not TOML: line 2, column 1: '],
+])("Import Settings %s fail the load", async (toml, message) => {
+  const app = await appWith({ "a.txt": "ab", "a.txt.iimport": toml }, upper);
   expect(await loaded(app, "game.text:a.txt")).toContain(message);
 });
 
@@ -274,7 +279,7 @@ test("asset.importers lists the Importers with their Import Settings schema and 
   });
 });
 
-test("asset.info shows the import behind an Asset, and a rewritten .import.json after asset.reload", async () => {
+test("asset.info shows the import behind an Asset, and a rewritten .iimport after asset.reload", async () => {
   const app = createApp({ plugins: [InspectionPlugin, game] });
   await app.start();
   const client = createInspectionClient(serveInspection(app));
@@ -304,7 +309,7 @@ test("asset.info shows the import behind an Asset, and a rewritten .import.json 
     pending: false,
   });
 
-  await client.call("asset.write", { path: "a.txt.import.json", json: { suffix: "!" } });
+  await client.call("asset.write", { path: "a.txt.iimport", json: { suffix: "!" } });
   await client.call("asset.reload", { ref: "game.text:a.txt#lines/0" });
   await settle();
   expect(await client.call("asset.info", { ref: "game.text:a.txt#lines/0" })).toMatchObject({
@@ -418,7 +423,7 @@ async function serving(files: Record<string, string>) {
 test("asset.file reads a source file's Import Settings and lists every Asset it imports to, with its kind and state", async () => {
   const { app, client } = await serving({
     "a.split": "ab\ncd",
-    "a.split.import.json": '{ "suffix": "!" }',
+    "a.split.iimport": 'suffix = "!"\n',
   });
   app.assets.load("game.text:a.split#lines/1");
   await app.assets.settled();
@@ -438,7 +443,7 @@ test("asset.file reads a source file's Import Settings and lists every Asset it 
 });
 
 test("asset.file gives Import Settings the Importer rejects, and why the import failed", async () => {
-  const { client } = await serving({ "a.txt": "ab", "a.txt.import.json": '{ "suffix": 1 }' });
+  const { client } = await serving({ "a.txt": "ab", "a.txt.iimport": "suffix = 1\n" });
   expect(await client.call("asset.file", { path: "a.txt" })).toEqual({
     path: "a.txt",
     importer: "game.upper@1",
@@ -453,7 +458,7 @@ test("asset.file still lists the Assets requested of a file whose import now fai
   app.assets.load("game.text:a.txt#lines/0");
   await app.assets.settled();
   app.step(0);
-  await client.call("asset.write", { path: "a.txt.import.json", json: { suffix: 1 } });
+  await client.call("asset.write", { path: "a.txt.iimport", json: { suffix: 1 } });
   expect((await client.call("asset.file", { path: "a.txt" })).assets).toEqual([
     { path: "a.txt#lines/0", kind: "game.text", state: "ready" },
   ]);
@@ -496,6 +501,17 @@ const marked: Importer<{ marks: string[] }> = {
   }),
 };
 
+/** Its settings' schema lists `scale`, a float, before `name`. */
+const scaled: Importer<{ scale: number; name: string }> = {
+  id: "game.scaled",
+  version: 1,
+  extensions: [".scaled"],
+  produces: ["game.text"],
+  settings: schema.object({ scale: schema.number(), name: schema.string() }),
+  defaults: { scale: 1, name: "" },
+  import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
+};
+
 async function configuring(files: Record<string, string> | AssetSource) {
   const source = "id" in files ? (files as AssetSource) : memoryAssetSource("game.files", files);
   const app = createApp({
@@ -506,6 +522,7 @@ async function configuring(files: Record<string, string> | AssetSource) {
         build(app) {
           app.add(AssetSourceKind, source);
           app.add(AssetKindKind, text).add(ImporterKind, upper).add(ImporterKind, marked);
+          app.add(ImporterKind, scaled);
         },
       }),
     ],
@@ -513,6 +530,13 @@ async function configuring(files: Record<string, string> | AssetSource) {
   await app.start();
   return createInspectionClient(serveInspection(app));
 }
+
+test("asset.configure writes the settings as canonical TOML: keys in the schema's order, numbers as floats", async () => {
+  const source = memoryAssetSource("game.files", { "m.scaled": "m" });
+  const client = await configuring(source);
+  await client.call("asset.configure", { path: "m.scaled", patch: { name: "n", scale: 2 } });
+  expect(utf8Text(await source.read("m.scaled.iimport"))).toBe('scale = 2.0\nname = "n"\n');
+});
 
 test("asset.configure changes the Import Settings in effect by a JSON Merge Patch, an array item by item", async () => {
   const client = await configuring({ "x.marked": "x", "a.txt": "ab" });
@@ -558,10 +582,10 @@ test("asset.configure fails for a file no Importer claims, and for an item the a
   });
 });
 
-test("asset.configure fails, and writes nothing, when the .import.json exists but cannot be read", async () => {
+test("asset.configure fails, and writes nothing, when the .iimport exists but cannot be read", async () => {
   const { source, written } = failingAt(
     { "x.marked": "x" },
-    "x.marked.import.json",
+    "x.marked.iimport",
     new Error("disk on fire"),
   );
   const client = await configuring(source);
@@ -570,8 +594,7 @@ test("asset.configure fails, and writes nothing, when the .import.json exists bu
     .catch((e) => e);
   expect(failed).toMatchObject({
     kind: "icicle.method_failed",
-    message:
-      'Method "asset.configure" failed: "x.marked.import.json" could not be read: disk on fire',
+    message: 'Method "asset.configure" failed: "x.marked.iimport" could not be read: disk on fire',
   });
   expect(written).toEqual([]);
 });
