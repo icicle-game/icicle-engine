@@ -12,9 +12,9 @@ test("the dev server serves jolt-physics as it is, not pre-bundled, so it finds 
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
-test("each Project root keeps its own pre-bundled dependencies, so dev servers for two roots in one repository do not replace each other's", async () => {
+test("each Project root keeps its own pre-bundled dependencies under .icicle, so dev servers for two roots in one repository do not replace each other's, and a Project without dependencies gets no node_modules", async () => {
   const config = await resolveConfig({ root, configFile: false, plugins: [icicle()] }, "serve");
-  expect(config.cacheDir).toBe(join(root, "node_modules", ".vite"));
+  expect(config.cacheDir).toBe(join(root, ".icicle", "vite"));
 });
 
 test("a cacheDir the config gives stays as it is", async () => {

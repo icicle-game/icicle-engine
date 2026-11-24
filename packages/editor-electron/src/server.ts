@@ -5,20 +5,43 @@ import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
 import solid from "@solidjs/vite-plugin";
 import {
+  type Alias,
   createServer,
   normalizePath,
   type Plugin,
-  searchForWorkspaceRoot,
+  type ResolverFunction,
+  type Rollup,
   type ViteDevServer,
 } from "vite";
+import { engineModule, engineRoot } from "./engine-resolve.ts";
 
 /** Where the dev server serves the Editor page. */
 export const editorPath = "/__icicle/editor/";
 
 const pageDir = fileURLToPath(new URL("./page/", import.meta.url));
-const editorSrc = normalizePath(
-  dirname(fileURLToPath(import.meta.resolve("@icicle-engine/editor"))),
-);
+const editorModule = vitePath(engineModule("@icicle-engine/editor") as URL);
+const editorSrc = dirname(editorModule);
+
+/**
+ * Solid as the Project has it, else as the Editor page has it: the Solid plugin pre-bundles it by
+ * name from the Project root, which need not have it.
+ */
+const solidOfEditor: Alias = {
+  find: /^(?:solid-js|@solidjs\/web)(?:\/.*)?$/,
+  replacement: "$&",
+  // Vite awaits it, though its type says the resolver is synchronous.
+  customResolver: resolveSolid as unknown as ResolverFunction,
+};
+
+async function resolveSolid(
+  this: Rollup.PluginContext,
+  source: string,
+  importer: string | undefined,
+  options: Rollup.ResolveIdExtraOptions,
+) {
+  const next = { ...options, skipSelf: true };
+  return (await this.resolve(source, importer, next)) ?? this.resolve(source, editorModule, next);
+}
 
 /**
  * Serves the Editor page at `/__icicle/editor/` from this package, next to the Project's own files,
@@ -28,27 +51,11 @@ const editorSrc = normalizePath(
 export function editorPage(): Plugin[] {
   const page: Plugin = {
     name: "icicle-editor",
-    config: (config) => ({
-      // The page's modules live in this package, which may sit outside the Project's workspace.
-      server: {
-        fs: {
-          allow: [
-            searchForWorkspaceRoot(config.root ?? process.cwd()),
-            searchForWorkspaceRoot(fileURLToPath(new URL(".", import.meta.url))),
-          ],
-        },
-      },
-      // The App Worker and the Game must use the same Registry kinds and Components.
-      resolve: {
-        alias: [
-          {
-            find: /^@icicle-engine\/core$/,
-            replacement: normalizePath(
-              createRequire(import.meta.url).resolve("@icicle-engine/core"),
-            ),
-          },
-        ],
-      },
+    config: () => ({
+      // The Project root ("." is Vite's root), and the Bundled Engine, which holds the page's
+      // modules and the engine's.
+      server: { fs: { allow: [".", fileURLToPath(engineRoot)] } },
+      resolve: { alias: [solidOfEditor] },
       // Pre-bundles the page's dependencies at start, like the Project's own pages: one found
       // mid-session would re-bundle them all and fail the App Worker importing the Game.
       optimizeDeps: { entries: [normalizePath(join(pageDir, "index.html"))] },
@@ -64,6 +71,7 @@ export function editorPage(): Plugin[] {
     },
   };
   return [
+    bundledEngine(),
     page,
     dockviewCss(),
     // Performance tracks would go into every page the server serves, the Project's too.
@@ -87,6 +95,27 @@ export function editorPageUrl(dir: string, file: string): string {
 }
 
 /**
+ * Resolves `@icicle-engine/*` to the Bundled Engine, whatever the Project's own node_modules hold:
+ * the page, the App Worker, the Task Pool Workers and the Game then share one engine, with one set
+ * of Registry kinds and Components.
+ */
+function bundledEngine(): Plugin {
+  return {
+    name: "icicle-bundled-engine",
+    enforce: "pre",
+    resolveId(source) {
+      const url = engineModule(source);
+      return url && vitePath(url);
+    },
+  };
+}
+
+/** The Vite id of the file at `url`: its path, with a Windows drive letter and forward slashes. */
+export function vitePath(url: URL, windows: boolean = process.platform === "win32"): string {
+  return fileURLToPath(url, { windows }).replaceAll("\\", "/");
+}
+
+/**
  * dockview's stylesheet as `virtual:dockview.css`: dockview-core ships no `.css` file, only the
  * stylesheet as a string its UMD bundle injects itself.
  */
@@ -97,9 +126,7 @@ function dockviewCss(): Plugin {
     resolveId: (source) => (source === id ? `\0${id}` : undefined),
     load(source) {
       if (source !== `\0${id}`) return;
-      const umd = createRequire(import.meta.resolve("@icicle-engine/editor")).resolve(
-        "dockview-core/dist/dockview-core.js",
-      );
+      const umd = createRequire(editorModule).resolve("dockview-core/dist/dockview-core.js");
       const css = /s\.textContent = ("(?:[^"\\]|\\.)*");/.exec(readFileSync(umd, "utf8"))?.[1];
       // Found on upgrading dockview, not as a page without its styles.
       if (!css) throw new Error(`${umd} no longer holds dockview's stylesheet.`);

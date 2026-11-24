@@ -90,8 +90,8 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       const game = gameOf(resolve(root));
       return {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
-        // dependencies this one serves.
-        ...(cacheDir === undefined && { cacheDir: join(resolve(root), "node_modules", ".vite") }),
+        // dependencies this one serves. Not node_modules: a Project without dependencies has none.
+        ...(cacheDir === undefined && { cacheDir: join(resolve(root), ".icicle", "vite") }),
         server: { headers: isolation },
         preview: { headers: isolation },
         optimizeDeps: {
