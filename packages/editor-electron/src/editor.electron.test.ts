@@ -1273,7 +1273,7 @@ test("when the changed Game throws, the old Edit App runs on and the viewport an
 
   await writeVersion('export const version = 0;\nthrow new Error("broken build");\n');
   await expect.poll(() => error.textContent()).toContain("broken build");
-  await ui.tab("Console").click();
+  await ui.errorCount().click();
   await expect.poll(() => ui.consoleMessage("broken build").count()).toBeGreaterThan(0);
   await ui.tab("Assets").click();
   expect(await editApp()).toMatchObject({ generation, status: "running" });

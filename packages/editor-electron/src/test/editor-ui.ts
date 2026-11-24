@@ -49,6 +49,8 @@ export interface EditorUi {
   appError(): Locator;
   /** The Console's messages that hold `text`; the Console's tab must be the one shown. */
   consoleMessage(text: string): Locator;
+  /** The status bar's count of the Console's errors, which opens the Console. */
+  errorCount(): Locator;
   posePreview(): Locator;
   clipPicker(): Locator;
   timeline(): Locator;
@@ -147,6 +149,7 @@ export function editorUi(page: Page): EditorUi {
     appError: () => viewport.locator("[role=alert]"),
     consoleMessage: (text) =>
       page.locator("[data-panel=console] [role=log] > *", { hasText: text }),
+    errorCount: () => page.locator("[data-region=status] button[data-level=error]"),
     posePreview: () => inspector.locator("[data-pose-preview]"),
     clipPicker: () => inspector.getByRole("combobox", { name: enUS.inspector.animationClipLabel }),
     timeline: () => inspector.getByRole("slider", { name: enUS.inspector.animationTimeLabel }),
