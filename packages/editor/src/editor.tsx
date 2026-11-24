@@ -50,6 +50,7 @@ export { type LoggedCall, logCalls } from "./call-log.ts";
 export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
 export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
+export { type StartError, type StartShell, showStartScreen } from "./start/start-screen.tsx";
 export type { Theme } from "./theme/choice.ts";
 export type { UserFileName, UserFileStore } from "./user-files.ts";
 
