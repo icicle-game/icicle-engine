@@ -33,10 +33,12 @@ import { type Message, MessageKind, message } from "./message.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import {
   livePreview,
+  type PreviewWrite,
+  previewOf,
   previews,
+  repose,
   restore,
   restoreInvalidPreview,
-  type Written,
 } from "./pose-preview-state.ts";
 import { IcicleError, type InspectionMethods, type PosePreviewState } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
@@ -700,15 +702,7 @@ const preview: Method<"animation.preview"> = {
     editOnly(app);
     const { world } = app;
     const root = resolveEntity(world, params.entity, "entity");
-    const instance = instanceState(world, root);
-    if (!instance) throw invalid("entity", `is Entity ${root}, which is not a Scene Instance`);
-    if (instance.state !== "ready") {
-      throw new IcicleError(
-        "icicle.bad_state",
-        instance.reason ?? `Scene Instance ${root} has not spawned its Scene.`,
-        { path: "entity", hint: "Step the App until its Scene is ready, then call again." },
-      );
-    }
+    readyInstance(world, root);
     const [ref, clip] = readyClip(world, params.clip);
     const time = Math.fround(Math.min(Math.max(params.time, 0), clip.duration));
     const posed: [Entity, Component, number][] = [];
@@ -726,30 +720,19 @@ const preview: Method<"animation.preview"> = {
         `drives no Transform or MorphWeights of an Animation Target under Scene Instance ${root}`,
       );
     }
-    restore(world);
-    const written: Written[] = [];
-    for (const [entity, component, id] of posed) {
-      const value = world.get(entity, component) as Record<string, unknown[]>;
-      const was = structuredClone(value);
-      blend(component, id, [clip], [time], [1], value);
-      world.insert(entity, component, value);
-      const stored = world.get(entity, component) as Record<string, unknown[]>;
-      for (const [field, items] of Object.entries(stored)) {
-        items.forEach((after, index) => {
-          const before = was[field]?.[index];
-          if (after !== before) written.push({ entity, component, field, index, before, after });
-        });
-      }
-    }
-    previews.set(world, {
-      entity: root,
-      spawn: world.get(root, SpawnedScene)?.spawn as number,
-      targets: [...new Set(posed.map(([entity]) => entity))],
+    const pose = {
       clip: ref,
       time,
       duration: clip.duration,
-      written,
-    });
+      apply(w: World, write: PreviewWrite) {
+        for (const [entity, component, id] of posed) {
+          const value = w.get(entity, component) as Record<string, unknown>;
+          blend(component, id, [clip], [time], [1], value);
+          write(entity, component, value);
+        }
+      },
+    };
+    repose(world, root, pose, previewOf(world, root)?.expressions);
     return { time, duration: clip.duration };
   },
 };
@@ -807,6 +790,19 @@ function ownInstanceState(world: World, e: Entity): PosePreviewState["instance"]
   return { entity: e, state: "loading" };
 }
 
+/** Throws unless `root` is a Scene Instance that has spawned its Scene. */
+export function readyInstance(world: World, root: Entity): void {
+  const instance = instanceState(world, root);
+  if (!instance) throw invalid("entity", `is Entity ${root}, which is not a Scene Instance`);
+  if (instance.state !== "ready") {
+    throw new IcicleError(
+      "icicle.bad_state",
+      instance.reason ?? `Scene Instance ${root} has not spawned its Scene.`,
+      { path: "entity", hint: "Step the App until its Scene is ready, then call again." },
+    );
+  }
+}
+
 function instanceState(world: World, root: Entity): PosePreviewState["instance"] {
   let state = ownInstanceState(world, root);
   if (state?.state !== "ready") return state;
@@ -854,9 +850,10 @@ const previewState: Method<"animation.preview_state"> = {
   handle({ entity, since }, app) {
     const { world } = app;
     const p = previews.get(world);
+    const pose = p && livePreview(world, p) ? p.pose : undefined;
     const preview =
-      p && livePreview(world, p)
-        ? { entity: p.entity, clip: p.clip, time: p.time, duration: p.duration }
+      p && pose
+        ? { entity: p.entity, clip: pose.clip, time: pose.time, duration: pose.duration }
         : null;
     let root: Entity | undefined;
     try {

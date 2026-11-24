@@ -56,8 +56,8 @@ test("a View Override on another Window adds that Window's own View, leaving the
   const info = await client.call("render.view_info", {});
   expect(info.views[1]).toMatchObject({ camera: null, target: "window", size: [2, 2] });
   expect(info.windows).toEqual([
-    { id: "main", size: [4, 2], enabled: true, presented: false },
-    { id: "b", size: [2, 2], enabled: true, presented: false },
+    { id: "main", size: [4, 2], enabled: true, presented: false, grid: null },
+    { id: "b", size: [2, 2], enabled: true, presented: false, grid: null },
   ]);
 
   await client.call("render.set_view_override", { override: pose });

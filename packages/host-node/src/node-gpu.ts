@@ -37,6 +37,8 @@ export function createNodeGpu({ adapter, unsafeApis = false }: NodeGpuOptions): 
   // Host-agnostic GPU code reads these constants as globals, exactly as in a browser.
   Object.assign(globalThis, webgpu.globals);
   const gpu = webgpu.create([
+    // Pass timing needs whole-nanosecond timestamps; Dawn in Node runs no web content, so coarse timers protect nothing.
+    "disable-dawn-features=timestamp_quantization",
     ...(adapter === "software" ? ["adapter=llvmpipe"] : []),
     ...(unsafeApis ? ["enable-dawn-features=allow_unsafe_apis"] : []),
   ]);
