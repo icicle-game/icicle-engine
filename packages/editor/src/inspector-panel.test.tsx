@@ -20,12 +20,16 @@ import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { inspector } from "./inspector.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
+import type { CommandUi } from "./menu.tsx";
 import { undoStack } from "./undo-stack.ts";
 
 afterEach(async () => {
   cleanup();
   await setLocale("en-US");
 });
+
+/** The inspector's menus run no Editor Command. */
+const noCommands = { mac: false } as CommandUi;
 
 /** The inspector on an Entity `wheel` with a Transform and a `game.Spin` of speed 1. */
 async function inspectWheel() {
@@ -52,7 +56,7 @@ async function inspectWheel() {
     },
   } as unknown as Session;
   await session.inspect.select("wheel");
-  const { container } = render(() => <InspectorPanel session={session} />);
+  const { container } = render(() => <InspectorPanel session={session} ui={noCommands} />);
   const components = async () =>
     (await client.call("world.get_components", { entity: "wheel" })).components;
   const speed = async () => ((await components())["game.Spin"] as { speed: number }).speed;
@@ -126,16 +130,20 @@ test("a Component folds away under its header, which names it, and opens again",
   expect(screen.getByLabelText("speed")).toBeTruthy();
 });
 
-test("a Component's menu removes it", async () => {
+test("a Component's menu is there only while open, and removes it", async () => {
   const { components } = await inspectWheel();
+  expect(document.querySelector("[role=menu]")).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: enUS.inspector.componentMenu({ component: "game.Spin" }) }),
   );
-  fireEvent.click(
-    screen.getByRole("menuitem", {
-      name: enUS.inspector.removeComponent({ component: "game.Spin" }),
-    }),
-  );
+  flush();
+  const remove = screen.getByRole("menuitem", {
+    name: enUS.inspector.removeComponent({ component: "game.Spin" }),
+  });
+  expect(document.activeElement).toBe(remove);
+  fireEvent.click(remove);
+  flush();
+  expect(document.querySelector("[role=menu]")).toBeNull();
   await vi.waitFor(async () => expect(Object.keys(await components())).not.toContain("game.Spin"));
 });
 
