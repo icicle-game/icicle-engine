@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/editor.tsx"
+    ".": "./src/editor.tsx",
+    "./messages": "./src/i18n/en-US/index.ts",
+    "./untranslated": "./src/i18n/untranslated.ts"
   },
   "dependencies": {
     "@icicle-engine/core": "workspace:^",

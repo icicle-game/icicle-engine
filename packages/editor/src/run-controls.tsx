@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import type { AppSessions } from "./app-sessions.ts";
+import { m } from "./i18n/i18n.ts";
 
 /** Run, Pause, Resume, Step and Stop: Host Methods and the Play App's Driver methods. */
 export function RunControls(props: {
@@ -12,31 +13,31 @@ export function RunControls(props: {
   return (
     <>
       <button type="button" disabled={play() !== undefined} onClick={act(apps.play)}>
-        Run
+        {m().shell.run}
       </button>
       <button
         type="button"
         disabled={play()?.status !== "running"}
         onClick={act(() => apps.control("app.pause"))}
       >
-        Pause
+        {m().shell.pause}
       </button>
       <button
         type="button"
         disabled={play()?.status !== "paused"}
         onClick={act(() => apps.control("app.resume"))}
       >
-        Resume
+        {m().shell.resume}
       </button>
       <button
         type="button"
         disabled={play()?.status !== "paused"}
         onClick={act(() => apps.control("app.step"))}
       >
-        Step
+        {m().shell.step}
       </button>
       <button type="button" disabled={play() === undefined} onClick={act(apps.stop)}>
-        Stop
+        {m().shell.stop}
       </button>
     </>
   );

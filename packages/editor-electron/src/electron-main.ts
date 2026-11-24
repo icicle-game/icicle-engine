@@ -19,22 +19,29 @@ if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU === "1") {
   app.commandLine.appendSwitch("enable-unsafe-webgpu");
 }
 
-// The page's Shell channel: a Scene file picked in a native dialog, as a Project path.
-ipcMain.handle("icicle-editor:pick-scene", async (event, purpose: "open" | "save") => {
-  const window = BrowserWindow.fromWebContents(event.sender);
-  if (!window) return undefined;
-  const options = { defaultPath: project, filters: [{ name: "Scene", extensions: ["json"] }] };
-  const picked =
-    purpose === "open"
-      ? (await dialog.showOpenDialog(window, { ...options, properties: ["openFile"] })).filePaths[0]
-      : (await dialog.showSaveDialog(window, options)).filePath;
-  if (!picked) return undefined;
-  const path = relative(project, picked);
-  // Host IO stays within the Project; a path outside it would only fail there.
-  if (path.startsWith("..") || isAbsolute(path))
-    throw new Error(`${picked} is outside the Project.`);
-  return path.split("\\").join("/");
-});
+// The page's Shell channel: a Scene file picked in a native dialog, as a Project path. The page
+// gives the dialog's text in its own language, and says what a file outside the Project means.
+ipcMain.handle(
+  "icicle-editor:pick-scene",
+  async (event, purpose: "open" | "save", text: { title: string; filter: string }) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) return undefined;
+    const options = {
+      title: String(text.title),
+      defaultPath: project,
+      filters: [{ name: String(text.filter), extensions: ["json"] }],
+    };
+    const picked =
+      purpose === "open"
+        ? (await dialog.showOpenDialog(window, { ...options, properties: ["openFile"] }))
+            .filePaths[0]
+        : (await dialog.showSaveDialog(window, options)).filePath;
+    if (!picked) return undefined;
+    const path = relative(project, picked);
+    if (path.startsWith("..") || isAbsolute(path)) return { outside: picked };
+    return { path: path.split("\\").join("/") };
+  },
+);
 
 app.on("window-all-closed", () => app.quit());
 // Not a top-level await: Electron becomes ready only after the main module has finished loading.

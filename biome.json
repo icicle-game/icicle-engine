@@ -4,6 +4,12 @@
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": { "includes": ["**", "!**/*.md", "!**/__snapshots__"] },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
+  "plugins": [
+    {
+      "path": "./biome/ui-text.grit",
+      "includes": ["packages/editor/src/**/*.tsx", "!**/*.test.tsx"]
+    }
+  ],
   "linter": {
     "domains": { "solid": "recommended" },
     "rules": {

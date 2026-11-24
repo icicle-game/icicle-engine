@@ -265,6 +265,9 @@ importers:
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:packages/core
+      '@icicle-engine/editor':
+        specifier: workspace:^
+        version: link:packages/editor
       '@icicle-engine/gpu':
         specifier: workspace:^
         version: link:packages/gpu

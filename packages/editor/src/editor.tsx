@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, Errored, Show } from "solid-js"
 import { appSessions, type Connect } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import type { EditorCamera } from "./editor-camera.ts";
+import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel, TreePanel } from "./panels.tsx";
 import { RunControls } from "./run-controls.tsx";
 import { type PickScene, SceneBar } from "./scene-bar.tsx";
@@ -12,6 +13,7 @@ import { state } from "./state.ts";
 import { controlViewport, type GizmoAxes } from "./viewport.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
+export { type Locale, matchLocale, setLocale } from "./i18n/i18n.ts";
 export type { PickScene } from "./scene-bar.tsx";
 
 export interface EditorOptions {
@@ -80,7 +82,8 @@ export function startEditor(
   root: HTMLElement,
   { connect, pickScene, scene, recover = false, sceneChanged }: EditorOptions,
 ): Viewport {
-  const status = state("opening…");
+  /** Why the Project did not open; none while it opens or once it has. */
+  const openError = state<string | undefined>(undefined);
   const problem = state("");
   const report = (e: Error) => problem.set(e.message);
   const recovering = state(false);
@@ -93,6 +96,11 @@ export function startEditor(
     const edit = createMemo(apps.edit);
     const session = createMemo(apps.session);
     const shown = createMemo(() => apps.apps().find((a) => a.appId === apps.shown()));
+    createEffect(locale, (lang) => {
+      const html = root.ownerDocument.documentElement;
+      html.lang = lang;
+      html.dir = "ltr";
+    });
     createEffect(
       () => {
         const scene = edit()?.scene;
@@ -132,17 +140,17 @@ export function startEditor(
             {(s) => <SceneBar session={s} pickScene={pickScene} recovering={recovering} />}
           </Show>
           <select
-            aria-label="Gizmo axes"
+            aria-label={m().shell.gizmoAxesLabel}
             value={axes()}
             onChange={(e) => setAxes(e.currentTarget.value as GizmoAxes)}
           >
-            <option value="world">World axes</option>
-            <option value="local">Local axes</option>
+            <option value="world">{m().shell.worldAxes}</option>
+            <option value="local">{m().shell.localAxes}</option>
           </select>
           <RunControls apps={apps} report={report} />
         </div>
         <section data-panel="tree" style={{ "grid-area": "tree" }}>
-          <Show when={session()} keyed fallback={<h2>Entities</h2>}>
+          <Show when={session()} keyed fallback={<h2>{m().tree.title}</h2>}>
             {(s) => <TreePanel session={s} />}
           </Show>
         </section>
@@ -152,18 +160,19 @@ export function startEditor(
           {/* A failed rebuild's, or the Game's own at run time; a good rebuild clears it. */}
           <Show when={shown()?.lastError !== undefined}>
             <pre role="alert">
-              The {shown()?.appId} App's last error:{"\n"}
-              {shown()?.lastError}
+              <span>{m().viewport.lastError({ appId: shown()?.appId ?? "" })}</span>
+              {"\n"}
+              <span translate="no">{shown()?.lastError}</span>
             </pre>
           </Show>
         </div>
         <section data-panel="inspector" style={{ "grid-area": "inspector" }}>
-          <Show when={session()} keyed fallback={<h2>Inspector</h2>}>
+          <Show when={session()} keyed fallback={<h2>{m().inspector.title}</h2>}>
             {(s) => <InspectorPanel session={s} />}
           </Show>
         </section>
         <section data-panel="assets" style={{ "grid-area": "assets" }}>
-          <Show when={session()} keyed fallback={<h2>Assets</h2>}>
+          <Show when={session()} keyed fallback={<h2>{m().assets.title}</h2>}>
             {(s) => <AssetsPanel session={s} />}
           </Show>
         </section>
@@ -173,9 +182,26 @@ export function startEditor(
           data-app-status={shown()?.status}
           style={{ "grid-area": "status" }}
         >
-          {shown() ? `${shown()?.mode} · ${shown()?.status}` : status.get()}
-          {apps.playOutdated() && " · the Game's code changed: Stop and Run again to play it"}
-          <span role="alert">{problem.get()}</span>
+          <Show
+            when={shown()}
+            fallback={
+              <span>
+                {openError.get() === undefined
+                  ? m().shell.opening
+                  : m().shell.openFailed({ error: openError.get() ?? "" })}
+              </span>
+            }
+          >
+            {(app) => <span translate="no">{`${app().mode} · ${app().status}`}</span>}
+          </Show>
+          <Show when={apps.playOutdated()}>
+            {" · "}
+            <span>{m().shell.playOutdated}</span>
+          </Show>
+          {/* Mostly the engine's own errors, which are data. */}
+          <span role="alert" translate="no">
+            {problem.get()}
+          </span>
         </footer>
       </div>
     );
@@ -187,7 +213,11 @@ export function startEditor(
       <Errored
         fallback={(error) => {
           createEffect(error, (e) => report(e as Error));
-          return <pre role="alert">{String(error())}</pre>;
+          return (
+            <pre role="alert" translate="no">
+              {String(error())}
+            </pre>
+          );
         }}
       >
         <Editor />
@@ -196,7 +226,7 @@ export function startEditor(
     root,
   );
   apps.open({ path: scene, recover }).then(recovering.set, (e: Error) => {
-    status.set(`Opening the Project failed: ${e.message}`);
+    openError.set(e.message);
   });
   return {
     canvas(appId) {

@@ -32,6 +32,7 @@
     "@gltf-transform/core": "catalog:",
     "@icicle-engine/cli": "workspace:^",
     "@icicle-engine/core": "workspace:^",
+    "@icicle-engine/editor": "workspace:^",
     "@icicle-engine/gpu": "workspace:^",
     "@icicle-engine/host-browser": "workspace:^",
     "@icicle-engine/host-node": "workspace:^",

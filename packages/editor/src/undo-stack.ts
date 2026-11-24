@@ -12,7 +12,7 @@ export interface UndoStack {
   readonly undoable: () => boolean;
   readonly redoable: () => boolean;
   /** Why the last undo or redo is waiting for `resolve`: another client changed what it expects. */
-  readonly conflict: () => string | undefined;
+  readonly conflict: () => UndoConflict | undefined;
   /**
    * Writes `ops` in one `world.apply` as a new Undo Group; writes of the same `gesture` as the
    * last one join its Undo Group instead.
@@ -29,6 +29,9 @@ export interface UndoStack {
   clear(): void;
 }
 
+/** The Component another client changed, or the engine's error where the op is not known. */
+export type UndoConflict = { entity: string; component: string } | { error: string };
+
 /** An Undo Group: the ops that take it back, or for one undone, the ops that redo it. */
 interface Group {
   readonly ops: readonly WorldOp[];
@@ -39,7 +42,7 @@ type Stack = State<readonly Group[]>;
 export function undoStack(client: InspectionClient): UndoStack {
   const done: Stack = state<readonly Group[]>([]);
   const undone: Stack = state<readonly Group[]>([]);
-  const conflict = state<string | undefined>(undefined);
+  const conflict = state<UndoConflict | undefined>(undefined);
   /** The step that met the conflict. */
   let blocked: { from: Stack; to: Stack } | undefined;
 
@@ -57,7 +60,7 @@ export function undoStack(client: InspectionClient): UndoStack {
     } catch (e) {
       if (!(e instanceof IcicleError && e.kind === "icicle.conflict")) throw e;
       blocked = { from, to };
-      conflict.set(conflictMessage(ops, e));
+      conflict.set(conflictOf(ops, e));
     }
   }
 
@@ -94,12 +97,12 @@ export function undoStack(client: InspectionClient): UndoStack {
   };
 }
 
-/** "X's Y was changed by another client", from the `ops[i].expect.<Component>` the error points at. */
-function conflictMessage(ops: readonly WorldOp[], e: IcicleError): string {
+/** The Entity and Component of the `ops[i].expect.<Component>` the error points at. */
+function conflictOf(ops: readonly WorldOp[], e: IcicleError): UndoConflict {
   const [, i, component] = /^ops\[(\d+)\]\.expect\.(.+)$/.exec(e.path ?? "") ?? [];
   const op = ops[Number(i)];
-  if (!op || !("entity" in op)) return e.message;
-  return `${op.entity}'s ${component} was changed by another client.`;
+  if (!op || !("entity" in op) || component === undefined) return { error: e.message };
+  return { entity: String(op.entity), component };
 }
 
 /**

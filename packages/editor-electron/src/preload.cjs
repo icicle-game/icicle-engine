@@ -3,5 +3,5 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("icicleShell", {
-  pickScene: (purpose) => ipcRenderer.invoke("icicle-editor:pick-scene", purpose),
+  pickScene: (purpose, text) => ipcRenderer.invoke("icicle-editor:pick-scene", purpose, text),
 });

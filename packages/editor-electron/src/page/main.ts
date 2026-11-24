@@ -1,7 +1,9 @@
 import {
   type LoggedCall,
   logCalls,
+  matchLocale,
   type PickScene,
+  setLocale,
   startEditor,
   type Viewport,
 } from "@icicle-engine/editor";
@@ -15,6 +17,8 @@ const url = new URL(location.href);
 // With `record`, `icicleEditorCalls` holds every call the Editor makes, for an agent to replay.
 const calls: LoggedCall[] | undefined = url.searchParams.has("record") ? [] : undefined;
 Object.assign(window, { icicleEditorCalls: calls });
+// The UI's language: `?locale=` (en-XA for the pseudo locale), or else the browser's.
+await setLocale(matchLocale([url.searchParams.get("locale"), ...navigator.languages]));
 // The preload's Shell channel; absent in a plain browser.
 const shell = (window as { icicleShell?: { pickScene: PickScene } }).icicleShell;
 viewport = startEditor(document.body, {

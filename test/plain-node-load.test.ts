@@ -18,9 +18,11 @@ const packages = readdirSync(packagesDir)
     return { name, cwd };
   })
   .filter(({ name }) => !browserOnly.includes(name));
-// Clients such as the Editor import only the protocol client.
+// Clients such as the Editor import only the protocol client. The Editor's messages are plain
+// TypeScript, for the end-to-end tests to name what they look for.
 const subpaths = [
   { name: "@icicle-engine/core/protocol-client", cwd: resolve(packagesDir, "core") },
+  { name: "@icicle-engine/editor/messages", cwd: resolve(packagesDir, "editor") },
 ];
 
 // Headless runs and Task Pool workers import engine code with no loader but Node's type stripping.

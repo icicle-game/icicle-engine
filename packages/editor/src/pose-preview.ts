@@ -25,7 +25,7 @@ export interface PosePreview {
   readonly ready: () => boolean;
   readonly supported: () => boolean;
   /** What the preview waits for, or what went wrong. */
-  readonly status: () => string;
+  readonly status: () => PoseStatus | undefined;
   target(entity: EntityRef | undefined, scene?: string): Promise<void>;
   pick(clip: string): Promise<void>;
   scrub(time: number): Promise<void>;
@@ -35,6 +35,18 @@ export interface PosePreview {
   /** Retires this App's preview when the Session is replaced. */
   dispose(): void;
 }
+
+/** What the Pose Preview waits for, or what went wrong; `error` is the engine's own text. */
+export type PoseStatus =
+  | { kind: "loading" }
+  | { kind: "waitingForScene" }
+  | { kind: "unsupported" }
+  | { kind: "sceneUnavailable" }
+  | { kind: "clipReleased" }
+  | { kind: "clipFailed"; error: string }
+  | { kind: "failed"; error: string };
+
+const failed = (e: unknown): PoseStatus => ({ kind: "failed", error: (e as Error).message });
 
 const sourceOf = (ref: string) => ref.slice(ref.indexOf(":") + 1).split("#", 1)[0] as string;
 const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,8 +66,8 @@ export function posePreview(
 ): PosePreview {
   const availableClips = state<readonly string[]>([]);
   const snapshot = state<PosePreviewState | undefined>(undefined);
-  const problem = state("");
-  const subscriptionError = state("");
+  const problem = state<PoseStatus | undefined>(undefined);
+  const subscriptionError = state<PoseStatus | undefined>(undefined);
   const picking = state<string | undefined>(undefined);
   const sliding = state<number | undefined>(undefined);
   const pose = () => {
@@ -75,7 +87,7 @@ export function posePreview(
     request++;
     picking.set(undefined);
     sliding.set(undefined);
-    problem.set("");
+    problem.set(undefined);
   }
 
   function detach(): void {
@@ -85,7 +97,7 @@ export function posePreview(
     cancel();
     snapshot.set(undefined);
     availableClips.set([]);
-    subscriptionError.set("");
+    subscriptionError.set(undefined);
   }
 
   async function clear(): Promise<void> {
@@ -123,8 +135,8 @@ export function posePreview(
         if (mine !== selection) return;
         subscriptionError.set(
           e instanceof IcicleError && e.kind === "icicle.invalid_params" && e.path === "method"
-            ? "Pose Preview is unavailable in this App."
-            : (e as Error).message,
+            ? { kind: "unsupported" }
+            : failed(e),
         );
       },
     );
@@ -148,7 +160,7 @@ export function posePreview(
     try {
       await client.call("animation.preview", { entity, clip: ref, time: at });
     } catch (e) {
-      if (mine === request) problem.set((e as Error).message);
+      if (mine === request) problem.set(failed(e));
     } finally {
       if (mine === request) {
         picking.set(undefined);
@@ -171,11 +183,11 @@ export function posePreview(
     sliderTime: () => sliding.get() ?? time(),
     status: () => {
       const instance = snapshot.get()?.instance;
-      return (
-        problem.get() ||
-        subscriptionError.get() ||
-        (instance?.state === "unavailable" ? (instance.reason ?? "The Scene is unavailable.") : "")
-      );
+      const problems = problem.get() ?? subscriptionError.get();
+      if (problems || instance?.state !== "unavailable") return problems;
+      return instance.reason
+        ? { kind: "failed", error: instance.reason }
+        : { kind: "sceneUnavailable" };
     },
     target,
     async pick(ref) {
@@ -183,28 +195,34 @@ export function posePreview(
       const mine = ++request;
       picking.set(ref);
       sliding.set(undefined);
-      problem.set("Loading the Clip…");
+      problem.set({ kind: "loading" });
       try {
         await client.call("asset.load", { ref });
         while (mine === request) {
           const info = await client.call("asset.info", { ref });
           if (mine !== request) return;
-          if (info.state === "failed") throw new Error(`The Clip failed to load: ${info.error}`);
-          if (info.state === "released") throw new Error("The Clip was released.");
+          if (info.state === "failed") {
+            problem.set({ kind: "clipFailed", error: String(info.error) });
+            return;
+          }
+          if (info.state === "released") {
+            problem.set({ kind: "clipReleased" });
+            return;
+          }
           if (info.state === "ready") break;
           await after(16);
         }
         while (mine === request) {
           const state = snapshot.get();
           if (subscriptionError.get() || (state && state.instance?.state !== "loading")) break;
-          problem.set("Waiting for the Scene…");
+          problem.set({ kind: "waitingForScene" });
           await after(16);
         }
         if (mine !== request) return;
-        problem.set("");
+        problem.set(undefined);
         if (ready()) await sample(ref, 0, mine);
       } catch (e) {
-        if (mine === request) problem.set((e as Error).message);
+        if (mine === request) problem.set(failed(e));
       } finally {
         if (mine === request) picking.set(undefined);
       }
@@ -212,7 +230,7 @@ export function posePreview(
     async scrub(at) {
       const ref = pose()?.clip;
       if (disposed || !ready() || ref === undefined || picking.get() !== undefined) return;
-      problem.set("");
+      problem.set(undefined);
       await sample(ref, at, ++request);
     },
     clear,
