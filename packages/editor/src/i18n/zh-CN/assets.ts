@@ -46,4 +46,11 @@ export const assets: Messages["assets"] = {
   renderState: "渲染状态",
   switches: "开关",
   materialPreview: (p) => `${p.name} 的预览`,
+  movedMentions: (p) => `已移动。游戏代码中仍有 ${p.count} 行提到旧路径：${p.lines}`,
+  brokenRefs: (p) => `${p.count} 处断开的引用`,
+  noBrokenRefs: "没有断开的引用。",
+  brokenMissingFile: "文件不存在",
+  brokenMissingAsset: "文件中没有这个资产",
+  brokenUnknownKind: "未知的资产种类",
+  extractToEdit: "导入的材质需先提取才能编辑。",
 };

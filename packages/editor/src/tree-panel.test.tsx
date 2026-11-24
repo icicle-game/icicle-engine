@@ -479,6 +479,18 @@ test("a Scene dropped between two rows spawns its instance between them, under t
   dragged.set(undefined);
 });
 
+test("a folder of the asset panel dragged over the tree finds no drop target there", async () => {
+  await showTree();
+  dragged.set({ kind: "folder", path: "scenes" });
+  try {
+    // An accepted dragover cancels its default.
+    expect(fireEvent.dragOver(row("box"))).toBe(true);
+    expect(fireEvent.dragOver(screen.getByRole("tree").parentElement as HTMLElement)).toBe(true);
+  } finally {
+    dragged.set(undefined);
+  }
+});
+
 test("the open Scene dropped on the tree is refused and reported, and nothing is spawned", async () => {
   const report = vi.fn();
   const { client } = await showTree(true, report);

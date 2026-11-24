@@ -21,10 +21,10 @@ import type { CommandUi } from "./menu.tsx";
 import type { SceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 
-/** The Asset dragged, while one is. */
-const draggedAsset = () => {
-  const drag = dragged.get();
-  return drag?.kind === "asset" ? drag : undefined;
+/** What the drag going on drops, where it is an Asset's. */
+const droppedNow = () => {
+  const d = dragged.get();
+  return d?.kind === "asset" ? d.asset : undefined;
 };
 
 const png: ImporterInfo = {
@@ -166,6 +166,12 @@ type Calls = { method: string; params: unknown }[];
 /** What a deletion of `path` lists, by path, as asset.delete answers it. */
 type Deletions = Record<string, Omit<InspectionMethods["asset.delete"]["result"], "reloaded">>;
 
+/** What a fake App answers beside its files: the Game code lines a move lists, and the broken references. */
+interface Listed {
+  readonly mentions: { file: string; line: number }[];
+  readonly broken: InspectionMethods["asset.broken_refs"]["result"]["broken"];
+}
+
 /**
  * A fake App whose asset root holds `paths`, reading `files` of them; its file changes change
  * `paths`, asset.configure changes `files`, and `calls` lists the calls that change files.
@@ -175,8 +181,16 @@ function fakeApp(
   files: Record<string, AssetFile>,
   calls: Calls,
   deletions: Deletions = {},
+  listed: Listed = { mentions: [], broken: [] },
 ) {
-  type Params = { path: string; from: string; to: string; dryRun?: true; patch?: JsonObject };
+  type Params = {
+    path: string;
+    from: string;
+    to: string;
+    dryRun?: true;
+    ref: string;
+    patch?: JsonObject;
+  };
   return {
     async call(method: string, p: Params = {} as Params) {
       switch (method) {
@@ -189,8 +203,11 @@ function fakeApp(
             kinds: [
               { id: "icicle.scene", extensions: [".iscene"] },
               { id: "icicle.material", extensions: [".imaterial"] },
+              { id: "icicle.mesh", extensions: [] },
             ],
           };
+        case "asset.broken_refs":
+          return { broken: [...listed.broken] };
         case "registry.report":
           return { entries: [] };
         case "app.info":
@@ -219,15 +236,20 @@ function fakeApp(
             .filter((x) => x === p.from || x.startsWith(`${p.from}/`))
             .map((x) => ({ from: x, to: p.to + x.slice(p.from.length) }));
           for (const { from, to } of moved) paths.splice(paths.indexOf(from), 1, to);
-          return { moved, rewritten: [], project: false, mentions: [] };
+          return { moved, rewritten: [], project: false, mentions: listed.mentions };
         }
+        case "asset.extract":
+          paths.push(p.to);
+          return { path: p.to, rewritten: [] };
+        case "asset.reload":
+          return { handle: 1, generation: 7 };
         case "asset.delete": {
-          const listed = deletions[p.path] ?? { deleted: [p.path], broken: [], mentions: [] };
+          const gone = deletions[p.path] ?? { deleted: [p.path], broken: [], mentions: [] };
           if (!p.dryRun) {
-            const kept = paths.filter((x) => !listed.deleted.includes(x));
+            const kept = paths.filter((x) => !gone.deleted.includes(x));
             paths.splice(0, paths.length, ...kept);
           }
-          return { ...listed, reloaded: [] };
+          return { ...gone, reloaded: [] };
         }
       }
       throw new Error(`No ${method} in this test.`);
@@ -249,8 +271,10 @@ function session(
   // Its own copy: file changes change it.
   const listedPaths = [...paths];
   const calls: Calls = [];
+  /** The lines of Game code each move lists, and the broken references asset.broken_refs lists. */
+  const listed: Listed = { mentions: [], broken: [] };
   const writer = edit && fakeApp(listedPaths, { ...files }, edit);
-  const client = fakeApp(listedPaths, { ...files }, calls, deletions);
+  const client = fakeApp(listedPaths, { ...files }, calls, deletions, listed);
   const assets = assetBrowser(client, writer && (() => writer));
   /** The listener of each subscription by method. */
   const listeners = new Map<string, (result: unknown) => void>();
@@ -266,9 +290,15 @@ function session(
       return () => {};
     }) as unknown as Session["subscribe"],
     report: vi.fn(),
+    notify: vi.fn(),
+    place: vi.fn(async () => {}),
+    // No Entity selected.
+    inspect: { selected: () => undefined, selection: () => [] },
     scene,
     client,
     calls,
+    mentions: listed.mentions,
+    broken: listed.broken,
     listeners,
     addPaths: (...more: string[]) => listedPaths.push(...more),
   };
@@ -290,15 +320,17 @@ function commandsOf(of: Of, play = false): CommandUi {
     mac: false,
     keyOverrides: state({}),
     report: of.report,
+    notify: of.notify,
+    viewport: () => ({ place: of.place }),
   } as unknown as CommandContext);
   return { commands, mac: false };
 }
 
-async function showPanel(of = session(), ui = commandsOf(of)) {
+async function showPanel(of = session(), ui = commandsOf(of), play = false) {
   // Inside the panel the Dock gives it, where its key chords apply.
   const shown = render(() => (
     <section data-panel="assets">
-      <AssetsPanel session={of} ui={ui} />
+      <AssetsPanel session={of} ui={ui} notify={of.notify} filesChangeable={() => !play} />
     </section>
   ));
   await settle();
@@ -387,7 +419,12 @@ test("moved into another window, the panel watches its size and rows from that w
   const view = vi.spyOn(of.assets, "view");
   render(() => (
     <PanelWindow value={win}>
-      <AssetsPanel session={of} ui={commandsOf(of)} />
+      <AssetsPanel
+        session={of}
+        ui={commandsOf(of)}
+        notify={of.notify}
+        filesChangeable={() => true}
+      />
     </PanelWindow>
   ));
   await settle();
@@ -448,7 +485,13 @@ test("a selected Material file shows the Material editor in place of an import",
   const of = session([...projectPaths, "m.imaterial"]);
   const s = of as unknown as Session;
   render(() => (
-    <AssetsPanel session={of} ui={commandsOf(of)} materials={{ edit: () => s, others: () => [] }} />
+    <AssetsPanel
+      session={of}
+      ui={commandsOf(of)}
+      notify={of.notify}
+      filesChangeable={() => true}
+      materials={{ edit: () => s, others: () => [] }}
+    />
   ));
   await settle();
   click(document.querySelector('li[data-path="m.imaterial"] > button') as HTMLElement);
@@ -517,39 +560,6 @@ test("in the pseudo locale every text of the panel comes from its messages", asy
   await settle();
   filter("zzz");
   expect(untranslated(container)).toEqual([]);
-});
-
-test("a file row dragged shares what it drops until the drag ends: a model its Scene, an Asset row itself", async () => {
-  const tri: AssetFile = {
-    path: "models/tri.glb",
-    assets: [
-      { path: "models/tri.glb#mesh/Tri", kind: "icicle.mesh" },
-      { path: "models/tri.glb#scene", kind: "icicle.scene" },
-    ],
-  };
-  await showPanel(session(projectPaths, { [crate.path]: crate, [tri.path]: tri }));
-  const row = document.querySelector('[data-path="models/tri.glb"] > button') as HTMLElement;
-  fireEvent.dragStart(row);
-  expect(draggedAsset()?.path).toBe("models/tri.glb");
-  expect(await draggedAsset()?.asset).toEqual({
-    ref: "icicle.scene:models/tri.glb#scene",
-    kind: "icicle.scene",
-    name: "tri",
-  });
-  fireEvent.dragEnd(row);
-  expect(dragged.get()).toBeUndefined();
-
-  click(document.querySelector('[data-path="sprites/crate.png"] > button') as HTMLElement);
-  await settle();
-  const frame = document.querySelector('[data-asset="sprites/crate.png#frame/left"] > button');
-  fireEvent.dragStart(frame as HTMLElement);
-  expect(await draggedAsset()?.asset).toEqual({
-    ref: "icicle.sprite:sprites/crate.png#frame/left",
-    kind: "icicle.sprite",
-    name: "left",
-  });
-  fireEvent.dragEnd(frame as HTMLElement);
-  expect(dragged.get()).toBeUndefined();
 });
 
 const rowButton = (path: string) =>
@@ -726,8 +736,8 @@ const renameTo = async (text: string, key = "Enter") => {
   await settle();
 };
 /** Presses `key` where the focus is, as the Editor's key chords hear it. */
-const press = async (key: string) => {
-  fireEvent.keyDown(document.activeElement as Element, { key });
+const press = async (key: string, modifiers: { ctrlKey?: boolean } = {}) => {
+  fireEvent.keyDown(document.activeElement as Element, { key, ...modifiers });
   flush();
   await settle();
 };
@@ -884,11 +894,12 @@ test("the open Scene file, or a folder holding it, cannot be deleted, and the me
   expect(folderItem.getAttribute("aria-disabled")).toBe("true");
 });
 
-test("during Play the file commands are disabled, saying to stop Play first", async () => {
+test("during Play the file commands are disabled, saying to stop Play first, and no folder takes a drop", async () => {
   const of = session();
-  await showPanel(of, commandsOf(of, true));
+  await showPanel(of, commandsOf(of, true), true);
+  expect(dragOver(fileRow("readme.txt"), folderRow("models"))).toBe(false);
   const menu = contextMenu(folderRow("models"));
-  for (const name of ["New Material", "New Scene", "New Folder", "Rename", "Delete"]) {
+  for (const name of ["New Material", "New Scene", "New Folder", "Rename", "Cut", "Delete"]) {
     const item = within(menu).getByRole("menuitem", { name });
     expect(item.getAttribute("aria-disabled"), name).toBe("true");
     expect(item.title, name).toBe("Stop Play to change files.");
@@ -954,4 +965,291 @@ test("rows with no Thumbnail show an icon of what their file is", async () => {
   expect(icon('li[data-path="c.png"]')).toContain("image");
   expect(icon('li[data-path="d.txt"]')).toContain("lucide-file");
   expect(icon('li[data-folder="f"]')).toContain("folder");
+});
+
+/** Drags `row` over `onto`; true when `onto` takes the drop. */
+const dragOver = (row: Element, onto: Element) => {
+  fireEvent.dragStart(row);
+  flush();
+  // An accepted dragover cancels its default.
+  const taken = !fireEvent.dragOver(onto);
+  flush();
+  return taken;
+};
+const dropOn = async (onto: Element) => {
+  fireEvent.drop(onto);
+  flush();
+  await settle();
+};
+const dragEnd = (row: Element) => {
+  fireEvent.dragEnd(row);
+  flush();
+};
+const dropTargets = () =>
+  [...document.querySelectorAll("[data-drop-target]")].map((e) => e.textContent);
+
+test("a file dragged onto a folder row moves into it; onto its own folder, or a folder into itself, nothing takes it", async () => {
+  const of = session(["rock.png", "textures/a.png", "a/c/x.png"]);
+  await showPanel(of);
+
+  expect(dragOver(fileRow("textures/a.png"), folderRow("textures"))).toBe(false);
+  expect(dropTargets()).toEqual([]);
+  dragEnd(fileRow("textures/a.png"));
+
+  expect(dragOver(folderRow("a"), folderRow("c"))).toBe(false);
+  expect(dragOver(folderRow("a"), folderRow("a"))).toBe(false);
+  expect(dropTargets()).toEqual([]);
+  dragEnd(folderRow("a"));
+  expect(of.calls).toEqual([]);
+
+  expect(dragOver(fileRow("rock.png"), folderRow("textures"))).toBe(true);
+  expect(dropTargets()).toEqual(["textures"]);
+  await dropOn(folderRow("textures"));
+  expect(of.calls).toEqual([
+    { method: "asset.move", params: { from: "rock.png", to: "textures/rock.png" } },
+  ]);
+  expect(dropTargets()).toEqual([]);
+  expect(listed()).toContain("textures/rock.png");
+});
+
+test("a file or folder dragged onto a segment of the path moves to that folder, the root included", async () => {
+  const of = session(["a/b/x.png", "a/y.png", "a/b/d/z.png"]);
+  await showPanel(of);
+  click(folderRow("a"));
+  click(folderRow("b"));
+  const path = screen.getByRole("navigation", { name: "Folder" });
+  const root = within(path).getByRole("button", { name: "Asset root" });
+  // The open folder's own segment holds the file already.
+  expect(dragOver(fileRow("a/b/x.png"), within(path).getByText("b"))).toBe(false);
+  dragEnd(fileRow("a/b/x.png"));
+  expect(dragOver(fileRow("a/b/x.png"), root)).toBe(true);
+  await dropOn(root);
+  expect(of.calls).toEqual([{ method: "asset.move", params: { from: "a/b/x.png", to: "x.png" } }]);
+  expect(dragOver(folderRow("d"), within(path).getByText("a"))).toBe(true);
+  await dropOn(within(path).getByText("a"));
+  expect(of.calls.at(-1)).toEqual({ method: "asset.move", params: { from: "a/b/d", to: "a/d" } });
+});
+
+test("a folder cut shows dimmed and pastes into another folder; pasting it inside itself is disabled", async () => {
+  const of = session(["a/c/x.png", "b/y.png"]);
+  const ui = commandsOf(of);
+  await showPanel(of, ui);
+  const detach = attachKeymap(document, ui.commands, false);
+  const paste = (on: Element) =>
+    within(contextMenu(on)).getByRole("menuitem", { name: "Paste" }).getAttribute("aria-disabled");
+  const closeMenu = () => fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  try {
+    expect(paste(folderRow("b"))).toBe("true");
+    closeMenu();
+    folderRow("a").focus();
+    await press("x", { ctrlKey: true });
+    expect(folderRow("a").hasAttribute("data-cut")).toBe(true);
+    expect(paste(folderRow("c"))).toBe("true");
+    closeMenu();
+
+    folderRow("b").focus();
+    await press("v", { ctrlKey: true });
+    expect(of.calls).toEqual([{ method: "asset.move", params: { from: "a", to: "b/a" } }]);
+    expect(listed()).toContain("b/a/c/x.png");
+    expect(document.querySelector("[data-cut]")).toBeNull();
+  } finally {
+    detach();
+  }
+});
+
+test("a file cut pastes into the open folder from the files' context menu, and the notice tells of game code naming the old path", async () => {
+  const of = session(["rock.png", "b/y.png"]);
+  of.mentions.push(
+    { file: "src/a.ts", line: 1 },
+    { file: "src/a.ts", line: 2 },
+    { file: "src/b.ts", line: 3 },
+    { file: "src/c.ts", line: 4 },
+  );
+  await showPanel(of);
+  click(within(contextMenu(fileRow("rock.png"))).getByRole("menuitem", { name: "Cut" }));
+  click(folderRow("b"));
+  click(within(contextMenu()).getByRole("menuitem", { name: "Paste" }));
+  await settle();
+  expect(of.calls).toEqual([
+    { method: "asset.move", params: { from: "rock.png", to: "b/rock.png" } },
+  ]);
+  expect(of.notify).toHaveBeenCalledWith(
+    "Moved. 4 lines of game code still mention the old path: src/a.ts:1, src/a.ts:2, src/b.ts:3",
+  );
+});
+
+const vrmHero: AssetFile = {
+  path: "models/hero.vrm",
+  importer: "icicle.vrm@1",
+  settings: {},
+  assets: [
+    { path: "models/hero.vrm#scene", kind: "icicle.scene" },
+    { path: "models/hero.vrm#material/Skin", kind: "icicle.material", state: "ready" },
+    { path: "models/hero.vrm#mesh/Body", kind: "icicle.mesh" },
+  ],
+};
+const assetRow = (path: string) =>
+  document.querySelector(`[data-assets] li[data-asset="${path}"] > button`) as HTMLElement;
+
+test("an imported Material extracts to a file named after it beside its model, numbered when taken, which is selected to take a name; the Scene after the model", async () => {
+  const of = session(["models/hero.vrm"], { [vrmHero.path]: vrmHero });
+  await showPanel(of);
+  click(fileRow("models/hero.vrm"));
+  await settle();
+  expect(screen.getByText("An imported Material is edited once extracted to a file.")).toBeTruthy();
+  const extract = async (path: string) => {
+    click(within(contextMenu(assetRow(path))).getByRole("menuitem", { name: "Extract to File" }));
+    await settle();
+  };
+  await extract("models/hero.vrm#material/Skin");
+  expect(of.calls).toEqual([
+    {
+      method: "asset.extract",
+      params: { ref: "icicle.material:models/hero.vrm#material/Skin", to: "models/Skin.imaterial" },
+    },
+  ]);
+  expect(of.assets.selected()).toBe("models/Skin.imaterial");
+  expect(renameBox().value).toBe("Skin.imaterial");
+  await renameTo("Skin.imaterial", "Escape");
+
+  click(fileRow("models/hero.vrm"));
+  await settle();
+  await extract("models/hero.vrm#material/Skin");
+  expect(of.calls.at(-1)?.params).toMatchObject({ to: "models/Skin 2.imaterial" });
+  await renameTo("Skin 2.imaterial", "Escape");
+  click(fileRow("models/hero.vrm"));
+  await settle();
+  await extract("models/hero.vrm#scene");
+  expect(of.calls.at(-1)?.params).toEqual({
+    ref: "icicle.scene:models/hero.vrm#scene",
+    to: "models/hero.iscene",
+  });
+});
+
+test("an imported Asset of a kind with no file of its own offers no extraction", async () => {
+  const of = session(["models/hero.vrm"], { [vrmHero.path]: vrmHero });
+  await showPanel(of);
+  click(fileRow("models/hero.vrm"));
+  await settle();
+  fireEvent.contextMenu(assetRow("models/hero.vrm#mesh/Body"), { clientX: 5, clientY: 5 });
+  flush();
+  expect(screen.queryByRole("menuitem", { name: "Extract to File" })).toBeNull();
+});
+
+test("Reimport shows for a file an Importer claims and imports again the Assets of it the App requested", async () => {
+  const of = session([...projectPaths, "m/rock.imaterial"]);
+  await showPanel(of);
+  expect(within(contextMenu(fileRow("m/rock.imaterial"))).queryByText("Reimport")).toBeNull();
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  click(
+    within(contextMenu(fileRow("sprites/crate.png"))).getByRole("menuitem", { name: "Reimport" }),
+  );
+  await settle();
+  expect(of.calls).toEqual([
+    { method: "asset.reload", params: { ref: "icicle.texture:sprites/crate.png" } },
+  ]);
+});
+
+test("broken references show as a count in the toolbar, a dot on each file holding them, and a list that selects the file; fixed, they go", async () => {
+  const of = session([...projectPaths, "scenes/a.iscene"]);
+  of.broken.push(
+    { file: "scenes/a.iscene", ref: "icicle.texture:gone.png", reason: "missing_file" },
+    { file: "scenes/a.iscene", ref: "icicle.mesh:models/tri.glb#mesh/X", reason: "missing_asset" },
+  );
+  await showPanel(of);
+  const button = screen.getByRole("button", { name: "2 broken references" });
+  expect(
+    fileRow("scenes/a.iscene").querySelector("[data-broken]")?.getAttribute("aria-label"),
+  ).toBe("2 broken references");
+  expect(fileRow("readme.txt").querySelector("[data-broken]")).toBeNull();
+
+  click(button);
+  const list = screen.getByRole("list", { name: "2 broken references" });
+  const rows = within(list).getAllByRole("button");
+  expect(rows.map((r) => r.textContent)).toEqual([
+    "scenes/a.iscene → icicle.texture:gone.png (File missing)",
+    "scenes/a.iscene → icicle.mesh:models/tri.glb#mesh/X (Not in the file)",
+  ]);
+  click(rows[0] as HTMLElement);
+  await settle();
+  expect(of.assets.selected()).toBe("scenes/a.iscene");
+  expect(screen.queryByRole("list", { name: "2 broken references" })).toBeNull();
+
+  of.broken.length = 0;
+  of.listeners.get("asset.file_changes")?.({ paths: ["gone.png"], cursor: 3 });
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  await settle();
+  expect(screen.queryByRole("button", { name: /broken references/ })).toBeNull();
+  expect(document.querySelector("[data-broken]")).toBeNull();
+});
+
+test("in the grid, a folder tile a drag stays over for 600 ms opens", async () => {
+  const of = session(["a/x.png", "rock.png"]);
+  await showPanel(of);
+  click(screen.getByRole("button", { name: "Grid" }));
+  vi.useFakeTimers();
+  try {
+    expect(dragOver(fileRow("rock.png"), folderRow("a"))).toBe(true);
+    vi.advanceTimersByTime(599);
+    flush();
+    expect(listed()).toEqual(["rock.png"]);
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(listed()).toEqual(["a/x.png"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a file row dragged shares what it drops until the drag ends: a model its Scene, an Asset row itself", async () => {
+  const tri: AssetFile = {
+    path: "models/tri.glb",
+    assets: [
+      { path: "models/tri.glb#mesh/Tri", kind: "icicle.mesh" },
+      { path: "models/tri.glb#scene", kind: "icicle.scene" },
+    ],
+  };
+  await showPanel(session(projectPaths, { [crate.path]: crate, [tri.path]: tri }));
+  const row = document.querySelector('[data-path="models/tri.glb"] > button') as HTMLElement;
+  fireEvent.dragStart(row);
+  expect(dragged.get()).toMatchObject({ kind: "asset", path: "models/tri.glb" });
+  expect(await droppedNow()).toEqual({
+    ref: "icicle.scene:models/tri.glb#scene",
+    kind: "icicle.scene",
+    name: "tri",
+  });
+  fireEvent.dragEnd(row);
+  expect(dragged.get()).toBeUndefined();
+
+  click(document.querySelector('[data-path="sprites/crate.png"] > button') as HTMLElement);
+  await settle();
+  const frame = document.querySelector('[data-asset="sprites/crate.png#frame/left"] > button');
+  fireEvent.dragStart(frame as HTMLElement);
+  expect(await droppedNow()).toEqual({
+    ref: "icicle.sprite:sprites/crate.png#frame/left",
+    kind: "icicle.sprite",
+    name: "left",
+  });
+  fireEvent.dragEnd(frame as HTMLElement);
+  expect(dragged.get()).toBeUndefined();
+});
+
+test("an imported Asset's row places it in the Scene from its context menu, and offers to apply it to the Selection", async () => {
+  const of = session(["models/hero.vrm"], { [vrmHero.path]: vrmHero });
+  await showPanel(of);
+  click(fileRow("models/hero.vrm"));
+  await settle();
+  const menu = contextMenu(assetRow("models/hero.vrm#mesh/Body"));
+  expect(
+    within(menu)
+      .getByRole("menuitem", { name: "Apply to Selection" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  click(within(menu).getByRole("menuitem", { name: "Place in Scene" }));
+  await settle();
+  expect(of.place).toHaveBeenCalledWith({
+    ref: "icicle.mesh:models/hero.vrm#mesh/Body",
+    kind: "icicle.mesh",
+    name: "Body",
+  });
 });

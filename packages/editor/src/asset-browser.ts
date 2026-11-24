@@ -12,6 +12,7 @@ import { keptWith, type State, state } from "./state.ts";
 export type AssetFile = InspectionMethods["asset.file"]["result"];
 export type MoveResult = InspectionMethods["asset.move"]["result"];
 export type DeleteResult = InspectionMethods["asset.delete"]["result"];
+export type BrokenRef = InspectionMethods["asset.broken_refs"]["result"]["broken"][number];
 export type AssetChange = InspectionMethods["asset.changes"]["result"]["events"][number];
 export type ImporterInfo = InspectionMethods["asset.importers"]["result"]["importers"][number];
 /** What claims a file: the Asset Kind of an authored file, or the Importer of a source file. */
@@ -69,11 +70,16 @@ export function nameProblem(
   return taken.has(name) ? "taken" : undefined;
 }
 
-/** A row of the asset panel: a file, a folder, or the open folder's empty space. */
+/**
+ * A row of the asset panel: a file, a folder, the open folder's empty space, or an Asset the
+ * selected file imports to.
+ */
 export interface AssetTarget {
-  readonly kind: "file" | "folder" | "background";
-  /** The file's or folder's Asset Path; "" for the root. */
+  readonly kind: "file" | "folder" | "background" | "asset";
+  /** The file's, folder's or Asset's Asset Path; "" for the root. */
   readonly path: string;
+  /** An `asset` row's Asset Kind. */
+  readonly assetKind?: string;
 }
 
 /** How the asset panel shows the files, and what its commands act on. */
@@ -91,6 +97,10 @@ export interface AssetView {
   readonly renaming: State<AssetTarget | undefined>;
   /** What a deletion waiting for the user to confirm it deletes, as its dry run listed it. */
   readonly deleting: State<(AssetTarget & DeleteResult) | undefined>;
+  /** The file or folder cut, which a paste moves. */
+  readonly cut: State<AssetTarget | undefined>;
+  /** Whether the details list the broken references, in place of the selected file. */
+  readonly showingBroken: State<boolean>;
 }
 
 // Kept with the browser, so the panel made again after the App's rebuild, or reopened, shows the
@@ -105,6 +115,8 @@ export const assetView: (browser: AssetBrowser) => AssetView = keptWith<AssetBro
     target: state<AssetTarget | undefined>(undefined),
     renaming: state<AssetTarget | undefined>(undefined),
     deleting: state<(AssetTarget & DeleteResult) | undefined>(undefined),
+    cut: state<AssetTarget | undefined>(undefined),
+    showingBroken: state(false),
   }),
 );
 
@@ -121,8 +133,12 @@ export interface AssetBrowser {
   readonly pending: () => ReadonlyMap<string, JsonObject>;
   /** Each file's Thumbnail as a PNG data URL: that of its first Asset with one, as render.thumbnail draws it. */
   readonly thumbnails: () => ReadonlyMap<string, string>;
+  /** The references to files or Assets that are not there, as asset.broken_refs lists them. */
+  readonly brokenRefs: () => readonly BrokenRef[];
   /** What claims the file, by its longest claimed ending, as of the last load. */
   claim(path: string): FileClaim | undefined;
+  /** Whether an Asset of the Asset Kind can be written as a file of its own, as of the last load. */
+  canExtract(kind: string): boolean;
   /** Lists the files, the Asset Kinds and the Importers again, and draws again the Thumbnails of the files in view. */
   load(): Promise<void>;
   /**
@@ -163,6 +179,14 @@ export interface AssetBrowser {
   move(from: string, to: string): Promise<MoveResult>;
   /** Deletes a file or a folder as asset.delete does; unless tried with `dryRun`, lists the files again. */
   remove(path: string, dryRun?: boolean): Promise<DeleteResult>;
+  /**
+   * Writes an imported Asset as a file of its own beside its source file, as asset.extract does:
+   * named after the Asset, or after the source file when the Asset has no name of its own, numbered
+   * as `create` numbers; lists the files again and resolves to its path.
+   */
+  extract(kind: string, path: string): Promise<string>;
+  /** Imports again the Assets of the file the App requested, and waits until those imports take effect. */
+  reimport(path: string): Promise<void>;
   /** Makes no more calls; resolves once the calls the browser made are answered. */
   close(): Promise<void>;
 }
@@ -262,13 +286,25 @@ export function assetBrowser(
   const list = (all: readonly string[]) =>
     paths.set(all.filter((p) => !p.endsWith(importSettingsSuffix)));
   const settingsFile = (path: string) => `${path}${importSettingsSuffix}`;
-  const relist = async () => list((await client.call("asset.list", {})).paths);
+  const brokenRefs = state<readonly BrokenRef[]>([]);
+  const checkRefs = async () => brokenRefs.set((await client.call("asset.broken_refs", {})).broken);
+  /** The check of references waiting for file changes to stop coming. */
+  let checkLater: ReturnType<typeof setTimeout> | undefined;
+  const relist = async () => {
+    list((await client.call("asset.list", {})).paths);
+    await checkRefs();
+  };
 
-  async function create(
+  /**
+   * Writes a new file with `write` in the folder ("" for the root) named `<stem><ext>`, or else
+   * `<stem> <n><ext>` with the first number from `first` no listed file has; lists the files again
+   * and resolves to its path.
+   */
+  async function writeNew(
     folder: string,
     stem: string,
     ext: string,
-    json: JsonValue,
+    write: (path: string) => Promise<unknown>,
     first = 1,
   ): Promise<string> {
     const dir = folder === "" ? "" : `${folder}/`;
@@ -281,16 +317,24 @@ export function assetBrowser(
     };
     let { path, n } = free(first);
     try {
-      await client.call("asset.write", { path, json, create: true });
+      await write(path);
     } catch (error) {
       // A file written since the last listing has the name: one more try, with the next number.
       if (!(error instanceof IcicleError) || error.kind !== "icicle.invalid_params") throw error;
       ({ path } = free(n + 1));
-      await client.call("asset.write", { path, json, create: true });
+      await write(path);
     }
     await relist();
     return path;
   }
+  const create = (folder: string, stem: string, ext: string, json: JsonValue, first = 1) =>
+    writeNew(
+      folder,
+      stem,
+      ext,
+      (path) => client.call("asset.write", { path, json, create: true }),
+      first,
+    );
 
   const show = (path: string, url: string | undefined) => {
     const next = new Map(thumbnails.get());
@@ -449,14 +493,17 @@ export function assetBrowser(
     file: file.get,
     pending: pending.get,
     thumbnails: thumbnails.get,
+    brokenRefs: brokenRefs.get,
     claim,
+    canExtract: (kind) => (kinds.find((k) => k.id === kind)?.extensions.length ?? 0) > 0,
     async load() {
-      const [listed, claimants, authored, registry, info] = await Promise.all([
+      const [listed, claimants, authored, registry, info, refs] = await Promise.all([
         client.call("asset.list", {}),
         client.call("asset.importers", {}),
         client.call("asset.kinds", {}),
         client.call("registry.report", {}),
         client.call("app.info", {}),
+        client.call("asset.broken_refs", {}),
       ]);
       if (instance !== undefined && info.instance !== instance) {
         // A rebuilt App counts its requests' generations anew.
@@ -476,9 +523,12 @@ export function assetBrowser(
       );
       list(listed.paths);
       for (const path of visible) void later(path, true, () => drawFile(path));
+      brokenRefs.set(refs.broken);
     },
     async filesChanged(changed) {
-      await relist();
+      list((await client.call("asset.list", {})).paths);
+      clearTimeout(checkLater);
+      checkLater = setTimeout(() => void checkRefs().catch(() => undefined), 300);
       const path = selected.get();
       if (path !== undefined && changed.some((p) => p === path || p === settingsFile(path))) {
         await read(path);
@@ -583,8 +633,35 @@ export function assetBrowser(
       if (result.deleted.includes(selected.get() as string)) await this.select(undefined);
       return result;
     },
+    async extract(kind, path) {
+      const hash = path.indexOf("#");
+      const [file, name] = [path.slice(0, hash), path.slice(hash + 1)];
+      const slash = file.lastIndexOf("/");
+      const base = file.slice(slash + 1);
+      const stem = name.includes("/")
+        ? name.slice(name.lastIndexOf("/") + 1)
+        : base.slice(0, base.lastIndexOf(".") > 0 ? base.lastIndexOf(".") : base.length);
+      const ext = kinds.find((k) => k.id === kind)?.extensions[0] ?? "";
+      const ref = `${kind}:${path}`;
+      return writeNew(file.slice(0, Math.max(slash, 0)), stem, ext, (to) =>
+        client.call("asset.extract", { ref, to }),
+      );
+    },
+    async reimport(path) {
+      const { assets } = await client.call("asset.file", { path });
+      const requested = assets.filter((a) => a.state !== undefined && a.state !== "released");
+      await Promise.all(
+        requested.map(async (a) => {
+          const ref = `${a.kind}:${a.path}`;
+          const { generation } = await client.call("asset.reload", { ref });
+          await applies(ref, generation);
+        }),
+      );
+      if (selected.get() === path) await read(path);
+    },
     async close() {
       closed = true;
+      clearTimeout(checkLater);
       await Promise.allSettled(calls);
     },
   };
