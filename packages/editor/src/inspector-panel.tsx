@@ -5,20 +5,31 @@ import type {
   WorldOp,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { requiredBy } from "./add-component.ts";
 import { AddComponent } from "./add-component-button.tsx";
 import type { Session } from "./app-sessions.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
 import { entityName, entityRef } from "./entity-tree.ts";
+import { expressions } from "./expressions.ts";
+import { ExpressionRows, ExpressionsPreviewBadge } from "./expressions-section.tsx";
 import { fieldEditor, fieldPatch, mergeShown, type Shown } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
 import { type CommandUi, ContextMenu, type MenuAction, type MenuAt } from "./menu.tsx";
 import { Field, nameDrag, SCENE_IDS } from "./panels.tsx";
-import { Box, ChevronDown, ChevronRight, Ellipsis, SquareMousePointer } from "./theme/icons.ts";
+import {
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Ellipsis,
+  FaceSlightlySmiling,
+  SquareMousePointer,
+} from "./theme/icons.ts";
 import { EmptyState } from "./ui/empty-state.tsx";
 import { PropertyRow } from "./ui/property-row.tsx";
 import "./inspector-panel.css";
+
+const VRM_MODEL = "icicle.vrm.Model";
 
 const meta = (schema: JsonObject) =>
   (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
@@ -104,7 +115,7 @@ export function InspectorPanel(props: {
                     }),
                     gesture,
                   );
-                return (
+                const section = (
                   <Section
                     name={name}
                     data
@@ -180,6 +191,23 @@ export function InspectorPanel(props: {
                     )}
                   </Section>
                 );
+                return (
+                  <>
+                    {section}
+                    {/* Made afresh for each root; Entity 0 is a root too. */}
+                    <For
+                      each={
+                        name === VRM_MODEL && inspect.selection().length === 1
+                          ? [selected().entity]
+                          : []
+                      }
+                    >
+                      {(root) => (
+                        <ExpressionsSection session={props.session} entity={root} ui={props.ui} />
+                      )}
+                    </For>
+                  </>
+                );
               }}
             </For>
             <AddComponent
@@ -214,6 +242,59 @@ export function InspectorPanel(props: {
         )}
       </Show>
     </div>
+  );
+}
+
+/**
+ * The Expressions of the VRM root `entity`, selected alone: in Edit Mode, the pose preview's, and
+ * in Play Mode, `icicle.vrm.Expressions`. Not there while they cannot be read.
+ */
+function ExpressionsSection(props: {
+  session: Session;
+  entity: number;
+  ui: CommandUi;
+}): JSX.Element {
+  const { session } = props;
+  // Only the Edit App's Session has a timeline.
+  const play = session.timeline === undefined;
+  const e = expressions(session, props.entity, { play });
+  onCleanup(() => e.dispose());
+  const looking = () =>
+    ((session.inspect.components()["icicle.vrm.LookAt"] as { mode?: string } | undefined)?.mode ??
+      "off") !== "off";
+  return (
+    <Show when={e.state()}>
+      {(state) => (
+        <Section
+          name={m().inspector.expressions}
+          icon={<FaceSlightlySmiling />}
+          menu={
+            <>
+              <Show when={!play}>
+                <ExpressionsPreviewBadge />
+              </Show>
+              <Menu
+                ui={props.ui}
+                label={m().inspector.expressionsMenu}
+                actions={[
+                  {
+                    label: m().inspector.zeroExpressions,
+                    run: () => e.zero().catch(session.report),
+                  },
+                ]}
+              />
+            </>
+          }
+        >
+          <ExpressionRows
+            expressions={e}
+            state={state()}
+            lookAtDriven={play && looking() && e.lookAtType() === "expression"}
+            report={session.report}
+          />
+        </Section>
+      )}
+    </Show>
   );
 }
 

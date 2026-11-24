@@ -23,6 +23,8 @@ export function SliderField(props: {
   disabled?: boolean | undefined;
   /** Of Entities with different values: the slider stays at `value`, both named as mixed. */
   mixed?: boolean | undefined;
+  /** What the slider's value reads as, such as a percentage. */
+  valueText?: ((value: number) => string) | undefined;
 }): JSX.Element {
   let range!: HTMLInputElement;
   let gesture: object | undefined;
@@ -44,6 +46,7 @@ export function SliderField(props: {
         aria-label={
           props.mixed ? m().inspector.mixedLabel({ label: props.sliderLabel }) : props.sliderLabel
         }
+        aria-valuetext={props.valueText?.(props.value)}
         min={props.slider.min}
         max={props.slider.max}
         step={props.integer ? 1 : (props.slider.step ?? "any")}

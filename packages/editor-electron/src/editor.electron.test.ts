@@ -2174,6 +2174,97 @@ describe("the timeline's Pose Preview", () => {
   });
 });
 
+describe("the inspector's Expressions", () => {
+  const model = "models/face.vrm";
+  /** A VRM root of the face, by Scene Id. */
+  const face = (sceneId: string) => ({
+    op: "spawn",
+    sceneId,
+    components: {
+      "icicle.SceneInstance": { scene: `icicle.scene:${model}#scene` },
+      "icicle.vrm.Model": { vrm: `icicle.vrm:${model}#vrm` },
+      "icicle.Transform": {},
+    },
+  });
+  /** The Morph weight blink binds in instance `id`'s Face, as an agent finds it by world.query. */
+  const blinkMorph = async (id: string) => {
+    const { entities } = (await relayCall(editRpc, "world.query", {
+      with: ["icicle.MorphWeights"],
+    })) as {
+      entities: {
+        sceneId?: string;
+        components: { "icicle.MorphWeights": { weights: number[] } };
+      }[];
+    };
+    return entities.find((e) => e.sceneId === `${id}/Face`)?.components["icicle.MorphWeights"]
+      .weights[0];
+  };
+
+  beforeAll(async () => {
+    const blink = { morphTargetBinds: [{ node: 0, index: 0, weight: 1 }] };
+    // By URL: the engine's own test fixtures are outside this package's sources.
+    const { faceVrm } = (await import(
+      new URL("../../../test/vrm-face.ts", import.meta.url).href
+    )) as {
+      faceVrm: (preset: object) => Promise<Uint8Array>;
+    };
+    await mkdir(`${project}/assets/models`, { recursive: true });
+    await writeFile(`${project}/assets/${model}`, await faceVrm({ blink }));
+    await relayCall(editRpc, "world.apply", { ops: [face("face-a"), face("face-b")] });
+    // Hooks cannot poll with expect; the subtrees spawn in a later Edit Step.
+    while ((await blinkMorph("face-b").catch(() => undefined)) === undefined) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  });
+
+  afterAll(async () => {
+    await relayCall(editRpc, "world.apply", {
+      ops: [
+        { op: "despawn", entity: "face-a" },
+        { op: "despawn", entity: "face-b" },
+      ],
+    }).catch(() => undefined);
+    await rm(`${project}/assets/${model}`, { force: true });
+  });
+
+  test("an Expression slid to 1 in Edit Mode sets the Morph weight it binds in that instance alone, which the saved Scene leaves out and Undo never holds; selecting another instance puts it back", async () => {
+    await ui.select("face-a");
+    // An edit of the Editor's own before the preview, for Undo to take back.
+    const before = await worldHash();
+    await ui.enter(ui.inspected("icicle.Transform").getByLabel("translation[2]"), "-0.5");
+    await expect.poll(worldHash).not.toBe(before);
+    const edited = await worldHash();
+    const unsaved = await ui.unsaved();
+
+    const blink = page
+      .getByRole("group", { name: enUS.inspector.expressions, exact: true })
+      .getByRole("slider", { name: "blink", exact: true });
+    await blink.focus();
+    await page.keyboard.press("End");
+    await expect.poll(() => blinkMorph("face-a")).toBe(1);
+    expect(await blinkMorph("face-b")).toBe(0);
+    expect(await blink.getAttribute("aria-valuetext")).toBe("100%");
+
+    expect(await worldHash()).toBe(edited);
+    expect(await ui.unsaved()).toBe(unsaved);
+    const { scene } = (await relayCall(editRpc, "scene.save")) as { scene: object };
+    const saved = JSON.stringify(scene);
+    expect(saved).toContain("face-a");
+    expect(saved).not.toContain("icicle.MorphWeights");
+    expect(saved).not.toContain("icicle.vrm.ExpressionPreview");
+    expect(saved).not.toMatch(/"weights":\[[^\]]*1/);
+
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(before);
+    expect(await blinkMorph("face-a")).toBe(1);
+    await ui.command("Redo").click();
+    await expect.poll(worldHash).toBe(edited);
+
+    await ui.select("face-b");
+    await expect.poll(() => blinkMorph("face-a")).toBe(0);
+  });
+});
+
 // Last: it reloads the page.
 test("after its renderer crashes, the window reloads and the Editor recovers the World it had", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {

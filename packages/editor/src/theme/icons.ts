@@ -23,6 +23,7 @@ export { default as Crosshair } from "@lucide/solid/icons/crosshair";
 export { default as Ellipsis } from "@lucide/solid/icons/ellipsis";
 export { default as Eye } from "@lucide/solid/icons/eye";
 export { default as EyeOff } from "@lucide/solid/icons/eye-off";
+export { default as FaceSlightlySmiling } from "@lucide/solid/icons/face-slightly-smiling";
 export { default as File } from "@lucide/solid/icons/file";
 export { default as Folder } from "@lucide/solid/icons/folder";
 export { default as Gamepad2 } from "@lucide/solid/icons/gamepad-2";
