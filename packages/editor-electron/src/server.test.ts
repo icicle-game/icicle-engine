@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
-import { optimizeDeps, resolveConfig } from "vite";
-import { expect, test } from "vitest";
+import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
+import { expect, onTestFinished, test } from "vitest";
 import { editorPage, serveProject } from "./server.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
@@ -68,8 +68,34 @@ test("a cold dev server pre-bundles the Editor page's dependencies, though the p
       "serve",
     );
     const { optimized } = await optimizeDeps(config, true);
-    expect(Object.keys(optimized)).toEqual(expect.arrayContaining(["preact", "@preact/signals"]));
+    expect(Object.keys(optimized)).toEqual(expect.arrayContaining(["solid-js", "@solidjs/web"]));
   } finally {
     await rm(cacheDir, { recursive: true, force: true });
   }
+});
+
+/** A dev server on the test Project with `plugins` after `icicle()`, closed when the test ends. */
+async function serve(plugins: (Plugin | Plugin[])[]) {
+  const server = await createServer({
+    root: project,
+    configFile: false,
+    logLevel: "silent",
+    plugins: [icicle(), ...plugins],
+    server: { middlewareMode: true },
+  });
+  onTestFinished(() => server.close());
+  return server;
+}
+
+test("the Editor page's compiler leaves the Game module's code as it is", async () => {
+  const game = `/@fs${normalizePath(project)}/src/game-project.ts`;
+  const without = await (await serve([])).transformRequest(game);
+  const withEditor = await (await serve([editorPage()])).transformRequest(game);
+  expect(withEditor?.code).toBe(without?.code);
+});
+
+test("the Project's own pages are served with nothing of the Editor's added", async () => {
+  const html = await readFile(join(project, "host.html"), "utf8");
+  const server = await serve([editorPage()]);
+  expect(await server.transformIndexHtml("/host.html", html)).not.toContain("solid");
 });

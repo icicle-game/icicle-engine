@@ -1,5 +1,5 @@
 import type { EntityRef } from "@icicle-engine/core/protocol-client";
-import { effect } from "@preact/signals";
+import { createEffect, onCleanup } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import {
   cameraFromView,
@@ -37,6 +37,7 @@ const turn = 0.01;
  * middle button pans it, the wheel zooms it and F focuses it on the Selection.
  * The window is sized to the canvas. On a new build of the App, set it up again with the editor
  * camera it returns, to send that camera and the rest of the render-side state to the new App.
+ * Call it under a reactive owner: what it watches stops with that owner.
  */
 export function controlViewport(
   session: Session,
@@ -133,20 +134,27 @@ export function controlViewport(
   };
 
   if (camera) sendCamera();
-  effect(() => {
-    const s = inspect.selected();
-    client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
+  const error = (e: unknown) => report(e as Error);
+  createEffect(inspect.selected, {
+    effect: (s) => {
+      client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
+    },
+    error,
   });
-  effect(() => {
-    void inspect.components();
-    void axes();
-    drawGizmo();
-  });
+  createEffect(
+    () => {
+      inspect.components();
+      axes();
+    },
+    { effect: drawGizmo, error },
+  );
   let resizing: ReturnType<typeof setTimeout> | undefined;
-  new ResizeObserver(() => {
+  const resizes = new ResizeObserver(() => {
     clearTimeout(resizing);
     resizing = setTimeout(() => resize().catch(report), 100);
-  }).observe(canvas);
+  });
+  resizes.observe(canvas);
+  onCleanup(() => resizes.disconnect());
   async function resize(): Promise<void> {
     const [width, height] = [canvas.clientWidth, canvas.clientHeight].map((v) =>
       Math.round(v * devicePixelRatio),

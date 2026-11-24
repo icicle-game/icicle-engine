@@ -1,6 +1,6 @@
 import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
-import type { JSX } from "preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import type { JSX } from "@solidjs/web";
+import { type Accessor, createEffect, createMemo, For, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { assetPathType } from "./asset-browser.ts";
 import { dragNumber } from "./drag-number.ts";
@@ -12,17 +12,22 @@ import type { PosePreview } from "./pose-preview.ts";
 const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
   sceneId ?? entity;
 
-export function TreePanel({ session }: { session: Session }): JSX.Element {
-  const { undo, tree, inspect, report } = session;
-  const entities = tree.entities();
-  const children = new Map<number | undefined, TreeEntity[]>();
-  for (const e of entities.values()) {
-    const parent = e.parent !== undefined && entities.has(e.parent) ? e.parent : undefined;
-    const siblings = children.get(parent) ?? [];
-    siblings.push(e);
-    children.set(parent, siblings);
-  }
-  const selected = inspect.selected();
+/** A row of a list, kept for as long as its Entity is. */
+const byEntity = (e: TreeEntity) => e.entity;
+
+export function TreePanel(props: { session: Session }): JSX.Element {
+  const { undo, tree, inspect, report } = props.session;
+  const children = createMemo(() => {
+    const entities = tree.entities();
+    const children = new Map<number | undefined, TreeEntity[]>();
+    for (const e of entities.values()) {
+      const parent = e.parent !== undefined && entities.has(e.parent) ? e.parent : undefined;
+      const siblings = children.get(parent) ?? [];
+      siblings.push(e);
+      children.set(parent, siblings);
+    }
+    return children;
+  });
 
   const spawn = async () => {
     const sceneId = tree.freshSceneId("icicle.Transform");
@@ -45,24 +50,32 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
   const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    const child = entities.get(Number(event.dataTransfer?.getData("text/plain")));
-    if (child && child !== parent) reparent(child, parent).catch(report);
+    const child = tree.entities().get(Number(event.dataTransfer?.getData("text/plain")));
+    if (child && child.entity !== parent?.entity) reparent(child, parent).catch(report);
   };
 
-  const node = (e: TreeEntity) => (
-    <li key={e.entity} data-entity={e.entity}>
+  const node = (e: Accessor<TreeEntity>) => (
+    <li data-entity={e().entity}>
       <button
         type="button"
-        draggable
-        aria-current={e.entity === selected?.entity}
-        onClick={() => inspect.select(e.entity).catch(report)}
-        onDragStart={(event) => event.dataTransfer?.setData("text/plain", String(e.entity))}
+        draggable="true"
+        aria-current={e().entity === inspect.selected()?.entity ? "true" : "false"}
+        onClick={() => inspect.select(e().entity).catch(report)}
+        onDragStart={(event) => event.dataTransfer?.setData("text/plain", String(e().entity))}
         onDragOver={(event) => event.preventDefault()}
-        onDrop={dropOn(e)}
+        onDrop={(event) => dropOn(e())(event)}
       >
-        {entityName(e)}
+        {entityName(e())}
       </button>
-      {children.has(e.entity) && <ul>{children.get(e.entity)?.map(node)}</ul>}
+      <Show when={children().get(e().entity)}>
+        {(kids) => (
+          <ul>
+            <For each={kids()} keyed={byEntity}>
+              {node}
+            </For>
+          </ul>
+        )}
+      </Show>
     </li>
   );
 
@@ -76,131 +89,171 @@ export function TreePanel({ session }: { session: Session }): JSX.Element {
         <button
           type="button"
           aria-label="Despawn Entity"
-          disabled={selected === undefined}
-          onClick={() =>
-            selected && undo.apply([{ op: "despawn", entity: ref(selected) }]).catch(report)
-          }
+          disabled={inspect.selected() === undefined}
+          onClick={() => {
+            const selected = inspect.selected();
+            if (selected) undo.apply([{ op: "despawn", entity: ref(selected) }]).catch(report);
+          }}
         >
           −
         </button>
       </header>
       {/* Dropping outside every row detaches the Entity from its parent. */}
       <ul class="roots" onDragOver={(event) => event.preventDefault()} onDrop={dropOn()}>
-        {children.get(undefined)?.map(node)}
+        <For each={children().get(undefined)} keyed={byEntity}>
+          {node}
+        </For>
       </ul>
     </>
   );
 }
 
-export function InspectorPanel({ session }: { session: Session }): JSX.Element {
-  const { undo, tree, inspect, schemas, preview, report } = session;
-  const entities = tree.entities();
-  const selected = inspect.selected();
-  const values = inspect.components();
-  const addable = Object.entries(schemas).filter(
-    ([name, s]) => !(name in values) && !meta(s).derived && !meta(s).object,
-  );
-  const instance = values["icicle.SceneInstance"] as { scene?: string | null } | undefined;
-  const selectedInstance = instance ? selected?.entity : undefined;
-  const scene = instance?.scene ?? undefined;
-  useLayoutEffect(() => {
-    preview?.target(selectedInstance, scene).catch(report);
-  }, [preview, selectedInstance, scene, report]);
-  if (!selected) return <h2>Inspector</h2>;
-  const entity = ref(selected);
+export function InspectorPanel(props: { session: Session }): JSX.Element {
+  const { undo, tree, inspect, schemas, preview, report } = props.session;
+  const values = inspect.components;
+  const instance = () => values()["icicle.SceneInstance"] as { scene?: string | null } | undefined;
+  // Each its own memo, so the Pose Preview is retargeted only when one of them changes.
+  const selectedInstance = createMemo(() => (instance() ? inspect.selected()?.entity : undefined));
+  const scene = createMemo(() => instance()?.scene ?? undefined);
+  createEffect(() => [selectedInstance(), scene()] as const, {
+    effect: ([entity, scene]) => {
+      preview?.target(entity, scene).catch(report);
+    },
+    error: (e) => report(e as Error),
+  });
+  const entity = () => {
+    const selected = inspect.selected();
+    return selected && ref(selected);
+  };
   return (
-    <>
-      <h2>
-        Inspector · <span data-selection>{entityName(selected)}</span>
-      </h2>
-      {Object.entries(values).map(([name, value]) => {
-        const schema = schemas[name] ?? {};
-        const fields = (schema.properties ?? {}) as Record<string, JsonValue>;
-        const mutate = (field: string, v: JsonValue, gesture?: object) =>
-          undo
-            .apply([{ op: "mutate", entity, components: { [name]: { [field]: v } } }], gesture)
-            .catch(report);
-        return (
-          <fieldset key={name} data-component={name} disabled={meta(schema).derived}>
-            <legend>
-              {name}
-              <button
-                type="button"
-                aria-label={`Remove ${name}`}
-                onClick={() =>
-                  undo.apply([{ op: "remove", entity, components: [name] }]).catch(report)
-                }
-              >
-                ×
-              </button>
-            </legend>
-            {meta(schema).object ? (
-              <code>{JSON.stringify(value)}</code>
-            ) : (
-              Object.entries(fields).map(([field, s]) => (
-                <div key={field} class="field">
-                  <span>{field}</span>
-                  <Field
-                    label={field}
-                    entities={entities}
-                    editor={fieldEditor(s)}
-                    value={(value as JsonObject)[field] ?? null}
-                    // Only what changed, so an edit not yet read back is not written over.
-                    commit={(v, gesture) =>
-                      mutate(field, fieldPatch((value as JsonObject)[field] ?? null, v), gesture)
-                    }
-                  />
-                </div>
-              ))
-            )}
-          </fieldset>
-        );
-      })}
-      {preview && instance && <PosePreviewPanel preview={preview} report={report} />}
-      <select
-        aria-label="Add Component"
-        value=""
-        onChange={(event) => {
-          const name = event.currentTarget.value;
-          // Omitted fields take their schema default.
-          undo.apply([{ op: "insert", entity, components: { [name]: {} } }]).catch(report);
-        }}
-      >
-        <option value="">Add Component…</option>
-        {addable.map(([name]) => (
-          <option key={name}>{name}</option>
-        ))}
-      </select>
-      <datalist id={SCENE_IDS}>
-        {[...entities.values()].flatMap(({ sceneId }) =>
-          sceneId === undefined ? [] : <option key={sceneId} value={sceneId} />,
-        )}
-      </datalist>
-    </>
+    <Show when={inspect.selected()} fallback={<h2>Inspector</h2>}>
+      {(selected) => (
+        <>
+          <h2>
+            Inspector · <span data-selection>{entityName(selected())}</span>
+          </h2>
+          <For each={Object.keys(values())}>
+            {(name) => {
+              const schema = schemas[name] ?? {};
+              const fields = Object.entries((schema.properties ?? {}) as Record<string, JsonValue>);
+              const value = () => (values()[name] ?? {}) as JsonObject;
+              const mutate = (field: string, v: JsonValue, gesture?: object) =>
+                undo
+                  .apply(
+                    [
+                      {
+                        op: "mutate",
+                        entity: entity() as EntityRef,
+                        components: { [name]: { [field]: v } },
+                      },
+                    ],
+                    gesture,
+                  )
+                  .catch(report);
+              return (
+                <fieldset data-component={name} disabled={meta(schema).derived}>
+                  <legend>
+                    {name}
+                    <button
+                      type="button"
+                      aria-label={`Remove ${name}`}
+                      onClick={() =>
+                        undo
+                          .apply([
+                            { op: "remove", entity: entity() as EntityRef, components: [name] },
+                          ])
+                          .catch(report)
+                      }
+                    >
+                      ×
+                    </button>
+                  </legend>
+                  {meta(schema).object ? (
+                    <code>{JSON.stringify(value())}</code>
+                  ) : (
+                    fields.map(([field, s]) => (
+                      <div class="field">
+                        <span>{field}</span>
+                        <Field
+                          label={field}
+                          entities={tree.entities()}
+                          editor={fieldEditor(s)}
+                          value={value()[field] ?? null}
+                          // Only what changed, so an edit not yet read back is not written over.
+                          commit={(v, gesture) =>
+                            mutate(field, fieldPatch(value()[field] ?? null, v), gesture)
+                          }
+                        />
+                      </div>
+                    ))
+                  )}
+                </fieldset>
+              );
+            }}
+          </For>
+          <Show when={preview && instance()}>
+            <PosePreviewPanel preview={preview as PosePreview} report={report} />
+          </Show>
+          <select
+            aria-label="Add Component"
+            value=""
+            onChange={(event) => {
+              const name = event.currentTarget.value;
+              event.currentTarget.value = "";
+              // Omitted fields take their schema default.
+              undo
+                .apply([
+                  { op: "insert", entity: entity() as EntityRef, components: { [name]: {} } },
+                ])
+                .catch(report);
+            }}
+          >
+            <option value="">Add Component…</option>
+            <For
+              each={Object.entries(schemas).filter(
+                ([name, s]) => !(name in values()) && !meta(s).derived && !meta(s).object,
+              )}
+            >
+              {([name]) => <option>{name}</option>}
+            </For>
+          </select>
+          <datalist id={SCENE_IDS}>
+            <For
+              each={[...tree.entities().values()].flatMap(({ sceneId }) =>
+                sceneId === undefined ? [] : [sceneId],
+              )}
+            >
+              {(sceneId) => <option value={sceneId} />}
+            </For>
+          </datalist>
+        </>
+      )}
+    </Show>
   );
 }
 
 /** The selected Scene Instance's Animation Clips and timeline in seconds. */
-function PosePreviewPanel({
-  preview,
-  report,
-}: {
+function PosePreviewPanel(props: {
   preview: PosePreview;
   report: (error: Error) => void;
 }): JSX.Element {
-  const clips = preview.clips();
-  const clip = preview.clip();
-  const duration = preview.duration();
-  const time = preview.time();
-  const sliderTime = preview.sliderTime() ?? 0;
-  const slider = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => {
-    const input = slider.current;
-    // Keep the native input's precision when the App confirms the same f32 sample.
-    if (input && Math.fround(input.valueAsNumber) !== Math.fround(sliderTime)) {
-      input.valueAsNumber = sliderTime;
-    }
-  }, [sliderTime, duration]);
+  const { preview, report } = props;
+  const sliderTime = createMemo(() => preview.sliderTime() ?? 0);
+  const duration = createMemo(preview.duration);
+  // Read with the options, so a Clip picked before they arrive shows once they do. A memo, so the
+  // select is set only when this changes, not over the user's pick on every update of the preview.
+  const picked = createMemo(() => {
+    const clip = preview.clip() ?? "";
+    return preview.clips().includes(clip) ? clip : "";
+  });
+  let slider!: HTMLInputElement;
+  createEffect(() => [sliderTime(), duration()] as const, {
+    effect: ([time]) => {
+      // Keep the native input's precision when the App confirms the same f32 sample.
+      if (Math.fround(slider.valueAsNumber) !== Math.fround(time)) slider.valueAsNumber = time;
+    },
+    error: (e) => report(e as Error),
+  });
   return (
     <fieldset data-pose-preview>
       <legend>
@@ -218,18 +271,18 @@ function PosePreviewPanel({
         <span>clip</span>
         <select
           aria-label="Animation Clip"
-          disabled={!preview.supported() || clips.length === 0}
-          value={clip ?? ""}
+          disabled={!preview.supported() || preview.clips().length === 0}
+          value={picked()}
           onChange={({ currentTarget: { value } }) =>
             (value === "" ? preview.clear() : preview.pick(value)).catch(report)
           }
         >
-          <option value="">{clips.length > 0 ? "Pick a Clip…" : "No Animation Clips"}</option>
-          {clips.map((c) => (
-            <option key={c} value={c}>
-              {c.slice(c.indexOf("#") + 1)}
-            </option>
-          ))}
+          <option value="">
+            {preview.clips().length > 0 ? "Pick a Clip…" : "No Animation Clips"}
+          </option>
+          <For each={preview.clips()}>
+            {(c) => <option value={c}>{c.slice(c.indexOf("#") + 1)}</option>}
+          </For>
         </select>
       </div>
       <div class="field">
@@ -238,21 +291,23 @@ function PosePreviewPanel({
           type="range"
           aria-label="Animation time"
           min={0}
-          max={duration ?? 0}
+          max={duration() ?? 0}
           step="any"
           ref={slider}
           defaultValue="0"
-          disabled={!preview.ready() || duration === undefined}
-          aria-valuetext={time === undefined ? undefined : `${time.toFixed(2)} seconds`}
+          disabled={!preview.ready() || duration() === undefined}
+          aria-valuetext={
+            preview.time() === undefined ? undefined : `${preview.time()?.toFixed(2)} seconds`
+          }
           onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
         />
       </div>
-      {time !== undefined && duration !== undefined && (
+      <Show when={preview.time() !== undefined && duration() !== undefined}>
         <output aria-live="off">
-          {time.toFixed(2)} s / {duration.toFixed(2)} s
+          {preview.time()?.toFixed(2)} s / {duration()?.toFixed(2)} s
         </output>
-      )}
-      {preview.status() && <p role="status">{preview.status()}</p>}
+      </Show>
+      <Show when={preview.status()}>{(status) => <p role="status">{status()}</p>}</Show>
     </fieldset>
   );
 }
@@ -263,133 +318,155 @@ const SCENE_IDS = "scene-ids";
 const meta = (schema: JsonObject) =>
   (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
 
+/** `children` made afresh for each new `by`, as an element whose key changes is in a VDOM. */
+function Keyed(props: { by: unknown; children: JSX.Element }): JSX.Element {
+  return <For each={[props.by]}>{() => props.children}</For>;
+}
+
 /**
  * One field's input, as its JSON Schema asks; `commit` writes the new value. Text inputs are
- * uncontrolled, so a redraw for another field keeps what is typed but not yet committed; a new
- * value of their own remounts them.
+ * uncontrolled, so an update for another field keeps what is typed but not yet committed; a new
+ * value of their own makes them afresh.
  */
-export function Field({
-  label,
-  entities,
-  editor,
-  value,
-  commit,
-}: {
+export function Field(props: {
   label: string;
   entities: ReadonlyMap<number, TreeEntity>;
+  /** Fixed for the life of the field. */
   editor: FieldEditor;
   value: JsonValue;
   /** Writes of one drag pass the same gesture. */
   commit: (value: JsonValue, gesture?: object) => void;
 }): JSX.Element {
+  const editor = props.editor;
+  // Bound controls are set only when their value changes, not over the user's input whenever the
+  // Component is read again.
+  const value = createMemo(() => props.value);
   switch (editor.kind) {
     case "number":
       return (
-        <input
-          type="number"
-          step={editor.integer ? 1 : "any"}
-          aria-label={label}
-          key={String(value)}
-          defaultValue={String(value)}
-          onChange={(event) => commit(Number(event.currentTarget.value))}
-          onPointerDown={dragNumber(value as number, editor.integer ? 1 : 0.1, commit)}
-        />
+        <Keyed by={props.value}>
+          <input
+            type="number"
+            step={editor.integer ? 1 : "any"}
+            aria-label={props.label}
+            defaultValue={String(props.value)}
+            onChange={(event) => props.commit(Number(event.currentTarget.value))}
+            onPointerDown={(down) =>
+              dragNumber(props.value as number, editor.integer ? 1 : 0.1, props.commit)(down)
+            }
+          />
+        </Keyed>
       );
     case "boolean":
       return (
         <input
           type="checkbox"
-          aria-label={label}
-          checked={value as boolean}
-          onChange={(event) => commit(event.currentTarget.checked)}
+          aria-label={props.label}
+          checked={value() as boolean}
+          onChange={(event) => props.commit(event.currentTarget.checked)}
         />
       );
     case "enum":
       return (
         <select
-          aria-label={label}
-          value={value as string}
-          onChange={(event) => commit(event.currentTarget.value)}
+          aria-label={props.label}
+          value={(value() as string | null) ?? ""}
+          onChange={(event) => props.commit(event.currentTarget.value)}
         >
           {/* An optional setting left unset. */}
-          {value === null && <option value="" />}
+          <Show when={props.value === null}>
+            <option value="" />
+          </Show>
           {editor.options.map((option) => (
-            <option key={option}>{option}</option>
+            <option>{option}</option>
           ))}
         </select>
       );
     case "string":
       return (
-        <input
-          type="text"
-          aria-label={label}
-          // Counts UTF-16 units, not bytes: the engine rejects a value too long in UTF-8.
-          maxLength={editor.maxBytes}
-          key={String(value)}
-          defaultValue={(value as string | null) ?? ""}
-          onChange={({ currentTarget: { value: text } }) =>
-            commit(text === "" && editor.nullable ? null : text)
-          }
-        />
+        <Keyed by={props.value}>
+          <input
+            type="text"
+            aria-label={props.label}
+            // Counts UTF-16 units, not bytes: the engine rejects a value too long in UTF-8.
+            maxlength={editor.maxBytes}
+            defaultValue={(props.value as string | null) ?? ""}
+            onChange={({ currentTarget: { value: text } }) =>
+              props.commit(text === "" && editor.nullable ? null : text)
+            }
+          />
+        </Keyed>
       );
     case "asset":
       // Typed as a reference string, or dropped from the asset browser as an Asset Path.
       return (
-        <input
-          type="text"
-          aria-label={label}
-          placeholder={`${editor.assetKind}:…`}
-          key={String(value)}
-          defaultValue={(value as string | null) ?? ""}
-          onChange={({ currentTarget: { value: text } }) => commit(text === "" ? null : text)}
-          onDragOver={(event) => {
-            if (event.dataTransfer?.types.includes(assetPathType)) event.preventDefault();
-          }}
-          onDrop={(event) => {
-            const path = event.dataTransfer?.getData(assetPathType);
-            if (!path) return;
-            event.preventDefault();
-            commit(`${editor.assetKind}:${path}`);
-          }}
-        />
+        <Keyed by={props.value}>
+          <input
+            type="text"
+            aria-label={props.label}
+            placeholder={`${editor.assetKind}:…`}
+            defaultValue={(props.value as string | null) ?? ""}
+            onChange={({ currentTarget: { value: text } }) =>
+              props.commit(text === "" ? null : text)
+            }
+            onDragOver={(event) => {
+              if (event.dataTransfer?.types.includes(assetPathType)) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              const path = event.dataTransfer?.getData(assetPathType);
+              if (!path) return;
+              event.preventDefault();
+              props.commit(`${editor.assetKind}:${path}`);
+            }}
+          />
+        </Keyed>
       );
     case "array": {
-      const items = value as readonly JsonValue[];
-      const item = (item: JsonValue, i: number) => (
+      const items = () => props.value as readonly JsonValue[];
+      const item = (item: Accessor<JsonValue>, i: number) => (
         <Field
-          key={i}
-          label={`${label}[${i}]`}
-          entities={entities}
+          label={`${props.label}[${i}]`}
+          entities={props.entities}
           editor={editor.items}
-          value={item}
+          value={item()}
           commit={(v, gesture) =>
-            commit(
-              items.map((old, j) => (j === i ? v : old)),
+            props.commit(
+              items().map((old, j) => (j === i ? v : old)),
               gesture,
             )
           }
         />
       );
-      if (editor.length !== undefined) return <span class="items">{items.map(item)}</span>;
+      if (editor.length !== undefined) {
+        return (
+          <span class="items">
+            <For each={items()} keyed={false}>
+              {item}
+            </For>
+          </span>
+        );
+      }
       // Any length: each item can be removed, and one appended.
       return (
         <div>
-          {items.map((value, i) => (
-            <div key={i} class="items">
-              {item(value, i)}
-              <button
-                type="button"
-                aria-label={`Remove ${label}[${i}]`}
-                onClick={() => commit(items.filter((_, j) => j !== i))}
-              >
-                ×
-              </button>
-            </div>
-          ))}
+          <For each={items()} keyed={false}>
+            {(value, i) => (
+              <div class="items">
+                {item(value, i)}
+                <button
+                  type="button"
+                  aria-label={`Remove ${props.label}[${i}]`}
+                  onClick={() => props.commit(items().filter((_, j) => j !== i))}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+          </For>
           <button
             type="button"
-            aria-label={`Append to ${label}`}
-            onClick={() => commit([...items, blank(editor.items)])}
+            aria-label={`Append to ${props.label}`}
+            onClick={() => props.commit([...items(), blank(editor.items)])}
           >
             +
           </button>
@@ -397,50 +474,55 @@ export function Field({
       );
     }
     case "object": {
-      const object = (value ?? {}) as JsonObject;
+      const object = () => (props.value ?? {}) as JsonObject;
       return (
         <div>
           {Object.entries(editor.fields).map(([key, field]) => {
-            const name = label === "" ? key : `${label}.${key}`;
+            const name = () => (props.label === "" ? key : `${props.label}.${key}`);
             /** Commits the object with `key` set to `v`, or left out when `v` is undefined. */
             const set = (v: JsonValue | undefined, gesture?: object) => {
-              const { [key]: _, ...rest } = object;
-              commit(v === undefined ? rest : { ...object, [key]: v }, gesture);
+              const { [key]: _, ...rest } = object();
+              props.commit(v === undefined ? rest : { ...object(), [key]: v }, gesture);
             };
-            const input = key in object && (
+            const input = () => (
               <Field
-                label={name}
-                entities={entities}
+                label={name()}
+                entities={props.entities}
                 editor={field}
-                value={object[key] as JsonValue}
+                value={object()[key] as JsonValue}
                 commit={set}
               />
             );
             return (
-              <div key={key} class="field">
+              <div class="field">
                 <span>{key}</span>
-                {!input ? (
-                  <button
-                    type="button"
-                    aria-label={`Add ${name}`}
-                    onClick={() => set(blank(field))}
-                  >
-                    +
-                  </button>
-                ) : editor.optional.includes(key) ? (
-                  <div class="items">
-                    {input}
+                <Show
+                  when={key in object()}
+                  fallback={
                     <button
                       type="button"
-                      aria-label={`Remove ${name}`}
-                      onClick={() => set(undefined)}
+                      aria-label={`Add ${name()}`}
+                      onClick={() => set(blank(field))}
                     >
-                      ×
+                      +
                     </button>
-                  </div>
-                ) : (
-                  input
-                )}
+                  }
+                >
+                  {editor.optional.includes(key) ? (
+                    <div class="items">
+                      {input()}
+                      <button
+                        type="button"
+                        aria-label={`Remove ${name()}`}
+                        onClick={() => set(undefined)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ) : (
+                    input()
+                  )}
+                </Show>
               </div>
             );
           })}
@@ -449,20 +531,23 @@ export function Field({
     }
     case "entity": {
       // An Entity without a Scene Id shows as its name, a placeholder; empty means no Entity.
-      const target = entities.get(value as number);
+      const target = () => props.entities.get(props.value as number);
       return (
-        <input
-          type="text"
-          aria-label={label}
-          list={SCENE_IDS}
-          key={`${value}:${target?.sceneId}`}
-          defaultValue={target?.sceneId ?? ""}
-          placeholder={target ? entityName(target) : ""}
-          onChange={({ currentTarget: { value: text } }) => commit(text === "" ? null : text)}
-        />
+        <Keyed by={`${props.value}:${target()?.sceneId}`}>
+          <input
+            type="text"
+            aria-label={props.label}
+            list={SCENE_IDS}
+            defaultValue={target()?.sceneId ?? ""}
+            placeholder={target() ? entityName(target() as TreeEntity) : ""}
+            onChange={({ currentTarget: { value: text } }) =>
+              props.commit(text === "" ? null : text)
+            }
+          />
+        </Keyed>
       );
     }
     case "json":
-      return <code>{JSON.stringify(value)}</code>;
+      return <code>{JSON.stringify(props.value)}</code>;
   }
 }
