@@ -23,6 +23,7 @@ const packages = readdirSync(packagesDir)
 const subpaths = [
   { name: "@icicle-engine/core/protocol-client", cwd: resolve(packagesDir, "core") },
   { name: "@icicle-engine/editor/messages", cwd: resolve(packagesDir, "editor") },
+  { name: "@icicle-engine/editor/messages/zh-CN", cwd: resolve(packagesDir, "editor") },
 ];
 
 // Headless runs and Task Pool workers import engine code with no loader but Node's type stripping.

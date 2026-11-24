@@ -55,6 +55,21 @@ test("matchLocale takes the first tag shipped, or else the first whose language 
   expect(matchLocale([])).toBe("en-US");
 });
 
+test("matchLocale matches Chinese by script: Simplified tags to zh-CN, Traditional ones skipped", () => {
+  for (const tag of ["zh", "zh-SG", "zh-Hans", "zh-CN"]) expect(matchLocale([tag])).toBe("zh-CN");
+  for (const tag of ["zh-TW", "zh-HK", "zh-Hant"]) expect(matchLocale([tag])).toBe("en-US");
+  expect(matchLocale(["zh-TW", "zh-CN"])).toBe("zh-CN");
+  expect(matchLocale(["not a tag", "zh"])).toBe("zh-CN");
+  expect(matchLocale(["en-GB"])).toBe("en-US");
+});
+
+test("in zh-CN messages, units and plurals are Chinese", async () => {
+  await setLocale("zh-CN");
+  expect(m().tree.title).toBe("实体");
+  expect(fmt().unit(3.5, "millisecond")).toBe("3.5毫秒");
+  expect(m().console.counts({ errors: 2, warnings: 1 })).toBe("2 个错误、1 个警告。显示控制台");
+});
+
 test("the pseudo locale is matched only by its exact tag", () => {
   expect(matchLocale(["en-xa"])).toBe("en-XA");
   expect(matchLocale(["en-XB"])).toBe("en-US");
