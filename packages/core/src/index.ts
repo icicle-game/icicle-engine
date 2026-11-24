@@ -45,6 +45,7 @@ export {
   cascadeRelease,
   unreferencedAssets,
 } from "./asset-referrers.ts";
+export { rewriteStrings } from "./asset-refs.ts";
 export { changeFeed } from "./change-feed.ts";
 export type { Commands } from "./commands.ts";
 export {

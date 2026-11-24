@@ -21,7 +21,7 @@ import {
 /** A 2 m square in the XY plane facing +Z, one Cluster of two triangles, in a red PBR Material. */
 const square: BakedMesh = {
   bounds: new Float32Array([-1, -1, 0, 1, 1, 0]),
-  sections: [{ material: "icicle.material:red.material.json", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:red.imaterial", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -38,7 +38,7 @@ const game: Plugin = definePlugin({
   build(app) {
     const files = {
       "square.mesh": encodeBakedMesh(square),
-      "red.material.json": JSON.stringify({
+      "red.imaterial": JSON.stringify({
         shadingModel: "icicle.pbr@1",
         params: { baseColorFactor: [0.8, 0.1, 0.1, 1] },
       }),

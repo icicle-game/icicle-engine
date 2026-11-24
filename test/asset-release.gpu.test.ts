@@ -27,7 +27,7 @@ import {
 import { expect, test } from "vitest";
 import { square } from "../packages/render/src/test/forward-plus-scene.ts";
 
-const orange = "icicle.material:orange.material.json";
+const orange = "icicle.material:orange.imaterial";
 const section = { material: orange, firstCluster: 0, clusterCount: 1 };
 /** A 2 m square, and the triangle of its first three corners: small enough for the square's ranges. */
 const quad: BakedMesh = { ...square, sections: [section] };
@@ -57,12 +57,12 @@ const files: Record<string, Uint8Array> = {
     height: 1,
     levels: [new Uint8Array([255, 0, 0, 255])],
   }),
-  "red.material.json": json({
+  "red.imaterial": json({
     shadingModel: "icicle.unlit@1",
     params: { baseColorTexture: "icicle.texture:red.tex" },
   }),
-  "white.material.json": json({ shadingModel: "icicle.unlit@1" }),
-  "orange.material.json": json({
+  "white.imaterial": json({ shadingModel: "icicle.unlit@1" }),
+  "orange.imaterial": json({
     shadingModel: "icicle.unlit@1",
     params: { baseColorFactor: [1, 0.4, 0, 1] },
   }),
@@ -173,8 +173,8 @@ test("a Texture released while a Material and a Sprite still sample it samples a
   // The quad on the left samples the red texture; the one on the right, its white twin, none.
   const quad = (material: string, transform: typeof left) =>
     world.spawn([MeshRenderer, { mesh, material: assets.load(material) }], [Transform, transform]);
-  quad("icicle.material:red.material.json", left);
-  quad("icicle.material:white.material.json", right);
+  quad("icicle.material:red.imaterial", left);
+  quad("icicle.material:white.imaterial", right);
   world.spawn(...camera2d({ order: 1, clear: "none" }));
   // At the 2D Camera's 100 pixels per meter, the textured Sprite covers pixel (48, 10), the white one (48, 54).
   const sprite = (texture: number, y: number) =>

@@ -5,7 +5,7 @@ const manifest = {
   format: "icicle.project@1" as const,
   game: "src/game.ts",
   assets: "assets",
-  startScene: "assets/scenes/main.scene.json",
+  startScene: "assets/scenes/main.iscene",
   settings: { pixelsPerUnit: 100 },
 };
 
@@ -20,7 +20,7 @@ test.each([
   [{ ...manifest, game: undefined }, "game"],
   [{ ...manifest, assets: 3 }, "assets"],
   [{ ...manifest, game: "/abs/game.ts" }, "game"],
-  [{ ...manifest, startScene: "../outside.scene.json" }, "startScene"],
+  [{ ...manifest, startScene: "../outside.iscene" }, "startScene"],
   [{ ...manifest, extra: true }, "extra"],
 ])("an invalid Project Manifest fails with icicle.invalid_input at the bad field", (json, path) => {
   expect(() => parseProjectManifest(json)).toThrow(
@@ -35,7 +35,7 @@ test("a Project Manifest is written as canonical TOML and read back from it", ()
       'format = "icicle.project@1"',
       'game = "src/game.ts"',
       'assets = "assets"',
-      'startScene = "assets/scenes/main.scene.json"',
+      'startScene = "assets/scenes/main.iscene"',
       "",
       "[settings]",
       "pixelsPerUnit = 100",

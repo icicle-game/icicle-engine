@@ -17,11 +17,11 @@ import type { Material } from "../materials/material.ts";
 import { MeshRendererPlugin } from "./mesh-renderer.ts";
 
 const Look = resource("acme.Look", 1, { material: asset("icicle.material") });
-const skin = "icicle.material:skin.material.json";
+const skin = "icicle.material:skin.imaterial";
 
 async function started() {
   const files = {
-    "skin.material.json": JSON.stringify({
+    "skin.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0.8, 0.6, 1], baseColorTexture: "icicle.texture:skin.png" },
       renderState: { doubleSided: true },

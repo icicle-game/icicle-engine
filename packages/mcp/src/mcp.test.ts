@@ -442,7 +442,7 @@ test("--read-only fails a call that reaches the App it keeps to just after a reb
 });
 
 test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {
-  const scene = join(project, "probe.scene.json");
+  const scene = join(project, "probe.iscene");
   const mcp = await connect("2026-07-28", "--mode", "edit", "--seed", "9", "--scene", scene);
   const call = (method: string, params: object = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });

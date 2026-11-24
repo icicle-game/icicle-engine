@@ -37,12 +37,12 @@ async function appWith(files: Record<string, string | Uint8Array>) {
 
 test("a Material asset is read by its Shading Model's Material Schema and loads its textures with it", async () => {
   const app = await appWith({
-    "rusty.material.json": JSON.stringify({
+    "rusty.imaterial": JSON.stringify({
       shadingModel: "acme.flat@1",
       params: { color: [1, 0.5, 0], albedo: "icicle.texture:./rust.png" },
     }),
   });
-  const rusty = app.assets.load("icicle.material:rusty.material.json");
+  const rusty = app.assets.load("icicle.material:rusty.imaterial");
   await app.assets.settled();
   app.step(0);
 
@@ -61,12 +61,12 @@ test("a Material asset is read by its Shading Model's Material Schema and loads 
 
 test("a Material asset that breaks its Material Schema fails with the path of each bad field", async () => {
   const app = await appWith({
-    "bad.material.json": JSON.stringify({
+    "bad.imaterial": JSON.stringify({
       shadingModel: "acme.flat@1",
       params: { color: [1, 0, 2], shine: 1 },
     }),
   });
-  const bad = app.assets.load("icicle.material:bad.material.json");
+  const bad = app.assets.load("icicle.material:bad.imaterial");
   await app.assets.settled();
   app.step(0);
 
@@ -78,15 +78,13 @@ test("a Material asset that breaks its Material Schema fails with the path of ea
 
 test("a Material refers to the textures it loads, and a Mesh to its Sections' default Materials", async () => {
   const app = await appWith({
-    "rusty.material.json": JSON.stringify({
+    "rusty.imaterial": JSON.stringify({
       shadingModel: "acme.flat@1",
       params: { color: [1, 0.5, 0], albedo: "icicle.texture:rust.png" },
     }),
     "crate.mesh": encodeBakedMesh({
       bounds: new Float32Array([0, 0, 0, 1, 1, 0]),
-      sections: [
-        { material: "icicle.material:rusty.material.json", firstCluster: 0, clusterCount: 1 },
-      ],
+      sections: [{ material: "icicle.material:rusty.imaterial", firstCluster: 0, clusterCount: 1 }],
       clusters: new Uint32Array([0, 0, 3, 1]),
       clusterBounds: new Float32Array([0.5, 0.5, 0, 0.8, 0, 0, 1, 0.5]),
       clusterVertices: new Uint32Array([0, 1, 2]),
@@ -101,9 +99,9 @@ test("a Material refers to the textures it loads, and a Mesh to its Sections' de
   app.step(0);
 
   expect(assetReferrers(app.world, app.assets.load("icicle.texture:rust.png"))).toEqual([
-    { asset: "icicle.material:rusty.material.json" },
+    { asset: "icicle.material:rusty.imaterial" },
   ]);
-  const rusty = app.assets.load("icicle.material:rusty.material.json");
+  const rusty = app.assets.load("icicle.material:rusty.imaterial");
   expect(assetReferrers(app.world, rusty)).toEqual([{ asset: "icicle.mesh:crate.mesh" }]);
 });
 

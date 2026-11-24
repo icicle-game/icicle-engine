@@ -80,7 +80,7 @@ test("a shot without its Golden Image fails the run with exit code 1", async () 
 });
 
 test("run loads the Scene and Run Script, saves the end Scene, and checks --expect-hash", async () => {
-  const scene = join(dir, "main.scene.json");
+  const scene = join(dir, "main.iscene");
   const script = join(dir, "checks.run.json");
   const save = join(dir, "end.iscene");
   await writeFile(
@@ -390,12 +390,12 @@ async function project() {
     components: { "game.Counter": 1 },
     entities: [{ id: "a", components: { "game.Counter": { n: 5 } } }],
   };
-  await writeFile(join(dir, "assets", "scenes", "main.scene.json"), JSON.stringify(scene));
+  await writeFile(join(dir, "assets", "scenes", "main.iscene"), JSON.stringify(scene));
   const manifest = {
     format: "icicle.project@1",
     game: "src/game.ts",
     assets: "assets",
-    startScene: "assets/scenes/main.scene.json",
+    startScene: "assets/scenes/main.iscene",
   } as const;
   await writeFile(join(dir, "project.iproject"), projectText(manifest));
   return manifest;
@@ -407,19 +407,14 @@ test("run of a Project directory runs its Game with its asset root and start Sce
   const listed = {
     frame: 0,
     call: "asset.list",
-    expect: { paths: ["a.txt", "scenes/main.scene.json"] },
+    expect: { paths: ["a.txt", "scenes/main.iscene"] },
   };
   await writeFile(script, JSON.stringify({ format: "icicle.run@1", steps: [listed] }));
   const byProject = await icicle("run", dir, "--frames", "2", "--script", script);
   expect(byProject.code).toBe(0);
   const explicit = await icicle(
     ...["run", join(dir, "src", "game.ts"), "--frames", "2", "--script", script],
-    ...[
-      "--assets",
-      join(dir, "assets"),
-      "--scene",
-      join(dir, "assets", "scenes", "main.scene.json"),
-    ],
+    ...["--assets", join(dir, "assets"), "--scene", join(dir, "assets", "scenes", "main.iscene")],
   );
   expect(JSON.parse(byProject.stdout).worldHash).toBe(JSON.parse(explicit.stdout).worldHash);
   expect(JSON.parse(byProject.stdout)).toMatchObject({ expects: [{ ok: true }] });
@@ -430,7 +425,7 @@ test("serve of a Project directory answers host.project with its Project Manifes
   const url = await served(dir);
   const { stdout } = await icicle("rpc", "--url", url, "host.project");
   expect(JSON.parse(stdout)).toEqual(manifest);
-  const path = ".icicle/editor/play.scene.json";
+  const path = ".icicle/editor/play.iscene";
   await icicle("rpc", "--url", url, "scene.save", JSON.stringify({ path }));
   expect(parseToml(await readFile(join(dir, path), "utf8"))).toMatchObject({
     entities: [{ id: "a" }],
@@ -504,7 +499,7 @@ test("migrate turns icicle.json into project.iproject, lists Game code that ment
       'format = "icicle.project@1"',
       'game = "src/game.ts"',
       'assets = "assets"',
-      'startScene = "assets/scenes/main.scene.json"',
+      'startScene = "assets/scenes/main.iscene"',
       "",
       "[settings.import]",
       "scale = 2",
@@ -529,6 +524,155 @@ test.each([
   expect(stderr).toContain("icicle.json");
   expect(await readFile(join(dir, "icicle.json"), "utf8")).toBe(text);
   await expect(stat(join(dir, "project.iproject"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+/**
+ * Makes `dir` a Project with the JSON file names: a start Scene that refers to a Material and to an
+ * imported file's Scene, that Material, and a Game whose Registry has the Material Asset Kind.
+ */
+async function jsonNamedProject() {
+  const src = (pkg: string) =>
+    JSON.stringify(new URL(`../../${pkg}/src/index.ts`, import.meta.url).href);
+  await mkdir(join(dir, "src"));
+  await writeFile(
+    join(dir, "src", "game.ts"),
+    [
+      `import { array, asset, ComponentKind, component, definePlugin } from ${src("core")};`,
+      `import { RenderAssetsPlugin } from ${src("render")};`,
+      'const Look = component("game.Look", 1, { material: asset("icicle.material"), scene: asset("icicle.scene"), layers: array(asset("icicle.material"), 2) });',
+      'export default definePlugin({ name: "game", requires: [RenderAssetsPlugin], build: (app) => void app.add(ComponentKind, Look) });',
+      "",
+    ].join("\n"),
+  );
+  await mkdir(join(dir, "assets", "scenes"), { recursive: true });
+  await mkdir(join(dir, "assets", "materials"));
+  const scene = {
+    format: "icicle.scene@1",
+    components: { "game.Look": 1 },
+    entities: [
+      {
+        id: "a",
+        components: {
+          "game.Look": {
+            material: "icicle.material:materials/m.material.json",
+            scene: "icicle.scene:models/m.glb#scene",
+            layers: [null, "icicle.material:materials/m.material.json"],
+          },
+        },
+      },
+    ],
+  };
+  await writeFile(join(dir, "assets", "scenes", "a.scene.json"), JSON.stringify(scene));
+  const material = { shadingModel: "icicle.unlit@1", params: { baseColorFactor: [1, 0.5, 0, 1] } };
+  await writeFile(join(dir, "assets", "materials", "m.material.json"), JSON.stringify(material));
+  const manifest = {
+    format: "icicle.project@1",
+    game: "src/game.ts",
+    assets: "assets",
+    startScene: "assets/scenes/a.scene.json",
+  } as const;
+  await writeFile(join(dir, "project.iproject"), projectText(manifest));
+  return scene;
+}
+
+test("migrate turns Scene and Material files into canonical .iscene and .imaterial ones and renames the references to them", async () => {
+  await jsonNamedProject();
+  const { code, stdout } = await icicle("migrate", dir);
+  expect(code).toBe(0);
+  expect(stdout).toBe(
+    [
+      "project.iproject → project.iproject",
+      "assets/materials/m.material.json → assets/materials/m.imaterial",
+      "assets/scenes/a.scene.json → assets/scenes/a.iscene",
+      "",
+    ].join("\n"),
+  );
+  expect(await readFile(join(dir, "assets", "scenes", "a.iscene"), "utf8")).toBe(
+    [
+      'format = "icicle.scene@1"',
+      "",
+      "[components]",
+      '"game.Look" = 1',
+      "",
+      "[[entities]]",
+      'id = "a"',
+      "",
+      '[entities.components."game.Look"]',
+      'material = "icicle.material:materials/m.imaterial"',
+      'scene = "icicle.scene:models/m.glb#scene"',
+      'layers = ["", "icicle.material:materials/m.imaterial"]',
+      "",
+    ].join("\n"),
+  );
+  expect(await readFile(join(dir, "assets", "materials", "m.imaterial"), "utf8")).toBe(
+    [
+      'shadingModel = "icicle.unlit@1"',
+      "",
+      "[params]",
+      "baseColorFactor = [1.0, 0.5, 0.0, 1.0]",
+      "",
+    ].join("\n"),
+  );
+  expect(parseToml(await readFile(join(dir, "project.iproject"), "utf8")).startScene).toBe(
+    "assets/scenes/a.iscene",
+  );
+  for (const old of ["assets/scenes/a.scene.json", "assets/materials/m.material.json"]) {
+    await expect(stat(join(dir, old))).rejects.toMatchObject({ code: "ENOENT" });
+  }
+  expect((await icicle("migrate", dir)).stdout).toBe("Nothing to migrate.\n");
+});
+
+test("a migrated start Scene runs to the World Hash of its JSON with the references renamed", async () => {
+  const scene = await jsonNamedProject();
+  // Outside what migrate converts: the old Scene as JSON, its Material reference already renamed.
+  const renamed = join(dir, ".icicle", "renamed.json");
+  await mkdir(join(dir, ".icicle"));
+  await writeFile(renamed, JSON.stringify(scene).replaceAll(".material.json", ".imaterial"));
+  const before = await icicle("run", dir, "--frames", "2", "--scene", renamed);
+  expect((await icicle("migrate", dir)).code).toBe(0);
+  const after = await icicle("run", dir, "--frames", "2");
+  expect(JSON.parse(after.stdout).worldHash).toBe(JSON.parse(before.stdout).worldHash);
+});
+
+test("migrate exits 1 and keeps the old file when the new one does not read back as it", async () => {
+  await jsonNamedProject();
+  // A TOML date-time, which the Scene's JSON data model cannot hold.
+  const old = [
+    'format = "icicle.scene@1"',
+    "[[entities]]",
+    'id = "a"',
+    '[entities.components."game.Look"]',
+    "when = 1979-05-27T07:32:00Z",
+    "",
+  ].join("\n");
+  await writeFile(join(dir, "assets", "scenes", "a.scene.json"), old);
+  const { code, stderr } = await icicle("migrate", dir);
+  expect(code).toBe(1);
+  expect(stderr).toContain(
+    "assets/scenes/a.iscene does not read back as assets/scenes/a.scene.json",
+  );
+  expect(await readFile(join(dir, "assets", "scenes", "a.scene.json"), "utf8")).toBe(old);
+  await expect(stat(join(dir, "assets", "scenes", "a.iscene"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
+test("migrate lists Game code that mentions a Scene or Material file by its old name", async () => {
+  await jsonNamedProject();
+  await writeFile(join(dir, "src", "levels.ts"), 'export const first = "scenes/a.scene.json";\n');
+  const { stdout } = await icicle("migrate", dir);
+  expect(stdout).toContain(
+    'mentions:\n  src/levels.ts:1: export const first = "scenes/a.scene.json";\n',
+  );
+});
+
+test("a Scene file left with its old name still loads when named explicitly", async () => {
+  await jsonNamedProject();
+  const { code, stdout } = await icicle(
+    ...["run", dir, "--frames", "0", "--scene", join(dir, "assets", "scenes", "a.scene.json")],
+  );
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toMatchObject({ ok: true, errors: [] });
 });
 
 test("migrate of a directory with no Project Manifest exits 1", async () => {
