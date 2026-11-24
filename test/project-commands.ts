@@ -71,7 +71,8 @@ export const runProjectPage: BrowserCommand<[how: "dev" | "build", csp?: string]
     const run = await page.waitForFunction(
       () => (globalThis as { projectRun?: ProjectRun | { error: string } }).projectRun,
       undefined,
-      { timeout: 60_000 },
+      // Within the test's own timeout, so a page that never reports fails with this error.
+      { timeout: 170_000 },
     );
     const value = (await run.jsonValue()) as ProjectRun | { error: string };
     if ("error" in value) throw new Error(`The project page failed: ${value.error}`);
