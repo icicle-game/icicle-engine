@@ -50,6 +50,8 @@ export const commands: Messages["commands"] = {
   runTogglePause: (p) => (p.paused ? "继续" : "暂停"),
   runStep: "单步",
   assetsRefresh: "刷新资产",
+  assetPlace: "放入场景",
+  assetApplyToSelection: "应用到所选实体",
   consoleClear: "清空控制台",
   consoleClearOnPlay: "运行时清空控制台",
   helpToggleDevTools: "切换开发者工具",

@@ -12,6 +12,8 @@ import {
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { type AssetBrowser, assetPathType, type Folder, folderTree } from "./asset-browser.ts";
+import { droppedAsset, fileAsset } from "./asset-drop.ts";
+import { type DroppedAsset, dragged } from "./drag.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
@@ -108,14 +110,21 @@ const filesIn = (folder: Folder): string[] => [
 
 const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
+/** Starts a drag of the Asset Path `path`, which drops `asset`; it ends with the drag. */
+const dragFrom = (event: DragEvent, path: string, asset: Promise<DroppedAsset | undefined>) => {
+  event.dataTransfer?.setData(assetPathType, path);
+  dragged.set({ kind: "asset", path, asset });
+};
+const dragEnd = () => dragged.set(undefined);
+
 /** Panels at least this wide show the details beside the files, narrower ones under them. */
 const BESIDE = 560;
 
 /** The Project's source files, and the import of the selected one with its Import Settings. */
 export function AssetsPanel(props: {
-  session: Pick<Session, "assets" | "subscribe" | "report">;
+  session: Pick<Session, "client" | "assets" | "subscribe" | "report">;
 }): JSX.Element {
-  const { assets: browser, subscribe, report } = props.session;
+  const { client, assets: browser, subscribe, report } = props.session;
   const view = viewOf(browser);
   // Only the rows in view draw Thumbnails, so a large Project keeps few Assets resident.
   const rows = new IntersectionObserver((entries) => {
@@ -185,7 +194,16 @@ export function AssetsPanel(props: {
           title={row.path}
           aria-current={row.path === browser.selected() ? "true" : "false"}
           onClick={() => browser.select(row.path).catch(report)}
-          onDragStart={(event) => event.dataTransfer?.setData(assetPathType, row.path)}
+          onDragStart={(event) => {
+            const file = client.call("asset.file", { path: row.path });
+            // A file that cannot be read drops nothing.
+            dragFrom(
+              event,
+              row.path,
+              file.then(fileAsset, () => undefined),
+            );
+          }}
+          onDragEnd={dragEnd}
         >
           <Show
             when={browser.thumbnails().get(row.path)}
@@ -374,7 +392,14 @@ function Details(props: {
                   draggable="true"
                   translate="no"
                   title={asset().path}
-                  onDragStart={(event) => event.dataTransfer?.setData(assetPathType, asset().path)}
+                  onDragStart={(event) =>
+                    dragFrom(
+                      event,
+                      asset().path,
+                      Promise.resolve(droppedAsset(asset().kind, asset().path)),
+                    )
+                  }
+                  onDragEnd={dragEnd}
                 >
                   {asset().path.includes("#")
                     ? asset().path.slice(asset().path.indexOf("#"))
