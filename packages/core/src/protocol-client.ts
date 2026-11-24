@@ -276,6 +276,8 @@ export interface InspectionMethods {
       subAssets?: string[] | undefined;
       /** What the import lost or approximated. */
       warnings?: string[] | undefined;
+      /** Whether its data came from the Import Cache instead of an import. */
+      cached?: true | undefined;
       /** What its Asset Kind shows of a ready Asset's data, such as an Animation Clip's duration and Channels. */
       details?: JsonValue | undefined;
     };
