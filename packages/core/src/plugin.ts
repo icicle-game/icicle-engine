@@ -90,7 +90,7 @@ export interface PluginContext {
   readonly registry: Registry;
   readonly world: World;
   readonly host: Host;
-  /** Calls `listener` after every Step that completes from now on. */
+  /** Calls `listener` after every Step or Redraw that completes from now on. */
   onStep(listener: () => void): void;
 }
 
