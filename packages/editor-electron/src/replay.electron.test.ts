@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { LoggedCall } from "@icicle-engine/editor";
+import { enUS } from "@icicle-engine/editor/messages";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -143,7 +144,7 @@ async function editorSession(): Promise<void> {
   // A 2 m Sprite 2 m right of the origin, with an image dragged from the asset browser.
   await ui.select("Transform-1");
   await ui.enter(ui.inspected("icicle.Transform").getByLabel("translation[0]"), "2");
-  await page.getByLabel("Add Component").selectOption("icicle.Sprite");
+  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("icicle.Sprite");
   await expect.poll(() => ui.inspected("icicle.Sprite").count()).toBe(1);
   // Both items of one array field, the second written before the first is read back.
   await enterAtOnce("icicle.Sprite", { "size[0]": "2", "size[1]": "2" });
@@ -179,7 +180,7 @@ async function editorSession(): Promise<void> {
 
   // A Component added, edited, removed, and the removal undone, redone and undone.
   await ui.select("Transform-2");
-  await page.getByLabel("Add Component").selectOption("fixture.Spin");
+  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("fixture.Spin");
   await expect.poll(() => ui.inspected("fixture.Spin").count()).toBe(1);
   const spin = ui.inspected("fixture.Spin");
   await ui.enter(spin.getByLabel("speed"), "2.5");
@@ -189,7 +190,10 @@ async function editorSession(): Promise<void> {
   await expect
     .poll(async () => (await componentsOf("Transform-2"))["fixture.Spin"])
     .toEqual(edited);
-  await spin.getByRole("button", { name: "Remove fixture.Spin" }).click();
+  await ui.componentMenu(
+    "fixture.Spin",
+    enUS.inspector.removeComponent({ component: "fixture.Spin" }),
+  );
   const spinOf = async () => (await componentsOf("Transform-2"))["fixture.Spin"];
   await expect.poll(spinOf).toBeUndefined();
   await ui.command("Undo").click();

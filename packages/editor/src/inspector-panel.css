@@ -1,0 +1,99 @@
+/* The inspector's own width decides how its vector rows lay out. */
+.icicle-inspector {
+  container-type: inline-size;
+  padding-bottom: var(--space-16);
+}
+
+.icicle-inspector .icicle-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0 calc(-1 * var(--space-8));
+  padding: 0 0 var(--space-4);
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.icicle-inspector .icicle-section > legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--size-header);
+  margin-bottom: var(--space-4);
+  padding: 0 var(--space-4);
+  background: var(--bg-header);
+}
+.icicle-inspector .icicle-section > :not(legend) {
+  margin-inline: var(--space-8);
+}
+.icicle-section-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+  text-align: start;
+  outline-offset: -2px;
+}
+.icicle-section-toggle > svg {
+  flex: none;
+  width: var(--size-icon-sm);
+  height: var(--size-icon-sm);
+  color: var(--text-secondary);
+}
+.icicle-section-toggle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Under the button that opens it, ending where the button ends. */
+.icicle-menu {
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block, flip-inline;
+  inset: auto;
+  min-width: 160px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-4) 0;
+  border: 1px solid var(--border-overlay);
+  border-radius: var(--radius-overlay);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-overlay);
+  color: var(--text-primary);
+}
+.icicle-menu > [role="menuitem"] {
+  display: block;
+  width: 100%;
+  height: var(--size-control);
+  padding: 0 var(--space-8);
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+  white-space: nowrap;
+}
+.icicle-menu > [role="menuitem"]:is(:hover, :focus-visible) {
+  background: var(--selection-bg-focused);
+  outline: none;
+}
+
+.icicle-inspector .icicle-add-component {
+  width: 100%;
+  margin-top: var(--space-8);
+}
+
+/* Too narrow for a vector's numbers beside its name: they go under it, never cut short. */
+@container (max-width: 400px) {
+  .icicle-inspector .icicle-property:has(> .icicle-property-field > .icicle-vector) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+}

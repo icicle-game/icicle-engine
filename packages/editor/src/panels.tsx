@@ -1,13 +1,12 @@
 import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createEffect, createMemo, For, Show } from "solid-js";
+import { type Accessor, createMemo, createUniqueId, For, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { assetPathType } from "./asset-browser.ts";
+import { dragNumber } from "./drag-number.ts";
 import { entityName, type TreeEntity } from "./entity-tree.ts";
-import { blank, type FieldEditor, fieldEditor, fieldPatch } from "./field-editor.ts";
-import type { Messages } from "./i18n/en-US/index.ts";
+import { blank, type FieldEditor } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
-import type { PosePreview, PoseStatus } from "./pose-preview.ts";
 import { Minus, Plus, X } from "./theme/icons.ts";
 import { IconButton } from "./ui/button.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
@@ -116,248 +115,8 @@ export function TreePanel(props: { session: Session }): JSX.Element {
   );
 }
 
-export function InspectorPanel(props: { session: Session }): JSX.Element {
-  const { undo, tree, inspect, schemas, preview, report } = props.session;
-  const values = inspect.components;
-  const instance = () => values()["icicle.SceneInstance"] as { scene?: string | null } | undefined;
-  // Each its own memo, so the Pose Preview is retargeted only when one of them changes.
-  const selectedInstance = createMemo(() => (instance() ? inspect.selected()?.entity : undefined));
-  const scene = createMemo(() => instance()?.scene ?? undefined);
-  createEffect(() => [selectedInstance(), scene()] as const, {
-    effect: ([entity, scene]) => {
-      preview?.target(entity, scene).catch(report);
-    },
-    error: (e) => report(e as Error),
-  });
-  const entity = () => {
-    const selected = inspect.selected();
-    return selected && ref(selected);
-  };
-  return (
-    <Show when={inspect.selected()} fallback={<h2>{m().inspector.title}</h2>}>
-      {(selected) => (
-        <>
-          <h2>
-            <span>{m().inspector.title}</span> ·{" "}
-            <span data-selection translate="no">
-              {entityName(selected())}
-            </span>
-          </h2>
-          <For each={Object.keys(values())}>
-            {(name) => {
-              const schema = schemas[name] ?? {};
-              const fields = Object.entries((schema.properties ?? {}) as Record<string, JsonValue>);
-              const value = () => (values()[name] ?? {}) as JsonObject;
-              const mutate = (field: string, v: JsonValue, gesture?: object) =>
-                undo
-                  .apply(
-                    [
-                      {
-                        op: "mutate",
-                        entity: entity() as EntityRef,
-                        components: { [name]: { [field]: v } },
-                      },
-                    ],
-                    gesture,
-                  )
-                  .catch(report);
-              return (
-                <fieldset data-component={name} disabled={meta(schema).derived}>
-                  <legend>
-                    <span class="grow" translate="no">
-                      {name}
-                    </span>
-                    <IconButton
-                      label={m().inspector.removeComponent({ component: name })}
-                      onClick={() =>
-                        undo
-                          .apply([
-                            { op: "remove", entity: entity() as EntityRef, components: [name] },
-                          ])
-                          .catch(report)
-                      }
-                    >
-                      <X />
-                    </IconButton>
-                  </legend>
-                  {meta(schema).object ? (
-                    <code translate="no">{JSON.stringify(value())}</code>
-                  ) : (
-                    fields.map(([field, s]) => (
-                      <PropertyRow label={field} translate="no">
-                        <Field
-                          path={field}
-                          entities={tree.entities()}
-                          editor={fieldEditor(s)}
-                          value={value()[field] ?? null}
-                          // Only what changed, so an edit not yet read back is not written over.
-                          commit={(v, gesture) =>
-                            mutate(field, fieldPatch(value()[field] ?? null, v), gesture)
-                          }
-                        />
-                      </PropertyRow>
-                    ))
-                  )}
-                </fieldset>
-              );
-            }}
-          </For>
-          <Show when={preview && instance()}>
-            <PosePreviewPanel preview={preview as PosePreview} report={report} />
-          </Show>
-          <select
-            class="icicle-select"
-            aria-label={m().inspector.addComponentLabel}
-            value=""
-            onChange={(event) => {
-              const name = event.currentTarget.value;
-              event.currentTarget.value = "";
-              // Omitted fields take their schema default.
-              undo
-                .apply([
-                  { op: "insert", entity: entity() as EntityRef, components: { [name]: {} } },
-                ])
-                .catch(report);
-            }}
-          >
-            <option value="">{m().inspector.addComponent}</option>
-            <For
-              each={Object.entries(schemas).filter(
-                ([name, s]) => !(name in values()) && !meta(s).derived && !meta(s).object,
-              )}
-            >
-              {([name]) => <option translate="no">{name}</option>}
-            </For>
-          </select>
-          <datalist id={SCENE_IDS}>
-            <For
-              each={[...tree.entities().values()].flatMap(({ sceneId }) =>
-                sceneId === undefined ? [] : [sceneId],
-              )}
-            >
-              {(sceneId) => <option value={sceneId} />}
-            </For>
-          </datalist>
-        </>
-      )}
-    </Show>
-  );
-}
-
-/** The selected Scene Instance's Animation Clips and timeline in seconds. */
-function PosePreviewPanel(props: {
-  preview: PosePreview;
-  report: (error: Error) => void;
-}): JSX.Element {
-  const { preview, report } = props;
-  const sliderTime = createMemo(() => preview.sliderTime() ?? 0);
-  const duration = createMemo(preview.duration);
-  // Read with the options, so a Clip picked before they arrive shows once they do. A memo, so the
-  // select is set only when this changes, not over the user's pick on every update of the preview.
-  const picked = createMemo(() => {
-    const clip = preview.clip() ?? "";
-    return preview.clips().includes(clip) ? clip : "";
-  });
-  let slider!: HTMLInputElement;
-  createEffect(() => [sliderTime(), duration()] as const, {
-    effect: ([time]) => {
-      // Keep the native input's precision when the App confirms the same f32 sample.
-      if (Math.fround(slider.valueAsNumber) !== Math.fround(time)) slider.valueAsNumber = time;
-    },
-    error: (e) => report(e as Error),
-  });
-  return (
-    <fieldset data-pose-preview>
-      <legend>
-        <span class="grow">{m().inspector.posePreview}</span>
-        <IconButton
-          label={m().inspector.clearPosePreview}
-          disabled={!preview.supported()}
-          onClick={() => preview.clear().catch(report)}
-        >
-          <X />
-        </IconButton>
-      </legend>
-      <PropertyRow label={m().inspector.clip}>
-        <Select
-          label={m().inspector.animationClipLabel}
-          disabled={!preview.supported() || preview.clips().length === 0}
-          value={picked()}
-          onChange={(value) => (value === "" ? preview.clear() : preview.pick(value)).catch(report)}
-        >
-          <option value="">
-            {preview.clips().length > 0 ? m().inspector.pickClip : m().inspector.noClips}
-          </option>
-          <For each={preview.clips()}>
-            {(c) => (
-              <option value={c} translate="no">
-                {c.slice(c.indexOf("#") + 1)}
-              </option>
-            )}
-          </For>
-        </Select>
-      </PropertyRow>
-      <PropertyRow label={m().inspector.time}>
-        <input
-          class="icicle-range"
-          style={{ "--fill": `${(sliderTime() / (duration() || 1)) * 100}%` }}
-          type="range"
-          aria-label={m().inspector.animationTimeLabel}
-          min={0}
-          max={duration() ?? 0}
-          step="any"
-          ref={slider}
-          defaultValue="0"
-          disabled={!preview.ready() || duration() === undefined}
-          aria-valuetext={
-            preview.time() === undefined
-              ? undefined
-              : m().inspector.timeValue({ seconds: preview.time() ?? 0 })
-          }
-          onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
-        />
-      </PropertyRow>
-      <Show when={preview.time() !== undefined && duration() !== undefined}>
-        <output aria-live="off">
-          {m().inspector.timeOfDuration({ time: preview.time() ?? 0, duration: duration() ?? 0 })}
-        </output>
-      </Show>
-      <Show when={preview.status()}>
-        {(status) => (
-          // The engine's own error is data.
-          <p role="status" translate={"error" in status() ? "no" : undefined}>
-            {poseStatusText(m(), status())}
-          </p>
-        )}
-      </Show>
-    </fieldset>
-  );
-}
-
-function poseStatusText(msg: Messages, status: PoseStatus): string {
-  switch (status.kind) {
-    case "loading":
-      return msg.inspector.poseLoading;
-    case "waitingForScene":
-      return msg.inspector.poseWaitingForScene;
-    case "unsupported":
-      return msg.inspector.poseUnsupported;
-    case "sceneUnavailable":
-      return msg.inspector.poseSceneUnavailable;
-    case "clipReleased":
-      return msg.inspector.poseClipReleased;
-    case "clipFailed":
-      return msg.inspector.poseClipFailed({ error: status.error });
-    case "failed":
-      return status.error;
-  }
-}
-
 /** The datalist of every Scene Id in the tree, which Entity fields pick from. */
-const SCENE_IDS = "scene-ids";
-
-const meta = (schema: JsonObject) =>
-  (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
+export const SCENE_IDS = "scene-ids";
 
 /** `children` made afresh for each new `by`, as an element whose key changes is in a VDOM. */
 function Keyed(props: { by: unknown; children: JSX.Element }): JSX.Element {
@@ -370,7 +129,31 @@ function Keyed(props: { by: unknown; children: JSX.Element }): JSX.Element {
  * uncontrolled, so an update for another field keeps what is typed but not yet committed; a new
  * value of their own makes them afresh.
  */
+/**
+ * What drags a number field, there by `id`, from its row's name, where a click starts editing it
+ * instead; nothing for any other field.
+ */
+export function nameDrag(
+  editor: FieldEditor,
+  id: string,
+  value: () => JsonValue,
+  commit: (value: number, gesture?: object) => void,
+): ((down: PointerEvent) => void) | undefined {
+  if (editor.kind !== "number") return undefined;
+  return (down) => {
+    const from = value();
+    // An optional number left out, or unset.
+    if (typeof from !== "number") return;
+    dragNumber(from, editor.integer ? 1 : 0.1, commit, {
+      integer: editor.integer,
+      click: () => (down.target as Element).ownerDocument.getElementById(id)?.focus(),
+    })(down);
+  };
+}
+
 export function Field(props: {
+  /** The input's id, for a number field whose row's name drags it. */
+  id?: string | undefined;
   path: string;
   entities: ReadonlyMap<number, TreeEntity>;
   /** Fixed for the life of the field. */
@@ -387,6 +170,7 @@ export function Field(props: {
     case "number":
       return (
         <NumberField
+          id={props.id}
           label={props.path}
           integer={editor.integer}
           value={props.value as number}
@@ -529,8 +313,10 @@ export function Field(props: {
               const { [key]: _, ...rest } = object();
               props.commit(v === undefined ? rest : { ...object(), [key]: v }, gesture);
             };
+            const id = createUniqueId();
             const input = () => (
               <Field
+                id={id}
                 path={name()}
                 entities={props.entities}
                 editor={field}
@@ -539,7 +325,12 @@ export function Field(props: {
               />
             );
             return (
-              <PropertyRow label={key} translate="no">
+              <PropertyRow
+                label={key}
+                for={field.kind === "number" ? id : undefined}
+                translate="no"
+                drag={nameDrag(field, id, () => object()[key] as JsonValue, set)}
+              >
                 <Show
                   when={key in object()}
                   fallback={

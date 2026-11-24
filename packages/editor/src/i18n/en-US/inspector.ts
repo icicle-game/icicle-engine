@@ -5,6 +5,8 @@ const seconds = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
 
 export const inspector = {
   title: "Inspector",
+  empty: "Select an Entity to inspect it.",
+  componentMenu: (p: { component: string }): string => `${p.component} options`,
   removeComponent: (p: { component: string }): string => `Remove ${p.component}`,
   addComponent: "Add Component…",
   addComponentLabel: "Add Component",

@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
+import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import type { ViteDevServer } from "vite";
@@ -212,12 +213,15 @@ test("Components are added and removed in the inspector", async () => {
   await ui.treeRow("barrel").click();
   // Selecting is a read away; adding before it lands would add to the Entity selected before.
   await expect.poll(ui.selection).toBe("barrel");
-  await page.getByLabel("Add Component").selectOption("fixture.Spin");
+  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("fixture.Spin");
   await expect
     .poll(async () => (await componentsOf("barrel"))["fixture.Spin"])
     .toEqual({ speed: 0, axis: [0, 0, 0], mode: "loop", label: "" });
 
-  await ui.inspected("fixture.Spin").getByRole("button", { name: "Remove fixture.Spin" }).click();
+  await ui.componentMenu(
+    "fixture.Spin",
+    enUS.inspector.removeComponent({ component: "fixture.Spin" }),
+  );
   await expect
     .poll(async () => Object.keys(await componentsOf("barrel")))
     .not.toContain("fixture.Spin");
@@ -696,7 +700,7 @@ test("a Material row in view shows its new Thumbnail once the Texture it draws r
   const file = `${project}/assets/${path}`;
   const material = `icicle.material:${path}#material/Paint`;
   const texture = `icicle.texture:${path}#texture/0`;
-  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
   onTestFinished(async () => {
     await rm(file, { force: true });
     await refresh.click();
@@ -750,7 +754,7 @@ test("the asset browser requests the Assets of the rows in view only, and releas
   const image = await readFile(`${project}/assets/sprites/crate.png`);
   await mkdir(`${project}/assets/tiles`, { recursive: true });
   await Promise.all(tiles.map((tile) => writeFile(`${project}/assets/${tile}`, image)));
-  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
   onTestFinished(async () => {
     await rm(`${project}/assets/tiles`, { recursive: true, force: true });
     await refresh.click();
@@ -973,7 +977,7 @@ test("a newly imported glTF Mesh shows its Thumbnail when its pending Material t
   const ref = `icicle.mesh:${path}#mesh/Tri`;
   const material = `icicle.material:${path}#material/default`;
   const edit = "/__icicle/rpc/edit";
-  const refresh = page.getByRole("button", { name: "Refresh Assets" });
+  const refresh = page.getByRole("button", { name: enUS.assets.refresh });
   onTestFinished(async () => {
     await relayCall(edit, "fixture.finish_thumbnail_material");
     await rm(file, { force: true });
@@ -1269,7 +1273,7 @@ describe("the Pose Preview", () => {
 
     await expect
       .poll(() => ui.clipPicker().locator("option").allTextContents())
-      .toEqual(["Pick a Clip…", "animation/Sway", "animation/Hop"]);
+      .toEqual([enUS.inspector.pickClip, "animation/Sway", "animation/Hop"]);
     expect(await ui.timeline().isDisabled()).toBe(true);
     await ui.clipPicker().selectOption(sway);
     await expect.poll(() => ui.timeline().isEnabled()).toBe(true);
@@ -1327,7 +1331,7 @@ describe("the Pose Preview", () => {
     // Another Clip of the same character.
     await ui.clipPicker().selectOption(hop);
     await expect.poll(shownTime).toMatch(/^0\.00 s \/ /);
-    await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
+    await page.getByRole("button", { name: enUS.inspector.clearPosePreview, exact: true }).click();
     await expect.poll(spine).toEqual(rest);
     await expect.poll(shot).toBe(atRest);
     expect(await ui.clipPicker().inputValue()).toBe("");
@@ -1407,7 +1411,7 @@ describe("the Pose Preview", () => {
     await ui.select("still");
     await expect
       .poll(() => ui.clipPicker().locator("option").allTextContents())
-      .toEqual(["No Animation Clips"]);
+      .toEqual([enUS.inspector.noClips]);
     expect(await ui.clipPicker().isDisabled()).toBe(true);
     const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
     await x.fill("3");
@@ -1486,7 +1490,7 @@ describe("the Pose Preview", () => {
     await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
     // The new build poses too.
     await poseSway();
-    await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
+    await page.getByRole("button", { name: enUS.inspector.clearPosePreview, exact: true }).click();
     await expect.poll(spine).toEqual(rest);
   });
 });
