@@ -210,6 +210,7 @@ test("each command id has its command, one per panel shows it, one per View Mode
       "view.showPanel.inspector",
       "view.showPanel.assets",
       "view.showPanel.console",
+      "view.showPanel.keymap",
       "view.mode.lit",
       "view.mode.unlit",
       "view.mode.lighting",
@@ -235,6 +236,21 @@ test("each command id has its command, one per panel shows it, one per View Mode
   // @ts-expect-error: menus hold command ids alone.
   const menu: Menu = { id: "file", title: () => "", items: ["scene.nothing"] };
   expect(menu.items).toHaveLength(1);
+});
+
+test("Mod+1… show the panels in order; Keyboard Shortcuts, last in the View menu, has no chord", async () => {
+  const { commands } = await setUp();
+  const view = menus.find((menu) => menu.id === "view")?.items ?? [];
+  const shows = view.filter((id) => id.startsWith("view.showPanel."));
+  expect(shows.at(-1)).toBe("view.showPanel.keymap");
+  expect(shows.map((id) => commands.chords(id as CommandId))).toEqual([
+    ["Mod+1"],
+    ["Mod+2"],
+    ["Mod+3"],
+    ["Mod+4"],
+    ["Mod+5"],
+    [],
+  ]);
 });
 
 test("the palette finds commands by every word of the query in their menu, title or id", async () => {

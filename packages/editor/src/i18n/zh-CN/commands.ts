@@ -16,6 +16,7 @@ export const commands: Messages["commands"] = {
   viewShowPanelInspector: "检查器",
   viewShowPanelAssets: "资产",
   viewShowPanelConsole: "控制台",
+  viewShowPanelKeymap: "键盘快捷键",
   viewFocusSelection: "聚焦所选",
   viewLocalAxes: "Gizmo 使用局部坐标轴",
   viewToggleHidden: (p) => (p.hidden ? "显示所选" : "隐藏所选"),

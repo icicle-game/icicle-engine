@@ -295,7 +295,8 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const showPanel = (id: PanelId): EditorCommand => ({
     id: showPanelId(id),
     title: panelShowTitles[id],
-    keys: [`Mod+${panelIds.indexOf(id) + 1}`],
+    // Keyboard Shortcuts is opened seldom: its digit is left for a panel added later.
+    keys: id === "keymap" ? [] : [`Mod+${panelIds.indexOf(id) + 1}`],
     scope: "global",
     run: () => dock.showPanel(id),
   });

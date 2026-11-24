@@ -15,6 +15,7 @@ export const commands = {
   viewShowPanelInspector: "Inspector",
   viewShowPanelAssets: "Assets",
   viewShowPanelConsole: "Console",
+  viewShowPanelKeymap: "Keyboard Shortcuts",
   viewFocusSelection: "Focus Selection",
   viewLocalAxes: "Local Gizmo Axes",
   viewToggleHidden: (p: { hidden: boolean }): string =>

@@ -89,6 +89,8 @@ export interface EditorUi {
   timeline(): Locator;
   /** The Pose Preview's time and the Clip's duration. */
   shownTime(): Locator;
+  /** The Keyboard Shortcuts panel's row of a command, by its title. */
+  keymapRow(title: string): Locator;
   /** The Dock's tab of a panel, by the title it shows. */
   tab(title: string): Locator;
   /** The titles of the tabs in the Dock group that holds the tab `title`, in order. */
@@ -228,6 +230,10 @@ export function editorUi(page: Page): EditorUi {
       await page.locator(`[aria-haspopup=menu][aria-label^="${enUS.viewport.layout}:"]`).click();
       await menuItem(split).click();
     },
+    keymapRow: (title) =>
+      page
+        .locator("[data-panel=keymap] li")
+        .filter({ has: page.getByText(title, { exact: true }) }),
     viewportCell: (i) => viewport.locator(`[data-cell="${i}"] canvas`),
     viewportCellLabel: (i) => viewport.locator(`[data-cell="${i}"] .cell-label`),
     stats: () => viewport.getByLabel(enUS.viewport.stats.title, { exact: true }),

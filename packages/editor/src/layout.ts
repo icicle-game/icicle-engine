@@ -18,6 +18,7 @@ export const panelShowTitles = {
   inspector: (msg: Messages): string => msg.commands.viewShowPanelInspector,
   assets: (msg: Messages): string => msg.commands.viewShowPanelAssets,
   console: (msg: Messages): string => msg.commands.viewShowPanelConsole,
+  keymap: (msg: Messages): string => msg.commands.viewShowPanelKeymap,
 };
 
 export type PanelId = keyof typeof panelShowTitles;
@@ -64,6 +65,7 @@ export function editorPanels(
     readonly viewportActions?: () => JSX.Element;
     readonly assetsActions?: () => JSX.Element;
     readonly consoleActions?: () => JSX.Element;
+    readonly keymapActions?: () => JSX.Element;
   },
 ): PanelDef[] {
   return [
@@ -121,6 +123,17 @@ export function editorPanels(
       minHeight: 120,
       home: { near: ["assets"], direction: "within", size: 220 },
       defaultOpen: true,
+    },
+    {
+      id: "keymap",
+      title: (msg) => msg.keymap.title,
+      view: views.keymap,
+      actions: views.keymapActions,
+      closable: true,
+      minWidth: 260,
+      minHeight: 120,
+      home: { near: ["inspector"], direction: "within" },
+      defaultOpen: false,
     },
   ];
 }

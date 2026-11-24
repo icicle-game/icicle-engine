@@ -6,6 +6,7 @@ import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { PanelId } from "./layout.ts";
+import { type State, state } from "./state.ts";
 import type { UserFiles } from "./user-files.ts";
 
 /** Where a key binding fires: anywhere, outside text entry, or with focus inside one of these panels. */
@@ -139,6 +140,56 @@ export async function readKeymap(
   const { overrides, invalid } = parseKeymap(await files.read("keymap.toml"), mac);
   if (invalid.length > 0) report(new Error(m().keymap.invalidEntries({ count: invalid.length })));
   return overrides;
+}
+
+/** The user's chords as keymap.toml has them, and changes to them, each written back to it. */
+export interface UserKeymap {
+  /** The defaults until keymap.toml is read. */
+  readonly overrides: State<KeyOverrides>;
+  /** Gives each command these chords, or with none its defaults again; shown at once. */
+  set(changes: Partial<Record<CommandId, readonly string[] | undefined>>): Promise<void>;
+  /** Gives every command its defaults again. */
+  resetAll(): Promise<void>;
+}
+
+/** The user's keymap in keymap.toml, which keeps the entries of ids no command has. */
+export function userKeymap(files: UserFiles, mac: boolean, report: (e: Error) => void): UserKeymap {
+  const overrides = state<KeyOverrides>({});
+  let edits = 0;
+  // A change made before the file is read has read it again itself.
+  void readKeymap(files, mac, report).then((read) => {
+    if (edits === 0) overrides.set(read);
+  });
+  async function edit(change: (bindings: Record<string, unknown>) => void): Promise<void> {
+    const mine = ++edits;
+    const shown: Record<string, unknown> = { ...overrides.get() };
+    change(shown);
+    overrides.set(shown as KeyOverrides);
+    let written: KeyOverrides | undefined;
+    await files.update("keymap.toml", (doc) => {
+      const bindings =
+        typeof doc.bindings === "object" && doc.bindings !== null ? doc.bindings : {};
+      change(bindings as Record<string, unknown>);
+      if (Object.keys(bindings).length > 0) doc.bindings = bindings;
+      else delete doc.bindings;
+      written = parseKeymap(doc, mac).overrides;
+    });
+    if (written && mine === edits) overrides.set(written);
+  }
+  return {
+    overrides,
+    set: (changes) =>
+      edit((bindings) => {
+        for (const [id, chords] of Object.entries(changes)) {
+          if (chords === undefined) delete bindings[id];
+          else bindings[id] = [...chords];
+        }
+      }),
+    resetAll: () =>
+      edit((bindings) => {
+        for (const id of Object.keys(bindings)) delete bindings[id];
+      }),
+  };
 }
 
 /** Whether `chord` may be bound in `scope`: a global command needs Mod, Ctrl, Alt or Meta, or a key F1–F24. */

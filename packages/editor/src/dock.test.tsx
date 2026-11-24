@@ -44,6 +44,7 @@ const views = {
   inspector: view("inspector"),
   assets: view("assets"),
   console: view("console"),
+  keymap: view("keymap"),
   viewportActions: () => <button type="button">viewport action</button>,
 };
 
@@ -263,7 +264,7 @@ test("the layout is saved once it has stayed put for half a second", async () =>
   expect(saves).toHaveLength(1);
   expect(JSON.parse(saves[0] as string)).toMatchObject({
     version: 1,
-    panels: ["viewport", "assets", "tree", "inspector", "console"],
+    panels: ["viewport", "assets", "tree", "inspector", "console", "keymap"],
   });
   expect(Object.keys(JSON.parse(saves[0] as string).dock.panels).sort()).toEqual([
     "console",

@@ -26,7 +26,8 @@ import { presetCamera } from "./editor-camera.ts";
 import { createEditorCommands, presetTitles } from "./editor-commands.ts";
 import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
-import { attachKeymap, type KeyOverrides, readKeymap } from "./keymap.ts";
+import { attachKeymap, userKeymap } from "./keymap.ts";
+import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { renderHidingOf } from "./render-hiding.ts";
@@ -239,9 +240,9 @@ export function startEditor(
   const shownStats = state<ViewportStats | undefined>(undefined);
   const paletteOpen = state(false);
   const mac = platform === "mac";
-  /** The defaults until keymap.toml is read. */
-  const keyOverrides = state<KeyOverrides>({});
-  void readKeymap(prefs, mac, report).then(keyOverrides.set);
+  const keymap = userKeymap(prefs, mac, report);
+  /** Whether Reset All of the Keyboard Shortcuts waits on the user's answer. */
+  const confirmingKeys = state(false);
   const commands = createEditorCommands({
     apps,
     // The commands that work the Dock do nothing until it is laid out.
@@ -266,7 +267,7 @@ export function startEditor(
     pickScene,
     shell: toggleDevTools && { toggleDevTools },
     mac,
-    keyOverrides,
+    keyOverrides: keymap.overrides,
     report,
   });
   const ui: CommandUi = { commands, mac };
@@ -507,6 +508,8 @@ export function startEditor(
       ),
       console: () => <ConsolePanel log={log} />,
       consoleActions: () => <ConsoleActions log={log} ui={ui} />,
+      keymap: () => <KeymapPanel ui={ui} keymap={keymap} confirming={confirmingKeys} />,
+      keymapActions: () => <KeymapActions confirming={confirmingKeys} />,
     });
     return (
       <div
