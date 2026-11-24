@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  body { margin: 0; background: #888; }
+  canvas { display: block; margin: 4px; }
+</style>
+<div id="host"></div>
+<script type="module">
+  // N canvases, each transferred to the same Worker, which draws all of them on one GPUDevice.
+  const params = new URLSearchParams(location.search);
+  const n = Number(params.get("n") ?? 2);
+  const host = document.getElementById("host");
+  const canvases = [];
+  for (let i = 0; i < n; i++) {
+    const c = document.createElement("canvas");
+    c.width = 160;
+    c.height = 90;
+    c.id = `c${i}`;
+    host.append(c);
+    canvases.push(c);
+  }
+  const worker = new Worker("worker.js", { type: "module" });
+  const offscreen = canvases.map((c) => c.transferControlToOffscreen());
+  let pending = new Map();
+  let seq = 0;
+  worker.onmessage = ({ data }) => pending.get(data.seq)?.(data);
+  globalThis.ask = (msg) =>
+    new Promise((resolve) => {
+      const s = ++seq;
+      pending.set(s, resolve);
+      worker.postMessage({ ...msg, seq: s });
+    });
+  globalThis.state = { isolated: crossOriginIsolated, canvases };
+  globalThis.ready = await new Promise((resolve) => {
+    pending.set(0, resolve);
+    worker.postMessage({ type: "init", seq: 0, canvases: offscreen, submit: params.get("submit") ?? "one" }, offscreen);
+  });
+</script>
