@@ -114,7 +114,7 @@ test("a changed Import Settings file reloads the Assets of its source file with 
   const a = app.assets.load("game.text:x.pack#mesh/a");
   await settle();
   const { cursor } = await client.call("asset.changes", {});
-  await change({ "x.pack.import.json": '{ "upper": true }' });
+  await change({ "x.pack.iimport": "upper = true\n" });
   await settle();
   expect(app.assets.get(a)).toBe("PACK");
   expect(await reloads(client, cursor)).toEqual(["reloaded game.text:x.pack#mesh/a"]);
@@ -160,7 +160,7 @@ test("asset.file_changes reads, from a cursor, the paths the Asset Sources told 
   await client.call("asset.write", { path: "lib/./y.txt", base64: btoa("why") });
   await client.call("asset.configure", { path: "lib/x.pack", patch: { upper: true } });
   expect(await client.call("asset.file_changes", { since: first.cursor })).toEqual({
-    paths: ["lib/y.txt", "lib/x.pack.import.json"],
+    paths: ["lib/y.txt", "lib/x.pack.iimport"],
     cursor: 4,
   });
 });
