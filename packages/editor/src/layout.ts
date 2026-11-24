@@ -45,7 +45,9 @@ export interface PanelDef {
  */
 export function editorPanels(
   views: Readonly<Record<PanelId, () => JSX.Element>> & {
+    readonly treeActions?: () => JSX.Element;
     readonly viewportActions?: () => JSX.Element;
+    readonly assetsActions?: () => JSX.Element;
     readonly consoleActions?: () => JSX.Element;
   },
 ): PanelDef[] {
@@ -66,6 +68,7 @@ export function editorPanels(
       id: "assets",
       title: (msg) => msg.assets.title,
       view: views.assets,
+      actions: views.assetsActions,
       closable: true,
       minWidth: 160,
       minHeight: 120,
@@ -76,6 +79,7 @@ export function editorPanels(
       id: "tree",
       title: (msg) => msg.tree.title,
       view: views.tree,
+      actions: views.treeActions,
       closable: true,
       minWidth: 160,
       minHeight: 96,

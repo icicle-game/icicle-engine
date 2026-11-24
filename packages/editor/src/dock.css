@@ -50,8 +50,11 @@
   --dv-context-menu-background-color: var(--bg-overlay);
   --dv-context-menu-color: var(--text-primary);
 }
+/* Tabs short of room shorten their titles before any goes into the overflow list. */
 .dockview-theme-icicle .dv-tab {
   position: relative;
+  flex-shrink: 1;
+  min-width: 72px;
   padding: 0 var(--space-2) 0 var(--space-12);
   transition:
     color var(--duration-fast),
@@ -113,6 +116,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A tab with no close button keeps the space after its title. */
+.icicle-tab:not(:has(.icicle-button)) {
+  padding-inline-end: var(--space-8);
 }
 /* A tab's close button shows on the active tab, a hovered one, or with keyboard focus. */
 .icicle-tab .icicle-button {

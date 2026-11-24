@@ -9,6 +9,9 @@ export const shell = {
   appNotRespondingError: (p: { appId: string }): string =>
     `The App "${p.appId}" is not responding.`,
   untitled: "untitled",
+  /** The window's title: the Edit App's Scene file, marked while it has unsaved changes. */
+  windowTitle: (p: { scene: string; unsaved: boolean }): string =>
+    `${p.scene}${p.unsaved ? " •" : ""} — icicle editor`,
   openSceneTitle: "Open Scene",
   saveSceneTitle: "Save Scene As",
   sceneFilter: "Scene",
@@ -33,6 +36,10 @@ export const shell = {
   paletteEmpty: "No matching commands",
   /** A button's tooltip: its command's title and shortcut. */
   commandHint: (p: { title: string; keys: string }): string => `${p.title} (${p.keys})`,
+  /** Why a command that works on the Edit App alone is disabled during Play. */
+  editModeOnly: "Available in Edit mode",
+  /** A disabled button's tooltip: its hint and why it is disabled. */
+  disabledHint: (p: { hint: string; reason: string }): string => `${p.hint} — ${p.reason}`,
   /** A Command Palette entry: the command's menu and title. */
   paletteItem: (p: { category: string; title: string }): string => `${p.category}: ${p.title}`,
 };

@@ -135,12 +135,15 @@ test("an editor binding does not fire in a text field, which keeps the key", () 
   expect(ran).toEqual(["edit.undo"]);
 });
 
-test("a global binding fires in a text field after the field gives up focus", () => {
+test("a global binding fires in a text field once the field has given up focus, which commits it, and taken it back", () => {
   const blurred = vi.fn();
   const ran = setUp([command("scene.save", { keys: ["Mod+S"], scope: "global", run: () => {} })]);
-  document.getElementById("name")?.addEventListener("blur", () => blurred(ran.length));
+  const name = document.getElementById("name") as HTMLElement;
+  name.focus();
+  name.addEventListener("blur", () => blurred(ran.length));
+  name.addEventListener("focus", () => blurred("back", ran.length));
   pressOn("name", "s", { ctrlKey: true });
-  expect(blurred).toHaveBeenCalledWith(0);
+  expect(blurred.mock.calls).toEqual([[0], ["back", 0]]);
   expect(ran).toEqual(["scene.save"]);
 });
 

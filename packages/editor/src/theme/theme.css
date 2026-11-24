@@ -22,6 +22,13 @@ pre,
 kbd {
   font-family: var(--font-mono);
 }
+/* Thin scrollbars in the theme's colors, without the platform's arrow buttons. */
+:root {
+  scrollbar-color: var(--border-strong) transparent;
+}
+* {
+  scrollbar-width: thin;
+}
 :focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;

@@ -7,9 +7,6 @@
   flex-direction: column;
   height: 100%;
 }
-.icicle-tree-panel > header {
-  padding: var(--space-4) var(--space-8) 0;
-}
 .icicle-tree-panel > .icicle-search {
   margin: var(--space-4) var(--space-8);
 }

@@ -23,12 +23,6 @@ function Keyed(props: { by: unknown; children: JSX.Element }): JSX.Element {
 }
 
 /**
- * One field's input, as its JSON Schema asks, labelled by its path, which is Project data;
- * `commit` writes the new value. Text inputs are
- * uncontrolled, so an update for another field keeps what is typed but not yet committed; a new
- * value of their own makes them afresh.
- */
-/**
  * What drags a number field, there by `id`, from its row's name, where a click starts editing it
  * instead; nothing for any other field.
  */
@@ -50,6 +44,11 @@ export function nameDrag(
   };
 }
 
+/**
+ * One field's input, as its JSON Schema asks, labelled by its path, which is Project data;
+ * `commit` writes the new value. Text inputs are uncontrolled, so an update for another field
+ * keeps what is typed but not yet committed; a new value of their own makes them afresh.
+ */
 export function Field(props: {
   /** The input's id, for a number field whose row's name drags it. */
   id?: string | undefined;

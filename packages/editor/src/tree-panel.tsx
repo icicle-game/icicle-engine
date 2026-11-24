@@ -1,13 +1,21 @@
 import type { EntityRef } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
 import { entityName, type TreeEntity } from "./entity-tree.ts";
 import { m } from "./i18n/i18n.ts";
-import { CommandButton, type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import { type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
 import { type State, state } from "./state.ts";
-import { Box, ChevronDown, ChevronRight, Minus, Plus } from "./theme/icons.ts";
+import { Box, ChevronDown, ChevronRight } from "./theme/icons.ts";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
 import type { UndoStack } from "./undo-stack.ts";
@@ -111,6 +119,29 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
   let scroller!: HTMLDivElement;
   onSettled(() => {
     scroller.scrollTop = view.scroll;
+  });
+  // The Selection, wherever it was made, shows: the rows above it open, its row scrolled to.
+  createEffect(() => inspect.selected()?.entity, {
+    effect: (selected) => {
+      const entities = tree.entities();
+      const closed = new Set(view.closed.get());
+      const seen = new Set<number>();
+      let up = selected === undefined ? undefined : entities.get(selected)?.parent;
+      while (up !== undefined && !seen.has(up)) {
+        seen.add(up);
+        const parent = entities.get(up);
+        if (parent) closed.delete(ref(parent));
+        up = parent?.parent;
+      }
+      if (closed.size !== view.closed.get().size) view.closed.set(closed);
+      // Once the opened rows are in the page.
+      scroller.ownerDocument.defaultView?.requestAnimationFrame(() =>
+        scroller
+          .querySelector(`[data-entity="${selected}"] > [role=treeitem]`)
+          ?.scrollIntoView({ block: "nearest" }),
+      );
+    },
+    error: (e) => report(e as Error),
   });
   const focus = (e: TreeEntity | undefined) =>
     e &&
@@ -229,15 +260,6 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
 
   return (
     <div class="icicle-tree-panel">
-      <header>
-        <h2>{m().tree.title}</h2>
-        <CommandButton ui={props.ui} id="entity.spawn">
-          <Plus />
-        </CommandButton>
-        <CommandButton ui={props.ui} id="entity.despawn">
-          <Minus />
-        </CommandButton>
-      </header>
       <SearchBox
         label={m().tree.filterLabel}
         clearLabel={m().tree.clearFilter}

@@ -168,8 +168,8 @@ function MenuList(props: {
 
 /**
  * The menu bar: File, Edit, View, Run and Help, each left out while it has no visible command.
- * ← and → move between menus, ↓, Enter or Space opens one. Running an item gives the focus back
- * to where it was before the menu bar, so a panel's command acts on that panel.
+ * ← and → move between menus, ↓, Enter or Space opens one. Running an item, or Esc on the bar,
+ * gives the focus back to where it was before the menu bar, so a panel's command acts on that panel.
  */
 export function MenuBar(props: { ui: CommandUi }): JSX.Element {
   let bar!: HTMLDivElement;
@@ -230,6 +230,7 @@ export function MenuBar(props: { ui: CommandUi }): JSX.Element {
                   if (e.key === "ArrowRight" || e.key === "ArrowLeft")
                     beside(id(), e.key === "ArrowRight" ? 1 : -1).top?.focus();
                   else if (e.key === "ArrowDown") setOpen(id());
+                  else if (e.key === "Escape") giveBack();
                   else return;
                   e.preventDefault();
                 }}
@@ -322,6 +323,12 @@ export function CommandButton(props: {
   const checked = () => command().checked?.();
   const keys = () => shortcut(props.ui, props.id);
   const title = () => command().title(m());
+  const hint = () => {
+    const shown = keys()?.shown;
+    const hint = shown ? m().shell.commandHint({ title: title(), keys: shown }) : title();
+    const reason = enabled() ? undefined : command().disabledReason?.(m());
+    return reason ? m().shell.disabledHint({ hint, reason }) : hint;
+  };
   return (
     <Show when={command().visible?.() ?? true}>
       <button
@@ -331,9 +338,7 @@ export function CommandButton(props: {
         data-icon
         data-command={props.id}
         aria-label={title()}
-        title={
-          keys() ? m().shell.commandHint({ title: title(), keys: keys()?.shown ?? "" }) : title()
-        }
+        title={hint()}
         aria-keyshortcuts={keys()?.aria}
         aria-pressed={checked() === undefined ? undefined : checked() ? "true" : "false"}
         aria-busy={command().busy?.() ? "true" : undefined}

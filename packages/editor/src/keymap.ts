@@ -132,7 +132,7 @@ function scopeMatches(scope: KeyScope, target: Element, shown: "edit" | "play"):
 /**
  * Runs the command whose chord a key press on `doc` makes: the first in the list that is visible
  * and whose scope holds the focus. A disabled one takes the key and runs nothing. A global one
- * first takes the focus from a text field, which commits it. Key presses handled already, held
+ * first commits a text field with the focus by taking the focus from it and giving it back. Key presses handled already, held
  * down or composing text go by. Returns a function that detaches it.
  */
 export function attachKeymap(
@@ -156,7 +156,11 @@ export function attachKeymap(
     if (!found) return;
     e.preventDefault();
     if (!(found.enabled?.() ?? true)) return;
-    if (found.scope === "global" && target.closest(textEntry)) (target as HTMLElement).blur();
+    if (found.scope === "global" && target.closest(textEntry)) {
+      // Leaving commits what is typed; coming back keeps the focus where the user was.
+      (target as HTMLElement).blur();
+      (target as HTMLElement).focus();
+    }
     commands.execute(found.id);
   };
   doc.addEventListener("keydown", listener);

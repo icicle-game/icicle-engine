@@ -23,7 +23,6 @@ import {
   Folder as FolderIcon,
   LayoutGrid,
   List,
-  RotateCw,
 } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { IconButton } from "./ui/button.tsx";
@@ -70,7 +69,8 @@ const css = `
 .icicle-assets-details dd > p { margin: 0; }
 .icicle-assets [data-assets] { padding: 0; }
 .icicle-assets [data-assets] li { display: flex; align-items: center; gap: var(--space-6); }
-.icicle-assets [data-assets] li > button { width: auto; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.icicle-assets [data-assets] li > button { display: block; width: auto; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.icicle-assets [data-assets] code { flex: none; word-break: normal; }
 .icicle-assets [data-assets] [data-state] { margin-inline-start: auto; color: var(--text-muted); }
 `;
 
@@ -286,9 +286,6 @@ export function AssetsPanel(props: {
             onClick={() => view.display.set("grid")}
           >
             <LayoutGrid />
-          </IconButton>
-          <IconButton label={m().assets.refresh} onClick={() => browser.load().catch(report)}>
-            <RotateCw />
           </IconButton>
         </div>
         <div

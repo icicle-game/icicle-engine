@@ -124,6 +124,21 @@ test("Enter selects the row with the focus", async () => {
   expect(row("shelf").getAttribute("aria-selected")).toBe("false");
 });
 
+test("an Entity selected elsewhere, as in the viewport, under closed rows opens them to show its row", async () => {
+  const { session } = await showTree();
+  row("box").focus();
+  key("ArrowLeft");
+  key("ArrowLeft");
+  key("ArrowLeft");
+  expect(names()).toEqual(["shelf", "barrel"]);
+  await session.inspect.select("nail");
+  await vi.waitFor(() => {
+    flush();
+    expect(names()).toEqual(["shelf", "box", "nail", "barrel"]);
+  });
+  expect(row("nail").getAttribute("aria-selected")).toBe("true");
+});
+
 test("the filter shows the Entities whose names hold it, under their parents, opened", async () => {
   await showTree();
   row("box").focus();

@@ -64,6 +64,6 @@ test("in the pseudo locale every text of the Editor comes from its messages, and
   await expect(ui.settings().count()).resolves.toBe(1);
 
   expect(await page.evaluate(() => document.documentElement.lang)).toBe("en-XA");
-  expect(await page.locator("[data-panel=tree] h2").textContent()).toMatch(/^\[.+\]$/);
+  expect(await page.getByRole("tree").getAttribute("aria-label")).toMatch(/^\[.+\]$/);
   expect(await page.locator("body").evaluate(untranslated)).toEqual([]);
 });
