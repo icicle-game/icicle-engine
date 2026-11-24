@@ -181,6 +181,7 @@ function header(listed: HostApp[]) {
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
   });
   const ui: CommandUi = { commands, mac: false };

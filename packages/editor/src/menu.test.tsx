@@ -50,6 +50,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
     ...more,
   };

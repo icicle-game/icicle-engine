@@ -52,6 +52,8 @@ export function viewportCells(doc: Document): ViewportCells {
     cell.dataset.window = cellWindow(i);
     const label = doc.createElement("span");
     label.className = "cell-label";
+    // Drawn over the scene, which is no lighter in the light theme.
+    label.dataset.onScene = "";
     cell.append(label);
     element.append(cell);
     return cell;

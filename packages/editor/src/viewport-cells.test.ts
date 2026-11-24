@@ -125,6 +125,7 @@ test("the viewport commands act on the focused cell: Focus Selection moves its c
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
     report: vi.fn(),
   });
   await commands.get("view.split.2").run();

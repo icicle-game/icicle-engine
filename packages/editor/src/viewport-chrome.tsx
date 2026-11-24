@@ -109,7 +109,7 @@ function StatsView(props: { stats: ViewportStats }): JSX.Element {
   };
   // Not a live region: it changes twice a second.
   return (
-    <dl class="icicle-viewport-stats" aria-label={m().viewport.stats.title}>
+    <dl class="icicle-viewport-stats" data-on-scene aria-label={m().viewport.stats.title}>
       <dt>{m().viewport.stats.fps}</dt>
       <dd>
         <Show when={props.stats.fps !== undefined} fallback={m().viewport.stats.unavailable}>
@@ -153,7 +153,7 @@ export function ViewportOverlay(props: {
       <Switch>
         <Match when={props.state.kind === "play" && props.state}>
           {(play) => (
-            <span role="status" class="icicle-mode-badge">
+            <span role="status" class="icicle-mode-badge" data-on-scene>
               {play().status === "paused" ? <Pause /> : <Play />}
               {play().status === "paused" ? m().viewport.paused : m().viewport.playing}
             </span>

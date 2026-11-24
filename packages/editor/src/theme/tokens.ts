@@ -73,6 +73,68 @@ export const effect = {
   "shadow.drag": "0 2px 8px rgba(0,0,0,0.4)",
 } as const;
 
+/** The light theme's colors, which pass the same contrast checks. */
+export const lightColor: Record<keyof typeof color, string> = {
+  "bg.input": "#ffffff",
+  "bg.frame": "#e6e6e6",
+  "bg.panel": "#f5f5f5",
+  "bg.header": "#ebebeb",
+  "bg.overlay": "#ffffff",
+  "control.bg": "#e3e3e3",
+  "control.bg.hover": "#d9d9d9",
+  "control.bg.active": "#cccccc",
+  "row.bg.hover": "#e8e8e8",
+  "border.subtle": "#dedede",
+  "border.control": "#c4c4c4",
+  "border.strong": "#8a8a8a",
+  "border.overlay": "#cfcfcf",
+  "slider.track": "#c4c4c4",
+  "slider.thumb": "#616161",
+  "slider.fill": "#2566c4",
+  "text.primary": "#1f1f1f",
+  "text.secondary": "#4a4a4a",
+  "text.muted": "#5e5e5e",
+  "text.disabled": "#a3a3a3",
+  "text.on-accent": "#ffffff",
+  "text.on-selection-secondary": "#2b4a73",
+  "icon.default": "#595959",
+  "icon.active": "#1f1f1f",
+  "accent.fg": "#0b5cd5",
+  "accent.bg": "#2566c4",
+  "accent.bg.hover": "#1f5bb3",
+  "accent.bg.active": "#1a4f9c",
+  "selection.bg.focused": "#c2dbff",
+  "selection.bg.unfocused": "#dcdcdc",
+  "focus.ring": "#1a66d9",
+  "tab.indicator.unfocused": "#8a8a8a",
+  "match.bg": "#fff0a8",
+  "error.fg": "#c4291f",
+  "error.bg": "#fde8e7",
+  "warning.fg": "#8a5a00",
+  "warning.bg": "#fdf3d6",
+  "success.fg": "#1e7a34",
+  "success.bg": "#e3f5e7",
+  "danger.bg": "#c0322b",
+  "danger.bg.hover": "#a82a24",
+  "axis.x": "#c62828",
+  "axis.y": "#2e7d14",
+  "axis.z": "#1565c0",
+  "axis.w": "#5e5e5e",
+  "play.fg": "#6b3fb8",
+  "play.bg": "#ece3fb",
+  "checker.a": "#808080",
+  "checker.b": "#bfbfbf",
+};
+
+/** The light theme's effects. */
+export const lightEffect: Record<keyof typeof effect, string> = {
+  scrim: "rgba(0,0,0,0.3)",
+  "dock.drop.bg": "rgba(37,102,196,0.16)",
+  "shadow.overlay": "0 4px 16px rgba(0,0,0,0.16)",
+  "shadow.floating": "0 12px 32px rgba(0,0,0,0.22)",
+  "shadow.drag": "0 2px 8px rgba(0,0,0,0.18)",
+};
+
 /** Type, a 4px spacing grid, sizes, radii and motion. */
 export const scale = {
   "font.xs": "11px",
@@ -121,14 +183,33 @@ export const scale = {
   "font.mono": `"JetBrains Mono Variable", ui-monospace, "Cascadia Mono", Menlo, "Noto Sans Mono CJK SC", "Noto Sans SC Variable", monospace`,
 } as const;
 
-/** `:root` with every token as a variable, and no motion where the OS asks for less. */
-export function themeCss(): string {
-  const vars = Object.entries({ ...color, ...effect, ...scale })
+const vars = (tokens: Record<string, string>) =>
+  Object.entries(tokens)
     .map(([name, value]) => `  --${name.replaceAll(".", "-")}: ${value};`)
     .join("\n");
+
+/**
+ * `:root` with every token as a variable: dark colors, light ones where the OS prefers light and
+ * the root has no `data-theme="dark"`, or where it has `data-theme="light"`. Elements drawn over
+ * the scene, marked `data-on-scene`, keep the dark colors. No motion where the OS asks for less.
+ */
+export function themeCss(): string {
+  const light = `${vars({ ...lightColor, ...lightEffect })}
+  color-scheme: light;`;
   return `:root {
-${vars}
+${vars(scale)}
+}
+:root, [data-on-scene] {
+${vars({ ...color, ...effect })}
   color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+${light}
+  }
+}
+:root[data-theme="light"] {
+${light}
 }
 @media (prefers-reduced-motion: reduce) {
   :root { --duration-fast: 0ms; --duration-base: 0ms; --duration-slow: 0ms; }
