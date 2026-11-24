@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseToml } from "@icicle-engine/core";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { main } from "./cli.ts";
 
@@ -81,7 +82,7 @@ test("a shot without its Golden Image fails the run with exit code 1", async () 
 test("run loads the Scene and Run Script, saves the end Scene, and checks --expect-hash", async () => {
   const scene = join(dir, "main.scene.json");
   const script = join(dir, "checks.run.json");
-  const save = join(dir, "end.scene.json");
+  const save = join(dir, "end.iscene");
   await writeFile(
     scene,
     JSON.stringify({
@@ -109,7 +110,7 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
     frames: 3,
     expects: [{ index: 0, ok: true }],
   });
-  const saved = JSON.parse(await readFile(save, "utf8"));
+  const saved = parseToml(await readFile(save, "utf8"));
   expect(saved.entities).toEqual([{ id: "a", components: { "game.Counter": { n: 8 } } }]);
 
   const again = ["run", game, "--scene", save, "--frames", "0", "--seed", "7"];
@@ -119,11 +120,11 @@ test("run loads the Scene and Run Script, saves the end Scene, and checks --expe
 
 test("an end Scene saved after Entities were spawned and despawned loads back in a new process with the run's World Hash", async () => {
   const churn = fileURLToPath(new URL("./test/game-churn.ts", import.meta.url));
-  const save = join(dir, "end.scene.json");
+  const save = join(dir, "end.iscene");
   const first = await icicle("run", churn, "--frames", "10", "--save", save);
   expect(first.code).toBe(0);
   const { worldHash } = JSON.parse(first.stdout);
-  expect(JSON.parse(await readFile(save, "utf8")).entities).toHaveLength(7);
+  expect(parseToml(await readFile(save, "utf8")).entities).toHaveLength(7);
 
   const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
   const child = spawn(process.execPath, [bin, "run", churn, "--scene", save, "--frames", "0"]);
@@ -431,7 +432,7 @@ test("serve of a Project directory answers host.project with its Project Manifes
   expect(JSON.parse(stdout)).toEqual(manifest);
   const path = ".icicle/editor/play.scene.json";
   await icicle("rpc", "--url", url, "scene.save", JSON.stringify({ path }));
-  expect(JSON.parse(await readFile(join(dir, path), "utf8"))).toMatchObject({
+  expect(parseToml(await readFile(join(dir, path), "utf8"))).toMatchObject({
     entities: [{ id: "a" }],
   });
 });

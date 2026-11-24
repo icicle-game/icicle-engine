@@ -26,7 +26,7 @@ test("numbers, integers, booleans, enums and strings each get their own editor",
 });
 
 test("an Asset field edits a reference to an Asset of the kind its pattern names", () => {
-  const texture = { type: ["string", "null"], pattern: "^icicle\\.texture:", default: null };
+  const texture = { type: ["string", "null"], pattern: "^(icicle\\.texture:|$)", default: null };
   expect(fieldEditor(texture)).toEqual({ kind: "asset", assetKind: "icicle.texture" });
 });
 
@@ -104,7 +104,7 @@ test("a new item or setting starts blank: zeros, the first option, empty, and on
   expect(blank(fieldEditor({ type: "array", items: slice }))).toEqual([]);
   expect(blank(fieldEditor({ enum: ["srgb", "linear"] }))).toBe("srgb");
   expect(blank(fieldEditor({ type: "boolean" }))).toBe(false);
-  expect(blank(fieldEditor({ type: ["string", "null"], pattern: "^icicle\\.texture:" }))).toBe(
+  expect(blank(fieldEditor({ type: ["string", "null"], pattern: "^(icicle\\.texture:|$)" }))).toBe(
     null,
   );
 });

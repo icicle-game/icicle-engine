@@ -21,6 +21,7 @@ import {
 import { closest } from "./registry.ts";
 import { isObject } from "./scene.ts";
 import { schema } from "./schema.ts";
+import { TomlValueError } from "./toml.ts";
 import { mergePatch } from "./world-methods.ts";
 
 type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
@@ -220,6 +221,19 @@ async function write(app: App, path: string, bytes: Uint8Array): Promise<void> {
 
 const jsonBytes = (value: JsonValue): Uint8Array =>
   new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
+
+/** The file's bytes for `value`: the canonical text of the Asset Kind authoring the path, else JSON. */
+function authored(app: App, path: string, value: JsonValue): Uint8Array {
+  const kind = storeOf(app).authoredKind(path);
+  if (!kind?.author) return jsonBytes(value);
+  if (!isObject(value)) throw invalid("json", `must be an object to write a "${kind.id}" file`);
+  try {
+    return kind.author(value, app.registry);
+  } catch (e) {
+    if (!(e instanceof TomlValueError)) throw e;
+    throw invalid(`json.${e.path}`, e.message.slice(e.path.length + 2));
+  }
+}
 
 /** The last asset.configure of each App's Assets, which the next one waits for. */
 const configuring = new WeakMap<AssetStore, Promise<unknown>>();
@@ -496,7 +510,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.write",
     summary:
-      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path.",
+      "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, is written as its canonical TOML, unchecked.",
     effect: "write",
     params: schema.object({
       path: schema.string(),
@@ -514,7 +528,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       }
       const bytes =
         params.base64 === undefined
-          ? jsonBytes(params.json as JsonValue)
+          ? authored(app, path, params.json as JsonValue)
           : param("base64", () =>
               Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
             );

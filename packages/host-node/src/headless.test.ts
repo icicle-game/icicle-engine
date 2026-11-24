@@ -14,6 +14,7 @@ import {
   InspectionMethodKind,
   inspectionMethod,
   logger,
+  parseToml,
   query,
   readMessages,
   type Scene,
@@ -105,15 +106,15 @@ test("runs N frames from a Scene and reports the Run Result, with the log as JSO
 });
 
 test("the saved end Scene loads back to the same World Hash", async () => {
-  const save = join(dir, "end.scene.json");
+  const save = join(dir, "end.iscene");
   const first = await run({ scene, frames: 4, save });
-  const saved = JSON.parse(await readFile(save, "utf8"));
+  const saved = parseToml(await readFile(save, "utf8")) as unknown as Scene;
   expect(saved.entities[0]).toEqual({ id: "a", components: { "game.Counter": { n: 9 } } });
   expect((await run({ scene: save, frames: 0 })).worldHash).toBe(first.worldHash);
 });
 
 test("runs saving their end Scenes to one file at once leave one of them whole, never a mix", async () => {
-  const save = join(dir, "end.scene.json");
+  const save = join(dir, "end.iscene");
   const many: Scene = {
     ...scene,
     entities: Array.from({ length: 2000 }, (_, i) => ({
@@ -124,7 +125,7 @@ test("runs saving their end Scenes to one file at once leave one of them whole, 
   for (let i = 0; i < 4; i++) {
     const runs = await Promise.all([run({ scene: many, save }), run({ scene, save })]);
     for (const r of runs) expect(r.errors).toEqual([]);
-    const saved = JSON.parse(await readFile(save, "utf8"));
+    const saved = parseToml(await readFile(save, "utf8")) as unknown as Scene;
     expect([1, 2000]).toContain(saved.entities.length);
   }
 });

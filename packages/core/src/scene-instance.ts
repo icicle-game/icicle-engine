@@ -9,8 +9,9 @@ import {
   u32,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { isObject, loadScene, type Scene } from "./scene.ts";
+import { isObject, loadScene, type Scene, sceneText } from "./scene.ts";
 import { logger, readMessages, type System, system, world } from "./system.ts";
+import { parseDocument } from "./toml.ts";
 import type { WorldData } from "./world.ts";
 
 const inlineAssets = new WeakMap<JsonObject, AssetHandle>();
@@ -20,14 +21,16 @@ export const sceneInlineAsset = (json: JsonObject): AssetHandle | undefined =>
   inlineAssets.get(json);
 
 /**
- * The Asset Kind `icicle.scene`: Scene JSON. It loads the Assets its Entities' fields refer to, so
- * they are ready with it.
+ * The Asset Kind `icicle.scene`: a Scene, as TOML or JSON text. It loads the Assets its Entities'
+ * fields refer to, so they are ready with it.
  */
 export const SceneAssetKind: AssetKind<Scene> = {
   id: "icicle.scene",
   extensions: [".iscene"],
+  author: (json, registry) =>
+    new TextEncoder().encode(sceneText(json as unknown as Scene, registry)),
   decode(bytes, ctx) {
-    const scene = JSON.parse(new TextDecoder().decode(bytes)) as Scene;
+    const scene = parseDocument(new TextDecoder().decode(bytes)) as unknown as Scene;
     const components = new Map(ctx.registry.entries(ComponentKind).map((e) => [e.id, e.value]));
     const load = (f: Field<unknown>, v: unknown): void => {
       if (f.of) {
