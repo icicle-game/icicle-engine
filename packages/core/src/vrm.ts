@@ -672,7 +672,11 @@ function expressionLayer(root: Entity, model: Vrm, weights: readonly number[]): 
   return {
     weights,
     apply(world, write) {
-      const nodes = targetsUnder(root, world.children, (e) => world.get(e, AnimationTarget)?.id);
+      const nodes = targetsUnder(
+        root,
+        (e) => world.children(e),
+        (e) => world.get(e, AnimationTarget)?.id,
+      );
       for (const [node, sum] of morphBinds(model, weights)) {
         const e = nodes.get(node);
         const value = e === undefined ? undefined : world.get(e, MorphWeights);
