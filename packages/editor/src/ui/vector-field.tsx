@@ -17,8 +17,6 @@ export function VectorField(props: {
   integer?: boolean | undefined;
   invalidText?: string | undefined;
   disabled?: boolean | undefined;
-  /** Whether each field shows its axis letter; a color's channels show none. */
-  lettered?: boolean | undefined;
 }): JSX.Element {
   return (
     <fieldset class="icicle-vector" aria-label={props.label} translate="no">
@@ -26,7 +24,7 @@ export function VectorField(props: {
         {(component, i) => (
           <NumberField
             label={componentLabel(props.label, i)}
-            axis={props.lettered === false ? undefined : axes[i]}
+            axis={axes[i]}
             value={component()}
             integer={props.integer}
             invalidText={props.invalidText}

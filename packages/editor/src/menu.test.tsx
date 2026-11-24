@@ -29,7 +29,7 @@ function setUp(more: Partial<CommandContext> = {}) {
   };
   const ctx: CommandContext = {
     apps,
-    layout: {
+    dock: {
       showPanel: vi.fn(),
       resetLayout: vi.fn(),
       toggleMaximize: vi.fn(),
@@ -123,7 +123,7 @@ test("the menu bar works by keys: → to the next menu, ↓ into it, Enter runs,
   expect(document.activeElement).toBe(item("Entities"));
   key(document.activeElement as Element, "Enter");
   expect(ran).toEqual(["view.showPanel.tree"]);
-  expect(ctx.layout.showPanel).toHaveBeenCalledWith("tree");
+  expect(ctx.dock.showPanel).toHaveBeenCalledWith("tree");
   expect(screen.queryByRole("menu")).toBeNull();
   expect(document.activeElement).toBe(before);
 });
@@ -216,7 +216,7 @@ test("a busy command's button says so", () => {
 });
 
 /** A context menu opened by `open`, which gives the focus back to `back`. */
-function contextMenu(ui: CommandUi, items: readonly string[]) {
+function contextMenu(ui: CommandUi, items: MenuAt["items"]) {
   const back = outside();
   const [at, setAt] = createSignal<MenuAt>();
   render(() => (
@@ -293,7 +293,7 @@ test("the Command Palette lists the commands matching what is typed, and Enter r
   expect(options()).toEqual(["View: Reset Layout"]);
   key(input, "Enter");
   expect(ran).toEqual(["view.resetLayout"]);
-  expect(ctx.layout.resetLayout).toHaveBeenCalledOnce();
+  expect(ctx.dock.resetLayout).toHaveBeenCalledOnce();
   expect(open()).toBe(false);
   expect(document.activeElement).toBe(before);
 });

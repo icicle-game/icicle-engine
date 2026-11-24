@@ -2,7 +2,6 @@ import { cleanup, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, test } from "vitest";
 import { Banner } from "./banner.tsx";
 import { EmptyLine, EmptyState } from "./empty-state.tsx";
-import { FieldError } from "./field-error.tsx";
 
 afterEach(cleanup);
 
@@ -42,17 +41,4 @@ test("a banner that asks is an alert dialog with a warning icon", () => {
   ));
   expect(screen.getByRole("alertdialog").textContent).toContain("Keep the recovered World?");
   expect(container.querySelector("svg.lucide-triangle-exclamation-point")).not.toBeNull();
-});
-
-test("a field's error is the line its field is described by", () => {
-  render(() => (
-    <>
-      <input aria-label="speed" aria-invalid="true" aria-describedby="speed-error" />
-      <FieldError id="speed-error">Must be a number</FieldError>
-    </>
-  ));
-  const input = screen.getByLabelText("speed");
-  const line = input.ownerDocument.getElementById(input.getAttribute("aria-describedby") ?? "");
-  expect(line?.textContent).toBe("Must be a number");
-  expect(line?.querySelector("svg.lucide-circle-x")).not.toBeNull();
 });

@@ -107,7 +107,7 @@ function header(listed: HostApp[]) {
   const axes = state<"world" | "local">("world");
   const commands = createEditorCommands({
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
-    layout: {
+    dock: {
       showPanel: vi.fn(),
       resetLayout: vi.fn(),
       toggleMaximize: vi.fn(),

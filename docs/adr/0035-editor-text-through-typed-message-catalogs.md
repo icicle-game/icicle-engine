@@ -2,7 +2,7 @@
 
 Editor 自己写的所有面向用户的文本（标签、标题、按钮、ARIA 名称、提示、空状态、状态文字、确认框、Editor 产生的错误消息）都从消息目录读取，不写死在组件里。不引入 i18n 库：消息目录是普通 TS 对象，加 `Intl.*` 和一个 Solid signal，没有编译步骤，裸 Node、Vite、Vitest 都能原样加载（ADR-0009）。
 
-- **结构**：`packages/editor/src/i18n/`。`en-US/` 是源目录，每个分节一个文件（`shell` 是外壳，其余每个 Dock 面板一个，名字与面板 id 一致），`type Messages = typeof enUS`。其他语言各一个文件 `export const xxYY: Messages = {…}`，再在 `i18n.ts` 的 `catalogs` 表里加一行。目录文件只能 import `../format.ts`，因此 Node 里的 E2E 和根目录测试能直接 import（`@icicle-engine/editor/messages`）。
+- **结构**：`packages/editor/src/i18n/`。`en-US/` 是源目录，每个分节一个文件（`shell` 是外壳；`dock` 是 Dock 自己的文案和给辅助技术的播报；`commands` 是 Editor Command 的标题，键是命令 id 的 camelCase；`keys` 是快捷键里显示的键名；其余每个 Dock 面板一个，名字与面板 id 一致），`type Messages = typeof enUS`。其他语言各一个文件 `export const xxYY: Messages = {…}`，再在 `i18n.ts` 的 `catalogs` 表里加一行。目录文件只能 import `../format.ts`，因此 Node 里的 E2E 和根目录测试能直接 import（`@icicle-engine/editor/messages`）。
 - **读取**：固定两层 `m().<section>.<key>`。消息是字符串，或只接一个具名参数对象、签名带注解的函数；数值参数传 `number`，由目录用自己 locale 的 `formatters` 格式化。不解构 `m()`、不存进变量或模块常量、不用动态键；按状态取文案写成选择器表。
 - **逻辑模块**：持续显示的状态暴露为数据（如 Pose Preview 的 `PoseStatus`、撤销冲突的 `UndoConflict`），由组件映射成消息，切换语言后跟着变；事件发生时生成的、给用户看的错误在生成时读 `m()`；程序错误和日志保持英文字面量。Electron 主进程不产生自写文案：原生对话框的标题和过滤器名由页面传入，Project 外的文件返回 `{ outside }`。
 - **数据原样显示**：Entity 名、Component 类型 id、字段路径、枚举值、Asset Path、引擎返回的错误等是数据，承载它们的元素加 `translate="no"`。

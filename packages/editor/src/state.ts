@@ -11,12 +11,30 @@ import { createSignal, getObserver } from "solid-js";
  *   outside any owner: a write in a component body or a memo's compute throws. Factories give
  *   initial values to `state(initial)` and never `set` while they construct.
  * - A component's own UI state (open or closed, hover, a draft in an input) uses `createSignal`;
- *   only what the logic reads back is `state()`.
+ *   only what the logic reads back is `state()`, and UI state that must outlive the component,
+ *   kept on a Session-level object with `keptWith`, since each component made again reads it.
  * - No async memos or transitions: they rely on committed values, and `state()` reads the latest.
  */
 export interface State<T> {
   readonly get: () => T;
   set(value: T): void;
+}
+
+/**
+ * One value per `owner`, made by `make` on first use and kept for as long as `owner` lasts: a
+ * panel's view kept on an object of its Session that outlives the panel, such as the Undo stack
+ * through the App's rebuilds, so the panel made again shows what it left.
+ */
+export function keptWith<K extends object, V>(make: () => V): (owner: K) => V {
+  const kept = new WeakMap<K, V>();
+  return (owner) => {
+    let value = kept.get(owner);
+    if (value === undefined) {
+      value = make();
+      kept.set(owner, value);
+    }
+    return value;
+  };
 }
 
 export function state<T>(initial: T): State<T> {

@@ -11,19 +11,15 @@ import {
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
 import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
-import { entityName, type TreeEntity } from "./entity-tree.ts";
+import { entityName, entityRef, type TreeEntity } from "./entity-tree.ts";
 import { m } from "./i18n/i18n.ts";
 import { type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
-import { type State, state } from "./state.ts";
+import { keptWith, type State, state } from "./state.ts";
 import { Box, ChevronDown, ChevronRight } from "./theme/icons.ts";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
 import type { UndoStack } from "./undo-stack.ts";
 import "./tree-panel.css";
-
-/** Entities are named by Scene Id where they have one. */
-const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
-  sceneId ?? entity;
 
 /** A row of a list, kept for as long as its Entity is. */
 const byEntity = (e: TreeEntity) => e.entity;
@@ -37,16 +33,11 @@ interface View {
 
 // Kept with the App's Undo stack, which lasts through its rebuilds, so the panel made again for
 // the new build shows the tree as it left it.
-const views = new WeakMap<UndoStack, View>();
-
-function viewOf(undo: UndoStack): View {
-  let view = views.get(undo);
-  if (!view) {
-    view = { closed: state<ReadonlySet<EntityRef>>(new Set()), query: state(""), scroll: 0 };
-    views.set(undo, view);
-  }
-  return view;
-}
+const viewOf = keptWith<UndoStack, View>(() => ({
+  closed: state<ReadonlySet<EntityRef>>(new Set()),
+  query: state(""),
+  scroll: 0,
+}));
 
 /**
  * The Entities of the App shown, each under its parent. ↑ ↓ Home End move the focus along the
@@ -89,11 +80,11 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
     return list?.length ? list : undefined;
   };
   // Filtered, every row is open, so each match shows.
-  const isOpen = (e: TreeEntity) => kept() !== undefined || !view.closed.get().has(ref(e));
+  const isOpen = (e: TreeEntity) => kept() !== undefined || !view.closed.get().has(entityRef(e));
   const setOpen = (e: TreeEntity, open: boolean) => {
     const closed = new Set(view.closed.get());
-    if (open) closed.delete(ref(e));
-    else closed.add(ref(e));
+    if (open) closed.delete(entityRef(e));
+    else closed.add(entityRef(e));
     view.closed.set(closed);
   };
   /** The Entities with a row shown, top to bottom. */
@@ -130,7 +121,7 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
       while (up !== undefined && !seen.has(up)) {
         seen.add(up);
         const parent = entities.get(up);
-        if (parent) closed.delete(ref(parent));
+        if (parent) closed.delete(entityRef(parent));
         up = parent?.parent;
       }
       if (closed.size !== view.closed.get().size) view.closed.set(closed);
@@ -159,10 +150,10 @@ export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Eleme
       parent
         ? {
             op: "insert",
-            entity: ref(child),
-            components: { "icicle.ChildOf": { parent: ref(parent) } },
+            entity: entityRef(child),
+            components: { "icicle.ChildOf": { parent: entityRef(parent) } },
           }
-        : { op: "remove", entity: ref(child), components: ["icicle.ChildOf"] },
+        : { op: "remove", entity: entityRef(child), components: ["icicle.ChildOf"] },
     ]);
   const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
     event.preventDefault();

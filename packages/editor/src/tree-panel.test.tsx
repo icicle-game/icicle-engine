@@ -50,7 +50,7 @@ async function showTree() {
   await session.tree.load();
   const commands = createEditorCommands({
     apps: { session: () => session, edit: () => session, shown: () => "edit", apps: () => [] },
-    layout: {},
+    dock: {},
     report: session.report,
   } as unknown as CommandContext);
   const ui: CommandUi = { commands, mac: false };

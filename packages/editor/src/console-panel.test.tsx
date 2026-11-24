@@ -70,20 +70,26 @@ test("the header's level filter narrows the messages, and Clear empties them", (
   expect(screen.getByText("No messages.")).toBeTruthy();
 });
 
-test("the status bar counts errors and warnings, each opening the Console, and shows none of either", () => {
+test("the status bar counts errors and warnings in one button that opens the Console, and shows none of either", () => {
   const log = consoleLog();
   const opened = vi.fn();
   render(() => <ConsoleCounts log={log} onOpen={opened} />);
   expect(screen.queryAllByRole("button")).toEqual([]);
+  log.push({ level: "warn", source: "s", message: "w" });
+  flush();
+  expect(screen.getByRole("button").getAttribute("aria-label")).toBe("1 warning. Show Console");
   log.push(
     { level: "error", source: "s", message: "e1" },
     { level: "error", source: "s", message: "e2" },
-    { level: "warn", source: "s", message: "w" },
   );
   flush();
-  fireEvent.click(screen.getByRole("button", { name: "2 errors" }));
-  fireEvent.click(screen.getByRole("button", { name: "1 warning" }));
-  expect(opened).toHaveBeenCalledTimes(2);
+  const counts = screen.getByRole("button", { name: "2 errors, 1 warning. Show Console" });
+  expect(counts.textContent).toBe("21");
+  fireEvent.click(counts);
+  expect(opened).toHaveBeenCalledTimes(1);
+  log.clear();
+  flush();
+  expect(screen.queryAllByRole("button")).toEqual([]);
 });
 
 test("in another locale the Console's own words change and the messages stay as they are", async () => {

@@ -74,16 +74,8 @@ const entityOf = async (sceneId: string) =>
   ((await relayCall(editRpc, "world.get_components", { entity: sceneId })) as { entity: number })
     .entity;
 /** Commits a value to each field of an inspected Component in one go, before any is read back. */
-async function enterAtOnce(component: string, values: Record<string, string>): Promise<void> {
-  await ui.inspected(component).evaluate((form, values) => {
-    for (const [label, value] of Object.entries(values)) {
-      const input = form.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
-      if (!input) throw new Error(`There is no field ${label}.`);
-      input.value = value;
-      input.dispatchEvent(new Event("change"));
-    }
-  }, values);
-}
+const enterAtOnce = (component: string, values: Record<string, string>) =>
+  ui.enterAtOnce(ui.inspected(component), values);
 /** Clicks Spawn Entity `times` times in one go, before the tree lists any of the new Entities. */
 async function spawnAtOnce(times: number): Promise<void> {
   await page

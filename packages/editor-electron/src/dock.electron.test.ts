@@ -142,11 +142,7 @@ test("the Inspector closed and opened again from the View menu is back on the ri
   await expect.poll(() => ui.groupOf(inspector)).toEqual([inspector]);
   const left = async (title: string) => (await ui.tab(title).boundingBox())?.x ?? 0;
   expect(await left(inspector)).toBeGreaterThan(await left(viewport));
-  const focused = () =>
-    page.evaluate(() =>
-      document.activeElement?.closest("[data-panel]")?.getAttribute("data-panel"),
-    );
-  expect(await focused()).toBe("inspector");
+  expect(await ui.focusedPanel()).toBe("inspector");
 });
 
 test("a Scene with no Camera shows through a default editor camera, which the wheel zooms", async () => {

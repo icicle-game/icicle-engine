@@ -2,6 +2,7 @@ import {
   type Changes,
   type ComponentValues,
   type EntityInfo,
+  type EntityRef,
   IcicleError,
   type InspectionClient,
 } from "@icicle-engine/core/protocol-client";
@@ -16,6 +17,9 @@ export interface TreeEntity extends EntityInfo {
 export function entityName({ entity, sceneId }: EntityInfo): string {
   return sceneId?.slice(sceneId.lastIndexOf("/") + 1) ?? `#${entity}`;
 }
+
+/** How calls name the Entity: by Scene Id where it has one, which lasts through rebuilds. */
+export const entityRef = ({ entity, sceneId }: EntityInfo): EntityRef => sceneId ?? entity;
 
 export interface EntityTree {
   /** Every Entity of the World by number. */

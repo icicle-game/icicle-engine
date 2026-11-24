@@ -10,7 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
-import { entityName } from "./entity-tree.ts";
+import { entityName, entityRef } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch } from "./field-editor.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
@@ -31,10 +31,7 @@ import { EmptyState } from "./ui/empty-state.tsx";
 import { PropertyRow } from "./ui/property-row.tsx";
 import { Select } from "./ui/select.tsx";
 import "./inspector-panel.css";
-
-/** Entities are named by Scene Id where they have one. */
-const ref = ({ entity, sceneId }: { entity: number; sceneId?: string }): EntityRef =>
-  sceneId ?? entity;
+import "./ui/range.css";
 
 const meta = (schema: JsonObject) =>
   (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
@@ -55,7 +52,7 @@ export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.
   });
   const entity = () => {
     const selected = inspect.selected();
-    return selected && ref(selected);
+    return selected && entityRef(selected);
   };
   return (
     <div class="icicle-inspector">
