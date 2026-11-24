@@ -9,6 +9,7 @@ import type { ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { electronTestArgs } from "./electron-test-args.ts";
 import { serveProject } from "./server.ts";
+import { type EditorUi, editorUi } from "./test/editor-ui.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
@@ -19,6 +20,7 @@ let server: ViteDevServer;
 let base: string;
 let editor: ElectronApplication;
 let page: Page;
+let ui: EditorUi;
 
 /** POSTs one JSON-RPC call to the Relay, the way an agent outside the Editor would. */
 async function relayCall(path: string, method: string, params: object = {}): Promise<unknown> {
@@ -41,6 +43,8 @@ async function untilAnnounced(appId: string): Promise<void> {
 }
 
 beforeAll(async () => {
+  // From the default layout, with nothing left of an earlier run.
+  await rm(`${project}/.icicle`, { recursive: true, force: true });
   server = await serveProject(project);
   base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
   editor = await _electron.launch({
@@ -48,6 +52,7 @@ beforeAll(async () => {
     env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
   });
   page = await editor.firstWindow();
+  ui = editorUi(page);
   await untilAnnounced("edit");
 });
 
@@ -88,9 +93,7 @@ test("an agent finds the Editor by the Project's Endpoint File: icicle rpc --url
 });
 
 test("the status bar shows the mode and status of the App shown", async () => {
-  await expect
-    .poll(() => page.locator("[data-panel=status]").textContent())
-    .toContain("edit · running");
+  await expect.poll(ui.appShown).toEqual({ mode: "edit", status: "running" });
 });
 
 test("render.screenshot of the Edit App through the Relay is not blank", async () => {
@@ -102,9 +105,7 @@ test("render.screenshot of the Edit App through the Relay is not blank", async (
 
 /** The color in the middle of the left quarter of the viewport, which the Game paints magenta. */
 const leftQuarter = async () => {
-  const shot = decode(
-    await page.locator("[data-panel=viewport] canvas:not([hidden])").screenshot(),
-  );
+  const shot = decode(await ui.viewportCanvas().screenshot());
   const at =
     shot.channels * (Math.floor(shot.height / 2) * shot.width + Math.floor(shot.width / 4));
   return [...shot.data.slice(at, at + 3)];
@@ -122,11 +123,6 @@ const componentsOf = async (entity: string | number) =>
       components: Record<string, Record<string, unknown>>;
     }
   ).components;
-
-const treeRow = (name: string) =>
-  page.locator("[data-panel=tree] li > button", { hasText: new RegExp(`^${name}$`) });
-const inspected = (component: string) =>
-  page.locator(`[data-panel=inspector] [data-component="${component}"]`);
 
 test("an Entity an agent spawns through the Relay is in the entity tree a frame later", async () => {
   const shown = await page.evaluate(async () => {
@@ -151,8 +147,8 @@ test("a Transform field changed in the inspector is what agents read through the
     components: { "icicle.Transform": {} },
     sceneId: "crate",
   });
-  await treeRow("crate").click();
-  const x = inspected("icicle.Transform").getByLabel("translation[0]");
+  await ui.treeRow("crate").click();
+  const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
   await x.fill("3");
   await x.press("Enter");
   await expect
@@ -165,8 +161,8 @@ test("a third-party Component is edited with no UI code of its own", async () =>
     components: { "fixture.Spin": {} },
     sceneId: "spinner",
   });
-  await treeRow("spinner").click();
-  const spin = inspected("fixture.Spin");
+  await ui.treeRow("spinner").click();
+  const spin = ui.inspected("fixture.Spin");
   await spin.getByLabel("speed").fill("2.5");
   await spin.getByLabel("speed").press("Enter");
   await spin.getByLabel("axis[1]").fill("1");
@@ -190,14 +186,13 @@ test("an Entity field shows and takes a Scene Id, with the tree's Scene Ids to p
     components: { "icicle.Transform": {}, "icicle.ChildOf": { parent: "dock" } },
     sceneId: "boat",
   });
-  await treeRow("boat").click();
-  const parent = inspected("icicle.ChildOf").getByLabel("parent");
+  await ui.treeRow("boat").click();
+  const parent = ui.inspected("icicle.ChildOf").getByLabel("parent");
   await expect.poll(() => parent.inputValue()).toBe("dock");
-  const list = await parent.getAttribute("list");
-  const options = page.locator(`datalist[id="${list}"] option`);
-  expect(await options.evaluateAll((os) => os.map((o) => (o as HTMLOptionElement).value))).toEqual(
-    expect.arrayContaining(["dock", "pier", "boat"]),
+  const options = await parent.evaluate((input: HTMLInputElement) =>
+    [...(input.list?.options ?? [])].map((o) => o.value),
   );
+  expect(options).toEqual(expect.arrayContaining(["dock", "pier", "boat"]));
 
   await parent.fill("pier");
   await parent.press("Enter");
@@ -214,17 +209,15 @@ test("Components are added and removed in the inspector", async () => {
     components: { "icicle.Transform": {} },
     sceneId: "barrel",
   });
-  await treeRow("barrel").click();
+  await ui.treeRow("barrel").click();
   // Selecting is a read away; adding before it lands would add to the Entity selected before.
-  await expect
-    .poll(() => page.locator("[data-panel=inspector] h2").textContent())
-    .toBe("Inspector · barrel");
+  await expect.poll(ui.selection).toBe("barrel");
   await page.getByLabel("Add Component").selectOption("fixture.Spin");
   await expect
     .poll(async () => (await componentsOf("barrel"))["fixture.Spin"])
     .toEqual({ speed: 0, axis: [0, 0, 0], mode: "loop", label: "" });
 
-  await inspected("fixture.Spin").getByRole("button", { name: "Remove fixture.Spin" }).click();
+  await ui.inspected("fixture.Spin").getByRole("button", { name: "Remove fixture.Spin" }).click();
   await expect
     .poll(async () => Object.keys(await componentsOf("barrel")))
     .not.toContain("fixture.Spin");
@@ -237,10 +230,10 @@ test("Entities are spawned, reparented by drag and drop, and despawned in the en
   });
   await page.getByRole("button", { name: "Spawn Entity", exact: true }).click();
   // The Editor names what it spawns after its first Component.
-  await expect.poll(() => treeRow("Transform-1").count()).toBe(1);
+  await expect.poll(() => ui.treeRow("Transform-1").count()).toBe(1);
   expect(Object.keys(await componentsOf("Transform-1"))).toContain("icicle.Transform");
 
-  await treeRow("Transform-1").dragTo(treeRow("shelf"));
+  await ui.treeRow("Transform-1").dragTo(ui.treeRow("shelf"));
   const { entity: shelf } = (await relayCall("/__icicle/rpc/edit", "world.get_components", {
     entity: "shelf",
   })) as { entity: number };
@@ -248,33 +241,24 @@ test("Entities are spawned, reparented by drag and drop, and despawned in the en
     .poll(async () => (await componentsOf("Transform-1"))["icicle.ChildOf"])
     .toEqual({ parent: shelf });
 
-  await treeRow("shelf").click();
+  await ui.treeRow("shelf").click();
   await page.getByRole("button", { name: "Despawn Entity", exact: true }).click();
-  await expect.poll(() => treeRow("shelf").count()).toBe(0);
-  expect(await treeRow("Transform-1").count()).toBe(0);
+  await expect.poll(() => ui.treeRow("shelf").count()).toBe(0);
+  expect(await ui.treeRow("Transform-1").count()).toBe(0);
   await expect(componentsOf("Transform-1")).rejects.toThrow("icicle.no_entity");
 });
 
 const worldHash = async () =>
   ((await relayCall("/__icicle/rpc/edit", "world.hash")) as { hash: string }).hash;
-const toolbarButton = (name: string) =>
-  page.locator("[data-panel=toolbar]").getByRole("button", { name, exact: true });
-/** Selects an Entity in the tree and waits for the inspector to show it. */
-async function select(name: string): Promise<void> {
-  await treeRow(name).click();
-  await expect
-    .poll(() => page.locator("[data-panel=inspector] h2").textContent())
-    .toBe(`Inspector · ${name}`);
-}
 
 test("dragging a number for 30 frames makes one Undo Group: one undo takes it all back", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
     components: { "icicle.Transform": {} },
     sceneId: "slider",
   });
-  await select("slider");
+  await ui.select("slider");
   const before = await worldHash();
-  const box = await inspected("icicle.Transform").getByLabel("translation[0]").boundingBox();
+  const box = await ui.inspected("icicle.Transform").getByLabel("translation[0]").boundingBox();
   if (!box) throw new Error("The translation[0] field is not shown.");
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
   await page.mouse.move(x, y);
@@ -289,9 +273,9 @@ test("dragging a number for 30 frames makes one Undo Group: one undo takes it al
     .not.toEqual([0, 0, 0]);
   const after = await worldHash();
 
-  await toolbarButton("Undo").click();
+  await ui.command("Undo").click();
   await expect.poll(worldHash).toBe(before);
-  await toolbarButton("Redo").click();
+  await ui.command("Redo").click();
   await expect.poll(worldHash).toBe(after);
 });
 
@@ -300,8 +284,8 @@ test("undoing a field another client has changed since asks; Force sets the undo
     components: { "icicle.Transform": {} },
     sceneId: "post",
   });
-  await select("post");
-  const x = inspected("icicle.Transform").getByLabel("translation[0]");
+  await ui.select("post");
+  const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
   await x.fill("4");
   await x.press("Enter");
   await expect
@@ -312,7 +296,7 @@ test("undoing a field another client has changed since asks; Force sets the undo
     components: { "icicle.Transform": { translation: [9, 0, 0] } },
   });
 
-  await toolbarButton("Undo").click();
+  await ui.command("Undo").click();
   await expect
     .poll(() => page.getByRole("alertdialog").textContent())
     .toContain("post's icicle.Transform was changed by another client.");
@@ -342,9 +326,9 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
   onTestFinished(async () => {
     await relayCall(editRpc, "world.despawn_entity", { entity: "fixtures" });
   });
-  await expect.poll(() => treeRow("bulb").count()).toBe(1);
-  await select("bulb");
-  const x = inspected("icicle.Transform").getByLabel("translation[0]");
+  await expect.poll(() => ui.treeRow("bulb").count()).toBe(1);
+  await ui.select("bulb");
+  const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
   await x.fill("4");
   await x.press("Enter");
   const bulb = () =>
@@ -362,24 +346,24 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
   await relayCall(editRpc, "asset.reload", { ref: "icicle.scene:scenes/bulb.scene.json" });
   await expect.poll(async () => (await bulb()).entity).not.toBe(before);
   const { entity } = await bulb();
-  await expect.poll(() => inspected("fixture.Spin").count()).toBe(1);
-  expect(await page.locator("[data-panel=inspector] h2").textContent()).toBe("Inspector · bulb");
-  const current = page.locator("[data-panel=tree] [aria-current=true]");
+  await expect.poll(() => ui.inspected("fixture.Spin").count()).toBe(1);
+  expect(await ui.selection()).toBe("bulb");
+  const current = ui.selectedTreeRow();
   expect(await current.textContent()).toBe("bulb");
   // Still a row under its Scene Instance's row.
   expect(
-    await page
-      .locator(
-        `[data-panel=tree] li[data-entity="${instance}"] li[data-entity="${entity}"] > button`,
-      )
-      .getAttribute("aria-current"),
-  ).toBe("true");
+    await current.evaluate(
+      (row, [instance, entity]) =>
+        row.closest(`[data-entity="${instance}"] [data-entity="${entity}"]`) !== null,
+      [instance, entity],
+    ),
+  ).toBe(true);
 
-  await toolbarButton("Undo").click();
+  await ui.command("Undo").click();
   await expect
     .poll(async () => (await bulb()).components["icicle.Transform"]?.translation)
     .toEqual([1, 0, 0]);
-  await toolbarButton("Redo").click();
+  await ui.command("Redo").click();
   await expect
     .poll(async () => (await bulb()).components["icicle.Transform"]?.translation)
     .toEqual([4, 0, 0]);
@@ -407,7 +391,7 @@ describe("the viewport", () => {
     const ndc = [x / clipW, y / clipW];
     return { ndc, pixel: [((ndc[0] as number) + 1) * (w / 2), (1 - (ndc[1] as number)) * (h / 2)] };
   }
-  const canvas = () => page.locator("[data-panel=viewport] canvas");
+  const canvas = () => ui.viewportCanvas();
   /** The page position of a window pixel of the viewport. */
   async function onPage([x = 0, y = 0]: number[]): Promise<[number, number]> {
     const box = await canvas().boundingBox();
@@ -452,9 +436,7 @@ describe("the viewport", () => {
 
     const view = await windowView();
     await page.mouse.click(...(await onPage(land(view, [2, 0, 0]).pixel)));
-    await expect
-      .poll(() => page.locator("[data-panel=inspector] h2").textContent())
-      .toBe("Inspector · tile");
+    await expect.poll(ui.selection).toBe("tile");
 
     await expect.poll(async () => (await outline()).length).toBeGreaterThan(100);
     // Every outline pixel is just outside the Sprite's edge.
@@ -468,7 +450,7 @@ describe("the viewport", () => {
   });
 
   test("dragging the Gizmo's x handle changes only translation[0], and one undo takes the drag back", async () => {
-    await select("tile");
+    await ui.select("tile");
     const before = (await componentsOf("tile"))["icicle.Transform"];
     const hash = await worldHash();
     const view = await windowView();
@@ -498,7 +480,7 @@ describe("the viewport", () => {
     const after = (await componentsOf("tile"))["icicle.Transform"] as { translation: number[] };
     expect(after).toEqual({ ...before, translation: [after.translation[0], 0, 0] });
 
-    await toolbarButton("Undo").click();
+    await ui.command("Undo").click();
     await expect.poll(worldHash).toBe(hash);
   });
 
@@ -546,7 +528,7 @@ describe("the viewport", () => {
     await expect
       .poll(async () => (await worldPosition("rider")).map((v) => v.toFixed(3)))
       .toEqual(["-2.000", "1.000", "0.000"]);
-    await select("rider");
+    await ui.select("rider");
     const hash = await worldHash();
     const view = await windowView();
     const [x, y] = land(view, [-2, 1, 0]).pixel as [number, number];
@@ -560,12 +542,12 @@ describe("the viewport", () => {
     expect(worldY).toBeCloseTo(1, 4);
     expect(worldZ).toBeCloseTo(0, 4);
 
-    await toolbarButton("Undo").click();
+    await ui.command("Undo").click();
     await expect.poll(worldHash).toBe(hash);
   });
 
   test("on local axes, the child's handles run along its own axes, and dragging one moves it along that axis", async () => {
-    await select("rider");
+    await ui.select("rider");
     await page.getByLabel("Gizmo axes").selectOption("local");
     const view = await windowView();
     // The rider's own x, a quarter turn on from its parent's, points along world -x: its handle runs left.
@@ -606,7 +588,7 @@ describe("the viewport", () => {
     expect(await worldHash()).toBe(hash);
 
     // F focuses on the Selection: its center comes to the middle of the View.
-    await select("tile");
+    await ui.select("tile");
     await canvas().focus();
     await page.keyboard.press("f");
     await expect
@@ -637,39 +619,37 @@ describe("the viewport", () => {
 });
 
 const saved = ".icicle/test/saved.scene.json";
-const unsaved = () => page.locator("[data-unsaved]").getAttribute("data-unsaved");
 
 test("a Scene saved as a file runs headless to the same World Hash, and undoing to the save point leaves nothing unsaved", async () => {
   await editor.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
   }, `${project}/${saved}`);
-  await expect.poll(unsaved).toBe("true");
-  await toolbarButton("Save As…").click();
-  await expect.poll(unsaved).toBe("false");
+  await expect.poll(ui.unsaved).toBe("true");
+  await ui.command("Save As…").click();
+  await expect.poll(ui.unsaved).toBe("false");
   const { stdout } = await run(process.execPath, [
     ...[cli, "run", project, "--scene", `${project}/${saved}`, "--frames", "0"],
   ]);
   expect(JSON.parse(stdout).worldHash).toBe(await worldHash());
 
-  await select("post");
-  const x = inspected("icicle.Transform").getByLabel("translation[0]");
+  await ui.select("post");
+  const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
   await x.fill("2");
   await x.press("Enter");
-  await expect.poll(unsaved).toBe("true");
-  await toolbarButton("Undo").click();
-  await expect.poll(unsaved).toBe("false");
+  await expect.poll(ui.unsaved).toBe("true");
+  await ui.command("Undo").click();
+  await expect.poll(ui.unsaved).toBe("false");
 });
-
-const assetRow = (path: string) =>
-  page.locator(`[data-panel=assets] li[data-path="${path}"] > button`);
 
 test("an image dragged from the asset browser onto a Sprite's texture is the reference agents read", async () => {
   await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
     components: { "icicle.Sprite": {} },
     sceneId: "crate-sprite",
   });
-  await treeRow("crate-sprite").click();
-  await assetRow("sprites/crate.png").dragTo(inspected("icicle.Sprite").getByLabel("texture"));
+  await ui.treeRow("crate-sprite").click();
+  await ui
+    .assetRow("sprites/crate.png")
+    .dragTo(ui.inspected("icicle.Sprite").getByLabel("texture"));
   await expect
     .poll(async () => (await componentsOf("crate-sprite"))["icicle.Sprite"]?.texture)
     .toBe("icicle.texture:sprites/crate.png");
@@ -686,8 +666,9 @@ test("the asset browser shows a file's Thumbnail as agents get it from render.th
   });
   // Waits until the Thumbnail is shown; the test's timeout, or a poll's, ends the wait.
   const shown = () =>
-    page
-      .locator('[data-panel=assets] li[data-path="sprites/crate.png"] img[data-thumbnail]')
+    ui
+      .assetRow("sprites/crate.png")
+      .locator("img[data-thumbnail]")
       .getAttribute("src", { timeout: 0 });
   const drawn = async () => {
     const thumbnail = await relayCall(edit, "render.thumbnail", {
@@ -736,11 +717,9 @@ test("a Material row in view shows its new Thumbnail once the Texture it draws r
     });
   await writeFile(file, gltf(await readFile(`${project}/assets/sprites/crate.png`)));
   await refresh.click();
-  await assetRow(path).scrollIntoViewIfNeeded();
+  await ui.assetRow(path).scrollIntoViewIfNeeded();
   const shown = () =>
-    page
-      .locator(`[data-panel=assets] li[data-path="${path}"] img[data-thumbnail]`)
-      .getAttribute("src", { timeout: 0 });
+    ui.assetRow(path).locator("img[data-thumbnail]").getAttribute("src", { timeout: 0 });
   const drawn = async () => {
     const thumbnail = await relayCall(edit, "render.thumbnail", {
       ref: material,
@@ -777,10 +756,10 @@ test("the asset browser requests the Assets of the rows in view only, and releas
     await refresh.click();
   });
   await refresh.click();
-  const rows = page.locator('[data-panel=assets] li[data-path^="tiles/"]');
+  const list = ui.fileList();
+  const rows = list.locator('li[data-path^="tiles/"]');
   await expect.poll(() => rows.count()).toBe(tiles.length);
 
-  const list = page.locator("[data-panel=assets] > div").first();
   /** The tiles whose rows the list shows now. */
   const inView = () =>
     list.evaluate((element) => {
@@ -835,8 +814,8 @@ test("the asset browser requests the Assets of the rows in view only, and releas
 
 test("an Import Setting changed in the asset browser is what asset.info reports", async () => {
   onTestFinished(() => rm(`${project}/assets/sprites/crate.png.import.json`, { force: true }));
-  await assetRow("sprites/crate.png").click();
-  const settings = page.locator("[data-panel=assets] [data-settings]");
+  await ui.assetRow("sprites/crate.png").click();
+  const settings = ui.settings();
   await settings.getByLabel("pixelsPerUnit").fill("32");
   await settings.getByLabel("pixelsPerUnit").press("Enter");
   await settings.getByLabel("colorSpace").selectOption("linear");
@@ -848,9 +827,6 @@ test("an Import Setting changed in the asset browser is what asset.info reports"
   // The browser shows the import that took the new settings.
   await expect.poll(() => settings.getByLabel("colorSpace").inputValue()).toBe("linear");
 });
-
-const fileAsset = (path: string) =>
-  page.locator(`[data-panel=assets] [data-assets] li[data-asset="${path}"]`);
 
 test("a source file rewritten with the same size and modification time is read afresh", async () => {
   const file = `${project}/assets/sprites/crate.png.import.json`;
@@ -877,8 +853,8 @@ test("array Import Settings gain, change and lose items in the form; edits of di
   const file = `${project}/assets/sprites/crate.png.import.json`;
   onTestFinished(() => rm(file, { force: true }));
   const written = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}"));
-  await assetRow("sprites/crate.png").click();
-  const settings = page.locator("[data-panel=assets] [data-settings]");
+  await ui.assetRow("sprites/crate.png").click();
+  const settings = ui.settings();
   const button = (name: string) => settings.getByRole("button", { name, exact: true });
   const field = (label: string) => settings.getByLabel(label, { exact: true });
   /** Enters each value in its field in one go, before any of them is read back. */
@@ -922,7 +898,7 @@ test("array Import Settings gain, change and lose items in the form; edits of di
     ],
   });
   // The browser shows the import of the new settings.
-  await expect.poll(() => fileAsset("sprites/crate.png#frame/right").count()).toBe(1);
+  await expect.poll(() => ui.assetFile("sprites/crate.png#frame/right").count()).toBe(1);
 
   await button("Remove slices[0]").click();
   await expect
@@ -940,12 +916,10 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
     components: { "fixture.Model": {} },
     sceneId: "tri-model",
   });
-  await assetRow("models/tri.glb").click();
+  await ui.assetRow("models/tri.glb").click();
   await expect
     .poll(() =>
-      page
-        .locator("[data-panel=assets] [data-assets] li")
-        .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-asset"))),
+      ui.assetFile().evaluateAll((rows) => rows.map((row) => row.getAttribute("data-asset"))),
     )
     .toEqual([
       "models/tri.glb#scene",
@@ -962,22 +936,23 @@ test("a glTF shows its Import Settings and Assets; one dragged onto a field load
   );
   expect(requested.filter((ref) => ref !== "icicle.scene:models/tri.glb#scene")).toEqual([]);
 
-  await treeRow("tri-model").click();
-  await fileAsset("models/tri.glb#mesh/Tri")
+  await ui.treeRow("tri-model").click();
+  await ui
+    .assetFile("models/tri.glb#mesh/Tri")
     .locator("button")
-    .dragTo(inspected("fixture.Model").getByLabel("mesh"));
+    .dragTo(ui.inspected("fixture.Model").getByLabel("mesh"));
   await expect
     .poll(async () => (await componentsOf("tri-model"))["fixture.Model"]?.mesh)
     .toBe(mesh);
   await expect
-    .poll(() => fileAsset("models/tri.glb#mesh/Tri").locator("[data-state]").textContent())
+    .poll(() => ui.assetFile("models/tri.glb#mesh/Tri").locator("[data-state]").textContent())
     .toBe("ready");
 
   // An optional setting left out is added first, then changed: each change imports it again.
   const { generation } = (await relayCall(edit, "asset.info", { ref: mesh })) as {
     generation: number;
   };
-  const settings = page.locator("[data-panel=assets] [data-settings]");
+  const settings = ui.settings();
   await settings.getByRole("button", { name: "Add outlineNormals", exact: true }).click();
   await settings.getByLabel("outlineNormals", { exact: true }).click();
   await expect
@@ -1006,7 +981,7 @@ test("a newly imported glTF Mesh shows its Thumbnail when its pending Material t
   });
   await writeFile(file, await readFile(`${project}/assets/models/tri.glb`));
   await refresh.click();
-  const row = assetRow(path);
+  const row = ui.assetRow(path);
   await row.scrollIntoViewIfNeeded();
   // The first draw already got its reply while the Material was still pending.
   await expect
@@ -1064,9 +1039,7 @@ const windowView = async () =>
   ).views.find((v) => v.target === "window");
 /** Whether the viewport shows a frame: a canvas no App presents to stays one flat color. */
 const presenting = async () => {
-  const shot = decode(
-    await page.locator("[data-panel=viewport] canvas:not([hidden])").screenshot(),
-  );
+  const shot = decode(await ui.viewportCanvas().screenshot());
   const first = shot.data.slice(0, 3).join();
   for (let i = 0; i < shot.width * shot.height; i++) {
     if (shot.data.slice(shot.channels * i, shot.channels * i + 3).join() !== first) return true;
@@ -1089,7 +1062,7 @@ test("Run plays the Edit World in a Play App where a rigid body falls while the 
   });
   const before = await relayCall(editRpc, "world.hash");
 
-  await toolbarButton("Run").click();
+  await ui.command("Run").click();
   await expect.poll(frameOfPlay).toBeGreaterThanOrEqual(30);
   const rendered = await framesOfEdit();
   await expect.poll(frameOfPlay).toBeGreaterThanOrEqual(60);
@@ -1098,24 +1071,22 @@ test("Run plays the Edit World in a Play App where a rigid body falls while the 
     components: Record<string, { translation: number[] }>;
   };
   expect(components["icicle.Transform"]?.translation[1]).toBeLessThan(3);
-  await expect
-    .poll(() => page.locator("[data-panel=status]").textContent())
-    .toContain("play · running");
+  await expect.poll(ui.appShown).toEqual({ mode: "play", status: "running" });
 
-  await toolbarButton("Stop").click();
+  await ui.command("Stop").click();
   await untilStopped();
   await expect.poll(framesOfEdit).toBeGreaterThan(rendered as number);
   expect(await relayCall(editRpc, "world.hash")).toEqual(before);
 });
 
 test("Pause, then Step: one Step advances the Play App by one frame", async () => {
-  await toolbarButton("Run").click();
-  await toolbarButton("Pause").click();
-  await expect.poll(() => toolbarButton("Step").isEnabled()).toBe(true);
+  await ui.command("Run").click();
+  await ui.command("Pause").click();
+  await expect.poll(() => ui.command("Step").isEnabled()).toBe(true);
   const frame = await frameOfPlay();
-  await toolbarButton("Step").click();
+  await ui.command("Step").click();
   await expect.poll(frameOfPlay).toBe(frame + 1);
-  await toolbarButton("Stop").click();
+  await ui.command("Stop").click();
   await untilStopped();
 });
 
@@ -1124,7 +1095,7 @@ test("Stop ends a Play App stuck in a Step within 2 s", async () => {
     components: { "fixture.Hang": {} },
     sceneId: "hang",
   });
-  await toolbarButton("Run").click();
+  await ui.command("Run").click();
   // Stuck: a call to the Play App goes unanswered (and fails once it is disposed).
   const unanswered = () =>
     Promise.race([
@@ -1136,7 +1107,7 @@ test("Stop ends a Play App stuck in a Step within 2 s", async () => {
     ]);
   await expect.poll(unanswered).toBe(true);
   const start = Date.now();
-  await toolbarButton("Stop").click();
+  await ui.command("Stop").click();
   await untilStopped();
   expect(Date.now() - start).toBeLessThan(2_000);
   await relayCall(editRpc, "world.despawn_entity", { entity: "hang" });
@@ -1147,7 +1118,7 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
     components: { "icicle.Transform": {} },
     sceneId: "lamp",
   });
-  await treeRow("lamp").click();
+  await ui.treeRow("lamp").click();
   const before = await relayCall(editRpc, "world.hash");
   // The viewport tests above left an editor camera on.
   const camera = await windowView();
@@ -1163,9 +1134,9 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
     components: { "icicle.Transform": {} },
     sceneId: "lamp-2",
   });
-  await expect.poll(() => treeRow("lamp-2").count()).toBe(1);
-  expect(await page.locator("[data-panel=tree] [aria-current=true]").textContent()).toBe("lamp");
-  expect(await inspected("icicle.Transform").count()).toBe(1);
+  await expect.poll(() => ui.treeRow("lamp-2").count()).toBe(1);
+  expect(await ui.selectedTreeRow().textContent()).toBe("lamp");
+  expect(await ui.inspected("icicle.Transform").count()).toBe(1);
   // The Editor sends its render-side state to the new build.
   await expect.poll(windowView).toEqual(camera);
   await expect.poll(presenting).toBe(true);
@@ -1173,7 +1144,7 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, the Worl
 
 test("when the changed Game throws, the old Edit App runs on and the viewport shows the error", async () => {
   const { generation } = await editApp();
-  const error = page.locator("[data-panel=viewport] [role=alert]");
+  const error = ui.appError();
 
   await writeVersion('export const version = 0;\nthrow new Error("broken build");\n');
   await expect.poll(() => error.textContent()).toContain("broken build");
@@ -1190,10 +1161,7 @@ describe("the Pose Preview", () => {
   const model = "models/dancer.glb";
   const sway = `icicle.animationClip:${model}#animation/Sway`;
   const hop = `icicle.animationClip:${model}#animation/Hop`;
-  const inspector = () => page.locator("[data-panel=inspector]");
-  const clipPicker = () => inspector().getByRole("combobox", { name: "Animation Clip" });
-  const timeline = () => inspector().getByRole("slider", { name: "Animation time" });
-  const shownTime = () => inspector().locator("output").textContent();
+  const shownTime = () => ui.shownTime().textContent();
   /** The dancer's Spine rotation, as an agent reads it. */
   const spine = async () =>
     (await componentsOf("dancer/Rig/Hips/Spine"))["icicle.Transform"]?.rotation;
@@ -1220,9 +1188,9 @@ describe("the Pose Preview", () => {
 
   /** Picks Sway in the inspector and sets the timeline to its first lean. */
   async function poseSway(): Promise<void> {
-    await clipPicker().selectOption(sway);
-    await expect.poll(() => timeline().isEnabled()).toBe(true);
-    await timeline().fill("0.5");
+    await ui.clipPicker().selectOption(sway);
+    await expect.poll(() => ui.timeline().isEnabled()).toBe(true);
+    await ui.timeline().fill("0.5");
     await expect.poll(spine).not.toEqual(rest);
   }
 
@@ -1282,11 +1250,11 @@ describe("the Pose Preview", () => {
   });
 
   test("an imported character's Clip, picked in the inspector, poses it and its picture at each time set; a rapid drag ends on the last time; the World Hash, Save and Undo are untouched", async () => {
-    await select("dancer");
+    await ui.select("dancer");
     // An edit of the Editor's own before the preview, for Undo to take back.
     const before = await worldHash();
     const unedited = await shot();
-    const z = inspected("icicle.Transform").getByLabel("translation[2]");
+    const z = ui.inspected("icicle.Transform").getByLabel("translation[2]");
     await z.fill("-0.5");
     await z.press("Enter");
     await expect.poll(worldHash).not.toBe(before);
@@ -1294,18 +1262,18 @@ describe("the Pose Preview", () => {
     // A screenshot is of the last frame drawn, which may be from before the last change.
     await expect.poll(shot).not.toBe(unedited);
     const atRest = await shot();
-    const unsavedBefore = await unsaved();
+    const unsavedBefore = await ui.unsaved();
 
     await expect
-      .poll(() => clipPicker().locator("option").allTextContents())
+      .poll(() => ui.clipPicker().locator("option").allTextContents())
       .toEqual(["Pick a Clip…", "animation/Sway", "animation/Hop"]);
-    expect(await timeline().isDisabled()).toBe(true);
-    await clipPicker().selectOption(sway);
-    await expect.poll(() => timeline().isEnabled()).toBe(true);
+    expect(await ui.timeline().isDisabled()).toBe(true);
+    await ui.clipPicker().selectOption(sway);
+    await expect.poll(() => ui.timeline().isEnabled()).toBe(true);
     await expect.poll(shownTime).toBe("0.00 s / 2.00 s");
 
     // The keyboard moves the native slider: Home and End, a tenth of the Clip, a hundredth.
-    await timeline().focus();
+    await ui.timeline().focus();
     await page.keyboard.press("End");
     await expect.poll(shownTime).toBe("2.00 s / 2.00 s");
     await page.keyboard.press("Home");
@@ -1328,7 +1296,7 @@ describe("the Pose Preview", () => {
     await expect.poll(shot).toBe(shotLeaning);
 
     // A drag across the slider, one move per frame and no waiting on the App.
-    const box = await timeline().boundingBox();
+    const box = await ui.timeline().boundingBox();
     if (!box) throw new Error("The timeline is not shown.");
     const y = box.y + box.height / 2;
     await page.mouse.move(box.x + 2, y);
@@ -1338,7 +1306,7 @@ describe("the Pose Preview", () => {
       await page.evaluate(() => new Promise(requestAnimationFrame));
     }
     await page.mouse.up();
-    const last = Number(await timeline().inputValue());
+    const last = Number(await ui.timeline().inputValue());
     await expect.poll(shownTime).toBe(`${last.toFixed(2)} s / 2.00 s`);
     const dragged = await spine();
     // An agent's own preview at the last time gives the same pose.
@@ -1346,20 +1314,20 @@ describe("the Pose Preview", () => {
     expect(await spine()).toEqual(dragged);
 
     expect(await worldHash()).toBe(edited);
-    expect(await unsaved()).toBe(unsavedBefore);
-    await toolbarButton("Undo").click();
+    expect(await ui.unsaved()).toBe(unsavedBefore);
+    await ui.command("Undo").click();
     await expect.poll(worldHash).toBe(before);
     expect(await spine()).toEqual(dragged);
-    await toolbarButton("Redo").click();
+    await ui.command("Redo").click();
     await expect.poll(worldHash).toBe(edited);
 
     // Another Clip of the same character.
-    await clipPicker().selectOption(hop);
+    await ui.clipPicker().selectOption(hop);
     await expect.poll(shownTime).toMatch(/^0\.00 s \/ /);
     await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
     await expect.poll(spine).toEqual(rest);
     await expect.poll(shot).toBe(atRest);
-    expect(await clipPicker().inputValue()).toBe("");
+    expect(await ui.clipPicker().inputValue()).toBe("");
   });
 
   test("the Inspector follows another client's sampling, clearing, Scene replacement and reload", async () => {
@@ -1371,16 +1339,14 @@ describe("the Pose Preview", () => {
       await readFile(`${project}/assets/${model}`),
     );
     onTestFinished(() => rm(`${project}/assets/${otherModel}`, { force: true }));
-    await select("dancer");
+    await ui.select("dancer");
     await poseSway();
 
     const sample = (clip: string, time: number) =>
       relayCall(editRpc, "animation.preview", { entity: "dancer", clip, time });
     const expectTime = async (time: number) => {
-      await expect
-        .poll(() => inspector().locator("output").textContent())
-        .toBe(`${time.toFixed(2)} s / 2.00 s`);
-      expect(Number(await timeline().inputValue())).toBe(time);
+      await expect.poll(shownTime).toBe(`${time.toFixed(2)} s / 2.00 s`);
+      expect(Number(await ui.timeline().inputValue())).toBe(time);
     };
     await sample(sway, 1);
     await expectTime(1);
@@ -1390,13 +1356,13 @@ describe("the Pose Preview", () => {
       .poll(() => relayCall(editRpc, "asset.info", { ref: otherClip }))
       .toMatchObject({ state: "ready" });
     await sample(otherClip, 0.75);
-    await expect.poll(() => clipPicker().inputValue()).toBe(otherClip);
+    await expect.poll(() => ui.clipPicker().inputValue()).toBe(otherClip);
     await expectTime(0.75);
 
     const expectClear = async () => {
-      await expect.poll(() => clipPicker().inputValue()).toBe("");
-      expect(await timeline().isDisabled()).toBe(true);
-      expect(await inspector().locator("output").count()).toBe(0);
+      await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
+      expect(await ui.timeline().isDisabled()).toBe(true);
+      expect(await ui.shownTime().count()).toBe(0);
     };
     await relayCall(editRpc, "animation.clear_preview");
     await expectClear();
@@ -1409,7 +1375,7 @@ describe("the Pose Preview", () => {
     await expectTime(0.25);
     await relayCall(editRpc, "scene.load", { scene: savedScene, mode: "replace" });
     expect(await entityOf("dancer")).not.toBe(before);
-    await expect.poll(() => inspector().locator("h2").textContent()).toBe("Inspector · dancer");
+    await expect.poll(ui.selection).toBe("dancer");
     await expectClear();
     await expect.poll(spine).toEqual(rest);
     await sample(sway, 0.5);
@@ -1434,13 +1400,13 @@ describe("the Pose Preview", () => {
     onTestFinished(async () => {
       await relayCall(editRpc, "world.despawn_entity", { entity: "still" });
     });
-    await expect.poll(() => treeRow("still").count()).toBe(1);
-    await select("still");
+    await expect.poll(() => ui.treeRow("still").count()).toBe(1);
+    await ui.select("still");
     await expect
-      .poll(() => clipPicker().locator("option").allTextContents())
+      .poll(() => ui.clipPicker().locator("option").allTextContents())
       .toEqual(["No Animation Clips"]);
-    expect(await clipPicker().isDisabled()).toBe(true);
-    const x = inspected("icicle.Transform").getByLabel("translation[0]");
+    expect(await ui.clipPicker().isDisabled()).toBe(true);
+    const x = ui.inspected("icicle.Transform").getByLabel("translation[0]");
     await x.fill("3");
     await x.press("Enter");
     await expect
@@ -1449,7 +1415,7 @@ describe("the Pose Preview", () => {
   });
 
   test("creating a Play App externally clears a pose outside the Inspector's Selection", async () => {
-    await select("camera");
+    await ui.select("camera");
     await relayCall(editRpc, "asset.load", { ref: sway });
     await expect
       .poll(() => relayCall(editRpc, "asset.info", { ref: sway }))
@@ -1466,9 +1432,9 @@ describe("the Pose Preview", () => {
   });
 
   test("the preview ends when the Selection changes, another Scene opens, Run starts or the Edit App is rebuilt", async () => {
-    await select("dancer");
+    await ui.select("dancer");
     await poseSway();
-    await select("camera");
+    await ui.select("camera");
     await expect.poll(spine).toEqual(rest);
 
     // Saved with the dancer and opened again: the Selection follows its Scene Id.
@@ -1476,16 +1442,16 @@ describe("the Pose Preview", () => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath });
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
     }, `${project}/${saved}`);
-    await select("dancer");
-    await toolbarButton("Save As…").click();
-    await expect.poll(unsaved).toBe("false");
+    await ui.select("dancer");
+    await ui.command("Save As…").click();
+    await expect.poll(ui.unsaved).toBe("false");
     await poseSway();
     const dancerBefore = (await relayCall(editRpc, "world.get_components", {
       entity: "dancer",
     })) as {
       entity: number;
     };
-    await toolbarButton("Open…").click();
+    await ui.command("Open…").click();
     await expect
       .poll(
         async () =>
@@ -1497,26 +1463,24 @@ describe("the Pose Preview", () => {
       )
       .not.toBe(dancerBefore.entity);
     await expect.poll(spine).toEqual(rest);
-    await expect.poll(() => clipPicker().inputValue()).toBe("");
-    expect(await page.locator("[data-panel=inspector] h2").textContent()).toBe(
-      "Inspector · dancer",
-    );
+    await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
+    expect(await ui.selection()).toBe("dancer");
 
     await poseSway();
-    await toolbarButton("Run").click();
+    await ui.command("Run").click();
     await expect.poll(spine).toEqual(rest);
     // The Play App's inspector has no Pose Preview: it is Edit Mode's.
-    await expect.poll(() => inspector().locator("[data-pose-preview]").count()).toBe(0);
-    await toolbarButton("Stop").click();
+    await expect.poll(() => ui.posePreview().count()).toBe(0);
+    await ui.command("Stop").click();
     await untilStopped();
-    await expect.poll(() => clipPicker().inputValue()).toBe("");
+    await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
 
     await poseSway();
     const { generation } = await editApp();
     await writeVersion("export const version = 4;\n");
     await expect.poll(async () => (await editApp()).generation).toBe(generation + 1);
     await expect.poll(spine).toEqual(rest);
-    await expect.poll(() => clipPicker().inputValue()).toBe("");
+    await expect.poll(() => ui.clipPicker().inputValue()).toBe("");
     // The new build poses too.
     await poseSway();
     await page.getByRole("button", { name: "Clear Pose Preview", exact: true }).click();
@@ -1551,8 +1515,8 @@ test("after its renderer crashes, the window reloads and the Editor recovers the
       script,
     );
   await expect
-    .poll(() => inPage(`document.querySelector("[data-panel=status]")?.textContent`))
-    .toContain("edit · running");
+    .poll(() => inPage(`({ ...document.querySelector("[data-panel=status]")?.dataset })`))
+    .toMatchObject({ appMode: "edit", appStatus: "running" });
   const apps = (await relayCall("/__icicle/rpc", "host.apps")) as object[];
   expect(apps).toContainEqual(expect.objectContaining({ appId: "edit", mode: "edit" }));
 

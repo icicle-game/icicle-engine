@@ -1,0 +1,85 @@
+import type { Locator, Page } from "playwright";
+import { expect } from "vitest";
+
+/**
+ * The Editor's UI as the end-to-end tests drive it. A test reaches the page through these alone,
+ * so a change to the UI's markup changes this file and leaves what the tests assert as it is.
+ */
+export interface EditorUi {
+  /** What runs a command by its name: a toolbar button now. */
+  command(name: string): Locator;
+  /** The tree's row of an Entity, by the name it shows. */
+  treeRow(name: string): Locator;
+  selectedTreeRow(): Locator;
+  /** The inspector's form of one Component. */
+  inspected(component: string): Locator;
+  /** The name of the Entity the inspector shows. */
+  selection(): Promise<string | null>;
+  /** The asset browser's row of a source file, by its Asset Path. */
+  assetRow(path: string): Locator;
+  /** The scrolling list of the asset browser's source files. */
+  fileList(): Locator;
+  /** The selected source file's row of one Asset, by its path and fragment; all of them with none. */
+  assetFile(path?: string): Locator;
+  /** The selected source file's Import Settings form. */
+  settings(): Locator;
+  /** Whether the Scene has changes since it was last saved or opened: `"true"` or `"false"`. */
+  unsaved(): Promise<string | null>;
+  /** The mode and status of the App the viewport shows, as the protocol names them. */
+  appShown(): Promise<{ mode: string | undefined; status: string | undefined }>;
+  /** The canvas of the App `appId`, or of the App shown. */
+  viewportCanvas(appId?: string): Locator;
+  /** The last error of the App shown. */
+  appError(): Locator;
+  posePreview(): Locator;
+  clipPicker(): Locator;
+  timeline(): Locator;
+  /** The Pose Preview's time and the Clip's duration. */
+  shownTime(): Locator;
+  /** Selects an Entity in the tree and waits for the inspector to show it. */
+  select(name: string): Promise<void>;
+  /** Types a new `value` into an inspector field and commits it. */
+  enter(field: Locator, value: string): Promise<void>;
+}
+
+export function editorUi(page: Page): EditorUi {
+  const tree = page.locator("[data-panel=tree]");
+  const inspector = page.locator("[data-panel=inspector]");
+  const assets = page.locator("[data-panel=assets]");
+  const viewport = page.locator("[data-panel=viewport]");
+  const ui: EditorUi = {
+    command: (name) =>
+      page.locator("[data-panel=toolbar]").getByRole("button", { name, exact: true }),
+    treeRow: (name) => tree.locator("li > button", { hasText: new RegExp(`^${name}$`) }),
+    selectedTreeRow: () => tree.locator("[aria-current=true]"),
+    inspected: (component) => inspector.locator(`[data-component="${component}"]`),
+    selection: () => inspector.locator("[data-selection]").textContent(),
+    assetRow: (path) => assets.locator(`li[data-path="${path}"] > button`),
+    fileList: () => assets.locator("[data-files]"),
+    assetFile: (path) =>
+      assets.locator(path ? `[data-assets] li[data-asset="${path}"]` : "[data-assets] li"),
+    settings: () => assets.locator("[data-settings]"),
+    unsaved: () => page.locator("[data-unsaved]").getAttribute("data-unsaved"),
+    appShown: () =>
+      page.locator("[data-panel=status]").evaluate((bar: HTMLElement) => ({
+        mode: bar.dataset.appMode,
+        status: bar.dataset.appStatus,
+      })),
+    viewportCanvas: (appId) =>
+      viewport.locator(appId ? `canvas[data-app="${appId}"]` : "canvas:not([hidden])"),
+    appError: () => viewport.locator("[role=alert]"),
+    posePreview: () => inspector.locator("[data-pose-preview]"),
+    clipPicker: () => inspector.getByRole("combobox", { name: "Animation Clip" }),
+    timeline: () => inspector.getByRole("slider", { name: "Animation time" }),
+    shownTime: () => inspector.locator("output"),
+    async select(name) {
+      await ui.treeRow(name).click();
+      await expect.poll(ui.selection).toBe(name);
+    },
+    async enter(field, value) {
+      await field.fill(value);
+      await field.press("Enter");
+    },
+  };
+  return ui;
+}
