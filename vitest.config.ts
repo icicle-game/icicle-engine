@@ -1,3 +1,4 @@
+import solid from "@solidjs/vite-plugin";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import { runPhysicsPage } from "./test/physics-commands.ts";
@@ -34,9 +35,28 @@ const config: ViteUserConfig = defineConfig({
           name: "unit",
           environment: "node",
           include: ["packages/*/src/**/*.test.ts", "test/**/*.test.ts"],
-          exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts", "**/*.electron.test.ts"],
+          exclude: [
+            "**/*.gpu.test.ts",
+            "**/*.browser.test.ts",
+            "**/*.electron.test.ts",
+            "packages/editor/**",
+          ],
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
           // takes 1 s of CPU takes 5 s at load 80 on 16 cores.
+          testTimeout: 30_000,
+        },
+      },
+      {
+        // In a DOM environment solid-js resolves to its browser build; under Node it gets the server
+        // build, where effects never run and memos never update.
+        plugins: [solid()],
+        test: {
+          name: "editor",
+          environment: "happy-dom",
+          include: ["packages/editor/src/**/*.test.{ts,tsx}"],
+          // Left external, Node would load it and its @solidjs/web with the `node` condition: the
+          // server build, whose render() throws.
+          server: { deps: { inline: ["@solidjs/testing-library"] } },
           testTimeout: 30_000,
         },
       },

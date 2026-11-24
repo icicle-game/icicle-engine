@@ -114,3 +114,18 @@ test("webgpu is a dependency of host-node only", () => {
     .map((w) => `${w.kind}/${w.dir} depends on webgpu; only host-node may`);
   expect(problems).toEqual([]);
 });
+
+test("Solid packages are dependencies of the Editor packages only", () => {
+  const onlyIn: Record<string, string> = {
+    "solid-js": "editor",
+    "@solidjs/web": "editor",
+    "@solidjs/testing-library": "editor",
+    "@solidjs/vite-plugin": "editor-electron",
+  };
+  const problems = [...packages, ...examples].flatMap((w) =>
+    [...w.runtime, ...w.dev]
+      .filter((dep) => dep in onlyIn && !(w.kind === "packages" && w.dir === onlyIn[dep]))
+      .map((dep) => `${w.kind}/${w.dir} depends on ${dep}; only ${onlyIn[dep]} may`),
+  );
+  expect(problems).toEqual([]);
+});
