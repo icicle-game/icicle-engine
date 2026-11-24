@@ -1,0 +1,32 @@
+import type { Messages } from "../en-US/index.ts";
+
+export const dock: Messages["dock"] = {
+  closePanel: (p) => `关闭${p.title}`,
+  close: "关闭",
+  maximize: "最大化",
+  restore: "还原",
+  float: "浮动",
+  dockGroup: "停靠",
+  multiplePanels: (p) => `${p.count} 个面板`,
+  layoutReset: "无法恢复已保存的布局，现在显示的是默认布局。",
+  layoutSaveError: (p) => `保存布局失败：${p.error}`,
+  a11yPanelOpened: (p) => `${p.title}已打开`,
+  a11yPanelClosed: (p) => `${p.title}已关闭`,
+  a11yGroupMaximized: (p) => `${p.title}已最大化`,
+  a11yGroupRestored: (p) => `${p.title}已还原`,
+  a11yGroupFloated: (p) => `${p.title}已浮动`,
+  a11yGroupDocked: (p) => `${p.title}已停靠`,
+  a11yGroupPoppedOut: (p) => `${p.title}已在新窗口中打开`,
+  a11yMovePickTarget: (p) =>
+    `正在移动${p.source}：${p.target}，第 ${p.current} 组，共 ${p.total} 组。方向键选择其他组，Enter 选择方位。`,
+  a11yMovePickEdge: (p) => `${p.target}的${p.position}。Enter 移到这里，Escape 取消。`,
+  a11yMoveCommitted: (p) => `${p.source}已移到${p.target}的${p.position}`,
+  a11yMoveCancelled: "已取消移动",
+  a11yMoveNotAllowed: "不能移到这里",
+  a11yMoveFloated: (p) => `${p.source}已浮动`,
+  a11yTop: "上方",
+  a11yBottom: "下方",
+  a11yLeft: "左侧",
+  a11yRight: "右侧",
+  a11yCenter: "中间",
+};
