@@ -357,8 +357,9 @@ async function renderScene(
     features: [
       ...forwardPlus.features,
       compositeFeature(session, views),
-      // The Render Path ends in View Mode, Highlight and Debug Draw, which RenderPlugin registers; here they draw nothing.
+      // The Render Path ends in View Mode, Ground Grid, Highlight and Debug Draw, which RenderPlugin registers; here they draw nothing.
       { id: "icicle.view_mode", setup() {} },
+      { id: "icicle.grid", setup() {} },
       { id: "icicle.highlight", setup() {} },
       { id: "icicle.debug_draw", setup() {} },
     ],

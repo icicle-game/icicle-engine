@@ -3,6 +3,8 @@ export {
   type FrameStats,
   type FrameStatsCollector,
   type FrameTiming,
+  type GpuFrameProfile,
+  type GpuPassTime,
 } from "./frame-stats.ts";
 export {
   type CapabilityTier,
