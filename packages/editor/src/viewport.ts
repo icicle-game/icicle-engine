@@ -117,9 +117,9 @@ const turn = 0.01;
 export function showSelection(session: Session): void {
   const { client, inspect, undo, tree, report } = session;
   const error = (e: unknown) => report(e as Error);
-  createEffect(inspect.selected, {
+  createEffect(inspect.selection, {
     effect: (s) => {
-      client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
+      client.call("render.set_highlight", { entities: s.map((e) => e.entity) }).catch(report);
     },
     error,
   });
@@ -141,14 +141,14 @@ export function showSelection(session: Session): void {
 
 /**
  * Makes `canvas`, where the Edit App presents its Window `window`, a Viewport, through Inspection
- * Methods alone. A click picks the Selection, which carries the Gizmo in `mode`, none for Select;
- * dragging a Gizmo handle moves, turns or scales the Selection as one Undo Group, and the handle
- * under the pointer or dragged shows lighter; `axes` says whether the handles run along the world's
- * axes or the Selection's own, though scale always runs along its own; a drag goes whole steps of
- * what `snap` gives for the keys held at each move, none for a free drag. The right button orbits
- * the editor camera, or pans an orthographic one, the middle button pans it, the wheel zooms it, and
- * `focusSelection` points it at the Selection. The editor camera looks through `preset`, from
- * `carried` where given,
+ * Methods alone. A click picks the Selection, and with Shift or Mod adds to it or takes from it; the
+ * Active Entity carries the Gizmo in `mode`, none for Select. Dragging a Gizmo handle moves, turns
+ * or scales the Active Entity as one Undo Group, and the handle under the pointer or dragged shows
+ * lighter; `axes` says whether the handles run along the world's axes or the Active Entity's own,
+ * though scale always runs along its own; a drag goes whole steps of what `snap` gives for the keys
+ * held at each move, none for a free drag. The right button orbits the editor camera, or pans an
+ * orthographic one, the middle button pans it, the wheel zooms it, and `focusSelection` points it
+ * at the Active Entity. The editor camera looks through `preset`, from `carried` where given,
  * or else the Window's Camera or, with none, a default one; on the perspective preset it starts as
  * `carried` is, and a change back to that preset goes back to the last perspective camera,
  * `perspective` at first. The View the editor camera looks through
@@ -171,8 +171,11 @@ export function controlViewport(
     grid,
     carried,
     perspective,
+    mac,
   }: {
     window: string;
+    /** Whether ⌘ rather than Ctrl toggles what a click picks in the Selection. */
+    mac: boolean;
     axes: () => GizmoAxes;
     mode: () => GizmoMode;
     preset: () => Preset;
@@ -389,7 +392,8 @@ export function controlViewport(
         hot = undefined;
         drawGizmo();
       }
-      if (down.button === 0 && !moved) pick(from).catch(report);
+      const toggle = down.shiftKey || (mac ? down.metaKey : down.ctrlKey);
+      if (down.button === 0 && !moved) pick(from, toggle).catch(report);
     };
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
@@ -416,13 +420,18 @@ export function controlViewport(
     },
   };
 
-  async function pick([x, y]: number[]): Promise<void> {
+  /** Selects the Entity at the pixel alone, or with `toggle` adds it to the Selection or takes it out. */
+  async function pick([x, y]: number[], toggle: boolean): Promise<void> {
     const picked = (await client.call("render.pick", {
       window,
       x: Math.floor(x as number),
       y: Math.floor(y as number),
     })) as { entity: number | null } | null;
-    await inspect.select(picked?.entity ?? undefined);
+    const entity = picked?.entity ?? undefined;
+    if (!toggle) return inspect.select(entity);
+    if (entity === undefined) return;
+    const was = inspect.selection().map((e) => e.entity);
+    await inspect.select(was.includes(entity) ? was.filter((e) => e !== entity) : [...was, entity]);
   }
 
   async function focusSelection(): Promise<void> {

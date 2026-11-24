@@ -20,6 +20,7 @@ import {
   type IcicleError,
   type JsonValue,
   type WorldDetail,
+  type WorldOp,
 } from "./protocol-client.ts";
 import { Update } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
@@ -85,23 +86,156 @@ test("undoing a despawn respawns the whole subtree, children attached to their r
   expect(await client.call("world.hash")).toEqual(middle);
 });
 
-test("undoing the despawn of the last root brings the World Hash back, though it comes back under another number", async () => {
+test("undoing the despawn of a root spawned between others brings the World Hash back, though it comes back under another number", async () => {
   const { client } = connect();
   const { results } = await client.call("world.apply", {
     ops: [
       { op: "spawn", components: { "game.Health": { hp: 1 } } },
-      { op: "spawn", components: { "game.Health": { hp: 3 } } },
       { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~0" } } },
-      { op: "spawn", components: { "icicle.ChildOf": { parent: "~2" } } },
+      { op: "spawn", components: { "game.Health": { hp: 3 } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~1" } } },
     ],
   });
   const before = await client.call("world.hash");
 
-  const b = results[2]?.entity as number;
+  const b = results[1]?.entity as number;
   const { inverse } = await client.call("world.despawn_entity", { entity: b });
   const [respawned] = (await client.call("world.apply", { ops: inverse })).results;
   expect(respawned?.entity).not.toBe(b);
   expect(await client.call("world.hash")).toEqual(before);
+});
+
+/** Each Entity of `world.hierarchy`'s order by its Scene Id, or `-` without one. */
+async function hierarchy(client: ReturnType<typeof connect>["client"]): Promise<string[]> {
+  const { order } = await client.call("world.hierarchy", {});
+  const infos = order.map((entity) =>
+    client.call("world.get_components", { entity, components: [] }),
+  );
+  return (await Promise.all(infos)).map((info) => info.sceneId ?? "-");
+}
+
+/** p (a, b), q (c, d): two roots with two children each. */
+const twoFamilies: WorldOp[] = [
+  { op: "spawn", sceneId: "p", components: {} },
+  { op: "spawn", sceneId: "a", components: { "icicle.ChildOf": { parent: "~0" } } },
+  { op: "spawn", sceneId: "b", components: { "icicle.ChildOf": { parent: "~0" } } },
+  { op: "spawn", sceneId: "q", components: {} },
+  { op: "spawn", sceneId: "c", components: { "icicle.ChildOf": { parent: "~3" } } },
+  { op: "spawn", sceneId: "d", components: { "icicle.ChildOf": { parent: "~3" } } },
+];
+
+test("reparent puts an Entity under a parent just before a sibling, and its inverse puts it back in its old place", async () => {
+  const { client } = connect();
+  await client.call("world.apply", { ops: twoFamilies });
+  const before = await client.call("world.hash");
+  expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+
+  const { results, inverse } = await client.call("world.apply", {
+    ops: [{ op: "reparent", entity: "c", parent: "p", before: "b" }],
+  });
+  expect(results[0]).toMatchObject({ sceneId: "c" });
+  expect(await hierarchy(client)).toEqual(["p", "a", "c", "b", "q", "d"]);
+
+  await client.call("world.apply", { ops: inverse });
+  expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("reparent under the Entity itself or its descendant, or before an Entity not on the new sibling list, fails and the batch leaves no trace", async () => {
+  const { client } = connect();
+  await client.call("world.apply", { ops: twoFamilies });
+  const before = await client.call("world.hash");
+  const fail = (op: WorldOp) =>
+    client
+      .call("world.apply", { ops: [op, { op: "spawn", components: {} }] })
+      .catch((e: IcicleError) => e);
+
+  for (const parent of ["p", "a"]) {
+    expect(await fail({ op: "reparent", entity: "p", parent })).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "ops[0].parent",
+      message: expect.stringContaining("is the Entity itself or its descendant"),
+    });
+  }
+  expect(await fail({ op: "reparent", entity: "c", parent: "p", before: "d" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].before",
+    message: expect.stringContaining("is not a child of"),
+  });
+  expect(await fail({ op: "reparent", entity: "c", parent: null, before: "a" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].before",
+    message: expect.stringContaining("is not a root"),
+  });
+  expect(await fail({ op: "reparent", entity: "c", parent: "q", before: "c" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].before",
+  });
+  expect(await fail({ op: "reparent", entity: "x", parent: null })).toMatchObject({
+    kind: "icicle.no_entity",
+    path: "ops[0].entity",
+  });
+  const late = await client
+    .call("world.apply", {
+      ops: [
+        { op: "reparent", entity: "c", parent: "p", before: "a" },
+        { op: "reparent", entity: "d", parent: "d" },
+      ],
+    })
+    .catch((e: IcicleError) => e);
+  expect(late).toMatchObject({ kind: "icicle.invalid_params", path: "ops[1].parent" });
+  expect(await client.call("world.hash")).toEqual(before);
+  expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+});
+
+test("undoing despawns of neighbouring siblings, or of a root, puts each back in its old place, round trip after round trip", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [
+      ...twoFamilies,
+      { op: "spawn", sceneId: "e", components: { "icicle.ChildOf": { parent: "p" } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "a" } } },
+    ],
+  });
+  const before = await client.call("world.hash");
+  const order = ["p", "a", "-", "b", "e", "q", "c", "d"];
+
+  for (const ops of [
+    [
+      { op: "despawn", entity: "a" },
+      { op: "despawn", entity: "b" },
+    ],
+    [{ op: "despawn", entity: "p" }],
+  ] as WorldOp[][]) {
+    let { inverse } = await client.call("world.apply", { ops });
+    const done = await client.call("world.hash");
+    for (let round = 0; round < 2; round++) {
+      ({ inverse } = await client.call("world.apply", { ops: inverse }));
+      expect(await hierarchy(client)).toEqual(order);
+      expect(await client.call("world.hash")).toEqual(before);
+      ({ inverse } = await client.call("world.apply", { ops: inverse }));
+      expect(await client.call("world.hash")).toEqual(done);
+    }
+    await client.call("world.apply", { ops: inverse });
+  }
+});
+
+test("the inverse of moving an Entity to another parent by its ChildOf puts it back in its old place", async () => {
+  const { client } = connect();
+  await client.call("world.apply", { ops: twoFamilies });
+  const before = await client.call("world.hash");
+
+  for (const op of [
+    { op: "insert", entity: "a", components: { "icicle.ChildOf": { parent: "q" } } },
+    { op: "mutate", entity: "a", components: { "icicle.ChildOf": { parent: "c" } } },
+    { op: "remove", entity: "a", components: ["icicle.ChildOf"] },
+  ] as WorldOp[]) {
+    const { inverse } = await client.call("world.apply", { ops: [op] });
+    expect(await hierarchy(client)).not.toEqual(["p", "a", "b", "q", "c", "d"]);
+    await client.call("world.apply", { ops: inverse });
+    expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+    expect(await client.call("world.hash")).toEqual(before);
+  }
 });
 
 test("inverses of insert, mutate and remove restore old values and drop Required Components that came along", async () => {
@@ -607,6 +741,37 @@ test("world.duplicate copies the subtree beside it, Entity fields within it poin
   expect(bolts.entities.map((e) => e.components["icicle.ChildOf"])).toContainEqual({ parent: lid });
 
   await client.call("world.apply", { ops: copy.inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("world.duplicate puts the copy right after the original's subtree, and undoing it leaves the order as it was", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [...twoFamilies, { op: "spawn", components: { "icicle.ChildOf": { parent: "a" } } }],
+  });
+  const before = await client.call("world.hash");
+
+  const { inverse } = await client.call("world.duplicate", { entity: "a" });
+  expect(await hierarchy(client)).toEqual(["p", "a", "-", "a-1", "-", "b", "q", "c", "d"]);
+  await client.call("world.duplicate", { entity: "q" });
+  expect(await hierarchy(client)).toEqual([
+    "p",
+    "a",
+    "-",
+    "a-1",
+    "-",
+    "b",
+    "q",
+    "c",
+    "d",
+    "q-1",
+    "c-1",
+    "d-1",
+  ]);
+
+  await client.call("world.despawn_entity", { entity: "q-1" });
+  await client.call("world.apply", { ops: inverse });
+  expect(await hierarchy(client)).toEqual(["p", "a", "-", "b", "q", "c", "d"]);
   expect(await client.call("world.hash")).toEqual(before);
 });
 

@@ -29,7 +29,7 @@ Test layers, chosen by file suffix:
 - `*.browser.test.ts` (`.tsx` for Editor components): browser, headless Chromium (`pnpm test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
 - `*.electron.test.ts`: electron, the Editor in Electron via Playwright `_electron` (`pnpm test:electron`; not in `pnpm verify`). Headless when `DISPLAY` is unset. Real GPU by default; CI runs it with `WEBGPU_ADAPTER=swiftshader`.
 
-Run the Editor on a Project: `pnpm --filter @icicle-engine/editor-electron dev -- <projectDir> [electron switches]`. On Linux without a setuid `chrome-sandbox`, add `--no-sandbox`.
+Run the Editor on a Project: `pnpm --filter @icicle-engine/editor-electron dev [<projectDir>] [electron switches]` (no `--`: Chromium ignores switches after it); without a directory it opens the start screen. On Linux without a setuid `chrome-sandbox`, add `--no-sandbox`.
 
 A new package needs a row in the allowed-edge table in `test/package-graph.test.ts`, a `tsconfig.json` whose `references` match its `@icicle-engine/*` dependencies, and an entry in the root `tsconfig.json`.
 

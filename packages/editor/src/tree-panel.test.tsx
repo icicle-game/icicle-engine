@@ -160,6 +160,67 @@ test("Enter selects the row with the focus", async () => {
   expect(row("shelf").getAttribute("aria-selected")).toBe("false");
 });
 
+/** The Selection's Scene Ids once it settles on `expected`, in the order it was made. */
+const selection = async (session: Session, expected: string[]) => {
+  await vi.waitFor(() =>
+    expect(session.inspect.selection().map((e) => e.sceneId)).toEqual(expected),
+  );
+  flush();
+};
+const marks = (attr: string) =>
+  ["shelf", "box", "nail", "barrel"].filter((n) => row(n).getAttribute(attr) === "true");
+
+test("Ctrl+click toggles a row in the Selection, Shift+click selects the rows shown from the anchor to it", async () => {
+  const { session } = await showTree();
+  expect(screen.getByRole("tree").getAttribute("aria-multiselectable")).toBe("true");
+  fireEvent.click(row("box"));
+  await selection(session, ["box"]);
+  fireEvent.click(row("barrel"), { ctrlKey: true });
+  await selection(session, ["box", "barrel"]);
+  expect(marks("aria-selected")).toEqual(["box", "barrel"]);
+  expect(marks("aria-current")).toEqual(["barrel"]);
+
+  // Toggled off, the Active Entity goes back to the last one left.
+  fireEvent.click(row("barrel"), { ctrlKey: true });
+  await selection(session, ["box"]);
+  expect(marks("aria-current")).toEqual(["box"]);
+
+  // From the anchor, the Active Entity before Shift, however often Shift+click picks the end.
+  fireEvent.click(row("barrel"), { shiftKey: true });
+  await selection(session, ["box", "nail", "barrel"]);
+  fireEvent.click(row("shelf"), { shiftKey: true });
+  await selection(session, ["box", "shelf"]);
+  expect(marks("aria-current")).toEqual(["shelf"]);
+
+  fireEvent.click(row("nail"));
+  await selection(session, ["nail"]);
+});
+
+test("Shift+↓ and Shift+↑ grow the Selection from the anchor along the rows shown", async () => {
+  const { session } = await showTree();
+  fireEvent.click(row("box"));
+  await selection(session, ["box"]);
+  row("box").focus();
+  key("ArrowDown", { shiftKey: true });
+  await selection(session, ["box", "nail"]);
+  expect(document.activeElement).toBe(row("nail"));
+  key("ArrowDown", { shiftKey: true });
+  await selection(session, ["box", "nail", "barrel"]);
+  key("ArrowUp", { shiftKey: true });
+  key("ArrowUp", { shiftKey: true });
+  key("ArrowUp", { shiftKey: true });
+  await selection(session, ["box", "shelf"]);
+});
+
+test("the context menu on a selected row keeps the whole Selection", async () => {
+  const { session } = await showTree();
+  await session.inspect.select(["box", "barrel"]);
+  flush();
+  fireEvent.contextMenu(row("box"));
+  await screen.findByRole("menu");
+  expect(session.inspect.selection().map((e) => e.sceneId)).toEqual(["box", "barrel"]);
+});
+
 test("an Entity selected elsewhere, as in the viewport, under closed rows opens them to show its row", async () => {
   const { session } = await showTree();
   row("box").focus();

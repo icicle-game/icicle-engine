@@ -323,8 +323,12 @@ _Avoid_: Runtime mode, Game mode, PIE
 _Avoid_: Gameplay system, Logic system, Runtime system
 
 **Selection**:
-Editor 里当前选中的 Entity 集合，是客户端的界面状态，不属于 World。
+Editor 里当前选中的 Entity 的有序集合，是客户端的界面状态，不属于 World。
 _Avoid_: Highlight（高亮是渲染侧状态）, Focus, Active object
+
+**Active Entity**:
+Selection 里最后选中的那个 Entity；只对单个 Entity 起作用的操作（Gizmo、聚焦、复制组件）以它为准。
+_Avoid_: Primary selection, Lead, Focus（焦点是键盘的）
 
 **Undo Group**:
 客户端撤销栈里的一项：一次用户手势产生的写操作，连同引擎返回的逆操作。
@@ -417,6 +421,10 @@ _Avoid_: Frame capture, Graph dump, Debug view
 **Frame Stats**:
 渲染侧最近 1 秒窗口帧的统计，包括完成帧率、请求帧率、在途帧数和整帧 GPU 时间。取决于机器，不进 World Hash，也不进 Graph Snapshot。
 _Avoid_: Perf counters（那是确定性计数）, Profile
+
+**GPU Frame Profile**:
+一个窗口帧的 GPU 计时：整帧 GPU 时间，开启逐 Pass 计时时还有每个 raster 和 compute Pass 的起点与耗时。按 Step Number 对应 Step Profile，比它晚到。取决于机器，不进 Graph Snapshot。
+_Avoid_: Frame Stats（那是 1 秒窗口的统计）, GPU trace（Trace 指空间查询）
 
 ### GPU-driven 渲染
 

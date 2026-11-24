@@ -40,7 +40,11 @@ const meta = (schema: JsonObject) =>
 export function InspectorPanel(props: { session: Session; ui: CommandUi }): JSX.Element {
   const { undo, tree, inspect, schemas, preview, report } = props.session;
   const values = inspect.components;
-  const instance = () => values()["icicle.SceneInstance"] as { scene?: string | null } | undefined;
+  // The Pose Preview is the Active Entity's while it is selected alone.
+  const instance = () =>
+    inspect.selection().length === 1
+      ? (values()["icicle.SceneInstance"] as { scene?: string | null } | undefined)
+      : undefined;
   // Each its own memo, so the Pose Preview is retargeted only when one of them changes.
   const selectedInstance = createMemo(() => (instance() ? inspect.selected()?.entity : undefined));
   const scene = createMemo(() => instance()?.scene ?? undefined);

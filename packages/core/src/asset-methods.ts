@@ -4,10 +4,14 @@ import {
   type AssetStore,
   AssetsResource,
   assetPath,
+  longestClaim,
   parseAssetRef,
 } from "./asset.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
+import { gameMentions, refHolders, refParts, rewriteRefs, scanRefs } from "./asset-refs.ts";
+import { importSettingsSuffix } from "./importer.ts";
 import type { InspectionMethod } from "./inspection.ts";
+import { projectManifestFile } from "./project.ts";
 import {
   IcicleError,
   type InspectionMethods,
@@ -38,11 +42,156 @@ function param<T>(key: string, f: () => T): T {
 
 const json = schema.raw<JsonValue>({});
 
-/** The canonical Asset Path of a source file, failing at `path` for a bad one or one with a `#` name. */
-function filePath(given: string): string {
-  const path = param("path", () => assetPath(given));
-  if (path.includes("#")) throw invalid("path", "names an Asset inside a file, not a file");
+/** The canonical Asset Path of a file, failing at `key` for a bad one or one with a `#` name. */
+function filePath(given: string, key = "path"): string {
+  const path = param(key, () => assetPath(given));
+  if (path.includes("#")) throw invalid(key, "names an Asset inside a file, not a file");
   return path;
+}
+
+const utf8 = new TextEncoder();
+
+/** Moves files and rewrites the references to them, as asset.move does. */
+async function move(app: App, params: Params<"asset.move">): Promise<Result<"asset.move">> {
+  const store = storeOf(app);
+  const from = filePath(params.from, "from");
+  const to = filePath(params.to, "to");
+  const all = await store.list("");
+  const exists = new Set(all);
+  const isDir = !exists.has(from);
+  const sidecar = `${from}${importSettingsSuffix}`;
+  const files = isDir
+    ? all.filter((p) => p.startsWith(`${from}/`))
+    : [from, ...(exists.has(sidecar) ? [sidecar] : [])];
+  if (files.length === 0) throw invalid("from", "names no file, nor a directory with files");
+  if (to === from || to.startsWith(`${from}/`)) throw invalid("to", "is where it is, or inside it");
+  const target = (file: string): string | undefined =>
+    isDir
+      ? file.startsWith(`${from}/`)
+        ? to + file.slice(from.length)
+        : undefined
+      : file === from
+        ? to
+        : file === sidecar
+          ? `${to}${importSettingsSuffix}`
+          : undefined;
+  const moved = files.map((f) => ({ from: f, to: target(f) as string }));
+  const claim = (f: string) => store.authoredKind(f) ?? longestClaim(store.importers(), f);
+  const taken = (p: string) => exists.has(p) || all.some((q) => q.startsWith(`${p}/`));
+  if (taken(to)) throw invalid("to", "names a file or directory that exists");
+  for (const m of moved) {
+    if (taken(m.to)) throw invalid("to", `would replace "${m.to}"`);
+    const [was, now] = [claim(m.from), claim(m.to)];
+    if (was !== now) {
+      const name = (c: typeof was) => (c ? `"${c.id}"` : "nothing");
+      throw invalid("to", `would be claimed by ${name(now)}, not ${name(was)} as "${m.from}" is`);
+    }
+    const source = store.mount(m.from);
+    if (!source?.move || !source.write || store.mount(m.to) !== source) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        `No Asset Source can move "${m.from}" to "${m.to}".`,
+      );
+    }
+  }
+  const hostFiles = app.host.files;
+  const rewrites = (await refHolders(store, hostFiles)).flatMap((h) => {
+    let text: string | undefined;
+    try {
+      text = rewriteRefs(h.text, target);
+    } catch (e) {
+      const why = (e as Error).message;
+      throw new IcicleError("icicle.bad_state", `Cannot rewrite "${h.file}": ${why}.`);
+    }
+    return text === undefined ? [] : [{ ...h, text }];
+  });
+  const rewritten = new Map(rewrites.map((r) => [r.file, r.text]));
+  const done: ({ write: string } | { move: string; to: string })[] = [];
+  const step = async (what: (typeof done)[number], act: () => Promise<void>) => {
+    try {
+      await act();
+    } catch (e) {
+      const message = `The move stopped part way: ${(e as Error).message}`;
+      throw new IcicleError("icicle.bad_state", message, {
+        details: { done },
+        hint: "asset.broken_refs lists the references left to fix.",
+      });
+    }
+    done.push(what);
+  };
+  // The files that stay first, then the moves, each moved file written with its new references.
+  for (const r of rewrites) {
+    if (target(r.file) !== undefined) continue;
+    await step({ write: r.file }, () =>
+      r.project
+        ? (hostFiles as NonNullable<typeof hostFiles>).write(
+            projectManifestFile,
+            utf8.encode(r.text),
+          )
+        : store.write(r.file, utf8.encode(r.text)),
+    );
+  }
+  for (const m of moved) {
+    const source = store.mount(m.from) as NonNullable<ReturnType<AssetStore["mount"]>>;
+    const at = (p: string) => p.slice(source.prefix.length);
+    await step({ move: m.from, to: m.to }, async () => {
+      await source.move?.(at(m.from), at(m.to));
+      const text = rewritten.get(m.from);
+      if (text !== undefined) await store.write(m.to, utf8.encode(text));
+    });
+    store.rename(m.from, m.to);
+  }
+  return {
+    moved,
+    rewritten: rewrites
+      .filter((r) => !r.project)
+      .map((r) => target(r.file) ?? r.file)
+      .sort(),
+    project: rewrites.some((r) => r.project),
+    mentions: await gameMentions(hostFiles, files),
+  };
+}
+
+/** The references that name no registered kind, no file, or no Asset its file makes. */
+async function brokenRefs(app: App, prefix: string): Promise<Result<"asset.broken_refs">> {
+  const store = storeOf(app);
+  const kinds = new Set(
+    app.registry.entries(AssetKindKind).flatMap((e) => (e.enabled ? [e.id] : [])),
+  );
+  const listed = new Set(await store.list(""));
+  const there = new Map<string, Promise<boolean>>();
+  const made = new Map<string, Promise<string[] | undefined>>();
+  const fileThere = (file: string) =>
+    listed.has(file) ||
+    store.read(file).then(
+      () => true,
+      (e) => (e as Error | undefined)?.name !== "NotFoundError",
+    );
+  // shortcut: imports each file a `#` reference names; read the names from the Import Cache once it lands.
+  const names = async (file: string) => {
+    const found = await store.importFile(file);
+    if (!found) return [];
+    return found.result && Object.keys(found.result.assets);
+  };
+  const broken: Result<"asset.broken_refs">["broken"] = [];
+  for (const { file, ref } of scanRefs(await refHolders(store, app.host.files, prefix))) {
+    const { kind, file: target, name } = refParts(ref) as NonNullable<ReturnType<typeof refParts>>;
+    if (!kinds.has(kind)) {
+      broken.push({ file, ref, reason: "unknown_kind" });
+      continue;
+    }
+    if (!there.has(target)) there.set(target, Promise.resolve(fileThere(target)));
+    if (!(await there.get(target))) {
+      broken.push({ file, ref, reason: "missing_file" });
+      continue;
+    }
+    if (name === "") continue;
+    if (!made.has(target)) made.set(target, names(target));
+    const assets = await made.get(target);
+    if (assets && !assets.includes(name.slice(1)))
+      broken.push({ file, ref, reason: "missing_asset" });
+  }
+  return { broken };
 }
 
 /** The Handle of a requested Asset, failing with icicle.unknown_name for a reference none has. */
@@ -162,7 +311,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
   {
     id: "asset.changes",
     summary:
-      "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released.",
+      "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released; and each rename asset.move made, with the reference it had before.",
     effect: "read",
     params: schema.object({ since: schema.optional(schema.integer()) }),
     result: schema.object({
@@ -171,8 +320,9 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
           ref: schema.string(),
           handle: schema.integer(),
           generation: schema.integer(),
-          event: schema.enum("loaded", "failed", "reloaded", "released"),
+          event: schema.enum("loaded", "failed", "reloaded", "released", "renamed"),
           error: schema.optional(schema.string()),
+          from: schema.optional(schema.string()),
         }),
       ),
       cursor: schema.integer(),
@@ -391,7 +541,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         const found = await store.settings(path);
         if (!found) throw invalid("path", "is a file no Importer claims");
         const settings = mergePatch(found.settings as JsonValue, params.patch, "patch");
-        await write(app, `${path}.import.json`, jsonBytes(settings));
+        await write(app, `${path}${importSettingsSuffix}`, jsonBytes(settings));
         const defaults = found.importer.defaults as JsonObject;
         return { settings: { ...defaults, ...(settings as JsonObject) } };
       };
@@ -400,4 +550,35 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       return done;
     },
   } satisfies InspectionMethod<Params<"asset.configure">, Result<"asset.configure">>,
+  {
+    id: "asset.move",
+    summary:
+      "Moves a file, with its Import Settings, or a directory, then rewrites in place the references to what moved in every authored Asset, Import Settings and the Project Manifest, keeping their formatting; running Assets keep their Handles under the new references. Lists the lines of the Game's code that mention an old path, which it never changes.",
+    effect: "write",
+    params: schema.object({ from: schema.string(), to: schema.string() }),
+    result: schema.object({
+      moved: schema.array(schema.object({ from: schema.string(), to: schema.string() })),
+      rewritten: schema.array(schema.string()),
+      project: schema.boolean(),
+      mentions: schema.array(schema.object({ file: schema.string(), line: schema.integer() })),
+    }),
+    handle: (params, app) => move(app, params),
+  } satisfies InspectionMethod<Params<"asset.move">, Result<"asset.move">>,
+  {
+    id: "asset.broken_refs",
+    summary:
+      "Lists the references, in authored Assets, Import Settings and the Project Manifest (under a prefix if given), that name a file that is missing, an Asset its file does not make, or an Asset Kind none registered.",
+    effect: "read",
+    params: schema.object({ prefix: schema.optional(schema.string()) }),
+    result: schema.object({
+      broken: schema.array(
+        schema.object({
+          file: schema.string(),
+          ref: schema.string(),
+          reason: schema.enum("missing_file", "missing_asset", "unknown_kind"),
+        }),
+      ),
+    }),
+    handle: ({ prefix = "" }, app) => brokenRefs(app, prefix),
+  } satisfies InspectionMethod<Params<"asset.broken_refs">, Result<"asset.broken_refs">>,
 ] as never;

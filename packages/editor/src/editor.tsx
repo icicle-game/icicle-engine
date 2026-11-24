@@ -395,6 +395,7 @@ export function startEditor(
           grid: settings.grid,
           carried,
           perspective: cells.controls[i]?.perspective(),
+          mac: platform === "mac",
         });
         cells.controls[i] = control;
         fitWindow(session.client, canvas, window, report, control.resized);

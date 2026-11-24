@@ -5,19 +5,15 @@ import { promisify } from "node:util";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
-import { _electron, type ElectronApplication, type Page } from "playwright";
-import type { ViteDevServer } from "vite";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, onTestFinished, test } from "vitest";
-import { electronTestArgs } from "./electron-test-args.ts";
-import { serveProject } from "./server.ts";
 import { type EditorUi, editorUi, editorUiByScript } from "./test/editor-ui.ts";
+import { launchEditor } from "./test/launch-editor.ts";
 
 /** A Project whose Game paints the left half of its View magenta. */
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
 const run = promisify(execFile);
 
-let server: ViteDevServer;
 let base: string;
 let editor: ElectronApplication;
 let page: Page;
@@ -46,13 +42,7 @@ async function untilAnnounced(appId: string): Promise<void> {
 beforeAll(async () => {
   // From the default layout, with nothing left of an earlier run.
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  server = await serveProject(project);
-  base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
-  editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?record&locale=en-US`],
-    env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
-  });
-  page = await editor.firstWindow();
+  ({ editor, page, base } = await launchEditor({ project, pageQuery: "record&locale=en-US" }));
   ui = editorUi(page);
   await untilAnnounced("edit");
 });
@@ -62,7 +52,6 @@ const writeVersion = (source: string) => writeFile(`${project}/src/version.ts`, 
 
 afterAll(async () => {
   await editor?.close();
-  await server?.close();
   await writeVersion("export const version = 1;\n");
   await rm(`${project}/.icicle`, { recursive: true, force: true });
 });
@@ -439,22 +428,23 @@ describe("the viewport", () => {
     await ui.command(enUS.commands.viewGrid).click();
   });
 
-  test("clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined", async () => {
-    /** The pixels of the default Highlight color, orange, in a screenshot. */
-    const outline = async () => {
-      await relayCall("/__icicle/rpc/edit", "render.screenshot", {
-        path: ".icicle/out/pick.png",
-      });
-      const shot = decode(await readFile(`${project}/.icicle/out/pick.png`));
-      const pixels: number[][] = [];
-      for (let i = 0; i < shot.width * shot.height; i++) {
-        const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
-        if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) {
-          pixels.push([i % shot.width, Math.floor(i / shot.width)]);
-        }
+  /** The pixels of the default Highlight color, orange, in a screenshot. */
+  const outline = async () => {
+    await relayCall("/__icicle/rpc/edit", "render.screenshot", {
+      path: ".icicle/out/pick.png",
+    });
+    const shot = decode(await readFile(`${project}/.icicle/out/pick.png`));
+    const pixels: number[][] = [];
+    for (let i = 0; i < shot.width * shot.height; i++) {
+      const [r, g, b] = shot.data.subarray(shot.channels * i, shot.channels * i + 3);
+      if (r === 255 && Math.abs((g as number) - 128) <= 2 && b === 0) {
+        pixels.push([i % shot.width, Math.floor(i / shot.width)]);
       }
-      return pixels;
-    };
+    }
+    return pixels;
+  };
+
+  test("clicking a Sprite in the viewport selects it, and render.screenshot shows it outlined", async () => {
     expect(await outline()).toEqual([]);
 
     const view = await windowView();
@@ -470,6 +460,34 @@ describe("the viewport", () => {
       const near = x >= left - 4 && x < right + 4 && y >= top - 4 && y < bottom + 4;
       expect({ x, y, inside, near }).toEqual({ x, y, inside: false, near: true });
     }
+  });
+
+  test("Shift+click on a second Sprite adds it to the Selection as its Active Entity, and both are outlined", async () => {
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: {
+        "icicle.Transform": { translation: [-2, 0, 0] },
+        "icicle.Sprite": { color: [0.5, 0.5, 0.5, 1], size: [2, 2] },
+      },
+      sceneId: "left-tile",
+    });
+    onTestFinished(async () => {
+      await relayCall("/__icicle/rpc/edit", "world.despawn_entity", { entity: "left-tile" });
+    });
+    await ui.select("tile");
+    const view = await windowView();
+    await page.keyboard.down("Shift");
+    await page.mouse.click(...(await onPage(land(view, [-2, 0, 0]).pixel)));
+    await page.keyboard.up("Shift");
+
+    await expect.poll(ui.selection).toBe("left-tile");
+    await expect.poll(() => ui.selectedTreeRow().count()).toBe(2);
+    const [middle = 0] = land(view, [0, 0, 0]).pixel;
+    await expect
+      .poll(async () => {
+        const pixels = await outline();
+        return [pixels.some(([x = 0]) => x < middle), pixels.some(([x = 0]) => x > middle)];
+      })
+      .toEqual([true, true]);
   });
 
   test("dragging the Gizmo's x handle changes only translation[0], and one undo takes the drag back", async () => {

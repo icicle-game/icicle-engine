@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type AddressedPlugin,
@@ -70,7 +70,30 @@ export function fileAssetSource(id: string, root: string): AssetSource {
       (await readdir(root, { recursive: true, withFileTypes: true }))
         .filter((e) => e.isFile())
         .map((e) => relative(root, join(e.parentPath, e.name)).split(sep).join("/")),
+    move: async (from, to) => {
+      const [source, target] = [inside(from), inside(to)];
+      // shortcut: a file made at `to` between this check and the rename is replaced; link + unlink if that race matters.
+      if (await lstat(target).catch(() => undefined)) throw new Error(`"${to}" already exists.`);
+      await mkdir(dirname(target), { recursive: true });
+      await rename(source, target).catch((e: NodeJS.ErrnoException) => {
+        throw e.code === "ENOENT" ? new NotFoundError(`No file "${from}".`, { cause: e }) : e;
+      });
+      await pruneEmpty(resolve(root), dirname(source));
+    },
   };
+}
+
+/** Removes `dir` and each parent of it that is empty, up to and without `root`. */
+export async function pruneEmpty(root: string, dir: string): Promise<void> {
+  for (let d = dir; d !== root && relative(root, d).split(sep)[0] !== ".."; d = dirname(d)) {
+    if (
+      !(await rmdir(d).then(
+        () => true,
+        () => false,
+      ))
+    )
+      return;
+  }
 }
 
 /** Host IO over the directory `root`: the files under it, which a path cannot leave. */

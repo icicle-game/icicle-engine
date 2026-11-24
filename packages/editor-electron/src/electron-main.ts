@@ -1,22 +1,95 @@
 /**
- * The Electron main process: one window on the Editor page of a Project's dev server, and the
- * native dialogs that pick its Scene files, its developer tools and its native theme. It holds no World, speaks no
- * protocol and reads or writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
- * the Project directory in ICICLE_EDITOR_PROJECT (the current directory by default).
+ * The Electron main process: one window on the Editor page, the Project's dev server in a utility
+ * process it forks, the native dialogs the page asks for and its native theme. It holds no World,
+ * speaks no protocol and reads or writes no Project file; the page does everything else. Run as
+ * `electron electron-main.ts [<projectDir>]`, or packaged as `icicle-editor [<projectDir>]`; without
+ * a Project, the window shows the start screen.
  */
-import { isAbsolute, relative } from "node:path";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeTheme,
+  type UtilityProcess,
+  utilityProcess,
+} from "electron";
+import { editorUrl, projectArg, type StartReason } from "./open-project.ts";
+import type { FromServer, ToServer } from "./server-process.ts";
+import { userConfigDir } from "./user-dir.ts";
 
-const url = new URL(process.argv.at(-1) ?? "");
-const project = process.env.ICICLE_EDITOR_PROJECT ?? process.cwd();
+const configDir = join(userConfigDir(process.env, process.platform, homedir()), "editor");
+// Chromium's own data sits beside the user's Editor files, the same in development and packaged.
+app.setPath("userData", join(configDir, "electron"));
+// The start screen's dev server serves this empty directory.
+const startRoot = join(configDir, "start");
+const serverProcess = fileURLToPath(new URL("./server-process.ts", import.meta.url));
+// For tests: added to the page's query, such as `record&locale=en-US`.
+const pageQuery = process.env.ICICLE_EDITOR_PAGE_QUERY ?? "";
 
 // Chromium keeps only the last --enable-features, so ours joins any given on the command line.
 // WebGPU on Linux needs Vulkan.
 const features = [app.commandLine.getSwitchValue("enable-features"), "Vulkan"].filter(Boolean);
 app.commandLine.appendSwitch("enable-features", features.join(","));
+// GPU timestamps to the nanosecond, not rounded to 100 µs: the Editor shows GPU frame times.
+app.commandLine.appendSwitch("disable-dawn-features", "timestamp_quantization");
 if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU === "1") {
   app.commandLine.appendSwitch("enable-unsafe-webgpu");
+}
+
+let window: BrowserWindow | undefined;
+/** The dev server's utility process, while the main process has not asked it to close. */
+let server: UtilityProcess | undefined;
+/** The open Project's directory; undefined on the start screen. */
+let project: string | undefined;
+/** The origin of the dev server the window shows. */
+let origin: string | undefined;
+
+/**
+ * Closes the current dev server, which removes the Project's Endpoint File, then serves `dir` and
+ * shows its Editor page; without `dir`, or when it is no Project, the start screen (and why).
+ */
+async function openProject(dir: string | undefined, start: StartReason = {}): Promise<void> {
+  await closeServer();
+  if (!dir) mkdirSync(startRoot, { recursive: true });
+  const child = utilityProcess.fork(serverProcess, dir ? [dir] : [startRoot, "--start"], {
+    serviceName: "icicle-dev-server",
+    stdio: "inherit",
+  });
+  server = child;
+  child.on("exit", (code) => {
+    // Not asked to close: the window goes back to the start screen and says so.
+    if (server === child && dir) {
+      server = undefined;
+      void openProject(undefined, { error: "server-exited", code });
+    }
+  });
+  const reply = await new Promise<FromServer>((resolve) => child.once("message", resolve));
+  if (reply.type === "not-a-project") {
+    const error = reply.old ? "old-project" : "not-a-project";
+    return openProject(undefined, { error, path: reply.dir });
+  }
+  project = dir;
+  origin = reply.origin;
+  await window?.loadURL(editorUrl(reply.origin, dir ? undefined : start, pageQuery));
+}
+
+/** Asks the dev server to close, and kills it when it has not exited in 5 s. */
+async function closeServer(): Promise<void> {
+  const child = server;
+  server = undefined;
+  // An exited utility process has no pid.
+  if (child?.pid === undefined) return;
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  child.postMessage({ type: "close" } satisfies ToServer);
+  const timer = setTimeout(() => child.kill(), 5000);
+  await exited;
+  clearTimeout(timer);
 }
 
 // The page's Shell channel: a Scene file picked in a native dialog, as a Project path. The page
@@ -25,7 +98,7 @@ ipcMain.handle(
   "icicle-editor:pick-scene",
   async (event, purpose: "open" | "save", text: { title: string; filter: string }) => {
     const window = BrowserWindow.fromWebContents(event.sender);
-    if (!window) return undefined;
+    if (!window || !project) return undefined;
     const options = {
       title: String(text.title),
       defaultPath: project,
@@ -60,9 +133,15 @@ ipcMain.on("icicle-editor:set-theme", (_, theme: unknown) => {
 });
 
 app.on("window-all-closed", () => app.quit());
+// The dev server closes first, so that the Project's Endpoint File goes with it.
+app.on("before-quit", (event) => {
+  if (!server) return;
+  event.preventDefault();
+  void closeServer().then(() => app.quit());
+});
 // Not a top-level await: Electron becomes ready only after the main module has finished loading.
 void app.whenReady().then(() => {
-  const window = new BrowserWindow({
+  window = new BrowserWindow({
     width: 1280,
     height: 800,
     // Below it the viewport and the panels beside it no longer all fit.
@@ -72,16 +151,17 @@ void app.whenReady().then(() => {
     webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
   });
   const { webContents } = window;
-  // The window shows the dev server and nothing else.
+  // The window shows the current dev server and nothing else.
   webContents.on("will-navigate", (event, target) => {
-    if (new URL(target).origin !== url.origin) event.preventDefault();
+    if (new URL(target).origin !== origin) event.preventDefault();
   });
   webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   // The page offers to recover its World when loaded with `recover`.
   webContents.on("render-process-gone", () => {
-    const page = new URL(webContents.getURL() || url.href);
+    const page = new URL(webContents.getURL());
     page.searchParams.set("recover", "");
     void webContents.loadURL(page.href);
   });
-  return window.loadURL(url.href);
+  const cwd = process.env.INIT_CWD ?? process.cwd();
+  return openProject(projectArg(process.argv, process.defaultApp, cwd));
 });

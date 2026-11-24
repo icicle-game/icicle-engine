@@ -7,10 +7,18 @@ import { icicle } from "@icicle-engine/vite";
 import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { engineModule } from "./engine-resolve.ts";
-import { editorPage, editorPageUrl, serveProject, vitePath } from "./server.ts";
+import { editorPage, editorPageUrl, projectDirState, serveProject, vitePath } from "./server.ts";
 import { outsideProject } from "./test/outside-project.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
+
+test("a directory with a Project Manifest is a Project, and one without it is none", async () => {
+  expect(projectDirState(project)).toBe("project");
+  const empty = await mkdtemp(join(tmpdir(), "icicle-not-a-project-"));
+  onTestFinished(() => rm(empty, { recursive: true, force: true }));
+  expect(projectDirState(empty)).toBe("none");
+  expect(projectDirState(join(empty, "missing"))).toBe("none");
+});
 
 test("the Project's dev server serves the Editor page cross-origin isolated, with its modules", async () => {
   const server = await serveProject(project);

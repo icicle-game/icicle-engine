@@ -148,6 +148,7 @@ export interface InspectionMethods {
   "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
   "world.mutate_components": { params: OpParams<"mutate">; result: AppliedOne };
   "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
+  "world.reparent_entity": { params: OpParams<"reparent">; result: AppliedOne };
   /** The copy of the Entity, which heads a copy of its subtree. */
   "world.duplicate": { params: { entity: EntityRef }; result: AppliedOne };
   "world.insert_resources": {
@@ -158,6 +159,11 @@ export interface InspectionMethods {
     /** Systems read them in the next Step. */
     params: { message: string; values: readonly JsonObject[] };
     result: null;
+  };
+  "world.hierarchy": {
+    params: Record<never, never>;
+    /** Every live Entity in Hierarchy order: each root in root order, then its subtree depth first, children in sibling order. */
+    result: { order: number[] };
   };
   "world.changes": {
     /** Without `since`, returns no changes, only the cursor to read from next. */
@@ -286,13 +292,17 @@ export interface InspectionMethods {
     /** From the start by default. */
     params: { since?: number | undefined };
     result: {
-      /** Each load or release that took effect, in order: `generation` is the request's. */
+      /**
+       * Each load or release that took effect, in order: `generation` is the request's. A rename by
+       * asset.move gives the new `ref` and the old one as `from`.
+       */
       events: {
         ref: string;
         handle: number;
         generation: number;
-        event: "loaded" | "failed" | "reloaded" | "released";
+        event: "loaded" | "failed" | "reloaded" | "released" | "renamed";
         error?: string | undefined;
+        from?: string | undefined;
       }[];
       cursor: number;
     };
@@ -404,6 +414,32 @@ export interface InspectionMethods {
     params: { path: string; patch: JsonObject };
     /** The Import Settings in effect after the change. */
     result: { settings: JsonValue };
+  };
+  "asset.move": {
+    /** A file's Asset Path, or a directory's (every file under `<from>/`); `to` names the new place. */
+    params: { from: string; to: string };
+    result: {
+      /** Every file moved, Import Settings files included. */
+      moved: { from: string; to: string }[];
+      /** The Asset Paths of the files whose references were rewritten, at their new place if moved. */
+      rewritten: string[];
+      /** Whether the Project Manifest's references were rewritten. */
+      project: boolean;
+      /** Lines of the Game's code that mention an old path; listed, never changed. */
+      mentions: { file: string; line: number }[];
+    };
+  };
+  "asset.broken_refs": {
+    /** Only the files under this prefix, and then not the Project Manifest; every file by default. */
+    params: { prefix?: string | undefined };
+    result: {
+      broken: {
+        /** The Asset Path of the file holding the reference, or the Project Manifest's file name. */
+        file: string;
+        ref: string;
+        reason: "missing_file" | "missing_asset" | "unknown_kind";
+      }[];
+    };
   };
 }
 
@@ -552,6 +588,17 @@ export type WorldOp =
       readonly entity: EntityRef;
       /** A JSON Merge Patch of each Component's value; an object patches an array item by item, keyed by index. */
       readonly components: ComponentValues;
+      readonly expect?: ComponentValues;
+    }
+  | {
+      readonly op: "reparent";
+      readonly entity: EntityRef;
+      /** The new parent; null makes it a root. */
+      readonly parent: EntityRef | null;
+      /** The sibling it goes before; null or omitted puts it last. */
+      readonly before?: EntityRef | null;
+      /** Rewrites its Transform so its world placement stays as it was. */
+      readonly keepWorldTransform?: boolean;
       readonly expect?: ComponentValues;
     }
   | {

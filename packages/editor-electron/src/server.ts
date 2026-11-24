@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { projectManifestFile } from "@icicle-engine/core";
 import { icicle } from "@icicle-engine/vite";
 import solid from "@solidjs/vite-plugin";
 import {
@@ -198,6 +199,15 @@ function dockviewCss(): Plugin {
       return JSON.parse(css) as string;
     },
   };
+}
+
+/**
+ * What `dir` holds: a Project, a Project in an older format `icicle migrate` converts, or neither.
+ * Only whether its manifest file is there; the Editor opens no dev server on a directory that is
+ * no Project. No older format exists yet, so none is "old".
+ */
+export function projectDirState(dir: string): "project" | "old" | "none" {
+  return existsSync(join(dir, projectManifestFile)) ? "project" : "none";
 }
 
 /** Starts a dev server on the Project directory that serves the Editor page; local clients only. */
