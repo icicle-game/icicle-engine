@@ -90,6 +90,8 @@ export interface Renderer {
   readonly session: GpuSession;
   /** From a device loss until every Session Setup has run on the new GPU Session; no frame renders meanwhile. */
   rebuilding: boolean;
+  /** Why rebuilding after a device loss failed; no frame renders once it is set. */
+  failed: string | undefined;
   /** Whether Steps render a frame, as `render.set_enabled` last left it; true at first. */
   enabled: boolean;
   /** How many frames Steps have rendered, as the perf counter `icicle.render.frames` reads. */
@@ -193,7 +195,7 @@ const cameras = query([read(Camera)]);
 /** Hands the View list this frame's window texture, the Cameras' images and the Render Paths as they are now. */
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
-  if (!renderer || !views || renderer.rebuilding || !renderer.enabled) return;
+  if (!renderer || !views || down(renderer) || !renderer.enabled) return;
   const window = renderer.window();
   const max = renderer.session.device.limits.maxTextureDimension2D;
   const sizes = new Map<number, { camera: Entity; width: number; height: number }>();
@@ -228,7 +230,7 @@ const renderFrame = system(
     const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
     if (!(renderer && views)) return;
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
-    if (renderer.rebuilding || !renderer.enabled) return;
+    if (down(renderer) || !renderer.enabled) return;
     renderer.target = views.targets.window;
     renderer.graph.render(withImageCopies(views.views, renderer.images));
     renderer.frames++;
@@ -244,23 +246,35 @@ function rendererOf(app: App): Renderer {
   return renderer;
 }
 
-const lost = () =>
-  new IcicleError(
-    "icicle.bad_state",
-    "The GPU device was lost; the render side is rebuilding on a new one.",
-    { hint: "Step the App until render.graph_snapshot answers, then try again." },
-  );
+/** Whether the render side is on no live device: rebuilding, or failed to rebuild. */
+const down = ({ rebuilding, failed }: Renderer): boolean => rebuilding || failed !== undefined;
 
-/** The Renderer, failing with icicle.bad_state while the render side rebuilds on a new device. */
+const lost = (failed?: string) =>
+  failed === undefined
+    ? new IcicleError(
+        "icicle.bad_state",
+        "The GPU device was lost; the render side is rebuilding on a new one.",
+        { hint: "Step the App until render.graph_snapshot answers, then try again." },
+      )
+    : new IcicleError(
+        "icicle.bad_state",
+        `The GPU device was lost and rebuilding the render side failed: ${failed}`,
+      );
+
+/**
+ * The Renderer, failing with icicle.bad_state while the render side rebuilds on a new device, or
+ * once that has failed.
+ */
 export function liveRenderer(app: App): Renderer {
   const renderer = rendererOf(app);
-  if (renderer.rebuilding) throw lost();
+  if (down(renderer)) throw lost(renderer.failed);
   return renderer;
 }
 
 /** The window texture of the last Step's frame. */
-function lastTarget({ target, rebuilding, enabled }: Renderer): GPUTexture {
-  if (rebuilding) throw lost();
+function lastTarget(renderer: Renderer): GPUTexture {
+  const { target, enabled } = renderer;
+  if (down(renderer)) throw lost(renderer.failed);
   if (!enabled) {
     throw new IcicleError("icicle.bad_state", "Rendering is disabled.", {
       hint: 'Call render.set_enabled {"enabled": true}, then app.step.',
@@ -830,6 +844,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         host,
         session,
         rebuilding: false,
+        failed: undefined,
         enabled: true,
         frames: 0,
         onSession: async (setup) => {
@@ -924,7 +939,9 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
               `The render side was rebuilt on GPU Session generation ${next.generation}.`,
             ]);
           } catch (e) {
-            notices.push(["error", `Rebuilding the render side failed: ${(e as Error).message}`]);
+            renderer.rebuilding = false;
+            renderer.failed = (e as Error).message;
+            notices.push(["error", `Rebuilding the render side failed: ${renderer.failed}`]);
           }
         });
       });

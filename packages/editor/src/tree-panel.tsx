@@ -1,0 +1,303 @@
+import type { EntityRef } from "@icicle-engine/core/protocol-client";
+import type { JSX } from "@solidjs/web";
+import {
+  type Accessor,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
+import type { Session } from "./app-sessions.ts";
+import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
+import { entityName, entityRef, type TreeEntity } from "./entity-tree.ts";
+import { m } from "./i18n/i18n.ts";
+import { type CommandUi, ContextMenu, type MenuAt } from "./menu.tsx";
+import { keptWith, type State, state } from "./state.ts";
+import { Box, ChevronDown, ChevronRight } from "./theme/icons.ts";
+import { EmptyLine } from "./ui/empty-state.tsx";
+import { SearchBox } from "./ui/search-box.tsx";
+import type { UndoStack } from "./undo-stack.ts";
+import "./tree-panel.css";
+
+/** A row of a list, kept for as long as its Entity is. */
+const byEntity = (e: TreeEntity) => e.entity;
+
+/** How the panel shows the tree: the rows closed, by Scene Id where they have one, the filter, and how far scrolled. */
+interface View {
+  readonly closed: State<ReadonlySet<EntityRef>>;
+  readonly query: State<string>;
+  scroll: number;
+}
+
+// Kept with the App's Undo stack, which lasts through its rebuilds, so the panel made again for
+// the new build shows the tree as it left it.
+const viewOf = keptWith<UndoStack, View>(() => ({
+  closed: state<ReadonlySet<EntityRef>>(new Set()),
+  query: state(""),
+  scroll: 0,
+}));
+
+/**
+ * The Entities of the App shown, each under its parent. ↑ ↓ Home End move the focus along the
+ * rows, → opens a row then goes into it, ← closes it then goes up to its parent, Enter selects.
+ */
+export function TreePanel(props: { session: Session; ui: CommandUi }): JSX.Element {
+  const { undo, tree, inspect, report } = props.session;
+  const view = viewOf(undo);
+  const children = createMemo(() => {
+    const entities = tree.entities();
+    const children = new Map<number | undefined, TreeEntity[]>();
+    for (const e of entities.values()) {
+      const parent = e.parent !== undefined && entities.has(e.parent) ? e.parent : undefined;
+      const siblings = children.get(parent) ?? [];
+      siblings.push(e);
+      children.set(parent, siblings);
+    }
+    return children;
+  });
+  const query = () => view.query.get().toLowerCase();
+  /** With a filter, the Entities whose names hold it and their ancestors. */
+  const kept = createMemo(() => {
+    if (query() === "") return undefined;
+    const entities = tree.entities();
+    const kept = new Set<number>();
+    for (const e of entities.values()) {
+      if (!entityName(e).toLowerCase().includes(query())) continue;
+      for (let at: TreeEntity | undefined = e; at && !kept.has(at.entity); ) {
+        kept.add(at.entity);
+        at = at.parent === undefined ? undefined : entities.get(at.parent);
+      }
+    }
+    return kept;
+  });
+  /** The children of `entity`, or the roots, that the filter keeps; none for an empty list. */
+  const kidsOf = (entity: number | undefined) => {
+    const list = children()
+      .get(entity)
+      ?.filter((e) => kept()?.has(e.entity) ?? true);
+    return list?.length ? list : undefined;
+  };
+  // Filtered, every row is open, so each match shows.
+  const isOpen = (e: TreeEntity) => kept() !== undefined || !view.closed.get().has(entityRef(e));
+  const setOpen = (e: TreeEntity, open: boolean) => {
+    const closed = new Set(view.closed.get());
+    if (open) closed.delete(entityRef(e));
+    else closed.add(entityRef(e));
+    view.closed.set(closed);
+  };
+  /** The Entities with a row shown, top to bottom. */
+  const shown = createMemo(() => {
+    const out: TreeEntity[] = [];
+    const walk = (list: readonly TreeEntity[] = []) => {
+      for (const e of list) {
+        out.push(e);
+        if (isOpen(e)) walk(kidsOf(e.entity));
+      }
+    };
+    walk(kidsOf(undefined));
+    return out;
+  });
+
+  /** The row last focused, which takes the Tab while it is shown. */
+  const [active, setActive] = createSignal<number>();
+  const tabStop = createMemo(() => {
+    const rows = shown();
+    const at = (entity: number | undefined) => rows.find((e) => e.entity === entity);
+    return (at(active()) ?? at(inspect.selected()?.entity) ?? rows[0])?.entity;
+  });
+  let scroller!: HTMLDivElement;
+  onSettled(() => {
+    scroller.scrollTop = view.scroll;
+  });
+  // The Selection, wherever it was made, shows: the rows above it open, its row scrolled to.
+  createEffect(() => inspect.selected()?.entity, {
+    effect: (selected) => {
+      const entities = tree.entities();
+      const closed = new Set(view.closed.get());
+      const seen = new Set<number>();
+      let up = selected === undefined ? undefined : entities.get(selected)?.parent;
+      while (up !== undefined && !seen.has(up)) {
+        seen.add(up);
+        const parent = entities.get(up);
+        if (parent) closed.delete(entityRef(parent));
+        up = parent?.parent;
+      }
+      if (closed.size !== view.closed.get().size) view.closed.set(closed);
+      // Once the opened rows are in the page.
+      scroller.ownerDocument.defaultView?.requestAnimationFrame(() =>
+        scroller
+          .querySelector(`[data-entity="${selected}"] > [role=treeitem]`)
+          ?.scrollIntoView({ block: "nearest" }),
+      );
+    },
+    error: (e) => report(e as Error),
+  });
+  const focus = (e: TreeEntity | undefined) =>
+    e &&
+    scroller.querySelector<HTMLElement>(`[data-entity="${e.entity}"] > [role=treeitem]`)?.focus();
+
+  const [menu, setMenu] = createSignal<MenuAt>();
+  /** Opens the row's context menu on its Entity, made the Selection first. */
+  const rowMenu = async (e: TreeEntity, x: number, y: number, back: HTMLElement) => {
+    await inspect.select(e.entity);
+    setMenu({ items: treeRowMenu, x, y, back });
+  };
+  /** Makes `child` a child of `parent`, or a root without one. */
+  const reparent = (child: TreeEntity, parent?: TreeEntity) =>
+    undo.apply([
+      parent
+        ? {
+            op: "insert",
+            entity: entityRef(child),
+            components: { "icicle.ChildOf": { parent: entityRef(parent) } },
+          }
+        : { op: "remove", entity: entityRef(child), components: ["icicle.ChildOf"] },
+    ]);
+  const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const child = tree.entities().get(Number(event.dataTransfer?.getData("text/plain")));
+    if (child && child.entity !== parent?.entity) reparent(child, parent).catch(report);
+  };
+
+  /** Handles a key on the row `row` of `e`; false for a key it leaves to others. */
+  const onKey = (e: TreeEntity, row: HTMLElement, event: KeyboardEvent): boolean => {
+    const rows = shown();
+    const i = rows.findIndex((r) => r.entity === e.entity);
+    const kids = kidsOf(e.entity);
+    switch (event.key) {
+      case "ArrowDown":
+        focus(rows[i + 1]);
+        return true;
+      case "ArrowUp":
+        focus(rows[i - 1]);
+        return true;
+      case "Home":
+        focus(rows[0]);
+        return true;
+      case "End":
+        focus(rows.at(-1));
+        return true;
+      case "ArrowRight":
+        if (kids && !isOpen(e)) setOpen(e, true);
+        else if (kids) focus(rows[i + 1]);
+        return true;
+      case "ArrowLeft":
+        if (kids && isOpen(e)) setOpen(e, false);
+        else focus(e.parent === undefined ? undefined : tree.entities().get(e.parent));
+        return true;
+      case "Enter":
+        inspect.select(e.entity).catch(report);
+        return true;
+    }
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      const box = row.getBoundingClientRect();
+      rowMenu(e, box.left, box.bottom, row).catch(report);
+      return true;
+    }
+    return false;
+  };
+
+  const node = (e: Accessor<TreeEntity>, level: number) => {
+    const kids = () => kidsOf(e().entity);
+    const open = () => isOpen(e());
+    return (
+      <li data-entity={e().entity}>
+        {/* biome-ignore lint/a11y/useFocusableInteractive: each row has a tabindex, 0 on the one that takes the Tab */}
+        <div
+          role="treeitem"
+          class="icicle-tree-row"
+          style={{ "--level": level - 1 }}
+          aria-level={level}
+          aria-expanded={kids() ? (open() ? "true" : "false") : undefined}
+          aria-selected={e().entity === inspect.selected()?.entity ? "true" : "false"}
+          tabindex={e().entity === tabStop() ? 0 : -1}
+          draggable="true"
+          onFocus={() => setActive(e().entity)}
+          onClick={() => inspect.select(e().entity).catch(report)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            rowMenu(e(), event.clientX, event.clientY, event.currentTarget).catch(report);
+          }}
+          onKeyDown={(event) => {
+            if (onKey(e(), event.currentTarget, event)) event.preventDefault();
+          }}
+          onDragStart={(event) => event.dataTransfer?.setData("text/plain", String(e().entity))}
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => dropOn(e())(event)}
+        >
+          <span class="icicle-tree-twisty">
+            <Show when={kids()}>{open() ? <ChevronDown /> : <ChevronRight />}</Show>
+          </span>
+          <Box />
+          <span translate="no">{entityName(e())}</span>
+        </div>
+        <Show when={open() && kids()}>
+          {(kids) => (
+            // biome-ignore lint/a11y/useSemanticElements: the tree's rows nest as list items, as its markup has them
+            <ul role="group">
+              <For each={kids()} keyed={byEntity}>
+                {(kid) => node(kid, level + 1)}
+              </For>
+            </ul>
+          )}
+        </Show>
+      </li>
+    );
+  };
+
+  return (
+    <div class="icicle-tree-panel">
+      <SearchBox
+        label={m().tree.filterLabel}
+        clearLabel={m().tree.clearFilter}
+        placeholder={m().tree.filterPlaceholder}
+        value={view.query.get()}
+        onInput={(q) => view.query.set(q)}
+        onLeave={() =>
+          scroller.querySelector<HTMLElement>("[role=treeitem][tabindex='0']")?.focus()
+        }
+      />
+      {/* Dropping outside every row detaches the Entity from its parent. */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: what a pointer does past the rows; keys act on the rows */}
+      <div
+        ref={scroller}
+        class="icicle-tree"
+        onScroll={() => {
+          view.scroll = scroller.scrollTop;
+        }}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={dropOn()}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMenu({ items: treeBackgroundMenu, x: event.clientX, y: event.clientY });
+        }}
+      >
+        <Show
+          when={kidsOf(undefined)}
+          fallback={
+            <EmptyLine>{tree.entities().size > 0 ? m().tree.noMatch : m().tree.empty}</EmptyLine>
+          }
+        >
+          {(roots) => (
+            // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: the tree's rows nest as list items, as its markup has them
+            <ul role="tree" aria-label={m().tree.title}>
+              <For each={roots()} keyed={byEntity}>
+                {(e) => node(e, 1)}
+              </For>
+            </ul>
+          )}
+        </Show>
+      </div>
+      <ContextMenu
+        ui={props.ui}
+        label={m().tree.actionsLabel}
+        at={menu()}
+        onClose={() => setMenu(undefined)}
+      />
+    </div>
+  );
+}

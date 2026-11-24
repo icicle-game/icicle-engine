@@ -3,8 +3,9 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": ".tsbuild",
-    "jsx": "react-jsx",
-    "jsxImportSource": "preact"
+    "jsx": "preserve",
+    "jsxImportSource": "@solidjs/web",
+    "types": ["@webgpu/types", "node"]
   },
   "include": ["src"],
   "references": [{ "path": "../core" }]

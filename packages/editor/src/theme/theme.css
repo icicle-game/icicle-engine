@@ -1,0 +1,41 @@
+/* The Editor's fonts, bundled with it: no network needed. The tokens' variables come from themeCss(). */
+@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
+
+body {
+  margin: 0;
+  font: var(--font-sm) / var(--line-sm) var(--font-ui);
+  letter-spacing: 0;
+  background: var(--bg-frame);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+code,
+pre,
+kbd {
+  font-family: var(--font-mono);
+}
+/* Thin scrollbars in the theme's colors, without the platform's arrow buttons. */
+:root {
+  scrollbar-color: var(--border-strong) transparent;
+}
+* {
+  scrollbar-width: thin;
+}
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+/* Lucide's icons draw at the theme's size in their text's color; any control may size them anew. */
+:where(svg.lucide-icon) {
+  flex: none;
+  width: var(--size-icon);
+  height: var(--size-icon);
+}

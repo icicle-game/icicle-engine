@@ -1,0 +1,35 @@
+.icicle-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  height: 100%;
+  max-width: 280px;
+  margin: 0 auto;
+  padding: var(--space-16);
+  text-align: center;
+  color: var(--text-secondary);
+}
+.icicle-empty > p {
+  margin: 0;
+}
+.icicle-empty > svg {
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
+  stroke-width: 1.5;
+  margin-bottom: var(--space-4);
+  color: var(--text-muted);
+}
+.icicle-empty-title {
+  font: var(--weight-semibold) var(--font-md) / var(--line-md) var(--font-ui);
+  color: var(--text-primary);
+}
+.icicle-empty > .icicle-button {
+  margin-top: var(--space-8);
+}
+.icicle-empty-line {
+  margin: 0;
+  padding: var(--space-8);
+  color: var(--text-muted);
+}

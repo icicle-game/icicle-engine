@@ -1,0 +1,147 @@
+/* dockview's theme variables, every one from a token. */
+.dockview-theme-icicle {
+  color-scheme: dark;
+  --dv-group-view-background-color: var(--bg-panel);
+  --dv-tabs-and-actions-container-background-color: var(--bg-header);
+  --dv-tabs-and-actions-container-height: var(--size-tab);
+  --dv-tabs-and-actions-container-font-size: var(--font-sm);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--bg-panel);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--bg-header);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg-panel);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--bg-header);
+  --dv-activegroup-visiblepanel-tab-color: var(--text-primary);
+  --dv-activegroup-hiddenpanel-tab-color: var(--text-secondary);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-primary);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--text-secondary);
+  --dv-tab-divider-color: transparent;
+  --dv-separator-border: var(--border-subtle);
+  --dv-paneview-header-border-color: var(--border-subtle);
+  --dv-paneview-active-outline-color: var(--focus-ring);
+  --dv-drag-over-background-color: var(--dock-drop-bg);
+  --dv-drag-over-border-color: var(--accent-fg);
+  --dv-drag-over-border: 1px solid var(--accent-fg);
+  --dv-edge-dock-indicator-color: var(--accent-fg);
+  --dv-dnd-compass-color: var(--bg-overlay);
+  --dv-dnd-compass-cell-color: var(--control-bg);
+  --dv-dnd-compass-edge-cell-color: var(--control-bg);
+  --dv-dnd-compass-active-cell-color: var(--accent-bg);
+  --dv-edge-drop-strip-size: var(--space-8);
+  --dv-tabs-container-scrollbar-color: var(--border-strong);
+  --dv-scrollbar-background-color: var(--border-strong);
+  --dv-icon-hover-background-color: var(--control-bg-hover);
+  --dv-floating-box-shadow: var(--shadow-floating);
+  --dv-floating-border: 1px solid var(--border-overlay);
+  --dv-floating-group-border: 1px solid var(--border-overlay);
+  --dv-floating-titlebar-height: var(--space-12);
+  --dv-floating-titlebar-background-color: var(--bg-overlay);
+  --dv-floating-titlebar-border-bottom: 0;
+  --dv-tab-font-size: inherit;
+  --dv-border-radius: 0px;
+  --dv-tab-margin: 0;
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--accent-fg);
+  --dv-active-sash-transition-duration: var(--duration-base);
+  --dv-spacing-padding: 0px;
+  --dv-tab-border-radius: 0px;
+  --dv-sash-border-radius: 0px;
+  --dv-dropdown-border-radius: var(--radius-overlay);
+  --dv-tab-close-icon-size: var(--size-icon-sm);
+  --dv-transition-duration: var(--duration-slow);
+  --dv-context-menu-background-color: var(--bg-overlay);
+  --dv-context-menu-color: var(--text-primary);
+}
+/* Tabs short of room shorten their titles before any goes into the overflow list. */
+.dockview-theme-icicle .dv-tab {
+  position: relative;
+  flex-shrink: 1;
+  min-width: 72px;
+  padding: 0 var(--space-2) 0 var(--space-12);
+  transition:
+    color var(--duration-fast),
+    background-color var(--duration-fast);
+}
+.dockview-theme-icicle .dv-tab.dv-inactive-tab:hover {
+  background: var(--row-bg-hover);
+  color: var(--text-primary);
+}
+.dockview-theme-icicle .dv-tab.dv-active-tab {
+  font-weight: var(--weight-medium);
+}
+.dockview-theme-icicle .dv-tab.dv-active-tab::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--tab-indicator-unfocused);
+}
+.dockview-theme-icicle .dv-groupview.dv-active-group .dv-tab.dv-active-tab::before {
+  background: var(--accent-fg);
+}
+.dockview-theme-icicle .dv-resize-container {
+  overflow: hidden;
+  border: 1px solid var(--border-overlay);
+  border-radius: var(--radius-floating);
+  box-shadow: var(--shadow-floating);
+}
+.dockview-theme-icicle .dv-resize-container .dv-tabs-and-actions-container {
+  background: var(--bg-overlay);
+}
+.dv-drop-target-anchor,
+.dv-drop-target-selection {
+  border-radius: var(--radius-control);
+}
+/*
+ * Menus over the viewport: its canvas sits in an overlay as high as dockview puts its menus, and a
+ * floating one a little higher for each floating group.
+ */
+.dv-popover-anchor {
+  z-index: calc(var(--dv-overlay-z-index, 999) * 2);
+}
+.dv-context-menu {
+  min-width: 160px;
+  padding: var(--space-4);
+  border: 1px solid var(--border-overlay);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+
+.icicle-tab {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  max-width: 200px;
+  height: 100%;
+}
+.icicle-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A tab with no close button keeps the space after its title. */
+.icicle-tab:not(:has(.icicle-button)) {
+  padding-inline-end: var(--space-8);
+}
+/* A tab's close button shows on the active tab, a hovered one, or with keyboard focus. */
+.icicle-tab .icicle-button {
+  opacity: 0;
+}
+.dv-active-tab .icicle-tab .icicle-button,
+.dv-tab:hover .icicle-tab .icicle-button,
+.icicle-tab .icicle-button:focus-visible {
+  opacity: 1;
+}
+.icicle-group-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 100%;
+  padding-inline: var(--space-4);
+}
+.icicle-drag-ghost {
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-full);
+  background: var(--bg-overlay);
+  color: var(--text-primary);
+  font-size: var(--font-xs);
+  white-space: nowrap;
+}

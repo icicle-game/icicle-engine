@@ -15,7 +15,7 @@ Editor 界面对 App 的每个操作都经 `InspectionClient` 发给 Page Bridge
 
 ## Consequences
 
-- 包布局（ADR-0008）新增两行：`editor`（Editor 界面，运行时只依赖 `core`，并且只能 import 它的协议客户端子路径；第三方依赖 Preact 和 `@preact/signals`）与 `editor-electron`（主进程、preload、页面启动代码、启动脚本和 Electron E2E；依赖 `core`、`host-browser`、`vite`、`editor`）。Game 模块不是任何包的依赖，由 dev server 按 Project 的 Project Manifest 加载。
+- 包布局（ADR-0008）新增两行：`editor`（Editor 界面，运行时只依赖 `core`，并且只能 import 它的协议客户端子路径；第三方依赖 `solid-js`、`@solidjs/web`，见 ADR-0034，`dockview-core`，见 ADR-0036，图标 `@lucide/solid`，以及界面字体 `@fontsource-variable/inter` 和 `@fontsource-variable/jetbrains-mono`）与 `editor-electron`（主进程、preload、页面启动代码、启动脚本和 Electron E2E；依赖 `core`、`host-browser`、`vite`、`editor`，第三方依赖另有编译 Editor 界面的 `@solidjs/vite-plugin`）。Game 模块不是任何包的依赖，由 dev server 按 Project 的 Project Manifest 加载。
 - 同一个 Editor 页面在普通 Chromium 里也能打开（只少了原生对话框），所以 Playwright 和 agent 用浏览器就能测它；Electron 专属的部分只有 Shell 通道。
 - Host IO 不再经 Electron 主进程：Browser Host 在开发期的读走 `fetch`、写和变更通知走 dev server，Editor 与浏览器里的 example 完全相同，文件访问限制在 Project 根目录内。
 - 渲染进程崩溃会同时带走界面和撤销历史。Editor 在每个 Undo Group 提交后（去抖）用 `scene.save` 写一份恢复用 Scene，主进程重载页面后由界面提示恢复。

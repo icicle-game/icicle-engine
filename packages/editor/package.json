@@ -4,14 +4,22 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/editor.tsx"
+    ".": "./src/editor.tsx",
+    "./messages": "./src/i18n/en-US/index.ts",
+    "./untranslated": "./src/i18n/untranslated.ts"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "catalog:",
+    "@fontsource-variable/jetbrains-mono": "catalog:",
     "@icicle-engine/core": "workspace:^",
-    "@preact/signals": "catalog:",
-    "preact": "catalog:"
+    "@lucide/solid": "catalog:",
+    "dockview-core": "catalog:",
+    "@solidjs/web": "catalog:",
+    "solid-js": "catalog:"
   },
   "devDependencies": {
+    "@solidjs/testing-library": "catalog:",
+    "@types/node": "catalog:",
     "vitest": "catalog:"
   }
 }

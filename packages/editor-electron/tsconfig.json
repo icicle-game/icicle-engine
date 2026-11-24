@@ -4,8 +4,7 @@
     "rootDir": "src",
     "outDir": ".tsbuild",
     "types": ["@webgpu/types", "node"],
-    "jsx": "react-jsx",
-    "jsxImportSource": "preact"
+    "jsx": "preserve"
   },
   "include": ["src"],
   "references": [

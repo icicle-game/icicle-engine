@@ -1,0 +1,168 @@
+/**
+ * Key chords of Editor Commands: written `Mod+Alt+Shift+K`, where `Mod` is ⌘ on macOS and Ctrl
+ * elsewhere; elsewhere `Ctrl` is `Mod` too, and on macOS it is the Control key.
+ */
+import type { EditorCommand, EditorCommands } from "./editor-commands.ts";
+import type { Messages } from "./i18n/en-US/index.ts";
+import type { PanelId } from "./layout.ts";
+
+/** Where a key binding fires: anywhere, outside text entry, or with focus inside one of these panels. */
+export type KeyScope = "global" | "editor" | readonly PanelId[];
+
+const modifierOrder = ["Mod", "Ctrl", "Meta", "Alt", "Shift"];
+
+/** The chord with its modifiers in one order and a letter key upper case. */
+export function normalize(chord: string, mac: boolean): string {
+  const parts = chord.split("+");
+  const key = parts.pop() as string;
+  const mods = new Set(parts.map((p) => (!mac && p === "Ctrl" ? "Mod" : p)));
+  return [
+    ...modifierOrder.filter((m) => mods.has(m)),
+    key.length === 1 ? key.toUpperCase() : key,
+  ].join("+");
+}
+
+const modifierKeys = new Set(["Shift", "Control", "Alt", "Meta"]);
+
+type KeyPress = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
+
+/**
+ * The chord a key press makes, none for a modifier alone. The key is the character the key is
+ * labelled with where that is a Latin letter or a digit, else its place on a US keyboard where it
+ * has a letter or digit there (other alphabets, Option on macOS, Shift with a digit).
+ */
+export function chordOf(e: KeyPress, mac: boolean): string | undefined {
+  if (modifierKeys.has(e.key)) return undefined;
+  const place = /^(?:Key|Digit)(.)$/.exec(e.code)?.[1];
+  const key = /^[a-z0-9]$/i.test(e.key)
+    ? e.key.toUpperCase()
+    : (place ?? (e.key === " " ? "Space" : e.key));
+  const mods = [
+    (mac ? e.metaKey : e.ctrlKey) && "Mod",
+    mac && e.ctrlKey && "Ctrl",
+    !mac && e.metaKey && "Meta",
+    e.altKey && "Alt",
+    e.shiftKey && "Shift",
+  ].filter((m) => m !== false);
+  return [...mods, key].join("+");
+}
+
+const macSymbols: Readonly<Record<string, string>> = {
+  Ctrl: "⌃",
+  Alt: "⌥",
+  Shift: "⇧",
+  Mod: "⌘",
+  Delete: "⌦",
+  Backspace: "⌫",
+};
+const macOrder = ["Ctrl", "Alt", "Shift", "Mod"];
+
+/** Each by its own selector, so the unused-message test sees every key read. */
+const keyNames: Readonly<Record<string, (msg: Messages) => string>> = {
+  Mod: (msg) => msg.keys.ctrl,
+  Alt: (msg) => msg.keys.alt,
+  Shift: (msg) => msg.keys.shift,
+  Delete: (msg) => msg.keys.delete,
+  Backspace: (msg) => msg.keys.backspace,
+};
+
+/** The chord as the Editor shows it: macOS symbols, or elsewhere key names joined by `+`. */
+export function formatChord(chord: string, mac: boolean, msg: Messages): string {
+  const parts = normalize(chord, mac).split("+");
+  const key = parts.pop() as string;
+  if (mac)
+    return [...macOrder.filter((m) => parts.includes(m)), key]
+      .map((p) => macSymbols[p] ?? p)
+      .join("");
+  return [...parts, key].map((p) => keyNames[p]?.(msg) ?? p).join("+");
+}
+
+/** The chord as `aria-keyshortcuts` writes it. */
+export function ariaChord(chord: string, mac: boolean): string {
+  return normalize(chord, mac)
+    .split("+")
+    .map((p) => (p === "Mod" ? (mac ? "Meta" : "Control") : p === "Ctrl" ? "Control" : p))
+    .join("+");
+}
+
+/** The command's chords on the platform, the one shown first. */
+export const chordsOf = (c: EditorCommand, mac: boolean): string[] =>
+  ((mac ? (c.mac ?? c.keys) : c.keys) ?? []).map((k) => normalize(k, mac));
+
+const overlap = (a: KeyScope = "editor", b: KeyScope = "editor") =>
+  a === "global" ||
+  b === "global" ||
+  a === "editor" ||
+  b === "editor" ||
+  a.some((p) => b.includes(p));
+
+/** Every two commands that bind one chord in overlapping scopes. */
+export function conflicts(
+  list: readonly EditorCommand[],
+  mac: boolean,
+): { chord: string; ids: [string, string] }[] {
+  const found: { chord: string; ids: [string, string] }[] = [];
+  for (const [i, a] of list.entries()) {
+    for (const b of list.slice(i + 1)) {
+      if (!overlap(a.scope, b.scope)) continue;
+      for (const chord of chordsOf(a, mac)) {
+        if (chordsOf(b, mac).includes(chord)) found.push({ chord, ids: [a.id, b.id] });
+      }
+    }
+  }
+  return found;
+}
+
+const textEntry =
+  "input:not([type=button],[type=checkbox],[type=radio],[type=range],[type=color],[type=submit],[type=reset]), textarea, select, [contenteditable]:not([contenteditable=false])";
+/** Where keys belong to the element: text entry, and widgets that move by keys of their own. */
+const editing = `${textEntry}, [role=menu], [role=menubar], [role=dialog]`;
+
+function scopeMatches(scope: KeyScope, target: Element, shown: "edit" | "play"): boolean {
+  if (scope === "global") return true;
+  if (target.closest(editing)) return false;
+  if (scope === "editor") return true;
+  const panel = target.closest<HTMLElement>("[data-panel]")?.dataset.panel as PanelId | undefined;
+  // During Play the viewport's keys are kept for the Game.
+  return (
+    panel !== undefined && scope.includes(panel) && !(panel === "viewport" && shown === "play")
+  );
+}
+
+/**
+ * Runs the command whose chord a key press on `doc` makes: the first in the list that is visible
+ * and whose scope holds the focus. A disabled one takes the key and runs nothing. A global one
+ * first commits a text field with the focus by taking the focus from it and giving it back. Key presses handled already, held
+ * down or composing text go by. Returns a function that detaches it.
+ */
+export function attachKeymap(
+  doc: Document,
+  commands: EditorCommands,
+  mac: boolean,
+  shown: () => "edit" | "play",
+): () => void {
+  const listener = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.isComposing || e.repeat) return;
+    const chord = chordOf(e, mac);
+    const target = e.target as Element;
+    const found =
+      chord &&
+      commands.list.find(
+        (c) =>
+          (c.visible?.() ?? true) &&
+          chordsOf(c, mac).includes(chord) &&
+          scopeMatches(c.scope ?? "editor", target, shown()),
+      );
+    if (!found) return;
+    e.preventDefault();
+    if (!(found.enabled?.() ?? true)) return;
+    if (found.scope === "global" && target.closest(textEntry)) {
+      // Leaving commits what is typed; coming back keeps the focus where the user was.
+      (target as HTMLElement).blur();
+      (target as HTMLElement).focus();
+    }
+    commands.execute(found.id);
+  };
+  doc.addEventListener("keydown", listener);
+  return () => doc.removeEventListener("keydown", listener);
+}

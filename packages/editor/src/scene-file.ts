@@ -1,12 +1,13 @@
 import type { InspectionClient, Scene } from "@icicle-engine/core/protocol-client";
-import { computed, type ReadonlySignal, signal } from "@preact/signals";
+import { m } from "./i18n/i18n.ts";
+import { state } from "./state.ts";
 
 /** The Scene file the Edit App's World was opened from and is saved to. */
 export interface SceneFile {
   /** The Project path of the Scene; none for a new Scene not saved yet. */
-  readonly path: ReadonlySignal<string | undefined>;
+  readonly path: () => string | undefined;
   /** Whether the World Hash differs from what it was when the Scene was last opened or saved. */
-  readonly unsaved: ReadonlySignal<boolean>;
+  readonly unsaved: () => boolean;
   /** Replaces the World with the Scene file at `path`. */
   open(path: string): Promise<void>;
   /** Replaces the World with an empty Scene. */
@@ -38,36 +39,40 @@ export async function sceneFile(
   }: { report?: (error: Error) => void; recoveryDelay?: number; recovered?: boolean } = {},
 ): Promise<SceneFile> {
   const hash = async () => (await client.call("world.hash")).hash;
-  const at = signal(path);
-  const current = signal(await hash());
+  const at = state(path);
+  const current = state(await hash());
   // What the file holds is not known after a recovery, only that it is not this.
-  const saved = signal(recovered ? "" : current.value);
+  const saved = state(recovered ? "" : current.get());
   let pending: ReturnType<typeof setTimeout> | undefined;
   /** Replaces the World with a Scene that is saved as it is. */
   const load = async (params: { path: string } | { scene: Scene }, path?: string) => {
     await client.call("scene.load", { ...params, mode: "replace" });
-    at.value = path;
-    saved.value = current.value = await hash();
+    at.set(path);
+    const now = await hash();
+    current.set(now);
+    saved.set(now);
   };
   return {
-    path: at,
-    unsaved: computed(() => current.value !== saved.value),
+    path: at.get,
+    unsaved: () => current.get() !== saved.get(),
     open: (path) => load({ path }, path),
     create: () => load({ scene: { format: "icicle.scene@1", components: {}, entities: [] } }),
-    async save(to = at.value) {
-      if (to === undefined) throw new Error("The Scene has no file to save to yet.");
+    async save(to = at.get()) {
+      if (to === undefined) throw new Error(m().shell.noSceneFileError);
       await client.call("scene.save", { path: to });
-      at.value = to;
-      saved.value = current.value = await hash();
+      at.set(to);
+      const now = await hash();
+      current.set(now);
+      saved.set(now);
     },
     async changed() {
       const now = await hash();
       // The Change Feed also reports Components a Step rewrites as they were, like derived ones.
-      if (now === current.value) return;
-      current.value = now;
+      if (now === current.get()) return;
+      current.set(now);
       clearTimeout(pending);
       pending = setTimeout(() => {
-        client.call("scene.save", { path: recoveryPath(at.value) }).catch(report);
+        client.call("scene.save", { path: recoveryPath(at.get()) }).catch(report);
       }, recoveryDelay);
     },
   };

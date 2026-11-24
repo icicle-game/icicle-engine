@@ -1,6 +1,7 @@
 /** The translate Gizmo's geometry: its handles, what a pixel hits, and where a drag along one leads. */
 
 import type { ViewInfo } from "./editor-camera.ts";
+import { color } from "./theme/tokens.ts";
 
 type Vec3 = readonly number[];
 
@@ -22,11 +23,11 @@ export interface Gizmo {
 /** How long a handle looks on screen, and how near a pixel must be to grab it, in pixels. */
 const handlePixels = 80;
 const grabPixels = 6;
-const colors = [
-  [1, 0.2, 0.2, 1],
-  [0.3, 0.9, 0.2, 1],
-  [0.2, 0.4, 1, 1],
-];
+// Debug Draw writes colors to the target as they are, which on the canvas is as displayed: sRGB.
+const colors = (["axis.x", "axis.y", "axis.z"] as const).map((axis) => [
+  ...[1, 3, 5].map((i) => Number.parseInt(color[axis].slice(i, i + 2), 16) / 255),
+  1,
+]);
 
 const dot = (a: Vec3, b: Vec3) => a.reduce((s, v, i) => s + v * (b[i] as number), 0);
 const sub = (a: Vec3, b: Vec3) => a.map((v, i) => v - (b[i] as number));

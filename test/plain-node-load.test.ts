@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
 const packagesDir = fileURLToPath(new URL("../packages", import.meta.url));
-// The Editor's UI is TSX that only the dev server loads; no Headless run or Task Pool Worker imports it.
+// The Editor's TSX needs the Solid compiler, and under Node its logic modules get solid-js's server
+// build, which has no reactivity. Only the dev server loads the Editor; no Headless run or Task Pool
+// Worker does.
 const browserOnly = ["@icicle-engine/editor"];
 const packages = readdirSync(packagesDir)
   .map((dir) => {
@@ -16,9 +18,11 @@ const packages = readdirSync(packagesDir)
     return { name, cwd };
   })
   .filter(({ name }) => !browserOnly.includes(name));
-// Clients such as the Editor import only the protocol client.
+// Clients such as the Editor import only the protocol client. The Editor's messages are plain
+// TypeScript, for the end-to-end tests to name what they look for.
 const subpaths = [
   { name: "@icicle-engine/core/protocol-client", cwd: resolve(packagesDir, "core") },
+  { name: "@icicle-engine/editor/messages", cwd: resolve(packagesDir, "editor") },
 ];
 
 // Headless runs and Task Pool workers import engine code with no loader but Node's type stripping.

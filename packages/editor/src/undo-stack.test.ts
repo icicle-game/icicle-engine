@@ -52,7 +52,7 @@ test("the writes of one gesture make one Undo Group that one undo takes back and
 
   await history.undo();
   expect(await hash()).toBe(before);
-  expect(history.undoable.value).toBe(false);
+  expect(history.undoable()).toBe(false);
 
   await history.redo();
   expect(await x()).toBe(30);
@@ -68,13 +68,13 @@ test("undoing a write another client has since changed asks first; forcing it re
   });
 
   await history.undo();
-  expect(history.conflict.value).toBe("crate's icicle.Transform was changed by another client.");
+  expect(history.conflict()).toEqual({ entity: "crate", component: "icicle.Transform" });
   expect(await x()).toBe(7);
 
   await history.resolve("force");
-  expect(history.conflict.value).toBeUndefined();
+  expect(history.conflict()).toBeUndefined();
   expect(await x()).toBe(0);
-  expect(history.redoable.value).toBe(true);
+  expect(history.redoable()).toBe(true);
 });
 
 test("discarding a step that meets a conflict drops it and undoes the one before", async () => {
@@ -90,12 +90,12 @@ test("discarding a step that meets a conflict drops it and undoes the one before
   await agent.call("world.remove_components", { entity: "crate", components: ["icicle.ChildOf"] });
 
   await history.undo();
-  expect(history.conflict.value).toBe("crate's icicle.ChildOf was changed by another client.");
+  expect(history.conflict()).toEqual({ entity: "crate", component: "icicle.ChildOf" });
 
   await history.resolve("discard");
-  expect(history.conflict.value).toBeUndefined();
+  expect(history.conflict()).toBeUndefined();
   expect(await x()).toBe(0);
-  expect(history.undoable.value).toBe(false);
+  expect(history.undoable()).toBe(false);
 });
 
 test("a spawn undone and redone comes back under its Scene Id", async () => {

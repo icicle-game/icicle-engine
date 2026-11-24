@@ -2,10 +2,11 @@ import {
   type Changes,
   type ComponentValues,
   type EntityInfo,
+  type EntityRef,
   IcicleError,
   type InspectionClient,
 } from "@icicle-engine/core/protocol-client";
-import { type ReadonlySignal, signal } from "@preact/signals";
+import { state } from "./state.ts";
 
 /** One Entity of the tree: its Scene Id and parent, if it has them. */
 export interface TreeEntity extends EntityInfo {
@@ -17,18 +18,21 @@ export function entityName({ entity, sceneId }: EntityInfo): string {
   return sceneId?.slice(sceneId.lastIndexOf("/") + 1) ?? `#${entity}`;
 }
 
+/** How calls name the Entity: by Scene Id where it has one, which lasts through rebuilds. */
+export const entityRef = ({ entity, sceneId }: EntityInfo): EntityRef => sceneId ?? entity;
+
 export interface EntityTree {
   /** Every Entity of the World by number. */
-  readonly entities: ReadonlySignal<ReadonlyMap<number, TreeEntity>>;
+  readonly entities: () => ReadonlyMap<number, TreeEntity>;
   /** Reads the whole World. */
   load(): Promise<void>;
   /** Brings the tree up to date with one read of the Change Feed. */
   apply(changes: Changes): Promise<void>;
   /**
-   * `<short name of component>-<n>`, with the lowest n no Entity of the tree has and none handed
-   * out before has, so spawns quicker than the Change Feed get Scene Ids of their own.
+   * `<name>-<n>`, with the lowest n no Entity of the tree has and none handed out before has, so
+   * spawns quicker than the Change Feed get Scene Ids of their own.
    */
-  freshSceneId(component: string): string;
+  freshSceneId(name: string): string;
 }
 
 const select = ["icicle.ChildOf"];
@@ -47,18 +51,18 @@ const node = ({ entity, sceneId, components }: EntityInfo & { components: Compon
 
 /** The Entities of the World `client` inspects, kept in sync by the Change Feed reads it is given. */
 export function entityTree(client: InspectionClient): EntityTree {
-  const entities = signal<ReadonlyMap<number, TreeEntity>>(new Map());
+  const entities = state<ReadonlyMap<number, TreeEntity>>(new Map());
   const edit = (change: (next: Map<number, TreeEntity>) => void) => {
-    const next = new Map(entities.value);
+    const next = new Map(entities.get());
     change(next);
-    entities.value = next;
+    entities.set(next);
   };
 
   async function refresh(entity: number): Promise<void> {
     try {
       const read = await client.call("world.get_components", { entity, components: select });
       // A despawn may have come in while the read was on its way.
-      if (entities.value.has(entity)) edit((next) => next.set(entity, node(read)));
+      if (entities.get().has(entity)) edit((next) => next.set(entity, node(read)));
     } catch (e) {
       if (!(e instanceof IcicleError && e.kind === "icicle.no_entity")) throw e;
     }
@@ -67,10 +71,9 @@ export function entityTree(client: InspectionClient): EntityTree {
   const handedOut = new Set<string>();
 
   return {
-    entities,
-    freshSceneId(component) {
-      const taken = new Set([...entities.value.values()].flatMap((e) => e.sceneId ?? []));
-      const name = component.slice(component.lastIndexOf(".") + 1);
+    entities: entities.get,
+    freshSceneId(name) {
+      const taken = new Set([...entities.get().values()].flatMap((e) => e.sceneId ?? []));
       let n = 1;
       while (taken.has(`${name}-${n}`) || handedOut.has(`${name}-${n}`)) n++;
       handedOut.add(`${name}-${n}`);
@@ -84,7 +87,7 @@ export function entityTree(client: InspectionClient): EntityTree {
         for (const e of page.entities) found.set(e.entity, node(e));
         cursor = page.next;
       } while (cursor !== undefined);
-      entities.value = found;
+      entities.set(found);
     },
     async apply({ structural, changed }) {
       const stale = new Set<number>();

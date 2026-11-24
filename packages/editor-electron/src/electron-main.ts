@@ -1,12 +1,12 @@
 /**
  * The Electron main process: one window on the Editor page of a Project's dev server, and the
- * native dialogs that pick its Scene files. It holds no World, speaks no protocol and reads or
- * writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
+ * native dialogs that pick its Scene files, and its developer tools. It holds no World, speaks no
+ * protocol and reads or writes no file; the page does everything else. Run as `electron electron-main.ts <url>`, with
  * the Project directory in ICICLE_EDITOR_PROJECT (the current directory by default).
  */
 import { isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme } from "electron";
 
 const url = new URL(process.argv.at(-1) ?? "");
 const project = process.env.ICICLE_EDITOR_PROJECT ?? process.cwd();
@@ -19,22 +19,41 @@ if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU === "1") {
   app.commandLine.appendSwitch("enable-unsafe-webgpu");
 }
 
-// The page's Shell channel: a Scene file picked in a native dialog, as a Project path.
-ipcMain.handle("icicle-editor:pick-scene", async (event, purpose: "open" | "save") => {
-  const window = BrowserWindow.fromWebContents(event.sender);
-  if (!window) return undefined;
-  const options = { defaultPath: project, filters: [{ name: "Scene", extensions: ["json"] }] };
-  const picked =
-    purpose === "open"
-      ? (await dialog.showOpenDialog(window, { ...options, properties: ["openFile"] })).filePaths[0]
-      : (await dialog.showSaveDialog(window, options)).filePath;
-  if (!picked) return undefined;
-  const path = relative(project, picked);
-  // Host IO stays within the Project; a path outside it would only fail there.
-  if (path.startsWith("..") || isAbsolute(path))
-    throw new Error(`${picked} is outside the Project.`);
-  return path.split("\\").join("/");
-});
+// The page's Shell channel: a Scene file picked in a native dialog, as a Project path. The page
+// gives the dialog's text in its own language, and says what a file outside the Project means.
+ipcMain.handle(
+  "icicle-editor:pick-scene",
+  async (event, purpose: "open" | "save", text: { title: string; filter: string }) => {
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window) return undefined;
+    const options = {
+      title: String(text.title),
+      defaultPath: project,
+      filters: [{ name: String(text.filter), extensions: ["json"] }],
+    };
+    const picked =
+      purpose === "open"
+        ? (await dialog.showOpenDialog(window, { ...options, properties: ["openFile"] }))
+            .filePaths[0]
+        : (await dialog.showSaveDialog(window, options)).filePath;
+    if (!picked) return undefined;
+    const path = relative(project, picked);
+    if (path.startsWith("..") || isAbsolute(path)) return { outside: picked };
+    return { path: path.split("\\").join("/") };
+  },
+);
+
+ipcMain.on("icicle-editor:toggle-dev-tools", (event) => event.sender.toggleDevTools());
+
+// The page has its own menus and key chords. macOS keeps the system's App, Edit and Window menus:
+// copy and paste in text fields and the system's own chords go through them.
+Menu.setApplicationMenu(
+  process.platform === "darwin"
+    ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }])
+    : null,
+);
+// The native title bar, dark like the page.
+nativeTheme.themeSource = "dark";
 
 app.on("window-all-closed", () => app.quit());
 // Not a top-level await: Electron becomes ready only after the main module has finished loading.
@@ -42,6 +61,9 @@ void app.whenReady().then(() => {
   const window = new BrowserWindow({
     width: 1280,
     height: 800,
+    // Below it the viewport and the panels beside it no longer all fit.
+    minWidth: 960,
+    minHeight: 600,
     title: "icicle editor",
     webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)) },
   });

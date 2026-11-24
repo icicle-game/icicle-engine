@@ -1,0 +1,372 @@
+// The test serves a real App to the commands' Session and stands in for the Host and the UI.
+import {
+  createApp,
+  createInspectionClient,
+  type Host,
+  type HostApp,
+  InspectionPlugin,
+  serveInspection,
+  TransformPlugin,
+} from "@icicle-engine/core";
+import { expect, test, vi } from "vitest";
+import type { AppSessions, Session } from "./app-sessions.ts";
+import { assetBrowser } from "./asset-browser.ts";
+import { type LoggedCall, logCalls } from "./call-log.ts";
+import {
+  type CommandContext,
+  type CommandId,
+  commandIds,
+  createEditorCommands,
+  filterCommands,
+  type Menu,
+} from "./editor-commands.ts";
+import { entityTree } from "./entity-tree.ts";
+import { enUS } from "./i18n/en-US/index.ts";
+import { inspector } from "./inspector.ts";
+import { conflicts, normalize } from "./keymap.ts";
+import { sceneFile } from "./scene-file.ts";
+import { state } from "./state.ts";
+import { undoStack } from "./undo-stack.ts";
+
+/** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
+async function setUp(more: Partial<CommandContext> = {}) {
+  const files = new Map<string, Uint8Array>();
+  const host: Host = {
+    sharedMemory: false,
+    threads: false,
+    canBlock: false,
+    coreBudget: 1,
+    files: {
+      read: async (path) => files.get(path) ?? Promise.reject(new Error(`No file ${path}.`)),
+      write: async (path, bytes) => void files.set(path, bytes),
+      list: async () => [...files.keys()],
+    },
+  };
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin], host });
+  await app.start();
+  const calls: LoggedCall[] = [];
+  const client = createInspectionClient(logCalls(() => serveInspection(app), calls)());
+  const report = vi.fn();
+  const session: Session = {
+    client,
+    subscribe: async () => () => {},
+    tree: entityTree(client),
+    inspect: inspector(client),
+    assets: assetBrowser(client),
+    schemas: (await client.call("registry.schema")).components,
+    undo: undoStack(client),
+    scene: await sceneFile(client, undefined),
+    report,
+  };
+  const play = state<HostApp | undefined>(undefined);
+  const apps: AppSessions = {
+    apps: () => [play.get()].flatMap((a) => a ?? []),
+    shown: () => (play.get() ? "play" : "edit"),
+    session: () => session,
+    edit: () => session,
+    playOutdated: () => false,
+    open: vi.fn(),
+    play: vi.fn(),
+    stop: vi.fn(),
+    control: vi.fn(),
+  };
+  const ctx: CommandContext = {
+    apps,
+    dock: {
+      showPanel: vi.fn(),
+      resetLayout: vi.fn(),
+      toggleMaximize: vi.fn(),
+      maximized: () => false,
+      hasActiveGroup: () => true,
+    },
+    axes: state<"world" | "local">("world"),
+    viewport: () => undefined,
+    console: { entries: () => [], clear: vi.fn() },
+    palette: { open: vi.fn() },
+    menuBar: { focus: vi.fn() },
+    report,
+    ...more,
+  };
+  const commands = createEditorCommands(ctx);
+  /** Runs the command and waits for what it calls. */
+  const run = async (id: CommandId) => {
+    calls.length = 0;
+    await commands.get(id).run();
+    return calls.map((c) => c.method);
+  };
+  const playing = (status: "running" | "paused") =>
+    play.set({
+      appId: "play",
+      mode: "play",
+      game: "src/game.ts",
+      executor: "single",
+      generation: 0,
+      instance: "p",
+      status,
+    });
+  return { app, client, session, ctx, commands, calls, run, report, playing };
+}
+
+const camelCase = (id: string) =>
+  id
+    .split(".")
+    .map((part, i) => (i === 0 ? part : (part[0]?.toUpperCase() ?? "") + part.slice(1)))
+    .join("");
+
+const reserved = [
+  "Escape",
+  "Enter",
+  "Space",
+  "Tab",
+  "Shift+Tab",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "F2",
+  "Shift+F10",
+  "ContextMenu",
+  "Q",
+  "W",
+  "E",
+  "R",
+];
+const textEditing = (mac: boolean) =>
+  [
+    "Mod+A",
+    "Mod+C",
+    "Mod+V",
+    "Mod+X",
+    "Mod+Z",
+    "Mod+Shift+Z",
+    ...(mac ? [] : ["Mod+Y"]),
+    "Mod+Backspace",
+    "Mod+Delete",
+    "Mod+ArrowLeft",
+    "Mod+ArrowRight",
+    "Mod+ArrowUp",
+    "Mod+ArrowDown",
+    "Mod+Home",
+    "Mod+End",
+  ].map((k) => normalize(k, mac));
+
+test.each([false, true])("the default chords leave text editing alone (macOS: %s)", async (mac) => {
+  const { commands } = await setUp();
+  expect(conflicts(commands.list, mac)).toEqual([]);
+  for (const c of commands.list) {
+    const chords = ((mac ? (c.mac ?? c.keys) : c.keys) ?? []).map((k) => normalize(k, mac));
+    for (const chord of chords) {
+      expect(reserved, `${c.id} ${chord}`).not.toContain(chord);
+      if (c.scope !== "global") continue;
+      expect(chord, c.id).toMatch(/^(?:(?:Mod|Ctrl|Alt)\+.*|F(?:[1-9]|1[0-2]))$/);
+      expect(textEditing(mac), `${c.id} ${chord}`).not.toContain(chord);
+    }
+  }
+});
+
+test("each command's title is the message keyed by its id in camelCase, and each such message has its command", async () => {
+  const { commands } = await setUp();
+  expect(commands.list.map((c) => camelCase(c.id)).sort()).toEqual(
+    Object.keys(enUS.commands).sort(),
+  );
+  expect(commands.get("scene.saveAs").title(enUS)).toBe("Save Scene As…");
+});
+
+test("each command id has its command, one per panel shows it, and an id with none does not compile", async () => {
+  const { commands } = await setUp();
+  expect(commands.list.map((c) => c.id).sort()).toEqual(
+    [
+      ...commandIds,
+      "view.showPanel.tree",
+      "view.showPanel.viewport",
+      "view.showPanel.inspector",
+      "view.showPanel.assets",
+      "view.showPanel.console",
+    ].sort(),
+  );
+  // @ts-expect-error: no command has this id.
+  expect(() => commands.get("scene.nothing")).toThrow();
+  // @ts-expect-error: menus hold command ids alone.
+  const menu: Menu = { id: "file", title: () => "", items: ["scene.nothing"] };
+  expect(menu.items).toHaveLength(1);
+});
+
+test("the palette finds commands by every word of the query in their menu, title or id", async () => {
+  const { commands } = await setUp({ pickScene: async () => undefined });
+  const found = (query: string) =>
+    filterCommands(commands.list, query, enUS, "en-US").map((f) => f.label);
+  expect(found("view ENT")).toEqual(["View: Entities"]);
+  expect(found("scene.save")).toEqual(["File: Save Scene", "File: Save Scene As…"]);
+  expect(found("run")).toEqual(["Run: Run", "Run: Pause", "Run: Step"]);
+  expect(found("")).toHaveLength(commands.list.filter((c) => c.visible?.() ?? true).length);
+});
+
+test("the palette ranks labels that start with the query first, then keeps the list's order", async () => {
+  const { commands } = await setUp();
+  const found = filterCommands(commands.list, "focus", enUS, "en-US").map((f) => f.label);
+  expect(found).toEqual(["Focus Menu Bar", "View: Focus Selection"]);
+});
+
+test("the palette lists neither hidden commands nor a Shell's commands without one", async () => {
+  const { commands } = await setUp();
+  const found = filterCommands(commands.list, "", enUS, "en-US").map((f) => f.command.id);
+  expect(found).not.toContain("scene.open");
+  expect(found).not.toContain("help.toggleDevTools");
+});
+
+test("a command runs only while it is enabled, and what goes wrong is reported", async () => {
+  const { commands, ctx, report } = await setUp();
+  commands.execute("view.maximizePanel");
+  expect(ctx.dock.toggleMaximize).toHaveBeenCalledOnce();
+  commands.execute("edit.undo");
+  await vi.waitFor(() => expect(report).not.toHaveBeenCalled());
+
+  const failing = vi.fn(() => {
+    throw new Error("no layout");
+  });
+  const { commands: broken, report: reported } = await setUp({
+    dock: { ...ctx.dock, resetLayout: failing },
+  });
+  broken.execute("view.resetLayout");
+  await vi.waitFor(() => expect(reported).toHaveBeenCalledWith(new Error("no layout")));
+});
+
+test("a disabled command does not run", async () => {
+  const { commands, ctx } = await setUp({
+    dock: {
+      showPanel: vi.fn(),
+      resetLayout: vi.fn(),
+      toggleMaximize: vi.fn(),
+      maximized: () => false,
+      hasActiveGroup: () => false,
+    },
+  });
+  expect(commands.get("view.maximizePanel").enabled?.()).toBe(false);
+  commands.execute("view.maximizePanel");
+  expect(ctx.dock.toggleMaximize).not.toHaveBeenCalled();
+});
+
+test("commands reach the World through Inspection Methods alone", async () => {
+  const { commands, run, session } = await setUp({
+    pickScene: async () => ({ path: "scenes/a.scene.json" }),
+  });
+  expect(await run("entity.spawn")).toEqual(["world.apply", "world.get_components"]);
+  expect(session.inspect.selected()?.sceneId).toBe("Transform-1");
+  expect(await run("entity.despawn")).toEqual(["world.apply"]);
+  expect(commands.get("edit.undo").enabled?.()).toBe(true);
+  expect(await run("edit.undo")).toEqual(["world.apply"]);
+  expect(await run("edit.redo")).toEqual(["world.apply"]);
+  // An untitled Scene asks for a file to save to.
+  expect(await run("scene.save")).toEqual(["scene.save", "world.hash"]);
+  expect(session.scene.path()).toBe("scenes/a.scene.json");
+  expect(await run("scene.new")).toEqual(["scene.load", "world.hash"]);
+  expect(commands.get("edit.undo").enabled?.()).toBe(false);
+});
+
+test("Save with no Scene file and no way to pick one is disabled", async () => {
+  const { commands } = await setUp();
+  expect(commands.get("scene.save").enabled?.()).toBe(false);
+  expect(commands.get("scene.saveAs").visible?.()).toBe(false);
+});
+
+test("a Scene file picked outside the Project is reported, not saved to", async () => {
+  const { commands, report, calls } = await setUp({
+    pickScene: async () => ({ outside: "/tmp/a.scene.json" }),
+  });
+  calls.length = 0;
+  commands.execute("scene.saveAs");
+  await vi.waitFor(() =>
+    expect(report).toHaveBeenCalledWith(new Error("/tmp/a.scene.json is outside the Project.")),
+  );
+  expect(calls).toEqual([]);
+});
+
+test("Run plays the Edit World and stops it again, its title following", async () => {
+  const { commands, ctx, playing } = await setUp();
+  const toggle = commands.get("run.toggle");
+  expect(toggle.title(enUS)).toBe("Run");
+  await toggle.run();
+  expect(ctx.apps.play).toHaveBeenCalledOnce();
+  playing("running");
+  expect(toggle.title(enUS)).toBe("Stop");
+  await toggle.run();
+  expect(ctx.apps.stop).toHaveBeenCalledOnce();
+});
+
+test("while Run or Stop is under way, Run is busy and every run command is disabled", async () => {
+  const { commands, ctx, playing } = await setUp();
+  let started!: () => void;
+  vi.mocked(ctx.apps.play).mockReturnValue(new Promise<void>((resolve) => (started = resolve)));
+  const ids = ["run.toggle", "run.togglePause", "run.step"] as const;
+  const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
+  const toggle = commands.get("run.toggle");
+  expect(toggle.busy?.()).toBe(false);
+  commands.execute("run.toggle");
+  playing("paused");
+  expect(toggle.busy?.()).toBe(true);
+  expect(enabled()).toEqual([false, false, false]);
+  commands.execute("run.toggle");
+  expect(ctx.apps.play).toHaveBeenCalledOnce();
+  expect(ctx.apps.stop).not.toHaveBeenCalled();
+  started();
+  await vi.waitFor(() => expect(toggle.busy?.()).toBe(false));
+  expect(enabled()).toEqual([true, true, true]);
+});
+
+test("Pause pauses the Play App's Driver and resumes it; Step steps it only while paused", async () => {
+  const { commands, ctx, playing } = await setUp();
+  const pause = commands.get("run.togglePause");
+  expect(pause.enabled?.()).toBe(false);
+  playing("running");
+  expect(commands.get("run.step").enabled?.()).toBe(false);
+  await pause.run();
+  expect(ctx.apps.control).toHaveBeenLastCalledWith("app.pause");
+  playing("paused");
+  expect(pause.title(enUS)).toBe("Resume");
+  await pause.run();
+  expect(ctx.apps.control).toHaveBeenLastCalledWith("app.resume");
+  await commands.get("run.step").run();
+  expect(ctx.apps.control).toHaveBeenLastCalledWith("app.step");
+});
+
+test("Duplicate copies the Selection's subtree as one Undo Group and selects the copy", async () => {
+  const { client, session, run } = await setUp();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "icicle.Transform": {} }, sceneId: "crate-1" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "crate-1" } }, sceneId: "lid" },
+    ],
+  });
+  await session.tree.load();
+  await session.inspect.select("crate-1");
+
+  const methods = await run("entity.duplicate");
+  // Copying is the engine's: one call, then the read that shows the copy in the Inspector.
+  expect(methods).toEqual(["world.duplicate", "world.get_components"]);
+  expect(session.inspect.selected()?.sceneId).toBe("crate-2");
+  const lid = await client.call("world.get_components", { entity: "lid-1" });
+  const copy = await client.call("world.get_components", { entity: "crate-2" });
+  expect(lid.components["icicle.ChildOf"]).toEqual({ parent: copy.entity });
+
+  await session.undo.undo();
+  await expect(client.call("world.get_components", { entity: "crate-2" })).rejects.toThrow();
+  await expect(client.call("world.get_components", { entity: "lid-1" })).rejects.toThrow();
+});
+
+test("the panel and layout commands work the Dock, the Gizmo axes and the Console", async () => {
+  const { commands, ctx } = await setUp({ console: { entries: () => ["a"], clear: vi.fn() } });
+  commands.execute("view.showPanel.inspector");
+  expect(ctx.dock.showPanel).toHaveBeenCalledWith("inspector");
+  expect(commands.get("view.localAxes").checked?.()).toBe(false);
+  commands.execute("view.localAxes");
+  expect(ctx.axes.get()).toBe("local");
+  expect(commands.get("view.localAxes").checked?.()).toBe(true);
+  commands.execute("console.clear");
+  expect(ctx.console.clear).toHaveBeenCalledOnce();
+  commands.execute("palette.open");
+  expect(ctx.palette.open).toHaveBeenCalledOnce();
+});

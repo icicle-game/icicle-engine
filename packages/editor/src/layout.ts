@@ -1,0 +1,172 @@
+/**
+ * The Layout file, `.icicle/editor/layout.json` in the Project: how the Dock's panels were arranged
+ * when the Editor last saved it, kept on this machine.
+ */
+import type { JSX } from "@solidjs/web";
+import type { SerializedDockview } from "dockview-core";
+import type { Messages } from "./i18n/en-US/index.ts";
+
+/**
+ * The Dock's panels by panel id, each the only one of its kind, in the order the View menu lists
+ * them and Mod+1… show them, with the title of the command that shows each.
+ */
+export const panelShowTitles = {
+  tree: (msg: Messages): string => msg.commands.viewShowPanelTree,
+  viewport: (msg: Messages): string => msg.commands.viewShowPanelViewport,
+  inspector: (msg: Messages): string => msg.commands.viewShowPanelInspector,
+  assets: (msg: Messages): string => msg.commands.viewShowPanelAssets,
+  console: (msg: Messages): string => msg.commands.viewShowPanelConsole,
+};
+
+export type PanelId = keyof typeof panelShowTitles;
+
+export const panelIds = Object.keys(panelShowTitles) as PanelId[];
+
+/** A panel the Dock can hold. */
+export interface PanelDef {
+  /** Both its panel id and its dockview component's name. */
+  readonly id: PanelId;
+  readonly title: (msg: Messages) => string;
+  readonly view: () => JSX.Element;
+  /** What its Dock group's header holds while it is the group's active panel. */
+  readonly actions?: (() => JSX.Element) | undefined;
+  readonly closable: boolean;
+  /** For a panel holding an App's canvas, which must stay in the page while hidden. */
+  readonly renderer?: "always";
+  /** CSS px. */
+  readonly minWidth: number;
+  readonly minHeight: number;
+  /**
+   * Where it opens, in the default Layout and when opened again: beside, or among the tabs of,
+   * the first of `near` that is open, the viewport when none is, though never among the
+   * viewport's tabs: below it instead. On the Dock's own edge with no `near`. `size` is its width
+   * or height across that split, in CSS px.
+   */
+  readonly home: {
+    readonly near: readonly PanelId[];
+    readonly direction: "within" | "left" | "right" | "above" | "below";
+    readonly size?: number;
+  };
+  /** Whether the default Layout has it. */
+  readonly defaultOpen: boolean;
+}
+
+/**
+ * The Editor's panels with their views and header actions, in the order the default Layout adds
+ * them: entities left of the viewport and assets under both with the console among their tabs,
+ * the inspector the Dock's whole height on the right.
+ */
+export function editorPanels(
+  views: Readonly<Record<PanelId, () => JSX.Element>> & {
+    readonly treeActions?: () => JSX.Element;
+    readonly viewportActions?: () => JSX.Element;
+    readonly assetsActions?: () => JSX.Element;
+    readonly consoleActions?: () => JSX.Element;
+  },
+): PanelDef[] {
+  return [
+    {
+      id: "viewport",
+      title: (msg) => msg.viewport.title,
+      view: views.viewport,
+      actions: views.viewportActions,
+      closable: false,
+      renderer: "always",
+      minWidth: 320,
+      minHeight: 200,
+      home: { near: [], direction: "right" },
+      defaultOpen: true,
+    },
+    {
+      id: "assets",
+      title: (msg) => msg.assets.title,
+      view: views.assets,
+      actions: views.assetsActions,
+      closable: true,
+      minWidth: 160,
+      minHeight: 120,
+      home: { near: ["viewport"], direction: "below", size: 220 },
+      defaultOpen: true,
+    },
+    {
+      id: "tree",
+      title: (msg) => msg.tree.title,
+      view: views.tree,
+      actions: views.treeActions,
+      closable: true,
+      minWidth: 160,
+      minHeight: 96,
+      home: { near: ["viewport"], direction: "left", size: 240 },
+      defaultOpen: true,
+    },
+    {
+      id: "inspector",
+      title: (msg) => msg.inspector.title,
+      view: views.inspector,
+      closable: true,
+      minWidth: 260,
+      minHeight: 96,
+      home: { near: [], direction: "right", size: 320 },
+      defaultOpen: true,
+    },
+    {
+      id: "console",
+      title: (msg) => msg.console.title,
+      view: views.console,
+      actions: views.consoleActions,
+      closable: true,
+      minWidth: 160,
+      minHeight: 120,
+      home: { near: ["assets"], direction: "within", size: 220 },
+      defaultOpen: true,
+    },
+  ];
+}
+
+/**
+ * The file's format; a version that differs makes the Editor show the default Layout. It goes up
+ * when a panel is removed or renamed or dockview changes what it serializes, not for a new panel.
+ */
+export const LAYOUT_VERSION = 1;
+
+export interface LayoutFile {
+  readonly version: number;
+  /** Every panel the Editor had when it saved, open or not: one missing from it is new since. */
+  readonly panels: readonly string[];
+  /** dockview's own `toJSON()`, as it gave it. */
+  readonly dock: SerializedDockview;
+}
+
+/** Where the Layout file is read and written: the Project, through the page that starts the Editor. */
+export interface LayoutStore {
+  /** The file's text, none where there is no file. */
+  load(): Promise<string | undefined>;
+  save(text: string): Promise<void>;
+}
+
+export function serializeLayout(panels: readonly string[], dock: SerializedDockview): string {
+  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock };
+  return JSON.stringify(file, null, 2);
+}
+
+/**
+ * The Layout in `text`, or none where it cannot be restored as written: not JSON, another version,
+ * a panel the Editor does not have, or no viewport. Groups popped out into windows are left out.
+ */
+export function parseLayout(text: string, panelIds: readonly string[]): LayoutFile | undefined {
+  let file: Partial<LayoutFile> | null;
+  try {
+    file = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (file?.version !== LAYOUT_VERSION || !Array.isArray(file.panels)) return undefined;
+  const panels = file.dock?.panels;
+  if (typeof panels !== "object" || panels === null || !("viewport" in panels)) return undefined;
+  const known = Object.entries(panels).every(
+    ([id, panel]) => panelIds.includes(id) && panel.contentComponent === id,
+  );
+  if (!known) return undefined;
+  const { popoutGroups: _, ...dock } = file.dock as SerializedDockview;
+  return { version: LAYOUT_VERSION, panels: file.panels, dock };
+}

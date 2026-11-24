@@ -89,10 +89,11 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
   async function compile(shader: ShaderSource): Promise<GPUShaderModule> {
     let module = modules.get(shader.code);
     if (!module) {
-      // An invalid module reports through its compilation info, not the uncaptured-error log.
+      // An invalid module reports through its compilation info, not the uncaptured-error log. The
+      // scope rejects only once the GPU connection is gone, which the compilation info reports too.
       device.pushErrorScope("validation");
       module = device.createShaderModule({ code: shader.code });
-      void device.popErrorScope();
+      device.popErrorScope().catch(() => undefined);
       modules.set(shader.code, module);
     }
     const { messages } = await module.getCompilationInfo();

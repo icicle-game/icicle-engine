@@ -1,0 +1,123 @@
+/**
+ * What the viewport shows over and around the App's canvas: the Play badge, the opening, failed
+ * and gone messages, the shown App's last error, and the actions in the viewport's header.
+ */
+import "./viewport-chrome.css";
+import type { JSX } from "@solidjs/web";
+import { createSignal, Match, Show, Switch } from "solid-js";
+import { m } from "./i18n/i18n.ts";
+import { CommandButton, type CommandUi } from "./menu.tsx";
+import { Axis3d, Crosshair, Pause, Play, X } from "./theme/icons.ts";
+import { Banner } from "./ui/banner.tsx";
+import { Button, IconButton } from "./ui/button.tsx";
+import type { ViewportState } from "./viewport-state.ts";
+
+/** Lines of an error shown before it must be expanded. */
+const clampLines = 2;
+
+function ErrorBanner(props: {
+  play: boolean;
+  message: string;
+  onShowConsole: () => void;
+  onDismiss: () => void;
+}): JSX.Element {
+  const [expanded, setExpanded] = createSignal(false);
+  const long = () => props.message.split("\n").length > clampLines;
+  return (
+    <Banner
+      tone="error"
+      actions={
+        <>
+          <Show when={long()}>
+            <button
+              type="button"
+              class="icicle-button"
+              data-variant="ghost"
+              aria-expanded={expanded() ? "true" : "false"}
+              onClick={() => setExpanded(!expanded())}
+            >
+              {expanded() ? m().viewport.collapse : m().viewport.expand}
+            </button>
+          </Show>
+          <Button variant="ghost" onClick={props.onShowConsole}>
+            {m().viewport.showInConsole}
+          </Button>
+          <IconButton label={m().viewport.dismiss} onClick={props.onDismiss}>
+            <X />
+          </IconButton>
+        </>
+      }
+    >
+      <strong>{m().viewport.lastError({ play: props.play })}</strong>
+      {/* Mostly the Game's own error, which is data; the full text stays, clamped by CSS. */}
+      <pre translate="no" data-expanded={expanded() ? "" : undefined}>
+        {props.message}
+      </pre>
+    </Banner>
+  );
+}
+
+/** Lies over the canvas and takes no pointer events but its buttons', so the canvas gets them. */
+export function ViewportOverlay(props: {
+  state: ViewportState;
+  error: { readonly appId: string; readonly message: string } | undefined;
+  onShowConsole: () => void;
+}): JSX.Element {
+  const [dismissed, setDismissed] = createSignal<string>();
+  const key = () => props.error && `${props.error.appId}\n${props.error.message}`;
+  return (
+    <div class="icicle-viewport-overlay">
+      <Switch>
+        <Match when={props.state.kind === "play" && props.state}>
+          {(play) => (
+            <span role="status" class="icicle-mode-badge">
+              {play().status === "paused" ? <Pause /> : <Play />}
+              {play().status === "paused" ? m().viewport.paused : m().viewport.playing}
+            </span>
+          )}
+        </Match>
+        <Match when={props.state.kind === "opening"}>
+          <p role="status" class="icicle-viewport-message">
+            {m().viewport.opening}
+          </p>
+        </Match>
+        <Match when={props.state.kind === "failed" && props.state}>
+          {(failed) => (
+            <div class="icicle-viewport-message">
+              <p>{m().viewport.openFailed}</p>
+              <pre translate="no">{failed().message}</pre>
+              <Button onClick={props.onShowConsole}>{m().viewport.showInConsole}</Button>
+            </div>
+          )}
+        </Match>
+        <Match when={props.state.kind === "gone"}>
+          <p class="icicle-viewport-message">{m().viewport.gone}</p>
+        </Match>
+      </Switch>
+      <Show when={props.error && key() !== dismissed() && props.error}>
+        {(error) => (
+          <ErrorBanner
+            play={props.state.kind === "play"}
+            message={error().message}
+            onShowConsole={props.onShowConsole}
+            onDismiss={() => setDismissed(key())}
+          />
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/** The viewport's actions, in its Dock group's header while it is the group's active panel. */
+export function ViewportHeaderActions(props: { ui: CommandUi }): JSX.Element {
+  return (
+    <>
+      <CommandButton ui={props.ui} id="view.localAxes">
+        <Axis3d />
+      </CommandButton>
+      <CommandButton ui={props.ui} id="view.focusSelection">
+        <Crosshair />
+      </CommandButton>
+    </>
+  );
+}

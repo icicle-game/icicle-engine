@@ -1,3 +1,4 @@
+import solid from "@solidjs/vite-plugin";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig, type ViteUserConfig } from "vitest/config";
 import { runPhysicsPage } from "./test/physics-commands.ts";
@@ -17,13 +18,16 @@ import { driveShowcaseDev, runShowcaseBuild } from "./test/showcase-commands.ts"
 // Default: the real GPU through ANGLE on Vulkan. WEBGPU_ADAPTER=swiftshader: Chromium's CPU fallback.
 // ANGLE must be on Vulkan or SwiftShader too: on its default GL backend, presenting a WebGPU canvas
 // destroys the device. With SwiftShader, Chromium's own Vulkan must be SwiftShader as well: on the
-// system driver (lavapipe on a machine without a GPU) the page shows WebGPU canvases blank.
+// system driver (lavapipe on a machine without a GPU) the page shows WebGPU canvases blank. On the
+// real GPU the page's content is rasterized on the CPU: on ANGLE Vulkan, rasterizing a rounded box
+// with a blurred shadow can crash the GPU process (Intel's Mesa driver does), and every WebGPU device
+// with it. WebGPU and compositing stay on the GPU.
 const webgpuFlags = [
   "--enable-unsafe-webgpu",
   "--enable-features=Vulkan",
   ...(process.env.WEBGPU_ADAPTER === "swiftshader"
     ? ["--use-angle=swiftshader", "--use-vulkan=swiftshader"]
-    : ["--use-angle=vulkan"]),
+    : ["--use-angle=vulkan", "--disable-gpu-rasterization"]),
 ];
 
 const config: ViteUserConfig = defineConfig({
@@ -34,9 +38,29 @@ const config: ViteUserConfig = defineConfig({
           name: "unit",
           environment: "node",
           include: ["packages/*/src/**/*.test.ts", "test/**/*.test.ts"],
-          exclude: ["**/*.gpu.test.ts", "**/*.browser.test.ts", "**/*.electron.test.ts"],
+          exclude: [
+            "**/*.gpu.test.ts",
+            "**/*.browser.test.ts",
+            "**/*.electron.test.ts",
+            "packages/editor/**",
+          ],
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
           // takes 1 s of CPU takes 5 s at load 80 on 16 cores.
+          testTimeout: 30_000,
+        },
+      },
+      {
+        // In a DOM environment solid-js resolves to its browser build; under Node it gets the server
+        // build, where effects never run and memos never update.
+        plugins: [solid()],
+        test: {
+          name: "editor",
+          environment: "happy-dom",
+          include: ["packages/editor/src/**/*.test.{ts,tsx}"],
+          exclude: ["**/*.browser.test.tsx"],
+          // Left external, Node would load it and its @solidjs/web with the `node` condition: the
+          // server build, whose render() throws.
+          server: { deps: { inline: ["@solidjs/testing-library"] } },
           testTimeout: 30_000,
         },
       },
@@ -53,8 +77,19 @@ const config: ViteUserConfig = defineConfig({
         },
       },
       {
-        // An App Worker the test page starts imports it; found mid-run, it would reload the page.
-        optimizeDeps: { include: ["@icicle-engine/render > wesl"] },
+        // The Editor's components, laid out for real.
+        plugins: [solid()],
+        // An App Worker the test page starts imports it, and the Editor's component tests the Solid
+        // ones; found mid-run, any of them would reload the page.
+        optimizeDeps: {
+          include: [
+            "@icicle-engine/render > wesl",
+            "@icicle-engine/editor > @solidjs/testing-library",
+            "@icicle-engine/editor > @solidjs/web",
+            "@icicle-engine/editor > solid-js",
+            "@icicle-engine/editor > solid-js/refresh",
+          ],
+        },
         server: {
           headers: {
             "Cross-Origin-Opener-Policy": "same-origin",
@@ -63,7 +98,7 @@ const config: ViteUserConfig = defineConfig({
         },
         test: {
           name: "browser",
-          include: ["packages/*/src/**/*.browser.test.ts", "test/**/*.browser.test.ts"],
+          include: ["packages/*/src/**/*.browser.test.{ts,tsx}", "test/**/*.browser.test.ts"],
           // Tests build Apps in Workers from cold dev servers, and the page, the servers and the
           // runner share the CPU: one that takes 2 s on an idle machine takes 20 s at load 100+.
           testTimeout: 60_000,
