@@ -1,6 +1,6 @@
 # Scene 格式：JSON，文件顺序就是生成顺序，覆盖范围与 World Hash 相同
 
-> 格式部分（JSON、两空格缩进、`null` 写法）已被 ADR-0045 取代；覆盖范围、实体顺序、Scene Id、版本表与迁移仍以本文为准。
+> 格式部分（JSON、两空格缩进、`null` 写法）已被 ADR-0046 取代；覆盖范围、实体顺序、Scene Id、版本表与迁移仍以本文为准。
 
 Scene 是 `*.scene.json` 文件，头部是 `"format": "icicle.scene@1"` 和一张 Component 版本表（`{"icicle.Transform": 1, …}`），然后是可选的 `resources`（只含标记为状态的 Resource，如 Time 和 Rng）和 `entities` 数组。每个实体是 `{"id": <Scene Id>, "components": {<注册名>: <值>}}`。Scene 覆盖的范围与 World Hash（ADR-0012）严格相同：派生数据（GlobalTransform、Children 索引、Instance Pool 与 Sprite Pool 槽位、Sort Key）不写；Object Component 和对象 Resource 只有提供了序列化函数才写，否则在保存结果里列为"未覆盖"。于是 `load(save(W))` 的 World Hash 等于 `W` 的 World Hash，这是 Scene 的验收不变式。
 
