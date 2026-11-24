@@ -1,0 +1,436 @@
+{
+  "versions": {
+    "electron": "45.4.1",
+    "chrome": "156.0.8078.100"
+  },
+  "mainProbe": {
+    "rect": {
+      "x": 60,
+      "y": 47
+    },
+    "hit": "btn-a",
+    "size": [
+      1000,
+      673
+    ],
+    "inner": [
+      1000,
+      673
+    ],
+    "events": [
+      "pointerdown btn-a",
+      "mousedown btn-a",
+      "click btn-a"
+    ],
+    "counters": {
+      "native-click-a": 1,
+      "solid-click-a": 1
+    }
+  },
+  "openRequests": [
+    {
+      "target": "http://127.0.0.1:38143/popout.html",
+      "frameName": "1-4",
+      "features": "top=50,left=140,width=500,height=337",
+      "policy": "deny"
+    },
+    {
+      "target": "http://127.0.0.1:38143/popout.html",
+      "frameName": "1-5",
+      "features": "top=50,left=140,width=500,height=337",
+      "policy": "allow"
+    },
+    {
+      "target": "http://127.0.0.1:38143/popout.html",
+      "frameName": "1-6",
+      "features": "top=387,left=140,width=1000,height=336",
+      "policy": "allow"
+    },
+    {
+      "target": "http://127.0.0.1:38143/popout.html",
+      "frameName": "1-5",
+      "features": "top=50,left=140,width=700,height=500",
+      "policy": "allow"
+    }
+  ],
+  "console": [
+    "dockview: failed to create popout. perhaps you need to allow pop-ups for this website"
+  ],
+  "deny": {
+    "result": false,
+    "failures": [
+      {
+        "reason": "blocked"
+      }
+    ],
+    "location": "grid"
+  },
+  "childOptions": [
+    {
+      "url": "http://127.0.0.1:38143/popout.html",
+      "frameName": "1-5",
+      "webPreferences": {
+        "contextIsolation": true,
+        "nodeIntegration": false,
+        "nodeIntegrationInWorker": false,
+        "sandbox": true,
+        "webviewTag": false,
+        "nodeIntegrationInSubFrames": false,
+        "backgroundColor": "#1c1c1c",
+        "show": true
+      },
+      "width": 500,
+      "height": 337
+    },
+    {
+      "url": "http://127.0.0.1:38143/popout.html",
+      "frameName": "1-6",
+      "webPreferences": {
+        "contextIsolation": true,
+        "nodeIntegration": false,
+        "nodeIntegrationInWorker": false,
+        "sandbox": true,
+        "webviewTag": false,
+        "nodeIntegrationInSubFrames": false,
+        "backgroundColor": "#1c1c1c",
+        "show": true
+      },
+      "width": 1000,
+      "height": 336
+    },
+    {
+      "url": "http://127.0.0.1:38143/popout.html",
+      "frameName": "1-5",
+      "webPreferences": {
+        "contextIsolation": true,
+        "nodeIntegration": false,
+        "nodeIntegrationInWorker": false,
+        "sandbox": true,
+        "webviewTag": false,
+        "nodeIntegrationInSubFrames": false,
+        "backgroundColor": "#1c1c1c",
+        "show": true
+      },
+      "width": 700,
+      "height": 500
+    }
+  ],
+  "popoutResult": true,
+  "afterPopout": {
+    "popouts": [
+      "5"
+    ],
+    "location": "popout",
+    "contentDoc": "popout",
+    "events": [
+      "add 5"
+    ],
+    "snapshot": {
+      "where": "popout",
+      "popoutStyleElements": 606,
+      "popoutLinkElements": 0,
+      "probeText": "clicks 1",
+      "typed": "",
+      "inputValue": "",
+      "tick": "tick 0",
+      "color": "rgb(230, 230, 230)",
+      "background": "rgb(28, 28, 28)",
+      "mainColor": "rgb(230, 230, 230)",
+      "viteCss": "rgb(1, 2, 3)",
+      "dockviewCssTabHeight": "27px",
+      "dockviewThemeClassOnPopout": true,
+      "activeElement": "BODY",
+      "popoutHasFocus": true,
+      "mainHasFocus": true,
+      "portalInMain": false,
+      "portalInPopout": false,
+      "preloadInPopout": false,
+      "preloadInMain": true,
+      "workerFrames": 45
+    },
+    "log": [],
+    "childUrl": "http://127.0.0.1:38143/popout.html",
+    "childTitle": "popout exp",
+    "sameRendererProcess": true
+  },
+  "beforeFix": {
+    "counters": {
+      "native-click-a": 2,
+      "solid-click-a": 1
+    },
+    "snapshot": {
+      "where": "popout",
+      "popoutStyleElements": 606,
+      "popoutLinkElements": 0,
+      "probeText": "clicks 1",
+      "typed": "",
+      "inputValue": "ab",
+      "tick": "tick 0",
+      "color": "rgb(230, 230, 230)",
+      "background": "rgb(28, 28, 28)",
+      "mainColor": "rgb(230, 230, 230)",
+      "viteCss": "rgb(1, 2, 3)",
+      "dockviewCssTabHeight": "27px",
+      "dockviewThemeClassOnPopout": true,
+      "activeElement": "in-a",
+      "popoutHasFocus": true,
+      "mainHasFocus": true,
+      "portalInMain": false,
+      "portalInPopout": false,
+      "preloadInPopout": false,
+      "preloadInMain": true,
+      "workerFrames": 74
+    },
+    "focusedWindowIsChild": true
+  },
+  "afterFix": {
+    "counters": {
+      "native-click-a": 3,
+      "solid-click-a": 2,
+      "solid-keydown-a": 2,
+      "popout-doc-keydown": 2,
+      "solid-input-a": 2
+    },
+    "snapshot": {
+      "where": "popout",
+      "popoutStyleElements": 606,
+      "popoutLinkElements": 0,
+      "probeText": "clicks 2",
+      "typed": "abcd",
+      "inputValue": "abcd",
+      "tick": "tick 0",
+      "color": "rgb(230, 230, 230)",
+      "background": "rgb(28, 28, 28)",
+      "mainColor": "rgb(230, 230, 230)",
+      "viteCss": "rgb(1, 2, 3)",
+      "dockviewCssTabHeight": "27px",
+      "dockviewThemeClassOnPopout": true,
+      "activeElement": "in-a",
+      "popoutHasFocus": true,
+      "mainHasFocus": true,
+      "portalInMain": false,
+      "portalInPopout": false,
+      "preloadInPopout": false,
+      "preloadInMain": true,
+      "workerFrames": 102
+    },
+    "realm": {
+      "workerFrames": 103,
+      "clickEventIsMainMouseEvent": false,
+      "clickTargetIsMainHTMLElement": true,
+      "keyEventIsMainKeyboardEvent": false
+    }
+  },
+  "afterThemeTickPortal": {
+    "where": "popout",
+    "popoutStyleElements": 606,
+    "popoutLinkElements": 0,
+    "probeText": "clicks 2",
+    "typed": "abcd",
+    "inputValue": "abcd",
+    "tick": "tick 1",
+    "color": "rgb(230, 230, 230)",
+    "background": "rgb(28, 28, 28)",
+    "mainColor": "rgb(20, 20, 20)",
+    "viteCss": "rgb(1, 2, 3)",
+    "dockviewCssTabHeight": "27px",
+    "dockviewThemeClassOnPopout": true,
+    "activeElement": "portal-a",
+    "popoutHasFocus": true,
+    "mainHasFocus": true,
+    "portalInMain": true,
+    "portalInPopout": false,
+    "preloadInPopout": false,
+    "preloadInMain": true,
+    "workerFrames": 119
+  },
+  "resizeObserver": {
+    "before": {
+      "mainRealmRO": 1,
+      "popoutRealmRO": 1
+    },
+    "after": {
+      "mainRealmRO": 2,
+      "popoutRealmRO": 2
+    }
+  },
+  "serializedPopoutGroups": [
+    {
+      "gridReferenceGroup": "1",
+      "position": {
+        "top": 50,
+        "left": 140,
+        "width": 700,
+        "height": 500
+      },
+      "url": "/popout.html",
+      "data": {
+        "views": [
+          "a"
+        ],
+        "activeView": "a",
+        "id": "5"
+      }
+    }
+  ],
+  "canvasHit": {
+    "inMain": {
+      "x": 50,
+      "y": 554
+    },
+    "hit": "offscreen",
+    "frames": 186
+  },
+  "plainMain": [
+    255,
+    0,
+    0
+  ],
+  "capturePageMain": [
+    [
+      250,
+      250,
+      250
+    ],
+    [
+      250,
+      250,
+      250
+    ]
+  ],
+  "canvasPopout": true,
+  "capturePagePopout": [
+    [
+      250,
+      250,
+      250
+    ],
+    [
+      250,
+      250,
+      250
+    ]
+  ],
+  "canvas": {
+    "where": "popout",
+    "workerFrames": [
+      279,
+      321
+    ],
+    "mainPixels": [
+      [
+        250,
+        250,
+        250
+      ],
+      [
+        250,
+        250,
+        250
+      ]
+    ],
+    "popoutPixels": [
+      [
+        250,
+        250,
+        250
+      ],
+      [
+        250,
+        250,
+        250
+      ]
+    ]
+  },
+  "afterClose": {
+    "popouts": [
+      "6"
+    ],
+    "location": "grid",
+    "contentDoc": "main",
+    "events": [
+      "add 5",
+      "add 6",
+      "willClose 1-5",
+      "remove 5"
+    ],
+    "log": [],
+    "snapshot": {
+      "where": "main",
+      "probeText": "clicks 2",
+      "typed": "abcd",
+      "inputValue": "abcd",
+      "tick": "tick 1",
+      "color": "rgb(20, 20, 20)",
+      "background": "rgb(250, 250, 250)",
+      "mainColor": "rgb(20, 20, 20)",
+      "viteCss": "rgb(1, 2, 3)",
+      "dockviewCssTabHeight": "27px",
+      "activeElement": "BODY",
+      "mainHasFocus": true,
+      "portalInMain": true,
+      "preloadInMain": true,
+      "workerFrames": 369
+    }
+  },
+  "afterCloseClick": {
+    "before": 2,
+    "after": 3
+  },
+  "restore": {
+    "popouts": [
+      "5"
+    ],
+    "windowsBefore": 2,
+    "windowsAfter": 2,
+    "log": [
+      "cleanup a",
+      "cleanup b",
+      "cleanup canvas"
+    ],
+    "contentDoc": "popout",
+    "snapshot": {
+      "where": "popout",
+      "popoutStyleElements": 606,
+      "popoutLinkElements": 0,
+      "probeText": "clicks 0",
+      "typed": "",
+      "inputValue": "",
+      "tick": "tick 1",
+      "color": "rgb(20, 20, 20)",
+      "background": "rgb(250, 250, 250)",
+      "mainColor": "rgb(20, 20, 20)",
+      "viteCss": "rgb(1, 2, 3)",
+      "dockviewCssTabHeight": "27px",
+      "dockviewThemeClassOnPopout": true,
+      "activeElement": "BODY",
+      "popoutHasFocus": true,
+      "mainHasFocus": true,
+      "portalInMain": true,
+      "portalInPopout": false,
+      "preloadInPopout": false,
+      "preloadInMain": true,
+      "workerFrames": 2
+    }
+  },
+  "nativeTheme": {
+    "system": {
+      "shouldUseDark": false,
+      "main": false,
+      "popout": false
+    },
+    "dark": {
+      "shouldUseDark": true,
+      "main": true,
+      "popout": true
+    },
+    "light": {
+      "shouldUseDark": false,
+      "main": false,
+      "popout": false
+    },
+    "changeEvents": 2
+  },
+  "beforeMainClose": 2,
+  "afterMainClose": 0
+}

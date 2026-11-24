@@ -1,0 +1,2 @@
+/* A stylesheet Vite injects (as the Editor's component .css imports are). */
+.probe .vite-styled { border-left: 3px solid rgb(1, 2, 3); }
