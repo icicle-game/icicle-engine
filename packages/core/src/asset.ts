@@ -88,6 +88,8 @@ export interface AssetSource {
   move?(from: string, to: string): Promise<void>;
   /** Serves Baked Data: `read` gets Asset Paths with their `#` name, and no Importer runs. */
   readonly baked?: boolean;
+  /** Deletes a file, then each directory it leaves empty; NotFoundError when it does not exist. */
+  remove?(path: string): Promise<void>;
 }
 
 /** What an Asset Source's `read` rejects with for a file that does not exist; known by its name. */
@@ -267,6 +269,9 @@ export function memoryAssetSource(
       if (held.has(to)) throw new Error(`"${to}" already exists.`);
       held.delete(from);
       held.set(to, file);
+    },
+    remove: async (path) => {
+      if (!held.delete(path)) throw new NotFoundError(`No file "${path}".`);
     },
   };
 }
