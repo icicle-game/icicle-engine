@@ -18,10 +18,11 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** What an App Worker asks the page for: a write, a move, or a listing of a directory, under the Project root. */
+/** What an App Worker asks the page for: a write, a move, a delete, or a listing of a directory, under the Project root. */
 export type FileRequest =
   | { readonly op: "write"; readonly path: string; readonly base64: string }
   | { readonly op: "move"; readonly path: string; readonly to: string }
+  | { readonly op: "remove"; readonly path: string }
   | { readonly op: "list"; readonly path: string };
 
 /** The page's answer to one FileRequest. */
@@ -65,11 +66,13 @@ const inside = (path: string): string => {
 
 /**
  * The App Worker's files under the Project root that the dev server serves at `root`: reads fetch
- * them, while writes, moves and listings go through the page on to the dev server.
+ * them, while writes, moves, deletes and listings go through the page on to the dev server.
  */
 export function workerFiles(root: string): HostFiles & {
   /** Moves a file as an Asset Source's `move` does. */
   move(from: string, to: string): Promise<void>;
+  /** Deletes a file as an Asset Source's `remove` does. */
+  remove(path: string): Promise<void>;
 } {
   return {
     // Never from the HTTP cache: a file rewritten within one tick of the file system clock at the
@@ -79,6 +82,7 @@ export function workerFiles(root: string): HostFiles & {
       void (await askPage({ op: "write", path, base64: toBase64(bytes) })),
     list: async (path) => [...((await askPage({ op: "list", path })) ?? [])],
     move: async (from, to) => void (await askPage({ op: "move", path: from, to })),
+    remove: async (path) => void (await askPage({ op: "remove", path })),
   };
 }
 
@@ -96,6 +100,7 @@ export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = define
       write: (path, bytes) => files.write(under(path), bytes),
       list: () => files.list(dir),
       move: (from, to) => files.move(under(from), under(to)),
+      remove: (path) => files.remove(under(path)),
       watch(onChange) {
         // The page passes on the dev server's file changes, relative to the Project root.
         const scope = globalThis as unknown as MessagePort;

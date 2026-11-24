@@ -316,6 +316,8 @@ export interface InspectionMethods {
       warnings?: string[] | undefined;
       /** Whether its data came from the Import Cache instead of an import. */
       cached?: true | undefined;
+      /** Whether its data is from asset.preview, not from its file. */
+      previewed?: true | undefined;
       /** What its Asset Kind shows of a ready Asset's data, such as an Animation Clip's duration and Channels. */
       details?: JsonValue | undefined;
     };
@@ -450,10 +452,46 @@ export interface InspectionMethods {
      * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
      * authors, such as a `.iscene` or `.imaterial`, is written as that kind's canonical text,
      * and JSON for the `<file>.iimport` of a file an Importer claims as canonical TOML by its
-     * settings schema, unchecked; other JSON is written indented.
+     * settings schema, unchecked; other JSON is written indented. With `create`, fails when the
+     * file exists.
      */
-    params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };
-    result: null;
+    params: {
+      path: string;
+      json?: JsonValue | undefined;
+      base64?: string | undefined;
+      create?: true | undefined;
+    };
+    /** The reloads this queued: the requested Assets the file feeds, taking effect at the start of a Step. */
+    result: { reloaded: { ref: string; generation: number }[] };
+  };
+  "asset.preview": {
+    /** An authored Asset: `"<Asset Kind>:<path>"`, where the path is a file its kind claims. */
+    params: { ref: string; json: JsonValue };
+    /** Takes effect at the start of a Step, as a reload does; the file stays as it is. */
+    result: { handle: number; generation: number };
+  };
+  "asset.read": {
+    /** An authored Asset, Import Settings or `.json` file's Asset Path. */
+    params: { path: string };
+    /** The file parsed: a `.json` file as JSON, any other as TOML, or as JSON when it starts with "{". */
+    result: { json: JsonValue };
+  };
+  "asset.delete": {
+    /** A file's Asset Path, or a directory's: every file under `<path>/`. */
+    params: { path: string; dryRun?: boolean | undefined };
+    result: {
+      /** Every file deleted, or that would be with dryRun; Import Settings files included. */
+      deleted: string[];
+      /**
+       * References left in the remaining authored Assets, Import Settings and the Project Manifest
+       * that name a deleted file.
+       */
+      broken: { file: string; ref: string }[];
+      /** Lines of the Game's code that mention a deleted path; listed, never changed. */
+      mentions: { file: string; line: number }[];
+      /** The reloads this queued: requested Assets of the deleted files fail at the start of a Step. */
+      reloaded: { ref: string; generation: number }[];
+    };
   };
   "asset.configure": {
     /**
@@ -462,8 +500,12 @@ export interface InspectionMethods {
      * them to `<file>.iimport` as canonical TOML.
      */
     params: { path: string; patch: JsonObject };
-    /** The Import Settings in effect after the change. */
-    result: { settings: JsonValue };
+    result: {
+      /** The Import Settings in effect after the change. */
+      settings: JsonValue;
+      /** The reloads this queued: the file's requested Assets, taking effect at the start of a Step. */
+      reloaded: { ref: string; generation: number }[];
+    };
   };
   "asset.move": {
     /** A file's Asset Path, or a directory's (every file under `<from>/`); `to` names the new place. */
