@@ -15,6 +15,7 @@
     "@icicle-engine/host-browser": "workspace:^",
     "@icicle-engine/vite": "workspace:^",
     "@solidjs/vite-plugin": "catalog:",
+    "smol-toml": "catalog:",
     "vite": "catalog:"
   },
   "devDependencies": {
@@ -24,7 +25,6 @@
     "fast-png": "catalog:",
     "playwright": "catalog:",
     "resedit": "catalog:",
-    "smol-toml": "catalog:",
     "vitest": "catalog:"
   }
 }

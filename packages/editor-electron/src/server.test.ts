@@ -1,14 +1,16 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
+import { parse } from "smol-toml";
 import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { engineModule } from "./engine-resolve.ts";
 import { editorPage, editorPageUrl, projectDirState, serveProject, vitePath } from "./server.ts";
 import { outsideProject } from "./test/outside-project.ts";
+import { tree } from "./test/tree.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 
@@ -285,4 +287,210 @@ test("without a directory of its own, the user's files are in the user's config 
   const base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
   await fetch(`${base}/__icicle/editor/user/keymap.toml`, { method: "PUT", body: "[bindings]\n" });
   expect(await readFile(join(config, "editor", "keymap.toml"), "utf8")).toBe("[bindings]\n");
+});
+
+/** The user's file of the Projects opened lately, `projects` with the latest first. */
+async function recentFile(userDir: string, projects: readonly string[]) {
+  await mkdir(userDir, { recursive: true });
+  await writeFile(
+    join(userDir, "recent.toml"),
+    `projects = [${projects.map((p) => JSON.stringify(p)).join(", ")}]\n`,
+  );
+}
+
+test("the recent Projects come back with what each of their directories holds, and where a new one goes by default", async () => {
+  const { userDir, base } = await serveUserFiles();
+  const games = await mkdtemp(join(tmpdir(), "icicle-games-"));
+  onTestFinished(() => rm(games, { recursive: true, force: true }));
+  const current = join(games, "space-race");
+  const old = join(games, "old-demo");
+  const gone = join(games, "gone");
+  await mkdir(current);
+  await writeFile(join(current, "project.iproject"), "");
+  await mkdir(old);
+  await writeFile(join(old, "icicle.json"), "{}");
+  await recentFile(userDir, [current, old, gone]);
+
+  const response = await fetch(`${base}/__icicle/editor/recent`);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("application/json");
+  expect(await response.json()).toEqual({
+    projects: [
+      { path: current, name: "space-race", state: "project" },
+      { path: old, name: "old-demo", state: "old" },
+      { path: gone, name: "gone", state: "none" },
+    ],
+    parent: games,
+  });
+});
+
+test("without recent Projects there are none, and a new one goes in the home directory", async () => {
+  const { base } = await serveUserFiles();
+  const response = await fetch(`${base}/__icicle/editor/recent`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ projects: [], parent: homedir() });
+});
+
+test("a recent Project is forgotten, from the list and from the file; one that is not listed changes nothing", async () => {
+  const { userDir, base } = await serveUserFiles();
+  const [first, second, third] = ["/home/me/a", "/home/me/b", "/home/me/c"];
+  await recentFile(userDir, [first, second, third]);
+  const forget = (path: string) =>
+    fetch(`${base}/__icicle/editor/recent?path=${encodeURIComponent(path)}`, {
+      method: "DELETE",
+    });
+
+  expect((await forget(second)).status).toBe(204);
+  expect((await forget("/home/me/nowhere")).status).toBe(204);
+  expect(parse(await readFile(join(userDir, "recent.toml"), "utf8"))).toEqual({
+    projects: [first, third],
+  });
+  const listed: { projects: { path: string }[] } = await (
+    await fetch(`${base}/__icicle/editor/recent`)
+  ).json();
+  expect(listed.projects.map((p) => p.path)).toEqual([first, third]);
+});
+
+test("a recent Projects file that lists no paths reads as none, is said once a request, and is left as it is", async () => {
+  const { userDir, base } = await serveUserFiles();
+  const file = join(userDir, "recent.toml");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  await mkdir(userDir, { recursive: true });
+  for (const text of [
+    "projects = [\n",
+    "[other]\nx = 1\n",
+    'projects = "a"\n',
+    "projects = [1]\n",
+    'projects = ["/a", 2]\n',
+  ]) {
+    await writeFile(file, text);
+    const said = warn.mock.calls.length;
+
+    expect(await (await fetch(`${base}/__icicle/editor/recent`)).json()).toEqual({
+      projects: [],
+      parent: homedir(),
+    });
+    const forgotten = await fetch(`${base}/__icicle/editor/recent?path=%2Fa`, {
+      method: "DELETE",
+    });
+    expect(forgotten.status).toBe(204);
+    expect(await readFile(file, "utf8")).toBe(text);
+    expect(warn.mock.calls.slice(said).map((args) => args.join(" "))).toEqual([
+      expect.stringContaining(file),
+      expect.stringContaining(file),
+    ]);
+  }
+});
+
+/** A dev server on the test Project, and a new directory to create Projects in. */
+async function serveCreating() {
+  const served = await serveUserFiles();
+  const where = await mkdtemp(join(tmpdir(), "icicle-games-"));
+  onTestFinished(() => rm(where, { recursive: true, force: true }));
+  return { ...served, where };
+}
+
+const create = (base: string, body: unknown, init?: RequestInit) =>
+  fetch(`${base}/__icicle/editor/new-project`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    ...init,
+  });
+
+test("a new Project is created where the page asks, from the template it names, and the server says where", async () => {
+  const { base, where } = await serveCreating();
+
+  const response = await create(base, { parent: where, name: "demo", template: "2d" });
+  expect(response.status).toBe(201);
+  expect(response.headers.get("content-type")).toBe("application/json");
+  expect(await response.json()).toEqual({ dir: join(where, "demo") });
+  expect(await tree(join(where, "demo"))).toEqual(
+    await tree(fileURLToPath(new URL("../../../templates/2d/", import.meta.url))),
+  );
+});
+
+test("the four reasons a new Project is refused come back as 400, each by name, and make nothing", async () => {
+  const { base, where } = await serveCreating();
+  await mkdir(join(where, "full"));
+  await writeFile(join(where, "full", "mine.txt"), "mine");
+  const refused: [unknown, string][] = [
+    [{ parent: where, name: "demo", template: "3D" }, "bad-template"],
+    [{ parent: where, name: "bad/name", template: "3d" }, "bad-name"],
+    [{ parent: join(where, "missing"), name: "demo", template: "3d" }, "bad-parent"],
+    [{ parent: where, name: "full", template: "3d" }, "exists"],
+  ];
+
+  for (const [body, error] of refused) {
+    const response = await create(base, body);
+    expect(response.status, error).toBe(400);
+    expect(await response.json(), error).toEqual({ error });
+  }
+  expect(await readdir(where)).toEqual(["full"]);
+});
+
+test("a body that is no request for a new Project is a 400 as well, and makes nothing", async () => {
+  const { base, where } = await serveCreating();
+  const bodies = ["", "not json", "[]", "{}", "null", '{"parent": 1, "name": 2, "template": 3}'];
+  for (const body of bodies) {
+    const response = await fetch(`${base}/__icicle/editor/new-project`, {
+      method: "POST",
+      body,
+    });
+    expect(response.status, body).toBe(400);
+  }
+  expect(await readdir(where)).toEqual([]);
+});
+
+test("a new Project the system keeps from being made is a 500, with the system's message", async () => {
+  const { base, where } = await serveCreating();
+  await writeFile(join(where, "demo"), "a file where the folder should go");
+
+  const response = await create(base, { parent: where, name: "demo", template: "3d" });
+  expect(response.status).toBe(500);
+  expect(await response.json()).toEqual({
+    error: "failed",
+    message: expect.stringContaining("EEXIST"),
+  });
+});
+
+test("another site's page can neither list nor forget the recent Projects, nor create one", async () => {
+  const { userDir, base, where } = await serveCreating();
+  await recentFile(userDir, ["/home/me/a"]);
+  const text = await readFile(join(userDir, "recent.toml"), "utf8");
+  const headers = { Origin: "http://example.com" };
+
+  const asked = [
+    await fetch(`${base}/__icicle/editor/recent`, { headers }),
+    await fetch(`${base}/__icicle/editor/recent?path=%2Fhome%2Fme%2Fa`, {
+      method: "DELETE",
+      headers,
+    }),
+    await create(base, { parent: where, name: "demo", template: "3d" }, { headers }),
+  ];
+  expect(asked.map((response) => response.status)).toEqual([403, 403, 403]);
+  expect(await readFile(join(userDir, "recent.toml"), "utf8")).toBe(text);
+  expect(await readdir(where)).toEqual([]);
+  expect(
+    (await fetch(`${base}/__icicle/editor/recent`, { headers: { Origin: base } })).status,
+  ).toBe(200);
+});
+
+test("a new Project request over 1 MiB is refused, and makes nothing", async () => {
+  const { base, where } = await serveCreating();
+  const response = await create(base, {
+    parent: where,
+    name: "x".repeat(1024 * 1024 + 1),
+    template: "3d",
+  });
+  expect(response.status).toBe(413);
+  expect(await readdir(where)).toEqual([]);
+});
+
+test("the recent Projects are only listed or forgotten, and a new Project only asked for", async () => {
+  const { base } = await serveCreating();
+  const put = await fetch(`${base}/__icicle/editor/recent`, { method: "PUT", body: "a = 1" });
+  expect(put.status).toBe(405);
+  const got = await fetch(`${base}/__icicle/editor/new-project`);
+  expect(got.status).toBe(405);
 });

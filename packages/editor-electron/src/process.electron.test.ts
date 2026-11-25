@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -68,6 +68,22 @@ test("a directory that is no Project opens the start screen, which says so, and 
   // The start screen's server serves an empty directory in the user's config directory.
   expect(existsSync(join(process.env.ICICLE_CONFIG_DIR ?? "", "editor", "start"))).toBe(true);
   expect(existsSync(join(empty, ".icicle"))).toBe(false);
+});
+
+test("a directory whose Project is in the older format opens the start screen, which says so, and no dev server on it", async () => {
+  const old = await mkdtemp(join(tmpdir(), "icicle-old-project-"));
+  onTestFinished(() => rm(old, { recursive: true, force: true }));
+  await writeFile(join(old, "icicle.json"), JSON.stringify({ format: "icicle.project@1" }));
+  const { editor, page, base } = await launchEditor({ project: old, pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  expect(page.url()).toBe(
+    `${base}/__icicle/editor/?start&error=old-project&path=${encodeURIComponent(old)}&locale=en-US`,
+  );
+  await expect
+    .poll(() => page.getByRole("alert").textContent())
+    .toBe(enUS.start.oldProject({ path: old }));
+  expect(existsSync(join(old, ".icicle"))).toBe(false);
 });
 
 test("when the Project's dev server exits unasked, the window goes back to the start screen and says so", async () => {
