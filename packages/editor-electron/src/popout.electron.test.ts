@@ -106,6 +106,13 @@ test("a popped-out Inspector works in its own window and returns where it was, a
     })
     .toBe("wheel");
 
+  // Mod+C copies the Component whose section holds the popout window's focus, only that one.
+  await out.inspected("fixture.Spin").locator(".icicle-section-toggle").focus();
+  await popout.keyboard.press("Control+C");
+  const copied = () => editor.evaluate(({ clipboard }) => clipboard.readText());
+  await expect.poll(copied).toContain('[components."fixture.Spin"]');
+  expect(await copied()).not.toContain("icicle.Transform");
+
   // The Command Palette opens in the window the keys are pressed in.
   const palette = (p: Page) => p.getByRole("dialog", { name: enUS.shell.paletteLabel });
   await transform.focus();

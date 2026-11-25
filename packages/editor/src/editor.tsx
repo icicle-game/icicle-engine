@@ -365,8 +365,8 @@ export function startEditor(
     mac,
     keyOverrides: keymap.overrides,
     clipboard,
-    focusedComponent: () => focusedComponent(root.ownerDocument),
-    focusedMaterial: () => focusedMaterialEditor(root.ownerDocument),
+    focusedComponent: () => focusedComponent(activeDocument),
+    focusedMaterial: () => focusedMaterialEditor(activeDocument),
     report,
   });
   const ui: CommandUi = { commands, mac };
