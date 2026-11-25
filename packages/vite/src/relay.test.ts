@@ -318,7 +318,25 @@ test("a page deletes a file under the Project root through the Relay, which remo
   expect(await remove("assets/models/b.png")).toEqual({
     id: 4,
     error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
   });
+  expect(await move("assets/models/b.png", "assets/c.png")).toEqual({
+    id: 3,
+    error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
+  });
+});
+
+test("deleting or moving away the last file under the Project's asset root keeps the asset root", async () => {
+  await writeFile(
+    join(root, "project.iproject"),
+    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./content/assets"\n',
+  );
+  await write("content/assets/models/a.png", "a");
+  await write("content/assets/models/b.png", "b");
+  expect(await remove("content/assets/models/a.png")).toEqual({ id: 4 });
+  expect(await move("content/assets/models/b.png", "b.png")).toEqual({ id: 3 });
+  expect(await readdir(join(root, "content", "assets"))).toEqual([]);
 });
 
 test("a delete outside the Project root is refused and deletes nothing", async () => {

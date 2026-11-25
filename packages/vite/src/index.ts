@@ -55,6 +55,9 @@ function manifestOf(root: string): ProjectManifest | undefined {
   }
 }
 
+/** The asset root of the Project at `root`, or `root` itself without a valid Project Manifest. */
+const assetRoot = (root: string): string => resolve(root, manifestOf(root)?.assets ?? "");
+
 /** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
 function gameOf(root: string): string | undefined {
   const manifest = manifestOf(root);
@@ -221,7 +224,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
           await moveInside(root, from, to);
           page.send("icicle:move", { id });
         } catch (e) {
-          page.send("icicle:move", { id, error: (e as Error).message });
+          page.send("icicle:move", { id, ...failure(e) });
         }
       });
 
@@ -230,7 +233,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
           await removeInside(root, path);
           page.send("icicle:remove", { id });
         } catch (e) {
-          page.send("icicle:remove", { id, error: (e as Error).message });
+          page.send("icicle:remove", { id, ...failure(e) });
         }
       });
 
@@ -470,6 +473,12 @@ function isLocal(req: IncomingMessage): boolean {
   return host !== undefined && local(`http://${host}`) && (origin === undefined || local(origin));
 }
 
+/** A failed file request's answer: its message, named NotFoundError when the file is missing. */
+const failure = (e: unknown) => ({
+  error: (e as Error).message,
+  ...((e as NodeJS.ErrnoException).code === "ENOENT" && { name: "NotFoundError" }),
+});
+
 function reply(res: ServerResponse, status: number, json?: unknown): void {
   res.statusCode = status;
   if (json === undefined) return void res.end();
@@ -515,17 +524,17 @@ async function moveInside(root: string, from: string, to: string): Promise<void>
   if (await lstat(target).catch(() => undefined)) throw new Error(`"${to}" already exists.`);
   await mkdir(dirname(target), { recursive: true });
   await rename(source, target);
-  await pruneEmpty(root, dirname(source));
+  await pruneEmpty(assetRoot(root), dirname(source));
 }
 
 /** Deletes the file `path` (relative to `root`, which it may not leave), then the directories it leaves empty. */
 async function removeInside(root: string, path: string): Promise<void> {
   const file = await inside(root, path);
   await rm(file);
-  await pruneEmpty(root, dirname(file));
+  await pruneEmpty(assetRoot(root), dirname(file));
 }
 
-/** Removes `dir` and each parent of it that is empty, up to and without `root`. */
+/** Removes `dir` and each parent of it that is empty, up to and without `root`; none outside `root`. */
 async function pruneEmpty(root: string, dir: string): Promise<void> {
   const top = resolve(root);
   for (let d = dir; d !== top && within(top, d); d = dirname(d)) {

@@ -171,6 +171,8 @@ hot?.on("icicle:files-changed", ({ paths }: { paths: string[] }) => {
 interface ServerReply {
   readonly id: number;
   readonly error?: string;
+  /** "NotFoundError" when the file is missing. */
+  readonly name?: string;
   readonly paths?: readonly string[];
 }
 const asks = new Map<number, (reply: ServerReply) => void>();
@@ -192,7 +194,9 @@ function askServer(event: string, data: object): Promise<ServerReply> {
   const id = ++nextAsk;
   return new Promise((resolve, reject) => {
     asks.set(id, (reply) =>
-      reply.error === undefined ? resolve(reply) : reject(new Error(reply.error)),
+      reply.error === undefined
+        ? resolve(reply)
+        : reject(Object.assign(new Error(reply.error), reply.name && { name: reply.name })),
     );
     hot.send(event, { id, ...data });
   });
@@ -218,7 +222,8 @@ async function serveFiles(worker: Worker, request: FileRequest & { id: number })
             : await askServer("icicle:write", { path, base64: request.base64 });
     worker.postMessage({ fileReply: { id, paths: reply.paths } });
   } catch (e) {
-    worker.postMessage({ fileReply: { id, error: (e as Error).message } });
+    const { message, name } = e as Error;
+    worker.postMessage({ fileReply: { id, error: message, name } });
   }
 }
 

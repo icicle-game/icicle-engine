@@ -5,6 +5,7 @@ import {
   bakedAssetSource,
   definePlugin,
   type HostFiles,
+  NotFoundError,
   type Plugin,
 } from "@icicle-engine/core";
 import { fetchFile } from "./fetch-asset-source.ts";
@@ -30,6 +31,8 @@ interface FileReply {
   readonly id: number;
   readonly paths?: readonly string[];
   readonly error?: string;
+  /** "NotFoundError" when the file is missing. */
+  readonly name?: string;
 }
 
 const asked = new Map<number, (reply: FileReply) => void>();
@@ -50,8 +53,10 @@ function askPage(request: FileRequest): Promise<readonly string[] | undefined> {
   }
   return new Promise((resolve, reject) => {
     const id = ++nextAsk;
-    asked.set(id, ({ paths, error }) =>
-      error === undefined ? resolve(paths) : reject(new Error(error)),
+    asked.set(id, ({ paths, error, name }) =>
+      error === undefined
+        ? resolve(paths)
+        : reject(name === "NotFoundError" ? new NotFoundError(error) : new Error(error)),
     );
     scope.postMessage({ fileRequest: { id, ...request } });
   });
