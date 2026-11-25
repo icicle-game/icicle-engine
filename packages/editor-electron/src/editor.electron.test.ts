@@ -1098,11 +1098,19 @@ test("a Material row in view shows its new Thumbnail once the Texture it draws r
   onTestFinished(async () => {
     await rm(file, { force: true });
     await refresh.click();
-    // The row's Assets are released as it goes, before the next test reads the residency.
+    // The row's Assets are released as it goes, before the next test reads the residency. When the
+    // file watch reloads them first, they fail instead, and the failed Material no longer lists
+    // the Texture for the row's release to reach: either way neither holds any data.
     for (const ref of [material, texture]) {
       await expect
-        .poll(() => relayCall(edit, "asset.info", { ref }))
-        .toMatchObject({ state: "released", pending: false });
+        .poll(async () => {
+          const { state, pending } = (await relayCall(edit, "asset.info", { ref })) as {
+            state: string;
+            pending: boolean;
+          };
+          return !pending && (state === "released" || state === "failed");
+        })
+        .toBe(true);
     }
   });
   /** A glTF of one Material whose base color is the PNG `image`. */
