@@ -3,6 +3,7 @@ import { createApp } from "./app.ts";
 import {
   type AssetKind,
   AssetKindKind,
+  type AssetSource,
   AssetSourceKind,
   asset,
   memoryAssetSource,
@@ -55,7 +56,10 @@ const list: AssetKind<string[]> = {
   },
 };
 
-async function connect(files: Record<string, string>) {
+async function connect(
+  files: Record<string, string>,
+  source: AssetSource = memoryAssetSource("game.files", files),
+) {
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -65,7 +69,7 @@ async function connect(files: Record<string, string>) {
         .add(AssetKindKind, text)
         .add(AssetKindKind, list)
         .add(AssetKindKind, mat)
-        .add(AssetSourceKind, memoryAssetSource("game.files", files))
+        .add(AssetSourceKind, source)
         .add(AssetSourceKind, memoryAssetSource("game.builtin", { "white.txt": "w" }, "@game/"));
     },
   });
@@ -1608,6 +1612,22 @@ test("asset.write with create writes a new file, and fails without changing one 
   expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({ json: { a: 0 } });
   await client.call("asset.write", { path: "n.imaterial", json: { a: 1 }, create: true });
   expect(await client.call("asset.read", { path: "n.imaterial" })).toEqual({ json: { a: 1 } });
+});
+
+test("asset.write with create fails, writing nothing, when it cannot tell whether the file exists", async () => {
+  const source = memoryAssetSource("game.files", { "m.imaterial": "a = 0\n" });
+  const read = source.read.bind(source);
+  const { fail } = await connect(
+    {},
+    {
+      ...source,
+      read: (path) => (path === "m.imaterial" ? Promise.reject(new Error("EACCES")) : read(path)),
+    },
+  );
+  expect(
+    await fail("asset.write", { path: "m.imaterial", json: { a: 1 }, create: true }),
+  ).toMatchObject({ message: expect.stringMatching(/EACCES/) });
+  expect(new TextDecoder().decode(await read("m.imaterial"))).toBe("a = 0\n");
 });
 
 test("asset.preview gives an authored Asset new data at the start of a Step under its Handle, leaving its file; a reload reads the file again", async () => {

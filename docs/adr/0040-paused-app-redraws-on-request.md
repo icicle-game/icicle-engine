@@ -20,3 +20,4 @@
 - 暂停中，`render.pick` 在一次写入之后、下一帧之前仍然报告 `stale`；下一帧的 Redraw 之后不再报告。
 - `render.pick`、`render.view_info`、`render.screenshot` 说的「上一帧」包括 Redraw 画的帧。
 - 以后在 Edit Mode 里运行的派生 System，也会在暂停的 Play App 的 Redraw 里运行，所以它们必须满足 ADR-0027 的不变式。
+- Redraw 画的帧不计 GPU 时间：它沿用上一个 Step 的 Step Number，计时会在同一编号下多出一份 GPU Frame Profile，所以 Redraw 既不产生 GPU Frame Profile，也不进 Frame Stats 的整帧 GPU 时间。暂停中 Profiler 看到的仍是最后几个 Step 的帧。

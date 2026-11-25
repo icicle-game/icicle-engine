@@ -12,6 +12,7 @@ import {
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
 import {
   gameMentions,
+  type RefHolder,
   refHolders,
   refParts,
   replaceRefs,
@@ -62,6 +63,64 @@ function filePath(given: string, key = "path"): string {
 
 const utf8 = new TextEncoder();
 
+/** Whether the file exists; rejects when it cannot be read for another reason. */
+const exists = (store: AssetStore, path: string): Promise<boolean> =>
+  store.read(path).then(
+    () => true,
+    (e) => {
+      if ((e as Error | undefined)?.name === "NotFoundError") return false;
+      throw e;
+    },
+  );
+
+/** The holders `rewrite` changes, with their new text; icicle.bad_state when one cannot be rewritten. */
+function rewriteHolders(
+  holders: readonly RefHolder[],
+  rewrite: (text: string) => string | undefined,
+): RefHolder[] {
+  return holders.flatMap((h) => {
+    let text: string | undefined;
+    try {
+      text = rewrite(h.text);
+    } catch (e) {
+      const why = (e as Error).message;
+      throw new IcicleError("icicle.bad_state", `Cannot rewrite "${h.file}": ${why}.`);
+    }
+    return text === undefined ? [] : [{ ...h, text }];
+  });
+}
+
+/** Writes a rewritten holder back: the Project Manifest through the Host's files, any other file through the Assets. */
+const writeHolder = (app: App, h: RefHolder) => () =>
+  h.project
+    ? (app.host.files as HostFiles).write(projectManifestFile, utf8.encode(h.text))
+    : storeOf(app).write(h.file, utf8.encode(h.text));
+
+type Step = { write: string } | { move: string; to: string };
+
+/**
+ * Runs the steps in order after those `done` lists; when one fails, icicle.bad_state whose
+ * `details.done` lists the steps that finished.
+ */
+async function inSteps(
+  verb: string,
+  steps: readonly (readonly [Step, () => Promise<unknown>])[],
+  done: Step[] = [],
+): Promise<void> {
+  for (const [step, act] of steps) {
+    try {
+      await act();
+    } catch (e) {
+      throw new IcicleError(
+        "icicle.bad_state",
+        `The ${verb} stopped part way: ${(e as Error).message}`,
+        { details: { done }, hint: "asset.broken_refs lists the references left to fix." },
+      );
+    }
+    done.push(step);
+  }
+}
+
 /** Moves files and rewrites the references to them, as asset.move does. */
 async function move(app: App, params: Params<"asset.move">): Promise<Result<"asset.move">> {
   const store = storeOf(app);
@@ -106,49 +165,14 @@ async function move(app: App, params: Params<"asset.move">): Promise<Result<"ass
     }
   }
   const hostFiles = app.host.files;
-  const rewrites = (await refHolders(store, hostFiles)).flatMap((h) => {
-    let text: string | undefined;
-    try {
-      text = rewriteRefs(h.text, target);
-    } catch (e) {
-      const why = (e as Error).message;
-      throw new IcicleError("icicle.bad_state", `Cannot rewrite "${h.file}": ${why}.`);
-    }
-    return text === undefined ? [] : [{ ...h, text }];
-  });
-  const rewritten = new Map(rewrites.map((r) => [r.file, r.text]));
-  const done: ({ write: string } | { move: string; to: string })[] = [];
-  const step = async (what: (typeof done)[number], act: () => Promise<unknown>) => {
-    try {
-      await act();
-    } catch (e) {
-      const message = `The move stopped part way: ${(e as Error).message}`;
-      throw new IcicleError("icicle.bad_state", message, {
-        details: { done },
-        hint: "asset.broken_refs lists the references left to fix.",
-      });
-    }
-    done.push(what);
-  };
-  // The files that stay first, then the moves, each moved file written with its new references.
-  for (const r of rewrites) {
-    if (target(r.file) !== undefined) continue;
-    await step({ write: r.file }, () =>
-      r.project
-        ? (hostFiles as NonNullable<typeof hostFiles>).write(
-            projectManifestFile,
-            utf8.encode(r.text),
-          )
-        : store.write(r.file, utf8.encode(r.text)),
-    );
-  }
-  for (const m of moved) {
-    await step({ move: m.from, to: m.to }, async () => {
-      await store.move(m.from, m.to);
-      const text = rewritten.get(m.from);
-      if (text !== undefined) await store.write(m.to, utf8.encode(text));
-    });
-  }
+  const rewrites = rewriteHolders(await refHolders(store, hostFiles), (t) =>
+    rewriteRefs(t, target),
+  );
+  // Every rewrite first, the files that move included, written where they are; then the moves.
+  await inSteps("move", [
+    ...rewrites.map((r) => [{ write: r.file }, writeHolder(app, r)] as const),
+    ...moved.map((m) => [{ move: m.from, to: m.to }, () => store.move(m.from, m.to)] as const),
+  ]);
   return {
     moved,
     rewritten: rewrites
@@ -188,9 +212,9 @@ async function remove(app: App, params: Params<"asset.delete">): Promise<Result<
   const handles = await store.remove(deleted).catch(async (e: Error) => {
     const missing = await Promise.all(
       deleted.map((file) =>
-        store.read(file).then(
+        exists(store, file).then(
+          (there) => !there,
           () => false,
-          () => true,
         ),
       ),
     );
@@ -211,12 +235,8 @@ async function brokenRefs(app: App, prefix: string): Promise<Result<"asset.broke
   const listed = new Set(await store.list(""));
   const there = new Map<string, Promise<boolean>>();
   const made = new Map<string, Promise<string[] | undefined>>();
-  const fileThere = (file: string) =>
-    listed.has(file) ||
-    store.read(file).then(
-      () => true,
-      (e) => (e as Error | undefined)?.name !== "NotFoundError",
-    );
+  // A file that cannot be read is there, if broken in another way.
+  const fileThere = (file: string) => listed.has(file) || exists(store, file).catch(() => true);
   const names = async (file: string) => {
     const found = await store.importFile(file);
     if (!found) return [];
@@ -427,14 +447,7 @@ async function extract(
     const endings = kind.extensions.map((e) => `"${e}"`).join(" or ");
     throw invalid("to", `must end with ${endings}, as "${id}" files do`);
   }
-  if (
-    await store.read(to).then(
-      () => true,
-      () => false,
-    )
-  ) {
-    throw invalid("to", "names a file that exists");
-  }
+  if (await exists(store, to)) throw invalid("to", "names a file that exists");
   const found = await store.importFile(file);
   if (!found) throw invalid("ref", "names no Asset imported from a source file");
   if (!found.result) throw invalid("ref", `names a file that does not import: ${found.error}`);
@@ -451,27 +464,23 @@ async function extract(
     throw new IcicleError("icicle.bad_state", `Cannot write "${ref}" as a "${id}" file: ${why}`);
   }
   const target = `${id}:${to}`;
-  const hostFiles = app.host.files;
-  const rewrites = (await refHolders(store, hostFiles)).flatMap((h) => {
-    let text: string | undefined;
-    try {
-      text = replaceRefs(h.text, (r) =>
-        `${r.kind}:${r.file}${r.name}` === ref ? target : undefined,
-      );
-    } catch (e) {
-      const why = (e as Error).message;
-      throw new IcicleError("icicle.bad_state", `Cannot rewrite "${h.file}": ${why}.`);
-    }
-    return text === undefined ? [] : [{ ...h, text }];
-  });
+  const rewrites = rewriteHolders(await refHolders(store, app.host.files), (t) =>
+    replaceRefs(t, (r) => (`${r.kind}:${r.file}${r.name}` === ref ? target : undefined)),
+  );
   await write(app, to, authored);
-  for (const r of rewrites) {
-    const bytes = utf8.encode(r.text);
-    if (r.project) await (hostFiles as HostFiles).write(projectManifestFile, bytes);
-    else await store.write(r.file, bytes);
-  }
   const patch = importer.remap?.(name, target);
-  const settings = patch && (await configure(app, file, patch)).settings;
+  let settings: JsonValue | undefined;
+  const remap = async () => {
+    settings = patch && (await configure(app, file, patch)).settings;
+  };
+  await inSteps(
+    "extract",
+    [
+      ...rewrites.map((r) => [{ write: r.file }, writeHolder(app, r)] as const),
+      ...(patch ? [[{ write: `${file}${importSettingsSuffix}` }, remap] as const] : []),
+    ],
+    [{ write: to }],
+  );
   return {
     path: to,
     rewritten: rewrites.map((r) => r.file).sort(),
@@ -785,15 +794,7 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
               Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
             );
       // shortcut: a file made between this read and the write is replaced; calls of one App run in order, so only another writer can race it.
-      if (
-        params.create &&
-        (await storeOf(app)
-          .read(path)
-          .then(
-            () => true,
-            () => false,
-          ))
-      ) {
+      if (params.create && (await exists(storeOf(app), path))) {
         throw invalid("path", "names a file that exists");
       }
       return { reloaded: await write(app, path, bytes) };

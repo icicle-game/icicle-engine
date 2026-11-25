@@ -45,7 +45,7 @@ const faceScene = {
 async function faceApp(mode: AppMode) {
   const source = memoryAssetSource("game.files", {
     "face.vrm": faceVrm,
-    "face.scene.json": JSON.stringify(faceScene),
+    "face.iscene": JSON.stringify(faceScene),
   });
   const game = definePlugin({
     name: "game",
@@ -68,7 +68,7 @@ async function faceApp(mode: AppMode) {
         op: "spawn",
         sceneId: "face",
         components: {
-          "icicle.SceneInstance": { scene: "icicle.scene:face.scene.json" },
+          "icicle.SceneInstance": { scene: "icicle.scene:face.iscene" },
           "icicle.vrm.Model": { vrm: "icicle.vrm:face.vrm" },
         },
       },

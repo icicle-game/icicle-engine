@@ -260,6 +260,14 @@ export function applyOps(
       { path },
     );
   };
+  const isInstance = (e: Entity) => w.locate(e)[0].components.some((c) => c.sceneInstance);
+  /** Whether a Scene Instance made `e`: one is an ancestor of it. */
+  const madeByInstance = (e: Entity): boolean => {
+    for (let a = w.get(e, ChildOf)?.parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
+      if (isInstance(a)) return true;
+    }
+    return false;
+  };
   /** How an inverse refers to an Entity: by Scene Id when it has one. */
   const ref = (e: Entity): EntityRef => sceneIdOf(w, e) ?? e;
   /** Where the inverse spawns again each Entity the batch despawned; filled as the inverse is put together. */
@@ -426,6 +434,14 @@ export function applyOps(
         const gone = op.components.map((name, n) =>
           componentNamed(w, name, `${join(path, "components")}[${n}]`),
         );
+        const [archetype] = w.locate(e);
+        for (const [n, c] of gone.entries()) {
+          const by = archetype.components.find((k) => !gone.includes(k) && k.requires.includes(c));
+          if (by) {
+            const at = `${join(path, "components")}[${n}]`;
+            throw invalid(at, `is required by "${by.id}", which stays on Entity ${e}`);
+          }
+        }
         return change(e, () => {
           for (const c of gone) w.remove(e, c);
         });
@@ -447,6 +463,16 @@ export function applyOps(
       case "reparent": {
         const e = target(op.entity, join(path, "entity"));
         const parent = op.parent === null ? undefined : target(op.parent, join(path, "parent"));
+        // A Scene Instance's subtree is its Scene's: spawning it again would undo the move.
+        if (madeByInstance(e)) {
+          throw invalid(
+            join(path, "entity"),
+            "was made by a Scene Instance, whose Scene places it",
+          );
+        }
+        if (parent !== undefined && (isInstance(parent) || madeByInstance(parent))) {
+          throw invalid(join(path, "parent"), "is a Scene Instance or was made by one");
+        }
         for (let a = parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
           if (a === e)
             throw invalid(join(path, "parent"), "is the Entity itself or its descendant");
