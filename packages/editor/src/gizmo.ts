@@ -198,8 +198,8 @@ export function gizmoFor(
 }
 
 /**
- * The Gizmo in `mode` on an Entity with the row-major 3×4 GlobalTransform `matrix`: at its
- * position, along its own axes where `axes` says local, and always for scale.
+ * The Gizmo in `mode` on an Entity with the row-major 3×4 GlobalTransform `matrix`: at `origin`,
+ * its position unless given, along its own axes where `axes` says local, and always for scale.
  */
 export function gizmoOn(
   mode: Exclude<GizmoMode, "none">,

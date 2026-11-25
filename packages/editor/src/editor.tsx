@@ -20,7 +20,7 @@ import {
 import { appSessions, type Connect, type Session } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { CommandPalette } from "./command-palette.tsx";
-import { componentClipboard, focusedComponent } from "./component-clipboard.ts";
+import { componentClipboard, focusedComponent, focusedDocument } from "./component-clipboard.ts";
 import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
@@ -312,6 +312,10 @@ export function startEditor(
   };
   /** The document of the window the focus was last in: the page's or a popout window's. */
   let activeDocument = root.ownerDocument;
+  /** The documents the Editor takes keys in: the page's, and each popout's while it is open. */
+  const followed = new Set<Document>();
+  /** Where commands read the focus: the window that has it, or else the one focused last. */
+  const focused = () => focusedDocument(followed, activeDocument);
   const mac = platform === "mac";
   const keymap = userKeymap(prefs, mac, report);
   /** Whether Reset All of the Keyboard Shortcuts waits on the user's answer. */
@@ -365,21 +369,23 @@ export function startEditor(
     mac,
     keyOverrides: keymap.overrides,
     clipboard,
-    focusedComponent: () => focusedComponent(activeDocument),
-    focusedMaterial: () => focusedMaterialEditor(activeDocument),
+    focusedComponent: () => focusedComponent(focused()),
+    focusedMaterial: () => focusedMaterialEditor(focused()),
     report,
   });
   const ui: CommandUi = { commands, mac };
   /** Takes the key chords pressed in `doc`, and follows the focus into it; the result stops both. */
   const follow = (doc: Document) => {
-    const focused = () => {
+    followed.add(doc);
+    const lastFocused = () => {
       activeDocument = doc;
     };
-    doc.addEventListener("focusin", focused);
+    doc.addEventListener("focusin", lastFocused);
     const detach = attachKeymap(doc, commands, ui.mac);
     return () => {
       detach();
-      doc.removeEventListener("focusin", focused);
+      followed.delete(doc);
+      doc.removeEventListener("focusin", lastFocused);
       if (activeDocument === doc) activeDocument = root.ownerDocument;
     };
   };

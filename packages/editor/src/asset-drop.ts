@@ -35,7 +35,9 @@ export function droppedAsset(kind: string, path: string): DroppedAsset {
           ? base.slice(0, base.lastIndexOf("."))
           : base;
   const safe = (raw ?? "").replace(/[^A-Za-z0-9_.:-]+/g, "_");
-  return { ref: assetRef(kind, path), kind, name: safe || (spawned[kind]?.name ?? "Entity") };
+  // A name in another script leaves no letter or digit, as a translated default name does.
+  const named = /[A-Za-z0-9]/.test(safe) ? safe : "";
+  return { ref: assetRef(kind, path), kind, name: named || (spawned[kind]?.name ?? "Entity") };
 }
 
 /** What dropping the source file drops: the file where it is an Asset itself, else its model's Scene, else its image. */

@@ -24,6 +24,7 @@ import {
   viewOverride,
   zoom,
 } from "./editor-camera.ts";
+import { topmost } from "./entity-tree.ts";
 import {
   applyChange,
   type Change,
@@ -215,34 +216,45 @@ export function controlViewport(
   };
   const matrixOf = (components: ComponentValues) =>
     (components["icicle.GlobalTransform"] as { matrix: number[] }).matrix;
-  /**
-   * The selected Entities a Gizmo drag changes, in Selection order, with their Components: those
-   * with a Transform, but none under another of them, which it carries along.
-   */
-  const targets = (): { info: EntityInfo; components: ComponentValues }[] => {
+  /** The selected Entities with a Transform, in Selection order, with their Components. */
+  const withTransform = (): { info: EntityInfo; components: ComponentValues }[] => {
     const values = inspect.values();
-    const moved = inspect.selection().flatMap((info) => {
+    return inspect.selection().flatMap((info) => {
       const components = values.get(info.entity);
       return components?.["icicle.Transform"] && components["icicle.GlobalTransform"]
         ? [{ info, components }]
         : [];
     });
-    const ids = new Set(moved.map((t) => t.info.entity));
-    const entities = tree.entities();
-    const carried = (entity: number) => {
-      for (let p = entities.get(entity)?.parent; p !== undefined; p = entities.get(p)?.parent) {
-        if (ids.has(p)) return true;
-      }
-      return false;
-    };
-    return moved.filter((t) => !carried(t.info.entity));
   };
-  /** The Gizmo on the Selection, if one has a Transform and the mode has one. */
+  /**
+   * Those a Gizmo drag changes: the selected Entities with a Transform, but none under another of
+   * them, which it carries along.
+   */
+  const targets = () => {
+    const all = withTransform();
+    const moving = new Set(
+      topmost(
+        all.map((t) => t.info),
+        tree.entities(),
+      ).map((e) => e.entity),
+    );
+    return all.filter((t) => moving.has(t.info.entity));
+  };
+  /**
+   * The Gizmo of the Selection, if one has a Transform and the mode has one: at the mean of their
+   * world positions, along the axes of the last of them selected.
+   */
   const gizmo = (): Gizmo | undefined => {
-    const matrices = targets().map((t) => matrixOf(t.components));
-    const [g, last] = [mode(), matrices.at(-1)];
+    const all = withTransform();
+    const [g, last] = [mode(), all.at(-1)];
     return view && last && g !== "none"
-      ? gizmoOn(g, view, last, axes(), selectionPivot(matrices))
+      ? gizmoOn(
+          g,
+          view,
+          matrixOf(last.components),
+          axes(),
+          selectionPivot(all.map((t) => matrixOf(t.components))),
+        )
       : undefined;
   };
   /** The handle under the pointer, or the one dragged. */

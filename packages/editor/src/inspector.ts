@@ -11,7 +11,7 @@ import { state } from "./state.ts";
 export interface Inspector {
   /** The Selection in the order it was made; the last is the Active Entity. */
   readonly selection: () => readonly EntityInfo[];
-  /** The Active Entity: what single-Entity actions (Gizmo, focus, Pose Preview) act on. */
+  /** The Active Entity: the last of the Selection; what single-Entity actions (focus, Pose Preview) act on. */
   readonly selected: () => EntityInfo | undefined;
   /** The Active Entity's Components, with their values. */
   readonly components: () => ComponentValues;
