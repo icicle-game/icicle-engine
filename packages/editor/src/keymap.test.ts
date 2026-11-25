@@ -167,6 +167,16 @@ test("reading keymap.toml reports its entries that are no key combinations once"
   expect(messages).toEqual(["2 entries in keymap.toml aren't key combinations and were left out."]);
 });
 
+test("one entry of keymap.toml that is no key combination is reported in the singular", async () => {
+  const messages: string[] = [];
+  const files = userFiles(
+    { load: async () => '[bindings]\n"scene.save" = ["Hyper+S"]\n', save: async () => {} },
+    (e) => void messages.push(e.message),
+  );
+  await readKeymap(files, false, (e) => void messages.push(e.message));
+  expect(messages).toEqual(["1 entry in keymap.toml isn't a key combination and was left out."]);
+});
+
 /** keymap.toml in memory; a load while `gate` is set gives the text of then once it opens. */
 function keymapFile(text: string | undefined) {
   const file = {
