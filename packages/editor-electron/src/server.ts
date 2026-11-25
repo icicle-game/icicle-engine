@@ -19,7 +19,7 @@ import {
   type ViteDevServer,
 } from "vite";
 import { editorPath, popoutPath } from "./editor-paths.ts";
-import { engineModule, engineRoot } from "./engine-resolve.ts";
+import { engineModule, engineRoot, engineTsconfig } from "./engine-resolve.ts";
 import { userConfigDir } from "./user-dir.ts";
 
 /** Where the dev server serves the Editor page. */
@@ -224,6 +224,28 @@ function dockviewCss(): Plugin {
 export function projectDirState(dir: string): "project" | "old" | "none" {
   if (existsSync(join(dir, projectManifestFile))) return "project";
   return existsSync(join(dir, "icicle.json")) ? "old" : "none";
+}
+
+/**
+ * Gets the Project at `dir` ready for its dev server: writes the tsconfig the Project's own
+ * `tsconfig.json` extends, which types its Game against this Editor's engine, unless the same
+ * text is there. Nothing here keeps a Project from opening: what fails is warned of, once.
+ */
+export async function prepareProject(dir: string, _userDir: string): Promise<void> {
+  const file = join(dir, ".icicle", "tsconfig.json");
+  try {
+    const tsconfig = engineTsconfig();
+    // Only a missing file is taken for none: one there but unreadable is an error, not written over.
+    const current = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return undefined;
+      throw e;
+    });
+    if (current === tsconfig) return;
+    await mkdir(join(dir, ".icicle"), { recursive: true });
+    await writeFile(file, tsconfig);
+  } catch (e) {
+    console.warn(`The Editor could not write ${file}, so an IDE lacks the engine's types:`, e);
+  }
 }
 
 /** Starts a dev server on the Project directory that serves the Editor page; local clients only. */
