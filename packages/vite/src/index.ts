@@ -79,6 +79,36 @@ function servedManifestOf(root: string): ProjectManifest | undefined {
   }
 }
 
+/**
+ * Why the tsconfig.json at `root` cannot load: an `extends` naming a file that is not there;
+ * undefined when it can, as far as its own relative `extends` tell.
+ */
+function tsconfigProblem(root: string): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(join(root, "tsconfig.json"), "utf8");
+  } catch {
+    return undefined;
+  }
+  // tsconfig.json may hold comments and trailing commas, so only the value is parsed.
+  const value = /"extends"\s*:\s*("(?:[^"\\]|\\.)*"|\[[^\]]*\])/.exec(text)?.[1] ?? "[]";
+  let specs: string[];
+  try {
+    specs = [JSON.parse(value.replace(/,\s*\]$/, "]"))].flat();
+  } catch {
+    return undefined;
+  }
+  for (const spec of specs) {
+    // shortcut: a package's tsconfig is left to Vite to find; resolve it here too if those break opaquely.
+    if (!/^\.\.?\//.test(spec) && !isAbsolute(spec)) continue;
+    const file = resolve(root, spec);
+    if (!existsSync(file) && !existsSync(`${file}.json`)) {
+      return `The Project's tsconfig.json extends "${spec}", which does not exist; fix or remove its "extends".`;
+    }
+  }
+  return undefined;
+}
+
 /** The asset root of the Project at `root`, or `root` itself without a valid Project Manifest. */
 const assetRoot = (root: string): string => resolve(root, servedManifestOf(root)?.assets ?? "");
 
@@ -161,6 +191,11 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       project = { manifest, game };
     },
     transform(code, id) {
+      // Ahead of Vite's own TypeScript transform, whose error names neither tsconfig.json nor the fix.
+      if (/\.[cm]?tsx?$/.test(id) && id.startsWith(`${root}/`) && !id.includes("/node_modules/")) {
+        const problem = tsconfigProblem(root);
+        if (problem) this.error(problem);
+      }
       if (building) return oneModuleGraph(this, code, id);
     },
     generateBundle() {

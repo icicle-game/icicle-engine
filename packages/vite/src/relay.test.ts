@@ -415,3 +415,18 @@ test("files changing under the Project's asset root reach pages as one icicle:fi
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(p.inbox.filter((m) => m.event === "icicle:files-changed")).toEqual([]);
 });
+
+test("the Project's code fails to load, naming its tsconfig.json, when that extends a file that is not there", async () => {
+  await writeFile(
+    join(root, "tsconfig.json"),
+    '{\n  // shared\n  "extends": "./missing/base",\n}\n',
+  );
+  await mkdir(join(root, "src"));
+  await writeFile(join(root, "src", "game.ts"), "export const a: number = 1;\n");
+  await expect(server?.transformRequest("/src/game.ts")).rejects.toThrow(
+    /tsconfig\.json extends "\.\/missing\/base", which does not exist/,
+  );
+  await writeFile(join(root, "missing.json"), "{}");
+  await writeFile(join(root, "tsconfig.json"), '{ "extends": ["./missing"] }\n');
+  await expect(server?.transformRequest("/src/game.ts")).resolves.toBeTruthy();
+});
