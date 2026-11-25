@@ -128,7 +128,7 @@ const decoder = new TextDecoder();
  * The files references live in, under `prefix` if given: the Project Manifest (only without a
  * prefix), then by Asset Path every authored Asset file and Import Settings file. Files that do
  * not exist are left out; one that does not parse holds no reference one could find, and
- * rewriting it throws. Rejects when a file cannot be read.
+ * rewriting it throws. Rejects when an Asset Source cannot read a file.
  */
 export async function refHolders(
   store: AssetStore,
@@ -140,7 +140,8 @@ export async function refHolders(
     try {
       text = decoder.decode(await read());
     } catch (e) {
-      if ((e as Error | undefined)?.name === "NotFoundError") return undefined;
+      // The Host's files promise no NotFoundError, so a Project Manifest that cannot be read is none.
+      if (project || (e as Error | undefined)?.name === "NotFoundError") return undefined;
       throw e;
     }
     let refs: string[] = [];
