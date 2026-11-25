@@ -15,6 +15,8 @@ export const dock: Messages["dock"] = {
   layoutReset: "无法恢复已保存的布局，现在显示的是默认布局。",
   layoutSaveError: (p) => `保存布局失败：${p.error}`,
   presetDefault: "默认",
+  presetProfiling: "性能分析",
+  presetAnimation: "动画",
   layoutBuiltIn: "内置",
   layoutApplyPlaceholder: "选择要应用的布局",
   layoutSavePlaceholder: "为这个布局命名",

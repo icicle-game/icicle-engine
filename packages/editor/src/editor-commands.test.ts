@@ -1153,6 +1153,8 @@ test("Apply Layout lists the built-in presets, so marked, then the user's Layout
   expect(apply.spec.placeholder).toBe("Pick a layout to apply");
   expect(apply.shown("")).toEqual([
     ["Default", "Built-in"],
+    ["Profiling", "Built-in"],
+    ["Animation", "Built-in"],
     ["动画", undefined],
     ["Old", undefined],
   ]);

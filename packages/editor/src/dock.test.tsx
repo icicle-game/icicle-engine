@@ -11,6 +11,7 @@ import { setLocale } from "./i18n/i18n.ts";
 import {
   defaultViewportLayout,
   editorPanels,
+  type LayoutPreset,
   type LayoutStore,
   layoutPresets,
   type PanelId,
@@ -306,6 +307,27 @@ test("a preset opens the panels it picks, each where it goes by default", async 
     ]),
   );
   expect(dock.api.getPanel("console")).toBeUndefined();
+});
+
+test("the profiling and animation presets show the profiler or the timeline in their group; the viewport's group stays active", async () => {
+  const { dock } = await setUp();
+  const preset = (id: string) => layoutPresets.find((p) => p.id === id) as LayoutPreset;
+  dock.applyPreset(preset("profiling"));
+  expect(groups(dock).map((g) => g.panels)).toEqual(
+    expect.arrayContaining([
+      ["tree*"],
+      ["viewport*", "game"],
+      ["assets", "console", "profiler*", "timeline"],
+      ["inspector*"],
+    ]),
+  );
+  expect(dock.api.activePanel?.id).toBe("viewport");
+  dock.applyPreset(preset("animation"));
+  expect(groups(dock).map((g) => g.panels)).toEqual(
+    expect.arrayContaining([["assets", "console", "timeline*"]]),
+  );
+  expect(dock.api.getPanel("profiler")).toBeUndefined();
+  expect(dock.api.activePanel?.id).toBe("viewport");
 });
 
 test("a Layout's text applied comes back as it was saved, panels, groups and viewport split, and is saved half a second later", async () => {

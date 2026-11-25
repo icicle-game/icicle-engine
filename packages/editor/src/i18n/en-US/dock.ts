@@ -14,6 +14,8 @@ export const dock = {
   layoutReset: "The saved layout couldn't be restored, so the default layout is shown.",
   layoutSaveError: (p: { error: string }): string => `Saving the layout failed: ${p.error}`,
   presetDefault: "Default",
+  presetProfiling: "Profiling",
+  presetAnimation: "Animation",
   layoutBuiltIn: "Built-in",
   layoutApplyPlaceholder: "Pick a layout to apply",
   layoutSavePlaceholder: "Name this layout",
