@@ -67,7 +67,8 @@ test("a Viewport whose Window has no View yet, as a paused App's before its next
           return method === "render.view_info" ? { views, windows: [] } : null;
         }),
       },
-      inspect: { selected: () => undefined, selection: () => [], components: () => ({}) },
+      inspect: { selected: () => undefined, selection: () => [], values: () => new Map() },
+      tree: { entities: () => new Map() },
       undo: {},
       report: (e: Error) => expect.unreachable(e.message),
     } as unknown as Session;

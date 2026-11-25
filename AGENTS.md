@@ -19,6 +19,7 @@ pnpm 12.21.0 is required (`engines.pnpm` makes older pnpm fail). Get it with `co
 - TDD loop: `pnpm test` (unit + gpu-node + editor, no browser). One file: `pnpm vitest run <file>`. Watch: `pnpm vitest --project unit` (Editor: `--project editor`). Rerun failures: `pnpm vitest run --last-failed`.
 - `pnpm typecheck` (incremental `tsc -b`), `pnpm check --reporter=concise` (Biome), `pnpm fix` (apply Biome fixes and formatting).
 - Before committing: `pnpm verify` (check + typecheck + test + test:browser).
+- New Project: `node packages/cli/src/bin.ts new <dir> [--template 3d|2d]` copies a Project Template from `templates/` (no `package.json`; the Editor resolves `@icicle-engine/*` to the Bundled Engine).
 - Package the Editor: `pnpm package:editor [--platform linux|win32|all]` builds the Linux tar.xz and the Windows zip (both by default) in `dist/editor/`, each also unpacked there; needs `cc` with static glibc, `unzip`, `zip`, `tar`, `xz`. Then `pnpm test:artifact` checks both and runs the Linux one headless (minutes, about 1 GB of disk; not in `pnpm verify`).
 - MCP server for a Project: `node packages/mcp/src/bin.ts <projectDir> [--read-only] [icicle serve's App flags]` (stdio), or for a running App (page, Editor, `icicle serve --http`): `node packages/mcp/src/bin.ts --url <endpoint> [projectDir]`, where `--url auto[/<appId>] <projectDir>` reads the endpoint from the Project's `.icicle/endpoint.json` (also `icicle rpc --url auto --project <dir>`); hooking it into Claude Code and other clients is in `packages/mcp/README.md`.
 

@@ -185,11 +185,25 @@ export interface LayoutPreset {
   readonly title: (msg: Messages) => string;
   /** Which panels it opens, each at its `home`, as the default Layout does. */
   readonly open: (panel: PanelDef) => boolean;
+  /** The panel shown in its group, instead of the one added first to it. */
+  readonly show?: PanelId;
 }
 
 /** The first is the default Layout. */
 export const layoutPresets: readonly LayoutPreset[] = [
   { id: "default", title: (msg) => msg.dock.presetDefault, open: (p) => p.defaultOpen },
+  {
+    id: "profiling",
+    title: (msg) => msg.dock.presetProfiling,
+    open: (p) => p.defaultOpen || p.id === "profiler",
+    show: "profiler",
+  },
+  {
+    id: "animation",
+    title: (msg) => msg.dock.presetAnimation,
+    open: (p) => p.defaultOpen,
+    show: "timeline",
+  },
 ];
 
 /**

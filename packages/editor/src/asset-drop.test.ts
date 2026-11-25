@@ -20,16 +20,32 @@ const sprite: TreeEntity = { entity: 2, components: ["icicle.Sprite"] };
 const meshed: TreeEntity = { entity: 3, components: ["icicle.MeshRenderer"] };
 const instance: TreeEntity = { entity: 4, components: ["icicle.SceneInstance"] };
 const madeMesh: TreeEntity = { entity: 5, parent: 4, components: ["icicle.MeshRenderer"] };
-const entities = new Map([shelf, sprite, meshed, instance, madeMesh].map((e) => [e.entity, e]));
+const speaker: TreeEntity = { entity: 6, components: ["icicle.Transform", "game.Speaker"] };
+const entities = new Map(
+  [shelf, sprite, meshed, instance, madeMesh, speaker].map((e) => [e.entity, e]),
+);
+
+/** A Component's schema whose fields each reference an Asset of the kind given. */
+const takes = (fields: Record<string, string>) => ({
+  type: "object",
+  properties: Object.fromEntries(
+    Object.entries(fields).map(([field, kind]) => [
+      field,
+      { type: ["string", "null"], pattern: `^(${kind.replaceAll(".", "\\.")}:|$)` },
+    ]),
+  ),
+});
+const schemas = {
+  "icicle.SceneInstance": takes({ scene: "icicle.scene" }),
+  "icicle.MeshRenderer": takes({ mesh: "icicle.mesh", material: "icicle.material" }),
+  "icicle.Sprite": takes({ texture: "icicle.texture", material: "icicle.material" }),
+  "icicle.Transform": takes({}),
+  "game.Speaker": takes({ sound: "game.sound" }),
+};
 
 const context = (more: Partial<AssetDropContext> = {}): AssetDropContext => ({
   entities,
-  schemas: {
-    "icicle.SceneInstance": {},
-    "icicle.MeshRenderer": {},
-    "icicle.Sprite": {},
-    "icicle.Transform": {},
-  },
+  schemas,
   scene: "assets/scenes/main.iscene",
   sceneId: (name) => `${name}-1`,
   ...more,
@@ -212,11 +228,20 @@ test("an Asset of another kind drops nothing", () => {
 });
 
 test("a Material or an image applies to an Entity with a Component that takes it", () => {
-  expect(assetMutation(material, sprite)).toEqual({
+  expect(assetMutation(material, sprite, schemas)).toEqual({
     op: "mutate",
     entity: 2,
     components: { "icicle.Sprite": { material: material.ref } },
   });
-  expect(assetMutation(texture, meshed)).toBeUndefined();
-  expect(assetMutation(scene, meshed)).toBeUndefined();
+  expect(assetMutation(texture, meshed, schemas)).toBeUndefined();
+  expect(assetMutation(scene, meshed, schemas)).toBeUndefined();
+  expect(assetMutation(scene, instance, schemas)).toBeUndefined();
+});
+
+test("an Asset dropped on an Entity whose plugin Component has a field of its kind goes into that field", () => {
+  const sound = droppedAsset("game.sound", "sfx/hit.ogg");
+  expect(assetDropOps(sound, { on: speaker.entity, place: at }, context())).toEqual([
+    { op: "mutate", entity: 6, components: { "game.Speaker": { sound: sound.ref } } },
+  ]);
+  expect(assetDropOps(sound, { on: shelf.entity, place: at }, context())).toBeUndefined();
 });

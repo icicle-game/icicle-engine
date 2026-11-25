@@ -1,4 +1,6 @@
 import {
+  type ComponentValues,
+  type EntityInfo,
   type EntityRef,
   IcicleError,
   type InspectionClient,
@@ -33,6 +35,7 @@ import {
   gizmoShapes,
   type Handle,
   hitHandle,
+  selectionPivot,
   type Transform,
 } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
@@ -153,9 +156,11 @@ export function showSelection(session: Session, windows?: string[]): void {
  * Makes `canvas`, where the Edit App presents its Window `window`, a Viewport, through Inspection
  * Methods alone. A click picks the Selection, and with Shift or Mod adds to it or takes from it; an
  * Asset dragged from the asset browser and let go spawns an Entity where it lands, or gives itself
- * to the Entity under it. The Active Entity carries the Gizmo in `mode`, none for Select. Dragging a Gizmo handle moves, turns
- * or scales the Active Entity as one Undo Group, and the handle under the pointer or dragged shows
- * lighter; `axes` says whether the handles run along the world's axes or the Active Entity's own,
+ * to the Entity under it. The Selection carries the Gizmo in `mode`, none for Select, at the mean
+ * of its world positions. Dragging a Gizmo handle moves, turns about that pivot, or scales each
+ * selected Entity, one under another selected one going along with it, as one Undo Group, and the
+ * handle under the pointer or dragged shows lighter; `axes` says whether the handles run along the
+ * world's axes or the Active Entity's own,
  * though scale always runs along its own; a drag goes whole steps of what `snap` gives for the keys
  * held at each move, none for a free drag. The right button orbits the editor camera, or pans an
  * orthographic one, the middle button pans it, the wheel zooms it, and `focusSelection` points it
@@ -197,7 +202,7 @@ export function controlViewport(
     perspective?: EditorCamera | undefined;
   },
 ): ViewportControl {
-  const { client, inspect, undo, report } = session;
+  const { client, inspect, undo, report, tree } = session;
   /** The View the editor camera looks through, as the last read of `render.view_info` had it. */
   let view: View | undefined;
   let camera = carried;
@@ -208,28 +213,47 @@ export function controlViewport(
     const s = inspect.selected();
     return s && (s.sceneId ?? s.entity);
   };
-  const transform = () => inspect.components()["icicle.Transform"] as Transform | undefined;
-  /** The Gizmo on the Selection, if it has a Transform and the mode has one: at its world position. */
+  const matrixOf = (components: ComponentValues) =>
+    (components["icicle.GlobalTransform"] as { matrix: number[] }).matrix;
+  /**
+   * The selected Entities a Gizmo drag changes, in Selection order, with their Components: those
+   * with a Transform, but none under another of them, which it carries along.
+   */
+  const targets = (): { info: EntityInfo; components: ComponentValues }[] => {
+    const values = inspect.values();
+    const moved = inspect.selection().flatMap((info) => {
+      const components = values.get(info.entity);
+      return components?.["icicle.Transform"] && components["icicle.GlobalTransform"]
+        ? [{ info, components }]
+        : [];
+    });
+    const ids = new Set(moved.map((t) => t.info.entity));
+    const entities = tree.entities();
+    const carried = (entity: number) => {
+      for (let p = entities.get(entity)?.parent; p !== undefined; p = entities.get(p)?.parent) {
+        if (ids.has(p)) return true;
+      }
+      return false;
+    };
+    return moved.filter((t) => !carried(t.info.entity));
+  };
+  /** The Gizmo on the Selection, if one has a Transform and the mode has one. */
   const gizmo = (): Gizmo | undefined => {
-    const global = inspect.components()["icicle.GlobalTransform"] as
-      | { matrix: number[] }
-      | undefined;
-    const m = global?.matrix;
-    const g = mode();
-    return view && m && transform() && g !== "none" ? gizmoOn(g, view, m, axes()) : undefined;
+    const matrices = targets().map((t) => matrixOf(t.components));
+    const [g, last] = [mode(), matrices.at(-1)];
+    return view && last && g !== "none"
+      ? gizmoOn(g, view, last, axes(), selectionPivot(matrices))
+      : undefined;
   };
   /** The handle under the pointer, or the one dragged. */
   let hot: Handle | undefined;
-  /** The GlobalTransform matrix of the Selection's parent, or none for a root. */
-  const parentMatrix = async (): Promise<number[] | undefined> => {
-    const parent = (inspect.components()["icicle.ChildOf"] as { parent: number } | undefined)
-      ?.parent;
+  /** The GlobalTransform matrix of the parent of an Entity with `of`, or none for a root. */
+  const parentMatrix = async (of: ComponentValues): Promise<number[] | undefined> => {
+    const parent = (of["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
     if (parent === undefined) return undefined;
     const { components } = await client.call("world.get_components", { entity: parent });
     // A parent without a Transform leaves its child a root.
-    return components["icicle.Transform"]
-      ? (components["icicle.GlobalTransform"] as { matrix: number[] }).matrix
-      : undefined;
+    return components["icicle.Transform"] ? matrixOf(components) : undefined;
   };
 
   /**
@@ -349,7 +373,7 @@ export function controlViewport(
   });
   createEffect(
     () => {
-      inspect.components();
+      inspect.values();
       axes();
       mode();
       grid();
@@ -392,21 +416,33 @@ export function controlViewport(
     const handle =
       down.button === 0 && grabbed && dragView ? hitHandle(dragView, grabbed, from) : undefined;
     if (handle) hot = handle;
-    const start = transform();
-    const entity = selectedRef();
+    const moving = handle ? targets() : [];
     let last = down;
     let moved = false;
     // What a drag has done to the Selection, written once a frame as one gesture.
     let change: Change | undefined;
-    let parent: Promise<number[] | undefined> | undefined;
+    let parents: Promise<(number[] | undefined)[]> | undefined;
     const gesture = {};
     const write = latest(async () => {
-      parent ??= parentMatrix();
-      const fields = applyChange(start as Transform, await parent, change as Change);
-      await undo.apply(
-        [{ op: "mutate", entity: entity as EntityRef, components: { "icicle.Transform": fields } }],
-        gesture,
-      );
+      parents ??= Promise.all(moving.map((t) => parentMatrix(t.components)));
+      const matrices = await parents;
+      const pivot = (grabbed as Gizmo).origin;
+      const ops = moving.map(({ info, components }, i) => {
+        const at = matrixOf(components);
+        // One Entity turns in place; several turn about their pivot too.
+        const fromPivot =
+          moving.length > 1
+            ? [at[3], at[7], at[11]].map((v, k) => (v as number) - (pivot[k] as number))
+            : undefined;
+        const start = components["icicle.Transform"] as unknown as Transform;
+        const fields = applyChange(start, matrices[i], change as Change, fromPivot);
+        return {
+          op: "mutate" as const,
+          entity: info.sceneId ?? info.entity,
+          components: { "icicle.Transform": fields },
+        };
+      });
+      await undo.apply(ops, gesture);
     });
     const move = (e: PointerEvent) => {
       const [dx, dy] = [e.clientX - last.clientX, e.clientY - last.clientY];
@@ -420,7 +456,7 @@ export function controlViewport(
             : pan(c, dx, dy, canvas.clientHeight),
         );
       }
-      if (handle && grabbed && dragView && start) {
+      if (handle && grabbed && dragView && moving.length > 0) {
         change = dragChange(dragView, grabbed, handle, from, pixel(e), snap(e));
         write();
       }

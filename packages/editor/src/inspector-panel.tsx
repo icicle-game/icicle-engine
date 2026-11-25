@@ -13,7 +13,7 @@ import type { ComponentClipboard } from "./component-clipboard.ts";
 import { entityName, entityRef } from "./entity-tree.ts";
 import { expressions } from "./expressions.ts";
 import { ExpressionRows, ExpressionsPreviewBadge } from "./expressions-section.tsx";
-import { fieldEditor, fieldPatch, mergeShown, type Shown } from "./field-editor.ts";
+import { fieldEditor, fieldPatch, mergeShown, type Shown, schemaMeta } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
 import { type CommandUi, ContextMenu, type MenuAction, type MenuAt } from "./menu.tsx";
 import { Field, nameDrag, SCENE_IDS } from "./panels.tsx";
@@ -31,9 +31,6 @@ import "./inspector-panel.css";
 
 const VRM_MODEL = "icicle.vrm.Model";
 
-const meta = (schema: JsonObject) =>
-  (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
-
 /**
  * The Components every selected Entity has, each a section of its fields. A field the Entities
  * differ in shows as mixed; an edit writes what it sets to each of them, one Undo Group.
@@ -50,7 +47,9 @@ export function InspectorPanel(props: {
   // In the Active Entity's order; Object Components, shown as JSON, only for an Entity alone.
   const names = createMemo(() =>
     Object.keys(values()).filter((name) =>
-      all().length > 1 ? !meta(schemas[name] ?? {}).object && all().every((v) => name in v) : true,
+      all().length > 1
+        ? !schemaMeta(schemas[name] ?? {}).object && all().every((v) => name in v)
+        : true,
     ),
   );
   /** One write to each selected Entity, as one Undo Group. */
@@ -120,7 +119,7 @@ export function InspectorPanel(props: {
                     name={name}
                     data
                     attrs={{ "data-component": name }}
-                    disabled={meta(schema).derived}
+                    disabled={schemaMeta(schema).derived}
                     menu={
                       <Menu
                         ui={props.ui}
@@ -151,7 +150,7 @@ export function InspectorPanel(props: {
                       />
                     }
                   >
-                    {meta(schema).object ? (
+                    {schemaMeta(schema).object ? (
                       <code translate="no">{JSON.stringify(value())}</code>
                     ) : (
                       fields.map(([field, s]) => {
@@ -171,7 +170,7 @@ export function InspectorPanel(props: {
                             for={editor.kind === "number" ? id : undefined}
                             translate="no"
                             drag={
-                              meta(schema).derived
+                              schemaMeta(schema).derived
                                 ? undefined
                                 : nameDrag(editor, id, () => value()[field] ?? null, commit)
                             }

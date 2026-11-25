@@ -1,6 +1,6 @@
 import { formatters } from "../format.ts";
 
-const { list } = formatters("en-US");
+const { list, plural } = formatters("en-US");
 
 /** The Keymap: the user's own chords for Editor Commands, and the panel that edits them. */
 export const keymap = {
@@ -30,5 +30,8 @@ export const keymap = {
   modified: "Changed",
   none: "No shortcut",
   invalidEntries: (p: { count: number }): string =>
-    `${p.count} entries in keymap.toml aren't key combinations and were left out.`,
+    plural(p.count, {
+      one: "# entry in keymap.toml isn't a key combination and was left out.",
+      other: "# entries in keymap.toml aren't key combinations and were left out.",
+    }),
 };
