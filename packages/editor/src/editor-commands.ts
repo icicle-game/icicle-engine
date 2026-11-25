@@ -749,7 +749,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const newFile = (
     id: CommandId,
     title: (msg: Messages) => string,
-    stem: string,
+    stem: (msg: Messages) => string,
     ext: string,
     json: (s: Session) => Promise<JsonValue>,
   ): EditorCommand => ({
@@ -759,7 +759,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     disabledReason: stopPlay,
     run: shown(async (s) => {
       const view = assetView(s.assets);
-      const path = await s.assets.create(newIn(view), stem, ext, await json(s));
+      const path = await s.assets.create(newIn(view), stem(m()), ext, await json(s));
       await s.assets.select(path);
       view.renaming.set({ kind: "file", path });
     }),
@@ -1167,7 +1167,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     newFile(
       "assets.newMaterial",
       (msg) => msg.commands.assetsNewMaterial,
-      "New Material",
+      (msg) => msg.assets.newMaterialName,
       ".imaterial",
       async (s) => {
         const models = (await s.client.call("render.shading_models", {})) as { default: string };
@@ -1177,7 +1177,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     newFile(
       "assets.newScene",
       (msg) => msg.commands.assetsNewScene,
-      "New Scene",
+      (msg) => msg.assets.newSceneName,
       ".iscene",
       async () => ({
         format: "icicle.scene@1",
@@ -1194,8 +1194,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
         const view = assetView(s.assets);
         const at = newIn(view);
         const taken = namesIn([...s.assets.paths(), ...view.folders.get()], at);
-        let name = "New Folder";
-        for (let n = 2; taken.has(name); n++) name = `New Folder ${n}`;
+        const base = m().assets.newFolderName;
+        let name = base;
+        for (let n = 2; taken.has(name); n++) name = `${base} ${n}`;
         const path = at === "" ? name : `${at}/${name}`;
         view.folders.set(new Set(view.folders.get()).add(path));
         view.renaming.set({ kind: "folder", path });

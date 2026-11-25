@@ -30,6 +30,10 @@ export const assets = {
   nameEmpty: "Enter a name.",
   nameInvalid: (p: { chars: string }): string => `A name cannot contain ${p.chars}.`,
   nameTaken: "Something here already has this name.",
+  /** The names a new file or folder starts with; a number follows one that is taken. */
+  newMaterialName: "New Material",
+  newSceneName: "New Scene",
+  newFolderName: "New Folder",
   deleteFile: (p: { name: string }): string => `Delete ${p.name}? This cannot be undone.`,
   deleteFolder: (p: { name: string; count: number }): string =>
     `Delete the folder ${p.name} and the ${p.count} files in it? This cannot be undone.`,
