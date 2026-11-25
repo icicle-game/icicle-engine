@@ -17,6 +17,8 @@ afterAll(async () => {
   await commands.relayWriteFile("relay-project", "assets/watched.png", null);
 });
 
+// Rebuilds and loads that take 4–8 s beside the other browser test files take over 10 s on a
+// loaded machine, hence the 30 s waits.
 let id = 0;
 /** Calls `method` at `/__icicle/rpc/<appId>`, or at `/__icicle/rpc` without one; resolves to its result. */
 // biome-ignore lint/suspicious/noExplicitAny: each test knows the result it asked for.
@@ -124,7 +126,7 @@ test("a change to the Game's code rebuilds the Edit App: generation +1, new code
   const { generation } = await edit();
   await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 2;\n");
   await expect
-    .poll(async () => (await edit()).generation, { timeout: 10_000 })
+    .poll(async () => (await edit()).generation, { timeout: 30_000 })
     .toBe(generation + 1);
   expect(await call("edit", "fixture.version")).toBe(2);
   expect(await hash()).toBe(before);
@@ -138,7 +140,7 @@ test("when the changed Game throws, the old App keeps running and lastError says
     'export const version = 0;\nthrow new Error("broken build");\n',
   );
   await expect
-    .poll(async () => (await edit()).lastError, { timeout: 10_000 })
+    .poll(async () => (await edit()).lastError, { timeout: 30_000 })
     .toMatch(/broken build/);
   // Where it was thrown: the Game's own file is fine, the module it imports is not.
   expect((await edit()).lastError).toMatch(/version\.ts[^:\s]*:2:\d+/);
@@ -147,7 +149,7 @@ test("when the changed Game throws, the old App keeps running and lastError says
 
   await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 3;\n");
   await expect
-    .poll(async () => (await edit()).generation, { timeout: 10_000 })
+    .poll(async () => (await edit()).generation, { timeout: 30_000 })
     .toBe(generation + 1);
   expect(await edit()).not.toHaveProperty("lastError");
   expect(await call("edit", "fixture.version")).toBe(3);
@@ -184,16 +186,18 @@ test("a PNG rewritten outside the page reloads the texture an App loaded from it
   await commands.relayWriteFile("relay-project", "assets/watched.png", await png(1), "base64");
   // Once the App has heard of the new file, a load reads it and no later report reloads it.
   await expect
-    .poll(async () => (await call("edit", "asset.file_changes")).paths, { timeout: 10_000 })
+    .poll(async () => (await call("edit", "asset.file_changes")).paths, { timeout: 30_000 })
     .toContain("watched.png");
   await call("edit", "asset.load", { ref });
-  await expect.poll(async () => (await call("edit", "asset.info", { ref })).state).toBe("ready");
+  await expect
+    .poll(async () => (await call("edit", "asset.info", { ref })).state, { timeout: 30_000 })
+    .toBe("ready");
   const { cursor } = await call("edit", "asset.changes");
 
   await commands.relayWriteFile("relay-project", "assets/watched.png", await png(2), "base64");
   await expect
     .poll(async () => (await call("edit", "asset.changes", { since: cursor })).events, {
-      timeout: 10_000,
+      timeout: 30_000,
     })
     .toEqual([expect.objectContaining({ ref, event: "reloaded" })]);
 });
