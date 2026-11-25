@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -17,6 +17,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type EndpointFile,
   endpointFile,
+  noProjectManifestHint,
   type ProjectManifest,
   projectManifestFile,
   projectManifestOf,
@@ -46,21 +47,44 @@ export interface IcicleOptions {
   readonly timeout?: number;
 }
 
-/** The Project Manifest of the Project at `root`, or nothing without a valid one. */
+/**
+ * The Project Manifest of the Project at `root`, or nothing when `root` is no Project; throws, saying
+ * how to migrate, for one that is not valid or an old Project's `icicle.json`.
+ */
 function manifestOf(root: string): ProjectManifest | undefined {
+  const file = join(root, projectManifestFile);
+  if (!existsSync(file)) {
+    if (!existsSync(join(root, "icicle.json"))) return undefined;
+    throw new Error(`No Project Manifest "${file}", only an icicle.json. ${noProjectManifestHint}`);
+  }
   try {
-    return projectManifestOf(readFileSync(join(root, projectManifestFile), "utf8"));
-  } catch {
+    return projectManifestOf(readFileSync(file, "utf8"));
+  } catch (e) {
+    const why = (e as Error).message;
+    throw new Error(`The Project Manifest "${file}" is not valid: ${why} ${noProjectManifestHint}`);
+  }
+}
+
+const warned = new Set<string>();
+
+/** manifestOf for the dev server: one that is not valid is warned of, once, and counts as none. */
+function servedManifestOf(root: string): ProjectManifest | undefined {
+  try {
+    return manifestOf(root);
+  } catch (e) {
+    const { message } = e as Error;
+    if (!warned.has(message)) console.warn(`[icicle] ${message}`);
+    warned.add(message);
     return undefined;
   }
 }
 
 /** The asset root of the Project at `root`, or `root` itself without a valid Project Manifest. */
-const assetRoot = (root: string): string => resolve(root, manifestOf(root)?.assets ?? "");
+const assetRoot = (root: string): string => resolve(root, servedManifestOf(root)?.assets ?? "");
 
 /** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
-function gameOf(root: string): string | undefined {
-  const manifest = manifestOf(root);
+function gameOf(root: string, building = false): string | undefined {
+  const manifest = building ? manifestOf(root) : servedManifestOf(root);
   return manifest && normalizePath(resolve(root, manifest.game));
 }
 
@@ -101,7 +125,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     enforce: "pre",
     config: ({ root = "", cacheDir, optimizeDeps }, { command }) => {
       building = command === "build";
-      const game = gameOf(resolve(root));
+      const game = gameOf(resolve(root), building);
       return {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
         // dependencies this one serves. Not node_modules: a Project without dependencies has none.
@@ -176,7 +200,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       const pending = new Map<number, { page: PageClient; done(reply: RpcReply): void }>();
       let next = 0;
 
-      if (manifestOf(root)) endpoint = endpointRecord(server, () => [...apps.keys()]);
+      if (servedManifestOf(root)) endpoint = endpointRecord(server, () => [...apps.keys()]);
       tellFilesChanged(server);
       const forget = (page: PageClient) => {
         for (const [appId, owner] of apps) if (owner.page === page) apps.delete(appId);
@@ -314,7 +338,7 @@ function tellFilesChanged(server: ViteDevServer): void {
   let changed = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
-    const manifest = manifestOf(root);
+    const manifest = servedManifestOf(root);
     const assets = manifest && normalizePath(relative(root, resolve(root, manifest.assets)));
     const paths = [...changed].filter((p) => assets !== undefined && p.startsWith(`${assets}/`));
     changed = new Set();
