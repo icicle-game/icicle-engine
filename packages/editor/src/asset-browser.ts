@@ -261,14 +261,14 @@ export function assetBrowser(
   /** How many times the App was rebuilt under the browser. */
   let builds = 0;
   /**
-   * Resolves once the request of `generation` for `ref`, or a later one, took effect, or once the
-   * App was rebuilt: the request went with the old App.
+   * Resolves once the request of `generation` for `ref`, or a later one, took effect, once the App
+   * was rebuilt: the request went with the old App, or once the browser is closed.
    */
   const applies = (ref: string, generation: number) =>
     new Promise<void>((resolve) => {
       const build = builds;
       const check = () => {
-        if (build === builds && (applied.get(ref) ?? 0) < generation) return;
+        if (!closed && build === builds && (applied.get(ref) ?? 0) < generation) return;
         waiting.delete(check);
         resolve();
       };
@@ -655,6 +655,7 @@ export function assetBrowser(
     async close() {
       closed = true;
       clearTimeout(checkLater);
+      for (const check of [...waiting]) check();
       await Promise.allSettled(calls);
     },
   };
