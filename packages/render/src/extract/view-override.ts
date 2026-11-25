@@ -213,7 +213,7 @@ type ViewInfoResult = { views: ViewInfo[]; windows: WindowInfo[] };
 const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspectionMethod({
   id: "render.view_info",
   summary:
-    "Every View of the last frame, of a Step or a Redraw, in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode; and every Window, enabled or not, with its size, whether it presents to a canvas, and its ground grid.",
+    "Every View of the last frame, of a Step or a Redraw, in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode (a Window disabled with render.set_enabled has none, as when the Editor hides its panel); and every Window, enabled or not, with its size, whether it presents to a canvas, and its ground grid.",
   effect: "read",
   params: schema.object({}),
   result: schema.object({
