@@ -18,10 +18,13 @@
     "vite": "catalog:"
   },
   "devDependencies": {
+    "@electron/get": "catalog:",
     "@types/node": "catalog:",
     "electron": "catalog:",
     "fast-png": "catalog:",
     "playwright": "catalog:",
+    "resedit": "catalog:",
+    "smol-toml": "catalog:",
     "vitest": "catalog:"
   }
 }

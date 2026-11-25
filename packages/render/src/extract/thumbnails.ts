@@ -55,12 +55,13 @@ export const textureThumbnailer: Thumbnailer = {
   },
 };
 
-/** What `render.thumbnail` wrote. */
+/** What `render.thumbnail` drew. */
 export interface Thumbnail {
   readonly ref: string;
   /** The Asset's generation the image shows, as `asset.info` counts. */
   readonly generation: number;
-  readonly path: string;
+  /** The PNG file written; absent with `file: false`. */
+  readonly path?: string | undefined;
   readonly width: number;
   readonly height: number;
   readonly pixelHash: string;
@@ -80,6 +81,7 @@ type ThumbnailParams = {
   size?: number | undefined;
   path?: string | undefined;
   inline?: "preview" | undefined;
+  file?: false | undefined;
 };
 
 const side: Schema<number> = schema.raw(
@@ -137,7 +139,7 @@ function readyAsset(store: AssetStore, ref: string): AssetHandle {
 export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = inspectionMethod({
   id: "render.thumbnail",
   summary:
-    'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down; a Mesh or a Material in a fixed scene of its own; a Material only the 2D Render Path draws on a white Sprite filling the image. A Scene Thumbnail frames the MeshRenderers of the Scene and its Scene Instances when forward+ can draw them, or their Sprites when the 2D Render Path is available. The Thumbnailer of the Asset Kind draws it without changing the World. A Thumbnail is drawn once per size and generation of the Asset and of the Assets it depends on; with inline "preview", the result also carries it as a base64 PNG. For icicle.thumbnail_pending, retry once asset.changes reports the generations in error.data.details.waitingFor (a list of {ref, generation}) or later ones.',
+    'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down; a Mesh or a Material in a fixed scene of its own; a Material only the 2D Render Path draws on a white Sprite filling the image. A Scene Thumbnail frames the MeshRenderers of the Scene and its Scene Instances when forward+ can draw them, or their Sprites when the 2D Render Path is available. The Thumbnailer of the Asset Kind draws it without changing the World. A Thumbnail is drawn once per size and generation of the Asset and of the Assets it depends on; with inline "preview", the result also carries it as a base64 PNG, and file false then skips the file and its path. For icicle.thumbnail_pending, retry once asset.changes reports the generations in error.data.details.waitingFor (a list of {ref, generation}) or later ones.',
   effect: "read",
   params: schema.object({
     /** `"<Asset Kind>:<Asset Path>"` of a ready Asset. */
@@ -148,11 +150,13 @@ export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = ins
     path: schema.optional(schema.string()),
     /** `preview` also returns the image in the result. */
     inline: schema.optional(schema.literal("preview")),
+    /** `false` writes no file, for a caller that only wants the image inline. */
+    file: schema.optional(schema.literal(false)),
   }),
   result: schema.object({
     ref: schema.string(),
     generation: schema.integer(),
-    path: schema.string(),
+    path: schema.optional(schema.string()),
     width: side,
     height: side,
     pixelHash: schema.string(),
@@ -160,6 +164,13 @@ export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = ins
     preview: schema.optional(schema.object({ width: side, height: side, base64: schema.string() })),
   }),
   async handle(params, app) {
+    if (params.file === false && params.inline !== "preview") {
+      throw new IcicleError(
+        "icicle.invalid_params",
+        'Invalid params: "inline" must be "preview" when "file" is false, or the image goes nowhere.',
+        { path: "inline" },
+      );
+    }
     const store = storeOf(app);
     const size = params.size ?? 128;
     let ref: string;
@@ -186,7 +197,8 @@ export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = ins
     }
     const asset = readyAsset(store, ref);
     const { host } = app;
-    if (!host.writeImage) {
+    const write = params.file !== false;
+    if (write && !host.writeImage) {
       throw new IcicleError("icicle.bad_state", "The Host cannot write files.");
     }
     const { generation } = store.info(asset);
@@ -198,14 +210,15 @@ export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = ins
     const cached = generations !== undefined && hit?.generations === generations;
     const image = cached ? hit.image : await thumbnailer.draw(app, asset, size);
     if (generations !== undefined) images.set(key, { generations, image });
-    const path =
-      params.path ?? `.icicle/thumbnails/${kind}/${assetPath.replaceAll("#", "/")}.${size}.png`;
-    await host.writeImage(path, image);
+    const path = write
+      ? (params.path ?? `.icicle/thumbnails/${kind}/${assetPath.replaceAll("#", "/")}.${size}.png`)
+      : undefined;
+    if (path !== undefined) await host.writeImage?.(path, image);
     const { width, height, data } = image;
     return {
       ref,
       generation,
-      path,
+      ...(path !== undefined && { path }),
       width,
       height,
       pixelHash: fnv1a(data),

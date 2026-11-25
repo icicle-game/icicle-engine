@@ -5,6 +5,9 @@ import {
 } from "@icicle-engine/core/protocol-client";
 import { createEffect, onCleanup } from "solid-js";
 import type { Session } from "./app-sessions.ts";
+import { dropAsset } from "./asset-drop.ts";
+import { type DroppedAsset, dragged } from "./drag.ts";
+import { dropPoint } from "./drop-point.ts";
 import {
   cameraFromView,
   defaultCamera,
@@ -68,6 +71,8 @@ export interface ViewportControl {
   /** The perspective camera the perspective preset goes back to, if it left one. */
   perspective(): EditorCamera | undefined;
   focusSelection(): Promise<void>;
+  /** Drops `asset` at the middle of the window, as a drag let go there does. */
+  place(asset: DroppedAsset): Promise<void>;
   /** Hears that the window is now `size` pixels. */
   resized(size: readonly number[]): void;
 }
@@ -110,19 +115,24 @@ export function fitWindow(
 const turn = 0.01;
 
 /**
- * Keeps the Edit App's Highlight on the Selection, and its Render Hiding on what the Editor hides in
- * the viewport and the tree it applies to, for every Window alike.
+ * Keeps the App's Highlight on the Selection, and its Render Hiding on what the Editor hides in
+ * the viewport and the tree it applies to, for every Window alike. Given `windows`, as for the
+ * Play App, the Highlight shows on those Windows alone and the Render Hiding is left as it is.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
-export function showSelection(session: Session): void {
+export function showSelection(session: Session, windows?: string[]): void {
   const { client, inspect, undo, tree, report } = session;
   const error = (e: unknown) => report(e as Error);
   createEffect(inspect.selection, {
     effect: (s) => {
-      client.call("render.set_highlight", { entities: s.map((e) => e.entity) }).catch(report);
+      const entities = s.map((e) => e.entity);
+      client
+        .call("render.set_highlight", windows ? { entities, windows } : { entities })
+        .catch(report);
     },
     error,
   });
+  if (windows) return;
   const hiding = renderHidingOf(undo);
   let hidden = "";
   createEffect(() => hiding.setHiddenParams(tree.entities()), {
@@ -141,8 +151,9 @@ export function showSelection(session: Session): void {
 
 /**
  * Makes `canvas`, where the Edit App presents its Window `window`, a Viewport, through Inspection
- * Methods alone. A click picks the Selection, and with Shift or Mod adds to it or takes from it; the
- * Active Entity carries the Gizmo in `mode`, none for Select. Dragging a Gizmo handle moves, turns
+ * Methods alone. A click picks the Selection, and with Shift or Mod adds to it or takes from it; an
+ * Asset dragged from the asset browser and let go spawns an Entity where it lands, or gives itself
+ * to the Entity under it. The Active Entity carries the Gizmo in `mode`, none for Select. Dragging a Gizmo handle moves, turns
  * or scales the Active Entity as one Undo Group, and the handle under the pointer or dragged shows
  * lighter; `axes` says whether the handles run along the world's axes or the Active Entity's own,
  * though scale always runs along its own; a drag goes whole steps of what `snap` gives for the keys
@@ -254,11 +265,20 @@ export function controlViewport(
   };
   /** The ground grid last sent, as JSON. */
   let gridSent: string | undefined;
+  /** How many times running the Window has been found with no View; a resize starts over. */
+  let looks = 0;
+  let looking: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(looking));
   // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
   const drawGizmo = latest(async () => {
     const { views } = (await client.call("render.view_info")) as { views: View[] };
     const mine = views.filter((v) => v.window === window);
     view = mine.find((v) => v.override) ?? mine[0];
+    // A Window just shown, or a paused App's before its Redraw, has no View yet: look again.
+    // shortcut: gives up after 5 s with none, as for a Window disabled for good; a resize retries.
+    clearTimeout(looking);
+    looks = view ? 0 : looks + 1;
+    if (!view && looks <= 50) looking = setTimeout(drawGizmo, 100);
     if (!camera && (!view || preset() !== "perspective")) {
       // Nothing renders to the window until an editor camera does, nor along an axis.
       camera = toPreset(view ? cameraFromView(view) : defaultCamera, preset());
@@ -398,6 +418,16 @@ export function controlViewport(
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
   });
+  canvas.addEventListener("dragover", (e) => {
+    if (dragged.get()?.kind === "asset") e.preventDefault();
+  });
+  canvas.addEventListener("drop", (e) => {
+    const drag = dragged.get();
+    if (drag?.kind !== "asset") return;
+    e.preventDefault();
+    const at = pixel(e);
+    drag.asset.then((asset) => asset && drop(asset, at)).catch(report);
+  });
   canvas.addEventListener(
     "wheel",
     (e) => {
@@ -412,8 +442,13 @@ export function controlViewport(
     looking: () => camera ?? (view && cameraFromView(view)),
     perspective: () => perspective,
     focusSelection,
+    async place(asset) {
+      const [x = 0, y = 0, w = 0, h = 0] = view?.viewport ?? [];
+      await drop(asset, [x + w / 2, y + h / 2]);
+    },
     resized(to) {
       size = [...to];
+      looks = 0;
       // The next Step resizes the View, and the Gizmo's handles must keep their length in it.
       clearTimeout(redrawing);
       redrawing = setTimeout(drawGizmo, 100);
@@ -432,6 +467,29 @@ export function controlViewport(
     if (entity === undefined) return;
     const was = inspect.selection().map((e) => e.entity);
     await inspect.select(was.includes(entity) ? was.filter((e) => e !== entity) : [...was, entity]);
+  }
+
+  /**
+   * Drops `asset` at the window pixel: on the Entity there, landing on its surface where the View
+   * has depth, else on the ground grid's plane, else at the editor camera's pivot distance.
+   */
+  async function drop(asset: DroppedAsset, [x, y]: number[]): Promise<void> {
+    const picked = (await client.call("render.pick", {
+      window,
+      x: Math.floor(x as number),
+      y: Math.floor(y as number),
+    })) as { entity: number | null; point?: number[] } | null;
+    const v = view;
+    const looks = camera ?? (v && cameraFromView(v));
+    if (!v || !looks) return;
+    const at = dropPoint(
+      v,
+      [x as number, y as number],
+      picked?.point,
+      gridPlane(preset(), v.path),
+      looks.distance,
+    );
+    await dropAsset(session, asset, { on: picked?.entity ?? undefined, place: { at } });
   }
 
   async function focusSelection(): Promise<void> {

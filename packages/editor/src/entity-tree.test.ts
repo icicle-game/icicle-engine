@@ -244,3 +244,49 @@ test("an Entity moved among its siblings keeps its Components in the tree", asyn
   expect(before?.components).toContain("icicle.ChildOf");
   expect(tree.entities().get(c)).toEqual(before);
 });
+
+test("the tree holds the Hierarchy order, read again as the Change Feed moves, spawns or reparents Entities", async () => {
+  const { app, agent } = await start();
+  const updates: Promise<void>[] = [];
+  const editor = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(tree.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  const tree = entityTree(editor);
+  await editor.call("rpc.subscribe", { method: "world.changes" });
+  const { results } = await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "p" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } }, sceneId: "a" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } }, sceneId: "b" },
+      { op: "spawn", components: {}, sceneId: "q" },
+    ],
+  });
+  const [p, a, b, q] = results.map((r) => r?.entity as number);
+  await tree.load();
+  await Promise.all(updates.splice(0));
+  const inOrder = () => [...tree.order()].sort((x, y) => x[1] - y[1]).map(([e]) => e);
+  expect(inOrder()).toEqual([p, a, b, q]);
+
+  await agent.call("world.reparent_entity", { entity: "b", parent: "p", before: "a" });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([p, b, a, q]);
+
+  await agent.call("world.reparent_entity", { entity: "q", parent: null, before: "p" });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([q, p, b, a]);
+
+  await agent.call("world.insert_components", {
+    entity: "q",
+    components: { "icicle.ChildOf": { parent: "a" } },
+  });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([p, b, a, q]);
+
+  const { entity: r } = await agent.call("world.spawn_entity", { components: {} });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([p, b, a, q, r]);
+});

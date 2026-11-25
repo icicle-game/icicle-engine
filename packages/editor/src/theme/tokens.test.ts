@@ -94,6 +94,10 @@ const pairs: readonly (readonly [Token, Token, number])[] = [
   ["play.fg", "bg.frame", 3],
   ["axis.x", "bg.panel", 3],
   ["error.fg", "bg.input", 3],
+  ["chart.fixed", "bg.panel", 3],
+  ["chart.simulation", "bg.panel", 3],
+  ["chart.render", "bg.panel", 3],
+  ["chart.gpu", "bg.panel", 3],
   ["border.subtle", "bg.panel", 0],
   ["border.control", "bg.panel", 0],
 ];
@@ -119,7 +123,7 @@ test("contrast gives the WCAG ratios of known pairs", () => {
 });
 
 test("the contrast table has every pair once", () => {
-  expect(pairs).toHaveLength(89);
+  expect(pairs).toHaveLength(93);
 });
 
 test("the light theme has every color and effect the dark one has, and no other", () => {
@@ -140,10 +144,10 @@ describe.each([
   });
 });
 
-test("every text color, axis color, the Play color and the focus ring is checked as a foreground", () => {
+test("every text color, axis color, chart color, the Play color and the focus ring is checked as a foreground", () => {
   const foregrounds = new Set(pairs.map(([fg]) => fg));
   const needed = (Object.keys(color) as Token[]).filter(
-    (t) => /^(text|axis)\./.test(t) || t === "play.fg" || t === "focus.ring",
+    (t) => /^(text|axis|chart)\./.test(t) || t === "play.fg" || t === "focus.ring",
   );
   expect(needed.filter((t) => !foregrounds.has(t))).toEqual([]);
 });
@@ -189,9 +193,16 @@ test("the theme is dark by default and on the scene, light where the OS prefers 
 
 test("no Editor source writes a color of its own: colors come from the theme's tokens", () => {
   const src = join(import.meta.dirname, "..");
+  // The color picker draws the colors it picks from: its spectrum, and rings seen on any color.
+  const own = [
+    join("theme", "tokens.ts"),
+    join("ui", "color-field.tsx"),
+    join("ui", "color-field.css"),
+  ];
   const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(
-    (f) => /\.(ts|tsx|css)$/.test(f) && !/\.test\./.test(f) && f !== join("theme", "tokens.ts"),
+    (f) => /\.(ts|tsx|css)$/.test(f) && !/\.test\./.test(f) && !own.includes(f),
   );
-  const literal = /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i;
+  // A CSS color function, not a name ending in one, such as `hsvToRgb(`.
+  const literal = /#[0-9a-f]{3,8}\b|(?<![a-z])(rgba?|hsla?)\(/i;
   expect(files.filter((f) => literal.test(readFileSync(join(src, f), "utf8")))).toEqual([]);
 });

@@ -1,6 +1,6 @@
 import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
@@ -10,6 +10,8 @@ import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
 import { defaultViewportLayout, type ViewportLayout } from "./layout.ts";
 import type { CommandUi } from "./menu.tsx";
+import { namedLayouts } from "./named-layouts.ts";
+import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
@@ -173,7 +175,9 @@ function header(listed: HostApp[]) {
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
@@ -188,7 +192,12 @@ function header(listed: HostApp[]) {
     viewportLayout: layout,
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
+    profiler: createRoot(() => profiler(() => undefined)),
+    saveFile: vi.fn(),
     palette: { open: vi.fn() },
+    quickPick: { open: vi.fn() },
+    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
+    notify: vi.fn(),
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state({}),
@@ -196,6 +205,7 @@ function header(listed: HostApp[]) {
     viewportSettings: settings,
     clipboard: {} as never,
     focusedComponent: () => undefined,
+    focusedMaterial: () => undefined,
     report: vi.fn(),
   });
   const ui: CommandUi = { commands, mac: false };
@@ -226,7 +236,7 @@ const hostApp = (appId: string): HostApp => ({
   status: "running",
 });
 
-test("the viewport's header toggles the Gizmo's local axes and focuses the Selection, in Edit alone", () => {
+test("the viewport's header toggles the Gizmo's local axes and focuses the Selection, in Edit and in Play", () => {
   const { axes, setApps } = header([hostApp("edit")]);
   const local = screen.getByRole("button", { name: "Local Gizmo Axes" });
   const focus = screen.getByRole("button", { name: "Focus Selection" });
@@ -238,11 +248,11 @@ test("the viewport's header toggles the Gizmo's local axes and focuses the Selec
   expect(focus.getAttribute("aria-disabled")).toBeNull();
 
   setApps([hostApp("edit"), hostApp("play")]);
-  expect(local.getAttribute("aria-disabled")).toBe("true");
-  expect(focus.getAttribute("aria-disabled")).toBe("true");
+  expect(local.getAttribute("aria-disabled")).toBeNull();
+  expect(focus.getAttribute("aria-disabled")).toBeNull();
   fireEvent.click(local);
   flush();
-  expect(axes.get()).toBe("local");
+  expect(axes.get()).toBe("world");
 });
 
 test("the viewport header's first buttons pick the Gizmo mode, one pressed at a time, in Edit and in Play, then toggle its local axes", () => {
@@ -420,19 +430,17 @@ test("the viewport header's Camera menu, between the Layout's and the View Mode'
   expect(button.getAttribute("aria-label")).toBe("Camera: Top");
 
   setApps([hostApp("edit"), hostApp("play")]);
-  expect(button.getAttribute("aria-disabled")).toBe("true");
-  expect(button.title).toBe("Camera: Top — Available in Edit mode");
+  expect(button.getAttribute("aria-disabled")).toBeNull();
 });
 
-test("5, 7, 1 and 3 set the focused cell's camera preset with the focus in the viewport, in Edit alone", () => {
+test("5, 7, 1 and 3 set the focused cell's camera preset with the focus in the viewport, in Edit and in Play", () => {
   const { commands, layout, setApps } = header([hostApp("edit")]);
   const panel = document.createElement("div");
   panel.dataset.panel = "viewport";
   const canvas = panel.appendChild(document.createElement("canvas"));
   canvas.tabIndex = 0;
   document.body.append(panel);
-  const shown = () => (commands.get("view.mode.lit").enabled?.() ? "edit" : "play");
-  const detach = attachKeymap(document, commands, false, shown);
+  const detach = attachKeymap(document, commands, false);
   onTestFinished(() => {
     detach();
     panel.remove();
@@ -451,18 +459,17 @@ test("5, 7, 1 and 3 set the focused cell's camera preset with the focus in the v
   expect(preset()).toBe("perspective");
   setApps([hostApp("edit"), hostApp("play")]);
   press(canvas, 1);
-  expect(preset()).toBe("perspective");
+  expect(preset()).toBe("front");
 });
 
-test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit alone, which the menu's button says", () => {
+test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit and in Play, which the menu's button says", () => {
   const { commands, viewMode, setApps } = header([hostApp("edit")]);
   const panel = document.createElement("div");
   panel.dataset.panel = "viewport";
   const canvas = panel.appendChild(document.createElement("canvas"));
   canvas.tabIndex = 0;
   document.body.append(panel);
-  const shown = () => (commands.get("view.mode.lit").enabled?.() ? "edit" : "play");
-  const detach = attachKeymap(document, commands, false, shown);
+  const detach = attachKeymap(document, commands, false);
   onTestFinished(() => {
     detach();
     panel.remove();
@@ -479,13 +486,10 @@ test("Alt+1 to Alt+8 set the View Mode with the focus in the viewport, in Edit a
 
   setApps([hostApp("edit"), hostApp("play")]);
   press(canvas, 1);
-  expect(viewMode.get()).toBe("instances");
-  const button = screen.getByRole("button", { name: "View Mode: Instances" });
-  expect(button.getAttribute("aria-disabled")).toBe("true");
-  expect(button.title).toBe("View Mode: Instances — Available in Edit mode");
-  fireEvent.click(button);
+  expect(viewMode.get()).toBe("lit");
   flush();
-  expect(screen.queryByRole("menu")).toBeNull();
+  const button = screen.getByRole("button", { name: "View Mode: Lit" });
+  expect(button.getAttribute("aria-disabled")).toBeNull();
 });
 
 test("in the pseudo locale the viewport's chrome has no text left untranslated", async () => {

@@ -1,5 +1,6 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
+  type Changes,
   ComponentKind,
   component,
   createApp,
@@ -14,6 +15,8 @@ import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-lib
 import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
+import { droppedAsset } from "./asset-drop.ts";
+import { dragged } from "./drag.ts";
 import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
@@ -48,10 +51,27 @@ const Kinds = definePlugin({
  * The tree of a World with `shelf` > `box` > `nail`, and `barrel` beside the shelf; with `kinds`,
  * the nail is a Camera and the barrel a mesh.
  */
-async function showTree(kinds = true) {
+async function showTree(
+  kinds = true,
+  report: (e: Error) => void = (e) => {
+    throw e;
+  },
+) {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, Kinds] });
   await app.start();
-  const client = createInspectionClient(serveInspection(app));
+  const updates: Promise<void>[] = [];
+  const client = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(session.tree.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  /** Waits for the tree to hear of every change so far, and shows it. */
+  const settled = async () => {
+    await Promise.all(updates.splice(0));
+    flush();
+  };
   await client.call("world.apply", {
     ops: [
       { op: "spawn", components: {}, sceneId: "shelf" },
@@ -66,14 +86,15 @@ async function showTree(kinds = true) {
   });
   const session = {
     client,
+    schemas: (await client.call("registry.schema")).components,
+    scene: { path: () => "assets/scenes/main.iscene" },
     tree: entityTree(client, { visibility: true }),
     inspect: inspector(client),
     undo: undoStack(client),
-    report: (e: Error) => {
-      throw e;
-    },
+    report,
   } as unknown as Session;
   await session.tree.load();
+  await client.call("rpc.subscribe", { method: "world.changes" });
   const commands = createEditorCommands({
     apps: { session: () => session, edit: () => session, shown: () => "edit", apps: () => [] },
     dock: {},
@@ -86,7 +107,7 @@ async function showTree(kinds = true) {
   const { container, unmount } = render(() => (
     <TreePanel session={session} ui={ui} hiding={hiding} />
   ));
-  return { session, container, unmount, ui, hiding, client };
+  return { session, container, unmount, ui, hiding, client, settled };
 }
 
 const row = (name: string) => screen.getByRole("treeitem", { name });
@@ -421,4 +442,187 @@ test("without the Edit App's hiding, as in Play, rows have no eye", async () => 
   render(() => <TreePanel session={session} ui={ui} />);
   flush();
   expect(within(row("box")).queryByRole("button")).toBeNull();
+});
+
+test("a Scene dropped between two rows spawns its instance between them, under their parent, selected, as one Undo Group", async () => {
+  const { session, client } = await showTree();
+  await client.call("world.spawn_entity", {
+    components: { "icicle.ChildOf": { parent: "shelf" } },
+    sceneId: "crate",
+  });
+  await session.tree.load();
+  flush();
+  const level = droppedAsset("icicle.scene", "scenes/level.iscene");
+  dragged.set({ kind: "asset", path: "scenes/level.iscene", asset: Promise.resolve(level) });
+  row("crate").getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect;
+  // The top quarter of the crate's row: between the box's subtree and the crate.
+  // happy-dom drops the coordinates of a DragEvent.
+  fireEvent(row("crate"), new MouseEvent("drop", { bubbles: true, clientY: 103 }));
+  const sceneIds = async () => {
+    const { order } = await client.call("world.hierarchy", {});
+    return Promise.all(
+      order.map(async (entity) => (await client.call("world.get_components", { entity })).sceneId),
+    );
+  };
+  await vi.waitFor(async () =>
+    expect(await sceneIds()).toEqual(["shelf", "box", "nail", "level-1", "crate", "barrel"]),
+  );
+  const { components } = await client.call("world.get_components", { entity: "level-1" });
+  const { entity: shelf } = await client.call("world.get_components", { entity: "shelf" });
+  expect(components).toMatchObject({
+    "icicle.ChildOf": { parent: shelf },
+    "icicle.SceneInstance": { scene: level.ref },
+  });
+  await vi.waitFor(() => expect(session.inspect.selected()?.sceneId).toBe("level-1"));
+  await session.undo.undo();
+  expect(await sceneIds()).toEqual(["shelf", "box", "nail", "crate", "barrel"]);
+  dragged.set(undefined);
+});
+
+test("a folder of the asset panel dragged over the tree finds no drop target there", async () => {
+  await showTree();
+  dragged.set({ kind: "folder", path: "scenes" });
+  try {
+    // An accepted dragover cancels its default.
+    expect(fireEvent.dragOver(row("box"))).toBe(true);
+    expect(fireEvent.dragOver(screen.getByRole("tree").parentElement as HTMLElement)).toBe(true);
+  } finally {
+    dragged.set(undefined);
+  }
+});
+
+test("the open Scene dropped on the tree is refused and reported, and nothing is spawned", async () => {
+  const report = vi.fn();
+  const { client } = await showTree(true, report);
+  const main = droppedAsset("icicle.scene", "scenes/main.iscene");
+  dragged.set({ kind: "asset", path: "scenes/main.iscene", asset: Promise.resolve(main) });
+  fireEvent.drop(screen.getByRole("tree").parentElement as HTMLElement);
+  await vi.waitFor(() => expect(report).toHaveBeenCalledWith(new Error(enUS.assets.dropSelf)));
+  expect((await client.call("world.hierarchy", {})).order).toHaveLength(4);
+  dragged.set(undefined);
+});
+
+test("siblings show in the Hierarchy order, and follow an agent moving one", async () => {
+  const { client, settled } = await showTree();
+  await client.call("world.reparent_entity", { entity: "barrel", parent: null, before: "shelf" });
+  await settled();
+  expect(names()).toEqual(["barrel", "shelf", "box", "nail"]);
+});
+
+/**
+ * Starts dragging the row `from` and moves it over `to`'s row, 20 px high, `y` px down it: the
+ * event, which a row that takes the drop cancels.
+ */
+function dragOver(from: string, to: string, y: number): MouseEvent {
+  fireEvent.dragStart(row(from));
+  row(to).getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect;
+  // happy-dom drops the coordinates of a DragEvent.
+  const over = new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: 100 + y });
+  fireEvent(row(to), over);
+  flush();
+  return over;
+}
+const dropOn = (to: string, y: number) =>
+  fireEvent(row(to), new MouseEvent("drop", { bubbles: true, cancelable: true, clientY: 100 + y }));
+const line = () => document.querySelector<HTMLElement>(".icicle-tree-drop-line");
+
+test("a row dropped on the middle of another becomes its last child, outlined while over it, as one Undo Group", async () => {
+  const { session, settled } = await showTree();
+  expect(dragOver("barrel", "box", 10).defaultPrevented).toBe(true);
+  expect(row("box").dataset.drop).toBe("into");
+  expect(line()).toBeNull();
+  dropOn("box", 10);
+  fireEvent.dragEnd(row("barrel"));
+  await vi.waitFor(async () => {
+    await settled();
+    expect(row("barrel").getAttribute("aria-level")).toBe("3");
+  });
+  expect(names()).toEqual(["shelf", "box", "nail", "barrel"]);
+  expect(row("box").dataset.drop).toBeUndefined();
+
+  await session.undo.undo();
+  await settled();
+  expect(row("barrel").getAttribute("aria-level")).toBe("1");
+});
+
+test("over a row's top or bottom quarter the insertion line shows at the level the drop goes to", async () => {
+  await showTree();
+  dragOver("barrel", "box", 2);
+  expect(line()?.style.getPropertyValue("--level")).toBe("1");
+  expect(row("box").dataset.drop).toBeUndefined();
+  // The shelf is open: its bottom goes first among its children.
+  dragOver("barrel", "shelf", 18);
+  expect(line()?.style.getPropertyValue("--level")).toBe("1");
+  dragOver("nail", "barrel", 18);
+  expect(line()?.style.getPropertyValue("--level")).toBe("0");
+  fireEvent.dragEnd(row("nail"));
+  flush();
+  expect(line()).toBeNull();
+});
+
+test("a row dragged over a Scene Instance's middle, or over what it made, shows no drop and drops nothing", async () => {
+  const { client, settled } = await showTree();
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", components: { "icicle.SceneInstance": {} }, sceneId: "kit" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "kit" } }, sceneId: "kit/part" },
+    ],
+  });
+  await settled();
+  const before = (await client.call("world.hierarchy", {})).order;
+  for (const [to, y] of [
+    ["kit", 9],
+    ["part", 2],
+    ["part", 10],
+  ] as const) {
+    expect(dragOver("barrel", to, y).defaultPrevented).toBe(false);
+    expect(row(to).dataset.drop).toBeUndefined();
+    expect(line()).toBeNull();
+    dropOn(to, y);
+  }
+  fireEvent.dragEnd(row("barrel"));
+  await settled();
+  expect((await client.call("world.hierarchy", {})).order).toEqual(before);
+});
+
+test("a drag resting on the middle of a closed row with children opens it after 600 ms", async () => {
+  await showTree();
+  row("box").focus();
+  key("ArrowLeft");
+  expect(row("box").getAttribute("aria-expanded")).toBe("false");
+  dragOver("barrel", "box", 10);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  flush();
+  expect(row("box").getAttribute("aria-expanded")).toBe("false");
+  await vi.waitFor(() => {
+    flush();
+    expect(row("box").getAttribute("aria-expanded")).toBe("true");
+  });
+  fireEvent.dragEnd(row("barrel"));
+});
+
+/** The number of the Entity a row shows. */
+const entityOf = (name: string) => Number(row(name).closest("li")?.dataset.entity);
+
+test("dragging a row out of the Selection selects it and drags it alone", async () => {
+  const { session } = await showTree();
+  await session.inspect.select(["shelf"]);
+  fireEvent.dragStart(row("barrel"));
+  expect(dragged.get()).toEqual({ kind: "entities", entities: [entityOf("barrel")] });
+  await vi.waitFor(() =>
+    expect(session.inspect.selection().map((s) => s.sceneId)).toEqual(["barrel"]),
+  );
+  fireEvent.dragEnd(row("barrel"));
+  expect(dragged.get()).toBeUndefined();
+});
+
+test("dragging a selected row drags the topmost of the Selection", async () => {
+  const { session } = await showTree();
+  await session.inspect.select(["nail", "shelf", "barrel"]);
+  fireEvent.dragStart(row("barrel"));
+  expect(dragged.get()).toEqual({
+    kind: "entities",
+    entities: [entityOf("shelf"), entityOf("barrel")],
+  });
+  fireEvent.dragEnd(row("barrel"));
 });

@@ -1,13 +1,18 @@
 import { formatters } from "../format.ts";
 
-const { number, unit } = formatters("en-US");
-const seconds = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+const { list, number } = formatters("en-US");
+const percent = { style: "percent", maximumFractionDigits: 0 } as const;
 
 export const inspector = {
   title: "Inspector",
   empty: "Select an Entity to inspect it.",
+  selectionCount: (p: { count: number }): string => `${number(p.count)} Entities`,
+  /** The accessible name of a field whose selected Entities have different values. */
+  mixedLabel: (p: { label: string }): string => `${p.label} (mixed values)`,
   componentMenu: (p: { component: string }): string => `${p.component} options`,
   removeComponent: (p: { component: string }): string => `Remove ${p.component}`,
+  removeComponentRequired: (p: { component: string; by: readonly string[] }): string =>
+    `Remove ${p.component} (required by ${list(p.by)})`,
   copyComponent: (p: { component: string }): string => `Copy ${p.component}`,
   pasteComponentValues: (p: { component: string }): string => `Paste ${p.component} Values`,
   selectionMenu: "Selection options",
@@ -17,25 +22,42 @@ export const inspector = {
     `Some Entity references have no target here and were cleared: ${p.paths}`,
   addComponent: "Add Component…",
   addComponentLabel: "Add Component",
+  searchComponents: "Search Components",
+  clearSearch: "Clear search",
+  noMatchingComponents: "No matching Components",
+  alsoAdds: (p: { components: readonly string[] }): string => `Also adds ${list(p.components)}`,
   addField: (p: { field: string }): string => `Add ${p.field}`,
   appendToField: (p: { field: string }): string => `Append to ${p.field}`,
   removeField: (p: { field: string }): string => `Remove ${p.field}`,
-  posePreview: "Pose Preview",
-  clearPosePreview: "Clear Pose Preview",
-  clip: "clip",
-  time: "time",
-  animationClipLabel: "Animation Clip",
-  pickClip: "Pick a Clip…",
-  noClips: "No Animation Clips",
-  animationTimeLabel: "Animation time",
-  timeValue: (p: { seconds: number }): string =>
-    unit(p.seconds, "second", { unitDisplay: "long", ...seconds }),
-  timeOfDuration: (p: { time: number; duration: number }): string =>
-    `${number(p.time, seconds)} s / ${number(p.duration, seconds)} s`,
-  poseLoading: "Loading the Clip…",
-  poseWaitingForScene: "Waiting for the Scene…",
-  poseUnsupported: "Pose Preview is unavailable in this App.",
-  poseSceneUnavailable: "The Scene is unavailable.",
-  poseClipFailed: (p: { error: string }): string => `The Clip failed to load: ${p.error}`,
-  poseClipReleased: "The Clip was released.",
+  sliderLabel: (p: { field: string }): string => `${p.field} slider`,
+  colorLabel: (p: { field: string }): string => `${p.field} color`,
+  saturationValue: "Saturation and value",
+  saturationValueText: (p: { saturation: number; value: number }): string =>
+    `Saturation ${number(p.saturation, percent)}, value ${number(p.value, percent)}`,
+  hue: "Hue",
+  alpha: "Alpha",
+  hexSrgb: "Hex (sRGB)",
+  linear: "Linear",
+  srgb: "sRGB",
+  premultiplied: "Premultiplied",
+  pickFromScreen: "Pick from Screen",
+  expressions: "Expressions",
+  expressionsMenu: "Expressions options",
+  zeroExpressions: "Zero All",
+  expressionsPreview: "Preview",
+  expressionsPreviewTooltip: "A preview: not saved in the Scene, and not undoable.",
+  expressionWeight: (p: { name: string }): string => `${p.name} weight`,
+  expressionPercent: (p: { weight: number }): string => number(p.weight, percent),
+  expressionEffective: (p: { name: string }): string => `${p.name} effective weight`,
+  overridden: "Overridden",
+  overriddenBy: (p: { names: string }): string => `Lowered by the overrides of ${p.names}.`,
+  binaryRounded: "Binary: weighs 0 or 1, and 0 when overridden at all.",
+  binary: "Binary",
+  overrides: "Overrides",
+  overrideBlock: (p: { kind: string }): string => `Blocks ${p.kind}`,
+  overrideBlend: (p: { kind: string }): string => `Blends ${p.kind} away`,
+  overrideMouth: "mouth",
+  overrideBlink: "blink",
+  overrideLookAt: "look at",
+  drivenByLookAt: "Driven by Look At",
 };

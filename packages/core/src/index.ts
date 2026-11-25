@@ -39,6 +39,7 @@ export {
   longestClaim,
   memoryAssetSource,
   NotFoundError,
+  parseAssetManifest,
   parseAssetRef,
 } from "./asset.ts";
 export {
@@ -273,7 +274,9 @@ export {
   type RunScript,
   type RunScriptOptions,
   type RunScriptReport,
+  readRunScript,
   runScript,
+  runScriptText,
   type StepOutcome,
 } from "./run-script.ts";
 export {

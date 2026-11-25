@@ -31,6 +31,9 @@
 }
 .icicle-menu {
   min-width: 200px;
+  /* A menu taller than the window scrolls. */
+  max-height: 100vh;
+  overflow-y: auto;
   padding: var(--space-4);
 }
 .icicle-menu-item,

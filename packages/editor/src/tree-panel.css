@@ -18,10 +18,24 @@
 }
 /* Fills the panel, so a drop or a right click below the rows reaches it. */
 .icicle-tree {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 0 var(--space-4) var(--space-8);
+}
+/* Where rows dragged go between others, indented as a row of the level they go to. */
+.icicle-tree-drop-line {
+  position: absolute;
+  left: calc(var(--space-4) + var(--level) * var(--size-indent) + var(--space-4));
+  right: var(--space-4);
+  height: 2px;
+  background: var(--accent-bg);
+  pointer-events: none;
+}
+.icicle-tree-row[data-drop="into"] {
+  outline: 1px solid var(--accent-bg);
+  outline-offset: -1px;
 }
 .dockview-theme-icicle .icicle-tree ul {
   padding: 0;

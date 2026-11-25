@@ -35,6 +35,26 @@ const webgpuFlags = [
 const emulateColorScheme: BrowserCommand<["light" | "dark" | null]> = ({ page }, colorScheme) =>
   page.emulateMedia({ colorScheme });
 
+/**
+ * Drags the real mouse over the element `selector` finds in the test's frame, from one point to
+ * another, each given as fractions of its box, in `steps` moves.
+ */
+const mouseDrag: BrowserCommand<[string, [number, number], [number, number], number?]> = async (
+  context,
+  selector,
+  from,
+  to,
+  steps = 10,
+) => {
+  const box = await (await context.frame()).locator(selector).boundingBox();
+  if (!box) throw new Error(`Nothing to drag: ${selector} is not shown.`);
+  const at = ([x, y]: [number, number]) => [box.x + x * box.width, box.y + y * box.height] as const;
+  await context.page.mouse.move(...at(from));
+  await context.page.mouse.down();
+  await context.page.mouse.move(...at(to), { steps });
+  await context.page.mouse.up();
+};
+
 const config: ViteUserConfig = defineConfig({
   test: {
     projects: [
@@ -42,11 +62,16 @@ const config: ViteUserConfig = defineConfig({
         test: {
           name: "unit",
           environment: "node",
-          include: ["packages/*/src/**/*.test.ts", "test/**/*.test.ts"],
+          include: [
+            "packages/*/src/**/*.test.ts",
+            "packages/*/scripts/**/*.test.ts",
+            "test/**/*.test.ts",
+          ],
           exclude: [
             "**/*.gpu.test.ts",
             "**/*.browser.test.ts",
             "**/*.electron.test.ts",
+            "**/*.artifact.test.ts",
             "packages/editor/**",
           ],
           // Files run in parallel and share the CPU with whatever else the machine runs: a test that
@@ -127,6 +152,7 @@ const config: ViteUserConfig = defineConfig({
               driveShowcaseDev,
               runShowcaseBuild,
               emulateColorScheme,
+              mouseDrag,
             },
           },
         },
@@ -143,6 +169,19 @@ const config: ViteUserConfig = defineConfig({
           hookTimeout: 60_000,
           // The Editor, its App Workers and the dev server share the CPU with whatever else the
           // machine runs: a rebuild or a Play App start that takes 2 s idle takes 10–15 s at load 80.
+          testTimeout: 60_000,
+          expect: { poll: { timeout: 30_000 } },
+        },
+      },
+      {
+        // The packaged Editor in dist/editor/, which `pnpm package:editor` builds first.
+        test: {
+          name: "artifact",
+          environment: "node",
+          include: ["packages/*/scripts/**/*.artifact.test.ts"],
+          setupFiles: ["packages/editor-electron/src/test/user-config.ts"],
+          fileParallelism: false,
+          hookTimeout: 60_000,
           testTimeout: 60_000,
           expect: { poll: { timeout: 30_000 } },
         },

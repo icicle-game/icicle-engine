@@ -1,7 +1,7 @@
 import { createMemo, createRoot } from "solid-js";
 import { afterEach, expect, test } from "vitest";
 import type { Messages } from "./en-US/index.ts";
-import { fmt, locale, m, matchLocale, setLocale } from "./i18n.ts";
+import { fmt, locale, m, matchLocale, parseLanguagePreference, setLocale } from "./i18n.ts";
 import { pseudoLocalize } from "./pseudo.ts";
 
 afterEach(async () => {
@@ -10,8 +10,8 @@ afterEach(async () => {
 
 test("messages take typed parameters and format numbers in the catalog's locale", () => {
   expect(m().inspector.removeComponent({ component: "fixture.Spin" })).toBe("Remove fixture.Spin");
-  expect(m().inspector.timeOfDuration({ time: 0, duration: 2 })).toBe("0.00 s / 2.00 s");
-  expect(m().inspector.timeValue({ seconds: 1.5 })).toBe("1.50 seconds");
+  expect(m().timeline.secondsOfDuration({ time: 0, duration: 2 })).toBe("0.00 s / 2.00 s");
+  expect(m().timeline.timeValue({ seconds: 1.5 })).toBe("1.50 seconds");
 });
 
 test("once setLocale resolves, messages and the memos reading them are in the new locale", async () => {
@@ -80,6 +80,14 @@ test("in zh-CN messages, units and plurals are Chinese", async () => {
   expect(m().console.counts({ errors: 2, warnings: 1 })).toBe("2 个错误、1 个警告。显示控制台");
 });
 
+test("a stored language preference reads back as a shipped real locale, or else as the system's", () => {
+  expect(parseLanguagePreference("zh-CN")).toBe("zh-CN");
+  expect(parseLanguagePreference("en-US")).toBe("en-US");
+  for (const value of ["system", "en-XA", "fr", undefined, 3]) {
+    expect(parseLanguagePreference(value)).toBe("system");
+  }
+});
+
 test("the pseudo locale is matched only by its exact tag", () => {
   expect(matchLocale(["en-xa"])).toBe("en-XA");
   expect(matchLocale(["en-XB"])).toBe("en-US");
@@ -93,7 +101,7 @@ test("keys, parameters and catalog shape are checked by tsc", () => {
     // @ts-expect-error a missing parameter
     m().inspector.removeComponent({});
     // @ts-expect-error a parameter of the wrong type
-    m().inspector.timeValue({ seconds: "3" });
+    m().timeline.timeValue({ seconds: "3" });
     // @ts-expect-error a catalog missing a message
     const partial: Messages["tree"] = { title: "Entitäten" };
     // @ts-expect-error a translation reading a parameter the message does not pass

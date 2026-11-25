@@ -822,6 +822,40 @@ test("with the toon Plugin, a VRM's Material loads checked against icicle.toon",
   });
 });
 
+test("Import Settings `materials` remap a Material by name: its Sections refer to the given Material, the rest keep their own", async () => {
+  const files = {
+    "props/panel.glb": await glb(quadAndTriangle()),
+    "props/panel.glb.iimport":
+      '[materials]\nRed = "icicle.material:materials/red.imaterial"\nGlow = ""\n',
+  };
+  const result = await run(files, "props/panel.glb");
+  expect(decodeBakedMesh(result.assets["mesh/Panel"]!).sections.map((s) => s.material)).toEqual([
+    "icicle.material:materials/red.imaterial",
+    "icicle.material:props/panel.glb#material/Glow",
+  ]);
+  // The remapped Material is still imported, so what refers to it keeps working.
+  expect(result.assets["material/Red"]).toBeDefined();
+  expect(gltfImporter.version).toBe(5);
+  expect(gltfImporter.remap?.("material/Red", "icicle.material:m.imaterial")).toEqual({
+    materials: { Red: "icicle.material:m.imaterial" },
+  });
+  expect(gltfImporter.remap?.("scene", "icicle.scene:s.iscene")).toBeUndefined();
+  // The Editor shows the setting as a table of Material references.
+  expect(gltfImporter.settings.json).toMatchObject({
+    properties: {
+      materials: {
+        type: "object",
+        additionalProperties: { type: "string", pattern: "^(icicle\\.material:|$)" },
+      },
+    },
+  });
+
+  const bad = { ...files, "props/panel.glb.iimport": "[materials]\nRed = 3\n" };
+  await expect(run(bad, "props/panel.glb")).rejects.toThrow(
+    'are invalid: materials.Red must be an "icicle.material" reference or ""',
+  );
+});
+
 test("a VRM carries its skin and Morph Target streams, Outline Normals and its raw VRM JSON with node Scene Ids and Material references", async () => {
   const result = await run({ "hero.vrm": await vrmFile() }, "hero.vrm");
   const mesh = decodeBakedMesh(result.assets["mesh/Face"]!);
@@ -855,6 +889,16 @@ test("a VRM carries its skin and Morph Target streams, Outline Normals and its r
   };
   const off = await run(files, "hero.vrm");
   expect(decodeBakedMesh(off.assets["mesh/Face"]!).outlineNormals).toBeUndefined();
+
+  const remapped = await run(
+    {
+      "hero.vrm": await vrmFile(),
+      "hero.vrm.iimport": '[materials]\nFace = "icicle.material:face.imaterial"\n',
+    },
+    "hero.vrm",
+  );
+  // Material binds act on the Material the Mesh draws with.
+  expect(json(remapped.assets.vrm).materials).toEqual(["icicle.material:face.imaterial"]);
 });
 
 test("on a Scene Instance of a VRM, an agent's Expression weight drives the Morph Target its #vrm binds by node", async () => {

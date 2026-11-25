@@ -7,7 +7,15 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { blank, fieldEditor, fieldPatch } from "./field-editor.ts";
+import {
+  blank,
+  fieldEditor,
+  fieldPatch,
+  MIXED,
+  mergePatch,
+  mergeShown,
+  morePatch,
+} from "./field-editor.ts";
 
 // Field schemas as registry.schema returns them.
 test("numbers, integers, booleans, enums and strings each get their own editor", () => {
@@ -91,6 +99,43 @@ test("a color field is edited as a color, not as numbers; it starts black and op
 test("an Asset field edits a reference to an Asset of the kind its pattern names", () => {
   const texture = { type: ["string", "null"], pattern: "^(icicle\\.texture:|$)", default: null };
   expect(fieldEditor(texture)).toEqual({ kind: "asset", assetKind: "icicle.texture" });
+});
+
+test("an object whose properties are Asset references is a table of them, as a glTF's Material remaps", () => {
+  const materials = {
+    type: "object",
+    additionalProperties: { type: "string", pattern: "^(icicle\\.material:|$)" },
+  };
+  expect(fieldEditor(materials)).toEqual({ kind: "assetMap", assetKind: "icicle.material" });
+  expect(fieldEditor({ type: "object", additionalProperties: { type: "number" } })).toEqual({
+    kind: "json",
+  });
+});
+
+// Material params, as render.shading_models returns them.
+test("a Material's texture param edits an icicle.texture reference, and its color params a color", () => {
+  const baseColorTexture = {
+    type: ["string", "null"],
+    pattern: "^icicle\\.(texture|image):",
+    "x-icicle": { asset: "icicle.texture" },
+    default: null,
+  };
+  expect(fieldEditor(baseColorTexture)).toEqual({ kind: "asset", assetKind: "icicle.texture" });
+  const baseColorFactor = {
+    type: "array",
+    items: { type: "number", minimum: 0, maximum: 1 },
+    minItems: 4,
+    maxItems: 4,
+    "x-icicle": { color: { space: "linear", premultiplied: false } },
+    default: [1, 1, 1, 1],
+    description: "Linear RGBA.",
+  };
+  expect(fieldEditor(baseColorFactor)).toEqual({
+    kind: "color",
+    alpha: true,
+    space: "linear",
+    premultiplied: false,
+  });
 });
 
 test("a nullable string without an Asset pattern stays a string", () => {
@@ -228,4 +273,59 @@ test("a field patch names only the properties that changed, and null for one lef
     { name: "b", rect: [1, 0, 1, 1] },
   ];
   expect(fieldPatch(shown, next)).toEqual({ 0: { rect: { 2: 2 } }, 1: { anchor: null } });
+});
+
+test("values merged for display stay where every selected Entity agrees and are mixed where they differ", () => {
+  expect(mergeShown([2, 2, 2])).toBe(2);
+  expect(mergeShown([2, 3])).toBe(MIXED);
+  expect(
+    mergeShown([
+      [1, 2, 3],
+      [1, 5, 3],
+    ]),
+  ).toEqual([1, MIXED, 3]);
+  expect(
+    mergeShown([
+      { name: "a", rect: [0, 0, 1, 1] },
+      { name: "b", rect: [0, 0, 2, 1], anchor: [0, 0] },
+    ]),
+  ).toEqual({ name: MIXED, rect: [0, 0, MIXED, 1], anchor: MIXED });
+  // Of different lengths or kinds: nothing in common to show.
+  expect(mergeShown([[1], [1, 2]])).toBe(MIXED);
+  expect(mergeShown([null, [1]])).toBe(MIXED);
+});
+
+test("a field patch leaves out what is still mixed, writing only what was set", () => {
+  expect(fieldPatch([1, MIXED, 3], [4, MIXED, 3])).toEqual({ 0: 4 });
+  expect(fieldPatch(MIXED, 4)).toBe(4);
+  // A mixed item set to null is set, not left as it was.
+  expect(fieldPatch([1, MIXED], [1, null])).toEqual({ 1: null });
+  expect(fieldPatch([[1, MIXED]], [[1, null]])).toEqual({ 0: { 1: null } });
+  expect(fieldPatch({ a: MIXED, b: [MIXED, 1] }, { a: MIXED, b: [2, 1] })).toEqual({ b: { 0: 2 } });
+});
+
+test("a merge patch sets, deletes and patches properties, and patches array items by index", () => {
+  const settings = { a: 1, b: { c: 2, d: 3 }, marks: ["x", "y"], gone: true };
+  expect(mergePatch(settings, { a: 5, b: { d: null }, marks: { 1: "Y" }, gone: null })).toEqual({
+    a: 5,
+    b: { c: 2 },
+    marks: ["x", "Y"],
+  });
+  expect(settings).toEqual({ a: 1, b: { c: 2, d: 3 }, marks: ["x", "y"], gone: true });
+});
+
+test("a patch made more by another does to the settings what the two do one after the other", () => {
+  const settings = { a: 1, b: { c: 2 }, marks: ["x", "y", "z"], gone: true };
+  const cases: [JsonValue, JsonValue][] = [
+    [{ a: 2 }, { b: { c: 3 } }],
+    [{ b: { c: null } }, { b: { e: 1 } }],
+    [{ marks: { 0: "X" } }, { marks: { 2: "Z" } }],
+    [{ marks: ["p"] }, { marks: { 0: "q" } }],
+    [{ gone: null }, { a: null }],
+    [{ a: 3 }, { a: 4 }],
+  ];
+  for (const [first, then] of cases) {
+    const both = mergePatch(mergePatch(settings, first), then);
+    expect(mergePatch(settings, morePatch(first as never, then as never))).toEqual(both);
+  }
 });

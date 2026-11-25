@@ -4,6 +4,7 @@ import { serveInspection } from "./inspection.ts";
 import { IcicleError } from "./protocol-client.ts";
 import { type Mismatch, type Schema, schema } from "./schema.ts";
 import { Time } from "./time.ts";
+import { parseDocument, tomlText } from "./toml.ts";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -179,6 +180,29 @@ const runScriptSchema: Schema<unknown> = schema.object({
     }),
   ),
 });
+
+/** The values of a Run Script file, TOML or JSON, with each `{ "$null" = true }` as null; `runScript` checks them. */
+export function readRunScript(text: string): RunScript {
+  const unmark = (v: JsonValue): JsonValue => {
+    if (Array.isArray(v)) return v.map(unmark);
+    if (typeof v !== "object" || v === null) return v;
+    const entries = Object.entries(v);
+    if (entries.length === 1 && (v as JsonObject).$null === true) return null;
+    return Object.fromEntries(entries.map(([k, x]) => [k, unmark(x)]));
+  };
+  return unmark(parseDocument(text)) as unknown as RunScript;
+}
+
+/** The canonical TOML text of a Run Script; TOML has no null, so null is written `{ "$null" = true }`. */
+export function runScriptText(script: RunScript): string {
+  const mark = (v: JsonValue): JsonValue => {
+    if (v === null) return { $null: true };
+    if (Array.isArray(v)) return v.map(mark);
+    if (typeof v !== "object") return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mark(x)]));
+  };
+  return tomlText(mark(script as unknown as JsonValue) as JsonObject, runScriptSchema.json);
+}
 
 const join = (path: string, key: string): string => (path ? `${path}.${key}` : key);
 

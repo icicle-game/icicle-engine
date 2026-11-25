@@ -574,6 +574,44 @@ test("a mutate patches an array field item by item with an object keyed by index
   }
 });
 
+test("one batch mutating the same item on several Entities leaves their other items, and its inverse restores them all", async () => {
+  const { client } = connect();
+  const { results } = await client.call("world.apply", {
+    ops: [
+      [1, 2, 3],
+      [1, 5, 3],
+      [1, 7, 9],
+    ].map((at) => ({ op: "spawn" as const, components: { "game.Body": { at } } })),
+  });
+  const entities = results.map((r) => (r as { entity: number }).entity);
+  const before = await client.call("world.hash");
+  const { inverse } = await client.call("world.apply", {
+    ops: entities.map((entity) => ({
+      op: "mutate" as const,
+      entity,
+      components: { "game.Body": { at: { 0: 4 } } },
+    })),
+  });
+  const at = async () =>
+    Promise.all(
+      entities.map(
+        async (entity) =>
+          (
+            (await client.call("world.get_components", { entity })).components["game.Body"] as {
+              at: number[];
+            }
+          ).at,
+      ),
+    );
+  expect(await at()).toEqual([
+    [4, 2, 3],
+    [4, 5, 3],
+    [4, 7, 9],
+  ]);
+  await client.call("world.apply", { ops: inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
 test("a bad field fails with its path, and the field names, values or range that would fit", async () => {
   const { client } = connect();
   const { entity } = await client.call("world.spawn_entity", {
@@ -1027,6 +1065,83 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   await client.call("world.apply", { ops: inverse });
   app.step(0);
   expect(await crates()).toBe(1);
+});
+
+test("removing a Component that another Component staying on the Entity requires fails; removing both does not", async () => {
+  const { client } = connect();
+  await client.call("world.spawn_entity", {
+    sceneId: "rock",
+    components: { "game.Body": { at: [1, 2, 3] } },
+  });
+  const before = await client.call("world.hash");
+  expect(
+    await client
+      .call("world.apply", {
+        ops: [{ op: "remove", entity: "rock", components: ["game.Mood", "game.Health"] }],
+      })
+      .catch((e: IcicleError) => e),
+  ).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].components[1]",
+    message: expect.stringContaining('"game.Body"'),
+  });
+  expect(await client.call("world.hash")).toEqual(before);
+  await client.call("world.remove_components", {
+    entity: "rock",
+    components: ["game.Health", "game.Body"],
+  });
+  expect(
+    Object.keys((await client.call("world.get_components", { entity: "rock" })).components),
+  ).toEqual(["icicle.SceneId"]);
+});
+
+test("reparent of an Entity a Scene Instance made, or under a Scene Instance or what it made, fails: the instance's subtree is the Scene's", async () => {
+  const scene = {
+    format: "icicle.scene@1",
+    components: { "game.Health": 1 },
+    entities: [{ id: "Crate", components: { "game.Health": { hp: 5 } } }],
+  };
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, Health);
+      app.add(
+        AssetSourceKind,
+        memoryAssetSource("game.files", { "crate.iscene": JSON.stringify(scene) }),
+      );
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "box",
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
+      },
+      { op: "spawn", sceneId: "loose", components: {} },
+    ],
+  });
+  await app.assets.settled();
+  app.step(0);
+  const before = await client.call("world.hash");
+  const fail = (op: WorldOp) =>
+    client.call("world.apply", { ops: [op] }).catch((e: IcicleError) => e);
+
+  expect(await fail({ op: "reparent", entity: "box/Crate", parent: null })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].entity",
+  });
+  for (const parent of ["box", "box/Crate"]) {
+    expect(await fail({ op: "reparent", entity: "loose", parent })).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "ops[0].parent",
+    });
+  }
+  expect(await client.call("world.hash")).toEqual(before);
+  await client.call("world.apply", { ops: [{ op: "reparent", entity: "box", parent: "loose" }] });
 });
 
 test("world.hash with detail lists each Entity by Scene Id or canonical rank, however Entities were allocated", async () => {

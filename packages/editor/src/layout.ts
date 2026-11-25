@@ -1,11 +1,13 @@
 /**
- * The Layout file, `.icicle/editor/layout.json` in the Project: how the Dock's panels were arranged
- * when the Editor last saved it, kept on this machine.
+ * The Layout file, `.icicle/editor/layout.toml` in the Project: how the Dock's panels, popout
+ * windows among them, were arranged when the Editor last saved it, kept on this machine.
  */
 import type { JSX } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
+import { parse, stringify } from "smol-toml";
 import { type ConsolePrefs, defaultConsolePrefs } from "./console-log.ts";
 import { type Preset, presets } from "./editor-camera.ts";
+import { defaultGameSettings, type GameSettings, gameScales } from "./game-view.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 
 /**
@@ -18,6 +20,10 @@ export const panelShowTitles = {
   inspector: (msg: Messages): string => msg.commands.viewShowPanelInspector,
   assets: (msg: Messages): string => msg.commands.viewShowPanelAssets,
   console: (msg: Messages): string => msg.commands.viewShowPanelConsole,
+  game: (msg: Messages): string => msg.commands.viewShowPanelGame,
+  profiler: (msg: Messages): string => msg.commands.viewShowPanelProfiler,
+  timeline: (msg: Messages): string => msg.commands.viewShowPanelTimeline,
+  keymap: (msg: Messages): string => msg.commands.viewShowPanelKeymap,
 };
 
 export type PanelId = keyof typeof panelShowTitles;
@@ -40,8 +46,8 @@ export interface PanelDef {
   readonly minHeight: number;
   /**
    * Where it opens, in the default Layout and when opened again: beside, or among the tabs of,
-   * the first of `near` that is open, the viewport when none is, though never among the
-   * viewport's tabs: below it instead. On the Dock's own edge with no `near`. `size` is its width
+   * the first of `near` that is open, the viewport when none is, though among the viewport's tabs
+   * only where `near` names it: below it instead. On the Dock's own edge with no `near`. `size` is its width
    * or height across that split, in CSS px.
    */
   readonly home: {
@@ -55,15 +61,19 @@ export interface PanelDef {
 
 /**
  * The Editor's panels with their views and header actions, in the order the default Layout adds
- * them: entities left of the viewport and assets under both with the console among their tabs,
- * the inspector the Dock's whole height on the right.
+ * them: the Game view among the viewport's tabs, entities left of them and assets under both with
+ * the console and the timeline among their tabs, the inspector the Dock's whole height on the right.
+ * The profiler opens among the console's tabs once asked for.
  */
 export function editorPanels(
   views: Readonly<Record<PanelId, () => JSX.Element>> & {
     readonly treeActions?: () => JSX.Element;
     readonly viewportActions?: () => JSX.Element;
+    readonly gameActions?: () => JSX.Element;
     readonly assetsActions?: () => JSX.Element;
     readonly consoleActions?: () => JSX.Element;
+    readonly keymapActions?: () => JSX.Element;
+    readonly profilerActions?: () => JSX.Element;
   },
 ): PanelDef[] {
   return [
@@ -77,6 +87,18 @@ export function editorPanels(
       minWidth: 320,
       minHeight: 200,
       home: { near: [], direction: "right" },
+      defaultOpen: true,
+    },
+    {
+      id: "game",
+      title: (msg) => msg.game.title,
+      view: views.game,
+      actions: views.gameActions,
+      closable: true,
+      renderer: "always",
+      minWidth: 240,
+      minHeight: 160,
+      home: { near: ["viewport"], direction: "within" },
       defaultOpen: true,
     },
     {
@@ -122,14 +144,59 @@ export function editorPanels(
       home: { near: ["assets"], direction: "within", size: 220 },
       defaultOpen: true,
     },
+    {
+      id: "profiler",
+      title: (msg) => msg.profiler.title,
+      view: views.profiler,
+      actions: views.profilerActions,
+      closable: true,
+      minWidth: 320,
+      minHeight: 160,
+      home: { near: ["console", "assets"], direction: "within" },
+      defaultOpen: false,
+    },
+    {
+      id: "timeline",
+      title: (msg) => msg.timeline.title,
+      view: views.timeline,
+      closable: true,
+      minWidth: 320,
+      minHeight: 120,
+      home: { near: ["console", "assets"], direction: "within", size: 220 },
+      defaultOpen: true,
+    },
+    {
+      id: "keymap",
+      title: (msg) => msg.keymap.title,
+      view: views.keymap,
+      actions: views.keymapActions,
+      closable: true,
+      minWidth: 260,
+      minHeight: 120,
+      home: { near: ["inspector"], direction: "within" },
+      defaultOpen: false,
+    },
   ];
 }
+
+/** A Layout the Editor comes with, which the user's own named Layouts never replace. */
+export interface LayoutPreset {
+  readonly id: string;
+  readonly title: (msg: Messages) => string;
+  /** Which panels it opens, each at its `home`, as the default Layout does. */
+  readonly open: (panel: PanelDef) => boolean;
+}
+
+/** The first is the default Layout. */
+export const layoutPresets: readonly LayoutPreset[] = [
+  { id: "default", title: (msg) => msg.dock.presetDefault, open: (p) => p.defaultOpen },
+];
 
 /**
  * The file's format; a version that differs makes the Editor show the default Layout. It goes up
  * when a panel is removed or renamed or dockview changes what it serializes, not for a new panel.
  */
-export const LAYOUT_VERSION = 1;
+export const LAYOUT_VERSION = 2;
 
 /** How many cells the viewport panel is split into. */
 export type Split = 1 | 2 | 4;
@@ -199,6 +266,17 @@ function parseConsolePrefs(value: unknown): ConsolePrefs {
   };
 }
 
+function parseGameSettings(value: unknown): GameSettings {
+  const settings = (value ?? {}) as GameSettings;
+  const parts = /^(?:free|(\d{1,5})[:x](\d{1,5}))$/.exec(String(settings.size));
+  const valid =
+    typeof settings.size === "string" &&
+    parts !== null &&
+    (parts[1] === undefined || (Number(parts[1]) >= 1 && Number(parts[2]) >= 1)) &&
+    gameScales.includes(settings.scale);
+  return valid ? { size: settings.size, scale: settings.scale } : defaultGameSettings;
+}
+
 export interface LayoutFile {
   readonly version: number;
   /** Every panel the Editor had when it saved, open or not: one missing from it is new since. */
@@ -209,6 +287,8 @@ export interface LayoutFile {
   readonly viewport: ViewportLayout;
   /** Optional in the file, like `viewport`. */
   readonly console: ConsolePrefs;
+  /** Optional in the file, like `viewport`. */
+  readonly game: GameSettings;
 }
 
 /** Where the Layout file is read and written: the Project, through the page that starts the Editor. */
@@ -223,31 +303,33 @@ export function serializeLayout(
   dock: SerializedDockview,
   viewport: ViewportLayout = defaultViewportLayout,
   console: ConsolePrefs = defaultConsolePrefs,
+  game: GameSettings = defaultGameSettings,
 ): string {
-  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport, console };
-  return JSON.stringify(file, null, 2);
+  const file: LayoutFile = { version: LAYOUT_VERSION, panels, dock, viewport, console, game };
+  return stringify(file);
 }
 
 /**
- * The Layout in `text`, or none where it cannot be restored as written: not JSON, another version,
- * a panel the Editor does not have, or no viewport. Groups popped out into windows are left out.
+ * The Layout in `text`, or none where it cannot be restored as written: not TOML, another version,
+ * a panel the Editor does not have, or no viewport.
  */
 export function parseLayout(text: string, panelIds: readonly string[]): LayoutFile | undefined {
-  let file: Partial<LayoutFile> | null;
+  let file: Partial<LayoutFile>;
   try {
-    file = JSON.parse(text);
+    file = parse(text) as Partial<LayoutFile>;
   } catch {
     return undefined;
   }
-  if (file?.version !== LAYOUT_VERSION || !Array.isArray(file.panels)) return undefined;
+  if (file.version !== LAYOUT_VERSION || !Array.isArray(file.panels)) return undefined;
   const panels = file.dock?.panels;
   if (typeof panels !== "object" || panels === null || !("viewport" in panels)) return undefined;
   const known = Object.entries(panels).every(
     ([id, panel]) => panelIds.includes(id) && panel.contentComponent === id,
   );
   if (!known) return undefined;
-  const { popoutGroups: _, ...dock } = file.dock as SerializedDockview;
+  const dock = file.dock as SerializedDockview;
   const viewport = parseViewportLayout(file.viewport);
   const console = parseConsolePrefs(file.console);
-  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport, console };
+  const game = parseGameSettings(file.game);
+  return { version: LAYOUT_VERSION, panels: file.panels, dock, viewport, console, game };
 }

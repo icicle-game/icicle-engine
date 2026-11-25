@@ -301,6 +301,55 @@ test("a move from or to outside the Project root is refused and moves nothing", 
   expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
 });
 
+async function remove(path: string) {
+  const p = await page();
+  p.send("icicle:remove", { id: 4, path });
+  return p.next("icicle:remove");
+}
+
+test("a page deletes a file under the Project root through the Relay, which removes the directories it leaves empty", async () => {
+  await write("assets/models/kit/a.png", "a");
+  await write("assets/models/b.png", "b");
+  expect(await remove("assets/models/kit/a.png")).toEqual({ id: 4 });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["models/b.png"] });
+  expect(await readdir(join(root, "assets/models"))).toEqual(["b.png"]);
+  expect(await remove("assets/models/b.png")).toEqual({ id: 4 });
+  expect(await readdir(root)).not.toContain("assets");
+  expect(await remove("assets/models/b.png")).toEqual({
+    id: 4,
+    error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
+  });
+  expect(await move("assets/models/b.png", "assets/c.png")).toEqual({
+    id: 3,
+    error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
+  });
+});
+
+test("deleting or moving away the last file under the Project's asset root keeps the asset root", async () => {
+  await writeFile(
+    join(root, "project.iproject"),
+    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./content/assets"\n',
+  );
+  await write("content/assets/models/a.png", "a");
+  await write("content/assets/models/b.png", "b");
+  expect(await remove("content/assets/models/a.png")).toEqual({ id: 4 });
+  expect(await move("content/assets/models/b.png", "b.png")).toEqual({ id: 3 });
+  expect(await readdir(join(root, "content", "assets"))).toEqual([]);
+});
+
+test("a delete outside the Project root is refused and deletes nothing", async () => {
+  await symlink(dir, join(root, "link"));
+  for (const path of ["../outside.txt", join(dir, "outside.txt"), "link/outside.txt"]) {
+    expect(await remove(path)).toEqual({
+      id: 4,
+      error: expect.stringContaining("outside the Project root"),
+    });
+  }
+  expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
+});
+
 test("a write that would leave the Project root is refused and writes nothing", async () => {
   await symlink(dir, join(root, "link"));
   for (const path of ["../outside.txt", join(dir, "outside.txt"), "link/outside.txt"]) {
@@ -335,7 +384,7 @@ test("a request the App does not answer in time fails with icicle.timeout", asyn
 test("files changing under the Project's asset root reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
   await writeFile(
     join(root, "project.iproject"),
-    'format = "icicle.project@1"\ngame = "src/game.ts"\nassets = "./assets/"\n',
+    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./assets/"\n',
   );
   await mkdir(join(root, "assets", "tex"), { recursive: true });
   await mkdir(join(root, ".icicle"), { recursive: true });
@@ -365,4 +414,19 @@ test("files changing under the Project's asset root reach pages as one icicle:fi
   expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/c.txt"] });
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(p.inbox.filter((m) => m.event === "icicle:files-changed")).toEqual([]);
+});
+
+test("the Project's code fails to load, naming its tsconfig.json, when that extends a file that is not there", async () => {
+  await writeFile(
+    join(root, "tsconfig.json"),
+    '{\n  // shared\n  "extends": "./missing/base",\n}\n',
+  );
+  await mkdir(join(root, "src"));
+  await writeFile(join(root, "src", "game.ts"), "export const a: number = 1;\n");
+  await expect(server?.transformRequest("/src/game.ts")).rejects.toThrow(
+    /tsconfig\.json extends "\.\/missing\/base", which does not exist/,
+  );
+  await writeFile(join(root, "missing.json"), "{}");
+  await writeFile(join(root, "tsconfig.json"), '{ "extends": ["./missing"] }\n');
+  await expect(server?.transformRequest("/src/game.ts")).resolves.toBeTruthy();
 });

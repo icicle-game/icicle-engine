@@ -10,10 +10,15 @@ import type { Session } from "./app-sessions.ts";
 import {
   chromeTrace,
   cpuGroups,
+  fitView,
   type GpuFrameProfile,
   type ProfiledFrame,
+  panView,
   profiler,
   systemRows,
+  timelineLayout,
+  traceFileName,
+  zoomView,
 } from "./profiler.ts";
 import { state } from "./state.ts";
 
@@ -221,6 +226,23 @@ test("the selection follows the newest frame while live; selecting a frame stops
   p.clear();
   expect(p.frames()).toEqual([]);
   expect(p.selected()).toBeUndefined();
+});
+
+test("once the frames are cleared, or a new target App clears them, the selection follows the newest frame again", async () => {
+  const edit = fakeSession();
+  const play = fakeSession();
+  const { p, target } = await recording(edit.session);
+  edit.cpu(0, 1, 2);
+  p.select(1);
+  p.clear();
+  edit.cpu(3);
+  expect([p.live.get(), p.selected()]).toEqual([true, 3]);
+
+  p.select(3);
+  target.set(play.session);
+  await settle();
+  play.cpu(0, 1, 2, 3, 4);
+  expect([p.live.get(), p.selected()]).toEqual([true, 4]);
 });
 
 const schedule = (name: string, wallMs: number): ScheduleProfile => ({
@@ -440,4 +462,122 @@ test("chromeTrace names the threads, gives times in µs from the first frame, an
     name: "process_name",
     args: { name: "icicle Edit App" },
   });
+});
+
+const at = (
+  system: string,
+  schedule: string,
+  thread: "app" | number,
+  startMs: number,
+  endMs: number,
+): StepProfileSpan => ({ schedule, iteration: 0, system, position: 0, thread, startMs, endMs });
+
+/** 6 ms of Step on the App Thread and Workers 2 and 1, submitted at 5 ms, then 4 ms on the GPU. */
+const timed: ProfiledFrame = {
+  step: 7,
+  frame: 3,
+  startMs: 100,
+  wallMs: 6,
+  schedules: [],
+  spans: [
+    at("game.move", "icicle.update", "app", 100, 101),
+    at("game.move", "icicle.update", 2, 100, 102),
+    at("physics", "icicle.fixedUpdate", 1, 101, 101.3),
+    at("icicle.render.frame", "icicle.render", "app", 103, 105),
+  ],
+  gpu: {
+    step: 7,
+    ms: 4,
+    passes: [
+      { id: "shadow", feature: "icicle.shadow", view: "main", startMs: 0, ms: 1 },
+      { id: "forward", feature: "icicle.forward", view: "main", startMs: 1, ms: 2.5 },
+    ],
+  },
+};
+
+test("timelineLayout gives a track per thread of the frame and one for the GPU, its frame starting where icicle.render.frame ended and its passes on a row below", () => {
+  // 9 ms over 900 px: 100 px a ms.
+  const layout = timelineLayout(timed, 900, fitView);
+  expect(layout.tracks).toEqual([
+    { thread: "app", row: 0, rows: 1 },
+    { thread: 1, row: 1, rows: 1 },
+    { thread: 2, row: 2, rows: 1 },
+    { thread: "gpu", row: 3, rows: 2 },
+  ]);
+  expect(layout.rows).toBe(5);
+  expect(layout.totalMs).toBe(9);
+  const bar = (
+    row: number,
+    x: number,
+    width: number,
+    group: string,
+    name: string | undefined,
+    detail: string | undefined,
+    thread: "app" | number | "gpu",
+  ) => ({ row, x, width, group, name, detail, thread, ms: width / 100, label: width >= 40 });
+  const close = (b: { x: number; width: number; ms: number }) => ({
+    ...b,
+    x: Math.round(b.x * 1e6) / 1e6,
+    width: Math.round(b.width * 1e6) / 1e6,
+    ms: Math.round(b.ms * 1e6) / 1e6,
+  });
+  expect(layout.bars.map(close)).toEqual([
+    bar(0, 0, 100, "simulation", "game.move", "icicle.update", "app"),
+    bar(2, 0, 200, "simulation", "game.move", "icicle.update", 2),
+    bar(1, 100, 30, "fixed", "physics", "icicle.fixedUpdate", 1),
+    bar(0, 300, 200, "render", "icicle.render.frame", "icicle.render", "app"),
+    bar(3, 500, 400, "gpu", undefined, undefined, "gpu"),
+    bar(4, 500, 100, "gpu", "shadow", "icicle.shadow", "gpu"),
+    bar(4, 600, 250, "gpu", "forward", "icicle.forward", "gpu"),
+  ]);
+});
+
+test("timelineLayout without GPU times puts the GPU track on one empty row and spans the Step alone; without icicle.render.frame the GPU frame starts at the Step's end", () => {
+  const { gpu: _, ...cpuOnly } = timed;
+  const layout = timelineLayout(cpuOnly, 600, fitView);
+  expect(layout.tracks.at(-1)).toEqual({ thread: "gpu", row: 3, rows: 1 });
+  expect([layout.rows, layout.totalMs]).toEqual([4, 6]);
+  expect(layout.bars.filter((b) => b.thread === "gpu")).toEqual([]);
+
+  const unsubmitted = timelineLayout(
+    { ...timed, spans: timed.spans?.slice(0, 1), gpu: { step: 7, ms: 4 } },
+    1000,
+    fitView,
+  );
+  expect(unsubmitted.tracks.map((t) => t.thread)).toEqual(["app", "gpu"]);
+  expect(unsubmitted.totalMs).toBe(10);
+  expect(unsubmitted.bars.at(-1)).toMatchObject({ row: 1, x: 600, width: 400 });
+});
+
+test("timelineLayout under a zoomed and panned view scales from the view's start and leaves out bars wholly outside", () => {
+  // 2x from 4 ms: 200 px a ms.
+  const layout = timelineLayout(timed, 900, { zoom: 2, startMs: 4 });
+  expect(layout.bars.map((b) => [b.name ?? "GPU", b.x, b.width])).toEqual([
+    ["icicle.render.frame", -200, 400],
+    ["GPU", 200, 800],
+    ["shadow", 200, 200],
+    ["forward", 400, 500],
+  ]);
+});
+
+test("zooming keeps the time under the cursor in place, between 1x and 1000x; panning and zooming keep the view inside the frame", () => {
+  // 10 ms over 1000 px; the cursor at 250 px is 2.5 ms.
+  const zoomed = zoomView(fitView, 10, 1000, 250, 4);
+  expect(zoomed).toEqual({ zoom: 4, startMs: 2.5 - 2.5 / 4 });
+  expect(zoomView(zoomed, 10, 1000, 250, 1e6).zoom).toBe(1000);
+  expect(zoomView(zoomed, 10, 1000, 250, 1e-6)).toEqual(fitView);
+  // 4x shows 2.5 ms: 100 px is 0.25 ms.
+  expect(panView(zoomed, 10, 1000, -100)).toEqual({ zoom: 4, startMs: 2.125 });
+  expect(panView(zoomed, 10, 1000, 1e6)).toEqual({ zoom: 4, startMs: 0 });
+  expect(panView(zoomed, 10, 1000, -1e6)).toEqual({ zoom: 4, startMs: 7.5 });
+  expect(panView(fitView, 10, 1000, 50)).toEqual(fitView);
+});
+
+test("an exported trace's file is named by its App and the local time", () => {
+  expect(traceFileName("play", new Date(2026, 0, 2, 3, 4, 5))).toBe(
+    "icicle-profile-play-20260102-030405.json",
+  );
+  expect(traceFileName("edit", new Date(2026, 10, 24, 23, 59, 9))).toBe(
+    "icicle-profile-edit-20261124-235909.json",
+  );
 });

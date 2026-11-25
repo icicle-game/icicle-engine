@@ -1,69 +1,61 @@
-import type { EntityRef, JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
+import type {
+  EntityInfo,
+  JsonObject,
+  JsonValue,
+  WorldOp,
+} from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  Show,
-  untrack,
-} from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { requiredBy } from "./add-component.ts";
+import { AddComponent } from "./add-component-button.tsx";
 import type { Session } from "./app-sessions.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
 import { entityName, entityRef } from "./entity-tree.ts";
-import { fieldEditor, fieldPatch } from "./field-editor.ts";
-import type { Messages } from "./i18n/en-US/index.ts";
+import { expressions } from "./expressions.ts";
+import { ExpressionRows, ExpressionsPreviewBadge } from "./expressions-section.tsx";
+import { fieldEditor, fieldPatch, mergeShown, type Shown } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
 import { type CommandUi, ContextMenu, type MenuAction, type MenuAt } from "./menu.tsx";
 import { Field, nameDrag, SCENE_IDS } from "./panels.tsx";
-import type { PosePreview, PoseStatus } from "./pose-preview.ts";
 import {
-  Activity,
   Box,
   ChevronDown,
   ChevronRight,
   Ellipsis,
+  FaceSlightlySmiling,
   SquareMousePointer,
-  X,
 } from "./theme/icons.ts";
-import { IconButton } from "./ui/button.tsx";
 import { EmptyState } from "./ui/empty-state.tsx";
 import { PropertyRow } from "./ui/property-row.tsx";
-import { Select } from "./ui/select.tsx";
 import "./inspector-panel.css";
-import "./ui/range.css";
+
+const VRM_MODEL = "icicle.vrm.Model";
 
 const meta = (schema: JsonObject) =>
   (schema["x-icicle"] ?? {}) as { derived?: boolean; object?: boolean };
 
-/** The selected Entity's Components, each a section of its fields, then its Pose Preview. */
+/**
+ * The Components every selected Entity has, each a section of its fields. A field the Entities
+ * differ in shows as mixed; an edit writes what it sets to each of them, one Undo Group.
+ */
 export function InspectorPanel(props: {
   session: Session;
   ui: CommandUi;
   clipboard: ComponentClipboard;
 }): JSX.Element {
-  const { undo, tree, inspect, schemas, preview, report } = props.session;
+  const { undo, tree, inspect, schemas, report } = props.session;
   const { clipboard } = props;
   const values = inspect.components;
-  // The Pose Preview is the Active Entity's while it is selected alone.
-  const instance = () =>
-    inspect.selection().length === 1
-      ? (values()["icicle.SceneInstance"] as { scene?: string | null } | undefined)
-      : undefined;
-  // Each its own memo, so the Pose Preview is retargeted only when one of them changes.
-  const selectedInstance = createMemo(() => (instance() ? inspect.selected()?.entity : undefined));
-  const scene = createMemo(() => instance()?.scene ?? undefined);
-  createEffect(() => [selectedInstance(), scene()] as const, {
-    effect: ([entity, scene]) => {
-      preview?.target(entity, scene).catch(report);
-    },
-    error: (e) => report(e as Error),
-  });
-  const entity = () => {
-    const selected = inspect.selected();
-    return selected && entityRef(selected);
-  };
+  const all = () => [...inspect.values().values()];
+  // In the Active Entity's order; Object Components, shown as JSON, only for an Entity alone.
+  const names = createMemo(() =>
+    Object.keys(values()).filter((name) =>
+      all().length > 1 ? !meta(schemas[name] ?? {}).object && all().every((v) => name in v) : true,
+    ),
+  );
+  /** One write to each selected Entity, as one Undo Group. */
+  const each = (op: (entity: EntityInfo) => WorldOp, gesture?: object) =>
+    undo.apply(inspect.selection().map(op), gesture).catch(report);
   return (
     <div class="icicle-inspector">
       <Show
@@ -73,9 +65,16 @@ export function InspectorPanel(props: {
         {(selected) => (
           <>
             <div class="icicle-inspector-header">
-              <h2 data-selection translate="no" title={entityName(selected())}>
-                {entityName(selected())}
-              </h2>
+              <Show
+                when={inspect.selection().length > 1}
+                fallback={
+                  <h2 data-selection translate="no" title={entityName(selected())}>
+                    {entityName(selected())}
+                  </h2>
+                }
+              >
+                <h2>{m().inspector.selectionCount({ count: inspect.selection().length })}</h2>
+              </Show>
               <Menu
                 ui={props.ui}
                 label={m().inspector.selectionMenu}
@@ -91,27 +90,32 @@ export function InspectorPanel(props: {
                 ]}
               />
             </div>
-            <For each={Object.keys(values())}>
+            <Show when={inspect.selection().length > 1}>
+              <p class="icicle-inspector-active" data-selection translate="no">
+                {entityName(selected())}
+              </p>
+            </Show>
+            <For each={names()}>
               {(name) => {
                 const schema = schemas[name] ?? {};
                 const fields = Object.entries(
                   (schema.properties ?? {}) as Record<string, JsonValue>,
                 );
                 const value = () => (values()[name] ?? {}) as JsonObject;
+                // The engine would remove it; only the Editor keeps what another one requires.
+                const by = () => [
+                  ...new Set(all().flatMap((v) => requiredBy(schemas, Object.keys(v), name))),
+                ];
                 const mutate = (field: string, v: JsonValue, gesture?: object) =>
-                  undo
-                    .apply(
-                      [
-                        {
-                          op: "mutate",
-                          entity: entity() as EntityRef,
-                          components: { [name]: { [field]: v } },
-                        },
-                      ],
-                      gesture,
-                    )
-                    .catch(report);
-                return (
+                  each(
+                    (e) => ({
+                      op: "mutate",
+                      entity: entityRef(e),
+                      components: { [name]: { [field]: v } },
+                    }),
+                    gesture,
+                  );
+                const section = (
                   <Section
                     name={name}
                     data
@@ -132,17 +136,16 @@ export function InspectorPanel(props: {
                             run: () => clipboard.paste(props.session, [name]).catch(report),
                           },
                           {
-                            label: m().inspector.removeComponent({ component: name }),
+                            label: by().length
+                              ? m().inspector.removeComponentRequired({ component: name, by: by() })
+                              : m().inspector.removeComponent({ component: name }),
+                            enabled: by().length === 0,
                             run: () =>
-                              undo
-                                .apply([
-                                  {
-                                    op: "remove",
-                                    entity: entity() as EntityRef,
-                                    components: [name],
-                                  },
-                                ])
-                                .catch(report),
+                              each((e) => ({
+                                op: "remove",
+                                entity: entityRef(e),
+                                components: [name],
+                              })),
                           },
                         ]}
                       />
@@ -154,9 +157,14 @@ export function InspectorPanel(props: {
                       fields.map(([field, s]) => {
                         const id = createUniqueId();
                         const editor = fieldEditor(s);
+                        const shown = createMemo<Shown>(() =>
+                          mergeShown(
+                            all().map((v) => ((v[name] ?? {}) as JsonObject)[field] ?? null),
+                          ),
+                        );
                         // Only what changed, so an edit not yet read back is not written over.
-                        const commit = (v: JsonValue, gesture?: object) =>
-                          mutate(field, fieldPatch(value()[field] ?? null, v), gesture);
+                        const commit = (v: Shown, gesture?: object) =>
+                          mutate(field, fieldPatch(shown(), v), gesture);
                         return (
                           <PropertyRow
                             label={field}
@@ -173,7 +181,8 @@ export function InspectorPanel(props: {
                               path={field}
                               entities={tree.entities()}
                               editor={editor}
-                              value={value()[field] ?? null}
+                              value={shown()}
+                              active={value()[field] ?? null}
                               commit={commit}
                             />
                           </PropertyRow>
@@ -182,35 +191,44 @@ export function InspectorPanel(props: {
                     )}
                   </Section>
                 );
+                return (
+                  <>
+                    {section}
+                    {/* Made afresh for each root; Entity 0 is a root too. */}
+                    <For
+                      each={
+                        name === VRM_MODEL && inspect.selection().length === 1
+                          ? [selected().entity]
+                          : []
+                      }
+                    >
+                      {(root) => (
+                        <ExpressionsSection session={props.session} entity={root} ui={props.ui} />
+                      )}
+                    </For>
+                  </>
+                );
               }}
             </For>
-            <Show when={preview && instance()}>
-              <PosePreviewSection preview={preview as PosePreview} report={report} />
-            </Show>
-            <select
-              class="icicle-select icicle-add-component"
-              aria-label={m().inspector.addComponentLabel}
-              value=""
-              onChange={(event) => {
-                const name = event.currentTarget.value;
-                event.currentTarget.value = "";
-                // Omitted fields take their schema default.
+            <AddComponent
+              schemas={schemas}
+              targets={all().map((v) => Object.keys(v))}
+              onAdd={(name) =>
+                // Only to those that lack it; omitted fields take their schema default.
                 undo
-                  .apply([
-                    { op: "insert", entity: entity() as EntityRef, components: { [name]: {} } },
-                  ])
-                  .catch(report);
-              }}
-            >
-              <option value="">{m().inspector.addComponent}</option>
-              <For
-                each={Object.entries(schemas).filter(
-                  ([name, s]) => !(name in values()) && !meta(s).derived && !meta(s).object,
-                )}
-              >
-                {([name]) => <option translate="no">{name}</option>}
-              </For>
-            </select>
+                  .apply(
+                    inspect
+                      .selection()
+                      .filter((e) => !(name in (inspect.values().get(e.entity) ?? {})))
+                      .map((e) => ({
+                        op: "insert",
+                        entity: entityRef(e),
+                        components: { [name]: {} },
+                      })),
+                  )
+                  .catch(report)
+              }
+            />
             <datalist id={SCENE_IDS}>
               <For
                 each={[...tree.entities().values()].flatMap(({ sceneId }) =>
@@ -224,6 +242,59 @@ export function InspectorPanel(props: {
         )}
       </Show>
     </div>
+  );
+}
+
+/**
+ * The Expressions of the VRM root `entity`, selected alone: in Edit Mode, the pose preview's, and
+ * in Play Mode, `icicle.vrm.Expressions`. Not there while they cannot be read.
+ */
+function ExpressionsSection(props: {
+  session: Session;
+  entity: number;
+  ui: CommandUi;
+}): JSX.Element {
+  const { session } = props;
+  // Only the Edit App's Session has a timeline.
+  const play = session.timeline === undefined;
+  const e = expressions(session, props.entity, { play });
+  onCleanup(() => e.dispose());
+  const looking = () =>
+    ((session.inspect.components()["icicle.vrm.LookAt"] as { mode?: string } | undefined)?.mode ??
+      "off") !== "off";
+  return (
+    <Show when={e.state()}>
+      {(state) => (
+        <Section
+          name={m().inspector.expressions}
+          icon={<FaceSlightlySmiling />}
+          menu={
+            <>
+              <Show when={!play}>
+                <ExpressionsPreviewBadge />
+              </Show>
+              <Menu
+                ui={props.ui}
+                label={m().inspector.expressionsMenu}
+                actions={[
+                  {
+                    label: m().inspector.zeroExpressions,
+                    run: () => e.zero().catch(session.report),
+                  },
+                ]}
+              />
+            </>
+          }
+        >
+          <ExpressionRows
+            expressions={e}
+            state={state()}
+            lookAtDriven={play && looking() && e.lookAtType() === "expression"}
+            report={session.report}
+          />
+        </Section>
+      )}
+    </Show>
   );
 }
 
@@ -300,120 +371,4 @@ function Menu(props: {
       <ContextMenu ui={props.ui} label={props.label} at={at()} onClose={() => setAt(undefined)} />
     </>
   );
-}
-
-/** The selected Scene Instance's Animation Clips and timeline in seconds. */
-function PosePreviewSection(props: {
-  preview: PosePreview;
-  report: (error: Error) => void;
-}): JSX.Element {
-  const { preview, report } = props;
-  const sliderTime = createMemo(() => preview.sliderTime() ?? 0);
-  const duration = createMemo(preview.duration);
-  // Read with the options, so a Clip picked before they arrive shows once they do. A memo, so the
-  // select is set only when this changes, not over the user's pick on every update of the preview.
-  const picked = createMemo(() => {
-    const clip = preview.clip() ?? "";
-    return preview.clips().includes(clip) ? clip : "";
-  });
-  let slider: HTMLInputElement | undefined;
-  createEffect(() => [sliderTime(), duration()] as const, {
-    effect: ([time]) => {
-      // Keep the native input's precision when the App confirms the same f32 sample.
-      if (slider && Math.fround(slider.valueAsNumber) !== Math.fround(time)) {
-        slider.valueAsNumber = time;
-      }
-    },
-    error: (e) => report(e as Error),
-  });
-  return (
-    <Section
-      name={m().inspector.posePreview}
-      icon={<Activity />}
-      attrs={{ "data-pose-preview": "" }}
-      menu={
-        <IconButton
-          label={m().inspector.clearPosePreview}
-          disabled={!preview.supported()}
-          onClick={() => preview.clear().catch(report)}
-        >
-          <X />
-        </IconButton>
-      }
-    >
-      <PropertyRow label={m().inspector.clip}>
-        <Select
-          label={m().inspector.animationClipLabel}
-          disabled={!preview.supported() || preview.clips().length === 0}
-          value={picked()}
-          onChange={(value) => (value === "" ? preview.clear() : preview.pick(value)).catch(report)}
-        >
-          <option value="">
-            {preview.clips().length > 0 ? m().inspector.pickClip : m().inspector.noClips}
-          </option>
-          <For each={preview.clips()}>
-            {(c) => (
-              <option value={c} translate="no">
-                {c.slice(c.indexOf("#") + 1)}
-              </option>
-            )}
-          </For>
-        </Select>
-      </PropertyRow>
-      <PropertyRow label={m().inspector.time}>
-        <input
-          class="icicle-range"
-          style={{ "--fill": `${(sliderTime() / (duration() || 1)) * 100}%` }}
-          type="range"
-          aria-label={m().inspector.animationTimeLabel}
-          min={0}
-          max={duration() ?? 0}
-          step="any"
-          ref={(el) => {
-            slider = el;
-            el.valueAsNumber = untrack(sliderTime);
-          }}
-          disabled={!preview.ready() || duration() === undefined}
-          aria-valuetext={
-            preview.time() === undefined
-              ? undefined
-              : m().inspector.timeValue({ seconds: preview.time() ?? 0 })
-          }
-          onInput={(event) => preview.scrub(Number(event.currentTarget.value)).catch(report)}
-        />
-      </PropertyRow>
-      <Show when={preview.time() !== undefined && duration() !== undefined}>
-        <output aria-live="off">
-          {m().inspector.timeOfDuration({ time: preview.time() ?? 0, duration: duration() ?? 0 })}
-        </output>
-      </Show>
-      <Show when={preview.status()}>
-        {(status) => (
-          // The engine's own error is data.
-          <p role="status" translate={"error" in status() ? "no" : undefined}>
-            {poseStatusText(m(), status())}
-          </p>
-        )}
-      </Show>
-    </Section>
-  );
-}
-
-function poseStatusText(msg: Messages, status: PoseStatus): string {
-  switch (status.kind) {
-    case "loading":
-      return msg.inspector.poseLoading;
-    case "waitingForScene":
-      return msg.inspector.poseWaitingForScene;
-    case "unsupported":
-      return msg.inspector.poseUnsupported;
-    case "sceneUnavailable":
-      return msg.inspector.poseSceneUnavailable;
-    case "clipReleased":
-      return msg.inspector.poseClipReleased;
-    case "clipFailed":
-      return msg.inspector.poseClipFailed({ error: status.error });
-    case "failed":
-      return status.error;
-  }
 }

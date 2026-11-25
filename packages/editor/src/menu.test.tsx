@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
-import { createSignal, flush, Show } from "solid-js";
+import { createRoot, createSignal, flush, Show } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { CommandPalette } from "./command-palette.tsx";
@@ -9,6 +9,8 @@ import { untranslated } from "./i18n/untranslated.ts";
 import type { KeyOverrides } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
+import { namedLayouts } from "./named-layouts.ts";
+import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
@@ -37,7 +39,9 @@ function setUp(more: Partial<CommandContext> = {}) {
     apps,
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
@@ -52,7 +56,12 @@ function setUp(more: Partial<CommandContext> = {}) {
     viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
     console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
+    profiler: createRoot(() => profiler(() => undefined)),
+    saveFile: vi.fn(),
     palette: { open: vi.fn() },
+    quickPick: { open: vi.fn() },
+    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
+    notify: vi.fn(),
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
@@ -62,6 +71,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     ),
     clipboard: {} as never,
     focusedComponent: () => undefined,
+    focusedMaterial: () => undefined,
     report: vi.fn(),
     ...more,
   };
@@ -246,13 +256,13 @@ test("the button of a command that works in Edit mode only says so in its toolti
     apps: { ...setUp().ctx.apps, shown: () => "play" },
   });
   render(() => (
-    <CommandButton ui={ui} id="view.localAxes">
+    <CommandButton ui={ui} id="view.split.2">
       <svg />
     </CommandButton>
   ));
-  const axes = screen.getByRole("button", { name: "Local Gizmo Axes" });
-  expect(axes.getAttribute("aria-disabled")).toBe("true");
-  expect(axes.title).toBe("Local Gizmo Axes (X) — Available in Edit mode");
+  const split = screen.getByRole("button", { name: "Two Viewports" });
+  expect(split.getAttribute("aria-disabled")).toBe("true");
+  expect(split.title).toBe("Two Viewports — Available in Edit mode");
 });
 
 test("a busy command's button says so", () => {
@@ -345,7 +355,7 @@ test("the Command Palette lists the commands matching what is typed, and Enter r
   expect(options()).toEqual(["View: Reset Layout"]);
   key(input, "Enter");
   expect(ran).toEqual(["view.resetLayout"]);
-  expect(ctx.dock.resetLayout).toHaveBeenCalledOnce();
+  expect(ctx.dock.applyPreset).toHaveBeenCalledOnce();
   expect(open()).toBe(false);
   expect(document.activeElement).toBe(before);
 });
@@ -397,4 +407,18 @@ test("in the pseudo locale the menus, buttons and palette take every text from t
   flush();
   expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(5);
   expect(untranslated(container)).toEqual([]);
+});
+
+test("Language: 简体中文 in the View menu turns the menus Chinese in place, the page kept", async () => {
+  const save = vi.fn(async () => {});
+  const { ui } = setUp({ language: { preference: "system", system: ["en-US"], save } });
+  const { container } = render(() => <MenuBar ui={ui} />);
+  const bar = screen.getByRole("menubar");
+  fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /^Language: 简体中文/ }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith("zh-CN"));
+  flush();
+  expect(within(bar).getByRole("menuitem", { name: "文件" })).toBeDefined();
+  expect(container.contains(bar)).toBe(true);
 });

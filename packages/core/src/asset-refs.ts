@@ -71,7 +71,21 @@ export function rewriteRefs(
 }
 
 /**
- * The document with each string value that `to` maps replaced, as {@link rewriteRefs} replaces
+ * The document with each reference that `to` maps (given its parts) replaced by the reference it
+ * returns, as {@link rewriteStrings} replaces strings; undefined when none changed.
+ */
+export function replaceRefs(
+  text: string,
+  to: (ref: NonNullable<ReturnType<typeof refParts>>) => string | undefined,
+): string | undefined {
+  return rewriteStrings(text, (s) => {
+    const ref = refParts(s);
+    return ref && to(ref);
+  });
+}
+
+/**
+ * The document with each string value that `to` maps replaced, as {@link replaceRefs} replaces
  * references; undefined when none changed.
  */
 export function rewriteStrings(
@@ -113,7 +127,8 @@ const decoder = new TextDecoder();
 /**
  * The files references live in, under `prefix` if given: the Project Manifest (only without a
  * prefix), then by Asset Path every authored Asset file and Import Settings file. Files that do
- * not exist or do not parse are left out: they hold no reference one could find.
+ * not exist are left out; one that does not parse holds no reference one could find, and
+ * rewriting it throws. Rejects when an Asset Source cannot read a file.
  */
 export async function refHolders(
   store: AssetStore,
@@ -121,12 +136,21 @@ export async function refHolders(
   prefix = "",
 ): Promise<RefHolder[]> {
   const holder = async (file: string, read: () => Promise<Uint8Array>, project?: true) => {
+    let text: string;
     try {
-      const text = decoder.decode(await read());
-      return { file, ...(project && { project }), text, refs: documentRefs(text) };
-    } catch {
-      return undefined;
+      text = decoder.decode(await read());
+    } catch (e) {
+      // The Host's files promise no NotFoundError, so a Project Manifest that cannot be read is none.
+      if (project || (e as Error | undefined)?.name === "NotFoundError") return undefined;
+      throw e;
     }
+    let refs: string[] = [];
+    try {
+      refs = documentRefs(text);
+    } catch {
+      // It does not parse: it keeps no references, and rewriting it throws.
+    }
+    return { file, ...(project && { project }), text, refs };
   };
   const paths = (await store.list(prefix)).filter(
     (p) => p.endsWith(importSettingsSuffix) || store.authoredKind(p) !== undefined,

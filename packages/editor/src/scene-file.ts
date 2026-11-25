@@ -19,6 +19,12 @@ export interface SceneFile {
    * recovery delay, saves the World as the Scene's recovery Scene.
    */
   changed(): Promise<void>;
+  /**
+   * Hears that files moved, as asset.move lists them: the Scene follows its own file, and a Scene
+   * with no unsaved change before the move (`wasUnsaved` false) counts as saved with the
+   * references the move rewrote, as the files on disk hold them now.
+   */
+  moved(moves: readonly { from: string; to: string }[], wasUnsaved: boolean): Promise<void>;
 }
 
 /** Where the World of the Scene file at `path` is saved to recover it after a crash. */
@@ -74,6 +80,14 @@ export async function sceneFile(
       pending = setTimeout(() => {
         client.call("scene.save", { path: recoveryPath(at.get()) }).catch(report);
       }, recoveryDelay);
+    },
+    async moved(moves, wasUnsaved) {
+      const to = moves.find((m) => m.from === at.get())?.to;
+      if (to !== undefined) at.set(to);
+      if (wasUnsaved) return;
+      const now = await hash();
+      current.set(now);
+      saved.set(now);
     },
   };
 }

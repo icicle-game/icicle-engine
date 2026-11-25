@@ -125,7 +125,7 @@ async function editorSession(): Promise<void> {
   // A 2 m Sprite 2 m right of the origin, with an image dragged from the asset browser.
   await ui.select("Transform-1");
   await ui.enter(ui.inspected("icicle.Transform").getByLabel("translation[0]"), "2");
-  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("icicle.Sprite");
+  await ui.addComponent("icicle.Sprite");
   await expect.poll(() => ui.inspected("icicle.Sprite").count()).toBe(1);
   // Both items of one array field, the second written before the first is read back.
   await enterAtOnce("icicle.Sprite", { "size[0]": "2", "size[1]": "2" });
@@ -142,6 +142,7 @@ async function editorSession(): Promise<void> {
   const pixelsPerUnit = ui.settings().getByLabel("pixelsPerUnit");
   await pixelsPerUnit.fill("32");
   await pixelsPerUnit.press("Enter");
+  await ui.settings().getByRole("button", { name: enUS.assets.apply, exact: true }).click();
   await expect
     .poll(() => relayCall(editRpc, "asset.info", { ref: "icicle.texture:sprites/crate.png" }))
     .toMatchObject({ settings: { pixelsPerUnit: 32 } });
@@ -161,7 +162,7 @@ async function editorSession(): Promise<void> {
 
   // A Component added, edited, removed, and the removal undone, redone and undone.
   await ui.select("Transform-2");
-  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("fixture.Spin");
+  await ui.addComponent("fixture.Spin");
   await expect.poll(() => ui.inspected("fixture.Spin").count()).toBe(1);
   const spin = ui.inspected("fixture.Spin");
   await ui.enter(spin.getByLabel("speed"), "2.5");
@@ -289,14 +290,7 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
   expect([...used]).toEqual(
     expect.arrayContaining([
       ...["host.project", "host.create_app", "host.dispose_app", "app.pause", "app.step"],
-      ...[
-        "app.resume",
-        "world.apply",
-        "scene.save",
-        "scene.load",
-        "asset.configure",
-        "asset.reload",
-      ],
+      ...["app.resume", "world.apply", "scene.save", "scene.load", "asset.configure"],
       ...["render.set_view_override", "render.set_highlight", "render.debug_draw"],
       ...["render.set_window_size", "render.view_info", "render.bounds", "render.pick"],
     ]),

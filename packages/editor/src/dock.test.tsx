@@ -1,19 +1,24 @@
 import { within } from "@solidjs/testing-library";
 import { type JSX, render } from "@solidjs/web";
 import type { IDockviewPanel } from "dockview-core";
+import { parse, stringify } from "smol-toml";
 import { flush, getOwner, type Owner, onCleanup } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { consoleLog } from "./console-log.ts";
 import { createDock, type Dock } from "./dock.tsx";
+import { defaultGameSettings, type GameSettings } from "./game-view.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import {
   defaultViewportLayout,
   editorPanels,
   type LayoutStore,
+  layoutPresets,
   type PanelId,
   type ViewportLayout,
 } from "./layout.ts";
 import { state } from "./state.ts";
+
+const defaultPreset = layoutPresets[0] as (typeof layoutPresets)[number];
 
 /** How often each panel's view was made, and how often one was let go. */
 let made: Record<string, number>;
@@ -41,9 +46,13 @@ const view = (id: PanelId) => (): JSX.Element => {
 const views = {
   tree: view("tree"),
   viewport: view("viewport"),
+  game: view("game"),
   inspector: view("inspector"),
   assets: view("assets"),
   console: view("console"),
+  timeline: view("timeline"),
+  keymap: view("keymap"),
+  profiler: view("profiler"),
   viewportActions: () => <button type="button">viewport action</button>,
 };
 
@@ -85,17 +94,23 @@ async function setUp({
   flush();
   const viewport = state<ViewportLayout>(defaultViewportLayout);
   const log = consoleLog();
+  const game = state<GameSettings>(defaultGameSettings);
   const dock = await createDock(host, owner, {
     panels: editorPanels(views),
     store,
     viewport,
     console: log.prefs,
+    game,
     report,
   });
   docks.push({ dock, dispose });
   flush();
-  return { dock, host, saves, report, dispose, viewport, log };
+  return { dock, host, saves, report, dispose, viewport, log, game };
 }
+
+/** A saved Layout file's content, untyped as JSON.parse's. */
+const read: (text: string | undefined) => ReturnType<typeof JSON.parse> = (text) =>
+  parse(text ?? "");
 
 /** Each group's panels, the active one starred, and its size. */
 const groups = (dock: Dock) =>
@@ -109,8 +124,8 @@ test("the default layout has the tree left of the viewport, assets under both, a
   expect(groups(dock)).toEqual(
     expect.arrayContaining([
       { panels: ["tree*"], size: [240, 580] },
-      { panels: ["viewport*"], size: [720, 580] },
-      { panels: ["assets*", "console"], size: [960, 220] },
+      { panels: ["viewport*", "game"], size: [720, 580] },
+      { panels: ["assets*", "console", "timeline"], size: [960, 220] },
       { panels: ["inspector*"], size: [320, 800] },
     ]),
   );
@@ -140,7 +155,15 @@ test("a panel's view is made once and stays through moves, floating, maximizing 
   expect(gone.tree).toBe(1);
   // The Editor going away lets go of every open panel's view.
   dispose();
-  expect(gone).toEqual({ tree: 1, viewport: 1, assets: 1, inspector: 1, console: 1 });
+  expect(gone).toEqual({
+    tree: 1,
+    viewport: 1,
+    game: 1,
+    assets: 1,
+    inspector: 1,
+    console: 1,
+    timeline: 1,
+  });
 });
 
 test("showing an open panel activates and focuses it; showing a closed one opens it where it goes by default", async () => {
@@ -148,7 +171,12 @@ test("showing an open panel activates and focuses it; showing a closed one opens
   panel(dock, "tree").api.moveTo({ group: panel(dock, "assets").group, position: "center" });
   panel(dock, "assets").api.setActive();
   dock.showPanel("tree");
-  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "console", "tree*"]);
+  expect(groups(dock).map((g) => g.panels)).toContainEqual([
+    "assets",
+    "console",
+    "timeline",
+    "tree*",
+  ]);
   expect(document.activeElement).toBe(panel(dock, "tree").view.content.element);
   expect(made.tree).toBe(1);
 
@@ -244,22 +272,78 @@ test("the active group maximizes and restores; a floating one does not", async (
   expect(dock.maximized()).toBe(false);
 });
 
-test("Reset Layout brings back the default layout and saves it at once", async () => {
+test("the default preset brings back the default layout, as Reset Layout does, and saves it at once", async () => {
   const { dock, saves } = await setUp();
   panel(dock, "tree").api.close();
   panel(dock, "inspector").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
-  dock.resetLayout();
+  dock.applyPreset(defaultPreset);
   expect(groups(dock)).toEqual(
     expect.arrayContaining([
       { panels: ["tree*"], size: [240, 580] },
-      { panels: ["viewport*"], size: [720, 580] },
-      { panels: ["assets*", "console"], size: [960, 220] },
+      { panels: ["viewport*", "game"], size: [720, 580] },
+      { panels: ["assets*", "console", "timeline"], size: [960, 220] },
       { panels: ["inspector*"], size: [320, 800] },
     ]),
   );
   expect(dock.api.groups).toHaveLength(4);
   expect(saves).toHaveLength(1);
-  expect(JSON.parse(saves[0] as string).dock).toEqual(dock.api.toJSON());
+  expect(read(saves[0]).dock).toEqual(dock.api.toJSON());
+});
+
+test("a preset opens the panels it picks, each where it goes by default", async () => {
+  const { dock } = await setUp();
+  dock.applyPreset({
+    id: "bare",
+    title: () => "Bare",
+    open: (p) => p.id !== "console",
+  });
+  expect(groups(dock).map((g) => g.panels)).toEqual(
+    expect.arrayContaining([
+      ["tree*"],
+      ["viewport*", "game"],
+      ["assets*", "profiler", "timeline"],
+      ["inspector*", "keymap"],
+    ]),
+  );
+  expect(dock.api.getPanel("console")).toBeUndefined();
+});
+
+test("a Layout's text applied comes back as it was saved, panels, groups and viewport split, and is saved half a second later", async () => {
+  vi.useFakeTimers();
+  const first = await setUp();
+  panel(first.dock, "tree").api.close();
+  panel(first.dock, "inspector").api.moveTo({
+    group: panel(first.dock, "viewport").group,
+    position: "center",
+  });
+  first.viewport.set({ ...defaultViewportLayout, split: 2, focused: 1 });
+  flush();
+  const named = first.dock.layout();
+  const shape = groups(first.dock).map((g) => g.panels);
+
+  const { dock, viewport, saves } = await setUp();
+  expect(dock.restore(named)).toBe(true);
+  flush();
+  expect(groups(dock).map((g) => g.panels)).toEqual(shape);
+  expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 2, focused: 1 });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(saves).toEqual([]);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(read(saves.at(-1)).dock).toEqual(dock.api.toJSON());
+  expect(read(saves.at(-1)).viewport).toEqual({ ...defaultViewportLayout, split: 2, focused: 1 });
+});
+
+test("a Layout's text that cannot be restored leaves the Layout as it was", async () => {
+  const { dock } = await setUp();
+  panel(dock, "tree").api.close();
+  const before = dock.api.toJSON();
+  expect(dock.restore(dock.layout().replace("version = 2", "version = 1"))).toBe(false);
+  expect(dock.api.toJSON()).toEqual(before);
+  // Of this version, but not a grid dockview can lay out.
+  const broken = read(dock.layout());
+  broken.dock.grid.root = { type: "branch", data: [{ type: "leaf", data: { views: ["nope"] } }] };
+  expect(dock.restore(stringify(broken))).toBe(false);
+  expect(dock.api.toJSON()).toEqual(before);
 });
 
 test("tabs follow the locale", async () => {
@@ -284,21 +368,44 @@ test("the layout is saved once it has stayed put for half a second", async () =>
   expect(saves).toEqual([]);
   await vi.advanceTimersByTimeAsync(300);
   expect(saves).toHaveLength(1);
-  expect(JSON.parse(saves[0] as string)).toMatchObject({
-    version: 1,
-    panels: ["viewport", "assets", "tree", "inspector", "console"],
+  expect(read(saves[0])).toMatchObject({
+    version: 2,
+    panels: [
+      "viewport",
+      "game",
+      "assets",
+      "tree",
+      "inspector",
+      "console",
+      "profiler",
+      "timeline",
+      "keymap",
+    ],
   });
-  expect(Object.keys(JSON.parse(saves[0] as string).dock.panels).sort()).toEqual([
+  expect(Object.keys(read(saves[0]).dock.panels).sort()).toEqual([
     "console",
+    "game",
     "inspector",
+    "timeline",
     "viewport",
   ]);
 });
 
+test("once the page starts to unload, the layout is no longer saved: closing popout windows then is not the user's change", async () => {
+  vi.useFakeTimers();
+  const { dock, saves } = await setUp();
+  panel(dock, "tree").api.close();
+  window.dispatchEvent(new Event("beforeunload"));
+  panel(dock, "assets").api.close();
+  dock.applyPreset(defaultPreset);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saves).toEqual([]);
+});
+
 test("a layout that cannot be saved is said once, not on every change after", async () => {
   const { dock, report } = await setUp({ unwritable: true });
-  dock.resetLayout();
-  dock.resetLayout();
+  dock.applyPreset(defaultPreset);
+  dock.applyPreset(defaultPreset);
   await vi.waitFor(() => expect(report).toHaveBeenCalled());
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(report).toHaveBeenCalledExactlyOnceWith(new Error("Saving the layout failed: read-only"));
@@ -320,8 +427,8 @@ test("a saved layout comes back as it was, not maximized, with panels the user c
   const { dock, report, saves } = await setUp({ saved });
   expect(groups(dock).map((g) => g.panels)).toEqual(
     expect.arrayContaining([
-      ["viewport", "inspector*"],
-      ["assets*", "console"],
+      ["viewport", "game", "inspector*"],
+      ["assets*", "console", "timeline"],
     ]),
   );
   expect(dock.api.groups).toHaveLength(2);
@@ -336,18 +443,53 @@ test("a saved layout comes back as it was, not maximized, with panels the user c
 
 test("a panel the saved layout did not know of yet opens where it goes by default", async () => {
   const { dock, saves } = await setUp();
-  dock.resetLayout();
-  const file = JSON.parse(saves[0] as string);
+  dock.applyPreset(defaultPreset);
+  const file = read(saves[0]);
   delete file.dock.panels.tree;
-  file.panels = ["viewport", "assets", "inspector", "console"];
+  file.panels = ["viewport", "game", "assets", "inspector", "console", "timeline"];
   const grid = JSON.stringify(file.dock.grid).replace(
     /"views":\["tree"\],"activeView":"tree"/,
     '"views":[]',
   );
   file.dock.grid = JSON.parse(grid);
 
-  const reopened = await setUp({ saved: JSON.stringify(file) });
+  const reopened = await setUp({ saved: stringify(file) });
   expect(reopened.dock.api.getPanel("tree")).toBeDefined();
+});
+
+test("a layout saved before the timeline existed opens it among the assets' and the Console's tabs, behind the assets", async () => {
+  vi.useFakeTimers();
+  const { dock, saves } = await setUp();
+  panel(dock, "timeline").api.close();
+  await vi.advanceTimersByTimeAsync(600);
+  const file = read(saves.at(-1));
+  expect(file.dock.panels.timeline).toBeUndefined();
+  file.panels = ["viewport", "game", "assets", "tree", "inspector", "console"];
+
+  const reopened = await setUp({ saved: stringify(file) });
+  expect(groups(reopened.dock).map((g) => g.panels)).toContainEqual([
+    "assets*",
+    "console",
+    "timeline",
+  ]);
+  expect(reopened.report).not.toHaveBeenCalled();
+});
+
+test("a saved layout from before the Game view opens it among the viewport's tabs, the viewport still the one shown", async () => {
+  const { dock, saves } = await setUp();
+  dock.applyPreset(defaultPreset);
+  const file = read(saves[0]);
+  delete file.dock.panels.game;
+  file.panels = ["tree", "viewport", "inspector", "assets", "console", "timeline"];
+  const grid = JSON.stringify(file.dock.grid).replace(
+    '"views":["viewport","game"]',
+    '"views":["viewport"]',
+  );
+  file.dock.grid = JSON.parse(grid);
+
+  const reopened = await setUp({ saved: stringify(file) });
+  expect(groups(reopened.dock).map((g) => g.panels)).toContainEqual(["viewport*", "game"]);
+  expect(reopened.report).not.toHaveBeenCalled();
 });
 
 test("a saved layout that cannot be restored gives the default layout, said once", async () => {
@@ -363,28 +505,46 @@ test("a saved layout that cannot be restored gives the default layout, said once
 
 test("on a short Dock the assets give the viewport room, down to 160 px", async () => {
   expect(groups((await setUp({ height: 700 })).dock)).toContainEqual({
-    panels: ["assets*", "console"],
+    panels: ["assets*", "console", "timeline"],
     size: [960, 196],
   });
   expect(groups((await setUp({ height: 500 })).dock)).toContainEqual({
-    panels: ["assets*", "console"],
+    panels: ["assets*", "console", "timeline"],
     size: [960, 160],
   });
+});
+
+test("the Profiler is not in the default layout and opens among the Console's tabs, or the assets' with the Console closed", async () => {
+  const { dock } = await setUp();
+  expect(dock.api.getPanel("profiler")).toBeUndefined();
+  dock.showPanel("profiler");
+  expect(groups(dock).map((g) => g.panels)).toContainEqual([
+    "assets",
+    "console",
+    "timeline",
+    "profiler*",
+  ]);
+
+  panel(dock, "profiler").api.close();
+  panel(dock, "console").api.close();
+  dock.showPanel("profiler");
+  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "timeline", "profiler*"]);
 });
 
 test("the Console opens among the assets' tabs, or under the viewport with the assets closed", async () => {
   const { dock } = await setUp();
   panel(dock, "console").api.close();
   dock.showPanel("console");
-  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "console*"]);
+  expect(groups(dock).map((g) => g.panels)).toContainEqual(["assets", "timeline", "console*"]);
 
   panel(dock, "console").api.close();
+  panel(dock, "timeline").api.close();
   panel(dock, "assets").api.close();
   dock.showPanel("console");
   // As wide as the viewport, not the Dock: under it alone.
   expect(groups(dock)).toEqual(
     expect.arrayContaining([
-      { panels: ["viewport*"], size: [720, 580] },
+      { panels: ["viewport*", "game"], size: [720, 580] },
       { panels: ["console*"], size: [720, 220] },
     ]),
   );
@@ -399,7 +559,7 @@ test("the viewport's split comes back with the saved layout, and a new split is 
   expect(first.saves).toEqual([]);
   await vi.advanceTimersByTimeAsync(300);
   const saved = first.saves.at(-1) as string;
-  expect(JSON.parse(saved).viewport).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
+  expect(read(saved).viewport).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
 
   const { viewport, saves } = await setUp({ saved });
   expect(viewport.get()).toEqual({ ...defaultViewportLayout, split: 4, focused: 3 });
@@ -419,7 +579,7 @@ test("the Console's kept settings come back with the saved layout and are saved 
   flush();
   await vi.advanceTimersByTimeAsync(600);
   const saved = first.saves.at(-1) as string;
-  expect(JSON.parse(saved).console).toEqual(prefs);
+  expect(read(saved).console).toEqual(prefs);
 
   const { log, saves } = await setUp({ saved });
   expect(log.prefs.get()).toEqual(prefs);
@@ -429,19 +589,35 @@ test("the Console's kept settings come back with the saved layout and are saved 
   expect(saves).toEqual([]);
 });
 
-test("the viewport is shown while it is its group's active tab and no other group is maximized", async () => {
+test("the Game view's size and scale come back with the saved layout, and are saved once they have stayed put", async () => {
+  vi.useFakeTimers();
+  const first = await setUp();
+  first.game.set({ size: "1920x1080", scale: "0.5" });
+  flush();
+  await vi.advanceTimersByTimeAsync(600);
+  const saved = first.saves.at(-1) as string;
+  expect(read(saved).game).toEqual({ size: "1920x1080", scale: "0.5" });
+
+  const { game, saves } = await setUp({ saved });
+  expect(game.get()).toEqual({ size: "1920x1080", scale: "0.5" });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(saves).toEqual([]);
+});
+
+test("a panel is shown while it is its group's active tab and no other group is maximized", async () => {
   const { dock } = await setUp();
-  expect(dock.viewportShown()).toBe(true);
-  panel(dock, "inspector").api.moveTo({ group: panel(dock, "viewport").group, position: "center" });
-  panel(dock, "inspector").api.setActive();
-  expect(dock.viewportShown()).toBe(false);
+  expect([dock.shown("viewport"), dock.shown("game")]).toEqual([true, false]);
+  panel(dock, "game").api.setActive();
+  expect([dock.shown("viewport"), dock.shown("game")]).toEqual([false, true]);
   panel(dock, "viewport").api.setActive();
-  expect(dock.viewportShown()).toBe(true);
+  expect(dock.shown("viewport")).toBe(true);
   panel(dock, "assets").group.api.maximize();
-  expect(dock.viewportShown()).toBe(false);
+  expect([dock.shown("viewport"), dock.shown("assets")]).toEqual([false, true]);
   dock.api.exitMaximizedGroup();
-  expect(dock.viewportShown()).toBe(true);
-  panel(dock, "inspector").api.setActive();
-  dock.resetLayout();
-  expect(dock.viewportShown()).toBe(true);
+  expect(dock.shown("viewport")).toBe(true);
+  panel(dock, "game").api.setActive();
+  dock.applyPreset(defaultPreset);
+  expect([dock.shown("viewport"), dock.shown("game")]).toEqual([true, false]);
+  panel(dock, "game").api.close();
+  expect(dock.shown("game")).toBe(false);
 });

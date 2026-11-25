@@ -1,13 +1,25 @@
-import type { WorldOp } from "@icicle-engine/core/protocol-client";
+import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
+import { type AssetTarget, type AssetView, assetView, namesIn } from "./asset-browser.ts";
+import { assetMutation, droppedAsset, fileAsset } from "./asset-drop.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
+import type { DroppedAsset } from "./drag.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef, topmost } from "./entity-tree.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { fmt, m } from "./i18n/i18n.ts";
+import {
+  fmt,
+  type LanguagePreference,
+  languagePreferences,
+  m,
+  matchLocale,
+  setLocale,
+} from "./i18n/i18n.ts";
 import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
 import {
+  type LayoutPreset,
+  layoutPresets,
   type PanelId,
   panelIds,
   panelShowTitles,
@@ -16,10 +28,16 @@ import {
   splitTo,
   type ViewportLayout,
 } from "./layout.ts";
+import type { MaterialEditor } from "./material-editor.ts";
+import { layoutName, type NamedLayouts } from "./named-layouts.ts";
+import { chromeTrace, type Profiler, traceFileName } from "./profiler.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import { type EditorTheme, type Theme, themes } from "./theme/choice.ts";
+import type { Timeline } from "./timeline.ts";
+import { derived, type Move, moveOps } from "./tree-drop.ts";
+import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
 import { type SnapKind, snapPresets, type ViewportSettings } from "./viewport-settings.ts";
 
@@ -73,6 +91,10 @@ export const commandIds = [
   "entity.spawn",
   "entity.duplicate",
   "entity.despawn",
+  "entity.moveUp",
+  "entity.moveDown",
+  "entity.indent",
+  "entity.outdent",
   "inspector.copyComponents",
   "inspector.pasteComponents",
   "palette.open",
@@ -86,13 +108,45 @@ export const commandIds = [
   "view.stats",
   "view.maximizePanel",
   "view.resetLayout",
+  "layout.apply",
+  "layout.save",
+  "layout.delete",
   "view.popOut",
   "run.toggle",
   "run.togglePause",
   "run.step",
   "assets.refresh",
+  "assets.newMaterial",
+  "assets.newScene",
+  "assets.newFolder",
+  "assets.rename",
+  "assets.duplicate",
+  "assets.delete",
+  "assets.cut",
+  "assets.paste",
+  "assets.extract",
+  "assets.reimport",
+  "assets.showBrokenRefs",
+  "asset.place",
+  "asset.applyToSelection",
   "console.clear",
+  "profiler.toggleRecord",
+  "profiler.toggleLive",
+  "profiler.togglePassTiming",
+  "profiler.previousFrame",
+  "profiler.nextFrame",
+  "profiler.latestFrame",
+  "profiler.clear",
+  "profiler.export",
   "console.clearOnPlay",
+  "timeline.playPause",
+  "timeline.stepBack",
+  "timeline.stepForward",
+  "timeline.previousKey",
+  "timeline.nextKey",
+  "timeline.toStart",
+  "timeline.toEnd",
+  "timeline.toggleLoop",
   "help.toggleDevTools",
   "shell.focusMenuBar",
 ] as const;
@@ -106,13 +160,24 @@ export type CommandId =
   | `view.camera.${Preset}`
   | `theme.${Theme}`
   | `gizmo.${GizmoMode}`
-  | { [K in SnapKind]: `view.snapStep.${K}.${(typeof snapPresets)[K][number]}` }[SnapKind];
+  | { [K in SnapKind]: `view.snapStep.${K}.${(typeof snapPresets)[K][number]}` }[SnapKind]
+  | "language.system"
+  | "language.enUS"
+  | "language.zhCN";
 
 /** The Dock as commands work it. */
 export interface DockControl {
   /** Opens the panel where it goes by default, or activates it, and focuses it. */
   showPanel(id: PanelId): void;
-  resetLayout(): void;
+  /** Lays the Dock out as the preset does, and saves it at once. */
+  applyPreset(preset: LayoutPreset): void;
+  /** The Layout file's text for the Dock as it is now; none before it is laid out. */
+  layout(): string | undefined;
+  /**
+   * Lays the Dock out as a Layout file's text has it, saved once it stays put; false, leaving the
+   * Dock as it was, where it cannot be restored.
+   */
+  restore(text: string): boolean;
   /** Maximizes the active group, or restores it. */
   toggleMaximize(): void;
   readonly maximized: () => boolean;
@@ -132,25 +197,46 @@ export interface CommandContext {
   readonly axes: State<GizmoAxes>;
   /** What the Gizmo does: a session's choice, never saved. */
   readonly gizmo: State<GizmoMode>;
-  /** What the focused cell of the Edit App's viewport renders. */
+  /** What the focused cell of the Edit App's viewport renders, and the Play App's viewport. */
   readonly viewMode: State<ViewMode>;
   /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
   readonly viewportLayout: State<ViewportLayout>;
   /** Whether the viewport shows the statistics of the App it shows. */
   readonly stats: State<boolean>;
-  /** The focused cell of the Edit App's viewport, once set up. */
-  readonly viewport: () => { focusSelection(): Promise<void> } | undefined;
+  /** The Viewport the viewport commands act on, once set up. */
+  readonly viewport: () =>
+    | { focusSelection(): Promise<void>; place(asset: DroppedAsset): Promise<void> }
+    | undefined;
   readonly console: {
     readonly entries: () => readonly unknown[];
     clear(): void;
     /** Whether the Console is cleared as Play starts. */
     readonly clearOnPlay: State<boolean>;
   };
+  /** The shown App's frames, which the Profiler panel shows. */
+  readonly profiler: Profiler;
+  /** Hands `data` to the browser as a download named `name`: see `download`. */
+  readonly saveFile: (name: string, data: Blob) => void;
   readonly palette: { open(): void };
+  /** Opens a Quick Pick where the Command Palette opens. */
+  readonly quickPick: { open(pick: QuickPickSpec): void };
+  /** The user's named Layouts. */
+  readonly layouts: NamedLayouts;
+  /** Tells the user what a command did, where it does not show. */
+  readonly notify: (message: string) => void;
   readonly menuBar: { focus(): void };
   readonly theme: EditorTheme;
   /** The ground grid and snapping, kept in the user's settings. */
   readonly viewportSettings: ViewportSettings;
+  /** The user's language preference and where it is kept; without it the language commands are hidden. */
+  readonly language?:
+    | {
+        readonly preference: LanguagePreference;
+        /** The system's languages in order, as `navigator.languages` gives them. */
+        readonly system: readonly string[];
+        save(preference: LanguagePreference): Promise<void>;
+      }
+    | undefined;
   /** Without it, there is no opening another file or saving to a new one. */
   readonly pickScene?: PickScene | undefined;
   readonly shell?: { toggleDevTools(): void } | undefined;
@@ -161,7 +247,20 @@ export interface CommandContext {
   readonly clipboard: ComponentClipboard;
   /** The Component whose inspector section holds the focus, if one does. */
   readonly focusedComponent: () => string | undefined;
+  /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
+  readonly focusedMaterial: () => MaterialEditor | undefined;
   readonly report: (error: Error) => void;
+}
+
+/** Saves `data` as `name` by the browser's own download, which in Electron asks where to save it. */
+export function download(doc: Document, name: string, data: Blob): void {
+  const a = doc.createElement("a");
+  a.href = URL.createObjectURL(data);
+  a.download = name;
+  doc.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href));
 }
 
 /** A menu of the menu bar: command ids, and "-" between groups. */
@@ -180,6 +279,16 @@ const themeTitles: Readonly<Record<Theme, (msg: Messages) => string>> = {
   system: (msg) => msg.commands.themeSystem,
   dark: (msg) => msg.commands.themeDark,
   light: (msg) => msg.commands.themeLight,
+};
+const languageIds: Readonly<Record<LanguagePreference, CommandId>> = {
+  system: "language.system",
+  "en-US": "language.enUS",
+  "zh-CN": "language.zhCN",
+};
+const languageTitles: Readonly<Record<LanguagePreference, (msg: Messages) => string>> = {
+  system: (msg) => msg.commands.languageSystem,
+  "en-US": (msg) => msg.commands.languageEnUS,
+  "zh-CN": (msg) => msg.commands.languageZhCN,
 };
 const splitId = (split: Split): CommandId => `view.split.${split}`;
 const splitTitles: Readonly<Record<Split, (msg: Messages) => string>> = {
@@ -220,15 +329,36 @@ export const menus: readonly Menu[] = [
       "-",
       "view.maximizePanel",
       "view.popOut",
+      "-",
+      "layout.apply",
+      "layout.save",
+      "layout.delete",
       "view.resetLayout",
       "-",
       ...themes.map(themeId),
+      "-",
+      ...languagePreferences.map((p) => languageIds[p]),
     ],
   },
   {
     id: "run",
     title: (msg) => msg.shell.menuRun,
     items: ["run.toggle", "run.togglePause", "run.step"],
+  },
+  {
+    id: "timeline",
+    title: (msg) => msg.timeline.title,
+    items: [
+      "timeline.playPause",
+      "timeline.toggleLoop",
+      "-",
+      "timeline.toStart",
+      "timeline.previousKey",
+      "timeline.stepBack",
+      "timeline.stepForward",
+      "timeline.nextKey",
+      "timeline.toEnd",
+    ],
   },
   { id: "help", title: (msg) => msg.shell.menuHelp, items: ["help.toggleDevTools"] },
 ];
@@ -291,6 +421,34 @@ export const viewModeMenu: readonly MenuItemId[] = [
   "view.mode.instances",
 ];
 
+/** The commands moving the Selection in the tree, keyed as VS Code moves lines and Godot nodes. */
+const moves: readonly {
+  how: Move;
+  id: CommandId;
+  key: string;
+  title: (msg: Messages) => string;
+}[] = [
+  { how: "up", id: "entity.moveUp", key: "Alt+ArrowUp", title: (msg) => msg.commands.entityMoveUp },
+  {
+    how: "down",
+    id: "entity.moveDown",
+    key: "Alt+ArrowDown",
+    title: (msg) => msg.commands.entityMoveDown,
+  },
+  {
+    how: "indent",
+    id: "entity.indent",
+    key: "Alt+ArrowRight",
+    title: (msg) => msg.commands.entityIndent,
+  },
+  {
+    how: "outdent",
+    id: "entity.outdent",
+    key: "Alt+ArrowLeft",
+    title: (msg) => msg.commands.entityOutdent,
+  },
+];
+
 /** The context menu of a row of the Entity tree, which selects its Entity first. */
 export const treeRowMenu: readonly MenuItemId[] = [
   "view.focusSelection",
@@ -299,17 +457,120 @@ export const treeRowMenu: readonly MenuItemId[] = [
   "-",
   "entity.duplicate",
   "entity.despawn",
+  "-",
+  "entity.moveUp",
+  "entity.moveDown",
+  "entity.indent",
+  "entity.outdent",
 ];
 /** The context menu of the Entity tree outside its rows. */
 export const treeBackgroundMenu: readonly MenuItemId[] = ["entity.spawn"];
+
+/** The context menu of a file's row in the asset panel. */
+export const assetFileMenu: readonly MenuItemId[] = [
+  "asset.place",
+  "asset.applyToSelection",
+  "-",
+  "assets.reimport",
+  "-",
+  "assets.rename",
+  "assets.duplicate",
+  "assets.cut",
+  "-",
+  "assets.delete",
+];
+/** The context menu of the row of an Asset a file imports to, in the asset panel's details. */
+export const assetSubAssetMenu: readonly MenuItemId[] = [
+  "asset.place",
+  "asset.applyToSelection",
+  "-",
+  "assets.extract",
+];
+/** The context menu of a folder's row in the asset panel. */
+export const assetFolderMenu: readonly MenuItemId[] = [
+  "assets.newMaterial",
+  "assets.newScene",
+  "assets.newFolder",
+  "-",
+  "assets.paste",
+  "-",
+  "assets.rename",
+  "assets.cut",
+  "-",
+  "assets.delete",
+];
+/** The context menu of the asset panel outside its rows. */
+export const assetBackgroundMenu: readonly MenuItemId[] = [
+  "assets.newMaterial",
+  "assets.newScene",
+  "assets.newFolder",
+  "-",
+  "assets.paste",
+  "-",
+  "assets.refresh",
+];
+
+/**
+ * Moves the file or folder of the asset panel's row to `to`, as asset.move does: the open Scene
+ * follows its file, the panel's empty folders and open folder follow too, and `notify` tells of the
+ * Game code still naming an old path.
+ */
+export async function moveAsset(
+  s: Pick<Session, "assets" | "scene">,
+  target: AssetTarget,
+  to: string,
+  notify: (message: string) => void,
+): Promise<void> {
+  const view = assetView(s.assets);
+  const under = `${target.path}/`;
+  const follow = (path: string) =>
+    path === target.path ? to : path.startsWith(under) ? to + path.slice(target.path.length) : path;
+  // A folder no file is in yet is the panel's alone.
+  if (target.kind === "file" || s.assets.paths().some((p) => p.startsWith(under))) {
+    const unsaved = s.scene.unsaved();
+    const { moved, mentions } = await s.assets.move(target.path, to);
+    await s.scene.moved(moved, unsaved);
+    if (mentions.length > 0) {
+      const lines = mentions
+        .slice(0, 3)
+        .map((l) => `${l.file}:${l.line}`)
+        .join(", ");
+      notify(m().assets.movedMentions({ count: mentions.length, lines }));
+    }
+  }
+  view.folders.set(new Set([...view.folders.get()].map(follow)));
+  view.folder.set(follow(view.folder.get()));
+}
 
 /**
  * The Editor's commands. Each runs through Inspection Methods on a Session, Host Methods, the
  * Shell, or the UI's own state: the Scene file commands on the Edit App's Session, the rest on the
  * Session of the App shown.
  */
+/**
+ * Each panel's Mod+digit. Keyboard Shortcuts, opened seldom, has none.
+ */
+const panelDigits: Readonly<Partial<Record<PanelId, number>>> = {
+  tree: 1,
+  viewport: 2,
+  inspector: 3,
+  assets: 4,
+  console: 5,
+  game: 6,
+  profiler: 7,
+  timeline: 8,
+};
+
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell } = ctx;
+  const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell, layouts } =
+    ctx;
+  /** The items whose label holds what is typed, whatever its case. */
+  const matching = (query: string, items: readonly QuickPickItem[]) => {
+    const typed = query.trim().toLocaleLowerCase();
+    return items.filter((item) => item.label.toLocaleLowerCase().includes(typed));
+  };
+  const userLayouts = (): QuickPickItem[] =>
+    layouts.names().map((name) => ({ id: `user:${name}`, label: name }));
   const play = () => apps.apps().find((a) => a.appId === "play");
   /** Whether a Play App is being created or disposed. */
   const starting = state(false);
@@ -320,6 +581,18 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     return apps.shown() === "edit" && s ? renderHidingOf(s.undo) : undefined;
   };
   const selectedRefs = () => apps.session()?.inspect.selection().map(entityRef) ?? [];
+  /**
+   * What the asset panel's row the commands act on drops, where it is an Asset's row; else what
+   * the selected file drops, unless the row is another file's.
+   */
+  const selectedAsset = () => {
+    const assets = apps.session()?.assets;
+    const t = assets && assetView(assets).target.get();
+    if (t?.kind === "asset") return droppedAsset(t.assetKind as string, t.path);
+    const file = assets?.file();
+    if (t?.kind === "file" && file?.path !== t.path) return undefined;
+    return file && fileAsset(file);
+  };
   /** Whether every selected Entity is hidden in the viewport. */
   const allHidden = () => {
     const refs = selectedRefs();
@@ -351,7 +624,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const showPanel = (id: PanelId): EditorCommand => ({
     id: showPanelId(id),
     title: panelShowTitles[id],
-    keys: [`Mod+${panelIds.indexOf(id) + 1}`],
+    keys: panelDigits[id] === undefined ? [] : [`Mod+${panelDigits[id]}`],
     scope: "global",
     run: () => dock.showPanel(id),
   });
@@ -360,9 +633,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     title: viewModeTitles[mode],
     keys: [`Alt+${i + 1}`],
     scope: ["viewport"],
-    // The Play App's View Mode is the Game's, or an agent's.
-    enabled: () => apps.shown() === "edit",
-    disabledReason: editOnly,
     checked: () => viewMode.get() === mode,
     radio: true,
     ...(mode === "normals" && { hint: (msg: Messages) => msg.viewport.viewModeNormalsHint }),
@@ -384,9 +654,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     title: presetTitles[preset],
     keys: [presetKeys[preset]],
     scope: ["viewport"],
-    // Only the Edit App has an editor camera.
-    enabled: () => apps.shown() === "edit",
-    disabledReason: editOnly,
     checked: () => focusedPreset() === preset,
     radio: true,
     run: () => {
@@ -412,10 +679,28 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     radio: true,
     run: () => ctx.viewportSettings.set({ steps: { [kind]: step } }),
   });
+  /** The Edit App's timeline, while the Edit App is shown: Play's is read only. */
+  const timeline = () => (apps.shown() === "edit" ? apps.edit()?.timeline : undefined);
+  const onTimeline = (
+    id: CommandId,
+    title: (msg: Messages) => string,
+    keys: readonly string[],
+    run: (t: Timeline) => unknown,
+  ): EditorCommand => ({
+    id,
+    title,
+    keys,
+    scope: ["timeline"],
+    enabled: () => timeline()?.playable() ?? false,
+    disabledReason: editOnly,
+    run: async () => {
+      await run(timeline() as Timeline);
+    },
+  });
   const setSplit = (split: Split): EditorCommand => ({
     id: splitId(split),
     title: splitTitles[split],
-    // Play shows the Game's one picture.
+    // During Play the viewport shows the Play App's one Viewport.
     enabled: () => apps.shown() === "edit",
     disabledReason: editOnly,
     checked: () => viewportLayout.get().split === split,
@@ -423,12 +708,109 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     run: () => viewportLayout.set(splitTo(viewportLayout.get(), split)),
   });
 
+  /** The asset panel's row its commands act on, in the panel of the App shown. */
+  const assetTarget = () => {
+    const assets = apps.session()?.assets;
+    return assets && assetView(assets).target.get();
+  };
+  /** The row, if it is a file's or a folder's. */
+  const named = (t: AssetTarget | undefined) =>
+    t?.kind === "file" || t?.kind === "folder" ? t : undefined;
+  /** Where a paste on the row puts what was cut: a file's folder, else the folder itself. */
+  const pasteInto = (t: AssetTarget) =>
+    t.kind === "file" ? t.path.slice(0, Math.max(t.path.lastIndexOf("/"), 0)) : t.path;
+  /** Where a paste on the row the commands act on moves what was cut; none where it cannot. */
+  const pasteTo = (): string | undefined => {
+    const s = apps.session();
+    const cut = s && assetView(s.assets).cut.get();
+    const t = assetTarget();
+    if (!cut || !t || t.kind === "asset") return undefined;
+    const into = pasteInto(t);
+    const from = cut.path.slice(0, Math.max(cut.path.lastIndexOf("/"), 0));
+    if (into === from || into === cut.path || into.startsWith(`${cut.path}/`)) return undefined;
+    const name = cut.path.slice(cut.path.lastIndexOf("/") + 1);
+    return into === "" ? name : `${into}/${name}`;
+  };
+  // A move in one App would leave the other App's running references behind.
+  const filesChangeable = () => apps.shown() === "edit" && apps.session() !== undefined;
+  const stopPlay = (msg: Messages) =>
+    apps.shown() === "edit" ? undefined : msg.assets.stopPlayToChange;
+  /** Where a new file or folder goes: the folder whose row the command acts on, else the one open. */
+  const newIn = (view: AssetView) => {
+    const t = view.target.get();
+    return t && t.kind !== "file" ? t.path : view.folder.get();
+  };
+  /** Whether the row is the Scene file the Edit World was opened from, or a folder holding it. */
+  const holdsOpenScene = (t: AssetTarget) => {
+    const open = apps.edit()?.scene.path();
+    return open !== undefined && (open === t.path || open.startsWith(`${t.path}/`));
+  };
+  /** Writes a new authored file where `newIn` says, then selects it and edits its name. */
+  const newFile = (
+    id: CommandId,
+    title: (msg: Messages) => string,
+    stem: string,
+    ext: string,
+    json: (s: Session) => Promise<JsonValue>,
+  ): EditorCommand => ({
+    id,
+    title,
+    enabled: filesChangeable,
+    disabledReason: stopPlay,
+    run: shown(async (s) => {
+      const view = assetView(s.assets);
+      const path = await s.assets.create(newIn(view), stem, ext, await json(s));
+      await s.assets.select(path);
+      view.renaming.set({ kind: "file", path });
+    }),
+  });
+
+  const { profiler } = ctx;
+  /** Where the selected frame is among the Profiler's frames; -1 with none selected. */
+  const selectedFrame = () => profiler.frames().findIndex((f) => f.step === profiler.selected());
+  const hasFrames = () => profiler.frames().length > 0;
+  /** Selects the frame `by` after the selected one, which the command's `enabled` has made sure of. */
+  const selectBy = (by: number) => () =>
+    profiler.select(profiler.frames()[selectedFrame() + by]?.step);
+
   const setTheme = (theme: Theme): EditorCommand => ({
     id: themeId(theme),
     title: themeTitles[theme],
     checked: () => ctx.theme.get() === theme,
     radio: true,
     run: () => ctx.theme.choose(theme),
+  });
+  /** The ops moving the Selection of the Session shown by `how`; none when nothing moves. */
+  const moveOpsOf = (how: Move) => {
+    const s = apps.session();
+    return s && moveOps(how, s.inspect.selection(), s.tree.entities(), s.tree.order());
+  };
+  const moveSelection = ({ how, id, key, title }: (typeof moves)[number]): EditorCommand => ({
+    id,
+    title,
+    keys: [key],
+    scope: ["tree"],
+    enabled: () => moveOpsOf(how) !== undefined,
+    run: shown(async ({ undo }) => {
+      const ops = moveOpsOf(how);
+      if (ops) await undo.apply(ops);
+    }),
+  });
+
+  const { language } = ctx;
+  const preference = state(language?.preference ?? "system");
+  const setLanguage = (choice: LanguagePreference): EditorCommand => ({
+    id: languageIds[choice],
+    title: languageTitles[choice],
+    visible: () => language !== undefined,
+    checked: () => preference.get() === choice,
+    radio: true,
+    async run() {
+      if (!language) return;
+      preference.set(choice);
+      await setLocale(choice === "system" ? matchLocale(language.system) : choice);
+      await language.save(choice);
+    },
   });
 
   const list: EditorCommand[] = [
@@ -476,16 +858,28 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       id: "edit.undo",
       title: (msg) => msg.commands.editUndo,
       keys: ["Mod+Z"],
-      enabled: () => apps.session()?.undo.undoable() ?? false,
-      run: shown((s) => s.undo.undo()),
+      enabled: () => {
+        const material = ctx.focusedMaterial();
+        return material ? material.undoable() : (apps.session()?.undo.undoable() ?? false);
+      },
+      run: async () => {
+        const material = ctx.focusedMaterial();
+        await (material ? material.undo() : (apps.session() as Session).undo.undo());
+      },
     },
     {
       id: "edit.redo",
       title: (msg) => msg.commands.editRedo,
       keys: ["Mod+Shift+Z", "Ctrl+Y"],
       mac: ["Mod+Shift+Z"],
-      enabled: () => apps.session()?.undo.redoable() ?? false,
-      run: shown((s) => s.undo.redo()),
+      enabled: () => {
+        const material = ctx.focusedMaterial();
+        return material ? material.redoable() : (apps.session()?.undo.redoable() ?? false);
+      },
+      run: async () => {
+        const material = ctx.focusedMaterial();
+        await (material ? material.redo() : (apps.session() as Session).undo.redo());
+      },
     },
     {
       id: "entity.spawn",
@@ -534,6 +928,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
           await undo.apply(roots.map((e) => ({ op: "despawn", entity: entityRef(e) })));
       }),
     },
+    ...moves.map(moveSelection),
     // Only in the inspector, so Mod+C and Mod+V copy and paste text everywhere else.
     {
       id: "inspector.copyComponents",
@@ -567,9 +962,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewFocusSelection,
       keys: ["F"],
       scope: ["viewport", "tree"],
-      // Only the Edit App has an editor camera.
-      enabled: () => selected() !== undefined && apps.shown() === "edit",
-      disabledReason: editOnly,
+      enabled: () => selected() !== undefined,
       run: () => ctx.viewport()?.focusSelection(),
     },
     {
@@ -577,9 +970,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.viewLocalAxes,
       keys: ["X"],
       scope: ["viewport"],
-      // Only the Edit App has a Gizmo.
-      enabled: () => apps.shown() === "edit",
-      disabledReason: editOnly,
       checked: () => axes.get() === "local",
       run: () => axes.set(axes.get() === "local" ? "world" : "local"),
     },
@@ -664,9 +1054,78 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     {
       id: "view.resetLayout",
       title: (msg) => msg.commands.viewResetLayout,
-      run: () => dock.resetLayout(),
+      run: () => dock.applyPreset(layoutPresets[0] as LayoutPreset),
+    },
+    {
+      id: "layout.apply",
+      title: (msg) => msg.commands.layoutApply,
+      run: async () => {
+        // Another Editor may have saved one since.
+        await layouts.load();
+        ctx.quickPick.open({
+          label: m().commands.layoutApply,
+          placeholder: m().dock.layoutApplyPlaceholder,
+          items: (query) =>
+            matching(query, [
+              ...layoutPresets.map((p) => ({
+                id: `preset:${p.id}`,
+                label: p.title(m()),
+                detail: m().dock.layoutBuiltIn,
+              })),
+              ...userLayouts(),
+            ]),
+          onPick: ({ id, label }) => {
+            const preset = layoutPresets.find((p) => `preset:${p.id}` === id);
+            if (preset) dock.applyPreset(preset);
+            else if (!dock.restore(layouts.get(label) ?? "")) {
+              ctx.report(new Error(m().dock.layoutNotRestorable({ name: label })));
+            }
+          },
+        });
+      },
+    },
+    {
+      id: "layout.save",
+      title: (msg) => msg.commands.layoutSave,
+      run: async () => {
+        await layouts.load();
+        ctx.quickPick.open({
+          label: m().commands.layoutSave,
+          placeholder: m().dock.layoutSavePlaceholder,
+          items: (query) => {
+            const name = layoutName(query);
+            if (name === undefined) return [];
+            const title = layouts.names().includes(name)
+              ? m().dock.layoutReplace
+              : m().dock.layoutSaveNew;
+            return [{ id: "save", label: title({ name }) }];
+          },
+          onPick: (_, query) => {
+            const name = layoutName(query);
+            const text = dock.layout();
+            if (name !== undefined && text !== undefined) void layouts.save(name, text);
+          },
+        });
+      },
+    },
+    {
+      id: "layout.delete",
+      title: (msg) => msg.commands.layoutDelete,
+      enabled: () => layouts.names().length > 0,
+      run: async () => {
+        await layouts.load();
+        ctx.quickPick.open({
+          label: m().commands.layoutDelete,
+          placeholder: m().dock.layoutDeletePlaceholder,
+          items: (query) => matching(query, userLayouts()),
+          onPick: ({ label: name }) => {
+            void layouts.remove(name).then(() => ctx.notify(m().dock.layoutDeleted({ name })));
+          },
+        });
+      },
     },
     ...themes.map(setTheme),
+    ...languagePreferences.map(setLanguage),
     {
       id: "run.toggle",
       title: (msg) => msg.commands.runToggle({ playing: play() !== undefined }),
@@ -705,6 +1164,189 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       enabled: () => apps.session() !== undefined,
       run: shown((s) => s.assets.load()),
     },
+    newFile(
+      "assets.newMaterial",
+      (msg) => msg.commands.assetsNewMaterial,
+      "New Material",
+      ".imaterial",
+      async (s) => {
+        const models = (await s.client.call("render.shading_models", {})) as { default: string };
+        return { shadingModel: models.default };
+      },
+    ),
+    newFile(
+      "assets.newScene",
+      (msg) => msg.commands.assetsNewScene,
+      "New Scene",
+      ".iscene",
+      async () => ({
+        format: "icicle.scene@1",
+        entities: [],
+      }),
+    ),
+    {
+      id: "assets.newFolder",
+      title: (msg) => msg.commands.assetsNewFolder,
+      enabled: filesChangeable,
+      disabledReason: stopPlay,
+      // An empty folder is the panel's alone until a file goes into it: the files list none.
+      run: shown(async (s) => {
+        const view = assetView(s.assets);
+        const at = newIn(view);
+        const taken = namesIn([...s.assets.paths(), ...view.folders.get()], at);
+        let name = "New Folder";
+        for (let n = 2; taken.has(name); n++) name = `New Folder ${n}`;
+        const path = at === "" ? name : `${at}/${name}`;
+        view.folders.set(new Set(view.folders.get()).add(path));
+        view.renaming.set({ kind: "folder", path });
+      }),
+    },
+    {
+      id: "assets.rename",
+      title: (msg) => msg.commands.assetsRename,
+      keys: ["F2"],
+      scope: ["assets"],
+      enabled: () => filesChangeable() && named(assetTarget()) !== undefined,
+      disabledReason: stopPlay,
+      run: () => {
+        const s = apps.session();
+        if (s) assetView(s.assets).renaming.set(named(assetTarget()));
+      },
+    },
+    {
+      id: "assets.duplicate",
+      title: (msg) => msg.commands.assetsDuplicate,
+      // Only an authored file reads as a document to copy.
+      visible: () => {
+        const t = assetTarget();
+        const claim = t?.kind === "file" ? apps.session()?.assets.claim(t.path) : undefined;
+        return claim !== undefined && "kind" in claim;
+      },
+      enabled: filesChangeable,
+      disabledReason: stopPlay,
+      run: shown(async (s) => {
+        const t = assetTarget() as AssetTarget;
+        await s.assets.select(await s.assets.duplicate(t.path));
+      }),
+    },
+    {
+      id: "assets.delete",
+      title: (msg) => msg.commands.assetsDelete,
+      keys: ["Delete"],
+      mac: ["Delete", "Backspace"],
+      scope: ["assets"],
+      enabled: () => {
+        const t = named(assetTarget());
+        return filesChangeable() && t !== undefined && !holdsOpenScene(t);
+      },
+      disabledReason: (msg) => {
+        const t = named(assetTarget());
+        return (
+          stopPlay(msg) ?? (t && holdsOpenScene(t) ? msg.assets.openSceneUndeletable : undefined)
+        );
+      },
+      run: shown(async (s) => {
+        const view = assetView(s.assets);
+        const t = named(view.target.get()) as AssetTarget;
+        const under = `${t.path}/`;
+        if (t.kind === "folder" && !s.assets.paths().some((p) => p.startsWith(under))) {
+          const kept = [...view.folders.get()].filter((f) => f !== t.path && !f.startsWith(under));
+          view.folders.set(new Set(kept));
+          return;
+        }
+        view.deleting.set({ ...t, ...(await s.assets.remove(t.path, true)) });
+      }),
+    },
+    {
+      id: "assets.cut",
+      title: (msg) => msg.commands.assetsCut,
+      keys: ["Mod+X"],
+      scope: ["assets"],
+      enabled: () => filesChangeable() && named(assetTarget()) !== undefined,
+      disabledReason: stopPlay,
+      run: () => {
+        const s = apps.session();
+        if (s) assetView(s.assets).cut.set(named(assetTarget()));
+      },
+    },
+    {
+      id: "assets.paste",
+      title: (msg) => msg.commands.assetsPaste,
+      keys: ["Mod+V"],
+      scope: ["assets"],
+      enabled: () => filesChangeable() && pasteTo() !== undefined,
+      disabledReason: stopPlay,
+      run: shown(async (s) => {
+        const view = assetView(s.assets);
+        const [cut, to] = [view.cut.get() as AssetTarget, pasteTo() as string];
+        view.cut.set(undefined);
+        await moveAsset(s, cut, to, ctx.notify);
+      }),
+    },
+    {
+      id: "assets.extract",
+      title: (msg) => msg.commands.assetsExtract,
+      visible: () => {
+        const t = assetTarget();
+        const assets = apps.session()?.assets;
+        return t?.kind === "asset" && assets?.canExtract(t.assetKind as string) === true;
+      },
+      enabled: filesChangeable,
+      disabledReason: stopPlay,
+      run: shown(async (s) => {
+        const t = assetTarget() as AssetTarget;
+        const path = await s.assets.extract(t.assetKind as string, t.path);
+        await s.assets.select(path);
+        assetView(s.assets).renaming.set({ kind: "file", path });
+      }),
+    },
+    {
+      id: "assets.reimport",
+      title: (msg) => msg.commands.assetsReimport,
+      visible: () => {
+        const t = assetTarget();
+        const claim = t?.kind === "file" ? apps.session()?.assets.claim(t.path) : undefined;
+        return claim !== undefined && "importer" in claim;
+      },
+      run: shown((s) => s.assets.reimport((assetTarget() as AssetTarget).path)),
+    },
+    {
+      id: "assets.showBrokenRefs",
+      title: (msg) => msg.commands.assetsShowBrokenRefs,
+      visible: () => {
+        const assets = apps.session()?.assets;
+        return assets !== undefined && assets.brokenRefs().length > 0;
+      },
+      run: () => {
+        const s = apps.session();
+        if (s) assetView(s.assets).showingBroken.set(true);
+      },
+    },
+    {
+      id: "asset.place",
+      title: (msg) => msg.commands.assetPlace,
+      // Only the Edit App has a viewport to place in.
+      enabled: () =>
+        apps.shown() === "edit" && ctx.viewport() !== undefined && selectedAsset() !== undefined,
+      disabledReason: editOnly,
+      run: () => ctx.viewport()?.place(selectedAsset() as DroppedAsset),
+    },
+    {
+      id: "asset.applyToSelection",
+      title: (msg) => msg.commands.assetApplyToSelection,
+      enabled: () => selected() !== undefined && selectedAsset() !== undefined,
+      run: shown(async ({ inspect, tree, undo }) => {
+        const asset = selectedAsset() as DroppedAsset;
+        const entities = tree.entities();
+        // An Entity a Scene Instance makes would not keep the change.
+        const ops = inspect.selection().flatMap((s) => {
+          const e = entities.get(s.entity);
+          return (e && !derived(e, entities) && assetMutation(asset, e)) || [];
+        });
+        if (ops.length === 0) throw new Error(m().assets.dropNoTarget);
+        await undo.apply(ops);
+      }),
+    },
     {
       id: "console.clear",
       title: (msg) => msg.commands.consoleClear,
@@ -712,10 +1354,135 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: () => ctx.console.clear(),
     },
     {
+      id: "profiler.toggleRecord",
+      title: (msg) => msg.commands.profilerToggleRecord({ recording: profiler.recording.get() }),
+      enabled: () => apps.session() !== undefined,
+      checked: () => profiler.recording.get(),
+      run: () => profiler.recording.set(!profiler.recording.get()),
+    },
+    {
+      id: "profiler.toggleLive",
+      title: (msg) => msg.commands.profilerToggleLive,
+      enabled: hasFrames,
+      checked: () => profiler.live.get(),
+      // Leaving it keeps the frame selected where it is.
+      run: () =>
+        profiler.live.get() ? profiler.select(profiler.selected()) : profiler.live.set(true),
+    },
+    {
+      id: "profiler.togglePassTiming",
+      title: (msg) => msg.commands.profilerTogglePassTiming,
+      enabled: () => profiler.gpu() === undefined,
+      checked: () => profiler.passTiming.get(),
+      run: () => profiler.passTiming.set(!profiler.passTiming.get()),
+    },
+    {
+      id: "profiler.previousFrame",
+      title: (msg) => msg.commands.profilerPreviousFrame,
+      keys: ["ArrowLeft"],
+      scope: ["profiler"],
+      enabled: () => selectedFrame() > 0,
+      run: selectBy(-1),
+    },
+    {
+      id: "profiler.nextFrame",
+      title: (msg) => msg.commands.profilerNextFrame,
+      keys: ["ArrowRight"],
+      scope: ["profiler"],
+      enabled: () => {
+        const i = selectedFrame();
+        return i >= 0 && i < profiler.frames().length - 1;
+      },
+      run: selectBy(1),
+    },
+    {
+      id: "profiler.latestFrame",
+      title: (msg) => msg.commands.profilerLatestFrame,
+      keys: ["End"],
+      scope: ["profiler"],
+      enabled: hasFrames,
+      run: () => profiler.live.set(true),
+    },
+    {
+      id: "profiler.clear",
+      title: (msg) => msg.commands.profilerClear,
+      enabled: hasFrames,
+      run: () => profiler.clear(),
+    },
+    {
+      id: "profiler.export",
+      title: (msg) => msg.commands.profilerExport,
+      enabled: hasFrames,
+      run: () => {
+        const app = apps.shown() === "play" ? "play" : "edit";
+        const json = JSON.stringify(chromeTrace(profiler.frames(), app));
+        // biome-ignore lint/style/noRestrictedGlobals: the file is named by when the user saved it.
+        const name = traceFileName(app, new Date());
+        ctx.saveFile(name, new Blob([json], { type: "application/json" }));
+      },
+    },
+    {
       id: "console.clearOnPlay",
       title: (msg) => msg.commands.consoleClearOnPlay,
       checked: () => ctx.console.clearOnPlay.get(),
       run: () => ctx.console.clearOnPlay.set(!ctx.console.clearOnPlay.get()),
+    },
+    {
+      ...onTimeline(
+        "timeline.playPause",
+        (msg) => msg.commands.timelinePlayPause,
+        ["Space"],
+        (t) => (t.playing() ? t.pause() : t.play()),
+      ),
+      checked: () => timeline()?.playing() ?? false,
+    },
+    onTimeline(
+      "timeline.stepBack",
+      (msg) => msg.commands.timelineStepBack,
+      ["ArrowLeft", ","],
+      (t) => t.step(-1),
+    ),
+    onTimeline(
+      "timeline.stepForward",
+      (msg) => msg.commands.timelineStepForward,
+      ["ArrowRight", "."],
+      (t) => t.step(1),
+    ),
+    onTimeline(
+      "timeline.previousKey",
+      (msg) => msg.commands.timelinePreviousKey,
+      ["Shift+ArrowLeft"],
+      (t) => t.previousKey(),
+    ),
+    onTimeline(
+      "timeline.nextKey",
+      (msg) => msg.commands.timelineNextKey,
+      ["Shift+ArrowRight"],
+      (t) => t.nextKey(),
+    ),
+    onTimeline(
+      "timeline.toStart",
+      (msg) => msg.commands.timelineToStart,
+      ["Home"],
+      (t) => t.toStart(),
+    ),
+    onTimeline(
+      "timeline.toEnd",
+      (msg) => msg.commands.timelineToEnd,
+      ["End"],
+      (t) => t.toEnd(),
+    ),
+    {
+      id: "timeline.toggleLoop",
+      title: (msg) => msg.commands.timelineToggleLoop,
+      scope: ["timeline"],
+      enabled: () => timeline() !== undefined,
+      disabledReason: editOnly,
+      checked: () => timeline()?.settings.loop.get() ?? false,
+      run: () => {
+        const loop = timeline()?.settings.loop;
+        loop?.set(!loop.get());
+      },
     },
     {
       id: "help.toggleDevTools",

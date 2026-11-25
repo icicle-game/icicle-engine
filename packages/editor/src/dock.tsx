@@ -26,10 +26,14 @@ import {
 } from "solid-js";
 import type { ConsolePrefs } from "./console-log.ts";
 import type { DockControl } from "./editor-commands.ts";
+import type { GameSettings } from "./game-view.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import {
+  type LayoutFile,
+  type LayoutPreset,
   type LayoutStore,
+  layoutPresets,
   type PanelDef,
   type PanelId,
   parseLayout,
@@ -48,6 +52,8 @@ export interface DockOptions {
   readonly viewport: State<ViewportLayout>;
   /** Kept like `viewport`. */
   readonly console: State<ConsolePrefs>;
+  /** Kept like `viewport`. */
+  readonly game: State<GameSettings>;
   readonly report: (error: Error) => void;
   /** Where a popped-out group's window opens: an empty page of the Editor page's origin. */
   readonly popoutUrl?: string | undefined;
@@ -66,11 +72,12 @@ export const PanelWindow: Context<Accessor<Window & typeof globalThis>> = create
 /** The root's attributes a popout window's root copies, as they change: language and theme. */
 const mirrored = ["lang", "dir", "data-theme"];
 
-/** What the commands work, and the Reset Layout among them saves the default Layout at once. */
+/** What the commands work: applying a preset saves the Layout at once. */
 export interface Dock extends DockControl {
   readonly api: DockviewApi;
-  /** Reactive; whether the viewport is its group's active tab and no other group is maximized. */
-  readonly viewportShown: () => boolean;
+  layout(): string;
+  /** Reactive; whether the panel is open, its group's active tab, and no other group is maximized. */
+  shown(id: PanelId): boolean;
   dispose(): void;
 }
 
@@ -99,9 +106,16 @@ const sides = {
   right: "right",
 } as const satisfies Record<PanelDef["home"]["direction"], Position>;
 
-/** Where `panel` goes beside `reference`: never among the viewport's tabs, below it instead. */
+/**
+ * Where `panel` goes beside `reference`: among the viewport's tabs only for a panel whose `near`
+ * names the viewport, below it instead for one that falls back to it.
+ */
 const homeSide = (panel: PanelDef, reference: string | undefined) =>
-  reference === "viewport" && panel.home.direction === "within" ? "below" : panel.home.direction;
+  reference === "viewport" &&
+  panel.home.direction === "within" &&
+  !panel.home.near.includes("viewport")
+    ? "below"
+    : panel.home.direction;
 
 const positions: Readonly<Record<Position, (msg: Messages) => string>> = {
   top: (msg) => msg.dock.a11yTop,
@@ -118,7 +132,7 @@ const positions: Readonly<Record<Position, (msg: Messages) => string>> = {
 export async function createDock(
   element: HTMLElement,
   owner: Owner,
-  { panels, store, viewport, console, report, popoutUrl, popout }: DockOptions,
+  { panels, store, viewport, console, game, report, popoutUrl, popout }: DockOptions,
 ): Promise<Dock> {
   const byId = new Map(panels.map((def) => [def.id, def]));
   const def = (id: string) => byId.get(id as PanelId) as PanelDef;
@@ -332,8 +346,8 @@ export async function createDock(
   /** Each open popout window's undoing of what readied it. */
   const popouts = new Map<Window, () => void>();
 
-  /** Opens the panel where it goes by default. */
-  const add = (panel: PanelDef) => {
+  /** Opens the panel where it goes by default; `inactive` leaves its group's active tab as it is. */
+  const add = (panel: PanelDef, inactive = false) => {
     const { near, size } = panel.home;
     const reference =
       near.find((id) => api.getPanel(id)) ?? (near.length > 0 ? "viewport" : undefined);
@@ -351,13 +365,14 @@ export async function createDock(
           ? { direction: direction === "within" ? "right" : direction }
           : { referencePanel: reference, direction },
       ...(size === undefined ? {} : { [across]: size }),
+      inactive,
     });
   };
 
-  /** The default Layout, sized from the Dock's edge inwards: a split sizes in proportion before. */
-  const applyDefault = () => {
+  /** The preset's Layout, sized from the Dock's edge inwards: a split sizes in proportion before. */
+  const applyPreset = (preset: LayoutPreset = layoutPresets[0] as LayoutPreset) => {
     api.clear();
-    for (const panel of panels) if (panel.defaultOpen) add(panel);
+    for (const panel of panels) if (preset.open(panel)) add(panel);
     if (element.clientWidth > 0) api.layout(element.clientWidth, element.clientHeight);
     for (const panel of [...panels].reverse()) {
       const { direction, size } = panel.home;
@@ -372,96 +387,10 @@ export async function createDock(
     for (const panel of [...panels].reverse()) api.getPanel(panel.id)?.api.setActive();
   };
 
-  const text = await store.load().catch((e: Error) => {
-    report(e);
-    return undefined;
-  });
-  let file = text === undefined ? undefined : parseLayout(text, [...byId.keys()]);
-  if (file) {
-    try {
-      api.fromJSON(file.dock);
-    } catch {
-      file = undefined;
-    }
-  }
-  if (file) {
-    viewport.set(file.viewport);
-    console.set(file.console);
-  }
-  if (!file) {
-    applyDefault();
-    if (text !== undefined) report(new Error(m().dock.layoutReset));
-  } else {
-    // Maximizing is for the moment, not kept.
-    api.exitMaximizedGroup();
-    for (const panel of panels) {
-      if (panel.defaultOpen && !file.panels.includes(panel.id)) add(panel);
-    }
-  }
-
-  let failed = false;
-  const save = () => {
-    store.save(serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get())).then(
-      () => {
-        failed = false;
-      },
-      (e: Error) => {
-        // Once, not on every change after.
-        if (!failed) report(new Error(m().dock.layoutSaveError({ error: e.message })));
-        failed = true;
-      },
-    );
-  };
-  let saving: ReturnType<typeof setTimeout> | undefined;
-  const changed = () => {
-    clearTimeout(saving);
-    saving = setTimeout(save, SAVE_DELAY_MS);
-  };
-  // The tabs show the title in the locale; dockview names tabs and groups for assistive technology
-  // by the panel's title.
-  const disposeEffects = runWithOwner(owner, () =>
-    createRoot((dispose) => {
-      createEffect(
-        () => panels.map((panel) => panel.title(m())),
-        (titles) => {
-          panels.forEach((panel, i) => {
-            api.getPanel(panel.id)?.api.setTitle(titles[i] as string);
-          });
-        },
-      );
-      // Compared as text, as loaded first: the Console's settings are made anew on each read and
-      // change with what is not kept.
-      let kept: string | undefined;
-      createEffect(
-        () => JSON.stringify([viewport.get(), console.get()]),
-        (text) => {
-          if (kept !== undefined && text !== kept) changed();
-          kept = text;
-        },
-      );
-      return dispose;
-    }),
-  );
-
-  const viewportShown = state(false);
-  // A panel's own visibility misses another group being maximized; its group's has it.
-  const showViewport = () => {
-    const panel = api.getPanel("viewport");
-    viewportShown.set(
-      panel !== undefined && panel.group.activePanel === panel && panel.group.api.isVisible,
-    );
-  };
-  showViewport();
-  const subscriptions = [
-    api.onDidLayoutChange(() => {
-      changed();
-      showViewport();
-    }),
-    api.onDidActivePanelChange(showViewport),
-    api.onDidMaximizedGroupChange(showViewport),
-    api.onDidMaximizedGroupChange(() => maximized.set(api.hasMaximizedGroup())),
-    api.onDidActiveGroupChange(activeGroupChanged),
-    api.onDidLayoutChange(activeGroupChanged),
+  // Before loading, which reopens the popout windows the Layout has.
+  let restoring = true;
+  let blockedOnRestore = false;
+  const popoutSubscriptions = [
     // A group holding a canvas does not go into a popout window, nor does a panel holding one.
     api.onWillShowOverlay((e) => {
       if (e.group?.api.location.type !== "popout") return;
@@ -500,8 +429,124 @@ export async function createDock(
     }),
     api.onDidRemovePopoutGroup(activeGroupChanged),
     api.onDidOpenPopoutWindowFail(({ reason }) => {
-      if (reason === "blocked") report(new Error(m().dock.popoutBlocked));
+      if (reason !== "blocked") return;
+      // A browser blocks every window a Layout reopens: said once for all of them.
+      if (restoring) blockedOnRestore = true;
+      else report(new Error(m().dock.popoutBlocked));
     }),
+  ];
+
+  // Unloading, dockview closes the popout windows, a change not to save: this runs before its own
+  // listener, added as each window opens.
+  let closing = false;
+  let saving: ReturnType<typeof setTimeout> | undefined;
+  const unloading = () => {
+    closing = true;
+    clearTimeout(saving);
+  };
+  const win = element.ownerDocument.defaultView as Window;
+  win.addEventListener("beforeunload", unloading);
+
+  const text = await store.load().catch((e: Error) => {
+    report(e);
+    return undefined;
+  });
+  let file = text === undefined ? undefined : parseLayout(text, [...byId.keys()]);
+  if (file) {
+    try {
+      api.fromJSON(file.dock);
+    } catch {
+      file = undefined;
+    }
+  }
+  // A window that does not open returns its group to the grid.
+  await api.popoutRestorationPromise;
+  restoring = false;
+  if (blockedOnRestore) report(new Error(m().dock.popoutBlocked));
+  /** What the Layout file has besides dockview's own, once dockview has restored that. */
+  const settle = (file: LayoutFile) => {
+    viewport.set(file.viewport);
+    console.set(file.console);
+    game.set(file.game);
+    // Maximizing is for the moment, not kept.
+    api.exitMaximizedGroup();
+    for (const panel of panels) {
+      if (panel.defaultOpen && !file.panels.includes(panel.id)) add(panel, true);
+    }
+  };
+  if (file) settle(file);
+  else {
+    applyPreset();
+    if (text !== undefined) report(new Error(m().dock.layoutReset));
+  }
+
+  let failed = false;
+  const layout = () =>
+    serializeLayout([...byId.keys()], api.toJSON(), viewport.get(), console.get(), game.get());
+  const save = () => {
+    if (closing) return;
+    store.save(layout()).then(
+      () => {
+        failed = false;
+      },
+      (e: Error) => {
+        // Once, not on every change after.
+        if (!failed) report(new Error(m().dock.layoutSaveError({ error: e.message })));
+        failed = true;
+      },
+    );
+  };
+  const changed = () => {
+    if (closing) return;
+    clearTimeout(saving);
+    saving = setTimeout(save, SAVE_DELAY_MS);
+  };
+  // The tabs show the title in the locale; dockview names tabs and groups for assistive technology
+  // by the panel's title.
+  const disposeEffects = runWithOwner(owner, () =>
+    createRoot((dispose) => {
+      createEffect(
+        () => panels.map((panel) => panel.title(m())),
+        (titles) => {
+          panels.forEach((panel, i) => {
+            api.getPanel(panel.id)?.api.setTitle(titles[i] as string);
+          });
+        },
+      );
+      // Compared as text, as loaded first: the Console's settings are made anew on each read and
+      // change with what is not kept.
+      let kept: string | undefined;
+      createEffect(
+        () => JSON.stringify([viewport.get(), console.get(), game.get()]),
+        (text) => {
+          if (kept !== undefined && text !== kept) changed();
+          kept = text;
+        },
+      );
+      return dispose;
+    }),
+  );
+
+  const shown = state<ReadonlySet<string>>(new Set());
+  // A panel's own visibility misses another group being maximized; its group's has it.
+  const showPanels = () => {
+    const now = new Set(
+      api.panels.filter((p) => p.group.activePanel === p && p.group.api.isVisible).map((p) => p.id),
+    );
+    const before = shown.get();
+    if (now.size !== before.size || [...now].some((id) => !before.has(id))) shown.set(now);
+  };
+  showPanels();
+  const subscriptions = [
+    api.onDidLayoutChange(() => {
+      changed();
+      showPanels();
+    }),
+    api.onDidActivePanelChange(showPanels),
+    api.onDidMaximizedGroupChange(showPanels),
+    api.onDidMaximizedGroupChange(() => maximized.set(api.hasMaximizedGroup())),
+    api.onDidActiveGroupChange(activeGroupChanged),
+    api.onDidLayoutChange(activeGroupChanged),
   ];
   activeGroupChanged();
 
@@ -515,10 +560,25 @@ export async function createDock(
       panel?.api.setActive();
       (panel?.view.content.element as HTMLElement | undefined)?.focus();
     },
-    resetLayout() {
-      applyDefault();
+    applyPreset(preset) {
+      applyPreset(preset);
       clearTimeout(saving);
       save();
+    },
+    layout,
+    restore(text) {
+      const file = parseLayout(text, [...byId.keys()]);
+      if (!file) return false;
+      const before = api.toJSON();
+      try {
+        api.fromJSON(file.dock);
+      } catch {
+        // dockview has cleared the Dock by then.
+        api.fromJSON(before);
+        return false;
+      }
+      settle(file);
+      return true;
     },
     toggleMaximize: () => toggleMaximize(api.activeGroup),
     maximized: maximized.get,
@@ -526,10 +586,11 @@ export async function createDock(
     togglePopout: () => togglePopout(api.activeGroup),
     popped: popped.get,
     canPopOut: canPopOut.get,
-    viewportShown: viewportShown.get,
+    shown: (id) => shown.get().has(id),
     dispose() {
       clearTimeout(saving);
-      for (const s of subscriptions) s.dispose();
+      win.removeEventListener("beforeunload", unloading);
+      for (const s of [...subscriptions, ...popoutSubscriptions]) s.dispose();
       for (const undo of popouts.values()) undo();
       disposeEffects();
       api.dispose();

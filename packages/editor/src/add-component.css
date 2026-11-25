@@ -1,0 +1,53 @@
+.icicle-add-component {
+  margin-top: var(--space-8);
+}
+.icicle-add-component > .icicle-button {
+  width: 100%;
+}
+/* In the panel's flow under the button, so the panel scrolls to it and never cuts it off. */
+.icicle-add-component-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--border-overlay);
+  border-radius: var(--radius-overlay);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-overlay);
+  font-size: var(--font-sm);
+  line-height: var(--line-sm);
+}
+.icicle-add-component-list [role="listbox"] {
+  max-height: 320px;
+  overflow: auto;
+}
+.icicle-add-component-plugin {
+  padding: var(--space-4) var(--space-8) var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+}
+.icicle-add-component-list .icicle-palette-option {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+  height: auto;
+  min-height: var(--size-control);
+}
+.icicle-add-component-name {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-8);
+}
+.icicle-add-component-name > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.icicle-add-component-also {
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  line-height: var(--line-xs);
+  white-space: normal;
+}

@@ -3,6 +3,7 @@ import {
   AnimationPlugin,
   type App,
   type AppMode,
+  AssetKindKind,
   type AssetSource,
   AssetSourceKind,
   createApp,
@@ -13,11 +14,13 @@ import {
   type HostApp,
   hostMethods,
   IcicleError,
+  ImporterKind,
   InspectionMethodKind,
   InspectionPlugin,
   inspectionMethod,
   type JsonValue,
   type LogLevel,
+  memoryAssetSource,
   type Send,
   schema,
   serveHost,
@@ -148,7 +151,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
       changed();
       return listed(appId);
     },
-    addWindow({ window }) {
+    addWindow({ appId, window }) {
       if (lostFor > 0) {
         lostFor--;
         throw new IcicleError(
@@ -156,7 +159,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
           "The GPU device was lost; the render side is rebuilding on a new one.",
         );
       }
-      if (!windows.includes(window)) windows.push(window);
+      if (!windows.includes(`${appId}/${window}`)) windows.push(`${appId}/${window}`);
       return null;
     },
   });
@@ -431,6 +434,47 @@ test("Stop disposes a stuck Play App at once, asking it nothing, when its asset 
   expect(calls.slice(before).filter((c) => c.appId === "play")).toEqual([]);
 });
 
+test("in Play the asset browser changes Import Settings through the Edit App", async () => {
+  const files = memoryAssetSource("fixture.files", { "a.txt": "ab" });
+  const game = definePlugin({
+    name: "fixture",
+    build: (app) =>
+      void app
+        .add(AssetKindKind, { id: "fixture.text", decode: (bytes: Uint8Array) => bytes })
+        .add(AssetSourceKind, files)
+        .add(ImporterKind, {
+          id: "fixture.copy",
+          version: 1,
+          extensions: [".txt"],
+          produces: ["fixture.text"],
+          settings: schema.object({ suffix: schema.string() }),
+          defaults: { suffix: "" },
+          import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
+        }),
+  });
+  const host = await fakeHost([game]);
+  const configured: (string | undefined)[] = [];
+  const connect: typeof host.connect = (appId, options) => {
+    const send = host.connect(appId, options);
+    return (message) => {
+      if (JSON.parse(message).method === "asset.configure") configured.push(appId);
+      return send(message);
+    };
+  };
+  const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.edit()).toBeDefined();
+  await sessions.play();
+  await expect.poll(() => sessions.session() && sessions.session() !== sessions.edit()).toBe(true);
+  const play = sessions.session() as Session;
+  await play.assets.load();
+  await play.assets.select("a.txt");
+  play.assets.stage({ suffix: "!" });
+  await play.assets.apply();
+  expect(configured).toEqual(["edit"]);
+  expect(play.assets.file()?.settings).toEqual({ suffix: "!" });
+});
+
 test("when the Edit App is rebuilt during Play, the Play App runs on and is marked as running the earlier code until it stops", async () => {
   const host = await fakeHost();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
@@ -646,9 +690,9 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
 
   const previous = sessions.edit() as Session;
   await previous.inspect.select(entity);
-  await previous.preview?.target(entity, scene);
+  await previous.timeline?.target(entity, scene);
   await agent.call("animation.preview", { entity, clip, time: 0.5 });
-  expect(previous.preview?.time()).toBe(0.5);
+  expect(previous.timeline?.time()).toBe(0.5);
   delayNotifications = true;
   await agent.call("animation.preview", { entity, clip, time: 1 });
   delayNotifications = false;
@@ -660,13 +704,13 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
   const selected = current.inspect.selected();
   expect(selected?.sceneId).toBe("dancer");
   await loadClip();
-  await current.preview?.target(selected?.entity, scene);
+  await current.timeline?.target(selected?.entity, scene);
   await agent.call("animation.preview", { entity: "dancer", clip, time: 1.5 });
 
   for (const deliver of deliveries) deliver();
-  await previous.preview?.target(undefined);
-  expect(previous.preview?.time()).toBeUndefined();
-  expect(current.preview?.time()).toBe(1.5);
+  await previous.timeline?.target(undefined);
+  expect(previous.timeline?.time()).toBeUndefined();
+  expect(current.timeline?.time()).toBe(1.5);
   expect((await agent.call("animation.preview_state")).updates[0]?.preview?.time).toBe(1.5);
 });
 
@@ -676,6 +720,7 @@ test("adding a Window while the render side rebuilds after a GPU device loss wai
   await sessions.open();
   host.loseDevice(2);
 
-  await sessions.addWindow("viewport-2");
-  expect(host.windows).toEqual(["viewport-2"]);
+  await sessions.addWindow("edit", "viewport-2");
+  await sessions.addWindow("play", "viewport");
+  expect(host.windows).toEqual(["edit/viewport-2", "play/viewport"]);
 });

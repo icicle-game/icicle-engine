@@ -1,0 +1,63 @@
+.icicle-keymap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.icicle-editor .icicle-keymap ul {
+  padding: 0;
+}
+.icicle-keymap li {
+  display: grid;
+  /* Title and scope, chords, add, changed and reset. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  gap: var(--space-8);
+  align-items: center;
+  min-height: var(--size-control);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.icicle-keymap li > :is(.icicle-banner, .icicle-keymap-note) {
+  grid-column: 1 / -1;
+}
+.icicle-keymap-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.icicle-keymap-scope,
+.icicle-keymap-modified {
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+}
+.icicle-keymap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  color: var(--text-secondary);
+}
+.icicle-keymap-chip {
+  display: inline-flex;
+  align-items: center;
+  padding-inline-start: var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+}
+.icicle-keymap-chip kbd {
+  font: inherit;
+}
+.icicle-keymap-recorder {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--focus-ring);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+}
+.icicle-keymap-reset {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+}
+.icicle-keymap-note {
+  margin: 0;
+  color: var(--warning-fg);
+}

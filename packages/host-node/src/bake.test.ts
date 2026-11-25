@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { importSettingsSuffix, projectText } from "@icicle-engine/core";
+import { importSettingsSuffix, projectText, runScriptText } from "@icicle-engine/core";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { bake } from "./bake.ts";
-import { runHeadless } from "./headless.ts";
+import { projectInputs, runHeadless } from "./headless.ts";
 import { imports } from "./test/game-pair.ts";
 
 const fixture = pathToFileURL(fileURLToPath(new URL("./test/game-pair.ts", import.meta.url))).href;
@@ -100,7 +100,7 @@ test("a Headless run of the bake's output reaches the World Hash of the Project'
   await bake(dir, { out });
   // What vite build writes beside the bake: the Project Manifest and the Game.
   await project(out);
-  const script = join(dir, "ready.run.json");
+  const script = join(dir, "ready.irun");
   const ready = (ref: string) => ({
     frame: 1,
     call: "asset.info",
@@ -110,7 +110,7 @@ test("a Headless run of the bake's output reaches the World Hash of the Project'
   const steps = ["words.pair#left", "words.pair#right", "notes.txt"].map((p) =>
     ready(`game.text:${p}`),
   );
-  await writeFile(script, JSON.stringify({ format: "icicle.run@1", steps }));
+  await writeFile(script, runScriptText({ format: "icicle.run@1", steps }));
   const run = (game: string) => runHeadless({ game, frames: 3, script, log: { write() {} } });
 
   const project_ = await run(dir);
@@ -121,6 +121,19 @@ test("a Headless run of the bake's output reaches the World Hash of the Project'
   expect(released.expects.every((e) => e.ok)).toBe(true);
   expect(released.worldHash).toBe(project_.worldHash);
   expect(imports.count).toBe(0);
+});
+
+test.each([
+  ["not JSON", "{"],
+  ["of another format", '{ "format": "icicle.assetManifest@0", "assets": {} }'],
+])("a Project whose Asset Manifest is %s fails to open, naming it", async (_, text) => {
+  await project(dir, assets);
+  await mkdir(join(dir, "baked"));
+  await writeFile(join(dir, "baked", "manifest.json"), text);
+  await expect(projectInputs({ game: dir })).rejects.toMatchObject({
+    kind: "icicle.invalid_input",
+    message: expect.stringContaining("baked/manifest.json"),
+  });
 });
 
 test("a second bake takes every import from the Import Cache", async () => {
@@ -141,8 +154,8 @@ test.each([
   {
     what: "a failed import",
     files: {
-      "scenes/main.iscene": scene(),
       "bad.pair": "a|b",
+      "scenes/main.iscene": scene(),
       [`bad.pair${importSettingsSuffix}`]: "fail = true\n",
     },
     problem: '"bad.pair" failed to import: This pair is set to fail.',

@@ -17,10 +17,26 @@ const same = [
   "console.count",
   "console.countCapped",
   "console.repeated",
+  "game.sizeAspect",
+  "game.sizeFixed",
+  "game.scalePercent",
+  "profiler.unavailable",
+  "profiler.fps",
+  "profiler.columns.gpu",
+  "profiler.threads.gpu",
+  // Step, System, Schedule and Pass are terms kept in English.
+  "profiler.historyTooltip",
+  "profiler.spanTooltip",
+  "profiler.columns.system",
+  "profiler.columns.schedule",
+  "profiler.columns.pass",
   // Text that Intl formats in the catalog's locale, a file name with the brand, and two names.
-  "inspector.timeValue",
+  "timeline.timeValue",
+  "inspector.expressionPercent",
   "shell.windowTitle",
   "viewport.cellLabel",
+  // The name of a color space.
+  "inspector.srgb",
 ];
 
 /** Every message by its dotted path; a function stands for its source. */

@@ -16,6 +16,7 @@
  * | Run / Stop / Pause / Resume / Step   | 运行 / 停止 / 暂停 / 继续 / 单步 |
  * | Game / World                         | 游戏 / 世界                    |
  * | Viewport / Inspector / Console       | 视口 / 检查器 / 控制台         |
+ * | Game View                            | 游戏（面板名）                 |
  * | Command Palette                      | 命令面板                       |
  * | Dock / Float / Maximize / Restore    | 停靠 / 浮动 / 最大化 / 还原    |
  * | Layout / Panel                       | 布局 / 面板                    |
@@ -31,8 +32,13 @@
  * | Skeleton / Joint                     | 骨架 / 关节                    |
  * | Rigid body / Collider                | 刚体 / 碰撞体                  |
  * | Animation Clip / Pose Preview        | 动画片段 / 姿势预览            |
+ * | Animation Player / Timeline          | 动画播放器 / 时间轴            |
  * | Statistics                           | 统计（FPS、GPU、CPU 不译）     |
  * | Developer Tools                      | 开发者工具                     |
+ * | Profiler                             | 性能分析                       |
+ * | Threads (Profiler tab)               | 线程                           |
+ * | App Thread / Worker                  | 应用线程 / 工作线程            |
+ * | Step (its number) / System / Schedule / Pass | 不译                   |
  *
  * Style: full-width punctuation within sentences (，。：；“”) and `…` for an ellipsis; a half-width
  * space between Han characters and Latin letters or digits, none around full-width punctuation.
@@ -44,10 +50,14 @@ import { assets } from "./assets.ts";
 import { commands } from "./commands.ts";
 import { console } from "./console.ts";
 import { dock } from "./dock.ts";
+import { game } from "./game.ts";
 import { inspector } from "./inspector.ts";
 import { keymap } from "./keymap.ts";
 import { keys } from "./keys.ts";
+import { profiler } from "./profiler.ts";
 import { shell } from "./shell.ts";
+import { start } from "./start.ts";
+import { timeline } from "./timeline.ts";
 import { tree } from "./tree.ts";
 import { viewport } from "./viewport.ts";
 
@@ -56,10 +66,14 @@ export const zhCN: Messages = {
   dock,
   tree,
   viewport,
+  game,
   inspector,
   assets,
   console,
+  timeline,
+  profiler,
   commands,
   keys,
   keymap,
+  start,
 };

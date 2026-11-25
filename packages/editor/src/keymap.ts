@@ -6,6 +6,7 @@ import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
 import type { PanelId } from "./layout.ts";
+import { type State, state } from "./state.ts";
 import type { UserFiles } from "./user-files.ts";
 
 /** Where a key binding fires: anywhere, outside text entry, or with focus inside one of these panels. */
@@ -141,6 +142,56 @@ export async function readKeymap(
   return overrides;
 }
 
+/** The user's chords as keymap.toml has them, and changes to them, each written back to it. */
+export interface UserKeymap {
+  /** The defaults until keymap.toml is read. */
+  readonly overrides: State<KeyOverrides>;
+  /** Gives each command these chords, or with none its defaults again; shown at once. */
+  set(changes: Partial<Record<CommandId, readonly string[] | undefined>>): Promise<void>;
+  /** Gives every command its defaults again. */
+  resetAll(): Promise<void>;
+}
+
+/** The user's keymap in keymap.toml, which keeps the entries of ids no command has. */
+export function userKeymap(files: UserFiles, mac: boolean, report: (e: Error) => void): UserKeymap {
+  const overrides = state<KeyOverrides>({});
+  let edits = 0;
+  // A change made before the file is read has read it again itself.
+  void readKeymap(files, mac, report).then((read) => {
+    if (edits === 0) overrides.set(read);
+  });
+  async function edit(change: (bindings: Record<string, unknown>) => void): Promise<void> {
+    const mine = ++edits;
+    const shown: Record<string, unknown> = { ...overrides.get() };
+    change(shown);
+    overrides.set(shown as KeyOverrides);
+    let written: KeyOverrides | undefined;
+    await files.update("keymap.toml", (doc) => {
+      const bindings =
+        typeof doc.bindings === "object" && doc.bindings !== null ? doc.bindings : {};
+      change(bindings as Record<string, unknown>);
+      if (Object.keys(bindings).length > 0) doc.bindings = bindings;
+      else delete doc.bindings;
+      written = parseKeymap(doc, mac).overrides;
+    });
+    if (written && mine === edits) overrides.set(written);
+  }
+  return {
+    overrides,
+    set: (changes) =>
+      edit((bindings) => {
+        for (const [id, chords] of Object.entries(changes)) {
+          if (chords === undefined) delete bindings[id];
+          else bindings[id] = [...chords];
+        }
+      }),
+    resetAll: () =>
+      edit((bindings) => {
+        for (const id of Object.keys(bindings)) delete bindings[id];
+      }),
+  };
+}
+
 /** Whether `chord` may be bound in `scope`: a global command needs Mod, Ctrl, Alt or Meta, or a key F1–F24. */
 export function bindable(chord: string, scope: KeyScope): boolean {
   if (scope !== "global") return true;
@@ -194,29 +245,22 @@ const textEntry =
 /** Where keys belong to the element: text entry, and widgets that move by keys of their own. */
 const editing = `${textEntry}, [role=menu], [role=menubar], [role=dialog]`;
 
-function scopeMatches(scope: KeyScope, target: Element, shown: "edit" | "play"): boolean {
+function scopeMatches(scope: KeyScope, target: Element): boolean {
   if (scope === "global") return true;
-  if (target.closest(editing)) return false;
-  if (scope === "editor") return true;
   const panel = target.closest<HTMLElement>("[data-panel]")?.dataset.panel as PanelId | undefined;
-  // During Play the viewport's keys are kept for the Game.
-  return (
-    panel !== undefined && scope.includes(panel) && !(panel === "viewport" && shown === "play")
-  );
+  // The Game view's keys are the Game's.
+  if (target.closest(editing) || panel === "game") return false;
+  if (scope === "editor") return true;
+  return panel !== undefined && scope.includes(panel);
 }
 
 /**
  * Runs the command whose chord a key press on `doc` makes: the first in the list that is visible
- * and whose scope holds the focus. A disabled one takes the key and runs nothing. A global one
+ * and whose scope holds the focus; with the focus in the Game view, only a global one. A disabled one takes the key and runs nothing. A global one
  * first commits a text field with the focus by taking the focus from it and giving it back. Key presses handled already, held
  * down or composing text go by. Returns a function that detaches it.
  */
-export function attachKeymap(
-  doc: Document,
-  commands: EditorCommands,
-  mac: boolean,
-  shown: () => "edit" | "play",
-): () => void {
+export function attachKeymap(doc: Document, commands: EditorCommands, mac: boolean): () => void {
   const listener = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.repeat) return;
     const chord = chordOf(e, mac);
@@ -227,7 +271,7 @@ export function attachKeymap(
         (c) =>
           (c.visible?.() ?? true) &&
           commands.chords(c.id).includes(chord) &&
-          scopeMatches(c.scope ?? "editor", target, shown()),
+          scopeMatches(c.scope ?? "editor", target),
       );
     if (!found) return;
     e.preventDefault();
