@@ -1,6 +1,7 @@
 // What the Editor window opens: node builtins only, as the main process imports no engine module.
 import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { editorPath } from "./editor-paths.ts";
 
 /**
  * The Project directory on the Editor's command line, or undefined for none: the first argument
@@ -39,5 +40,5 @@ export function editorUrl(
     ...Object.entries(start ?? {}).map(([key, value]) => `${key}=${encodeURIComponent(value)}`),
     ...(pageQuery ? [pageQuery] : []),
   ];
-  return `${origin}/__icicle/editor/${query.length ? `?${query.join("&")}` : ""}`;
+  return `${origin}${editorPath}${query.length ? `?${query.join("&")}` : ""}`;
 }
