@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@webgpu/types": "catalog:"
+  },
   "devDependencies": {
     "vitest": "catalog:"
   }

@@ -1,18 +1,22 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { enUS } from "@icicle-engine/editor/messages";
 import { parse } from "smol-toml";
 import { expect, onTestFinished, test } from "vitest";
 import { electronTestArgs } from "./electron-test-args.ts";
+import { editorUi } from "./test/editor-ui.ts";
 import { launchEditor } from "./test/launch-editor.ts";
-import { testProject } from "./test/outside-project.ts";
+import { outsideProject, testProject } from "./test/outside-project.ts";
 
 const run = promisify(execFile);
 const endpointFile = join(testProject, ".icicle", "endpoint.json");
+const repository = fileURLToPath(new URL("../../../", import.meta.url));
+const shown = { mode: "edit", status: "running" };
 
 /** The pids of the Editor's dev server processes, by the main process's own count. */
 const serverPids = (editor: Awaited<ReturnType<typeof launchEditor>>["editor"]) =>
@@ -22,6 +26,53 @@ const serverPids = (editor: Awaited<ReturnType<typeof launchEditor>>["editor"]) 
       .filter((m) => m.name === "icicle-dev-server")
       .map((m) => m.pid),
   );
+
+test("a new Project from a Project Template opens in the Editor with the tsconfig its own extends, which opening it again leaves as it is", async () => {
+  const project = await mkdtemp(join(tmpdir(), "icicle-new-project-"));
+  onTestFinished(() => rm(project, { recursive: true, force: true }));
+  await cp(join(repository, "templates", "3d"), project, { recursive: true });
+  const file = join(project, ".icicle", "tsconfig.json");
+
+  const first = await launchEditor({ project, pageQuery: "locale=en-US" });
+  onTestFinished(() => first.editor.close());
+  // Written before the page loads: its dev server refuses a Game whose tsconfig extends a missing file.
+  const written = await stat(file);
+  expect(JSON.parse(await readFile(file, "utf8")).extends).toBe(
+    join(repository, "tsconfig.base.json"),
+  );
+  await expect.poll(() => editorUi(first.page).appShown(), { timeout: 60_000 }).toEqual(shown);
+  await first.editor.close();
+
+  const again = await launchEditor({ project, pageQuery: "locale=en-US" });
+  onTestFinished(() => again.editor.close());
+  expect((await stat(file)).mtimeMs).toBe(written.mtimeMs);
+});
+
+test("a Project whose tsconfig cannot be written opens all the same, with one warning from its dev server", async () => {
+  const project = await outsideProject();
+  const file = join(project, ".icicle", "tsconfig.json");
+  // A directory stands where the file goes: no user, root included, can write over it.
+  await mkdir(file, { recursive: true });
+
+  // The Shell opens the Project later, so the output of its dev server can be read as it starts.
+  const { editor, page } = await launchEditor({ pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+  const output: string[] = [];
+  editor.process().stderr?.on("data", (chunk: Buffer) => output.push(chunk.toString()));
+  await page.evaluate((dir: string) => {
+    const shell = (window as unknown as { icicleShell: { openProject(dir?: string): unknown } })
+      .icicleShell;
+    shell.openProject(dir);
+  }, project);
+  await expect.poll(() => editorUi(page).appShown(), { timeout: 60_000 }).toEqual(shown);
+
+  const warnings = () =>
+    output
+      .join("")
+      .split("\n")
+      .filter((line) => line.includes(file));
+  await expect.poll(warnings).toEqual([expect.stringContaining("could not write")]);
+});
 
 test("the Editor serves the Project from a utility process of its own, and its Endpoint File goes when it closes", async () => {
   await rm(join(testProject, ".icicle"), { recursive: true, force: true });
@@ -46,7 +97,9 @@ test("a Project the Editor opens goes first among the recent Projects, kept in t
 
   const file = join(process.env.ICICLE_CONFIG_DIR ?? "", "editor", "recent.toml");
   await expect.poll(() => existsSync(file)).toBe(true);
-  expect(parse(await readFile(file, "utf8"))).toEqual({ projects: [testProject] });
+  const { projects } = parse(await readFile(file, "utf8")) as { projects: string[] };
+  expect(projects[0]).toBe(testProject);
+  expect(projects.filter((path) => path === testProject)).toHaveLength(1);
 });
 
 test("the start screen's empty directory, which is no Project, is not among the recent Projects", async () => {

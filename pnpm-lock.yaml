@@ -515,6 +515,10 @@ importers:
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
 
   packages/gpu:
+    dependencies:
+      '@webgpu/types':
+        specifier: 'catalog:'
+        version: 0.1.74
     devDependencies:
       vitest:
         specifier: 'catalog:'

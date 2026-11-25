@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -18,7 +18,7 @@ import {
   type ViteDevServer,
 } from "vite";
 import { editorPath, popoutPath } from "./editor-paths.ts";
-import { engineModule, engineRoot } from "./engine-resolve.ts";
+import { engineModule, engineRoot, engineTsconfig } from "./engine-resolve.ts";
 import { createProject } from "./new-project.ts";
 import { forgetProject, recentProjects, rememberProject } from "./recent-projects.ts";
 import { userConfigDir } from "./user-dir.ts";
@@ -312,11 +312,27 @@ export function projectDirState(dir: string): "project" | "old" | "none" {
 }
 
 /**
- * Gets the Project in `dir` ready for the Editor, which opens it next, with the user's own Editor
- * files in `userDir`: it goes first among the recent Projects the start screen lists. What cannot
- * be done is said, never felt: the Project opens all the same.
+ * Gets the Project at `dir` ready for its dev server, with the user's own Editor files in
+ * `userDir`: writes the tsconfig the Project's own `tsconfig.json` extends, which types its Game
+ * against this Editor's engine, unless the same text is there, and puts the Project first among
+ * the recent Projects. Nothing here keeps a Project from opening: what fails is warned of, once.
  */
 export async function prepareProject(dir: string, userDir: string): Promise<void> {
+  const file = join(dir, ".icicle", "tsconfig.json");
+  try {
+    const tsconfig = engineTsconfig();
+    // Only a missing file is taken for none: one there but unreadable is an error, not written over.
+    const current = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT") return undefined;
+      throw e;
+    });
+    if (current !== tsconfig) {
+      await mkdir(join(dir, ".icicle"), { recursive: true });
+      await writeFile(file, tsconfig);
+    }
+  } catch (e) {
+    console.warn(`The Editor could not write ${file}, so an IDE lacks the engine's types:`, e);
+  }
   await rememberProject(userDir, dir).catch((e: Error) => {
     console.warn(`${dir} is not among the recent Projects: ${e.message}`);
   });
