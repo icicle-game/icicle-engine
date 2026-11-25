@@ -445,7 +445,11 @@ const templateFile = (path: string) =>
  * Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names
  * another of the templates in `from`.
  */
-export async function newProject(args: string[], io: Io, from: string = templates): Promise<number> {
+export async function newProject(
+  args: string[],
+  io: Io,
+  from: string = templates,
+): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
