@@ -72,7 +72,7 @@ test.each([
   expect(gameFrame(size, dpr, settings)).toEqual({ render, css, percent });
 });
 
-test("fitGame sizes the canvas and, when its render size changes, the Play App's main Window, a moment after the settings change", async () => {
+test("fitGame sizes the canvas at once and after each change, and, when its render size changes, the Play App's main Window, a moment after the settings change", async () => {
   vi.useFakeTimers();
   const host = document.createElement("div");
   Object.defineProperties(host, {
@@ -97,7 +97,10 @@ test("fitGame sizes the canvas and, when its render size changes, the Play App's
     );
     return d;
   });
+  // The canvas is sized at once, with no scrollbar from its default size meanwhile.
+  expect([canvas.style.width, canvas.style.height, percent]).toEqual(["800px", "450px", 42]);
   flush();
+  expect(calls).toEqual([]);
   await vi.advanceTimersByTimeAsync(100);
   expect(calls).toEqual([{ window: "main", width: 1920, height: 1080 }]);
   expect([canvas.style.width, canvas.style.height, percent]).toEqual(["800px", "450px", 42]);

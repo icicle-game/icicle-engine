@@ -612,6 +612,39 @@ describe("the viewport", () => {
     expect(worldZ).toBeCloseTo(0, 4);
   });
 
+  test("with two Entities selected, the Gizmo sits midway between them, and dragging its x handle moves both as far; one undo takes both back", async () => {
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: {
+        "icicle.Transform": { translation: [-2, 0, 0] },
+        "icicle.Sprite": { color: [0.5, 0.5, 0.5, 1], size: [2, 2] },
+      },
+      sceneId: "left-tile",
+    });
+    onTestFinished(async () => {
+      await relayCall("/__icicle/rpc/edit", "world.despawn_entity", { entity: "left-tile" });
+    });
+    await ui.select("tile");
+    const view = await windowView();
+    await page.keyboard.down("Shift");
+    await page.mouse.click(...(await onPage(land(view, [-2, 0, 0]).pixel)));
+    await page.keyboard.up("Shift");
+    await expect.poll(() => ui.selectedTreeRow().count()).toBe(2);
+    const hash = await worldHash();
+    const [x, y] = land(view, [0, 0, 0]).pixel as [number, number];
+    await drag([x + 40, y], [x + 140, y]);
+
+    const across = async (entity: string) =>
+      ((await componentsOf(entity))["icicle.Transform"] as { translation: number[] }).translation;
+    await expect
+      .poll(async () => (await across("tile"))[0])
+      .toBeCloseTo(2 + hundredPixels(view), 1);
+    expect((await across("left-tile"))[0]).toBeCloseTo(-2 + hundredPixels(view), 1);
+    expect([(await across("tile"))[1], (await across("left-tile"))[1]]).toEqual([0, 0]);
+
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
   test("the Gizmo starts on Move; Q, Select, hides it, where a click still picks; W brings it back", async () => {
     /** The pixels of the x handle's color, red, in a screenshot. */
     const red = async () => {

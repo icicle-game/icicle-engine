@@ -18,12 +18,11 @@ import {
   type Rollup,
   type ViteDevServer,
 } from "vite";
+import { editorPath, popoutPath } from "./editor-paths.ts";
 import { engineModule, engineRoot } from "./engine-resolve.ts";
-import { popoutPath } from "./popout-window.ts";
 import { userConfigDir } from "./user-dir.ts";
 
 /** Where the dev server serves the Editor page. */
-export const editorPath = "/__icicle/editor/";
 /** Where the Editor page reads and writes the user's own Editor files, by name. */
 const userPath = `${editorPath}user/`;
 const userFileNames = new Set(["settings.toml", "keymap.toml", "layouts.toml"]);

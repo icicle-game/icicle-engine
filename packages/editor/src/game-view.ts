@@ -88,8 +88,8 @@ export function gameFrame(
 
 /**
  * Keeps the Play App's `main` Window and its `canvas` in `host` sized by `settings`: the canvas's
- * CSS size always, the Window's render size where it changes, 100 ms after the panel or the
- * settings last changed; `percent` hears the scale Fit comes to. Call it under a reactive owner:
+ * CSS size at once and always, the Window's render size where it changes, 100 ms after the panel
+ * or the settings last changed; `percent` hears the scale Fit comes to. Call it under a reactive owner:
  * what it watches stops with that owner.
  */
 export function fitGame(
@@ -104,7 +104,7 @@ export function fitGame(
   let sent: string | undefined;
   // The host's own window, which a panel moved out to a window of its own would change.
   const win = host.ownerDocument.defaultView as typeof globalThis;
-  const fit = () => {
+  const fit = (send = true) => {
     const frame = gameFrame(
       { width: host.clientWidth, height: host.clientHeight },
       win.devicePixelRatio,
@@ -113,6 +113,7 @@ export function fitGame(
     canvas.style.width = `${frame.css[0]}px`;
     canvas.style.height = `${frame.css[1]}px`;
     percent(frame.percent);
+    if (!send) return;
     const [width, height] = frame.render;
     if (width < 1 || height < 1 || sent === `${width}x${height}`) return;
     sent = `${width}x${height}`;
@@ -123,8 +124,10 @@ export function fitGame(
   };
   const later = () => {
     clearTimeout(fitting);
-    fitting = setTimeout(fit, 100);
+    fitting = setTimeout(() => fit(), 100);
   };
+  // The canvas's CSS size at once: its default size would show for the moment until then.
+  fit(false);
   const resizes = new win.ResizeObserver(later);
   resizes.observe(host);
   createEffect(settings, { effect: later, error: (e) => report(e as Error) });
