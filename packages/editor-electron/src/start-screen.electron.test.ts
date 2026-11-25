@@ -55,6 +55,25 @@ test("without a Project the window shows the start screen, served from an empty 
   expect(existsSync(join(startRoot, ".icicle", "endpoint.json"))).toBe(false);
 });
 
+test("when the start screen's dev server exits unasked, a new one shows the start screen and says so", async () => {
+  const { editor, page, base } = await launchEditor({ pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  const [pid = 0] = await serverPids(editor);
+  process.kill(pid, "SIGKILL");
+  await expect
+    .poll(() => page.url())
+    .toMatch(/\/__icicle\/editor\/\?start&error=server-exited&code=-?\d+&locale=en-US$/);
+  const code = Number(new URL(page.url()).searchParams.get("code"));
+  await expect
+    .poll(() => page.getByRole("alert").textContent())
+    .toBe(enUS.start.serverExited({ code }));
+  expect(new URL(page.url()).origin).not.toBe(base);
+  const pids = await serverPids(editor);
+  expect(pids).toHaveLength(1);
+  expect(pids).not.toContain(pid);
+});
+
 test("Open Project… picks a Project Manifest and opens its Project in the same window, closing the start screen's server", async () => {
   await rm(join(testProject, ".icicle"), { recursive: true, force: true });
   onTestFinished(() => rm(join(testProject, ".icicle"), { recursive: true, force: true }));
