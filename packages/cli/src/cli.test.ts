@@ -4,11 +4,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseToml, projectText } from "@icicle-engine/core";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
-import { main } from "./cli.ts";
+import { main, newProject } from "./cli.ts";
 
 const game = fileURLToPath(new URL("./test/game-counter.ts", import.meta.url));
 
@@ -907,6 +907,45 @@ test("new names the templates near an unknown one", async () => {
     { kind: "icicle.invalid_input", message: 'Unknown template "3D"; use 3d or 2d.' },
   ]);
   await expect(stat(join(dir, "a"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("new names the templates when none is near an unknown one, in name order", async () => {
+  const { code, stdout } = await icicle("new", join(dir, "a"), "--template", "zzzzzzzzzz");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors).toMatchObject([
+    { kind: "icicle.invalid_input", message: 'Unknown template "zzzzzzzzzz"; use 2d or 3d.' },
+  ]);
+});
+
+test("new makes the new Project directory's missing parents", async () => {
+  const target = join(dir, "deep", "er", "a");
+  const { code } = await icicle("new", target);
+  expect(code).toBe(0);
+  expect(Object.keys(await tree(target))).toContain("project.iproject");
+});
+
+test("new leaves behind what the Editor or a release build left in a template", async () => {
+  const from = join(dir, "templates");
+  const left = [".icicle/tsconfig.json", "dist/project.iproject", "node_modules/p/index.js"];
+  for (const file of left) {
+    await mkdir(dirname(join(from, "t", file)), { recursive: true });
+    await writeFile(join(from, "t", file), "left");
+  }
+  await writeFile(join(from, "t", "project.iproject"), "format");
+  const io = { stdout: { write: () => true }, stderr: { write: () => true } };
+  expect(await newProject([join(dir, "a"), "--template", "t"], io, from)).toBe(0);
+  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.iproject"]);
+});
+
+test("an unknown command's hint names every command, new included", async () => {
+  const { code, stdout } = await icicle("wat");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors).toMatchObject([
+    {
+      kind: "icicle.invalid_input",
+      message: 'Unknown command "wat"; use run, serve, rpc, schema, diff, migrate, bake or new.',
+    },
+  ]);
 });
 
 test("bake writes the Project's Baked Data and Asset Manifest under --out and says how many Assets it baked", async () => {
