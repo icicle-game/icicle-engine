@@ -214,9 +214,9 @@ test("the tabs are one Tab stop, the selected one; the arrows, Home and End sele
   tabs()[1]?.focus();
   expect(press("ArrowRight")).toEqual(["gpu", "GPU Passes"]);
   expect(tabs().map((t) => t.tabIndex)).toEqual([-1, -1, 0]);
-  expect(press("ArrowRight")).toEqual(["timeline", "Timeline"]);
+  expect(press("ArrowRight")).toEqual(["timeline", "Threads"]);
   expect(press("ArrowLeft")).toEqual(["gpu", "GPU Passes"]);
-  expect(press("Home")).toEqual(["timeline", "Timeline"]);
+  expect(press("Home")).toEqual(["timeline", "Threads"]);
   expect(press("End")).toEqual(["gpu", "GPU Passes"]);
 });
 
