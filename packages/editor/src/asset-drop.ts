@@ -1,6 +1,7 @@
 import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { Session } from "./app-sessions.ts";
 import type { AssetFile } from "./asset-browser.ts";
+import { assetRef, baseName, fileOf, nameOf, refPath } from "./asset-path.ts";
 import type { DroppedAsset } from "./drag.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor } from "./field-editor.ts";
@@ -23,18 +24,18 @@ const spawnOnly = new Set(["icicle.scene", "icicle.mesh"]);
  * name less its extension.
  */
 export function droppedAsset(kind: string, path: string): DroppedAsset {
-  const [file = "", name] = path.split("#");
-  const base = file.slice(file.lastIndexOf("/") + 1);
+  const name = nameOf(path);
+  const base = baseName(fileOf(path));
   const raw =
     name === "scene"
       ? base.split(".")[0]
       : name !== undefined
-        ? name.slice(name.lastIndexOf("/") + 1)
+        ? baseName(name)
         : base.includes(".")
           ? base.slice(0, base.lastIndexOf("."))
           : base;
   const safe = (raw ?? "").replace(/[^A-Za-z0-9_.:-]+/g, "_");
-  return { ref: `${kind}:${path}`, kind, name: safe || (spawned[kind]?.name ?? "Entity") };
+  return { ref: assetRef(kind, path), kind, name: safe || (spawned[kind]?.name ?? "Entity") };
 }
 
 /** What dropping the source file drops: the file where it is an Asset itself, else its model's Scene, else its image. */
@@ -115,7 +116,7 @@ export function assetDropOps(
   if (!spawn) return undefined;
   if (!(spawn.component in ctx.schemas))
     throw new Error(m().assets.dropMissingComponent({ component: spawn.component }));
-  const path = asset.ref.slice(asset.kind.length + 1);
+  const path = refPath(asset.ref);
   // shortcut: the Scene's Project path ends in its Asset Path, unknown asset root and all; pass the root if a Scene outside it ever opens.
   if (asset.kind === "icicle.scene" && (ctx.scene === path || ctx.scene?.endsWith(`/${path}`)))
     throw new Error(m().assets.dropSelf);

@@ -2,6 +2,7 @@ import { IcicleError } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
+import { nameOf, refPath } from "./asset-path.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { fmt, m } from "./i18n/i18n.ts";
 import { CommandButton, type CommandUi } from "./menu.tsx";
@@ -194,7 +195,7 @@ function Following(props: {
   );
 }
 
-const clipName = (ref: string) => ref.slice(ref.indexOf("#") + 1);
+const clipName = (ref: string) => nameOf(refPath(ref)) ?? "";
 
 function Transport(props: { ui: CommandUi }): JSX.Element {
   const playing = () => props.ui.commands.get("timeline.playPause").checked?.() ?? false;

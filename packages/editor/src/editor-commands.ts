@@ -2,6 +2,7 @@ import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { type AssetTarget, type AssetView, assetView, namesIn } from "./asset-browser.ts";
 import { assetMutation, droppedAsset, fileAsset } from "./asset-drop.ts";
+import { baseName, parentOf } from "./asset-path.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
 import type { DroppedAsset } from "./drag.ts";
 import { type Preset, presets } from "./editor-camera.ts";
@@ -717,8 +718,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const named = (t: AssetTarget | undefined) =>
     t?.kind === "file" || t?.kind === "folder" ? t : undefined;
   /** Where a paste on the row puts what was cut: a file's folder, else the folder itself. */
-  const pasteInto = (t: AssetTarget) =>
-    t.kind === "file" ? t.path.slice(0, Math.max(t.path.lastIndexOf("/"), 0)) : t.path;
+  const pasteInto = (t: AssetTarget) => (t.kind === "file" ? parentOf(t.path) : t.path);
   /** Where a paste on the row the commands act on moves what was cut; none where it cannot. */
   const pasteTo = (): string | undefined => {
     const s = apps.session();
@@ -726,9 +726,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     const t = assetTarget();
     if (!cut || !t || t.kind === "asset") return undefined;
     const into = pasteInto(t);
-    const from = cut.path.slice(0, Math.max(cut.path.lastIndexOf("/"), 0));
+    const from = parentOf(cut.path);
     if (into === from || into === cut.path || into.startsWith(`${cut.path}/`)) return undefined;
-    const name = cut.path.slice(cut.path.lastIndexOf("/") + 1);
+    const name = baseName(cut.path);
     return into === "" ? name : `${into}/${name}`;
   };
   // A move in one App would leave the other App's running references behind.

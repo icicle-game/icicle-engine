@@ -6,6 +6,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@icicle-engine/core/protocol-client";
+import { assetRef, baseName, fileOf, nameOf, parentOf, splitExt } from "./asset-path.ts";
 import { morePatch } from "./field-editor.ts";
 import { keptWith, type State, state } from "./state.ts";
 
@@ -437,7 +438,7 @@ export function assetBrowser(
     const { assets } = await client.call("asset.file", { path });
     const first = assets.find((a) => drawable.has(a.kind));
     if (!first) return;
-    const ref = `${first.kind}:${first.path}`;
+    const ref = assetRef(first.kind, first.path);
     shown.set(ref, path);
     if (first.state === undefined || first.state === "released") owned.set(path, ref);
     show(path, await draw(path, ref));
@@ -601,11 +602,11 @@ export function assetBrowser(
           e.event === "loaded" || e.event === "reloaded" ? ("ready" as const) : e.event,
         ]),
       );
-      if (!selectedFile.assets.some((a) => states.has(`${a.kind}:${a.path}`))) return;
+      if (!selectedFile.assets.some((a) => states.has(assetRef(a.kind, a.path)))) return;
       file.set({
         ...selectedFile,
         assets: selectedFile.assets.map((a) => {
-          const state = states.get(`${a.kind}:${a.path}`);
+          const state = states.get(assetRef(a.kind, a.path));
           return state === undefined ? a : { ...a, state };
         }),
       });
@@ -613,10 +614,8 @@ export function assetBrowser(
     create,
     async duplicate(path) {
       const { json } = await client.call("asset.read", { path });
-      const slash = path.lastIndexOf("/");
-      const dot = path.lastIndexOf(".");
-      const [stem, ext] = dot > slash ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
-      return create(path.slice(0, Math.max(slash, 0)), stem.slice(slash + 1), ext, json, 2);
+      const [stem, ext] = splitExt(baseName(path));
+      return create(parentOf(path), stem, ext, json, 2);
     },
     async move(from, to) {
       const result = await client.call("asset.move", { from, to });
@@ -634,25 +633,19 @@ export function assetBrowser(
       return result;
     },
     async extract(kind, path) {
-      const hash = path.indexOf("#");
-      const [file, name] = [path.slice(0, hash), path.slice(hash + 1)];
-      const slash = file.lastIndexOf("/");
-      const base = file.slice(slash + 1);
-      const stem = name.includes("/")
-        ? name.slice(name.lastIndexOf("/") + 1)
-        : base.slice(0, base.lastIndexOf(".") > 0 ? base.lastIndexOf(".") : base.length);
+      const file = fileOf(path);
+      const name = nameOf(path) ?? "";
+      const stem = name.includes("/") ? baseName(name) : splitExt(baseName(file))[0];
       const ext = kinds.find((k) => k.id === kind)?.extensions[0] ?? "";
-      const ref = `${kind}:${path}`;
-      return writeNew(file.slice(0, Math.max(slash, 0)), stem, ext, (to) =>
-        client.call("asset.extract", { ref, to }),
-      );
+      const ref = assetRef(kind, path);
+      return writeNew(parentOf(file), stem, ext, (to) => client.call("asset.extract", { ref, to }));
     },
     async reimport(path) {
       const { assets } = await client.call("asset.file", { path });
       const requested = assets.filter((a) => a.state !== undefined && a.state !== "released");
       await Promise.all(
         requested.map(async (a) => {
-          const ref = `${a.kind}:${a.path}`;
+          const ref = assetRef(a.kind, a.path);
           const { generation } = await client.call("asset.reload", { ref });
           await applies(ref, generation);
         }),
