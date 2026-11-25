@@ -19,6 +19,7 @@ export const dock = {
   layoutBuiltIn: "Built-in",
   layoutApplyPlaceholder: "Pick a layout to apply",
   layoutSavePlaceholder: "Name this layout",
+  layoutNameTooLong: "A layout name can be 64 characters long at most.",
   layoutSaveNew: (p: { name: string }): string => `Save as “${p.name}”`,
   layoutReplace: (p: { name: string }): string => `Replace “${p.name}”`,
   layoutDeletePlaceholder: "Pick a layout to delete",

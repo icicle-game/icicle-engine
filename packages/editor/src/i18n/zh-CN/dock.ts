@@ -19,6 +19,7 @@ export const dock: Messages["dock"] = {
   presetAnimation: "动画",
   layoutBuiltIn: "内置",
   layoutApplyPlaceholder: "选择要应用的布局",
+  layoutNameTooLong: "布局名最多 64 个字符。",
   layoutSavePlaceholder: "为这个布局命名",
   layoutSaveNew: (p) => `另存为“${p.name}”`,
   layoutReplace: (p) => `替换“${p.name}”`,

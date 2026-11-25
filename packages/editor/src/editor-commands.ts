@@ -1094,7 +1094,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
           placeholder: m().dock.layoutSavePlaceholder,
           items: (query) => {
             const name = layoutName(query);
-            if (name === undefined) return [];
+            if (name === undefined) {
+              const tooLong = query.trim() !== "";
+              return tooLong
+                ? [{ id: "long", label: m().dock.layoutNameTooLong, disabled: true }]
+                : [];
+            }
             const title = layouts.names().includes(name)
               ? m().dock.layoutReplace
               : m().dock.layoutSaveNew;
