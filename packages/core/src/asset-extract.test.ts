@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { type AssetKind, AssetKindKind, AssetSourceKind, memoryAssetSource } from "./asset.ts";
+import {
+  type AssetKind,
+  AssetKindKind,
+  type AssetSource,
+  AssetSourceKind,
+  memoryAssetSource,
+} from "./asset.ts";
 import { type Importer, ImporterKind } from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin, type HostFiles } from "./plugin.ts";
@@ -77,8 +83,10 @@ whole = "game.mesh:models/hero.glb#mesh/Body"
 `,
 };
 
-async function connect(assets: Record<string, string> = heroFiles) {
-  const files = memoryAssetSource("game.files", assets);
+async function connect(
+  assets: Record<string, string> = heroFiles,
+  files: AssetSource = memoryAssetSource("game.files", assets),
+) {
   const host = memoryFiles({ "project.iproject": project });
   const game = definePlugin({
     name: "game",
@@ -183,5 +191,38 @@ test("asset.extract rejects a ref that is no imported Asset with an authored for
       path,
     });
   }
+  expect(await snapshot()).toEqual(before);
+});
+
+test("asset.extract that fails part way lists the files it wrote", async () => {
+  const files = memoryAssetSource("game.files", heroFiles);
+  const write = files.write?.bind(files) as NonNullable<AssetSource["write"]>;
+  const { fail } = await connect(heroFiles, {
+    ...files,
+    write: (path, bytes) =>
+      path === "materials/look.imaterial"
+        ? Promise.reject(new Error("disk full"))
+        : write(path, bytes),
+  });
+  expect(
+    await fail({ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.imaterial" }),
+  ).toMatchObject({
+    kind: "icicle.bad_state",
+    message: expect.stringMatching(/part way: disk full/),
+    details: { done: [{ write: "skin.imaterial" }, { write: "project.iproject" }] },
+  });
+});
+
+test("asset.extract fails, writing nothing, when it cannot tell whether `to` exists", async () => {
+  const files = memoryAssetSource("game.files", heroFiles);
+  const read = files.read.bind(files);
+  const { fail, snapshot } = await connect(heroFiles, {
+    ...files,
+    read: (path) => (path === "skin.imaterial" ? Promise.reject(new Error("EACCES")) : read(path)),
+  });
+  const before = await snapshot();
+  expect(
+    await fail({ ref: "game.mat:models/hero.glb#material/Skin", to: "skin.imaterial" }),
+  ).toMatchObject({ message: expect.stringMatching(/EACCES/) });
   expect(await snapshot()).toEqual(before);
 });

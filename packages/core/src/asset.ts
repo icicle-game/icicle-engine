@@ -924,7 +924,8 @@ export function createAssets(
       if (!source?.move || mount(to) !== source) {
         throw new RangeError(`No Asset Source can move "${from}" to "${to}".`);
       }
-      const moving = await read(from).then(fingerprint, () => ABSENT);
+      // Unread, what lands at `to` is unknown: no fingerprint matches it, so its echo reloads.
+      const moving = await read(from).then(fingerprint, () => "unread");
       await owning(
         [
           [from, ABSENT],

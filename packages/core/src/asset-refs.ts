@@ -127,7 +127,8 @@ const decoder = new TextDecoder();
 /**
  * The files references live in, under `prefix` if given: the Project Manifest (only without a
  * prefix), then by Asset Path every authored Asset file and Import Settings file. Files that do
- * not exist or do not parse are left out: they hold no reference one could find.
+ * not exist are left out; one that does not parse holds no reference one could find, and
+ * rewriting it throws. Rejects when a file cannot be read.
  */
 export async function refHolders(
   store: AssetStore,
@@ -135,12 +136,20 @@ export async function refHolders(
   prefix = "",
 ): Promise<RefHolder[]> {
   const holder = async (file: string, read: () => Promise<Uint8Array>, project?: true) => {
+    let text: string;
     try {
-      const text = decoder.decode(await read());
-      return { file, ...(project && { project }), text, refs: documentRefs(text) };
-    } catch {
-      return undefined;
+      text = decoder.decode(await read());
+    } catch (e) {
+      if ((e as Error | undefined)?.name === "NotFoundError") return undefined;
+      throw e;
     }
+    let refs: string[] = [];
+    try {
+      refs = documentRefs(text);
+    } catch {
+      // It does not parse: it keeps no references, and rewriting it throws.
+    }
+    return { file, ...(project && { project }), text, refs };
   };
   const paths = (await store.list(prefix)).filter(
     (p) => p.endsWith(importSettingsSuffix) || store.authoredKind(p) !== undefined,
