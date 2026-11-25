@@ -9,6 +9,7 @@ import {
   IcicleError,
   noProjectManifestHint,
   type ProjectManifest,
+  parseAssetManifest,
   parseDocument,
   projectManifestFile,
   projectManifestOf,
@@ -253,10 +254,21 @@ export async function openProject(options: ProjectOptions = {}): Promise<Project
     });
   }
   const manifest = projectManifestOf(await response.text());
-  const baked = await fetchFile(new URL("baked/manifest.json", root), "baked/manifest.json").then(
-    (bytes) => (JSON.parse(new TextDecoder().decode(bytes)) as AssetManifest).assets,
-    () => undefined,
-  );
+  const bakedUrl = new URL("baked/manifest.json", root);
+  const bytes = await fetchFile(bakedUrl, "baked/manifest.json").catch((e: Error) => {
+    if (e.name === "NotFoundError") return undefined;
+    throw e;
+  });
+  let baked: AssetManifest["assets"] | undefined;
+  try {
+    baked = bytes && parseAssetManifest(new TextDecoder().decode(bytes));
+  } catch (e) {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the Asset Manifest at ${bakedUrl}: ${(e as Error).message}`,
+      { hint: "Run icicle bake again to write it anew." },
+    );
+  }
   project = { root, manifest, options, baked };
   announce();
   return manifest;

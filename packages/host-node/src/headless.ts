@@ -23,6 +23,7 @@ import {
   noProjectManifestHint,
   type PluginRef,
   type ProjectManifest,
+  parseAssetManifest,
   parseAssetRef,
   parseDocument,
   projectManifestFile,
@@ -241,6 +242,24 @@ export async function openProject(
   return { root: resolve(dir), manifest: projectManifestOf(text) };
 }
 
+/** The Asset Manifest at `file`, or undefined when there is none: the Project is not baked. */
+async function readAssetManifest(file: string): Promise<AssetManifest["assets"] | undefined> {
+  const text = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return undefined;
+    throw e;
+  });
+  if (text === undefined) return undefined;
+  try {
+    return parseAssetManifest(text);
+  } catch (e) {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the Asset Manifest "${file}": ${(e as Error).message}`,
+      { hint: "Run icicle bake again to write it anew." },
+    );
+  }
+}
+
 /**
  * `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start
  * Scene. A Project with `baked/manifest.json`, as `icicle bake` writes it, has `baked/` for its
@@ -253,10 +272,7 @@ export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> 
   const bakedDir = join(root, "baked");
   const baked =
     inputs.assets === undefined
-      ? await readFile(join(bakedDir, "manifest.json"), "utf8").then(
-          (text) => (JSON.parse(text) as AssetManifest).assets,
-          () => undefined,
-        )
+      ? await readAssetManifest(join(bakedDir, "manifest.json"))
       : undefined;
   const start = startScenePath(manifest);
   const asset = manifest.startScene && parseAssetRef(manifest.startScene).path;

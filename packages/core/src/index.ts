@@ -39,6 +39,7 @@ export {
   longestClaim,
   memoryAssetSource,
   NotFoundError,
+  parseAssetManifest,
   parseAssetRef,
 } from "./asset.ts";
 export {

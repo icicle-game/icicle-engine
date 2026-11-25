@@ -282,6 +282,15 @@ export interface AssetManifest {
   readonly assets: Readonly<Record<string, string>>;
 }
 
+/** The files of an Asset Manifest's text by Asset Path; throws when it is not an "icicle.assetManifest@1". */
+export function parseAssetManifest(text: string): AssetManifest["assets"] {
+  const json = JSON.parse(text) as AssetManifest | null;
+  if (json?.format !== "icicle.assetManifest@1" || typeof json.assets !== "object") {
+    throw new Error('The Asset Manifest is not "icicle.assetManifest@1".');
+  }
+  return json.assets;
+}
+
 /**
  * A baked Asset Source mounted at the root, serving what `icicle bake` wrote: `read` reads a file
  * of that output by its name, `manifest.json` first.
@@ -292,12 +301,9 @@ export function bakedAssetSource(
 ): AssetSource {
   let manifest: Promise<AssetManifest["assets"]> | undefined;
   const assets = () =>
-    (manifest ??= read("manifest.json").then((bytes) => {
-      const json = JSON.parse(new TextDecoder().decode(bytes)) as AssetManifest;
-      if (json?.format !== "icicle.assetManifest@1")
-        throw new Error('The Asset Manifest is not "icicle.assetManifest@1".');
-      return json.assets;
-    }));
+    (manifest ??= read("manifest.json").then((bytes) =>
+      parseAssetManifest(new TextDecoder().decode(bytes)),
+    ));
   return {
     id,
     prefix: "",
