@@ -2,6 +2,7 @@ import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client"
 import type { JSX } from "@solidjs/web";
 import { type Accessor, createMemo, createUniqueId, For, Show } from "solid-js";
 import { assetPathType } from "./asset-browser.ts";
+import { assetRef } from "./asset-path.ts";
 import { dragNumber } from "./drag-number.ts";
 import { entityName, type TreeEntity } from "./entity-tree.ts";
 import { blank, type FieldEditor, MIXED, type Shown } from "./field-editor.ts";
@@ -194,7 +195,7 @@ export function Field(props: {
               const path = event.dataTransfer?.getData(assetPathType);
               if (!path) return;
               event.preventDefault();
-              props.commit(`${editor.assetKind}:${path}`);
+              props.commit(assetRef(editor.assetKind, path));
             }}
           />
         </Keyed>

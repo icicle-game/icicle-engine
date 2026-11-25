@@ -1128,13 +1128,16 @@ async function picked(
   return { spec, shown, pick };
 }
 
-test("Save Layout As saves the Dock's Layout under the name typed, trimmed, or replaces the one of that name; an empty or too long name can't be saved", async () => {
+test("Save Layout As saves the Dock's Layout under the name typed, trimmed, or replaces the one of that name; an empty name can't be saved, nor a too long one, which says why", async () => {
   const { commands, ctx, layouts } = await setUp();
   Object.assign(ctx.dock, { layout: () => 'version = 2\npanels = ["viewport"]\n' });
   const save = await picked(ctx, commands, "layout.save");
   expect(save.spec.placeholder).toBe("Name this layout");
   expect(save.shown("")).toEqual([]);
-  expect(save.shown("a".repeat(65))).toEqual([]);
+  expect(save.shown("a".repeat(65))).toEqual([
+    ["A layout name can be 64 characters long at most.", undefined],
+  ]);
+  expect(save.spec.items("a".repeat(65))[0]?.disabled).toBe(true);
   expect(save.shown(" 动画 ")).toEqual([["Save as “动画”", undefined]]);
   save.pick(" 动画 ", "Save as “动画”");
   await vi.waitFor(() =>
@@ -1153,6 +1156,8 @@ test("Apply Layout lists the built-in presets, so marked, then the user's Layout
   expect(apply.spec.placeholder).toBe("Pick a layout to apply");
   expect(apply.shown("")).toEqual([
     ["Default", "Built-in"],
+    ["Profiling", "Built-in"],
+    ["Animation", "Built-in"],
     ["动画", undefined],
     ["Old", undefined],
   ]);

@@ -32,8 +32,8 @@ app.setPath("userData", join(configDir, "electron"));
 // The start screen's dev server serves this empty directory.
 const startRoot = join(configDir, "start");
 const serverProcess = fileURLToPath(new URL("./server-process.ts", import.meta.url));
-// For tests: added to the page's query, such as `record&locale=en-US`.
-const pageQuery = process.env.ICICLE_EDITOR_PAGE_QUERY ?? "";
+// `--page-query=<query>`, such as `record&locale=en-US`, is added to the page's query.
+const pageQuery = app.commandLine.getSwitchValue("page-query");
 
 // Chromium keeps only the last --enable-features, so ours joins any given on the command line.
 // WebGPU on Linux needs Vulkan.

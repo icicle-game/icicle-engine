@@ -1,7 +1,5 @@
 /** The Dock's popout windows as the Electron main process sees them; no Electron here, for tests. */
-
-/** Where the Dock's popped-out panel groups open their windows, on the Editor page's dev server. */
-export const popoutPath = "/__icicle/editor/popout.html";
+import { popoutPath } from "./editor-paths.ts";
 
 /** A rectangle in screen coordinates, as Electron gives a window's bounds or a display's work area. */
 export interface Rect {

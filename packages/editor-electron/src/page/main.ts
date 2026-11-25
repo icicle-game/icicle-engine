@@ -21,7 +21,8 @@ const url = new URL(location.href);
 // With `record`, `icicleEditorCalls` holds every call the Editor makes, for an agent to replay.
 const calls: LoggedCall[] | undefined = url.searchParams.has("record") ? [] : undefined;
 Object.assign(window, { icicleEditorCalls: calls });
-const userFile = (name: string) => new URL(`/__icicle/editor/user/${name}`, location.origin);
+// Next to the page, whatever its query.
+const userFile = (name: string) => new URL(`user/${name}`, location.href);
 // The dev server keeps them in the user's config directory.
 const userFileStore: UserFileStore = {
   async load(name) {
@@ -96,7 +97,7 @@ if (url.searchParams.has("start")) {
     userFiles: userFileStore,
     language,
     // The dev server's page for it, the only window the Electron main process lets the page open.
-    popoutUrl: "/__icicle/editor/popout.html",
+    popoutUrl: new URL("popout.html", location.href).pathname,
     pickScene: shell?.pickScene,
     toggleDevTools: shell?.toggleDevTools,
     setTheme: shell?.setTheme,

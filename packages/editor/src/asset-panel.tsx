@@ -31,6 +31,7 @@ import {
   namesIn,
 } from "./asset-browser.ts";
 import { droppedAsset, fileAsset } from "./asset-drop.ts";
+import { assetRef, baseName, nameOf, parentOf, splitExt } from "./asset-path.ts";
 import { PanelWindow } from "./dock.tsx";
 import { type Dragged, dragged } from "./drag.ts";
 import {
@@ -141,10 +142,6 @@ const filesIn = (folder: Folder): string[] => [
   ...folder.files,
 ];
 
-const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-/** The folder holding the file or folder at `path`, "" for the root. */
-const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
-
 /** The icon of a file with no Thumbnail, by what claims it. */
 function FileKindIcon(props: { browser: AssetBrowser; path: string }): JSX.Element {
   const claim = props.browser.claim(props.path);
@@ -173,7 +170,7 @@ function RenameBox(props: {
   commit: (name: string) => Promise<string | undefined>;
   cancel: () => void;
 }): JSX.Element {
-  const name = fileName(props.target.path);
+  const name = baseName(props.target.path);
   const [error, setError] = createSignal<string>();
   const errorId = createUniqueId();
   let input!: HTMLInputElement;
@@ -182,8 +179,8 @@ function RenameBox(props: {
   onSettled(() => {
     input.focus();
     // The name without its extension, ready to type over.
-    const dot = name.lastIndexOf(".");
-    input.setSelectionRange(0, props.target.kind === "file" && dot > 0 ? dot : name.length);
+    const stem = props.target.kind === "file" ? splitExt(name)[0] : name;
+    input.setSelectionRange(0, stem.length);
   });
   const commit = async () => {
     if (done || busy) return;
@@ -275,8 +272,8 @@ function DeleteBanner(props: {
       >
         <p>
           {d().kind === "folder"
-            ? m().assets.deleteFolder({ name: fileName(d().path), count: files() })
-            : m().assets.deleteFile({ name: fileName(d().path) })}
+            ? m().assets.deleteFolder({ name: baseName(d().path), count: files() })
+            : m().assets.deleteFile({ name: baseName(d().path) })}
         </p>
         <Show when={d().broken.length > 0}>
           <p>{m().assets.deleteBreaks({ count: d().broken.length })}</p>
@@ -430,7 +427,7 @@ export function AssetsPanel(props: {
   const rename = async (target: AssetTarget, typed: string): Promise<string | undefined> => {
     const name = typed.trim();
     const at = parentOf(target.path);
-    if (name === fileName(target.path)) return void endRename(target);
+    if (name === baseName(target.path)) return void endRename(target);
     const problem = nameProblem(name, namesIn([...browser.paths(), ...view.folders.get()], at));
     if (problem === "empty") return m().assets.nameEmpty;
     if (problem === "invalid") return m().assets.nameInvalid({ chars: forbiddenChars });
@@ -467,7 +464,7 @@ export function AssetsPanel(props: {
     )
       return;
     if (d.kind === "folder" && (folder === d.path || folder.startsWith(`${d.path}/`))) return;
-    return folder === "" ? fileName(d.path) : `${folder}/${fileName(d.path)}`;
+    return folder === "" ? baseName(d.path) : `${folder}/${baseName(d.path)}`;
   };
   /** What a folder row, `tile`, or a segment of the path does with a drag over it. */
   const dropTarget = (folder: () => string, tile = false) => ({
@@ -645,7 +642,7 @@ export function AssetsPanel(props: {
           );
         }}
       </For>
-      <For each={f().files}>{(path) => <FileRow path={path} label={fileName(path)} />}</For>
+      <For each={f().files}>{(path) => <FileRow path={path} label={baseName(path)} />}</For>
     </ul>
   );
 
@@ -868,7 +865,7 @@ function Details(props: {
   const edit = () => (material() ? props.materials?.edit() : undefined);
   return (
     <>
-      <h3 translate="no">{fileName(props.path)}</h3>
+      <h3 translate="no">{baseName(props.path)}</h3>
       <p translate="no">{props.path}</p>
       <Show when={edit()} keyed fallback={<Import {...props} />}>
         {(session) => (
@@ -932,7 +929,7 @@ function Import(props: {
       </Show>
       <Show when={(browser.file()?.assets.length ?? 0) > 0}>
         <ul data-assets aria-label={m().assets.fileAssetsLabel}>
-          <For each={browser.file()?.assets} keyed={({ kind, path }) => `${kind}:${path}`}>
+          <For each={browser.file()?.assets} keyed={({ kind, path }) => assetRef(kind, path)}>
             {(asset) => (
               <li data-asset={asset().path}>
                 <button
@@ -956,9 +953,7 @@ function Import(props: {
                   }}
                   onDragEnd={() => dragged.set(undefined)}
                 >
-                  {asset().path.includes("#")
-                    ? asset().path.slice(asset().path.indexOf("#"))
-                    : asset().path}
+                  {nameOf(asset().path) === undefined ? asset().path : `#${nameOf(asset().path)}`}
                 </button>
                 <code translate="no">{asset().kind}</code>
                 <span data-state translate="no">
@@ -992,8 +987,8 @@ function Import(props: {
           /** The names after `#<kind>/` of the file's Assets of the kind, as `material/Skin` remaps by `Skin`. */
           const names = (kind: string) =>
             (browser.file()?.assets ?? []).flatMap(({ kind: k, path }) => {
-              const sub = path.slice(path.indexOf("#") + 1);
-              return k === kind && path.includes("#") ? [sub.slice(sub.indexOf("/") + 1)] : [];
+              const sub = nameOf(path);
+              return k === kind && sub !== undefined ? [sub.slice(sub.indexOf("/") + 1)] : [];
             });
           return (
             <fieldset data-settings>

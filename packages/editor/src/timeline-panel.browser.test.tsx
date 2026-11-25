@@ -5,6 +5,7 @@ import type { Session } from "./app-sessions.ts";
 import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { state } from "./state.ts";
+import { themeCss } from "./theme/tokens.ts";
 import { type Timeline, type TimelineKeys, timelineSettings } from "./timeline.ts";
 import { rowY, TimelinePanel, timeX } from "./timeline-panel.tsx";
 import "./theme/theme.css";
@@ -88,6 +89,34 @@ test("each row has a diamond at each of its key times and nothing between them; 
   }
   const spine = screen.getByText("Spine");
   expect([spine.title, spine.getAttribute("translate")]).toEqual(["Rig/Hips/Spine", "no"]);
+});
+
+test("the dopesheet draws again in the theme's colors as the theme changes", async () => {
+  const root = document.documentElement;
+  const tokens = document.head.appendChild(document.createElement("style"));
+  tokens.textContent = themeCss();
+  root.setAttribute("data-theme", "dark");
+  try {
+    const { canvas } = show({ summary: [1], targets: [] });
+    const x = Math.round(timeX(1, DURATION, canvas.clientWidth));
+    const color = () => {
+      const scale = canvas.width / canvas.clientWidth;
+      const at = [x * scale, rowY(0, 0) * scale] as const;
+      return [...(canvas.getContext("2d")?.getImageData(...at, 1, 1).data ?? [])].join();
+    };
+    await expect.poll(() => color()).not.toBe("0,0,0,0");
+    // Past the first frames, which draw for their own reasons.
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await frame();
+    await frame();
+    const dark = color();
+    root.setAttribute("data-theme", "light");
+    await expect.poll(() => color()).not.toBe(dark);
+    expect(color()).not.toBe("0,0,0,0");
+  } finally {
+    root.removeAttribute("data-theme");
+    tokens.remove();
+  }
 });
 
 test("200 rows scroll by their names or over the canvas, and the canvas draws the rows scrolled to", async () => {

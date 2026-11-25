@@ -34,10 +34,14 @@ export async function launchEditor(
   const editor = await _electron.launch({
     ...(executable && { executablePath: executable }),
     ...(colorScheme !== undefined && { colorScheme }),
-    args: [...args, ...(executable ? [] : [main]), ...(project ? [project] : [])],
+    args: [
+      ...args,
+      ...(pageQuery ? [`--page-query=${pageQuery}`] : []),
+      ...(executable ? [] : [main]),
+      ...(project ? [project] : []),
+    ],
     env: {
       ...process.env,
-      ...(pageQuery && { ICICLE_EDITOR_PAGE_QUERY: pageQuery }),
       ...(configDir && { ICICLE_CONFIG_DIR: configDir }),
     },
   });

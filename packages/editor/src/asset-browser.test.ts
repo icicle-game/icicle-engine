@@ -487,6 +487,25 @@ test("a closed browser makes no more calls, and closing resolves once the calls 
   expect(sent.slice(before)).toEqual([]);
 });
 
+test("closing stops a drawing waiting for its load to take effect, so what waits behind it settles", {
+  timeout: 5000,
+}, async () => {
+  const { browser, sent, hold } = await browse(
+    { "b.txt": "cd" },
+    [],
+    [Thumbnails, TextThumbnailer],
+    false,
+  );
+  const release = hold("asset.info");
+  void browser.view("b.txt", true);
+  await expect.poll(() => sent).toContain("asset.info");
+  const closing = browser.close();
+  release();
+  await closing;
+  // No Step runs, so b.txt's load never takes effect.
+  await browser.view("b.txt", false);
+});
+
 test("only the files in view request their Assets and show Thumbnails", async () => {
   const files = Object.fromEntries(
     Array.from({ length: 20 }, (_, i) => [`t${String(i).padStart(2, "0")}.txt`, `t${i}`]),
