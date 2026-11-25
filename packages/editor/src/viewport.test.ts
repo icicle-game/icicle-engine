@@ -127,7 +127,7 @@ test("an Asset placed on a Viewport whose Window got its View since the last loo
       inspect: {
         selected: () => undefined,
         selection: () => [],
-        components: () => ({}),
+        values: () => new Map(),
         select: async () => {},
       },
       undo: {
