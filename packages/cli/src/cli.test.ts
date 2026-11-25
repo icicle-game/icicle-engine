@@ -1,10 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseToml, projectText } from "@icicle-engine/core";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
@@ -850,6 +850,63 @@ test("migrate of a directory with no Project Manifest exits 1", async () => {
   const { code, stderr } = await icicle("migrate", dir);
   expect(code).toBe(1);
   expect(stderr).toContain("project.iproject");
+});
+
+/** Every file under `dir`, by its path relative to `dir`, with its bytes. */
+async function tree(dir: string): Promise<Record<string, Buffer>> {
+  const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((f) =>
+    f.isFile(),
+  );
+  const entries = await Promise.all(
+    files.map(async (f) => {
+      const path = join(f.parentPath, f.name);
+      return [relative(dir, path).split(sep).join("/"), await readFile(path)] as const;
+    }),
+  );
+  return Object.fromEntries(entries);
+}
+
+const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
+
+test("new copies the Project Template into the new Project's directory, byte for byte", async () => {
+  const target = join(dir, "a");
+  const { code, stdout } = await icicle("new", target, "--template", "2d");
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toEqual({
+    ok: true,
+    dir: target,
+    template: "2d",
+    next: "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.",
+  });
+  const copied = await tree(target);
+  expect(Object.keys(copied)).toContain("project.iproject");
+  expect(copied).toEqual(await tree(join(templates, "2d")));
+});
+
+test("new copies the 3D Project Template when none is named, into a directory that is there but empty", async () => {
+  const { code, stdout } = await icicle("new", dir);
+  expect(code).toBe(0);
+  expect(JSON.parse(stdout)).toMatchObject({ ok: true, template: "3d" });
+  expect(await tree(dir)).toEqual(await tree(join(templates, "3d")));
+});
+
+test("new refuses a directory that is not empty and leaves it as it was", async () => {
+  await writeFile(join(dir, "keep.txt"), "mine");
+  const { code, stdout } = await icicle("new", dir);
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors).toMatchObject([
+    { kind: "icicle.invalid_input", message: `"${dir}" is not empty.` },
+  ]);
+  expect(Object.keys(await tree(dir))).toEqual(["keep.txt"]);
+});
+
+test("new names the templates near an unknown one", async () => {
+  const { code, stdout } = await icicle("new", join(dir, "a"), "--template", "3D");
+  expect(code).toBe(2);
+  expect(JSON.parse(stdout).errors).toMatchObject([
+    { kind: "icicle.invalid_input", message: 'Unknown template "3D"; use 3d or 2d.' },
+  ]);
+  await expect(stat(join(dir, "a"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 test("bake writes the Project's Baked Data and Asset Manifest under --out and says how many Assets it baked", async () => {

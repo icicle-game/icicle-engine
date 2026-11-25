@@ -123,8 +123,17 @@
       }
     },
     {
-      "includes": ["**/*.config.ts", "examples/*/src/game.ts", "**/test/**/game-*.ts"],
+      "includes": [
+        "**/*.config.ts",
+        "examples/*/src/game.ts",
+        "templates/*/src/game.ts",
+        "**/test/**/game-*.ts"
+      ],
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
+    },
+    {
+      "includes": ["templates/**"],
+      "linter": { "rules": { "correctness": { "noUndeclaredDependencies": "off" } } }
     },
     {
       "includes": [

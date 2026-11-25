@@ -1,9 +1,11 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { cp, mkdir, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
   type AppOptions,
+  closest,
   createApp,
   createInspectionClient,
   IcicleError,
@@ -49,8 +51,9 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "diff") return await diff(rest, io);
     if (command === "migrate") return await migrate(rest, io);
     if (command === "bake") return await bakeCommand(rest, io);
+    if (command === "new") return await newProject(rest, io);
     throw usage(
-      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate or bake.`,
+      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake or new.`,
     );
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
@@ -430,5 +433,39 @@ async function schema(args: string[], io: Io): Promise<number> {
   const registry = await client.call("registry.schema");
   const scene = await client.call("scene.schema");
   io.stdout.write(`${JSON.stringify({ registry, scene })}\n`);
+  return 0;
+}
+
+const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
+
+/** Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names another. */
+async function newProject(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { template: { type: "string", default: "3d" } },
+  });
+  const [given, ...extra] = positionals;
+  if (given === undefined)
+    throw usage("Name the new Project's directory, as in `icicle new my-game`.");
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
+  const { template } = values;
+  const ids = (await readdir(templates, { withFileTypes: true }))
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+  if (!ids.includes(template)) {
+    const near = closest(template, ids);
+    throw usage(
+      `Unknown template "${template}"; use ${(near.length > 0 ? near : ids).join(" or ")}.`,
+    );
+  }
+  const dir = resolve(given);
+  const there = await readdir(dir).catch(() => []);
+  if (there.length > 0) throw usage(`"${given}" is not empty.`);
+  await mkdir(dir, { recursive: true });
+  // Never overwrites: the directory was empty a moment ago.
+  await cp(join(templates, template), dir, { recursive: true, force: false });
+  const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
+  io.stdout.write(`${JSON.stringify({ ok: true, dir, template, next })}\n`);
   return 0;
 }

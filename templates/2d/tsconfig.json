@@ -1,0 +1,4 @@
+{
+  "extends": "./.icicle/tsconfig.json",
+  "include": ["src"]
+}
