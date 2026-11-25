@@ -28,6 +28,7 @@ import {
   type TimelineKeys,
 } from "./timeline.ts";
 import { IconButton } from "./ui/button.tsx";
+import { type CanvasDraw, canvasSurface } from "./ui/canvas-surface.ts";
 import { EmptyState } from "./ui/empty-state.tsx";
 import { Select } from "./ui/select.tsx";
 import "./timeline-panel.css";
@@ -284,7 +285,7 @@ function Sheet(props: {
   keys: TimelineKeys | undefined;
   onScrub?: ((at: number) => void) | undefined;
 }): JSX.Element {
-  let canvas: HTMLCanvasElement | undefined;
+  let canvas!: HTMLCanvasElement;
   let names: HTMLDivElement | undefined;
   let dragging = false;
   const [scroll, setScroll] = createSignal(0);
@@ -300,12 +301,27 @@ function Sheet(props: {
   };
   const rows = () =>
     props.keys ? [props.keys.summary, ...props.keys.targets.map((t) => t.times)] : [];
-  const draw = () => {
-    if (canvas) drawSheet(canvas, props.time, props.duration, props.frames, rows(), scroll());
-  };
-  createEffect(() => [props.time, props.duration, props.frames, rows(), scroll()] as const, draw);
-  const resized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(draw);
-  onCleanup(() => resized?.disconnect());
+  const surface = canvasSurface(
+    () => canvas,
+    () => canvas,
+  );
+  createEffect(
+    () =>
+      [
+        props.time,
+        props.duration,
+        props.frames,
+        rows(),
+        scroll(),
+        surface.width(),
+        surface.height(),
+        surface.theme(),
+      ] as const,
+    ([time, duration, frames, rows, scroll, width, height]) => {
+      const drawn = surface.begin(width, height);
+      if (drawn) drawSheet(drawn, width, height, time, duration, frames, rows, scroll);
+    },
+  );
   return (
     <div
       class="icicle-timeline-sheet"
@@ -364,47 +380,32 @@ function Sheet(props: {
           if (names) names.scrollTop += event.deltaY;
         }}
       >
-        <canvas
-          ref={(el) => {
-            canvas = el;
-            resized?.observe(el);
-          }}
-        />
+        <canvas ref={canvas} />
       </div>
     </div>
   );
 }
 
 function drawSheet(
-  canvas: HTMLCanvasElement,
+  { ctx: g, token }: CanvasDraw,
+  width: number,
+  height: number,
   time: number | undefined,
   duration: number | undefined,
   frames: boolean,
   rows: readonly (readonly number[])[],
   scroll: number,
 ): void {
-  const g = canvas.getContext("2d");
-  if (!g) return;
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  const scale = devicePixelRatio || 1;
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  g.setTransform(scale, 0, 0, scale, 0, 0);
-  g.clearRect(0, 0, width, height);
-  if (!duration || width === 0) return;
-  // Colors and type from the theme, read as drawn.
-  const style = getComputedStyle(canvas);
-  const token = (name: string) => style.getPropertyValue(name).trim();
+  if (!duration) return;
   const x = (t: number) => Math.round(timeX(t, duration, width)) + 0.5;
   const steps = frames ? frameSteps : secondSteps;
   const step =
     steps.find((s) => (s / duration) * (width - 2 * INSET) >= MARK_SPACING) ??
     (steps.at(-1) as number);
-  g.font = `${token("--font-xs")} ${token("--font-mono")}`;
+  g.font = `${token("font-xs")} ${token("font-mono")}`;
   g.textBaseline = "top";
   g.lineWidth = 1;
-  g.strokeStyle = token("--border-subtle");
+  g.strokeStyle = token("border-subtle");
   g.beginPath();
   g.moveTo(0, RULER_HEIGHT - 0.5);
   g.lineTo(width, RULER_HEIGHT - 0.5);
@@ -415,7 +416,7 @@ function drawSheet(
     g.moveTo(x(t), 0);
     g.lineTo(x(t), RULER_HEIGHT);
     g.stroke();
-    g.fillStyle = token("--text-muted");
+    g.fillStyle = token("text-muted");
     const label = frames ? fmt().number(frameOf(t)) : fmt().number(t, { maximumFractionDigits: 2 });
     g.fillText(label, x(t) + 3, 3);
   }
@@ -427,7 +428,7 @@ function drawSheet(
   for (let row = Math.max(0, Math.floor(scroll / ROW_HEIGHT)); row < rows.length; row++) {
     const y = rowY(row, scroll);
     if (y - ROW_HEIGHT / 2 >= height) break;
-    g.fillStyle = token(row === 0 ? "--text-primary" : "--text-secondary");
+    g.fillStyle = token(row === 0 ? "text-primary" : "text-secondary");
     g.beginPath();
     for (const t of rows[row] ?? []) {
       g.moveTo(x(t), y - KEY_SIZE);
@@ -440,7 +441,7 @@ function drawSheet(
   }
   g.restore();
   if (time === undefined) return;
-  g.strokeStyle = token("--accent-fg");
+  g.strokeStyle = token("accent-fg");
   g.lineWidth = 2;
   g.beginPath();
   g.moveTo(x(time), 0);

@@ -1,6 +1,6 @@
 /** The Profiler panel: the shown App's frame history, the selected frame's summary, its timeline and its tables. */
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import "./profiler-panel.css";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { fmt, m } from "./i18n/i18n.ts";
@@ -31,6 +31,7 @@ import {
 } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button } from "./ui/button.tsx";
+import { canvasSurface } from "./ui/canvas-surface.ts";
 import { EmptyLine, EmptyState } from "./ui/empty-state.tsx";
 import { Select } from "./ui/select.tsx";
 
@@ -79,62 +80,6 @@ const groups = [
   ["simulation", "chart-simulation"],
   ["render", "chart-render"],
 ] as const;
-
-/**
- * A canvas drawn at its box's width in the theme's colors: both watched as signals, and its draws
- * made at most once a display frame. Call it in a component.
- */
-function canvasSurface(box: () => HTMLElement, canvas: () => HTMLCanvasElement) {
-  const [width, setWidth] = createSignal(0);
-  const [theme, setTheme] = createSignal(0);
-  /** Cancels the draw asked for and not yet made. */
-  let cancelDraw: (() => void) | undefined;
-  /** The window the canvas is in now: the Editor's, or a popout's. */
-  const win = () => (canvas().isConnected ? canvas().ownerDocument.defaultView : null);
-  // Watches the box's width, and the theme's colors: a chosen theme, or the OS's.
-  onSettled(() => {
-    const doc = box().ownerDocument;
-    const resized = new ResizeObserver(() => setWidth(box().clientWidth));
-    resized.observe(box());
-    const recolor = () => setTheme((n) => n + 1);
-    const chosen = new MutationObserver(recolor);
-    chosen.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const scheme = doc.defaultView?.matchMedia("(prefers-color-scheme: light)");
-    scheme?.addEventListener("change", recolor);
-    return () => {
-      cancelDraw?.();
-      resized.disconnect();
-      chosen.disconnect();
-      scheme?.removeEventListener("change", recolor);
-    };
-  });
-  return {
-    width,
-    theme,
-    /** Draws when the next display frame comes, in place of a draw asked for before. */
-    later(draw: () => void) {
-      cancelDraw?.();
-      const view = win();
-      const frame = view?.requestAnimationFrame(draw);
-      cancelDraw = frame === undefined ? undefined : () => view?.cancelAnimationFrame(frame);
-    },
-    /** The cleared canvas sized `width` by `height` CSS px, and the theme's tokens by name. */
-    begin(width: number, height: number) {
-      const ctx = canvas().getContext("2d");
-      // A hidden panel's canvas is out of the page: it draws once back, at its size then.
-      const view = win();
-      if (!view || !ctx || width === 0) return undefined;
-      const ratio = view.devicePixelRatio || 1;
-      canvas().width = Math.round(width * ratio);
-      canvas().height = Math.round(height * ratio);
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      ctx.clearRect(0, 0, width, height);
-      const style = view.getComputedStyle(canvas());
-      const token = (name: string) => style.getPropertyValue(`--${name}`).trim();
-      return { ctx, token };
-    },
-  };
-}
 
 /** A bar per frame, newest right, stacked by CPU group with a GPU mark; a click selects one. */
 function FrameHistory(props: { profiler: Profiler }): JSX.Element {
