@@ -48,13 +48,6 @@ export function componentClipboard(
   };
 }
 
-/**
- * The document commands read the focus in: the one that has the focus among `docs`, or else the
- * one focused last. A window keeps its active element after it lost the focus.
- */
-export const focusedDocument = (docs: Iterable<Document>, last: Document): Document =>
-  [...docs].find((doc) => doc.hasFocus()) ?? last;
-
 /** The Component whose inspector section holds the focus, if one does. */
 export const focusedComponent = (doc: Document): string | undefined =>
   doc.activeElement?.closest<HTMLElement>("[data-component]")?.dataset.component;

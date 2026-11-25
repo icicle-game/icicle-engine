@@ -20,7 +20,7 @@ import {
 import { appSessions, type Connect, type Session } from "./app-sessions.ts";
 import { AssetsPanel } from "./asset-panel.tsx";
 import { CommandPalette } from "./command-palette.tsx";
-import { componentClipboard, focusedComponent, focusedDocument } from "./component-clipboard.ts";
+import { componentClipboard, focusedComponent } from "./component-clipboard.ts";
 import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
@@ -31,7 +31,7 @@ import { defaultGameSettings, fitGame, gameView } from "./game-view.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import { type LanguagePreference, locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
-import { attachKeymap, userKeymap } from "./keymap.ts";
+import { attachKeymap, followFocus, userKeymap } from "./keymap.ts";
 import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { focusedMaterialEditor } from "./material-panel.tsx";
@@ -312,10 +312,6 @@ export function startEditor(
   };
   /** The document of the window the focus was last in: the page's or a popout window's. */
   let activeDocument = root.ownerDocument;
-  /** The documents the Editor takes keys in: the page's, and each popout's while it is open. */
-  const followed = new Set<Document>();
-  /** Where commands read the focus: the window that has it, or else the one focused last. */
-  const focused = () => focusedDocument(followed, activeDocument);
   const mac = platform === "mac";
   const keymap = userKeymap(prefs, mac, report);
   /** Whether Reset All of the Keyboard Shortcuts waits on the user's answer. */
@@ -369,23 +365,20 @@ export function startEditor(
     mac,
     keyOverrides: keymap.overrides,
     clipboard,
-    focusedComponent: () => focusedComponent(focused()),
-    focusedMaterial: () => focusedMaterialEditor(focused()),
+    focusedComponent: () => focusedComponent(activeDocument),
+    focusedMaterial: () => focusedMaterialEditor(activeDocument),
     report,
   });
   const ui: CommandUi = { commands, mac };
   /** Takes the key chords pressed in `doc`, and follows the focus into it; the result stops both. */
   const follow = (doc: Document) => {
-    followed.add(doc);
-    const lastFocused = () => {
+    const unfollow = followFocus(doc, () => {
       activeDocument = doc;
-    };
-    doc.addEventListener("focusin", lastFocused);
+    });
     const detach = attachKeymap(doc, commands, ui.mac);
     return () => {
       detach();
-      followed.delete(doc);
-      doc.removeEventListener("focusin", lastFocused);
+      unfollow();
       if (activeDocument === doc) activeDocument = root.ownerDocument;
     };
   };
