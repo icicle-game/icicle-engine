@@ -137,3 +137,19 @@ test("the templates are those of `templates`, and what the Editor or a release b
     "project.iproject": Buffer.from("project.iproject"),
   });
 });
+
+test("a template is copied whole wherever the templates are, such as under a `node_modules` directory of their own", async () => {
+  const where = await parent();
+  const others = await mkdtemp(join(tmpdir(), "icicle-templates-"));
+  onTestFinished(() => rm(others, { recursive: true, force: true }));
+  const templates = pathToFileURL(`${others}/node_modules/anywhere/templates/`);
+  const tiny = fileURLToPath(new URL("tiny/", templates));
+  await mkdir(tiny, { recursive: true });
+  await writeFile(join(tiny, "project.iproject"), "format");
+
+  const created = await createProject({ parent: where, name: "tiny", template: "tiny" }, templates);
+  expect(created).toEqual({ dir: join(where, "tiny") });
+  expect(await tree(join(where, "tiny"))).toEqual({
+    "project.iproject": Buffer.from("format"),
+  });
+});
