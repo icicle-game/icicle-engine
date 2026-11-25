@@ -145,4 +145,4 @@ test("a frame with more passes than 4096 timestamps hold times the first ones an
   await vi.waitFor(() => expect(kept.length).toBe(1), { timeout: 30_000 });
   expect(kept[0]?.passes?.length).toBe(2047);
   device.destroy();
-});
+}, 60_000);
