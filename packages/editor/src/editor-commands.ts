@@ -1335,13 +1335,13 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       id: "asset.applyToSelection",
       title: (msg) => msg.commands.assetApplyToSelection,
       enabled: () => selected() !== undefined && selectedAsset() !== undefined,
-      run: shown(async ({ inspect, tree, undo }) => {
+      run: shown(async ({ inspect, tree, undo, schemas }) => {
         const asset = selectedAsset() as DroppedAsset;
         const entities = tree.entities();
         // An Entity a Scene Instance makes would not keep the change.
         const ops = inspect.selection().flatMap((s) => {
           const e = entities.get(s.entity);
-          return (e && !derived(e, entities) && assetMutation(asset, e)) || [];
+          return (e && !derived(e, entities) && assetMutation(asset, e, schemas)) || [];
         });
         if (ops.length === 0) throw new Error(m().assets.dropNoTarget);
         await undo.apply(ops);

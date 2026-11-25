@@ -3,6 +3,7 @@ import type { Session } from "./app-sessions.ts";
 import type { AssetFile } from "./asset-browser.ts";
 import type { DroppedAsset } from "./drag.ts";
 import type { TreeEntity } from "./entity-tree.ts";
+import { fieldEditor } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
 import { derived, takesChildren } from "./tree-drop.ts";
 
@@ -13,14 +14,8 @@ const spawned: Readonly<Record<string, { component: string; field: string; name:
   "icicle.texture": { component: "icicle.Sprite", field: "texture", name: "Sprite" },
 };
 
-/** The Components that take each kind of Asset an Entity is given, first match first, and the field. */
-const applied: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
-  "icicle.texture": [["icicle.Sprite", "texture"]],
-  "icicle.material": [
-    ["icicle.MeshRenderer", "material"],
-    ["icicle.Sprite", "material"],
-  ],
-};
+/** The kinds of Asset a drop always spawns an Entity of, even on an Entity with a field that takes them. */
+const spawnOnly = new Set(["icicle.scene", "icicle.mesh"]);
 
 /**
  * The Asset `path`, `#` name and all, of `kind` as a drop takes it. Its Scene Id base is a model
@@ -53,12 +48,31 @@ export function fileAsset(
   return found && droppedAsset(found.kind, found.path);
 }
 
-/** The change giving `e` the Asset, where a Component of it takes that kind of Asset. */
-export function assetMutation(asset: DroppedAsset, e: TreeEntity): WorldOp | undefined {
-  const [component, field] = applied[asset.kind]?.find(([c]) => e.components.includes(c)) ?? [];
-  return component === undefined || field === undefined
-    ? undefined
-    : { op: "mutate", entity: e.entity, components: { [component]: { [field]: asset.ref } } };
+/**
+ * The change giving `e` the Asset in the first field of its Components, by `schemas`
+ * (`registry.schema`), that references that kind of Asset.
+ */
+export function assetMutation(
+  asset: DroppedAsset,
+  e: TreeEntity,
+  schemas: Readonly<Record<string, unknown>>,
+): WorldOp | undefined {
+  if (spawnOnly.has(asset.kind)) return undefined;
+  for (const component of e.components) {
+    const editor = fieldEditor(schemas[component]);
+    if (editor.kind !== "object") continue;
+    const field = Object.keys(editor.fields).find((key) => {
+      const f = editor.fields[key];
+      return f?.kind === "asset" && f.assetKind === asset.kind;
+    });
+    if (field !== undefined)
+      return {
+        op: "mutate",
+        entity: e.entity,
+        components: { [component]: { [field]: asset.ref } },
+      };
+  }
+  return undefined;
 }
 
 export interface AssetDropContext {
@@ -91,7 +105,7 @@ export function assetDropOps(
   ctx: AssetDropContext,
 ): WorldOp[] | undefined {
   const target = on === undefined ? undefined : ctx.entities.get(on);
-  const change = target && assetMutation(asset, target);
+  const change = target && assetMutation(asset, target, ctx.schemas);
   if (change && target) {
     if (derived(target, ctx.entities)) throw new Error(m().assets.dropDerived);
     return [change];
