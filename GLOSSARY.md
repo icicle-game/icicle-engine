@@ -306,6 +306,10 @@ _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 Project 根目录下固定名字的清单文件，声明 Game 模块、资产根目录、起始 Scene（Asset 引用）和项目级设置。
 _Avoid_: Config, Project settings file, package.json
 
+**Project Template**:
+新建 Project 时原样复制的一个目录；它本身就是一个能打开的 Project，随引擎一起发布。
+_Avoid_: Starter, Boilerplate, Scaffold
+
 **Bundled Engine**:
 Editor 随附的那份引擎包源码；Editor 打开的 Project 里对 `@icicle-engine/*` 的 import 总是解析到它，与 Project 自己的依赖无关。
 _Avoid_: Runtime, SDK, Embedded engine
