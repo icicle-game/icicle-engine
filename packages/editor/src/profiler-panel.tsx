@@ -316,9 +316,15 @@ function Timeline(props: { frame: ProfiledFrame }): JSX.Element {
             setView(zoomView(view(), layout().totalMs, surface.width(), e.offsetX, by));
           }}
           onPointerDown={(e) => {
-            if (e.button === 0) dragX = e.clientX;
+            if (e.button !== 0) return;
+            dragX = e.clientX;
+            // The drag goes on with the pointer off the canvas.
+            e.currentTarget.setPointerCapture?.(e.pointerId);
           }}
           onPointerUp={() => {
+            dragX = undefined;
+          }}
+          onPointerCancel={() => {
             dragX = undefined;
           }}
           onPointerMove={(e) => {
@@ -342,10 +348,7 @@ function Timeline(props: { frame: ProfiledFrame }): JSX.Element {
                   : m().profiler.gpuFrameTooltip({ ms: ms2(bar.ms) })),
             );
           }}
-          onPointerLeave={() => {
-            dragX = undefined;
-            setTooltip(undefined);
-          }}
+          onPointerLeave={() => setTooltip(undefined)}
           onDblClick={() => setView(fitView)}
         />
       </div>
