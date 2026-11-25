@@ -14,7 +14,7 @@ export const profiler: Messages["profiler"] = {
   empty: "开始录制以查看此应用的帧。",
   fps: (p) => `${number(p.fps)} FPS`,
   tabsLabel: "性能分析视图",
-  tabs: { timeline: "时间线", systems: "System 耗时", gpu: "GPU Pass 耗时" },
+  tabs: { timeline: "线程", systems: "System 耗时", gpu: "GPU Pass 耗时" },
   timelineLabel: "所选帧的时间线",
   threads: {
     app: "应用线程",
