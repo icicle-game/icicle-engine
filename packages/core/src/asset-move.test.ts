@@ -220,7 +220,7 @@ test("a running Asset of a moved file keeps its Handle under the new reference, 
     entities: [{ id: "hero", components: { "game.Label": { text: ref } } }],
   });
   expect((await client.call("asset.changes", { since: cursor })).events).toEqual([
-    { ref, handle, generation: 1, event: "renamed", from: old },
+    { ref, handle, generation: 2, event: "renamed", from: old },
   ]);
   await app.assets.settled();
   app.step(0);
@@ -362,4 +362,72 @@ test("asset.delete deletes nothing for a missing path, a path with a # name, or 
     kind: "icicle.bad_state",
   });
   expect(await kept.snapshot()).toEqual(files);
+});
+
+test("asset.move writes the rewritten files, the moved ones included, before it moves any; a failed step leaves the rest undone and lists what it did", async () => {
+  const source = memoryAssetSource("game.files", heroFiles);
+  const write = source.write?.bind(source) as NonNullable<AssetSource["write"]>;
+  const { fail, read } = await connect(
+    {},
+    {
+      ...source,
+      write: (path, bytes) =>
+        path === "models/hero.vrm.iimport"
+          ? Promise.reject(new Error("disk full"))
+          : write(path, bytes),
+    },
+  );
+  const error = await fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" });
+  expect(error).toMatchObject({ kind: "icicle.bad_state", message: /part way: disk full/ });
+  const done = ((error as IcicleError).details as { done: object[] }).done;
+  expect(done).toContainEqual({ write: "materials/m.imaterial" });
+  expect(done.some((d) => "move" in d)).toBe(false);
+  expect(await read("models/hero.vrm")).toBe("hero");
+  expect(await read("models/hero.vrm.iimport")).toBe(heroFiles["models/hero.vrm.iimport"]);
+
+  const moving = memoryAssetSource("game.files", heroFiles);
+  const move = moving.move?.bind(moving) as NonNullable<AssetSource["move"]>;
+  let moves = 0;
+  const second = await connect(
+    {},
+    {
+      ...moving,
+      move: (from, to) => (++moves === 2 ? Promise.reject(new Error("busy")) : move(from, to)),
+    },
+  );
+  const stopped = await second.fail("asset.move", {
+    from: "models/hero.vrm",
+    to: "chars/hero.vrm",
+  });
+  expect(((stopped as IcicleError).details as { done: object[] }).done).toContainEqual({
+    move: "models/hero.vrm",
+    to: "chars/hero.vrm",
+  });
+  expect(await second.read("models/hero.vrm.iimport")).toBe(
+    'note = "game.text:chars/hero.vrm#mesh/Body"\n',
+  );
+});
+
+test("asset.move fails, changing no file, when a file that may hold references cannot be read or does not parse", async () => {
+  const source = memoryAssetSource("game.files", heroFiles);
+  const read = source.read.bind(source);
+  const first = await connect(
+    {},
+    {
+      ...source,
+      read: (path) =>
+        path === "materials/m.imaterial" ? Promise.reject(new Error("EACCES")) : read(path),
+    },
+  );
+  expect(
+    await first.fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" }),
+  ).toMatchObject({ message: /EACCES/ });
+  expect(await first.read("models/hero.vrm")).toBe("hero");
+
+  const second = await connect({ ...heroFiles, "scenes/bad.iscene": "entities = [" });
+  const before = await second.snapshot();
+  expect(
+    await second.fail("asset.move", { from: "models/hero.vrm", to: "chars/hero.vrm" }),
+  ).toMatchObject({ kind: "icicle.bad_state", message: /scenes\/bad\.iscene/ });
+  expect(await second.snapshot()).toEqual(before);
 });

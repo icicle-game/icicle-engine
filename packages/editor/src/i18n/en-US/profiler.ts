@@ -19,7 +19,7 @@ export const profiler = {
   /** Beside the history's guide lines. */
   fps: (p: { fps: number }): string => `${number(p.fps)} FPS`,
   tabsLabel: "Profiler views",
-  tabs: { timeline: "Timeline", systems: "Systems", gpu: "GPU Passes" },
+  tabs: { timeline: "Threads", systems: "Systems", gpu: "GPU Passes" },
   timelineLabel: "The selected frame's timeline",
   threads: {
     app: "App Thread",

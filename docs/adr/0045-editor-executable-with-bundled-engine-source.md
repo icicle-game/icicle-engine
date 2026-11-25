@@ -20,6 +20,7 @@ Editor 打开的 Project 中，`@icicle-engine/*` 总是解析到 Editor 自带�
 - ADR-0026 中"dev server 跑在启动 Electron 的那个真正的 Node 进程里"，以及 Considered Options 里"Vite 跑在 Electron 主进程里：拒绝"的理由，由本 ADR 取代。页面、App Worker、Relay、Host Method、Shell 通道的其余部分不变。ADR-0026 里 `editor-electron` 的包行改为：主进程、preload、dev server 的 utility 入口、引擎解析器、页面启动代码、打包脚本、Electron E2E 与制品验收；`electron` 改为 devDependency，由 Electron 运行时提供。
 - ADR-0009 的"外部使用必须等发布构建"只剩从 npm 消费这一种情形。Editor 打开的外部 Project 经自带引擎和解析器使用源码直出的包。
 - dev server 只放行 Project 根目录和自带引擎（`server.fs.allow`）。Project 经 `package.json` 引用的、位于 Project 根目录以外的依赖（例如本地路径或 workspace 上一级的包）会被 dev server 以 403 拒绝；这类依赖要放进 Project 目录里。
+- 判定不是 Project 时，目录里有旧的 `icicle.json` 就带 `error=old-project` 而不是 `not-a-project` 打开起始界面，起始界面提示用 `icicle migrate` 转换。这是实现时加上的，作为帮用户迁移的补充接受下来。
 - 制品里没有 Node 和 dawn.node。需要 Node 端 GPU 的功能（GPU Headless run、Golden Image、`icicle serve`）仍在装有 Node 的开发环境里跑。
 - Vite 的缓存目录改为 `<root>/.icicle/vite`，这样没有依赖的 Project 里不会凭空出现 `node_modules/`。
 - Windows 制品没有在实机上测过。它的 `resources/app/` 与 Linux 制品只差原生包，验收测试会核对这一点；Linux 上的运行验收因此也覆盖了 Windows 的布局。Windows 路径（盘符、`/@fs/C:/…`）只由单元测试覆盖。

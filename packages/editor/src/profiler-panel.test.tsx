@@ -227,16 +227,16 @@ test("the GPU Passes tab asks for pass timing, says when a frame was not timed, 
   expect(screen.getByRole("status").textContent).toContain("rounds its timestamps");
 });
 
-test("the Timeline tab comes first and names a track for each thread of the selected frame and one for the GPU, which says where its times start", async () => {
+test("the Threads tab comes first and names a track for each thread of the selected frame and one for the GPU, which says where its times start", async () => {
   const { p, record, cpu, tab, container } = await setUp();
   await record();
   cpu(frames);
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
-    "Timeline",
+    "Threads",
     "Systems",
     "GPU Passes",
   ]);
-  fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Threads" }));
   flush();
   expect(tab.get()).toBe("timeline");
   const tracks = () =>

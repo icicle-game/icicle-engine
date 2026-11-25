@@ -318,7 +318,25 @@ test("a page deletes a file under the Project root through the Relay, which remo
   expect(await remove("assets/models/b.png")).toEqual({
     id: 4,
     error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
   });
+  expect(await move("assets/models/b.png", "assets/c.png")).toEqual({
+    id: 3,
+    error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
+  });
+});
+
+test("deleting or moving away the last file under the Project's asset root keeps the asset root", async () => {
+  await writeFile(
+    join(root, "project.iproject"),
+    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./content/assets"\n',
+  );
+  await write("content/assets/models/a.png", "a");
+  await write("content/assets/models/b.png", "b");
+  expect(await remove("content/assets/models/a.png")).toEqual({ id: 4 });
+  expect(await move("content/assets/models/b.png", "b.png")).toEqual({ id: 3 });
+  expect(await readdir(join(root, "content", "assets"))).toEqual([]);
 });
 
 test("a delete outside the Project root is refused and deletes nothing", async () => {
@@ -396,4 +414,19 @@ test("files changing under the Project's asset root reach pages as one icicle:fi
   expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/c.txt"] });
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(p.inbox.filter((m) => m.event === "icicle:files-changed")).toEqual([]);
+});
+
+test("the Project's code fails to load, naming its tsconfig.json, when that extends a file that is not there", async () => {
+  await writeFile(
+    join(root, "tsconfig.json"),
+    '{\n  // shared\n  "extends": "./missing/base",\n}\n',
+  );
+  await mkdir(join(root, "src"));
+  await writeFile(join(root, "src", "game.ts"), "export const a: number = 1;\n");
+  await expect(server?.transformRequest("/src/game.ts")).rejects.toThrow(
+    /tsconfig\.json extends "\.\/missing\/base", which does not exist/,
+  );
+  await writeFile(join(root, "missing.json"), "{}");
+  await writeFile(join(root, "tsconfig.json"), '{ "extends": ["./missing"] }\n');
+  await expect(server?.transformRequest("/src/game.ts")).resolves.toBeTruthy();
 });

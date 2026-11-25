@@ -9,6 +9,7 @@ import {
   IcicleError,
   noProjectManifestHint,
   type ProjectManifest,
+  parseAssetManifest,
   parseDocument,
   projectManifestFile,
   projectManifestOf,
@@ -171,6 +172,8 @@ hot?.on("icicle:files-changed", ({ paths }: { paths: string[] }) => {
 interface ServerReply {
   readonly id: number;
   readonly error?: string;
+  /** "NotFoundError" when the file is missing. */
+  readonly name?: string;
   readonly paths?: readonly string[];
 }
 const asks = new Map<number, (reply: ServerReply) => void>();
@@ -192,7 +195,9 @@ function askServer(event: string, data: object): Promise<ServerReply> {
   const id = ++nextAsk;
   return new Promise((resolve, reject) => {
     asks.set(id, (reply) =>
-      reply.error === undefined ? resolve(reply) : reject(new Error(reply.error)),
+      reply.error === undefined
+        ? resolve(reply)
+        : reject(Object.assign(new Error(reply.error), reply.name && { name: reply.name })),
     );
     hot.send(event, { id, ...data });
   });
@@ -218,7 +223,8 @@ async function serveFiles(worker: Worker, request: FileRequest & { id: number })
             : await askServer("icicle:write", { path, base64: request.base64 });
     worker.postMessage({ fileReply: { id, paths: reply.paths } });
   } catch (e) {
-    worker.postMessage({ fileReply: { id, error: (e as Error).message } });
+    const { message, name } = e as Error;
+    worker.postMessage({ fileReply: { id, error: message, name } });
   }
 }
 
@@ -248,10 +254,21 @@ export async function openProject(options: ProjectOptions = {}): Promise<Project
     });
   }
   const manifest = projectManifestOf(await response.text());
-  const baked = await fetchFile(new URL("baked/manifest.json", root), "baked/manifest.json").then(
-    (bytes) => (JSON.parse(new TextDecoder().decode(bytes)) as AssetManifest).assets,
-    () => undefined,
-  );
+  const bakedUrl = new URL("baked/manifest.json", root);
+  const bytes = await fetchFile(bakedUrl, "baked/manifest.json").catch((e: Error) => {
+    if (e.name === "NotFoundError") return undefined;
+    throw e;
+  });
+  let baked: AssetManifest["assets"] | undefined;
+  try {
+    baked = bytes && parseAssetManifest(new TextDecoder().decode(bytes));
+  } catch (e) {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the Asset Manifest at ${bakedUrl}: ${(e as Error).message}`,
+      { hint: "Run icicle bake again to write it anew." },
+    );
+  }
   project = { root, manifest, options, baked };
   announce();
   return manifest;
