@@ -33,8 +33,12 @@ beforeAll(async () => {
   ({ editor, page, base } = await launchEditor({ project, pageQuery: "locale=en-US" }));
   ui = editorUi(page);
   while ((await ui.treeRow("camera").count()) === 0) await page.waitForTimeout(100);
-  // The second cell looks straight down through forward+, which has depth to hit surfaces in.
+  // The second cell looks straight down through forward+, which has depth to hit surfaces in. Its
+  // first View comes well after it shows, as when the first compile of forward+ is slow.
+  await editCall("render.set_enabled", { enabled: false });
   await ui.viewportLayout(enUS.commands.viewSplit2);
+  await page.waitForTimeout(10_000);
+  await editCall("render.set_enabled", { enabled: true });
   while ((await cellView()) === undefined) await page.waitForTimeout(100);
 });
 
