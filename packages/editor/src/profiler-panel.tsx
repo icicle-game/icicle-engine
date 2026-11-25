@@ -1,6 +1,6 @@
 /** The Profiler panel: the shown App's frame history, the selected frame's summary, its timeline and its tables. */
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import "./profiler-panel.css";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { fmt, m } from "./i18n/i18n.ts";
@@ -37,6 +37,8 @@ import { Select } from "./ui/select.tsx";
 
 /** The panel's tab shown; the Editor keeps it while it runs. */
 export type ProfilerTab = "timeline" | "systems" | "gpu";
+/** In the order the tab list shows them. */
+const tabs: readonly ProfilerTab[] = ["timeline", "systems", "gpu"];
 
 const ms = (value: number, digits: number) =>
   fmt().unit(value, "millisecond", {
@@ -539,6 +541,17 @@ export function ProfilerPanel(props: {
       })
     );
   };
+  const panelId = createUniqueId();
+  /** The arrows, Home and End select another tab and focus it. */
+  const tabKey = (event: KeyboardEvent & { currentTarget: HTMLElement }) => {
+    const at = tabs.indexOf(props.tab.get());
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const index = (to + tabs.length) % tabs.length;
+    props.tab.set(tabs[index] as ProfilerTab);
+    event.currentTarget.querySelectorAll<HTMLElement>("[role=tab]")[index]?.focus();
+  };
   return (
     <Show
       when={p.frames().length > 0}
@@ -556,13 +569,15 @@ export function ProfilerPanel(props: {
       <div class="icicle-profiler">
         <FrameHistory profiler={p} />
         <p class="icicle-profiler-summary">{summary()}</p>
-        <div role="tablist" aria-label={m().profiler.tabsLabel}>
-          <For each={["timeline", "systems", "gpu"] as const}>
+        <div role="tablist" aria-label={m().profiler.tabsLabel} onKeyDown={tabKey}>
+          <For each={tabs}>
             {(tab) => (
               <button
                 type="button"
                 role="tab"
                 aria-selected={props.tab.get() === tab ? "true" : "false"}
+                aria-controls={panelId}
+                tabindex={props.tab.get() === tab ? 0 : -1}
                 onClick={() => props.tab.set(tab)}
               >
                 {tabTitles[tab](m())}
@@ -570,7 +585,7 @@ export function ProfilerPanel(props: {
             )}
           </For>
         </div>
-        <div role="tabpanel" aria-label={tabTitles[props.tab.get()](m())}>
+        <div role="tabpanel" id={panelId} aria-label={tabTitles[props.tab.get()](m())}>
           <Show when={props.tab.get() === "timeline"}>
             <Show when={selectedFrame(p)}>{(frame) => <Timeline frame={frame()} />}</Show>
           </Show>

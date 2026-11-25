@@ -196,6 +196,30 @@ test("the Systems table shows the selected frame's Systems or all frames', sorte
   expect(header("System").getAttribute("aria-sort")).toBe("descending");
 });
 
+test("the tabs are one Tab stop, the selected one; the arrows, Home and End select and focus another; each controls the tab panel", async () => {
+  const { record, cpu, tab } = await setUp();
+  await record();
+  cpu(frames);
+  const tabs = () => screen.getAllByRole("tab");
+  const panel = screen.getByRole("tabpanel");
+  expect(tabs().map((t) => t.getAttribute("aria-controls"))).toEqual(Array(3).fill(panel.id));
+  expect(panel.id).not.toBe("");
+  expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0, -1]);
+
+  const press = (key: string) => {
+    fireEvent.keyDown(document.activeElement as Element, { key });
+    flush();
+    return [tab.get(), document.activeElement?.textContent];
+  };
+  tabs()[1]?.focus();
+  expect(press("ArrowRight")).toEqual(["gpu", "GPU Passes"]);
+  expect(tabs().map((t) => t.tabIndex)).toEqual([-1, -1, 0]);
+  expect(press("ArrowRight")).toEqual(["timeline", "Timeline"]);
+  expect(press("ArrowLeft")).toEqual(["gpu", "GPU Passes"]);
+  expect(press("Home")).toEqual(["timeline", "Timeline"]);
+  expect(press("End")).toEqual(["gpu", "GPU Passes"]);
+});
+
 test("the GPU Passes tab asks for pass timing, says when a frame was not timed, and shows the passes with a warning where timestamps are rounded", async () => {
   const { p, calls, record, cpu, gpu, table, container, panel } = await setUp();
   await record();
