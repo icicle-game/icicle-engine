@@ -1,7 +1,7 @@
-import { createRoot, flush } from "solid-js";
+import { createMemo, createRoot, flush } from "solid-js";
 import { expect, test, vi } from "vitest";
 import { fitGame, type GameSettings, gameFrame } from "./game-view.ts";
-import { state } from "./state.ts";
+import { type State, state } from "./state.ts";
 
 const panel = { width: 800, height: 600 };
 const fit = (size: GameSettings["size"]): GameSettings => ({ size, scale: "fit" });
@@ -98,7 +98,7 @@ test("fitGame sizes the canvas at once and after each change, and, when its rend
     return d;
   });
   // The canvas is sized at once, with no scrollbar from its default size meanwhile.
-  expect([canvas.style.width, canvas.style.height, percent]).toEqual(["800px", "450px", 42]);
+  expect([canvas.style.width, canvas.style.height]).toEqual(["800px", "450px"]);
   flush();
   expect(calls).toEqual([]);
   await vi.advanceTimersByTimeAsync(100);
@@ -117,6 +117,68 @@ test("fitGame sizes the canvas at once and after each change, and, when its rend
   flush();
   await vi.advanceTimersByTimeAsync(100);
   expect(calls.at(-1)).toEqual({ window: "main", width: 800, height: 600 });
+  dispose();
+  vi.useRealTimers();
+});
+
+/** Starts fitGame the way the Editor does: inside a memo, with `percent` a state's setter. */
+function startedInMemo(settings: State<GameSettings>) {
+  const host = document.createElement("div");
+  Object.defineProperties(host, {
+    clientWidth: { get: () => 800 },
+    clientHeight: { get: () => 600 },
+  });
+  const canvas = host.appendChild(document.createElement("canvas"));
+  const calls: unknown[] = [];
+  const client = { call: async (_: string, params: unknown) => void calls.push(params) };
+  const percent = state(100);
+  const dispose = createRoot((d) => {
+    createMemo(() =>
+      fitGame(
+        client as never,
+        host,
+        canvas,
+        settings.get,
+        (e) => expect.unreachable(e.message),
+        percent.set,
+      ),
+    );
+    return d;
+  });
+  return { canvas, calls, dispose, percent };
+}
+
+test("fitGame started inside a memo, as the Editor starts it, resizes the Play App's main Window after the settings change, and not again while the render size stays", async () => {
+  vi.useFakeTimers();
+  const settings = state<GameSettings>({ size: "free", scale: "fit" });
+  const { canvas, calls, dispose, percent } = startedInMemo(settings);
+  flush();
+  await vi.advanceTimersByTimeAsync(100);
+  settings.set({ size: "1920x1080", scale: "fit" });
+  flush();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls.at(-1)).toEqual({ window: "main", width: 1920, height: 1080 });
+  expect([canvas.style.width, canvas.style.height, percent.get()]).toEqual(["800px", "450px", 42]);
+  // The scale alone: the canvas and the percent change, the Window's size does not.
+  settings.set({ size: "1920x1080", scale: "0.5" });
+  flush();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toHaveLength(2);
+  expect([canvas.style.width, canvas.style.height, percent.get()]).toEqual(["960px", "540px", 50]);
+  dispose();
+  vi.useRealTimers();
+});
+
+test("fitGame started inside a memo with a fixed resolution already chosen sizes the canvas at once and the Play App's main Window a moment later", async () => {
+  vi.useFakeTimers();
+  const settings = state<GameSettings>({ size: "1920x1080", scale: "fit" });
+  const { canvas, calls, dispose, percent } = startedInMemo(settings);
+  expect([canvas.style.width, canvas.style.height]).toEqual(["800px", "450px"]);
+  expect(percent.get()).toBe(100);
+  flush();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(calls).toEqual([{ window: "main", width: 1920, height: 1080 }]);
+  expect(percent.get()).toBe(42);
   dispose();
   vi.useRealTimers();
 });

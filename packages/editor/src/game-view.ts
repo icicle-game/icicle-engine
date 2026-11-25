@@ -3,7 +3,7 @@
  * never picks; with the focus in it, only global commands take keys.
  */
 import type { InspectionClient } from "@icicle-engine/core/protocol-client";
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect, onCleanup, untrack } from "solid-js";
 
 /**
  * The element that holds the Play App's `main` canvas. Neither Solid nor the Dock ever makes it
@@ -112,8 +112,8 @@ export function fitGame(
     );
     canvas.style.width = `${frame.css[0]}px`;
     canvas.style.height = `${frame.css[1]}px`;
-    percent(frame.percent);
     if (!send) return;
+    percent(frame.percent);
     const [width, height] = frame.render;
     if (width < 1 || height < 1 || sent === `${width}x${height}`) return;
     sent = `${width}x${height}`;
@@ -126,8 +126,10 @@ export function fitGame(
     clearTimeout(fitting);
     fitting = setTimeout(() => fit(), 100);
   };
-  // The canvas's CSS size at once: its default size would show for the moment until then.
-  fit(false);
+  // The canvas's CSS size at once: its default size would show for the moment until then. Untracked,
+  // and without `percent`: fitGame is started inside a computation, which must neither come to depend
+  // on the settings nor write a state.
+  untrack(() => fit(false));
   const resizes = new win.ResizeObserver(later);
   resizes.observe(host);
   createEffect(settings, { effect: later, error: (e) => report(e as Error) });
