@@ -20,7 +20,7 @@ import {
 import { engineModule, engineRoot } from "./engine-resolve.ts";
 import { createProject } from "./new-project.ts";
 import { popoutPath } from "./popout-window.ts";
-import { forgetProject, recentProjects } from "./recent-projects.ts";
+import { forgetProject, recentProjects, rememberProject } from "./recent-projects.ts";
 import { userConfigDir } from "./user-dir.ts";
 import { writeWhole } from "./write-whole.ts";
 
@@ -311,6 +311,17 @@ function dockviewCss(): Plugin {
 export function projectDirState(dir: string): "project" | "old" | "none" {
   if (existsSync(join(dir, projectManifestFile))) return "project";
   return existsSync(join(dir, "icicle.json")) ? "old" : "none";
+}
+
+/**
+ * Gets the Project in `dir` ready for the Editor, which opens it next, with the user's own Editor
+ * files in `userDir`: it goes first among the recent Projects the start screen lists. What cannot
+ * be done is said, never felt: the Project opens all the same.
+ */
+export async function prepareProject(dir: string, userDir: string): Promise<void> {
+  await rememberProject(userDir, dir).catch((e: Error) => {
+    console.warn(`${dir} is not among the recent Projects: ${e.message}`);
+  });
 }
 
 /** Starts a dev server on the Project directory that serves the Editor page; local clients only. */

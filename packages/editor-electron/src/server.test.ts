@@ -8,7 +8,14 @@ import { parse } from "smol-toml";
 import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { engineModule } from "./engine-resolve.ts";
-import { editorPage, editorPageUrl, projectDirState, serveProject, vitePath } from "./server.ts";
+import {
+  editorPage,
+  editorPageUrl,
+  prepareProject,
+  projectDirState,
+  serveProject,
+  vitePath,
+} from "./server.ts";
 import { outsideProject } from "./test/outside-project.ts";
 import { tree } from "./test/tree.ts";
 
@@ -493,4 +500,63 @@ test("the recent Projects are only listed or forgotten, and a new Project only a
   expect(put.status).toBe(405);
   const got = await fetch(`${base}/__icicle/editor/new-project`);
   expect(got.status).toBe(405);
+});
+
+/** A new directory of the user's Editor files, with the recent Projects it lists; both go when the test ends. */
+async function userFiles() {
+  const temp = await mkdtemp(join(tmpdir(), "icicle-editor-user-"));
+  onTestFinished(() => rm(temp, { recursive: true, force: true }));
+  const userDir = join(temp, "editor");
+  const file = join(userDir, "recent.toml");
+  const listed = async () =>
+    (parse(await readFile(file, "utf8")) as { projects: string[] }).projects;
+  return { userDir, file, listed };
+}
+
+test("a Project the Editor opens goes first among the ten recent Projects kept, and one opened again is listed once, first", async () => {
+  const { userDir, listed } = await userFiles();
+  const games = await mkdtemp(join(tmpdir(), "icicle-games-"));
+  onTestFinished(() => rm(games, { recursive: true, force: true }));
+  const at = (name: string) => join(games, name);
+
+  for (let i = 1; i <= 12; i++) {
+    await mkdir(at(`p${i}`));
+    await prepareProject(at(`p${i}`), userDir);
+  }
+  expect(await listed()).toEqual(
+    ["p12", "p11", "p10", "p9", "p8", "p7", "p6", "p5", "p4", "p3"].map(at),
+  );
+
+  // The fifth, opened again by another spelling of its path.
+  await prepareProject(`${games}/./p5/`, userDir);
+  expect(await listed()).toEqual(
+    ["p5", "p12", "p11", "p10", "p9", "p8", "p7", "p6", "p4", "p3"].map(at),
+  );
+});
+
+test("opening a Project leaves a recent Projects file that is no list of paths as it is, and says so once", async () => {
+  const { userDir, file } = await userFiles();
+  await mkdir(userDir, { recursive: true });
+  const text = "projects = [\n";
+  await writeFile(file, text);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+
+  await prepareProject("/home/me/games/space-race", userDir);
+  expect(await readFile(file, "utf8")).toBe(text);
+  expect(warn.mock.calls.map((args) => args.join(" "))).toEqual([expect.stringContaining(file)]);
+});
+
+test("a Project the Editor opens opens all the same when its recent Projects cannot be written, and it is said once", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  const temp = await mkdtemp(join(tmpdir(), "icicle-editor-user-"));
+  onTestFinished(() => rm(temp, { recursive: true, force: true }));
+  await writeFile(join(temp, "file"), "");
+  // No directory can be made inside a file.
+  const userDir = join(temp, "file", "editor");
+
+  await expect(prepareProject("/home/me/games/space-race", userDir)).resolves.toBeUndefined();
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(existsSync(join(userDir, "recent.toml"))).toBe(false);
 });

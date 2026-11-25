@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { enUS } from "@icicle-engine/editor/messages";
+import { parse } from "smol-toml";
 import { expect, onTestFinished, test } from "vitest";
 import { electronTestArgs } from "./electron-test-args.ts";
 import { launchEditor } from "./test/launch-editor.ts";
@@ -37,6 +38,25 @@ test("the Editor serves the Project from a utility process of its own, and its E
   await expect.poll(() => existsSync(endpointFile), { timeout: 60_000 }).toBe(true);
   await editor.close();
   expect(existsSync(endpointFile)).toBe(false);
+});
+
+test("a Project the Editor opens goes first among the recent Projects, kept in the user's config directory", async () => {
+  const { editor } = await launchEditor({ project: testProject, pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  const file = join(process.env.ICICLE_CONFIG_DIR ?? "", "editor", "recent.toml");
+  await expect.poll(() => existsSync(file)).toBe(true);
+  expect(parse(await readFile(file, "utf8"))).toEqual({ projects: [testProject] });
+});
+
+test("the start screen's empty directory, which is no Project, is not among the recent Projects", async () => {
+  const config = await mkdtemp(join(tmpdir(), "icicle-config-"));
+  onTestFinished(() => rm(config, { recursive: true, force: true }));
+  const { editor } = await launchEditor({ configDir: config, pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  expect(existsSync(join(config, "editor", "start"))).toBe(true);
+  expect(existsSync(join(config, "editor", "recent.toml"))).toBe(false);
 });
 
 test("the main process turns on Vulkan, joined to the features Playwright gives, and Dawn's unrounded GPU timestamps, joined to the Dawn features turned off on its command line", async () => {
