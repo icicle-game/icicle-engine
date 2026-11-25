@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { enUS } from "@icicle-engine/editor/messages";
+import { parse } from "smol-toml";
 import { expect, onTestFinished, test } from "vitest";
 import { electronTestArgs } from "./electron-test-args.ts";
 import { editorUi } from "./test/editor-ui.ts";
@@ -90,6 +91,27 @@ test("the Editor serves the Project from a utility process of its own, and its E
   expect(existsSync(endpointFile)).toBe(false);
 });
 
+test("a Project the Editor opens goes first among the recent Projects, kept in the user's config directory", async () => {
+  const { editor } = await launchEditor({ project: testProject, pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  const file = join(process.env.ICICLE_CONFIG_DIR ?? "", "editor", "recent.toml");
+  await expect.poll(() => existsSync(file)).toBe(true);
+  const { projects } = parse(await readFile(file, "utf8")) as { projects: string[] };
+  expect(projects[0]).toBe(testProject);
+  expect(projects.filter((path) => path === testProject)).toHaveLength(1);
+});
+
+test("the start screen's empty directory, which is no Project, is not among the recent Projects", async () => {
+  const config = await mkdtemp(join(tmpdir(), "icicle-config-"));
+  onTestFinished(() => rm(config, { recursive: true, force: true }));
+  const { editor } = await launchEditor({ configDir: config, pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  expect(existsSync(join(config, "editor", "start"))).toBe(true);
+  expect(existsSync(join(config, "editor", "recent.toml"))).toBe(false);
+});
+
 test("the main process turns on Vulkan, joined to the features Playwright gives, and Dawn's unrounded GPU timestamps, joined to the Dawn features turned off on its command line", async () => {
   const { editor } = await launchEditor({
     args: [...electronTestArgs(), "--disable-dawn-features=disallow_unsafe_apis"],
@@ -119,6 +141,22 @@ test("a directory that is no Project opens the start screen, which says so, and 
   // The start screen's server serves an empty directory in the user's config directory.
   expect(existsSync(join(process.env.ICICLE_CONFIG_DIR ?? "", "editor", "start"))).toBe(true);
   expect(existsSync(join(empty, ".icicle"))).toBe(false);
+});
+
+test("a directory whose Project is in the older format opens the start screen, which says so, and no dev server on it", async () => {
+  const old = await mkdtemp(join(tmpdir(), "icicle-old-project-"));
+  onTestFinished(() => rm(old, { recursive: true, force: true }));
+  await writeFile(join(old, "icicle.json"), JSON.stringify({ format: "icicle.project@1" }));
+  const { editor, page, base } = await launchEditor({ project: old, pageQuery: "locale=en-US" });
+  onTestFinished(() => editor.close());
+
+  expect(page.url()).toBe(
+    `${base}/__icicle/editor/?start&error=old-project&path=${encodeURIComponent(old)}&locale=en-US`,
+  );
+  await expect
+    .poll(() => page.getByRole("alert").textContent())
+    .toBe(enUS.start.oldProject({ path: old }));
+  expect(existsSync(join(old, ".icicle"))).toBe(false);
 });
 
 test("when the Project's dev server exits unasked, the window goes back to the start screen and says so", async () => {
