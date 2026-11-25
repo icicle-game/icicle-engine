@@ -86,6 +86,23 @@ test("a Task Pool Worker whose rebuild registers something else fails start", as
   await app.dispose();
 });
 
+test("a Task Pool Worker whose Plugin's module throws fails start, its stack naming where the module threw", async () => {
+  const root = await importPlugin({
+    module: new URL("./fixtures/main-thread-only.ts", import.meta.url).href,
+    export: "MainThreadOnlyPlugin",
+  });
+  const app = createApp({ plugins: [root], host: nodeHost(), workers: 1 });
+  const failed = await app.start().then(
+    () => undefined,
+    (e: Error) => e,
+  );
+  expect(failed?.message).toBe(
+    "A Task Pool Worker could not start: This module loads on the main thread only.",
+  );
+  expect(failed?.stack).toMatch(/main-thread-only\.ts:4:\d+/);
+  await app.dispose();
+});
+
 test("a Node Host reporting no shared memory, or a thread that cannot block, gets the Single-Thread Executor", async () => {
   const root = await importPlugin(swarm);
   const kind = (host: Host) => createApp({ plugins: [root], host }).registryReport().executor;

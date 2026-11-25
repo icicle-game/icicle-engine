@@ -196,10 +196,14 @@ export function createTaskPool(
     const worker = spawn({ control: control.buffer, death });
     const ready = new Promise<void>((resolve, reject) => {
       worker.onMessage((message) => {
-        const m = message as { type: string; message?: string };
+        const m = message as { type: string; message?: string; stack?: string };
         if (m.type === "ready") resolve();
-        else if (m.type === "error")
-          reject(new Error(`A Task Pool Worker could not start: ${m.message}`));
+        else if (m.type === "error") {
+          const error = new Error(`A Task Pool Worker could not start: ${m.message}`);
+          // Where the Worker threw, not where it is reported here.
+          if (m.stack) error.stack = `Error: ${error.message}\nIn the Worker: ${m.stack}`;
+          reject(error);
+        }
       });
     });
     const message: InitMessage = { type: "init", ...init, control: control.buffer, results, death };

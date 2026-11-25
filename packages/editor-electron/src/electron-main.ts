@@ -68,14 +68,18 @@ async function openProject(dir: string | undefined, start: StartReason = {}): Pr
     stdio: "inherit",
   });
   server = child;
+  let answered = false;
   child.on("exit", (code) => {
-    // Not asked to close: the window goes back to the start screen and says so.
-    if (server === child && dir) {
-      server = undefined;
-      void openProject(undefined, { error: "server-exited", code });
-    }
+    if (server !== child) return;
+    server = undefined;
+    // Not asked to close: the window goes back to the start screen, on a new server, and says so.
+    if (dir || answered) return void openProject(undefined, { error: "server-exited", code });
+    // A start screen whose server never answered would only fail again.
+    dialog.showErrorBox("icicle editor", `The start screen's server exited with code ${code}.`);
+    app.quit();
   });
   const reply = await new Promise<FromServer>((resolve) => child.once("message", resolve));
+  answered = true;
   if (reply.type === "not-a-project") {
     const error = reply.old ? "old-project" : "not-a-project";
     return openProject(undefined, { error, path: reply.dir });

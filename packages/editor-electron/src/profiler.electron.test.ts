@@ -66,14 +66,30 @@ test("the Profiler opens from the View menu, records the Edit App's frames with 
     .toMatch(new RegExp(`^Step [\\d,]+ · Frame \\d+ · CPU ${ms} · GPU `));
   await frameWithGpuTimes();
 
+  // The frames up to this Step were rendered before GPU Pass Timing turned on: none has timed passes.
+  const timedFrom = await summaryStep();
   await ui.command(enUS.commands.profilerTogglePassTiming).click();
   await ui.profiler().getByRole("tab", { name: enUS.profiler.tabs.gpu }).click();
-  await ui.profilerHistory().focus();
-  await page.keyboard.press("End");
-  await frameWithGpuTimes();
   const passes = ui.profiler().locator("[role=tabpanel] tbody tr");
-  // Timed passes come a few frames after GPU Pass Timing turns on; SwiftShader frames are slow.
-  await expect.poll(() => passes.count(), { timeout: 30_000 }).toBeGreaterThan(0);
+  // A frame's GPU times come a few Steps after it, and while the App is slow to render, the newest
+  // frame with GPU times is for a while still one from before the switch, which lists no pass. So
+  // the newest frame with a timed pass is looked for again until one has come.
+  await expect
+    .poll(
+      async () => {
+        await ui.profilerHistory().focus();
+        await page.keyboard.press("End");
+        for (
+          let i = 0;
+          i < 500 && (await summaryStep()) > timedFrom && (await passes.count()) === 0;
+          i++
+        )
+          await page.keyboard.press("ArrowLeft");
+        return passes.count();
+      },
+      { timeout: 30_000 },
+    )
+    .toBeGreaterThan(0);
   // The Editor turns Dawn's rounding of timestamps off.
   expect(await ui.profiler().getByText(enUS.profiler.quantized).count()).toBe(0);
   const editStep = await summaryStep();

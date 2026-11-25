@@ -168,6 +168,8 @@ test("a paused App's screenshot re-renders the last completed Step: twice the sa
 test("render.screenshot of a View writes only its viewport, named after the View by default", async () => {
   const { app, written, client } = await start();
   const camera = app.world.spawn(...camera3d({ path: "acme.path", viewport: [0.25, 0, 0.5, 1] }));
+  // Two Steps make the tint 0.2, which no GPU can round two ways (0.1 × 255 = 25.5).
+  app.step(1 / 60);
   app.step(1 / 60);
   const frame = app.world.resource(Time).frame;
   const view = `camera-${camera}`;
@@ -198,6 +200,8 @@ test("render.screenshot of a View writes only its viewport, named after the View
 test("a Camera renders to an image the size of the window, and render.screenshot of its View reads that image", async () => {
   const { app, written, client } = await start();
   const onImage = app.world.spawn(...camera3d({ path: "acme.path", target: "image", image: 7 }));
+  // Two Steps make the tint 0.2, which no GPU can round two ways (0.1 × 255 = 25.5).
+  app.step(1 / 60);
   app.step(1 / 60);
   const frame = app.world.resource(Time).frame;
   const view = `camera-${onImage}`;

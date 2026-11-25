@@ -33,8 +33,12 @@ beforeAll(async () => {
   ({ editor, page, base } = await launchEditor({ project, pageQuery: "locale=en-US" }));
   ui = editorUi(page);
   while ((await ui.treeRow("camera").count()) === 0) await page.waitForTimeout(100);
-  // The second cell looks straight down through forward+, which has depth to hit surfaces in.
+  // The second cell looks straight down through forward+, which has depth to hit surfaces in. Its
+  // first View comes well after it shows, as when the first compile of forward+ is slow.
+  await editCall("render.set_enabled", { enabled: false });
   await ui.viewportLayout(enUS.commands.viewSplit2);
+  await page.waitForTimeout(10_000);
+  await editCall("render.set_enabled", { enabled: true });
   while ((await cellView()) === undefined) await page.waitForTimeout(100);
 });
 
@@ -107,6 +111,12 @@ test("Place in Scene puts the selected file in the middle of the focused cell, o
   await ui.viewportCell(1).focus();
   await page.keyboard.press("Control+Shift+P");
   await page.keyboard.type(enUS.commands.assetPlace);
+  // The command is disabled until the App has read the selected file's import, which can take
+  // longer than typing its name; Enter on a disabled item does nothing.
+  const place = page
+    .getByRole("dialog", { name: enUS.shell.paletteLabel })
+    .getByRole("option", { name: enUS.commands.assetPlace });
+  await expect.poll(() => place.getAttribute("aria-disabled")).not.toBe("true");
   await page.keyboard.press("Enter");
   await expect.poll(ui.selection).toBe("tri-2");
   const view = await cellView();

@@ -127,7 +127,12 @@ test("a popped-out Inspector works in its own window and returns where it was, a
   const back = popout.locator(".dv-context-menu-item", {
     hasText: new RegExp(`^${enUS.dock.returnToMain}$`),
   });
-  await back.click();
+  // The item closes the window it is in, which can happen before Playwright's click returns.
+  const closed = popout.waitForEvent("close");
+  await back.click().catch((e: unknown) => {
+    if (!popout.isClosed()) throw e;
+  });
+  await closed;
   await expect.poll(() => ui.groupOf(inspector)).toEqual([inspector]);
   expect(popout.isClosed()).toBe(true);
   const left = async (title: string) => (await ui.tab(title).boundingBox())?.x ?? 0;
