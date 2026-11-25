@@ -17,15 +17,13 @@ import {
   type Rollup,
   type ViteDevServer,
 } from "vite";
+import { editorPath, popoutPath } from "./editor-paths.ts";
 import { engineModule, engineRoot } from "./engine-resolve.ts";
 import { createProject } from "./new-project.ts";
-import { popoutPath } from "./popout-window.ts";
 import { forgetProject, recentProjects, rememberProject } from "./recent-projects.ts";
 import { userConfigDir } from "./user-dir.ts";
 import { writeWhole } from "./write-whole.ts";
 
-/** Where the dev server serves the Editor page. */
-export const editorPath = "/__icicle/editor/";
 /** Where the Editor page reads and writes the user's own Editor files, by name. */
 const userPath = `${editorPath}user/`;
 /** Where the Editor page lists and forgets the recent Projects. */

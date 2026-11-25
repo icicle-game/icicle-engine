@@ -2,6 +2,7 @@ import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { type AssetTarget, type AssetView, assetView, namesIn } from "./asset-browser.ts";
 import { assetMutation, droppedAsset, fileAsset } from "./asset-drop.ts";
+import { baseName, parentOf } from "./asset-path.ts";
 import type { ComponentClipboard } from "./component-clipboard.ts";
 import type { DroppedAsset } from "./drag.ts";
 import { type Preset, presets } from "./editor-camera.ts";
@@ -717,8 +718,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const named = (t: AssetTarget | undefined) =>
     t?.kind === "file" || t?.kind === "folder" ? t : undefined;
   /** Where a paste on the row puts what was cut: a file's folder, else the folder itself. */
-  const pasteInto = (t: AssetTarget) =>
-    t.kind === "file" ? t.path.slice(0, Math.max(t.path.lastIndexOf("/"), 0)) : t.path;
+  const pasteInto = (t: AssetTarget) => (t.kind === "file" ? parentOf(t.path) : t.path);
   /** Where a paste on the row the commands act on moves what was cut; none where it cannot. */
   const pasteTo = (): string | undefined => {
     const s = apps.session();
@@ -726,9 +726,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     const t = assetTarget();
     if (!cut || !t || t.kind === "asset") return undefined;
     const into = pasteInto(t);
-    const from = cut.path.slice(0, Math.max(cut.path.lastIndexOf("/"), 0));
+    const from = parentOf(cut.path);
     if (into === from || into === cut.path || into.startsWith(`${cut.path}/`)) return undefined;
-    const name = cut.path.slice(cut.path.lastIndexOf("/") + 1);
+    const name = baseName(cut.path);
     return into === "" ? name : `${into}/${name}`;
   };
   // A move in one App would leave the other App's running references behind.
@@ -749,7 +749,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const newFile = (
     id: CommandId,
     title: (msg: Messages) => string,
-    stem: string,
+    stem: (msg: Messages) => string,
     ext: string,
     json: (s: Session) => Promise<JsonValue>,
   ): EditorCommand => ({
@@ -759,7 +759,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     disabledReason: stopPlay,
     run: shown(async (s) => {
       const view = assetView(s.assets);
-      const path = await s.assets.create(newIn(view), stem, ext, await json(s));
+      const path = await s.assets.create(newIn(view), stem(m()), ext, await json(s));
       await s.assets.select(path);
       view.renaming.set({ kind: "file", path });
     }),
@@ -1094,7 +1094,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
           placeholder: m().dock.layoutSavePlaceholder,
           items: (query) => {
             const name = layoutName(query);
-            if (name === undefined) return [];
+            if (name === undefined) {
+              const tooLong = query.trim() !== "";
+              return tooLong
+                ? [{ id: "long", label: m().dock.layoutNameTooLong, disabled: true }]
+                : [];
+            }
             const title = layouts.names().includes(name)
               ? m().dock.layoutReplace
               : m().dock.layoutSaveNew;
@@ -1167,7 +1172,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     newFile(
       "assets.newMaterial",
       (msg) => msg.commands.assetsNewMaterial,
-      "New Material",
+      (msg) => msg.assets.newMaterialName,
       ".imaterial",
       async (s) => {
         const models = (await s.client.call("render.shading_models", {})) as { default: string };
@@ -1177,7 +1182,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     newFile(
       "assets.newScene",
       (msg) => msg.commands.assetsNewScene,
-      "New Scene",
+      (msg) => msg.assets.newSceneName,
       ".iscene",
       async () => ({
         format: "icicle.scene@1",
@@ -1194,8 +1199,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
         const view = assetView(s.assets);
         const at = newIn(view);
         const taken = namesIn([...s.assets.paths(), ...view.folders.get()], at);
-        let name = "New Folder";
-        for (let n = 2; taken.has(name); n++) name = `New Folder ${n}`;
+        const base = m().assets.newFolderName;
+        let name = base;
+        for (let n = 2; taken.has(name); n++) name = `${base} ${n}`;
         const path = at === "" ? name : `${at}/${name}`;
         view.folders.set(new Set(view.folders.get()).add(path));
         view.renaming.set({ kind: "folder", path });
@@ -1335,13 +1341,13 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       id: "asset.applyToSelection",
       title: (msg) => msg.commands.assetApplyToSelection,
       enabled: () => selected() !== undefined && selectedAsset() !== undefined,
-      run: shown(async ({ inspect, tree, undo }) => {
+      run: shown(async ({ inspect, tree, undo, schemas }) => {
         const asset = selectedAsset() as DroppedAsset;
         const entities = tree.entities();
         // An Entity a Scene Instance makes would not keep the change.
         const ops = inspect.selection().flatMap((s) => {
           const e = entities.get(s.entity);
-          return (e && !derived(e, entities) && assetMutation(asset, e)) || [];
+          return (e && !derived(e, entities) && assetMutation(asset, e, schemas)) || [];
         });
         if (ops.length === 0) throw new Error(m().assets.dropNoTarget);
         await undo.apply(ops);

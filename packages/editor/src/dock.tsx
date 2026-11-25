@@ -384,7 +384,9 @@ export async function createDock(
         group.api.setSize({ height: Math.min(size, Math.max(160, Math.round(api.height * 0.28))) });
     }
     // Each group shows the panel added first to it; the viewport's group is the active one.
-    for (const panel of [...panels].reverse()) api.getPanel(panel.id)?.api.setActive();
+    const shown = [...panels].reverse().map((p) => p.id);
+    if (preset.show) shown.splice(-1, 0, preset.show);
+    for (const id of shown) api.getPanel(id)?.api.setActive();
   };
 
   // Before loading, which reopens the popout windows the Layout has.

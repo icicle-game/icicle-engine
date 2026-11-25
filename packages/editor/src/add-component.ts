@@ -1,4 +1,5 @@
 import type { JsonObject } from "@icicle-engine/core/protocol-client";
+import { schemaMeta } from "./field-editor.ts";
 
 type Schemas = Readonly<Record<string, JsonObject>>;
 
@@ -18,14 +19,6 @@ export interface ChoiceGroup {
   readonly choices: readonly Choice[];
 }
 
-const meta = (schema: JsonObject | undefined) =>
-  (schema?.["x-icicle"] ?? {}) as {
-    plugin?: string;
-    requires?: readonly string[];
-    derived?: boolean;
-    object?: boolean;
-  };
-
 export const shortName = (id: string): string => id.slice(id.lastIndexOf(".") + 1);
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -34,7 +27,7 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 function required(schemas: Schemas, id: string): string[] {
   const out: string[] = [];
   for (let i = -1; i < out.length; i++) {
-    for (const r of meta(schemas[i < 0 ? id : (out[i] as string)]).requires ?? []) {
+    for (const r of schemaMeta(schemas[i < 0 ? id : (out[i] as string)]).requires ?? []) {
       if (r !== id && !out.includes(r)) out.push(r);
     }
   }
@@ -54,7 +47,7 @@ export function addChoices(
 ): readonly ChoiceGroup[] {
   const choices: Choice[] = [];
   for (const [id, schema] of Object.entries(schemas)) {
-    const { plugin = "", derived, object } = meta(schema);
+    const { plugin = "", derived, object } = schemaMeta(schema);
     if (derived || object || targets.every((t) => t.includes(id))) continue;
     const alsoAdds = required(schemas, id)
       .filter((r) => targets.some((t) => !t.includes(r)))
@@ -79,4 +72,4 @@ export function addChoices(
 
 /** The Components among `components` that require `id` directly. */
 export const requiredBy = (schemas: Schemas, components: readonly string[], id: string): string[] =>
-  components.filter((c) => meta(schemas[c]).requires?.includes(id));
+  components.filter((c) => schemaMeta(schemas[c]).requires?.includes(id));

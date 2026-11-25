@@ -166,8 +166,13 @@ test("the Timeline zooms about the cursor with the wheel, pans by a drag, fits a
   expect(nameAt(0.9)).toBe("game.late");
   expect(nameAt(0.2)).toBe("game.late");
 
-  // Dragged right its whole width, 3.7 ms back: from 2 ms on.
-  canvas.dispatchEvent(new PointerEvent("pointerdown", { ...at(0), button: 0, buttons: 1 }));
+  // Dragged right its whole width, 3.7 ms back: from 2 ms on. Leaving the canvas on the way, the
+  // drag goes on.
+  // The mouse, always an active pointer, which the canvas captures.
+  canvas.dispatchEvent(
+    new PointerEvent("pointerdown", { ...at(0), button: 0, buttons: 1, pointerId: 1 }),
+  );
+  canvas.dispatchEvent(new PointerEvent("pointerleave", at(-0.1)));
   canvas.dispatchEvent(new PointerEvent("pointermove", { ...at(1), buttons: 1 }));
   canvas.dispatchEvent(new PointerEvent("pointerup", at(1)));
   flush();

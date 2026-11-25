@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   alongAxis,
   applyChange,
+  type Change,
   dragChange,
   gizmoFor,
   gizmoOn,
@@ -9,6 +10,7 @@ import {
   hitHandle,
   localAxes,
   parentDelta,
+  selectionPivot,
 } from "./gizmo.ts";
 
 const translateGizmo = (
@@ -455,5 +457,29 @@ test("a snapped drag goes whole steps from where it began: 2.6 m to 3, 22° to 1
   expectChange(dragChange(perspectiveView, scale, uniform, [280, 150], grown, steps), {
     kind: "scale",
     factors: [1.4, 1.4, 1.4],
+  });
+});
+
+test("several Entities share one Gizmo at the mean of their world positions, along the Active Entity's own axes", () => {
+  const at = (x: number, y: number, z: number) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z];
+  const pivot = selectionPivot([at(1, 0, 0), at(3, 4, 0), turned]);
+  expect(pivot).toEqual([11 / 3, 4, 3]);
+  const g = gizmoOn("rotate", perspectiveView, turned, "local", pivot);
+  expect(g.origin).toEqual(pivot);
+  expectCloseAll(g.axes, turnedAxes);
+});
+
+test("turned about a pivot, an Entity turns and moves round it; under a parent the move is in the parent's space", () => {
+  const quarter = { kind: "rotate", axis: [0, 0, 1], radians: Math.PI / 2 } satisfies Change;
+  // 2 m along x from the pivot goes to 2 m along y.
+  expectChange(applyChange({ ...still, translation: [3, 0, 0] }, undefined, quarter, [2, 0, 0]), {
+    translation: [1, 2, 0],
+    rotation: [0, 0, s, s],
+  });
+  // 2 m along y goes to 2 m along -x, a move of (-2, -2, 0): (-1, -2, 0) under a parent twice as wide.
+  const parent = [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+  expectChange(applyChange(still, parent, quarter, [0, 2, 0]), {
+    translation: [0, 0, 3],
+    rotation: [0, 0, s, s],
   });
 });

@@ -7,6 +7,7 @@ import {
   type InspectionMethods,
   type PosePreviewState,
 } from "@icicle-engine/core/protocol-client";
+import { assetRef, fileOf, refPath } from "./asset-path.ts";
 import { selfAndAncestors, type TreeEntity } from "./entity-tree.ts";
 import { type State, state } from "./state.ts";
 
@@ -115,7 +116,7 @@ export type PoseStatus =
 
 const failed = (e: unknown): PoseStatus => ({ kind: "failed", error: (e as Error).message });
 
-const sourceOf = (ref: string) => ref.slice(ref.indexOf(":") + 1).split("#", 1)[0] as string;
+const sourceOf = (ref: string) => fileOf(refPath(ref));
 const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function ignoreMissingAnimation(e: unknown): void {
@@ -293,7 +294,7 @@ export function timeline(
         const { assets } = await client.call("asset.file", { path: sourceOf(read) });
         if (current === selection)
           availableClips.set(
-            assets.filter((a) => a.kind === CLIP_KIND).map((a) => `${a.kind}:${a.path}`),
+            assets.filter((a) => a.kind === CLIP_KIND).map((a) => assetRef(a.kind, a.path)),
           );
       } catch (e) {
         if (current === selection) throw e;

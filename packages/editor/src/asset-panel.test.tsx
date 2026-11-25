@@ -943,6 +943,26 @@ test("a new folder shows at once and takes its name without touching a file, unt
   expect(of.calls.at(-1)?.params).toMatchObject({ path: "props/New Material.imaterial" });
 });
 
+test("a new Material, Scene or folder is named in the Editor's language", async () => {
+  await setLocale("zh-CN");
+  const of = session();
+  await showPanel(of);
+  const create = async (item: string) => {
+    fireEvent.contextMenu(document.querySelector("[data-files]") as Element);
+    flush();
+    click(within(screen.getByRole("menu")).getByRole("menuitem", { name: item }));
+    await settle();
+    // The rename box, with the focus.
+    const box = document.activeElement as HTMLInputElement;
+    fireEvent.keyDown(box, { key: "Escape" });
+    await settle();
+    return box.value;
+  };
+  expect(await create("新建材质")).toBe("新建材质.imaterial");
+  expect(await create("新建场景")).toBe("新建场景.iscene");
+  expect(await create("新建文件夹")).toBe("新建文件夹");
+});
+
 test("files the App tells of as changed are listed without a refresh, their Import Settings files not", async () => {
   const of = session();
   await showPanel(of);

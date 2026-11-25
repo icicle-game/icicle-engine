@@ -1,6 +1,6 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
-import { cp, mkdir, readdir } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { cp, readdir } from "node:fs/promises";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -437,9 +437,19 @@ async function schema(args: string[], io: Io): Promise<number> {
 }
 
 const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
+/** A template's own file: not what the Editor or a release build left in the template. */
+const templateFile = (path: string) =>
+  !path.split(sep).some((part) => part === ".icicle" || part === "dist" || part === "node_modules");
 
-/** Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names another. */
-async function newProject(args: string[], io: Io): Promise<number> {
+/**
+ * Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names
+ * another of the templates in `from`.
+ */
+export async function newProject(
+  args: string[],
+  io: Io,
+  from: string = templates,
+): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -450,9 +460,10 @@ async function newProject(args: string[], io: Io): Promise<number> {
     throw usage("Name the new Project's directory, as in `icicle new my-game`.");
   if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
   const { template } = values;
-  const ids = (await readdir(templates, { withFileTypes: true }))
+  const ids = (await readdir(from, { withFileTypes: true }))
     .filter((d) => d.isDirectory())
-    .map((d) => d.name);
+    .map((d) => d.name)
+    .sort();
   if (!ids.includes(template)) {
     const near = closest(template, ids);
     throw usage(
@@ -462,9 +473,8 @@ async function newProject(args: string[], io: Io): Promise<number> {
   const dir = resolve(given);
   const there = await readdir(dir).catch(() => []);
   if (there.length > 0) throw usage(`"${given}" is not empty.`);
-  await mkdir(dir, { recursive: true });
   // Never overwrites: the directory was empty a moment ago.
-  await cp(join(templates, template), dir, { recursive: true, force: false });
+  await cp(join(from, template), dir, { recursive: true, force: false, filter: templateFile });
   const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
   io.stdout.write(`${JSON.stringify({ ok: true, dir, template, next })}\n`);
   return 0;

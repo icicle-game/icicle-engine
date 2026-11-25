@@ -206,14 +206,23 @@ export function gizmoOn(
   view: ViewInfo,
   matrix: readonly number[],
   axes: GizmoAxes,
+  origin: Vec3 = positionOf(matrix),
 ): Gizmo {
-  const origin = [matrix[3], matrix[7], matrix[11]] as number[];
   return gizmoFor(
     mode,
     view,
     origin,
     mode === "scale" || axes === "local" ? localAxes(matrix) : undefined,
   );
+}
+
+/** The world position a GlobalTransform matrix puts its Entity at. */
+const positionOf = (matrix: readonly number[]) => [matrix[3], matrix[7], matrix[11]] as number[];
+
+/** Where several selected Entities' Gizmo goes: the mean of their world positions. */
+export function selectionPivot(matrices: readonly (readonly number[])[]): number[] {
+  const sum = matrices.map(positionOf).reduce(add, [0, 0, 0]);
+  return scaled(sum, 1 / (matrices.length || 1));
 }
 
 /** The corners of a translate Gizmo's square for the plane with the normal axis `normal`. */
@@ -475,12 +484,14 @@ function multiply([ax = 0, ay = 0, az = 0, aw = 1]: Vec3, [bx = 0, by = 0, bz = 
 
 /**
  * The Transform field a Change gives an Entity that started as `start`, under a parent with the
- * row-major 3×4 GlobalTransform `parent`, or none for a root.
+ * row-major 3×4 GlobalTransform `parent`, or none for a root. With `fromPivot`, its world offset
+ * from the pivot of a turn, the turn also moves it round that pivot.
  */
 export function applyChange(
   start: Transform,
   parent: readonly number[] | undefined,
   change: Change,
+  fromPivot?: Vec3,
 ): Partial<Transform> {
   if (change.kind === "translate") {
     return { translation: add(start.translation, parentDelta(parent, change.delta)) };
@@ -493,5 +504,18 @@ export function applyChange(
   if (!Math.hypot(...axis)) return { rotation: [...start.rotation] };
   const half = change.radians / 2;
   const turn = [...scaled(normalized(axis), Math.sin(half)), Math.cos(half)];
-  return { rotation: multiply(turn, start.rotation) };
+  const rotation = multiply(turn, start.rotation);
+  if (!fromPivot) return { rotation };
+  // Rodrigues' rotation of the offset from the pivot about the world axis.
+  const k = normalized(change.axis);
+  const [cos, sin] = [Math.cos(change.radians), Math.sin(change.radians)];
+  const [x = 0, y = 0, z = 0] = k;
+  const [vx = 0, vy = 0, vz = 0] = fromPivot;
+  const cross = [y * vz - z * vy, z * vx - x * vz, x * vy - y * vx];
+  const turned = add(
+    add(scaled(fromPivot, cos), scaled(cross, sin)),
+    scaled(k, dot(k, fromPivot) * (1 - cos)),
+  );
+  const moved = parentDelta(parent, sub(turned, fromPivot));
+  return { translation: add(start.translation, moved), rotation };
 }

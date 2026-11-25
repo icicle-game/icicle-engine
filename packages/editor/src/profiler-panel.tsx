@@ -1,6 +1,6 @@
 /** The Profiler panel: the shown App's frame history, the selected frame's summary, its timeline and its tables. */
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import "./profiler-panel.css";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { fmt, m } from "./i18n/i18n.ts";
@@ -31,11 +31,14 @@ import {
 } from "./theme/icons.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button } from "./ui/button.tsx";
+import { canvasSurface } from "./ui/canvas-surface.ts";
 import { EmptyLine, EmptyState } from "./ui/empty-state.tsx";
 import { Select } from "./ui/select.tsx";
 
 /** The panel's tab shown; the Editor keeps it while it runs. */
 export type ProfilerTab = "timeline" | "systems" | "gpu";
+/** In the order the tab list shows them. */
+const tabs: readonly ProfilerTab[] = ["timeline", "systems", "gpu"];
 
 const ms = (value: number, digits: number) =>
   fmt().unit(value, "millisecond", {
@@ -79,62 +82,6 @@ const groups = [
   ["simulation", "chart-simulation"],
   ["render", "chart-render"],
 ] as const;
-
-/**
- * A canvas drawn at its box's width in the theme's colors: both watched as signals, and its draws
- * made at most once a display frame. Call it in a component.
- */
-function canvasSurface(box: () => HTMLElement, canvas: () => HTMLCanvasElement) {
-  const [width, setWidth] = createSignal(0);
-  const [theme, setTheme] = createSignal(0);
-  /** Cancels the draw asked for and not yet made. */
-  let cancelDraw: (() => void) | undefined;
-  /** The window the canvas is in now: the Editor's, or a popout's. */
-  const win = () => (canvas().isConnected ? canvas().ownerDocument.defaultView : null);
-  // Watches the box's width, and the theme's colors: a chosen theme, or the OS's.
-  onSettled(() => {
-    const doc = box().ownerDocument;
-    const resized = new ResizeObserver(() => setWidth(box().clientWidth));
-    resized.observe(box());
-    const recolor = () => setTheme((n) => n + 1);
-    const chosen = new MutationObserver(recolor);
-    chosen.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const scheme = doc.defaultView?.matchMedia("(prefers-color-scheme: light)");
-    scheme?.addEventListener("change", recolor);
-    return () => {
-      cancelDraw?.();
-      resized.disconnect();
-      chosen.disconnect();
-      scheme?.removeEventListener("change", recolor);
-    };
-  });
-  return {
-    width,
-    theme,
-    /** Draws when the next display frame comes, in place of a draw asked for before. */
-    later(draw: () => void) {
-      cancelDraw?.();
-      const view = win();
-      const frame = view?.requestAnimationFrame(draw);
-      cancelDraw = frame === undefined ? undefined : () => view?.cancelAnimationFrame(frame);
-    },
-    /** The cleared canvas sized `width` by `height` CSS px, and the theme's tokens by name. */
-    begin(width: number, height: number) {
-      const ctx = canvas().getContext("2d");
-      // A hidden panel's canvas is out of the page: it draws once back, at its size then.
-      const view = win();
-      if (!view || !ctx || width === 0) return undefined;
-      const ratio = view.devicePixelRatio || 1;
-      canvas().width = Math.round(width * ratio);
-      canvas().height = Math.round(height * ratio);
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      ctx.clearRect(0, 0, width, height);
-      const style = view.getComputedStyle(canvas());
-      const token = (name: string) => style.getPropertyValue(`--${name}`).trim();
-      return { ctx, token };
-    },
-  };
-}
 
 /** A bar per frame, newest right, stacked by CPU group with a GPU mark; a click selects one. */
 function FrameHistory(props: { profiler: Profiler }): JSX.Element {
@@ -369,9 +316,15 @@ function Timeline(props: { frame: ProfiledFrame }): JSX.Element {
             setView(zoomView(view(), layout().totalMs, surface.width(), e.offsetX, by));
           }}
           onPointerDown={(e) => {
-            if (e.button === 0) dragX = e.clientX;
+            if (e.button !== 0) return;
+            dragX = e.clientX;
+            // The drag goes on with the pointer off the canvas.
+            e.currentTarget.setPointerCapture?.(e.pointerId);
           }}
           onPointerUp={() => {
+            dragX = undefined;
+          }}
+          onPointerCancel={() => {
             dragX = undefined;
           }}
           onPointerMove={(e) => {
@@ -395,10 +348,7 @@ function Timeline(props: { frame: ProfiledFrame }): JSX.Element {
                   : m().profiler.gpuFrameTooltip({ ms: ms2(bar.ms) })),
             );
           }}
-          onPointerLeave={() => {
-            dragX = undefined;
-            setTooltip(undefined);
-          }}
+          onPointerLeave={() => setTooltip(undefined)}
           onDblClick={() => setView(fitView)}
         />
       </div>
@@ -594,6 +544,17 @@ export function ProfilerPanel(props: {
       })
     );
   };
+  const panelId = createUniqueId();
+  /** The arrows, Home and End select another tab and focus it. */
+  const tabKey = (event: KeyboardEvent & { currentTarget: HTMLElement }) => {
+    const at = tabs.indexOf(props.tab.get());
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const index = (to + tabs.length) % tabs.length;
+    props.tab.set(tabs[index] as ProfilerTab);
+    event.currentTarget.querySelectorAll<HTMLElement>("[role=tab]")[index]?.focus();
+  };
   return (
     <Show
       when={p.frames().length > 0}
@@ -611,13 +572,15 @@ export function ProfilerPanel(props: {
       <div class="icicle-profiler">
         <FrameHistory profiler={p} />
         <p class="icicle-profiler-summary">{summary()}</p>
-        <div role="tablist" aria-label={m().profiler.tabsLabel}>
-          <For each={["timeline", "systems", "gpu"] as const}>
+        <div role="tablist" aria-label={m().profiler.tabsLabel} onKeyDown={tabKey}>
+          <For each={tabs}>
             {(tab) => (
               <button
                 type="button"
                 role="tab"
                 aria-selected={props.tab.get() === tab ? "true" : "false"}
+                aria-controls={panelId}
+                tabindex={props.tab.get() === tab ? 0 : -1}
                 onClick={() => props.tab.set(tab)}
               >
                 {tabTitles[tab](m())}
@@ -625,7 +588,7 @@ export function ProfilerPanel(props: {
             )}
           </For>
         </div>
-        <div role="tabpanel" aria-label={tabTitles[props.tab.get()](m())}>
+        <div role="tabpanel" id={panelId} aria-label={tabTitles[props.tab.get()](m())}>
           <Show when={props.tab.get() === "timeline"}>
             <Show when={selectedFrame(p)}>{(frame) => <Timeline frame={frame()} />}</Show>
           </Show>

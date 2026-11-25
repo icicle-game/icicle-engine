@@ -59,14 +59,13 @@ export function KeymapPanel(props: {
   const chords = (id: CommandId) => props.ui.commands.chords(id);
   const shown = (chord: string) => formatChord(chord, props.ui.mac, m());
   const shownCommands = createMemo(() => {
-    const msg = m();
     const lower = (text: string) => text.toLocaleLowerCase(locale());
     const words = lower(query()).split(/\s+/).filter(Boolean);
     return props.ui.commands.list.filter((c) => {
       if (!(c.visible?.() ?? true)) return false;
-      const menu = menus.find((menu) => menu.items.includes(c.id))?.title(msg) ?? "";
+      const menu = menus.find((menu) => menu.items.includes(c.id))?.title(m()) ?? "";
       const keys = chords(c.id);
-      const text = lower([menu, c.title(msg), c.id, ...keys, ...keys.map(shown)].join(" "));
+      const text = lower([menu, c.title(m()), c.id, ...keys, ...keys.map(shown)].join(" "));
       return words.every((w) => text.includes(w));
     });
   });

@@ -2,7 +2,8 @@ import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client"
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Session } from "./app-sessions.ts";
-import { fieldEditor, type Shown } from "./field-editor.ts";
+import { baseName } from "./asset-path.ts";
+import { fieldEditor, type Shown, schemaMeta } from "./field-editor.ts";
 import { m } from "./i18n/i18n.ts";
 import { type MaterialEditor, materialEditor, switchShadingModel } from "./material-editor.ts";
 import { Field } from "./panels.tsx";
@@ -49,7 +50,7 @@ export function MaterialPanel(props: {
   sessions: { readonly edit: Session; readonly others: () => readonly Session[] };
 }): JSX.Element {
   const { edit } = props.sessions;
-  const name = props.path.slice(props.path.lastIndexOf("/") + 1);
+  const name = baseName(props.path);
   let root!: HTMLDivElement;
   const editor = materialEditor(props.path, props.sessions, () =>
     Math.min(
@@ -103,7 +104,7 @@ export function MaterialPanel(props: {
         <For each={Object.keys(propertiesOf(model, key))}>
           {(param) => {
             const field = propertiesOf(model, key)[param] ?? {};
-            const meta = (field["x-icicle"] ?? {}) as { evaluated?: boolean };
+            const meta = schemaMeta(field);
             const path = `${key}.${param}`;
             const issues = () =>
               editor

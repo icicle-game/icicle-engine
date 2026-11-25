@@ -38,15 +38,31 @@ export type FieldEditor =
   /** Shown, not edited. */
   | { readonly kind: "json" };
 
+/** The engine's metadata a JSON Schema has under `x-icicle`: a Component's, or a field's. */
+export interface SchemaMeta {
+  /** A Component's: the Plugin that registers it. */
+  readonly plugin?: string;
+  /** A Component's: the Components it needs alongside it on an Entity. */
+  readonly requires?: readonly string[];
+  /** A Component's: the engine makes it from another, so edits to it do not last. */
+  readonly derived?: boolean;
+  /** A Component's: an Object Component. */
+  readonly object?: boolean;
+  readonly maxBytes?: number;
+  readonly entity?: boolean;
+  readonly asset?: string;
+  readonly slider?: { min: number; max: number; step?: number };
+  readonly color?: { space: "linear" | "srgb"; premultiplied: boolean };
+  /** A Material parameter's: false while shading does not use it yet. */
+  readonly evaluated?: boolean;
+}
+
+export const schemaMeta = (schema: unknown): SchemaMeta =>
+  (((schema ?? {}) as Record<string, unknown>)["x-icicle"] ?? {}) as SchemaMeta;
+
 export function fieldEditor(schema: unknown): FieldEditor {
   const s = (schema ?? {}) as Record<string, unknown>;
-  const meta = (s["x-icicle"] ?? {}) as {
-    maxBytes?: number;
-    entity?: boolean;
-    asset?: string;
-    slider?: { min: number; max: number; step?: number };
-    color?: { space: "linear" | "srgb"; premultiplied: boolean };
-  };
+  const meta = schemaMeta(s);
   if (meta.entity) return { kind: "entity" };
   if (meta.color) return { kind: "color", alpha: s.minItems === 4, ...meta.color };
   if (Array.isArray(s.enum)) return { kind: "enum", options: s.enum as string[] };
