@@ -57,6 +57,8 @@ export function engineTsconfig(
   const tsconfig = {
     extends: path(new URL("tsconfig.base.json", root)),
     compilerOptions: {
+      // The engine's options are for its own build, which writes files; a Project only checks its
+      // Game, and `tsc -p` there must leave nothing next to the engine's sources.
       composite: false,
       emitDeclarationOnly: false,
       isolatedDeclarations: false,
