@@ -98,6 +98,22 @@ test("adding an id twice fails the build with one issue per duplicate, all colle
   ]);
 });
 
+test("Plugins from two copies of the engine fail the build with one issue that says so, not one per entry", () => {
+  const builder = createRegistryBuilder();
+  const other = defineKind<Widget>("test.widget", { verbs: ["add", "order"] });
+  builder.add("game", WidgetKind, { id: "game.a" });
+  builder.add("bundled", other, { id: "bundled.b" });
+  builder.order("bundled", other, "bundled.b", { after: ["game.a"] });
+  expect(issuesOf(builder)).toEqual([
+    expect.objectContaining({
+      code: "registry/two-engines",
+      kind: "test.widget",
+      plugins: ["game", "bundled"],
+      message: expect.stringContaining("two copies"),
+    }),
+  ]);
+});
+
 const cull = { id: "icicle.cull" };
 const hiz = { id: "acme.hiz" };
 const gpuCull = { id: "foo.gpuCull" };
