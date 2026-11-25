@@ -269,23 +269,36 @@ export function controlViewport(
   let looks = 0;
   let looking: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(looking));
-  // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
-  const drawGizmo = latest(async () => {
+  /**
+   * Reads the Window's View. A Window just shown, or a paused App's before its Redraw, has no View
+   * yet: look again, for 5 s, then each second while it is enabled, as its first frame may take
+   * long to compile. A disabled Window is looked at again when it next resizes, as it does when it
+   * shows.
+   */
+  const look = async (): Promise<void> => {
     const { views, windows } = (await client.call("render.view_info")) as {
       views: View[];
       windows: { id: string; enabled: boolean }[];
     };
     const mine = views.filter((v) => v.window === window);
     view = mine.find((v) => v.override) ?? mine[0];
-    // A Window just shown, or a paused App's before its Redraw, has no View yet: look again, for
-    // 5 s, then each second while it is enabled, as its first frame may take long to compile. A
-    // disabled Window is looked at again when it next resizes, as it does when it shows.
     clearTimeout(looking);
     looks = view ? 0 : looks + 1;
     const enabled = windows.some((w) => w.id === window && w.enabled);
     if (!view && (looks <= 50 || enabled)) {
       looking = setTimeout(drawGizmo, looks <= 50 ? 100 : 1000);
     }
+  };
+  /** The View, looking once more when the last look found none: a drop need not wait for the next. */
+  const viewNow = async (): Promise<View | undefined> => {
+    if (view) return view;
+    await look();
+    if (view) drawGizmo();
+    return view;
+  };
+  // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
+  const drawGizmo = latest(async () => {
+    await look();
     if (!camera && (!view || preset() !== "perspective")) {
       // Nothing renders to the window until an editor camera does, nor along an axis.
       camera = toPreset(view ? cameraFromView(view) : defaultCamera, preset());
@@ -450,7 +463,7 @@ export function controlViewport(
     perspective: () => perspective,
     focusSelection,
     async place(asset) {
-      const [x = 0, y = 0, w = 0, h = 0] = view?.viewport ?? [];
+      const [x = 0, y = 0, w = 0, h = 0] = (await viewNow())?.viewport ?? [];
       await drop(asset, [x + w / 2, y + h / 2]);
     },
     resized(to) {
@@ -481,14 +494,14 @@ export function controlViewport(
    * has depth, else on the ground grid's plane, else at the editor camera's pivot distance.
    */
   async function drop(asset: DroppedAsset, [x, y]: number[]): Promise<void> {
+    const v = await viewNow();
+    const looks = camera ?? (v && cameraFromView(v));
+    if (!v || !looks) return;
     const picked = (await client.call("render.pick", {
       window,
       x: Math.floor(x as number),
       y: Math.floor(y as number),
     })) as { entity: number | null; point?: number[] } | null;
-    const v = view;
-    const looks = camera ?? (v && cameraFromView(v));
-    if (!v || !looks) return;
     const at = dropPoint(
       v,
       [x as number, y as number],

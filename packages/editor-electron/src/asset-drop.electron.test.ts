@@ -111,6 +111,12 @@ test("Place in Scene puts the selected file in the middle of the focused cell, o
   await ui.viewportCell(1).focus();
   await page.keyboard.press("Control+Shift+P");
   await page.keyboard.type(enUS.commands.assetPlace);
+  // The command is disabled until the App has read the selected file's import, which can take
+  // longer than typing its name; Enter on a disabled item does nothing.
+  const place = page
+    .getByRole("dialog", { name: enUS.shell.paletteLabel })
+    .getByRole("option", { name: enUS.commands.assetPlace });
+  await expect.poll(() => place.getAttribute("aria-disabled")).not.toBe("true");
   await page.keyboard.press("Enter");
   await expect.poll(ui.selection).toBe("tri-2");
   const view = await cellView();
