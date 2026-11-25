@@ -4,7 +4,10 @@
  */
 // The engine's own `@icicle-engine/*` imports resolve through these hooks; utilityProcess ignores
 // --import, and static imports are resolved before any module body runs, so the rest is dynamic.
+import { homedir } from "node:os";
+import { join } from "node:path";
 import "./engine-hooks.ts";
+import { userConfigDir } from "./user-dir.ts";
 
 /** From the Editor's main process to its dev server's utility process. */
 export type ToServer = { type: "close" };
@@ -14,14 +17,22 @@ export type FromServer =
   | { type: "not-a-project"; dir: string; old: boolean };
 
 const [root = "", flag] = process.argv.slice(2);
-const { projectDirState, serveProject } = await import("./server.ts");
+const { prepareProject, projectDirState, serveProject } = await import("./server.ts");
 const send = (message: FromServer) => process.parentPort.postMessage(message);
 
-const state = flag === "--start" ? "project" : projectDirState(root);
+const start = flag === "--start";
+const state = start ? "project" : projectDirState(root);
 if (state !== "project") {
   // No Vite and no file watching on a directory that is no Project, such as the home directory.
   send({ type: "not-a-project", dir: root, old: state === "old" });
   process.exit(0);
+}
+// The start screen serves an empty directory, which is no Project to prepare.
+if (!start) {
+  await prepareProject(
+    root,
+    join(userConfigDir(process.env, process.platform, homedir()), "editor"),
+  );
 }
 const server = await serveProject(root);
 process.parentPort.on("message", async ({ data }: { data: ToServer }) => {

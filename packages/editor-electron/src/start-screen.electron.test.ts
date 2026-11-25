@@ -51,8 +51,9 @@ test("without a Project the window shows the start screen, served from an empty 
     .toBe(true);
   expect(await page.getByRole("alert").count()).toBe(0);
   expect(existsSync(startRoot)).toBe(true);
-  // No App is announced there, so its server writes no Endpoint File.
+  // No App is announced there, so its server writes no Endpoint File, and no tsconfig either.
   expect(existsSync(join(startRoot, ".icicle", "endpoint.json"))).toBe(false);
+  expect(existsSync(join(startRoot, ".icicle", "tsconfig.json"))).toBe(false);
 });
 
 test("when the start screen's dev server exits unasked, a new one shows the start screen and says so", async () => {

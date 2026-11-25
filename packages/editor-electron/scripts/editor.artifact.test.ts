@@ -153,6 +153,16 @@ describe("structure", () => {
         expect(existsSync(join(dir, fontPackage)), fontPackage).toBe(true);
       }
     });
+
+    test(`the ${platform} artifact ships the Project Templates, and the WebGPU types a Project's IDE needs`, () => {
+      for (const file of [
+        "templates/3d/project.iproject",
+        "templates/2d/project.iproject",
+        "node_modules/@webgpu/types/package.json",
+      ]) {
+        expect(existsSync(join(app(artifact()), file)), file).toBe(true);
+      }
+    });
   }
 
   test("on Linux, icicle-editor is a static launcher beside Electron, with no chrome-sandbox", () => {

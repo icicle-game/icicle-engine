@@ -1,13 +1,20 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { icicle } from "@icicle-engine/vite";
 import { createServer, normalizePath, optimizeDeps, type Plugin, resolveConfig } from "vite";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { engineModule } from "./engine-resolve.ts";
-import { editorPage, editorPageUrl, projectDirState, serveProject, vitePath } from "./server.ts";
+import { engineModule, engineTsconfig } from "./engine-resolve.ts";
+import {
+  editorPage,
+  editorPageUrl,
+  prepareProject,
+  projectDirState,
+  serveProject,
+  vitePath,
+} from "./server.ts";
 import { outsideProject } from "./test/outside-project.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
@@ -20,6 +27,44 @@ test("a directory with a Project Manifest is a Project, one with only icicle.jso
   expect(projectDirState(join(empty, "missing"))).toBe("none");
   await writeFile(join(empty, "icicle.json"), JSON.stringify({ format: "icicle.project@1" }));
   expect(projectDirState(empty)).toBe("old");
+});
+
+test("preparing a Project writes the tsconfig its own extends to type its Game against the engine", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "icicle-prepare-project-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  await prepareProject(dir, "unused");
+  expect(await readFile(join(dir, ".icicle", "tsconfig.json"), "utf8")).toBe(engineTsconfig());
+});
+
+test("the tsconfig is written again only once it differs from the engine's, as after the Editor moved", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "icicle-prepare-project-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, ".icicle"));
+  const file = join(dir, ".icicle", "tsconfig.json");
+  await writeFile(file, '{\n  "extends": "/old/editor/tsconfig.base.json"\n}\n');
+  await prepareProject(dir, "unused");
+  expect(await readFile(file, "utf8")).toBe(engineTsconfig());
+
+  // An unchanged tsconfig keeps its time, so nothing re-reads it at every open.
+  const time = new Date("2020-01-01T00:00:00Z");
+  await utimes(file, time, time);
+  await prepareProject(dir, "unused");
+  expect((await stat(file)).mtime).toEqual(time);
+});
+
+test("a tsconfig that cannot be written is warned of once, naming it, and the Project is prepared all the same", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "icicle-prepare-project-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  // A directory stands where the file goes: no user, root included, can write over it.
+  const file = join(dir, ".icicle", "tsconfig.json");
+  await mkdir(file, { recursive: true });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(prepareProject(dir, "unused")).resolves.toBeUndefined();
+    expect(warn.mock.calls.map((args) => args.join(" "))).toEqual([expect.stringContaining(file)]);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("the Project's dev server serves the Editor page cross-origin isolated, with its modules", async () => {
