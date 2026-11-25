@@ -118,11 +118,14 @@ const Thumbnails = definePlugin({
   build: (app) => void app.add(InspectionMethodKind, thumbnail),
 });
 
+/** Stands in for render's Thumbnailer kind, which the Editor cannot import; one object, as one engine has. */
+const ThumbnailerKind = defineKind<{ id: string }>("icicle.thumbnailer", { verbs: ["add"] });
+
 /** A Thumbnailer of `game.text` Assets, as the Registry Report lists it. */
 const TextThumbnailer = definePlugin({
   name: "game.thumbnailer",
   build: (app) =>
-    void app.add(defineKind<{ id: string }>("icicle.thumbnailer", { verbs: ["add"] }), {
+    void app.add(ThumbnailerKind, {
       id: "game.text",
     }),
 });
@@ -544,7 +547,7 @@ const Notes = definePlugin({
         decode: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
         author: (json: unknown) => new TextEncoder().encode(JSON.stringify(json)),
       })
-      .add(defineKind<{ id: string }>("icicle.thumbnailer", { verbs: ["add"] }), {
+      .add(ThumbnailerKind, {
         id: "game.note",
       }),
 });
@@ -703,7 +706,7 @@ const Lists = definePlugin({
           "": await ctx.read(ctx.path),
         }),
       } as unknown as typeof upper)
-      .add(defineKind<{ id: string }>("icicle.thumbnailer", { verbs: ["add"] }), {
+      .add(ThumbnailerKind, {
         id: "game.list",
       }),
 });
