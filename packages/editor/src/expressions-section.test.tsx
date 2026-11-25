@@ -52,7 +52,7 @@ const faceScene = {
 };
 
 const root = (vrm: string, more: object = {}) => ({
-  "icicle.SceneInstance": { scene: "icicle.scene:face.scene.json" },
+  "icicle.SceneInstance": { scene: "icicle.scene:face.iscene" },
   "icicle.Transform": {},
   "icicle.vrm.Model": { vrm: `icicle.vrm:${vrm}` },
   ...more,
@@ -65,7 +65,7 @@ const root = (vrm: string, more: object = {}) => ({
 async function inspectFaces(mode: AppMode) {
   const source = memoryAssetSource("game.files", {
     "face.vrm": faceVrm,
-    "face.scene.json": JSON.stringify(faceScene),
+    "face.iscene": JSON.stringify(faceScene),
   });
   const game = definePlugin({
     name: "game",
