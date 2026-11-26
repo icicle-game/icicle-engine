@@ -12,7 +12,7 @@ export function electronTestArgs(): string[] {
     "--no-sandbox",
     "--lang=en-US",
     ...(process.env.WEBGPU_ADAPTER === "swiftshader"
-      ? ["--use-angle=swiftshader", "--use-vulkan=swiftshader", "--enable-unsafe-webgpu"]
+      ? ["--use-angle=swiftshader", "--use-vulkan=swiftshader"]
       : ["--use-angle=vulkan", "--disable-gpu-rasterization"]),
     ...(process.env.DISPLAY
       ? []

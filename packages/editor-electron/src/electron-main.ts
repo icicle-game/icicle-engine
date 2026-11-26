@@ -44,7 +44,9 @@ app.commandLine.appendSwitch("enable-features", features.join(","));
 // --enable-features.
 const dawnOff = [app.commandLine.getSwitchValue("disable-dawn-features"), "timestamp_quantization"];
 app.commandLine.appendSwitch("disable-dawn-features", dawnOff.filter(Boolean).join(","));
-if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU === "1") {
+// Unsafe WebGPU features stay on unless ICICLE_EDITOR_UNSAFE_WEBGPU=0 turns them off: the Editor
+// loads only its Project's own pages, so a T2-capable GPU uses the same render path as tests.
+if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU !== "0") {
   app.commandLine.appendSwitch("enable-unsafe-webgpu");
 }
 

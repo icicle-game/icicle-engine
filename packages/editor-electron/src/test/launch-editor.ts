@@ -21,6 +21,8 @@ export async function launchEditor(
     args?: string[];
     /** Playwright emulates a light OS by default; `null` leaves the theme to the Shell. */
     colorScheme?: "light" | "dark" | "no-preference" | null;
+    /** Extra environment variables for the Electron process. */
+    env?: Record<string, string | undefined>;
   } = {},
 ): Promise<{ editor: ElectronApplication; page: Page; base: string }> {
   const {
@@ -30,7 +32,16 @@ export async function launchEditor(
     executable,
     args = electronTestArgs(),
     colorScheme,
+    env,
   } = options;
+  const launchEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries({
+    ...process.env,
+    ...env,
+    ...(configDir && { ICICLE_CONFIG_DIR: configDir }),
+  })) {
+    if (v !== undefined) launchEnv[k] = v;
+  }
   const editor = await _electron.launch({
     ...(executable && { executablePath: executable }),
     ...(colorScheme !== undefined && { colorScheme }),
@@ -40,10 +51,7 @@ export async function launchEditor(
       ...(executable ? [] : [main]),
       ...(project ? [project] : []),
     ],
-    env: {
-      ...process.env,
-      ...(configDir && { ICICLE_CONFIG_DIR: configDir }),
-    },
+    env: launchEnv,
   });
   const page = await editor.firstWindow();
   // The window opens before its dev server listens.

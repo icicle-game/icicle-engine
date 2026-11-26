@@ -36,6 +36,7 @@ import {
   world,
 } from "@icicle-engine/core";
 import {
+  type CapabilityTier,
   createFrameStats,
   createGpuSession,
   createRenderGraph,
@@ -1101,14 +1102,20 @@ const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = ins
   },
 });
 
-const frameStats: InspectionMethod<Record<never, never>, FrameStats> = inspectionMethod({
+/** Frame Stats together with the active GPU Session's Capability Tier. */
+export type RenderFrameStats = FrameStats & { readonly tier: CapabilityTier };
+
+const frameStats: InspectionMethod<Record<never, never>, RenderFrameStats> = inspectionMethod({
   id: "render.frame_stats",
   summary:
-    "Frame rate and GPU frame time over the last second of window frames: frames completed per second by the GPU, Driver frames requested per second, frames in flight, and the mean GPU time of a frame when the device can time it.",
+    "Frame rate, GPU frame time over the last second of window frames, and the GPU Session's Capability Tier: frames completed per second by the GPU, Driver frames requested per second, frames in flight, and the mean GPU time of a frame when the device can time it.",
   effect: "read",
   params: schema.object({}),
-  result: schema.raw<FrameStats>({ type: "object" }),
-  handle: (_, app) => liveRenderer(app).frameStats.read(),
+  result: schema.raw<RenderFrameStats>({ type: "object" }),
+  handle(_, app) {
+    const renderer = liveRenderer(app);
+    return { ...renderer.frameStats.read(), tier: renderer.session.tier };
+  },
 });
 
 type GpuProfilesParams = { since?: number | undefined; limit?: number | undefined };
@@ -1495,7 +1502,7 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
     "render.shading_models": { params: Record<never, never>; result: ShadingModels };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
-    "render.frame_stats": { params: Record<never, never>; result: FrameStats };
+    "render.frame_stats": { params: Record<never, never>; result: RenderFrameStats };
     "render.gpu_profiles": { params: GpuProfilesParams; result: GpuProfiles };
     "render.set_pass_timing": { params: { enabled: boolean }; result: Record<never, never> };
     "render.get_path": { params: { id: string }; result: PathParams };
