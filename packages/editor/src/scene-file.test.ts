@@ -159,3 +159,48 @@ test("the open Scene file moved, alone or with its folder, is saved to its new p
   await scene.save();
   expect(files.has("assets/hall.iscene")).toBe(true);
 });
+
+test("flush writes a pending recovery Scene at once, waits for one already writing, and does nothing with none pending", async () => {
+  const { client, files, moveTo } = await setup();
+  const scene = await sceneFile(client, "assets/main.iscene", { recoveryDelay: 60_000 });
+
+  await scene.flush();
+  expect(files.has(recoveryPath("assets/main.iscene"))).toBe(false);
+
+  await moveTo(3);
+  await scene.changed();
+  expect(files.has(recoveryPath("assets/main.iscene"))).toBe(false);
+  await scene.flush();
+  expect(files.has(recoveryPath("assets/main.iscene"))).toBe(true);
+
+  // An in-flight recovery write from the timer is waited on by flush.
+  const writeGate = Promise.withResolvers<void>();
+  let holdNext = false;
+  const origCall = client.call.bind(client);
+  const delayedClient = {
+    ...client,
+    call: (async (method: string, params?: unknown) => {
+      if (method === "scene.save" && holdNext) {
+        holdNext = false;
+        await writeGate.promise;
+      }
+      return origCall(method as never, params as never);
+    }) as typeof client.call,
+  };
+  files.delete(recoveryPath("assets/main.iscene"));
+  const active = await sceneFile(delayedClient, "assets/main.iscene", { recoveryDelay: 10 });
+  await moveTo(5);
+  holdNext = true;
+  await active.changed();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  let flushed = false;
+  const flushing = active.flush().then(() => {
+    flushed = true;
+  });
+  await Promise.resolve();
+  expect(flushed).toBe(false);
+  writeGate.resolve();
+  await flushing;
+  expect(flushed).toBe(true);
+  expect(files.has(recoveryPath("assets/main.iscene"))).toBe(true);
+});

@@ -107,6 +107,12 @@ export interface EditorOptions {
     | undefined;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: PickScene | undefined;
+  /** Picks a Project by its Project Manifest in a native dialog: its directory, none if cancelled. */
+  readonly pickProject?:
+    | ((text: { title: string; filterName: string }) => Promise<string | undefined>)
+    | undefined;
+  /** Switches this window to `dir`'s Project, or to the start screen without one. */
+  readonly openProject?: ((dir: string | undefined) => Promise<void>) | undefined;
   /** Tells the Shell the theme, so that what it draws natively follows, where it does. */
   readonly setTheme?: ((theme: Theme) => void) | undefined;
   /** The Shell's developer tools, where the Editor has them. */
@@ -260,6 +266,8 @@ export function startEditor(
     setTheme,
     language,
     pickScene,
+    pickProject,
+    openProject,
     toggleDevTools,
     platform = "other",
     scene,
@@ -369,7 +377,10 @@ export function startEditor(
         }),
     },
     pickScene,
-    shell: toggleDevTools && { toggleDevTools },
+    shell:
+      toggleDevTools || pickProject || openProject
+        ? { toggleDevTools, pickProject, openProject }
+        : undefined,
     mac,
     keyOverrides: keymap.overrides,
     clipboard,

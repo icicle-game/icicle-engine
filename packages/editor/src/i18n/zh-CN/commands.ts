@@ -1,6 +1,8 @@
 import type { Messages } from "../en-US/index.ts";
 
 export const commands: Messages["commands"] = {
+  projectOpen: "打开项目…",
+  projectClose: "关闭项目",
   sceneNew: "新建场景",
   sceneOpen: "打开场景…",
   sceneSave: "保存场景",

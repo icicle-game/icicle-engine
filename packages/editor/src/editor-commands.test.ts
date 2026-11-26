@@ -386,6 +386,8 @@ test("the palette lists neither hidden commands nor a Shell's commands without o
   const found = filterCommands(commands.list, "", enUS, "en-US").map((f) => f.command.id);
   expect(found).not.toContain("scene.open");
   expect(found).not.toContain("help.toggleDevTools");
+  expect(found).not.toContain("project.open");
+  expect(found).not.toContain("project.close");
 });
 
 test("a command runs only while it is enabled, and what goes wrong is reported", async () => {
@@ -1459,4 +1461,61 @@ test("GPU Pass Timing shows checked while on, and is disabled where the App's GP
     gpuUnavailable: "unsupported",
   });
   expect(timing.enabled?.()).toBe(false);
+});
+
+test("Open Project and Close Project sit at the start of File, are hidden without a Shell, have no default keys, and flush recovery before calling the Shell", async () => {
+  expect(menus.find((m) => m.id === "file")?.items.slice(0, 3)).toEqual([
+    "project.open",
+    "project.close",
+    "-",
+  ]);
+  const without = await setUp();
+  expect(without.commands.get("project.open").visible?.()).toBe(false);
+  expect(without.commands.get("project.close").visible?.()).toBe(false);
+  expect(without.commands.chords("project.open")).toEqual([]);
+  expect(without.commands.chords("project.close")).toEqual([]);
+  expect(without.commands.chords("scene.open")).toEqual(["Mod+O"]);
+
+  const pickProject = vi.fn<
+    (text: { title: string; filterName: string }) => Promise<string | undefined>
+  >(async () => undefined);
+  const openProject = vi.fn<(dir: string | undefined) => Promise<void>>(async () => {});
+  const { commands, session } = await setUp({
+    shell: { toggleDevTools: vi.fn(), pickProject, openProject },
+  });
+  expect(commands.get("project.open").visible?.()).toBe(true);
+  expect(commands.get("project.close").visible?.()).toBe(true);
+
+  const flushSpy = vi.spyOn(session.scene, "flush");
+  // Cancelled pickProject calls neither flush nor openProject.
+  await commands.get("project.open").run();
+  expect(pickProject).toHaveBeenCalledWith({
+    title: enUS.start.pickProjectTitle,
+    filterName: enUS.start.projectFilter,
+  });
+  expect(flushSpy).not.toHaveBeenCalled();
+  expect(openProject).not.toHaveBeenCalled();
+
+  // Picked directory waits for flush to resolve before openProject(dir).
+  const openGate = Promise.withResolvers<void>();
+  flushSpy.mockReturnValueOnce(openGate.promise);
+  pickProject.mockResolvedValueOnce("/games/other");
+  const opening = commands.get("project.open").run();
+  await vi.waitFor(() => expect(flushSpy).toHaveBeenCalledOnce());
+  expect(openProject).not.toHaveBeenCalled();
+  openGate.resolve();
+  await opening;
+  expect(openProject).toHaveBeenCalledWith("/games/other");
+
+  // Close Project waits for flush to resolve before openProject(undefined).
+  openProject.mockClear();
+  flushSpy.mockClear();
+  const closeGate = Promise.withResolvers<void>();
+  flushSpy.mockReturnValueOnce(closeGate.promise);
+  const closing = commands.get("project.close").run();
+  await vi.waitFor(() => expect(flushSpy).toHaveBeenCalledOnce());
+  expect(openProject).not.toHaveBeenCalled();
+  closeGate.resolve();
+  await closing;
+  expect(openProject).toHaveBeenCalledWith(undefined);
 });

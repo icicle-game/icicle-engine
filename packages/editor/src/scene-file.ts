@@ -19,6 +19,8 @@ export interface SceneFile {
    * recovery delay, saves the World as the Scene's recovery Scene.
    */
   changed(): Promise<void>;
+  /** Writes any pending recovery Scene at once and waits for any write in flight to finish. */
+  flush(): Promise<void>;
   /**
    * Hears that files moved, as asset.move lists them: the Scene follows its own file, and a Scene
    * with no unsaved change before the move (`wasUnsaved` false) counts as saved with the
@@ -50,8 +52,25 @@ export async function sceneFile(
   // What the file holds is not known after a recovery, only that it is not this.
   const saved = state(recovered ? "" : current.get());
   let pending: ReturnType<typeof setTimeout> | undefined;
+  let writing: Promise<void> | undefined;
+  const saveRecovery = (): Promise<void> => {
+    const target = recoveryPath(at.get());
+    const next = (writing ?? Promise.resolve())
+      .then(() => client.call("scene.save", { path: target }))
+      .then(() => undefined, report);
+    writing = next;
+    void next.finally(() => {
+      if (writing === next) writing = undefined;
+    });
+    return next;
+  };
+  const cancelPending = () => {
+    clearTimeout(pending);
+    pending = undefined;
+  };
   /** Replaces the World with a Scene that is saved as it is. */
   const load = async (params: { path: string } | { scene: Scene }, path?: string) => {
+    cancelPending();
     await client.call("scene.load", { ...params, mode: "replace" });
     at.set(path);
     const now = await hash();
@@ -65,6 +84,7 @@ export async function sceneFile(
     create: () => load({ scene: { format: "icicle.scene@1", components: {}, entities: [] } }),
     async save(to = at.get()) {
       if (to === undefined) throw new Error(m().shell.noSceneFileError);
+      cancelPending();
       await client.call("scene.save", { path: to });
       at.set(to);
       const now = await hash();
@@ -76,10 +96,19 @@ export async function sceneFile(
       // The Change Feed also reports Components a Step rewrites as they were, like derived ones.
       if (now === current.get()) return;
       current.set(now);
-      clearTimeout(pending);
+      cancelPending();
       pending = setTimeout(() => {
-        client.call("scene.save", { path: recoveryPath(at.get()) }).catch(report);
+        pending = undefined;
+        void saveRecovery();
       }, recoveryDelay);
+    },
+    async flush() {
+      if (pending !== undefined) {
+        cancelPending();
+        await saveRecovery();
+      } else if (writing) {
+        await writing;
+      }
     },
     async moved(moves, wasUnsaved) {
       const to = moves.find((m) => m.from === at.get())?.to;

@@ -83,6 +83,8 @@ export interface EditorCommands {
 
 /** The commands' ids, but those of the commands that show a panel, which follow the panels. */
 export const commandIds = [
+  "project.open",
+  "project.close",
   "scene.new",
   "scene.open",
   "scene.save",
@@ -240,7 +242,15 @@ export interface CommandContext {
     | undefined;
   /** Without it, there is no opening another file or saving to a new one. */
   readonly pickScene?: PickScene | undefined;
-  readonly shell?: { toggleDevTools(): void } | undefined;
+  readonly shell?:
+    | {
+        readonly toggleDevTools?: (() => void) | undefined;
+        readonly pickProject?:
+          | ((text: { title: string; filterName: string }) => Promise<string | undefined>)
+          | undefined;
+        readonly openProject?: ((dir: string | undefined) => Promise<void>) | undefined;
+      }
+    | undefined;
   /** Whether chords are macOS's. */
   readonly mac: boolean;
   /** The user's chords of the commands they rebound. */
@@ -302,7 +312,16 @@ export const menus: readonly Menu[] = [
   {
     id: "file",
     title: (msg) => msg.shell.menuFile,
-    items: ["scene.new", "scene.open", "-", "scene.save", "scene.saveAs"],
+    items: [
+      "project.open",
+      "project.close",
+      "-",
+      "scene.new",
+      "scene.open",
+      "-",
+      "scene.save",
+      "scene.saveAs",
+    ],
   },
   {
     id: "edit",
@@ -814,6 +833,29 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   });
 
   const list: EditorCommand[] = [
+    {
+      id: "project.open",
+      title: (msg) => msg.commands.projectOpen,
+      visible: () => shell?.pickProject !== undefined && shell?.openProject !== undefined,
+      async run() {
+        const dir = await shell?.pickProject?.({
+          title: m().start.pickProjectTitle,
+          filterName: m().start.projectFilter,
+        });
+        if (dir === undefined) return;
+        await apps.edit()?.scene.flush();
+        await shell?.openProject?.(dir);
+      },
+    },
+    {
+      id: "project.close",
+      title: (msg) => msg.commands.projectClose,
+      visible: () => shell?.openProject !== undefined,
+      async run() {
+        await apps.edit()?.scene.flush();
+        await shell?.openProject?.(undefined);
+      },
+    },
     {
       id: "scene.new",
       title: (msg) => msg.commands.sceneNew,
@@ -1496,8 +1538,8 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Ctrl+Shift+I"],
       mac: ["Mod+Alt+I"],
       scope: "global",
-      visible: () => shell !== undefined,
-      run: () => shell?.toggleDevTools(),
+      visible: () => shell?.toggleDevTools !== undefined,
+      run: () => shell?.toggleDevTools?.(),
     },
     {
       id: "shell.focusMenuBar",
