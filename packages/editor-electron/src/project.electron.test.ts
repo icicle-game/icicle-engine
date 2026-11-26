@@ -80,13 +80,9 @@ test("Close Project flushes recovery before returning to the start screen, and r
   );
   expect(recovery).toContain("unsaved-crate");
 
-  await page.evaluate(
-    (dir) =>
-      (
-        window as unknown as { icicleShell: { openProject(dir?: string): Promise<void> } }
-      ).icicleShell.openProject(dir),
-    project,
-  );
+  const firstRecent = page.locator(".icicle-start-recent-item").first();
+  await expect.poll(() => firstRecent.isVisible()).toBe(true);
+  await firstRecent.click();
   await expect.poll(() => new URL(page.url()).search).toBe("?locale=en-US");
   await expect.poll(ui.appShown).toEqual(shown);
   await expect.poll(() => ui.treeRow("unsaved-crate").count()).toBe(1);

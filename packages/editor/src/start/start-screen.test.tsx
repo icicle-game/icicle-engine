@@ -277,3 +277,36 @@ test("new Project form shows server errors on the matching field with aria-descr
     template: "3d",
   });
 });
+
+test("while creating, New Project is disabled, and a rejected create unlocks the form with an error", async () => {
+  let rejectCreate!: (reason: Error) => void;
+  const create = vi.fn(
+    () =>
+      new Promise<{ dir: string }>((_, reject) => {
+        rejectCreate = reject;
+      }),
+  );
+  const shell = makeShell();
+  const projects = makeProjects([], "/home/me/games", { create });
+  showStartScreen(document.body, { shell, projects, userFiles: noFiles });
+  await vi.waitFor(() => expect(projects.recent).toHaveBeenCalled());
+
+  const newBtn = screen.getByRole("button", { name: "New Project…" }) as HTMLButtonElement;
+  newBtn.click();
+  const nameInput = (await screen.findByLabelText("Name")) as HTMLInputElement;
+  fireEvent.submit(nameInput.form as HTMLFormElement);
+
+  await screen.findByRole("button", { name: "Creating…" });
+  expect(newBtn.disabled).toBe(true);
+
+  rejectCreate(new Error("network down"));
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not create the Project: network down",
+    ),
+  );
+  expect(newBtn.disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "Create" }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+});

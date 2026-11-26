@@ -257,6 +257,36 @@ describe("running on Linux", () => {
     expect(varied(await screenshot(page, "linux-start.png"))).toBe(true);
   });
 
+  test("creating a 2D Project from the start screen opens it with a non-blank window", async () => {
+    const where = await mkdtemp(join(tmpdir(), "icicle-artifact-new-2d-"));
+    onTestFinished(() => rm(where, { recursive: true, force: true }));
+    const { page } = await launchArtifact({ pageQuery: "locale=en-US" });
+    await page.getByRole("button", { name: enUS.start.newProject }).click();
+    await page.getByRole("radio", { name: /^2D/ }).click();
+    await page.getByLabel(enUS.start.location).fill(where);
+    await page.getByLabel(enUS.start.name).fill("demo2d");
+    await page.getByRole("button", { name: enUS.start.create }).click();
+
+    const ui = editorUi(page);
+    await expect
+      .poll(() => ui.tab(enUS.viewport.title).isVisible(), { timeout: 60_000 })
+      .toBe(true);
+    const base = new URL(page.url()).origin;
+    await expect.poll(() => announced(base), { timeout: 60_000 }).toContain("edit");
+    await expect
+      .poll(
+        async () =>
+          (
+            await relayCall(base, "edit", "render.screenshot", {
+              path: ".icicle/out/new-2d.png",
+            })
+          ).likelyBlank,
+        { timeout: 60_000 },
+      )
+      .toBe(false);
+    expect(varied(await screenshot(page, "linux-new-2d.png"))).toBe(true);
+  }, 120_000);
+
   test("a Project outside the repository opens in the Editor, whose viewport shows its Game", async () => {
     const project = await outsideProject();
     const endpointFile = join(project, ".icicle", "endpoint.json");
