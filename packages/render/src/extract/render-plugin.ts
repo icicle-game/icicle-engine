@@ -360,7 +360,6 @@ const extractTargets = system("icicle.render.targets", { world: world() }, ({ wo
   if (!renderer || !views) return;
   if (down(renderer) || !renderer.enabled) {
     views.enabled = false;
-    views.targets = { windows: new Map(), paths: [] };
     return;
   }
   views.enabled = true;

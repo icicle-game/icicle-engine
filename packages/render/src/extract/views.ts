@@ -117,7 +117,7 @@ export function viewsOf(app: App): RenderViews {
 
 const extract: System = system("icicle.views.extract", { world: world() }, ({ world }) => {
   const views = world.resource(RenderViews);
-  if (views) views.views = views.enabled === false ? [] : extractViews(world, views.targets);
+  if (views && views.enabled !== false) views.views = extractViews(world, views.targets);
 });
 
 /** Lists every Camera's View into RenderViews during Extract. */
