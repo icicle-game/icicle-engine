@@ -431,6 +431,20 @@ test("a recent Projects file that lists no paths reads as none, is said once a r
   }
 });
 
+test("a recent Projects file that lists more than the Editor keeps reads as the ten it keeps, and is left as it is", async () => {
+  const { userDir, base } = await serveUserFiles();
+  const all = Array.from({ length: 13 }, (_, i) => `/home/me/p${i + 1}`);
+  await recentFile(userDir, all);
+  const file = join(userDir, "recent.toml");
+  const text = await readFile(file, "utf8");
+
+  const listed: { projects: { path: string }[] } = await (
+    await fetch(`${base}/__icicle/editor/recent`)
+  ).json();
+  expect(listed.projects.map((p) => p.path)).toEqual(all.slice(0, 10));
+  expect(await readFile(file, "utf8")).toBe(text);
+});
+
 /** A dev server on the test Project, and a new directory to create Projects in. */
 async function serveCreating() {
   const served = await serveUserFiles();

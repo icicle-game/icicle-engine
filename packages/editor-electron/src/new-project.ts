@@ -1,14 +1,19 @@
 import { cp, mkdir, readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { engineRoot } from "./engine-resolve.ts";
 
 const isDirectory = async (path: string): Promise<boolean> =>
   (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
 
-/** Whether a path is the template's own file: not what the Editor or a release build left there. */
-const templateFile = (path: string): boolean =>
-  !path.split(sep).some((part) => part === ".icicle" || part === "dist" || part === "node_modules");
+/**
+ * Whether a file is the template's own, by its path within the template: not what the Editor or a
+ * release build left there. Only within it counts, as the templates may lie under such a directory.
+ */
+const templateFile = (within: string): boolean =>
+  !within
+    .split(sep)
+    .some((part) => part === ".icicle" || part === "dist" || part === "node_modules");
 
 /**
  * The directory of the Project Template `name` under `templates`, which `name` names directly:
@@ -63,7 +68,11 @@ export async function createProject(
   try {
     await mkdir(dir, { recursive: true });
     // Never overwrites: the directory was empty a moment ago.
-    await cp(template, dir, { recursive: true, force: false, filter: templateFile });
+    await cp(template, dir, {
+      recursive: true,
+      force: false,
+      filter: (src) => templateFile(relative(template, src)),
+    });
   } catch (e) {
     // What was written stays: the directory was new, or empty.
     return { error: "failed", message: (e as Error).message };

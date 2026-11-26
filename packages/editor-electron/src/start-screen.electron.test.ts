@@ -30,6 +30,9 @@ const alive = (pid: number) => {
   }
 };
 
+/** What the main process's replaced error box and quit leave for a test to read. */
+type MainState = typeof globalThis & { said: string[]; quits: number; realQuit: unknown };
+
 /** What the main process's native open dialog is asked for; it answers `filePath`. */
 async function fakeOpenDialog(editor: ElectronApplication, filePath: string) {
   await editor.evaluate(({ dialog }, filePath) => {
@@ -75,6 +78,58 @@ test("when the start screen's dev server exits unasked, a new one shows the star
   const pids = await serverPids(editor);
   expect(pids).toHaveLength(1);
   expect(pids).not.toContain(pid);
+});
+
+test("a start screen whose dev server keeps exiting unasked is served again three times; the fourth, the Editor says so and quits", async () => {
+  const { editor, page } = await launchEditor({ pageQuery: "locale=en-US" });
+  await editor.evaluate(({ app, dialog }) => {
+    const state = globalThis as MainState;
+    Object.assign(state, { said: [], quits: 0, realQuit: app.quit });
+    dialog.showErrorBox = ((_title: string, message: string) => {
+      state.said.push(message);
+    }) as typeof dialog.showErrorBox;
+    app.quit = (() => {
+      state.quits++;
+    }) as typeof app.quit;
+  });
+  onTestFinished(async () => {
+    // Closed as the other tests close it: with the Editor's own quit.
+    await editor.evaluate(({ app }) => {
+      app.quit = (globalThis as MainState).realQuit as typeof app.quit;
+    });
+    await editor.close();
+  });
+  const said = () => editor.evaluate(() => (globalThis as MainState).said);
+  const quits = () => editor.evaluate(() => (globalThis as MainState).quits);
+  /** Kills the start screen's one dev server, once it serves the start screen, for the next one. */
+  const killServer = async () => {
+    await expect
+      .poll(() => page.getByRole("button", { name: enUS.start.openProject }).isVisible())
+      .toBe(true);
+    const [pid = 0] = await serverPids(editor);
+    const before = new URL(page.url()).origin;
+    process.kill(pid, "SIGKILL");
+    return { pid, before };
+  };
+
+  for (let death = 1; death <= 3; death++) {
+    const { pid, before } = await killServer();
+    // The page shown stays until the next server has answered and serves it again.
+    await expect.poll(() => new URL(page.url()).origin).not.toBe(before);
+    await expect
+      .poll(async () => {
+        const pids = await serverPids(editor);
+        return pids.length === 1 && pids[0] !== pid;
+      })
+      .toBe(true);
+  }
+
+  await killServer();
+  await expect
+    .poll(said)
+    .toEqual([expect.stringMatching(/^The start screen's server exited with code -?\d+\.$/)]);
+  expect(await quits()).toBe(1);
+  await expect.poll(() => serverPids(editor)).toEqual([]);
 });
 
 test("Open Project… picks a Project Manifest and opens its Project in the same window, closing the start screen's server", async () => {
