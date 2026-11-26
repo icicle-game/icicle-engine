@@ -144,6 +144,7 @@ export function showStartScreen(
   }
 
   function openNewForm() {
+    if (creating()) return;
     setTemplate("3d");
     setName(defaultProjectName);
     setParent(defaultParent());
@@ -161,8 +162,12 @@ export function showStartScreen(
   }
 
   async function forget(path: string) {
-    await projects.forget(path);
-    setRecent((list) => list.filter((item) => item.path !== path));
+    try {
+      await projects.forget(path);
+      setRecent((list) => list.filter((item) => item.path !== path));
+    } catch (err) {
+      console.warn(err);
+    }
   }
 
   async function browseFolder(s: StartShell) {
@@ -178,17 +183,25 @@ export function showStartScreen(
     if (creating() || !name().trim() || !parent().trim()) return;
     setCreating(true);
     setFormError(undefined);
-    const result = await projects.create({
-      parent: parent().trim(),
-      name: name().trim(),
-      template: template(),
-    });
-    if ("dir" in result) {
-      await shell?.openProject(result.dir);
-      return;
+    try {
+      const result = await projects.create({
+        parent: parent().trim(),
+        name: name().trim(),
+        template: template(),
+      });
+      if ("dir" in result) {
+        await shell?.openProject(result.dir);
+        return;
+      }
+      setCreating(false);
+      setFormError(result);
+    } catch (err) {
+      setCreating(false);
+      setFormError({
+        error: "failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
-    setCreating(false);
-    setFormError(result);
   }
 
   function onTemplateKeyDown(event: KeyboardEvent) {
@@ -262,6 +275,7 @@ export function showStartScreen(
                       type="button"
                       class="icicle-button"
                       data-variant="primary"
+                      disabled={creating()}
                       onClick={openNewForm}
                     >
                       {m().start.newProject}
