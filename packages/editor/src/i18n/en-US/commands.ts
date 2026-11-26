@@ -1,5 +1,7 @@
 /** Editor Commands' titles, each keyed by its command id in camelCase. */
 export const commands = {
+  projectOpen: "Open Project…",
+  projectClose: "Close Project",
   sceneNew: "New Scene",
   sceneOpen: "Open Scene…",
   sceneSave: "Save Scene",
