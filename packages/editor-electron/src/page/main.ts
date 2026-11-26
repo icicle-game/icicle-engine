@@ -57,6 +57,7 @@ const shell = (
   window as {
     icicleShell?: StartShell & {
       pickScene: PickScene;
+      openProject(dir?: string): Promise<void>;
       toggleDevTools(): void;
       setTheme(theme: Theme): void;
     };
@@ -129,12 +130,14 @@ if (url.searchParams.has("start")) {
     // The dev server's page for it, the only window the Electron main process lets the page open.
     popoutUrl: new URL("popout.html", location.href).pathname,
     pickScene: shell?.pickScene,
+    pickProject: shell?.pickProject,
+    openProject: shell?.openProject,
     toggleDevTools: shell?.toggleDevTools,
     setTheme: shell?.setTheme,
     // The editor package reads no `navigator`: the page says which platform it runs on.
     platform: /^Mac/.test(navigator.platform) ? "mac" : "other",
     scene: url.searchParams.get("scene") ?? undefined,
-    recover: url.searchParams.has("recover"),
+    recover: true,
     sceneChanged(path) {
       if (path === undefined) url.searchParams.delete("scene");
       else url.searchParams.set("scene", path);
