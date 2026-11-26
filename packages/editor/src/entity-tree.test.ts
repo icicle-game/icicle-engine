@@ -12,7 +12,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { entityName, entityTree, runtimeHidden } from "./entity-tree.ts";
+import { entityName, entityTree, runtimeHidden, type TreeEntity, topmost } from "./entity-tree.ts";
 
 async function start() {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
@@ -289,4 +289,21 @@ test("the tree holds the Hierarchy order, read again as the Change Feed moves, s
   const { entity: r } = await agent.call("world.spawn_entity", { components: {} });
   await Promise.all(updates.splice(0));
   expect(inOrder()).toEqual([p, b, a, q, r]);
+});
+
+test("of a parent and its child both selected, the topmost is the parent alone, in Selection order", () => {
+  const at = (entity: number, parent?: number): TreeEntity => ({
+    entity,
+    components: [],
+    ...(parent !== undefined && { parent }),
+  });
+  const entities = new Map([
+    [1, at(1)],
+    [2, at(2, 1)],
+    [3, at(3)],
+    [4, at(4, 2)],
+  ]);
+  expect(topmost([at(2, 1), at(3), at(1), at(4, 2)], entities).map((e) => e.entity)).toEqual([
+    3, 1,
+  ]);
 });

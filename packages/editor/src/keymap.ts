@@ -286,3 +286,17 @@ export function attachKeymap(doc: Document, commands: EditorCommands, mac: boole
   doc.addEventListener("keydown", listener);
   return () => doc.removeEventListener("keydown", listener);
 }
+
+/**
+ * Calls `focused` whenever the focus comes to `doc`: to its window, or to an element in it. An
+ * element in a popout can be focused while its window has not the focus. Returns a function that
+ * stops that.
+ */
+export function followFocus(doc: Document, focused: () => void): () => void {
+  doc.addEventListener("focusin", focused);
+  doc.addEventListener("focus", focused);
+  return () => {
+    doc.removeEventListener("focusin", focused);
+    doc.removeEventListener("focus", focused);
+  };
+}

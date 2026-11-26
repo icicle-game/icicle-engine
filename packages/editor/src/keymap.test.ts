@@ -10,6 +10,7 @@ import {
   chordsOf,
   clashes,
   conflicts,
+  followFocus,
   formatChord,
   type KeyOverrides,
   normalize,
@@ -409,4 +410,30 @@ test("a key fires the command the user bound it to, and no longer the one it was
   expect(ran).toEqual([]);
   pressOn("row", "s", { ctrlKey: true, altKey: true });
   expect(ran).toEqual(["scene.save"]);
+});
+
+test("the focus is followed into a document when an element in it is focused, its window's or not, and when its window has it; until stopped", () => {
+  const popout = document.implementation.createHTMLDocument();
+  const field = popout.createElement("input");
+  popout.body.append(field);
+  let active: Document = document;
+  const stopPopout = followFocus(popout, () => {
+    active = popout;
+  });
+  const stopPage = followFocus(document, () => {
+    active = document;
+  });
+
+  // An element of a popout is focused while the page's window keeps the focus.
+  field.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  expect(active).toBe(popout);
+  // The page's window has the focus again, though no element of it is focused.
+  document.dispatchEvent(new FocusEvent("focus"));
+  expect(active).toBe(document);
+
+  stopPage();
+  stopPopout();
+  popout.dispatchEvent(new FocusEvent("focus"));
+  field.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  expect(active).toBe(document);
 });

@@ -24,6 +24,7 @@ import {
   viewOverride,
   zoom,
 } from "./editor-camera.ts";
+import { topmost } from "./entity-tree.ts";
 import {
   applyChange,
   type Change,
@@ -215,34 +216,45 @@ export function controlViewport(
   };
   const matrixOf = (components: ComponentValues) =>
     (components["icicle.GlobalTransform"] as { matrix: number[] }).matrix;
-  /**
-   * The selected Entities a Gizmo drag changes, in Selection order, with their Components: those
-   * with a Transform, but none under another of them, which it carries along.
-   */
-  const targets = (): { info: EntityInfo; components: ComponentValues }[] => {
+  /** The selected Entities with a Transform, in Selection order, with their Components. */
+  const withTransform = (): { info: EntityInfo; components: ComponentValues }[] => {
     const values = inspect.values();
-    const moved = inspect.selection().flatMap((info) => {
+    return inspect.selection().flatMap((info) => {
       const components = values.get(info.entity);
       return components?.["icicle.Transform"] && components["icicle.GlobalTransform"]
         ? [{ info, components }]
         : [];
     });
-    const ids = new Set(moved.map((t) => t.info.entity));
-    const entities = tree.entities();
-    const carried = (entity: number) => {
-      for (let p = entities.get(entity)?.parent; p !== undefined; p = entities.get(p)?.parent) {
-        if (ids.has(p)) return true;
-      }
-      return false;
-    };
-    return moved.filter((t) => !carried(t.info.entity));
   };
-  /** The Gizmo on the Selection, if one has a Transform and the mode has one. */
+  /**
+   * Those a Gizmo drag changes: the selected Entities with a Transform, but none under another of
+   * them, which it carries along.
+   */
+  const targets = () => {
+    const all = withTransform();
+    const moving = new Set(
+      topmost(
+        all.map((t) => t.info),
+        tree.entities(),
+      ).map((e) => e.entity),
+    );
+    return all.filter((t) => moving.has(t.info.entity));
+  };
+  /**
+   * The Gizmo of the Selection, if one has a Transform and the mode has one: at the mean of their
+   * world positions, along the axes of the last of them selected.
+   */
   const gizmo = (): Gizmo | undefined => {
-    const matrices = targets().map((t) => matrixOf(t.components));
-    const [g, last] = [mode(), matrices.at(-1)];
+    const all = withTransform();
+    const [g, last] = [mode(), all.at(-1)];
     return view && last && g !== "none"
-      ? gizmoOn(g, view, last, axes(), selectionPivot(matrices))
+      ? gizmoOn(
+          g,
+          view,
+          matrixOf(last.components),
+          axes(),
+          selectionPivot(all.map((t) => matrixOf(t.components))),
+        )
       : undefined;
   };
   /** The handle under the pointer, or the one dragged. */
@@ -293,16 +305,36 @@ export function controlViewport(
   let looks = 0;
   let looking: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(looking));
-  // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
-  const drawGizmo = latest(async () => {
-    const { views } = (await client.call("render.view_info")) as { views: View[] };
+  /**
+   * Reads the Window's View. A Window just shown, or a paused App's before its Redraw, has no View
+   * yet: look again, for 5 s, then each second while it is enabled, as its first frame may take
+   * long to compile. A disabled Window is looked at again when it next resizes, as it does when it
+   * shows.
+   */
+  const look = async (): Promise<void> => {
+    const { views, windows } = (await client.call("render.view_info")) as {
+      views: View[];
+      windows: { id: string; enabled: boolean }[];
+    };
     const mine = views.filter((v) => v.window === window);
     view = mine.find((v) => v.override) ?? mine[0];
-    // A Window just shown, or a paused App's before its Redraw, has no View yet: look again.
-    // shortcut: gives up after 5 s with none, as for a Window disabled for good; a resize retries.
     clearTimeout(looking);
     looks = view ? 0 : looks + 1;
-    if (!view && looks <= 50) looking = setTimeout(drawGizmo, 100);
+    const enabled = windows.some((w) => w.id === window && w.enabled);
+    if (!view && (looks <= 50 || enabled)) {
+      looking = setTimeout(drawGizmo, looks <= 50 ? 100 : 1000);
+    }
+  };
+  /** The View, looking once more when the last look found none: a drop need not wait for the next. */
+  const viewNow = async (): Promise<View | undefined> => {
+    if (view) return view;
+    await look();
+    if (view) drawGizmo();
+    return view;
+  };
+  // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
+  const drawGizmo = latest(async () => {
+    await look();
     if (!camera && (!view || preset() !== "perspective")) {
       // Nothing renders to the window until an editor camera does, nor along an axis.
       camera = toPreset(view ? cameraFromView(view) : defaultCamera, preset());
@@ -479,7 +511,7 @@ export function controlViewport(
     perspective: () => perspective,
     focusSelection,
     async place(asset) {
-      const [x = 0, y = 0, w = 0, h = 0] = view?.viewport ?? [];
+      const [x = 0, y = 0, w = 0, h = 0] = (await viewNow())?.viewport ?? [];
       await drop(asset, [x + w / 2, y + h / 2]);
     },
     resized(to) {
@@ -510,14 +542,14 @@ export function controlViewport(
    * has depth, else on the ground grid's plane, else at the editor camera's pivot distance.
    */
   async function drop(asset: DroppedAsset, [x, y]: number[]): Promise<void> {
+    const v = await viewNow();
+    const looks = camera ?? (v && cameraFromView(v));
+    if (!v || !looks) return;
     const picked = (await client.call("render.pick", {
       window,
       x: Math.floor(x as number),
       y: Math.floor(y as number),
     })) as { entity: number | null; point?: number[] } | null;
-    const v = view;
-    const looks = camera ?? (v && cameraFromView(v));
-    if (!v || !looks) return;
     const at = dropPoint(
       v,
       [x as number, y as number],

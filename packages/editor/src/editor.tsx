@@ -31,7 +31,7 @@ import { defaultGameSettings, fitGame, gameView } from "./game-view.ts";
 import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
 import { type LanguagePreference, locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
-import { attachKeymap, userKeymap } from "./keymap.ts";
+import { attachKeymap, followFocus, userKeymap } from "./keymap.ts";
 import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
 import { editorPanels, type LayoutStore, type PanelDef, shownCells } from "./layout.ts";
 import { focusedMaterialEditor } from "./material-panel.tsx";
@@ -372,14 +372,13 @@ export function startEditor(
   const ui: CommandUi = { commands, mac };
   /** Takes the key chords pressed in `doc`, and follows the focus into it; the result stops both. */
   const follow = (doc: Document) => {
-    const focused = () => {
+    const unfollow = followFocus(doc, () => {
       activeDocument = doc;
-    };
-    doc.addEventListener("focusin", focused);
+    });
     const detach = attachKeymap(doc, commands, ui.mac);
     return () => {
       detach();
-      doc.removeEventListener("focusin", focused);
+      unfollow();
       if (activeDocument === doc) activeDocument = root.ownerDocument;
     };
   };

@@ -63,7 +63,9 @@ test("an Asset dropped takes its reference and its Scene Id base from its path",
   expect(texture.name).toBe("crate");
   expect(levelScene.name).toBe("level");
   expect(droppedAsset("icicle.texture", "sprites/a b+c.png").name).toBe("a_b_c");
-  expect(droppedAsset("icicle.texture", "sprites/草.png").name).toBe("_");
+  // A name in another script gives the kind's own name: the default names of new files are translated.
+  expect(droppedAsset("icicle.texture", "sprites/草.png").name).toBe("Sprite");
+  expect(droppedAsset("icicle.scene", "scenes/新建场景.iscene").name).toBe("Scene");
   expect(droppedAsset("icicle.texture", "sprites/.png").name).toBe("Sprite");
   expect(droppedAsset("icicle.scene", "models/.glb#scene").name).toBe("Scene");
   expect(droppedAsset("icicle.mesh", "models/a.glb#mesh/").name).toBe("Mesh");

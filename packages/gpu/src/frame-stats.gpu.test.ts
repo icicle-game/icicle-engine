@@ -120,12 +120,15 @@ test("a frame with more passes than 4096 timestamps hold times the first ones an
     format: "rgba8unorm",
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
   });
+  // Compute passes: on a software GPU each costs about half of what a raster one does.
   const many: RenderFeature = {
     id: "test.many",
-    setup(graph, view) {
+    setup(graph) {
+      const data = graph.createBuffer("data", { size: 16 });
       for (let k = 0; k < 2100; k++) {
-        graph.rasterPass(`clear ${k}`, { color: [view.target] }, () => {});
+        graph.computePass(`pass ${k}`, { writes: [[data, "storage"]] }, () => {});
       }
+      graph.output(data);
     },
   };
   const views = [{ id: "main", path: { id: "test.path", features: ["test.many"] }, target }];
@@ -137,12 +140,21 @@ test("a frame with more passes than 4096 timestamps hold times the first ones an
   });
 
   device.pushErrorScope("validation");
-  graph.render(views, stats.frame(0));
+  // A frame whose span is over a second is not kept, and on a software GPU under load this one
+  // takes that long: render it again until one is kept, each once the one before is done, as three
+  // frames at most are timed at once.
+  await vi.waitFor(
+    async () => {
+      graph.render(views, stats.frame(0));
+      await device.queue.onSubmittedWorkDone();
+      // Its timestamps are read back right after its work is done.
+      await vi.waitFor(() => expect(kept.length).toBeGreaterThan(0), { timeout: 1_000 });
+    },
+    { timeout: 50_000 },
+  );
   expect(await device.popErrorScope()).toBeNull();
 
   expect(graph.snapshot().passes.filter((p) => p.culled === null).length).toBe(2100);
-  // 2100 timed passes read back slowly on lavapipe under load.
-  await vi.waitFor(() => expect(kept.length).toBe(1), { timeout: 30_000 });
   expect(kept[0]?.passes?.length).toBe(2047);
   device.destroy();
-});
+}, 60_000);

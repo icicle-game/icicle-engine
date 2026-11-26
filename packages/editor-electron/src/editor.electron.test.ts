@@ -645,6 +645,72 @@ describe("the viewport", () => {
     await expect.poll(worldHash).toBe(hash);
   });
 
+  test("with a parent and its child both selected, the Gizmo sits at the mean of every selected Entity's position, and the drag moves the parent alone, which carries its child", async () => {
+    const sprite = { color: [0.5, 0.5, 0.5, 1], size: [2, 2] };
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: { "icicle.Transform": { translation: [-2.5, 0, 0] }, "icicle.Sprite": sprite },
+      sceneId: "outer-tile",
+    });
+    await relayCall("/__icicle/rpc/edit", "world.spawn_entity", {
+      components: {
+        "icicle.Transform": { translation: [0.5, 0, 0] },
+        "icicle.ChildOf": { parent: "outer-tile" },
+        "icicle.Sprite": sprite,
+      },
+      sceneId: "inner-tile",
+    });
+    onTestFinished(async () => {
+      await relayCall("/__icicle/rpc/edit", "world.despawn_entity", { entity: "outer-tile" });
+    });
+    await expect
+      .poll(async () => (await worldPosition("inner-tile")).map((v) => v.toFixed(3)))
+      .toEqual(["-2.000", "0.000", "0.000"]);
+    await ui.select("tile");
+    const view = await windowView();
+    // outer-tile is 2.5 m left of the origin and inner-tile, in its parent, 2 m left. Each is
+    // clicked where the other does not cover it, once both have rendered.
+    const picked = async (at: number[]) => {
+      const [x, y] = land(view, at).pixel as [number, number];
+      return (
+        (await relayCall("/__icicle/rpc/edit", "render.pick", {
+          x: Math.round(x),
+          y: Math.round(y),
+        })) as {
+          sceneId?: string;
+        }
+      ).sceneId;
+    };
+    await expect.poll(async () => await picked([-3.25, 0, 0])).toBe("outer-tile");
+    await expect.poll(() => ui.treeRow("outer-tile").count()).toBe(1);
+    await page.keyboard.down("Shift");
+    await page.mouse.click(...(await onPage(land(view, [-3.25, 0, 0]).pixel)));
+    await expect.poll(() => ui.selectedTreeRow().count()).toBe(2);
+    await page.mouse.click(...(await onPage(land(view, [-1.25, 0, 0]).pixel)));
+    await expect.poll(() => ui.selectedTreeRow().count()).toBe(3);
+    await page.keyboard.up("Shift");
+    const hash = await worldHash();
+    // The mean of 2, -2.5 and -2: not the mean of the two the drag moves, which is 0.25 m left of
+    // the origin. The handle is taken near its origin, where that other Gizmo's does not reach.
+    const [x, y] = land(view, [-5 / 6, 0, 0]).pixel as [number, number];
+    await drag([x + 10, y], [x + 110, y]);
+
+    const translation = async (entity: string) =>
+      ((await componentsOf(entity))["icicle.Transform"] as { translation: number[] }).translation;
+    const worldX = async (entity: string) =>
+      ((await componentsOf(entity))["icicle.GlobalTransform"] as { matrix: number[] }).matrix[3];
+    await expect
+      .poll(async () => (await translation("tile"))[0])
+      .toBeCloseTo(2 + hundredPixels(view), 1);
+    expect((await translation("outer-tile"))[0]).toBeCloseTo(-2.5 + hundredPixels(view), 1);
+    // The drag leaves the child's own Transform alone: its parent carries it.
+    expect((await translation("inner-tile"))[0]).toBeCloseTo(0.5, 6);
+    await expect.poll(() => worldX("inner-tile")).toBeCloseTo(-2 + hundredPixels(view), 1);
+
+    // One Undo Group for the three: the tile is left where the tests after this take it to be.
+    await ui.command("Undo").click();
+    await expect.poll(worldHash).toBe(hash);
+  });
+
   test("the Gizmo starts on Move; Q, Select, hides it, where a click still picks; W brings it back", async () => {
     /** The pixels of the x handle's color, red, in a screenshot. */
     const red = async () => {
@@ -1131,11 +1197,19 @@ test("a Material row in view shows its new Thumbnail once the Texture it draws r
   onTestFinished(async () => {
     await rm(file, { force: true });
     await refresh.click();
-    // The row's Assets are released as it goes, before the next test reads the residency.
+    // The row's Assets are released as it goes, before the next test reads the residency. When the
+    // file watch reloads them first, they fail instead, and the failed Material no longer lists
+    // the Texture for the row's release to reach: either way neither holds any data.
     for (const ref of [material, texture]) {
       await expect
-        .poll(() => relayCall(edit, "asset.info", { ref }))
-        .toMatchObject({ state: "released", pending: false });
+        .poll(async () => {
+          const { state, pending } = (await relayCall(edit, "asset.info", { ref })) as {
+            state: string;
+            pending: boolean;
+          };
+          return !pending && (state === "released" || state === "failed");
+        })
+        .toBe(true);
     }
   });
   /** A glTF of one Material whose base color is the PNG `image`. */
