@@ -15,6 +15,7 @@ const frameStats = {
   inFlight: 1,
   gpuFrameMs: 4.25,
   gpuSamples: 50,
+  tier: "T2",
 };
 const perf = {
   frame: 7,
@@ -50,7 +51,9 @@ test("each round reads Frame Stats and the perf counters, then reads them again 
 
   answer(frameStats);
   await vi.advanceTimersByTimeAsync(0);
-  expect(seen).toEqual([{ fps: 58.6, gpuMs: 4.25, cpuMs: 2.25, draws: 30, entities: 12 }]);
+  expect(seen).toEqual([
+    { fps: 58.6, gpuMs: 4.25, cpuMs: 2.25, draws: 30, entities: 12, tier: "T2" },
+  ]);
   await vi.advanceTimersByTimeAsync(499);
   expect(calls).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(1);
@@ -86,6 +89,7 @@ test("a call that fails leaves its values undefined and reports nothing", async 
       cpuMs: undefined,
       draws: 30,
       entities: 12,
+      tier: undefined,
     },
   ]);
 });

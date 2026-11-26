@@ -26,6 +26,8 @@ import type { ViewMode } from "./view-mode.ts";
 export interface RenderViews {
   targets: ViewTargets;
   views: readonly CameraView[];
+  /** Whether Extract lists Views this Step; false when rendering is disabled or the device is lost. */
+  enabled?: boolean;
   /** Each View's View Mode by View id, lit ones left out; ViewModePlugin refills it after `views`. */
   modes?: ReadonlyMap<string, ViewMode>;
   /** Each Window's Ground Grid, its defaults filled in, by Window id; `render.set_grid` sets it. */
@@ -115,7 +117,7 @@ export function viewsOf(app: App): RenderViews {
 
 const extract: System = system("icicle.views.extract", { world: world() }, ({ world }) => {
   const views = world.resource(RenderViews);
-  if (views) views.views = extractViews(world, views.targets);
+  if (views && views.enabled !== false) views.views = extractViews(world, views.targets);
 });
 
 /** Lists every Camera's View into RenderViews during Extract. */

@@ -1,5 +1,7 @@
 import type { InspectionClient } from "@icicle-engine/core/protocol-client";
 
+type CapabilityTier = "T0" | "T1" | "T2";
+
 /** What the viewport's statistics show of an App; a value is undefined when its call failed or it has none. */
 export interface ViewportStats {
   /** Frames whose GPU work completed per second. */
@@ -12,6 +14,8 @@ export interface ViewportStats {
   readonly cpuMs?: number | undefined;
   readonly draws?: number | undefined;
   readonly entities?: number | undefined;
+  /** The active GPU Session's Capability Tier. */
+  readonly tier?: CapabilityTier | undefined;
 }
 
 /** The fields of `render.frame_stats` read here; the render plugin owns the full type. */
@@ -19,6 +23,7 @@ interface FrameStatsRead {
   completedFps: number;
   requestedFps?: number;
   gpuFrameMs?: number;
+  tier?: CapabilityTier;
 }
 
 /**
@@ -52,6 +57,7 @@ export function pollStats(
       cpuMs: schedules && Object.values(schedules).reduce((sum, ms) => sum + ms, 0),
       draws: perf?.counters["icicle.render.draws"],
       entities: perf?.counters["icicle.entities"],
+      tier: frame?.tier,
     });
     timer = setTimeout(round, intervalMs);
   };

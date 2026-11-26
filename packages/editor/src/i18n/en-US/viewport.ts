@@ -28,6 +28,7 @@ export const viewport = {
     cpu: "CPU",
     draws: "Draws",
     entities: "Entities",
+    tier: "Tier",
     unavailable: "—",
     /** After the frames completed per second, while the GPU falls behind the Driver's requests. */
     requested: (p: { fps: string }): string => `/ ${p.fps}`,

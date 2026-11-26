@@ -504,12 +504,14 @@ test("render.frame_stats counts the frames Steps completed and times them on the
   for (let i = 0; i < 3; i++) app.step(1 / 60);
   const hash = worldHash(app.world).hash;
   ms = 500;
+  const tier = app.world.resource(Renderer)?.session.tier;
   await vi.waitFor(async () =>
     expect(await client.call("render.frame_stats")).toMatchObject({
       sampleMs: 500,
       completedFps: 6,
       inFlight: 0,
       gpuSamples: 3,
+      tier,
     }),
   );
   const stats = await client.call("render.frame_stats");
@@ -571,6 +573,7 @@ test("while rendering is disabled render.frame_stats answers with no frames rath
     inFlight: 0,
     gpuSamples: 0,
     gpuUnavailable: "no_samples",
+    tier: app.world.resource(Renderer)?.session.tier,
   });
   await app.dispose();
 });
@@ -697,6 +700,30 @@ test("render.gpu_profiles says a device without timestamp queries cannot time fr
     profiles: [],
     passTiming: true,
     gpuUnavailable: "unsupported",
+  });
+  await app.dispose();
+});
+
+test("disabling rendering before the first Step lets Steps run with window and image Cameras, and re-enabling renders them", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  const onImage = app.world.spawn(...camera3d({ path: "acme.path", target: "image", image: 7 }));
+  const frames = async () =>
+    (await client.call("perf.read", { names: ["icicle.render.frames"] })).counters[
+      "icicle.render.frames"
+    ];
+
+  await client.call("render.set_enabled", { enabled: false });
+  app.step(1 / 60);
+  expect(await frames()).toBe(0);
+  expect((await client.call("render.view_info", {})).views).toEqual([]);
+
+  await client.call("render.set_enabled", { enabled: true });
+  app.step(1 / 60);
+  expect(await frames()).toBe(1);
+  expect(await client.call("render.screenshot", {})).toMatchObject({ likelyBlank: false });
+  expect(await client.call("render.screenshot", { view: `camera-${onImage}` })).toMatchObject({
+    likelyBlank: false,
   });
   await app.dispose();
 });

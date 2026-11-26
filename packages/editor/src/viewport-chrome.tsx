@@ -105,7 +105,7 @@ function Stat(props: { value: number | undefined; format: (value: number) => str
   );
 }
 
-/** The shown App's frame rate, GPU and CPU time, draws and Entities, in the viewport's corner. */
+/** The shown App's frame rate, GPU and CPU time, draws, Entities and Capability Tier, in the viewport's corner. */
 function StatsView(props: { stats: ViewportStats }): JSX.Element {
   const number = (value: number) => fmt().number(value);
   const requested = () => {
@@ -141,6 +141,12 @@ function StatsView(props: { stats: ViewportStats }): JSX.Element {
       <Stat value={props.stats.draws} format={number} />
       <dt>{m().viewport.stats.entities}</dt>
       <Stat value={props.stats.entities} format={number} />
+      <dt>{m().viewport.stats.tier}</dt>
+      <dd>
+        <Show when={props.stats.tier} fallback={m().viewport.stats.unavailable}>
+          {(tier) => <span translate="no">{tier()}</span>}
+        </Show>
+      </dd>
     </dl>
   );
 }

@@ -120,16 +120,17 @@ const statRows = () =>
     dt.nextElementSibling?.textContent,
   ]);
 
-test("the statistics show the frame rate, GPU and CPU time, draws and Entities in the locale's format", () => {
+test("the statistics show the frame rate, GPU and CPU time, draws, Entities and Capability Tier in the locale's format", () => {
   const { setStats } = overlay({ kind: "edit" });
   expect(screen.queryByLabelText("Statistics")).toBeNull();
-  setStats({ fps: 59.6, gpuMs: 4.25, cpuMs: 12, draws: 1234, entities: 56789 });
+  setStats({ fps: 59.6, gpuMs: 4.25, cpuMs: 12, draws: 1234, entities: 56789, tier: "T2" });
   expect(statRows()).toEqual([
     ["FPS", "60"],
     ["GPU", "4.3 ms"],
     ["CPU", "12.0 ms"],
     ["Draws", "1,234"],
     ["Entities", "56,789"],
+    ["Tier", "T2"],
   ]);
   setStats(undefined);
   expect(screen.queryByLabelText("Statistics")).toBeNull();
@@ -143,6 +144,7 @@ test("a statistic the App could not give shows a dash", () => {
     ["CPU", "—"],
     ["Draws", "2"],
     ["Entities", "—"],
+    ["Tier", "—"],
   ]);
 });
 
@@ -500,7 +502,12 @@ test("in the pseudo locale the viewport's chrome has no text left untranslated",
   const failed = overlay({ kind: "failed", message: "no project.iproject" });
   expect(untranslated(failed.container)).toEqual([]);
   cleanup();
-  const stats = overlay({ kind: "edit" }, undefined, { fps: 25, requestedFps: 60, gpuMs: 4 });
+  const stats = overlay({ kind: "edit" }, undefined, {
+    fps: 25,
+    requestedFps: 60,
+    gpuMs: 4,
+    tier: "T1",
+  });
   expect(untranslated(stats.container)).toEqual([]);
   cleanup();
   const { container } = header([hostApp("edit")]);
