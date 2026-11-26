@@ -356,7 +356,13 @@ const cameras = query([read(Camera)]);
  */
 const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
   const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
-  if (!renderer || !views || down(renderer) || !renderer.enabled) return;
+  if (!renderer || !views) return;
+  if (down(renderer) || !renderer.enabled) {
+    views.enabled = false;
+    views.targets = { windows: new Map(), paths: [] };
+    return;
+  }
+  views.enabled = true;
   const overrides = viewOverrides(world);
   const windows = new Map<string, GPUTexture>();
   for (const w of renderer.windows.values()) {

@@ -700,3 +700,27 @@ test("render.gpu_profiles says a device without timestamp queries cannot time fr
   });
   await app.dispose();
 });
+
+test("disabling rendering before the first Step lets Steps run with window and image Cameras, and re-enabling renders them", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  const onImage = app.world.spawn(...camera3d({ path: "acme.path", target: "image", image: 7 }));
+  const frames = async () =>
+    (await client.call("perf.read", { names: ["icicle.render.frames"] })).counters[
+      "icicle.render.frames"
+    ];
+
+  await client.call("render.set_enabled", { enabled: false });
+  app.step(1 / 60);
+  expect(await frames()).toBe(0);
+  expect((await client.call("render.view_info", {})).views).toEqual([]);
+
+  await client.call("render.set_enabled", { enabled: true });
+  app.step(1 / 60);
+  expect(await frames()).toBe(1);
+  expect(await client.call("render.screenshot", {})).toMatchObject({ likelyBlank: false });
+  expect(await client.call("render.screenshot", { view: `camera-${onImage}` })).toMatchObject({
+    likelyBlank: false,
+  });
+  await app.dispose();
+});
