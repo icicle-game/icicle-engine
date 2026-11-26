@@ -37,6 +37,9 @@ const same = [
   "viewport.cellLabel",
   // The name of a color space.
   "inspector.srgb",
+  // Template names shared across locales.
+  "start.template3d",
+  "start.template2d",
 ];
 
 /** Every message by its dotted path; a function stands for its source. */

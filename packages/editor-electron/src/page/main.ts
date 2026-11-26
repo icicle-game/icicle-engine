@@ -5,6 +5,7 @@ import {
   type PickScene,
   parseLanguagePreference,
   type StartError,
+  type StartProjects,
   type StartShell,
   setLocale,
   showStartScreen,
@@ -66,7 +67,36 @@ if (url.searchParams.has("start")) {
   // No Project: the main process says why with `error` and what it names.
   const param = (name: string) => url.searchParams.get(name) ?? "";
   const error = param("error");
+  const recentUrl = (path?: string) => {
+    const target = new URL("recent", location.href);
+    if (path !== undefined) target.searchParams.set("path", path);
+    return target;
+  };
+  const projects: StartProjects = {
+    async recent() {
+      const response = await fetch(recentUrl(), { cache: "no-store" });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      return response.json();
+    },
+    async forget(path) {
+      const response = await fetch(recentUrl(path), { method: "DELETE" });
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    },
+    async create(request) {
+      const response = await fetch(new URL("new-project", location.href), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(request),
+      });
+      const body: unknown = await response.json().catch(() => undefined);
+      if (body && typeof body === "object" && ("dir" in body || "error" in body)) {
+        return body as Awaited<ReturnType<StartProjects["create"]>>;
+      }
+      return { error: "failed", message: `${response.status} ${response.statusText}` };
+    },
+  };
   showStartScreen(document.body, {
+    projects,
     shell,
     error: (error === "server-exited"
       ? { error, code: Number(param("code")) }

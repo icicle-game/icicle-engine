@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { projectTemplates } from "@icicle-engine/editor/templates";
 import { expect, onTestFinished, test } from "vitest";
 import { createProject } from "./new-project.ts";
 import { tree } from "./test/tree.ts";
@@ -136,6 +137,15 @@ test("the templates are those of `templates`, and what the Editor or a release b
   expect(await tree(join(where, "tiny"))).toEqual({
     "project.iproject": Buffer.from("project.iproject"),
   });
+});
+
+test("the start screen's template list matches the directories under templates/", async () => {
+  const entries = await readdir(fileURLToPath(templates), { withFileTypes: true });
+  const dirs = entries
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name)
+    .sort();
+  expect([...projectTemplates].sort()).toEqual(dirs);
 });
 
 test("a template is copied whole wherever the templates are, such as under a `node_modules` directory of their own", async () => {
