@@ -79,7 +79,15 @@ export {
 } from "./i18n/i18n.ts";
 export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
-export { type StartError, type StartShell, showStartScreen } from "./start/start-screen.tsx";
+export {
+  type ProjectTemplate,
+  projectTemplates,
+  type RecentProject,
+  type StartError,
+  type StartProjects,
+  type StartShell,
+  showStartScreen,
+} from "./start/start-screen.tsx";
 export type { Theme } from "./theme/choice.ts";
 export { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
 

@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { enUS } from "@icicle-engine/editor/messages";
+import { decode } from "fast-png";
 import type { ElectronApplication } from "playwright";
 import { expect, onTestFinished, test } from "vitest";
 import { editorUi } from "./test/editor-ui.ts";
@@ -125,4 +127,130 @@ test("the Shell picks a folder, such as where to create a Project", async () => 
   expect(await asked()).toEqual([
     { title: "Where", properties: ["openDirectory", "createDirectory"] },
   ]);
+});
+
+/** Whether a PNG screenshot has more than one color (not a blank uniform fill). */
+function hasVisualContent(png: Uint8Array): boolean {
+  const { data, channels } = decode(png);
+  const r0 = data[0];
+  const g0 = data[1];
+  const b0 = data[2];
+  for (let i = channels; i < data.length; i += channels) {
+    if (data[i] !== r0 || data[i + 1] !== g0 || data[i + 2] !== b0) return true;
+  }
+  return false;
+}
+
+test("creating a 3D Project opens it in the same window with a non-blank viewport, and relaunching lists it first in recent Projects", async () => {
+  const where = await mkdtemp(join(tmpdir(), "icicle-start-new-"));
+  const configDir = await mkdtemp(join(tmpdir(), "icicle-start-cfg-"));
+  onTestFinished(() => rm(where, { recursive: true, force: true }));
+  onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+
+  const first = await launchEditor({ pageQuery: "locale=en-US", configDir });
+  let firstOpen = true;
+  onTestFinished(async () => {
+    if (firstOpen) await first.editor.close();
+  });
+
+  await first.page.getByRole("button", { name: enUS.start.newProject }).click();
+  await first.page.getByLabel(enUS.start.location).fill(where);
+  await first.page.getByLabel(enUS.start.name).fill("demo");
+  await first.page.getByRole("radio", { name: /^3D/ }).click();
+  await first.page.getByRole("button", { name: enUS.start.create }).click();
+
+  await expect.poll(() => editorUi(first.page).tab(enUS.viewport.title).isVisible()).toBe(true);
+  const base = new URL(first.page.url()).origin;
+  await expect
+    .poll(async () => {
+      const listed = (await (await fetch(`${base}/__icicle/apps`)).json()) as { appId: string }[];
+      return listed.map((l) => l.appId);
+    })
+    .toContain("edit");
+
+  const shotResponse = await fetch(`${base}/__icicle/rpc/edit`, {
+    method: "POST",
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "render.screenshot",
+      params: { path: ".icicle/out/start-new.png" },
+    }),
+  });
+  const shot = (await shotResponse.json()) as { result?: { likelyBlank: boolean } };
+  expect(shot.result).toMatchObject({ likelyBlank: false });
+  expect(existsSync(join(where, "demo", ".icicle", "tsconfig.json"))).toBe(true);
+
+  await first.editor.close();
+  firstOpen = false;
+
+  // Relaunch with the same configDir: `demo` is first in Recent Projects and opens on click.
+  const second = await launchEditor({ pageQuery: "locale=en-US", configDir });
+  onTestFinished(() => second.editor.close());
+
+  const firstRecent = second.page.locator(".icicle-start-recent-item").first();
+  await expect.poll(() => firstRecent.isVisible()).toBe(true);
+  expect(await firstRecent.textContent()).toContain("demo");
+  await firstRecent.click();
+  await expect.poll(() => editorUi(second.page).tab(enUS.viewport.title).isVisible()).toBe(true);
+});
+
+test("the start screen renders non-blank in both light and dark themes, and Tab reaches every control", async () => {
+  const configDir = await mkdtemp(join(tmpdir(), "icicle-start-theme-"));
+  onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+  await mkdir(join(configDir, "editor"), { recursive: true });
+
+  // Dark theme + Tab navigation through left-rail controls and the new-project form.
+  await writeFile(join(configDir, "editor", "settings.toml"), 'theme = "dark"\n');
+  const dark = await launchEditor({ pageQuery: "locale=en-US", configDir, colorScheme: null });
+  let darkOpen = true;
+  onTestFinished(async () => {
+    if (darkOpen) await dark.editor.close();
+  });
+  await expect
+    .poll(() => dark.page.getByRole("button", { name: enUS.start.newProject }).isVisible())
+    .toBe(true);
+  await expect
+    .poll(() => dark.page.evaluate(() => document.documentElement.dataset.theme))
+    .toBe("dark");
+  const darkShot = await dark.page.screenshot();
+  expect(hasVisualContent(darkShot)).toBe(true);
+
+  // Tab from New Project… reaches Open Project….
+  const newBtn = dark.page.getByRole("button", { name: enUS.start.newProject });
+  await expect.poll(() => newBtn.evaluate((el) => document.activeElement === el)).toBe(true);
+  await dark.page.keyboard.press("Tab");
+  const openBtn = dark.page.getByRole("button", { name: enUS.start.openProject });
+  expect(await openBtn.evaluate((el) => document.activeElement === el)).toBe(true);
+
+  // Opening the form focuses Name, and Tab reaches Location, Browse…, Cancel and Create.
+  await newBtn.click();
+  const visited: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const active = await dark.page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      return el?.id || el?.textContent?.trim() || "";
+    });
+    visited.push(active);
+    await dark.page.keyboard.press("Tab");
+  }
+  expect(visited).toContain("icicle-start-name");
+  expect(visited).toContain("icicle-start-location");
+  expect(visited).toContain(enUS.start.browse);
+  expect(visited).toContain(enUS.start.cancel);
+  expect(visited).toContain(enUS.start.create);
+
+  await dark.editor.close();
+  darkOpen = false;
+
+  // Light theme screenshot is non-blank and distinct from dark.
+  await writeFile(join(configDir, "editor", "settings.toml"), 'theme = "light"\n');
+  const light = await launchEditor({ pageQuery: "locale=en-US", configDir, colorScheme: null });
+  onTestFinished(() => light.editor.close());
+  await expect
+    .poll(() => light.page.evaluate(() => document.documentElement.dataset.theme))
+    .toBe("light");
+  const lightShot = await light.page.screenshot();
+  expect(hasVisualContent(lightShot)).toBe(true);
+  expect(Buffer.compare(darkShot, lightShot)).not.toBe(0);
 });
