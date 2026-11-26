@@ -55,6 +55,11 @@ let server: UtilityProcess | undefined;
 let project: string | undefined;
 /** The origin of the dev server the window shows. */
 let origin: string | undefined;
+/**
+ * Start screen servers in a row that exited unasked once they had answered. One the Editor closed
+ * as it asked, as when a Project opens, starts the count over.
+ */
+let startCrashes = 0;
 
 /**
  * Closes the current dev server, which removes the Project's Endpoint File, then serves `dir` and
@@ -73,8 +78,9 @@ async function openProject(dir: string | undefined, start: StartReason = {}): Pr
     if (server !== child) return;
     server = undefined;
     // Not asked to close: the window goes back to the start screen, on a new server, and says so.
-    if (dir || answered) return void openProject(undefined, { error: "server-exited", code });
-    // A start screen whose server never answered would only fail again.
+    if (dir || (answered && ++startCrashes <= 3))
+      return void openProject(undefined, { error: "server-exited", code });
+    // A start screen's server that never answered, or that keeps dying, would only fail again.
     dialog.showErrorBox("icicle editor", `The start screen's server exited with code ${code}.`);
     app.quit();
   });
@@ -95,6 +101,7 @@ async function closeServer(): Promise<void> {
   server = undefined;
   // An exited utility process has no pid.
   if (child?.pid === undefined) return;
+  startCrashes = 0;
   const exited = new Promise((resolve) => child.once("exit", resolve));
   child.postMessage({ type: "close" } satisfies ToServer);
   const timer = setTimeout(() => child.kill(), 5000);
