@@ -1,6 +1,6 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { cp, readdir } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -474,7 +474,12 @@ export async function newProject(
   const there = await readdir(dir).catch(() => []);
   if (there.length > 0) throw usage(`"${given}" is not empty.`);
   // Never overwrites: the directory was empty a moment ago.
-  await cp(join(from, template), dir, { recursive: true, force: false, filter: templateFile });
+  const templateDir = join(from, template);
+  await cp(templateDir, dir, {
+    recursive: true,
+    force: false,
+    filter: (src) => templateFile(relative(templateDir, src)),
+  });
   const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
   io.stdout.write(`${JSON.stringify({ ok: true, dir, template, next })}\n`);
   return 0;
