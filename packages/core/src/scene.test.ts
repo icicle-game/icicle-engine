@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import {
   type AnyComponent,
+  bounds,
   ComponentKind,
   component,
   type Entity,
@@ -20,6 +21,7 @@ import { definePlugin, type Host, type HostFiles } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
 import { Rng } from "./time.ts";
+import { parseToml } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 
 const Health = component("game.Health", 1, { hp: f32, max: u32 });
@@ -58,27 +60,32 @@ test("Entities alike in content hash the same however they were allocated", () =
     build(world);
     return worldHash(world).hash;
   };
-  /** Two alike parents, the first given a child of `hp[0]` and the second of `hp[1]`, or crossed. */
+  /**
+   * Two alike parents, the first root given a child of `hp[0]` and the second of `hp[1]`; crossed,
+   * the parent allocated second is moved to be the first root.
+   */
   const families = (hp: [number, number], crossed: boolean) =>
     hashOf((w) => {
       const [p, q] = [w.spawn([Health, { hp: 1 }]), w.spawn([Health, { hp: 1 }])];
+      if (crossed) w.reorder(q, p);
       w.spawn([Health, { hp: hp[0] }], [ChildOf, { parent: crossed ? q : p }]);
       w.spawn([Health, { hp: hp[1] }], [ChildOf, { parent: crossed ? p : q }]);
     });
-  // Told apart by their children.
   expect(families([2, 3], true)).toBe(families([2, 3], false));
-  // Nothing tells the two families apart.
   expect(families([2, 2], true)).toBe(families([2, 2], false));
 
-  // A ring of alike Entities, linked in a different allocation order.
-  const ring = (links: number[]) =>
+  // A ring of alike roots, each referring to the next root, allocated in a rotated order.
+  const ring = (rotate: number) =>
     hashOf((w) => {
-      const all = links.map(() => w.spawn([Health, { hp: 1 }]));
-      links.forEach((to, i) => {
-        w.insert(all[i] as Entity, Target, { of: all[to] as Entity });
+      const all = [0, 1, 2].map(() => w.spawn([Health, { hp: 1 }]));
+      const roots = [...all.slice(rotate), ...all.slice(0, rotate)];
+      for (const e of all.slice(0, rotate)) w.reorder(e);
+      roots.forEach((e, i) => {
+        w.insert(e, Target, { of: roots[(i + 1) % 3] as Entity });
       });
     });
-  expect(ring([1, 2, 0])).toBe(ring([2, 0, 1]));
+  expect(ring(1)).toBe(ring(0));
+  expect(ring(2)).toBe(ring(0));
 });
 
 test("unnamed Entities that differ only in which one is a parent or a target hash differently", () => {
@@ -141,7 +148,7 @@ const Velocity = component("game.Velocity", 1, { v: vec3f });
 const Mover = component("game.Mover", 1, { mode: enumOf("walk", "fly") }, { requires: [Velocity] });
 const Player = tag("game.Player");
 
-/** A child before its parent, references both ways, and an Entity without a Scene Id. */
+/** A child allocated before its parent, references both ways, and an Entity without a Scene Id. */
 function sampleWorld() {
   const { world } = appWith(Health, Target, Velocity, Mover, Player);
   world.insertResource(Rng, { state: 7 });
@@ -152,7 +159,7 @@ function sampleWorld() {
   return world;
 }
 
-test("a saved Scene lists Entities in ascending order with defaults left out", () => {
+test("a saved Scene lists Entities in Hierarchy pre-order with defaults left out", () => {
   const { scene, uncovered } = saveScene(sampleWorld());
   expect(uncovered).toEqual([]);
   expect(scene).toEqual({
@@ -173,30 +180,82 @@ test("a saved Scene lists Entities in ascending order with defaults left out", (
     },
     entities: [
       {
+        id: "~0",
+        components: { "game.Mover": { mode: "fly" }, "game.Target": { of: "player" } },
+      },
+      {
         id: "player",
         components: {
           "game.Health": { hp: 0.1 },
           "game.Player": {},
-          "icicle.ChildOf": { parent: "~1" },
+          "icicle.ChildOf": { parent: "~0" },
         },
       },
       {
-        id: "~1",
-        components: { "game.Mover": { mode: "fly" }, "game.Target": { of: "player" } },
-      },
-      {
         id: "camera",
-        components: { "game.Target": { of: "~1" }, "game.Velocity": { v: [0, 0.5, 2] } },
+        components: { "game.Target": { of: "~0" }, "game.Velocity": { v: [0, 0.5, 2] } },
       },
     ],
   });
+});
+
+test("root and sibling order survive saving and loading into an empty World, with the same World Hash", () => {
+  const { world: saved } = appWith(Health);
+  const [r, , t] = ["r", "s", "t"].map((id) => saved.spawn([SceneId, id])) as Entity[];
+  const [a, , c] = ["a", "b", "c"].map((id) =>
+    saved.spawn([SceneId, id], [ChildOf, { parent: r as Entity }]),
+  ) as Entity[];
+  saved.spawn([SceneId, "a1"], [ChildOf, { parent: a as Entity }]);
+  saved.reorder(t as Entity, r);
+  saved.reorder(c as Entity, a);
+  saved.reorder(a as Entity);
+  const ids = (w: typeof saved, es: readonly Entity[]) => es.map((e) => w.get(e, SceneId));
+  const { scene } = saveScene(saved);
+  expect(scene.entities.map((e) => e.id)).toEqual(["t", "r", "c", "b", "a", "a1", "s"]);
+
+  const { world } = appWith(Health);
+  loadScene(world, JSON.parse(JSON.stringify(scene)));
+  expect(ids(world, world.roots())).toEqual(["t", "r", "s"]);
+  const [, root] = world.roots() as Entity[];
+  expect(ids(world, world.children(root as Entity))).toEqual(["c", "b", "a"]);
+  expect(worldHash(world).hash).toBe(worldHash(saved).hash);
+});
+
+test("two Worlds that differ only in the order of two siblings, or of two roots, hash differently", () => {
+  const build = (swapChildren: boolean, swapRoots: boolean) => {
+    const { world } = appWith(Health);
+    const [p, q] = [world.spawn([Health, { hp: 1 }]), world.spawn([Health, { hp: 2 }])];
+    const [a, b] = [3, 4].map((hp) => world.spawn([Health, { hp }], [ChildOf, { parent: p }]));
+    if (swapChildren) world.reorder(b as Entity, a);
+    if (swapRoots) world.reorder(q, p);
+    return worldHash(world).hash;
+  };
+  const plain = build(false, false);
+  expect(build(true, false)).not.toBe(plain);
+  expect(build(false, true)).not.toBe(plain);
+  expect(build(false, false)).toBe(plain);
+});
+
+test("a Scene that writes a child before its parent loads, and saves again in Hierarchy pre-order", () => {
+  const { world } = appWith(Health);
+  loadScene(world, {
+    format: "icicle.scene@1",
+    components: { "icicle.ChildOf": 1 },
+    entities: [
+      { id: "leaf", components: { "icicle.ChildOf": { parent: "mid" } } },
+      { id: "mid", components: { "icicle.ChildOf": { parent: "top" } } },
+      { id: "top", components: {} },
+      { id: "other", components: {} },
+    ],
+  });
+  expect(saveScene(world).scene.entities.map((e) => e.id)).toEqual(["top", "mid", "leaf", "other"]);
 });
 
 test("loading a saved Scene into an empty World gives the same World Hash", () => {
   const saved = sampleWorld();
   const text = JSON.stringify(saveScene(saved).scene);
   const { world } = appWith(Health, Target, Velocity, Mover, Player);
-  const [player, sword, camera] = loadScene(world, JSON.parse(text));
+  const [sword, player, camera] = loadScene(world, JSON.parse(text));
 
   expect(worldHash(world).hash).toBe(worldHash(saved).hash);
   expect(world.get(player as Entity, ChildOf)).toEqual({ parent: sword });
@@ -426,6 +485,35 @@ test("a fixed-length string field saves as its text and loads back to the same W
   expect(await other.call("world.hash")).toEqual(saved);
 });
 
+test("a Scene with a number outside its field's hard range fails to load at that field's path", async () => {
+  const Bouncy = component("game.Bouncy", 1, { restitution: bounds(f32, { min: 0, max: 1 }) });
+  const client = serve(Bouncy);
+  const before = await client.call("world.hash");
+  const load = (restitution: number) =>
+    client.call("scene.load", {
+      scene: {
+        format: "icicle.scene@1",
+        components: { "game.Bouncy": 1 },
+        entities: [{ id: "ball", components: { "game.Bouncy": { restitution } } }],
+      },
+      mode: "replace",
+    });
+  expect(await load(1.5).catch((e: unknown) => e)).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "scene.entities[0].components.game.Bouncy.restitution",
+    message: expect.stringMatching(/must be a number from 0 to 1/),
+  });
+  expect(await client.call("world.hash")).toEqual(before);
+  await load(1);
+
+  const s = (await client.call("scene.schema")) as {
+    properties: { entities: { items: { properties: { components: { properties: object } } } } };
+  };
+  expect(s.properties.entities.items.properties.components.properties).toMatchObject({
+    "game.Bouncy": { properties: { restitution: { type: "number", minimum: 0, maximum: 1 } } },
+  });
+});
+
 test("scene.schema describes this App's Scene files, with Entities as Scene Ids", async () => {
   const client = serve(Health, Target);
   const s = await client.call("scene.schema");
@@ -477,10 +565,10 @@ test("scene.save and scene.load take a Project path and go through the Host's fi
   const client = serveOn(host, Health);
   await client.call("world.spawn_entity", { sceneId: "player", components: { "game.Health": {} } });
   const saved = await client.call("world.hash");
-  const path = ".icicle/editor/play.scene.json";
+  const path = ".icicle/editor/play.iscene";
   expect(await client.call("scene.save", { path })).toEqual({ path, uncovered: [] });
   const text = new TextDecoder().decode(files.get(path));
-  expect(JSON.parse(text)).toMatchObject({ format: "icicle.scene@1" });
+  expect(parseToml(text)).toMatchObject({ format: "icicle.scene@1" });
 
   await client.call("world.spawn_entity", { components: {} });
   expect(await client.call("scene.load", { path, mode: "replace" })).toEqual({

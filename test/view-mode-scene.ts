@@ -44,16 +44,16 @@ async function open(gpu: GPU, width: number, height: number, scene: (app: App) =
   const images = new Map<string, RgbaImage>();
   const files = {
     "cube.glb": await cubeGlb(),
-    "gray.material.json": JSON.stringify({
+    "gray.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [0.5, 0.5, 0.5, 1], metallicFactor: 0, roughnessFactor: 0.5 },
     }),
-    "cut.material.json": JSON.stringify({
+    "cut.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@1",
       renderState: { alphaMode: "mask" },
       params: { baseColorFactor: [0.9, 0.1, 0.1, 0.2] },
     }),
-    "toon.material.json": JSON.stringify({
+    "toon.imaterial": JSON.stringify({
       shadingModel: "icicle.toon@1",
       params: {
         baseColorFactor: [0.3, 0.6, 0.9, 1],
@@ -119,7 +119,7 @@ export async function modeScene(gpu: GPU): Promise<ModeScene> {
           MeshRenderer,
           {
             mesh: assets.load("icicle.mesh:cube.glb#mesh/Cube"),
-            material: material ? assets.load(`icicle.material:${material}.material.json`) : 0,
+            material: material ? assets.load(`icicle.material:${material}.imaterial`) : 0,
           },
         ],
         [Transform, { translation, rotation, scale }],

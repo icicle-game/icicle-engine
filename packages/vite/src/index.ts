@@ -1,15 +1,27 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type EndpointFile,
   endpointFile,
+  noProjectManifestHint,
   type ProjectManifest,
-  parseProjectManifest,
   projectManifestFile,
+  projectManifestOf,
+  projectText,
 } from "@icicle-engine/core";
 import {
   type EnvironmentModuleNode,
@@ -35,18 +47,74 @@ export interface IcicleOptions {
   readonly timeout?: number;
 }
 
-/** The Project Manifest of the Project at `root`, or nothing without a valid one. */
+/**
+ * The Project Manifest of the Project at `root`, or nothing when `root` is no Project; throws, saying
+ * how to migrate, for one that is not valid or an old Project's `icicle.json`.
+ */
 function manifestOf(root: string): ProjectManifest | undefined {
+  const file = join(root, projectManifestFile);
+  if (!existsSync(file)) {
+    if (!existsSync(join(root, "icicle.json"))) return undefined;
+    throw new Error(`No Project Manifest "${file}", only an icicle.json. ${noProjectManifestHint}`);
+  }
   try {
-    return parseProjectManifest(JSON.parse(readFileSync(join(root, projectManifestFile), "utf8")));
-  } catch {
+    return projectManifestOf(readFileSync(file, "utf8"));
+  } catch (e) {
+    const why = (e as Error).message;
+    throw new Error(`The Project Manifest "${file}" is not valid: ${why} ${noProjectManifestHint}`);
+  }
+}
+
+const warned = new Set<string>();
+
+/** manifestOf for the dev server: one that is not valid is warned of, once, and counts as none. */
+function servedManifestOf(root: string): ProjectManifest | undefined {
+  try {
+    return manifestOf(root);
+  } catch (e) {
+    const { message } = e as Error;
+    if (!warned.has(message)) console.warn(`[icicle] ${message}`);
+    warned.add(message);
     return undefined;
   }
 }
 
+/**
+ * Why the tsconfig.json at `root` cannot load: an `extends` naming a file that is not there;
+ * undefined when it can, as far as its own relative `extends` tell.
+ */
+function tsconfigProblem(root: string): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(join(root, "tsconfig.json"), "utf8");
+  } catch {
+    return undefined;
+  }
+  // tsconfig.json may hold comments and trailing commas, so only the value is parsed.
+  const value = /"extends"\s*:\s*("(?:[^"\\]|\\.)*"|\[[^\]]*\])/.exec(text)?.[1] ?? "[]";
+  let specs: string[];
+  try {
+    specs = [JSON.parse(value.replace(/,\s*\]$/, "]"))].flat();
+  } catch {
+    return undefined;
+  }
+  for (const spec of specs) {
+    // shortcut: a package's tsconfig is left to Vite to find; resolve it here too if those break opaquely.
+    if (!/^\.\.?\//.test(spec) && !isAbsolute(spec)) continue;
+    const file = resolve(root, spec);
+    if (!existsSync(file) && !existsSync(`${file}.json`)) {
+      return `The Project's tsconfig.json extends "${spec}", which does not exist; fix or remove its "extends".`;
+    }
+  }
+  return undefined;
+}
+
+/** The asset root of the Project at `root`, or `root` itself without a valid Project Manifest. */
+const assetRoot = (root: string): string => resolve(root, servedManifestOf(root)?.assets ?? "");
+
 /** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
-function gameOf(root: string): string | undefined {
-  const manifest = manifestOf(root);
+function gameOf(root: string, building = false): string | undefined {
+  const manifest = building ? manifestOf(root) : servedManifestOf(root);
   return manifest && normalizePath(resolve(root, manifest.game));
 }
 
@@ -71,7 +139,7 @@ function imports(game: string, modules: Iterable<EnvironmentModuleNode>): boolea
  * runs, the Project's Endpoint File names the Relay and its Apps. A change to the code of the Project's Game module
  * reaches pages as the `icicle:game-changed` event instead of an update or reload. A production
  * build keeps the page, its Workers and its Games in one module graph (see `oneModuleGraph`),
- * and ships a Project's Game, Project Manifest and asset root with it.
+ * and ships a Project's Game and Project Manifest with it; `icicle bake` adds its Assets after.
  */
 export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {}): Plugin {
   let building = false;
@@ -87,12 +155,13 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
     enforce: "pre",
     config: ({ root = "", cacheDir, optimizeDeps }, { command }) => {
       building = command === "build";
-      const game = gameOf(resolve(root));
+      const game = gameOf(resolve(root), building);
       return {
         // Not the nearest package.json's: dev servers for other roots under it would replace the
-        // dependencies this one serves.
-        ...(cacheDir === undefined && { cacheDir: join(resolve(root), "node_modules", ".vite") }),
-        server: { headers: isolation },
+        // dependencies this one serves. Not node_modules: a Project without dependencies has none.
+        ...(cacheDir === undefined && { cacheDir: join(resolve(root), ".icicle", "vite") }),
+        // The Import Cache and Editor state change there; no page needs to hear of it.
+        server: { headers: isolation, watch: { ignored: ["**/.icicle/**"] } },
         preview: { headers: isolation },
         optimizeDeps: {
           // Jolt finds its Wasm and pthread script by import.meta.url, beside its own module.
@@ -122,24 +191,22 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       project = { manifest, game };
     },
     transform(code, id) {
+      // Ahead of Vite's own TypeScript transform, whose error names neither tsconfig.json nor the fix.
+      if (/\.[cm]?tsx?$/.test(id) && id.startsWith(`${root}/`) && !id.includes("/node_modules/")) {
+        const problem = tsconfigProblem(root);
+        if (problem) this.error(problem);
+      }
       if (building) return oneModuleGraph(this, code, id);
     },
-    async generateBundle() {
+    generateBundle() {
       if (!project) return;
-      // The page finds the Game and the assets at run time by the Project Manifest's paths.
+      // The page finds the Game at run time by the Project Manifest's path; `icicle bake` adds the Assets.
       const { manifest, game } = project;
       this.emitFile({
         type: "asset",
         fileName: projectManifestFile,
-        source: JSON.stringify({ ...manifest, game: this.getFileName(game) }, null, 2),
+        source: projectText({ ...manifest, game: this.getFileName(game) }),
       });
-      for (const path of await listInside(root, manifest.assets)) {
-        this.emitFile({
-          type: "asset",
-          fileName: posix.join(manifest.assets, path),
-          source: await readFile(join(root, manifest.assets, path)),
-        });
-      }
     },
     hotUpdate({ file, modules, timestamp, server }) {
       if (this.environment.name !== "client") return;
@@ -168,7 +235,8 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       const pending = new Map<number, { page: PageClient; done(reply: RpcReply): void }>();
       let next = 0;
 
-      if (manifestOf(root)) endpoint = endpointRecord(server, () => [...apps.keys()]);
+      if (servedManifestOf(root)) endpoint = endpointRecord(server, () => [...apps.keys()]);
+      tellFilesChanged(server);
       const forget = (page: PageClient) => {
         for (const [appId, owner] of apps) if (owner.page === page) apps.delete(appId);
         hosts.delete(page);
@@ -207,6 +275,24 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
           page.send("icicle:write", { id });
         } catch (e) {
           page.send("icicle:write", { id, error: (e as Error).message });
+        }
+      });
+
+      server.ws.on("icicle:move", async ({ id, from, to }: MoveRequest, page: PageClient) => {
+        try {
+          await moveInside(root, from, to);
+          page.send("icicle:move", { id });
+        } catch (e) {
+          page.send("icicle:move", { id, ...failure(e) });
+        }
+      });
+
+      server.ws.on("icicle:remove", async ({ id, path }: RemoveRequest, page: PageClient) => {
+        try {
+          await removeInside(root, path);
+          page.send("icicle:remove", { id });
+        } catch (e) {
+          page.send("icicle:remove", { id, ...failure(e) });
         }
       });
 
@@ -273,6 +359,33 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       });
     },
   };
+}
+
+/** The temporary file `writeInside` renames into place. */
+const writeTemp = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
+
+/**
+ * Sends pages `icicle:files-changed {paths}` for the files added, changed or removed under the
+ * Project's asset root, relative to the Project root, gathered until none changes for 50 ms.
+ */
+function tellFilesChanged(server: ViteDevServer): void {
+  const root = server.config.root;
+  let changed = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    const manifest = servedManifestOf(root);
+    const assets = manifest && normalizePath(relative(root, resolve(root, manifest.assets)));
+    const paths = [...changed].filter((p) => assets !== undefined && p.startsWith(`${assets}/`));
+    changed = new Set();
+    if (paths.length > 0) server.ws.send("icicle:files-changed", { paths });
+  };
+  const onFile = (file: string) => {
+    if (writeTemp.test(file)) return;
+    changed.add(normalizePath(relative(root, file)));
+    clearTimeout(timer);
+    timer = setTimeout(flush, 50);
+  };
+  server.watcher.on("add", onFile).on("change", onFile).on("unlink", onFile);
 }
 
 /**
@@ -384,6 +497,19 @@ interface WriteRequest {
   readonly base64: string;
 }
 
+interface MoveRequest {
+  readonly id: number;
+  /** Both relative to the Project root. */
+  readonly from: string;
+  readonly to: string;
+}
+
+interface RemoveRequest {
+  readonly id: number;
+  /** Relative to the Project root. */
+  readonly path: string;
+}
+
 interface ListRequest {
   readonly id: number;
   /** Relative to the Project root; `""` is the root itself. */
@@ -405,6 +531,12 @@ function isLocal(req: IncomingMessage): boolean {
   const { host, origin } = req.headers;
   return host !== undefined && local(`http://${host}`) && (origin === undefined || local(origin));
 }
+
+/** A failed file request's answer: its message, named NotFoundError when the file is missing. */
+const failure = (e: unknown) => ({
+  error: (e as Error).message,
+  ...((e as NodeJS.ErrnoException).code === "ENOENT" && { name: "NotFoundError" }),
+});
 
 function reply(res: ServerResponse, status: number, json?: unknown): void {
   res.statusCode = status;
@@ -428,8 +560,8 @@ const within = (root: string, path: string) => {
   return r !== ".." && !r.startsWith(`..${sep}`) && !isAbsolute(r);
 };
 
-/** Writes `path` (relative to `root`) unless it, or a symlink on the way, leads outside `root`. */
-async function writeInside(root: string, path: string, bytes: Uint8Array): Promise<void> {
+/** `path` (relative to `root`) resolved, unless it, or a symlink on the way, leads outside `root`. */
+async function inside(root: string, path: string): Promise<string> {
   const target = resolve(root, path);
   const outside = new Error(`"${path}" is outside the Project root.`);
   if (target === root || !within(root, target)) throw outside;
@@ -438,6 +570,46 @@ async function writeInside(root: string, path: string, bytes: Uint8Array): Promi
   while (!(await lstat(existing).catch(() => undefined))) existing = dirname(existing);
   const real = await realpath(existing).catch(() => undefined);
   if (real === undefined || !within(await realpath(root), real)) throw outside;
+  return target;
+}
+
+/**
+ * Moves the file `from` to `to` (both relative to `root`, which neither may leave), creating
+ * directories on the way and removing those it leaves empty; fails when `to` exists.
+ */
+async function moveInside(root: string, from: string, to: string): Promise<void> {
+  const [source, target] = [await inside(root, from), await inside(root, to)];
+  // shortcut: a file made at `to` between this check and the rename is replaced; link + unlink if that race matters.
+  if (await lstat(target).catch(() => undefined)) throw new Error(`"${to}" already exists.`);
+  await mkdir(dirname(target), { recursive: true });
+  await rename(source, target);
+  await pruneEmpty(assetRoot(root), dirname(source));
+}
+
+/** Deletes the file `path` (relative to `root`, which it may not leave), then the directories it leaves empty. */
+async function removeInside(root: string, path: string): Promise<void> {
+  const file = await inside(root, path);
+  await rm(file);
+  await pruneEmpty(assetRoot(root), dirname(file));
+}
+
+/** Removes `dir` and each parent of it that is empty, up to and without `root`; none outside `root`. */
+async function pruneEmpty(root: string, dir: string): Promise<void> {
+  const top = resolve(root);
+  for (let d = dir; d !== top && within(top, d); d = dirname(d)) {
+    if (
+      !(await rmdir(d).then(
+        () => true,
+        () => false,
+      ))
+    )
+      return;
+  }
+}
+
+/** Writes `path` (relative to `root`) unless it, or a symlink on the way, leads outside `root`. */
+async function writeInside(root: string, path: string, bytes: Uint8Array): Promise<void> {
+  const target = await inside(root, path);
   await mkdir(dirname(target), { recursive: true });
   // Whole or not at all, so writes of one file at once never mix: a temporary file, then renamed.
   const temp = `${target}.${randomUUID()}.tmp`;

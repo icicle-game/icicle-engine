@@ -50,7 +50,12 @@ export function serveTaskWorker(
           served = s;
           port.postMessage({ type: "ready" });
         },
-        (e: unknown) => port.postMessage({ type: "error", message: (e as Error).message ?? e }),
+        (e: unknown) =>
+          port.postMessage({
+            type: "error",
+            message: (e as Error).message ?? e,
+            stack: (e as Error).stack,
+          }),
       );
     } else run(served as Served, m);
   });

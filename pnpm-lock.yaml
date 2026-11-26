@@ -176,12 +176,18 @@ catalogs:
     '@biomejs/biome':
       specifier: 2.6.8
       version: 2.6.8
+    '@electron/get':
+      specifier: ^5.1.0
+      version: 5.1.0
     '@fontsource-variable/inter':
       specifier: 5.3.0
       version: 5.3.0
     '@fontsource-variable/jetbrains-mono':
       specifier: 5.3.0
       version: 5.3.0
+    '@fontsource-variable/noto-sans-sc':
+      specifier: 5.3.1
+      version: 5.3.1
     '@gltf-transform/core':
       specifier: ^4.5.1
       version: 4.5.1
@@ -242,6 +248,12 @@ catalogs:
     playwright:
       specifier: ^1.65.0
       version: 1.65.1
+    resedit:
+      specifier: ^3.1.0
+      version: 3.1.1
+    smol-toml:
+      specifier: 1.9.1
+      version: 1.9.1
     solid-js:
       specifier: 2.0.3
       version: 2.0.3
@@ -374,6 +386,9 @@ importers:
       '@gltf-transform/core':
         specifier: 'catalog:'
         version: 4.5.1
+      '@icicle-engine/cli':
+        specifier: workspace:^
+        version: link:../../packages/cli
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:../../packages/vite
@@ -404,6 +419,10 @@ importers:
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
 
   packages/core:
+    dependencies:
+      smol-toml:
+        specifier: 'catalog:'
+        version: 1.9.1
     devDependencies:
       vitest:
         specifier: 'catalog:'
@@ -417,6 +436,9 @@ importers:
       '@fontsource-variable/jetbrains-mono':
         specifier: 'catalog:'
         version: 5.3.0
+      '@fontsource-variable/noto-sans-sc':
+        specifier: 'catalog:'
+        version: 5.3.1
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:../core
@@ -429,6 +451,9 @@ importers:
       dockview-core:
         specifier: 'catalog:'
         version: 8.9.1
+      smol-toml:
+        specifier: 'catalog:'
+        version: 1.9.1
       solid-js:
         specifier: 'catalog:'
         version: 2.0.3
@@ -460,27 +485,40 @@ importers:
       '@solidjs/vite-plugin':
         specifier: 'catalog:'
         version: 3.0.1(@solidjs/web@2.0.3(solid-js@2.0.3))(solid-js@2.0.3)(vite@8.3.8(@types/node@24.19.2))
-      electron:
+      smol-toml:
         specifier: 'catalog:'
-        version: 45.4.1
+        version: 1.9.1
       vite:
         specifier: 'catalog:'
         version: 8.3.8(@types/node@24.19.2)
     devDependencies:
+      '@electron/get':
+        specifier: 'catalog:'
+        version: 5.1.0
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
+      electron:
+        specifier: 'catalog:'
+        version: 45.4.1
       fast-png:
         specifier: 'catalog:'
         version: 8.0.0
       playwright:
         specifier: 'catalog:'
         version: 1.65.1
+      resedit:
+        specifier: 'catalog:'
+        version: 3.1.1
       vitest:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
 
   packages/gpu:
+    dependencies:
+      '@webgpu/types':
+        specifier: 'catalog:'
+        version: 0.1.74
     devDependencies:
       vitest:
         specifier: 'catalog:'
@@ -750,6 +788,9 @@ packages:
 
   '@fontsource-variable/jetbrains-mono@5.3.0':
     resolution: {integrity: sha512-F32xpS2NsGYoQi2ADSkKTgpJj7ozajsGgDJ8woTnqjmIB+dxDIqImjl4pXZVEExu8UFZ2ndhmX18EBS/hdz3Lw==}
+
+  '@fontsource-variable/noto-sans-sc@5.3.1':
+    resolution: {integrity: sha512-UB96JJ17HyD5ehEU7Em0hDdh7fvTMB4B4Hzmq5c4QaNwwSLqTrdM2S+coySeBqCkXwh0DxqXT0b0wMrmzorFpQ==}
 
   '@gltf-transform/core@4.5.1':
     resolution: {integrity: sha512-OWgBYssKHKoXMIrMb2N20jXqWRnMP9HdtcTFQBEAJtz4P+OOxx5fozl5eAeK7nktIs5uDE/lu4NbkE5VCZaR9g==}
@@ -1422,6 +1463,10 @@ packages:
   pathe@2.0.3:
     resolution: {integrity: sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==}
 
+  pe-library@2.0.3:
+    resolution: {integrity: sha512-+iR+uRyBpBfhnxgP2ia1hh1rQ2Gu+TzCV75E0nSql/pWGQw/BwY2QUaOWX8/qIsrQiqVdYaOIIYRfrBuRu4PXw==}
+    engines: {node: '>=20'}
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -1465,6 +1510,10 @@ packages:
   react-is@17.0.2:
     resolution: {integrity: sha512-w2GsyukL62IJnlaff/nRegPQR94C/XXamvMWmSHRJ4y7Ts/4ocGRmTHvOs8PSE6pB3dWOrD/nueuU5sduBsQ4w==}
 
+  resedit@3.1.1:
+    resolution: {integrity: sha512-YP6HNcXm2VIZN9Fl2iq8En3RpEfBFtKY2lKd1HLpnwjokr6nk39pnTO5Eby8OeQVjhRI4qZeUt4brWf43K/EGg==}
+    engines: {node: '>=20'}
+
   rolldown@1.2.19:
     resolution: {integrity: sha512-QIiV1J9d0pzN4jeeTH4sjPy0AZ6cAy2cG0ExeoE1+U8Rvj+hR3gYkokx0YbeUNGlZqiQJJ2utcETe0oKXwzsuA==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -1496,6 +1545,10 @@ packages:
   sirv@3.0.2:
     resolution: {integrity: sha512-2wcC/oGxHis/BoHkkPwldgiPSYcpZK3JU28WoMVv55yHJgcZ8rlXvuG9iZggz+sU1d4bRgIGASwyWqjxu3FM0g==}
     engines: {node: '>=18'}
+
+  smol-toml@1.9.1:
+    resolution: {integrity: sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ==}
+    engines: {node: '>= 18'}
 
   solid-js@2.0.3:
     resolution: {integrity: sha512-XOHstv+GAJjfcSGZU9xfX5q6Mbqmv72IcdWh2JuMx3KvBbfpQPdy/Yl00A1ouk7A0etjqhNe799CPdr6i7koWg==}
@@ -1786,6 +1839,8 @@ snapshots:
   '@fontsource-variable/inter@5.3.0': {}
 
   '@fontsource-variable/jetbrains-mono@5.3.0': {}
+
+  '@fontsource-variable/noto-sans-sc@5.3.1': {}
 
   '@gltf-transform/core@4.5.1':
     dependencies:
@@ -2313,6 +2368,8 @@ snapshots:
 
   pathe@2.0.3: {}
 
+  pe-library@2.0.3: {}
+
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
@@ -2344,6 +2401,10 @@ snapshots:
   property-graph@4.1.0: {}
 
   react-is@17.0.2: {}
+
+  resedit@3.1.1:
+    dependencies:
+      pe-library: 2.0.3
 
   rolldown@1.2.19:
     dependencies:
@@ -2386,6 +2447,8 @@ snapshots:
       '@polka/url': 1.0.0-next.29
       mrmime: 2.0.1
       totalist: 3.0.1
+
+  smol-toml@1.9.1: {}
 
   solid-js@2.0.3:
     dependencies:

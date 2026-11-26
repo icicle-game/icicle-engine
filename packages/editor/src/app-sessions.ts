@@ -6,16 +6,18 @@ import {
   type InspectionClient,
   type InspectionMethods,
   type JsonObject,
+  type JsonValue,
   type Send,
+  startScenePath,
 } from "@icicle-engine/core/protocol-client";
 import { type AssetBrowser, assetBrowser } from "./asset-browser.ts";
 import type { ConsoleLog } from "./console-log.ts";
 import { type EntityTree, entityTree } from "./entity-tree.ts";
 import { m } from "./i18n/i18n.ts";
 import { type Inspector, inspector } from "./inspector.ts";
-import { clearPosePreview, type PosePreview, posePreview } from "./pose-preview.ts";
 import { recoveryPath, type SceneFile, sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
+import { clearPosePreview, type Timeline, timeline, timelineSettings } from "./timeline.ts";
 import { type UndoStack, undoStack } from "./undo-stack.ts";
 
 /** What the panels work with once the Edit App is open. */
@@ -36,7 +38,7 @@ export interface Session {
   readonly undo: UndoStack;
   readonly scene: SceneFile;
   /** Only the Edit App's Session has one. */
-  readonly preview?: PosePreview | undefined;
+  readonly timeline?: Timeline | undefined;
   /** Shows what went wrong with a call. */
   readonly report: (error: Error) => void;
 }
@@ -68,7 +70,10 @@ export interface AppSessions {
    * Creates the Edit App on the Scene file `path`, the Project's start Scene by default; with
    * `recover`, on its recovery Scene where there is one. Resolves to whether it recovered.
    */
-  open(options?: { path?: string | undefined; recover?: boolean }): Promise<boolean>;
+  open(options?: {
+    path?: string | undefined;
+    recover?: boolean | ((recoveryPath: string) => Promise<boolean>);
+  }): Promise<boolean>;
   /** Plays the Edit World as it is now in a new Play App. */
   play(): Promise<void>;
   /**
@@ -80,14 +85,14 @@ export interface AppSessions {
   /** Pauses the Play App's Driver, resumes it, or steps the paused App once. */
   control(method: "app.pause" | "app.resume" | "app.step"): Promise<void>;
   /**
-   * Gives the Edit App a Window on a canvas of the page, if it has none by that id; while the App
-   * or its render side rebuilds, as after a GPU device loss, it tries again for up to 10 s.
+   * Gives the App `appId` a Window on a canvas of the page, if it has none by that id; while the
+   * App or its render side rebuilds, as after a GPU device loss, it tries again for up to 10 s.
    */
-  addWindow(window: string): Promise<void>;
+  addWindow(appId: string, window: string): Promise<void>;
 }
 
 /** Where the Edit World goes for the Play App to load it. */
-const playScene = ".icicle/editor/play.scene.json";
+const playScene = ".icicle/editor/play.iscene";
 
 /** How long an App that answers nothing takes to count as stuck in a Step, in milliseconds. */
 const notResponding = 2000;
@@ -121,7 +126,8 @@ async function whileAnswering(client: InspectionClient, done: Promise<void>): Pr
 /**
  * The Editor's Apps, each with a Session of its own that follows it through rebuilds; every
  * change to them comes from the Host's `host.apps_changed`, so what agents do shows too. Each
- * build's log from info up, and each new last error of an App, go to `log`.
+ * build's log from debug up, and each new last error of an App, go to `log`, which Play's start
+ * may clear.
  */
 export function appSessions(
   connect: Connect,
@@ -144,6 +150,8 @@ export function appSessions(
   };
   /** The Edit App's Instance Id when the Play App was created from it. */
   const playedFrom = state<string | undefined>(undefined);
+  /** The timeline's loop, speed and unit, kept through the Edit App's rebuilds. */
+  const settings = timelineSettings();
   /** The Instance Id of the Edit App told to stop rendering, while it is hidden. */
   let hidden: string | undefined;
 
@@ -176,6 +184,9 @@ export function appSessions(
   }
 
   function follow(list: readonly HostApp[]): void {
+    // Before the Play App's own log and last error, and also for a Play an agent started.
+    const isPlay = (a: HostApp) => a.appId === "play";
+    if (list.some(isPlay) && !apps.get().some(isPlay)) log?.playStarted();
     for (const { appId, lastError } of list) {
       const before = apps.get().find((a) => a.appId === appId)?.lastError;
       if (lastError !== undefined && lastError !== before) {
@@ -188,7 +199,7 @@ export function appSessions(
     if (!playing) playedFrom.set(undefined);
     else if (edit !== undefined && playedFrom.get() === undefined) {
       playedFrom.set(edit);
-      sessions.get().get("edit")?.preview?.cancelPending();
+      sessions.get().get("edit")?.timeline?.cancelPending();
       clearPosePreview(clientOf("edit")).catch(report);
     }
     // The Edit App is hidden during Play; each new build of it renders until told otherwise.
@@ -200,7 +211,7 @@ export function appSessions(
       if (!list.some((a) => a.appId === appId)) {
         feeds.delete(appId);
         const next = new Map(sessions.get());
-        next.get(appId)?.preview?.dispose();
+        next.get(appId)?.timeline?.dispose();
         next.delete(appId);
         sessions.set(next);
       }
@@ -232,9 +243,11 @@ export function appSessions(
     const earlier = sessions.get().get(appId);
     const edit = sessions.get().get("edit");
     // The Selection, by Scene Id: from the App's earlier build, or from the Edit App into Play.
-    const selected = (earlier ?? edit)?.inspect.selected()?.sceneId;
+    const selected = (earlier ?? edit)?.inspect
+      .selection()
+      .flatMap((e) => (e.sceneId === undefined ? [] : [e.sceneId]));
     feeds.set(appId, feed);
-    earlier?.preview?.dispose();
+    earlier?.timeline?.dispose();
     // A Game stuck in a Step answers nothing; the Host still disposes its App at once.
     const stuck = setTimeout(() => {
       if (feeds.get(appId) === feed) report(new Error(m().shell.appNotRespondingError({ appId })));
@@ -252,9 +265,10 @@ export function appSessions(
                 source: r.source,
                 message: r.msg,
                 frame: r.frame,
+                ...(r.data === undefined ? {} : { data: r.data as JsonValue }),
               })),
             ),
-          { level: "info" },
+          { level: "debug" },
         );
       }
       const { components: schemas } = await client.call("registry.schema");
@@ -275,11 +289,17 @@ export function appSessions(
       // A change to this build before the subscription is in no feed; the World Hash shows it.
       if (appId === "edit") await scene.changed();
       await tree.load();
-      if (selected !== undefined) await inspect.select(selected);
+      if (selected?.length) await inspect.select(selected);
       if (feeds.get(appId) !== feed) return;
       // A Play App's own Undo stack goes with it; the Edit App's lasts through its rebuilds.
       const undo = earlier?.undo ?? undoStack(client);
-      const assets = earlier?.assets ?? assetBrowser(client);
+      // Files change through the Edit App; a Play App imports them again as the watch reports them.
+      const assets =
+        earlier?.assets ??
+        assetBrowser(
+          client,
+          appId === "edit" ? undefined : () => sessions.get().get("edit")?.client,
+        );
       sessions.set(
         new Map(sessions.get()).set(appId, {
           client,
@@ -290,12 +310,12 @@ export function appSessions(
           schemas,
           undo,
           scene,
-          preview:
+          timeline:
             appId === "edit"
-              ? posePreview(
+              ? timeline(
                   client,
                   (entity, receive) => subscribe("animation.preview_state", receive, { entity }),
-                  instance,
+                  { instance, settings },
                 )
               : undefined,
           report,
@@ -317,15 +337,17 @@ export function appSessions(
       playedFrom.get() !== undefined &&
       apps.get().find((a) => a.appId === "edit")?.instance !== playedFrom.get(),
     async open({ path: reopen, recover = false } = {}) {
-      const { startScene } = await host.call("host.project");
-      const path = reopen ?? startScene;
+      const path = reopen ?? startScenePath(await host.call("host.project"));
       const create = (scene: string | undefined) =>
         host.call("host.create_app", { appId: "edit", mode: "edit", scene });
       // A new App, not a load into this one: that keeps the World Hash it had before the crash.
+      const recovery = recoveryPath(path);
+      const shouldRecover =
+        typeof recover === "function" ? await recover(recovery).catch(() => false) : recover;
       opened = { path, recovered: true };
       if (
-        recover &&
-        (await create(recoveryPath(path)).then(
+        shouldRecover &&
+        (await create(recovery).then(
           () => true,
           () => false,
         ))
@@ -347,10 +369,10 @@ export function appSessions(
     async control(method) {
       await clientOf("play").call(method, {});
     },
-    async addWindow(window) {
+    async addWindow(appId, window) {
       for (let tries = 1; ; tries++) {
         try {
-          return void (await host.call("host.add_window", { appId: "edit", window }));
+          return void (await host.call("host.add_window", { appId, window }));
         } catch (e) {
           if (!(e instanceof IcicleError && e.kind === "icicle.bad_state") || tries === 40) throw e;
           await after(250, undefined);

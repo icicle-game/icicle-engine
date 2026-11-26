@@ -8,8 +8,10 @@ import {
   type JsonObject,
   u32,
 } from "./component.ts";
-import { isObject, loadScene, type Scene } from "./scene.ts";
+import { ChildOf } from "./hierarchy.ts";
+import { isObject, loadScene, type Scene, sceneText } from "./scene.ts";
 import { logger, readMessages, type System, system, world } from "./system.ts";
+import { parseDocument } from "./toml.ts";
 import type { WorldData } from "./world.ts";
 
 const inlineAssets = new WeakMap<JsonObject, AssetHandle>();
@@ -19,13 +21,16 @@ export const sceneInlineAsset = (json: JsonObject): AssetHandle | undefined =>
   inlineAssets.get(json);
 
 /**
- * The Asset Kind `icicle.scene`: Scene JSON. It loads the Assets its Entities' fields refer to, so
- * they are ready with it.
+ * The Asset Kind `icicle.scene`: a Scene, as TOML or JSON text. It loads the Assets its Entities'
+ * fields refer to, so they are ready with it.
  */
 export const SceneAssetKind: AssetKind<Scene> = {
   id: "icicle.scene",
+  extensions: [".iscene"],
+  author: (json, registry) =>
+    new TextEncoder().encode(sceneText(json as unknown as Scene, registry)),
   decode(bytes, ctx) {
-    const scene = JSON.parse(new TextDecoder().decode(bytes)) as Scene;
+    const scene = parseDocument(new TextDecoder().decode(bytes)) as unknown as Scene;
     const components = new Map(ctx.registry.entries(ComponentKind).map((e) => [e.id, e.value]));
     const load = (f: Field<unknown>, v: unknown): void => {
       if (f.of) {
@@ -81,6 +86,14 @@ export const SpawnedScene: Component<{
 /** Each World's count of the subtrees it spawned. */
 const spawns = new WeakMap<WorldData, number>();
 
+/** Whether an ancestor of `e` is a Scene Instance of `scene`, which spawning would nest without end. */
+const insideSame = (w: WorldData, e: Entity, scene: number): boolean => {
+  for (let a = w.get(e, ChildOf)?.parent; a !== undefined; a = w.get(a, ChildOf)?.parent) {
+    if (w.get(a, SceneInstance)?.scene === scene) return true;
+  }
+  return false;
+};
+
 /**
  * Spawns each Scene Instance's subtree once its Scene is ready, and again when it refers to another
  * Scene or its Scene's data takes effect anew. A failed reload or a Release keeps the subtree.
@@ -111,6 +124,13 @@ export const spawnSceneInstances: System = system(
       const spawn = ready ? (spawns.get(data) ?? 0) + 1 : 0;
       data.insert(e, SpawnedScene, { scene, spawn });
       if (!ready) continue;
+      if (insideSame(data, e, scene)) {
+        data.insert(e, SpawnedScene, { scene, spawn: 0 });
+        log.error(
+          `Scene Instance ${e} cannot spawn ${assets?.info(scene).ref}: it is inside an instance of the same Scene.`,
+        );
+        continue;
+      }
       spawns.set(data, spawn);
       try {
         loadScene(data, assets?.get(scene) as Scene, "additive", e);

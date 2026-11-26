@@ -1,15 +1,20 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
-import { createSignal, flush, Show } from "solid-js";
+import { createRoot, createSignal, flush, Show } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppSessions } from "./app-sessions.ts";
 import { CommandPalette } from "./command-palette.tsx";
 import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
+import type { KeyOverrides } from "./keymap.ts";
 import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
+import { namedLayouts } from "./named-layouts.ts";
+import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
+import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
+import { viewportSettings } from "./viewport-settings.ts";
 
 afterEach(async () => {
   cleanup();
@@ -34,19 +39,39 @@ function setUp(more: Partial<CommandContext> = {}) {
     apps,
     dock: {
       showPanel: vi.fn(),
-      resetLayout: vi.fn(),
+      applyPreset: vi.fn(),
+      layout: () => undefined,
+      restore: vi.fn(() => true),
       toggleMaximize: vi.fn(),
       maximized: () => false,
       hasActiveGroup: () => true,
+      togglePopout: vi.fn(),
+      popped: () => false,
+      canPopOut: () => true,
     },
     axes: state<"world" | "local">("local"),
+    gizmo: state<"none" | "translate" | "rotate" | "scale">("translate"),
     stats: state(false),
     viewMode: state<ViewMode>("lit"),
     viewportLayout: state(defaultViewportLayout),
     viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn() },
+    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
+    profiler: createRoot(() => profiler(() => undefined)),
+    saveFile: vi.fn(),
     palette: { open: vi.fn() },
+    quickPick: { open: vi.fn() },
+    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
+    notify: vi.fn(),
     menuBar: { focus: vi.fn() },
+    mac: false,
+    keyOverrides: state<KeyOverrides>({}),
+    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
+    viewportSettings: viewportSettings(
+      userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
+    ),
+    clipboard: {} as never,
+    focusedComponent: () => undefined,
+    focusedMaterial: () => undefined,
     report: vi.fn(),
     ...more,
   };
@@ -81,6 +106,37 @@ const key = (target: Element, key: string, init: KeyboardEventInit = {}) => {
 };
 
 const item = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
+
+test("a menu item, a button and the palette show the chord the user bound, following each change", () => {
+  const keyOverrides = state<KeyOverrides>({ "scene.save": ["Mod+Alt+S"] });
+  const { ui } = setUp({ keyOverrides, pickScene: vi.fn() });
+  render(() => (
+    <>
+      <MenuBar ui={ui} />
+      <CommandButton ui={ui} id="scene.save">
+        <svg />
+      </CommandButton>
+      <CommandPalette ui={ui} onClose={() => {}} />
+    </>
+  ));
+  fireEvent.click(screen.getByRole("menuitem", { name: "File" }));
+  flush();
+  const save = screen.getByRole("menuitem", { name: "Save Scene" });
+  expect(save.getAttribute("aria-keyshortcuts")).toBe("Control+Alt+S");
+  expect(save.textContent).toContain("Ctrl+Alt+S");
+  const button = screen.getByRole("button", { name: "Save Scene" });
+  expect(button.title).toBe("Save Scene (Ctrl+Alt+S)");
+  expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+Alt+S");
+  const option = screen
+    .getAllByRole("option")
+    .find((o) => o.firstElementChild?.textContent === "File: Save Scene") as HTMLElement;
+  expect(option.textContent).toContain("Ctrl+Alt+S");
+  keyOverrides.set({});
+  flush();
+  expect(save.getAttribute("aria-keyshortcuts")).toBe("Control+S");
+  expect(button.title).toBe("Save Scene (Ctrl+S)");
+  expect(option.textContent).toContain("Ctrl+S");
+});
 
 test("a menu shows its commands with their shortcuts, greyed out while disabled, checked where on", () => {
   const { ui } = setUp();
@@ -200,13 +256,13 @@ test("the button of a command that works in Edit mode only says so in its toolti
     apps: { ...setUp().ctx.apps, shown: () => "play" },
   });
   render(() => (
-    <CommandButton ui={ui} id="view.localAxes">
+    <CommandButton ui={ui} id="view.split.2">
       <svg />
     </CommandButton>
   ));
-  const axes = screen.getByRole("button", { name: "Local Gizmo Axes" });
-  expect(axes.getAttribute("aria-disabled")).toBe("true");
-  expect(axes.title).toBe("Local Gizmo Axes (X) — Available in Edit mode");
+  const split = screen.getByRole("button", { name: "Two Viewports" });
+  expect(split.getAttribute("aria-disabled")).toBe("true");
+  expect(split.title).toBe("Two Viewports — Available in Edit mode");
 });
 
 test("a busy command's button says so", () => {
@@ -299,7 +355,7 @@ test("the Command Palette lists the commands matching what is typed, and Enter r
   expect(options()).toEqual(["View: Reset Layout"]);
   key(input, "Enter");
   expect(ran).toEqual(["view.resetLayout"]);
-  expect(ctx.dock.resetLayout).toHaveBeenCalledOnce();
+  expect(ctx.dock.applyPreset).toHaveBeenCalledOnce();
   expect(open()).toBe(false);
   expect(document.activeElement).toBe(before);
 });
@@ -351,4 +407,18 @@ test("in the pseudo locale the menus, buttons and palette take every text from t
   flush();
   expect(screen.getAllByRole("menuitem").length).toBeGreaterThan(5);
   expect(untranslated(container)).toEqual([]);
+});
+
+test("Language: 简体中文 in the View menu turns the menus Chinese in place, the page kept", async () => {
+  const save = vi.fn(async () => {});
+  const { ui } = setUp({ language: { preference: "system", system: ["en-US"], save } });
+  const { container } = render(() => <MenuBar ui={ui} />);
+  const bar = screen.getByRole("menubar");
+  fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
+  flush();
+  fireEvent.click(screen.getByRole("menuitemradio", { name: /^Language: 简体中文/ }));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith("zh-CN"));
+  flush();
+  expect(within(bar).getByRole("menuitem", { name: "文件" })).toBeDefined();
+  expect(container.contains(bar)).toBe(true);
 });

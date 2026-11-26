@@ -28,6 +28,7 @@ import {
   Sprite,
   ToonPlugin,
   toonShadingModel,
+  type ViewOverride,
 } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 import { cubeGlb } from "./cube-glb.ts";
@@ -67,8 +68,8 @@ async function start(plugins: readonly PluginRef[] = []) {
     app.step(1 / 60);
   }
   const client = createInspectionClient(serveInspection(app));
-  const shot = async () => {
-    const { path } = await client.call("render.screenshot", {});
+  const shot = async (params: { window?: string; view?: string } = {}) => {
+    const { path } = await client.call("render.screenshot", params);
     return images.get(path) as RgbaImage;
   };
   /** The Render Features with a pass in the last Step's frame. */
@@ -215,6 +216,47 @@ test("a Plugin that disables icicle.highlight through the Registry turns the out
   await app.dispose();
 });
 
+test("render.set_highlight with windows outlines only on the Views onto those Windows, not on other Windows' or an image's", async () => {
+  const { app, client, shot } = await start();
+  const atCube: ViewOverride = {
+    transform: { translation: [0, 0, 3], rotation: [0, 0, 0, 1] },
+    projection: { kind: "perspective", near: 0.1, far: 100 },
+  };
+  const image = app.world.spawn(
+    ...camera3d({ target: "image", image: 7, width: 48, height: 32, order: -1 }),
+    [Transform, { translation: [0, 0, 3] }],
+  );
+  await client.call("render.add_window", { window: "w2", width: 48, height: 32 });
+  await client.call("render.set_view_override", { override: atCube });
+  await client.call("render.set_view_override", { window: "w2", override: atCube });
+  app.step(1 / 60);
+  await client.call("render.ready");
+  app.step(1 / 60);
+  const shots = () =>
+    Promise.all([shot(), shot({ window: "w2" }), shot({ view: `camera-${image}` })]);
+  const [main, w2, onImage] = await shots();
+  const cube = (await client.call("render.pick", { window: "w2", x: 24, y: 16 }))?.entity as number;
+
+  await client.call("render.set_highlight", { entities: [cube], color: [1, 0, 1, 1] });
+  const everywhere = await shots();
+  for (const [i, plain] of [main, w2, onImage].entries()) {
+    expect(changed(plain, everywhere[i] as RgbaImage).length).toBeGreaterThan(10);
+  }
+
+  await client.call("render.set_highlight", {
+    entities: [cube],
+    color: [1, 0, 1, 1],
+    windows: ["w2"],
+  });
+  const [mainAfter, w2After, imageAfter] = await shots();
+  const edge = changed(w2, w2After);
+  expect(edge.length).toBeGreaterThan(10);
+  for (const i of edge) expect(pixel(w2After, i)).toEqual(magenta);
+  expect(changed(main, mainAfter)).toEqual([]);
+  expect(changed(onImage, imageAfter)).toEqual([]);
+  await app.dispose();
+});
+
 const toon = (mode: string, width: number) =>
   JSON.stringify({
     shadingModel: "icicle.toon@1",
@@ -235,8 +277,8 @@ async function cubes(model?: ShadingModel) {
   const images = new Map<string, RgbaImage>();
   const files = {
     "cube.glb": await cubeGlb(),
-    "meters.material.json": toon("worldCoordinates", 0.2),
-    "heights.material.json": toon("screenCoordinates", 0.06),
+    "meters.imaterial": toon("worldCoordinates", 0.2),
+    "heights.imaterial": toon("screenCoordinates", 0.06),
   };
   const Scene = definePlugin({
     name: "acme",
@@ -267,7 +309,7 @@ async function cubes(model?: ShadingModel) {
         MeshRenderer,
         {
           mesh: assets.load("icicle.mesh:cube.glb#mesh/Cube"),
-          material: material ? assets.load(`icicle.material:${material}.material.json`) : 0,
+          material: material ? assets.load(`icicle.material:${material}.imaterial`) : 0,
         },
       ],
       [Transform, { translation, scale }],

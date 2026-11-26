@@ -1,9 +1,11 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { cp, readdir } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
   type AppOptions,
+  closest,
   createApp,
   createInspectionClient,
   IcicleError,
@@ -14,10 +16,13 @@ import {
 } from "@icicle-engine/core";
 import {
   type AppInputs,
+  bake,
   diffRuns,
   endpointUrl,
   exitCodeOf,
   loadGame,
+  type Migration,
+  migrateProject,
   projectInputs,
   type RunOptions,
   runHeadless,
@@ -44,7 +49,12 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
     if (command === "serve") return await serveCommand(rest, io);
     if (command === "rpc") return await rpc(rest, io);
     if (command === "diff") return await diff(rest, io);
-    throw usage(`Unknown command "${command}"; use run, serve, rpc, schema or diff.`);
+    if (command === "migrate") return await migrate(rest, io);
+    if (command === "bake") return await bakeCommand(rest, io);
+    if (command === "new") return await newProject(rest, io);
+    throw usage(
+      `Unknown command "${command}"; use run, serve, rpc, schema, diff, migrate, bake or new.`,
+    );
   } catch (e) {
     const parseFailed = String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS");
     const error = toRunError(parseFailed ? usage((e as Error).message) : e);
@@ -245,6 +255,52 @@ async function diff(args: string[], io: Io): Promise<number> {
   return exitCode;
 }
 
+/**
+ * Converts a Project's JSON files to TOML ones, printing `old → new` per file, then the lines of
+ * Game code that still mention an old name; exits 1 at the first file it cannot convert.
+ */
+async function migrate(args: string[], io: Io): Promise<number> {
+  const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
+  const [dir = ".", ...extra] = positionals;
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
+  let migration: Migration;
+  try {
+    migration = await migrateProject(dir);
+  } catch (e) {
+    io.stderr.write(`${(e as Error).message}\n`);
+    return 1;
+  }
+  const { moved, mentions } = migration;
+  const lines =
+    moved.length > 0 ? moved.map(([from, to]) => `${from} → ${to}`) : ["Nothing to migrate."];
+  if (mentions.length > 0)
+    lines.push("mentions:", ...mentions.map((m) => `  ${m.file}:${m.line}: ${m.text}`));
+  io.stdout.write(`${lines.join("\n")}\n`);
+  return 0;
+}
+
+/**
+ * Bakes a Project for release into `--out` (`<dir>/dist` by default), after `vite build`; exits 1
+ * listing each problem on stderr when a reference is broken or an import fails.
+ */
+async function bakeCommand(args: string[], io: Io): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { out: { type: "string" } },
+  });
+  const [dir = ".", ...extra] = positionals;
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
+  const out = values.out ?? join(dir, "dist");
+  const { problems, assets } = await bake(dir, { out });
+  if (problems.length > 0) {
+    io.stderr.write(`${problems.join("\n")}\n`);
+    return 1;
+  }
+  io.stdout.write(`Baked ${assets} Assets into ${join(out, "baked")}.\n`);
+  return 0;
+}
+
 /** `--http` alone serves on the default port; it may name `[host:]port`. */
 function withHttpDefault(args: string[]): string[] {
   return args.map((arg, i) =>
@@ -377,5 +433,54 @@ async function schema(args: string[], io: Io): Promise<number> {
   const registry = await client.call("registry.schema");
   const scene = await client.call("scene.schema");
   io.stdout.write(`${JSON.stringify({ registry, scene })}\n`);
+  return 0;
+}
+
+const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
+/** A template's own file: not what the Editor or a release build left in the template. */
+const templateFile = (path: string) =>
+  !path.split(sep).some((part) => part === ".icicle" || part === "dist" || part === "node_modules");
+
+/**
+ * Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names
+ * another of the templates in `from`.
+ */
+export async function newProject(
+  args: string[],
+  io: Io,
+  from: string = templates,
+): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { template: { type: "string", default: "3d" } },
+  });
+  const [given, ...extra] = positionals;
+  if (given === undefined)
+    throw usage("Name the new Project's directory, as in `icicle new my-game`.");
+  if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
+  const { template } = values;
+  const ids = (await readdir(from, { withFileTypes: true }))
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+  if (!ids.includes(template)) {
+    const near = closest(template, ids);
+    throw usage(
+      `Unknown template "${template}"; use ${(near.length > 0 ? near : ids).join(" or ")}.`,
+    );
+  }
+  const dir = resolve(given);
+  const there = await readdir(dir).catch(() => []);
+  if (there.length > 0) throw usage(`"${given}" is not empty.`);
+  // Never overwrites: the directory was empty a moment ago.
+  const templateDir = join(from, template);
+  await cp(templateDir, dir, {
+    recursive: true,
+    force: false,
+    filter: (src) => templateFile(relative(templateDir, src)),
+  });
+  const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
+  io.stdout.write(`${JSON.stringify({ ok: true, dir, template, next })}\n`);
   return 0;
 }

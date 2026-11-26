@@ -1,4 +1,7 @@
+import { stringify } from "smol-toml";
 import { expect, test } from "vitest";
+import { defaultConsolePrefs } from "./console-log.ts";
+import { defaultGameSettings } from "./game-view.ts";
 import {
   defaultViewportLayout,
   parseLayout,
@@ -36,24 +39,56 @@ const dock = () => ({
 });
 
 const file = (changes: object = {}) =>
-  JSON.stringify({ version: 1, panels: ids, dock: dock(), ...changes });
+  stringify({ version: 2, panels: ids, dock: dock(), ...changes });
+
+/** The same grid with the inspector popped out into a window of its own. */
+const popped = () => ({
+  ...dock(),
+  panels: {
+    ...dock().panels,
+    inspector: { id: "inspector", contentComponent: "inspector", title: "Inspector" },
+  },
+  popoutGroups: [
+    {
+      data: { id: "3", views: ["inspector"], activeView: "inspector" },
+      gridReferenceGroup: "2",
+      position: { top: 120, left: 900.5, width: 320, height: 600 },
+      url: "/__icicle/editor/popout.html",
+    },
+  ],
+});
 
 test("a saved layout reads back as it was written, with the panels there were", () => {
   const text = serializeLayout(ids, dock() as never);
   expect(parseLayout(text, ids)).toEqual({
-    version: 1,
+    version: 2,
     panels: ids,
     dock: dock(),
     viewport: { split: 1, focused: 0, presets: ["perspective", "top", "front", "right"] },
+    console: {
+      levels: { debug: false, info: true, warn: true, error: true },
+      collapse: true,
+      clearOnPlay: true,
+    },
+    game: { size: "free", scale: "fit" },
   });
-  // Indented, for a person reading the file.
-  expect(text).toContain('\n  "version": 1');
+  // TOML, for a person reading the file.
+  expect(text).toMatch(/^version = 2$/m);
+});
+
+test("groups popped out into windows of their own read back with their windows' places", () => {
+  const text = serializeLayout(ids, popped() as never);
+  expect(parseLayout(text, ids)?.dock).toEqual(popped());
 });
 
 test("a layout that cannot be restored as written reads as none", () => {
   const bad = dock();
   expect(parseLayout("{", ids)).toBeUndefined();
-  expect(parseLayout(file({ version: 0 }), ids)).toBeUndefined();
+  expect(parseLayout(file({ version: 1 }), ids)).toBeUndefined();
+  // The file of an Editor from before TOML.
+  expect(
+    parseLayout(JSON.stringify({ version: 2, panels: ids, dock: dock() }), ids),
+  ).toBeUndefined();
   expect(parseLayout(file({ panels: "tree" }), ids)).toBeUndefined();
   expect(parseLayout(file({ dock: null }), ids)).toBeUndefined();
   expect(
@@ -78,11 +113,6 @@ test("a layout that cannot be restored as written reads as none", () => {
   ).toBeUndefined();
 });
 
-test("groups popped out into windows of their own are left out", () => {
-  const popped = { ...dock(), popoutGroups: [{ data: { id: "3", views: [] } }] };
-  expect(parseLayout(file({ dock: popped }), ids)?.dock).toEqual(dock());
-});
-
 const presets = ["perspective", "top", "front", "right"];
 
 test("the viewport's split and focused cell read back as written; missing or not valid, they read as one cell, the first focused, and the Dock's layout still restores", () => {
@@ -101,12 +131,69 @@ test("the viewport's split and focused cell read back as written; missing or not
     "4",
     null,
   ]) {
-    expect(parseLayout(file({ viewport }), ids)).toEqual({
-      version: 1,
+    expect(parseLayout(file({ viewport }), ids)).toMatchObject({
+      version: 2,
       panels: ids,
       dock: dock(),
       viewport: { split: 1, focused: 0, presets },
     });
+  }
+});
+
+test("the Console's level toggles, folding and Clear on Play read back as written; missing or any of them not valid, all read as the defaults", () => {
+  const written = {
+    levels: { debug: true, info: false, warn: true, error: true },
+    collapse: false,
+    clearOnPlay: false,
+  };
+  const text = serializeLayout(ids, dock() as never, defaultViewportLayout, written);
+  expect(parseLayout(text, ids)?.console).toEqual(written);
+  expect(parseLayout(file(), ids)?.console).toEqual(defaultConsolePrefs);
+  for (const console of [
+    { ...written, levels: { debug: true, info: false, warn: true } },
+    { ...written, levels: { ...written.levels, error: "yes" } },
+    { ...written, collapse: 1 },
+    { ...written, clearOnPlay: undefined },
+    "all",
+    null,
+  ]) {
+    const read = parseLayout(file({ console }), ids);
+    expect(read?.console).toEqual(defaultConsolePrefs);
+    expect(read?.dock).toEqual(dock());
+  }
+});
+
+test("the Game view's size and scale read back as written; missing or either not valid, both read as free and fit", () => {
+  for (const written of [
+    { size: "1920x1080", scale: "2" },
+    { size: "9:16", scale: "fit" },
+    { size: "free", scale: "0.5" },
+  ] as const) {
+    const text = serializeLayout(
+      ids,
+      dock() as never,
+      defaultViewportLayout,
+      defaultConsolePrefs,
+      written,
+    );
+    expect(parseLayout(text, ids)?.game).toEqual(written);
+  }
+  expect(parseLayout(file(), ids)?.game).toEqual(defaultGameSettings);
+  for (const game of [
+    { size: "1920x1080", scale: "3" },
+    { size: "1920 x 1080", scale: "fit" },
+    { size: "0x1080", scale: "fit" },
+    { size: "16:0", scale: "fit" },
+    { size: "123456x1", scale: "fit" },
+    { size: "fixed", scale: "fit" },
+    { size: 1920, scale: "fit" },
+    { scale: "fit" },
+    "free",
+    null,
+  ]) {
+    const read = parseLayout(file({ game }), ids);
+    expect(read?.game).toEqual(defaultGameSettings);
+    expect(read?.dock).toEqual(dock());
   }
 });
 

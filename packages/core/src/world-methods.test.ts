@@ -2,6 +2,8 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { AssetKindKind, AssetSourceKind, asset, memoryAssetSource } from "./asset.ts";
 import {
+  array,
+  bounds,
   ComponentKind,
   component,
   entity,
@@ -20,9 +22,11 @@ import {
   type IcicleError,
   type JsonValue,
   type WorldDetail,
+  type WorldOp,
 } from "./protocol-client.ts";
 import { Update } from "./schedule.ts";
 import { readMessages, system } from "./system.ts";
+import { TransformPlugin } from "./transform.ts";
 
 const Health = component("game.Health", 1, { hp: f32, max: u32 });
 const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
@@ -30,12 +34,18 @@ const Target = component("game.Target", 1, { of: entity });
 const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
 const Label = component("game.Label", 1, { text: fixedString(8) });
 const Seen = component("game.Seen", 1, { n: u32 }, { derived: true });
+const Bouncy = component("game.Bouncy", 1, {
+  restitution: bounds(f32, { min: 0, max: 1 }),
+  friction: bounds(f32, { min: 0 }),
+  drag: bounds(f32, { max: 2 }),
+  weights: bounds(array(f32, 2), { min: 0, max: 1 }),
+});
 
 function connect() {
   const game = definePlugin({
     name: "game",
     build(app) {
-      for (const c of [Health, Mood, Target, Body, Label, Seen]) app.add(ComponentKind, c);
+      for (const c of [Health, Mood, Target, Body, Label, Seen, Bouncy]) app.add(ComponentKind, c);
     },
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
@@ -85,7 +95,7 @@ test("undoing a despawn respawns the whole subtree, children attached to their r
   expect(await client.call("world.hash")).toEqual(middle);
 });
 
-test("undoing the despawn of an Entity spawned between others brings the World Hash back", async () => {
+test("undoing the despawn of a root spawned between others brings the World Hash back, though it comes back under another number", async () => {
   const { client } = connect();
   const { results } = await client.call("world.apply", {
     ops: [
@@ -102,6 +112,232 @@ test("undoing the despawn of an Entity spawned between others brings the World H
   const [respawned] = (await client.call("world.apply", { ops: inverse })).results;
   expect(respawned?.entity).not.toBe(b);
   expect(await client.call("world.hash")).toEqual(before);
+});
+
+/** Each Entity of `world.hierarchy`'s order by its Scene Id, or `-` without one. */
+async function hierarchy(client: ReturnType<typeof connect>["client"]): Promise<string[]> {
+  const { order } = await client.call("world.hierarchy", {});
+  const infos = order.map((entity) =>
+    client.call("world.get_components", { entity, components: [] }),
+  );
+  return (await Promise.all(infos)).map((info) => info.sceneId ?? "-");
+}
+
+/** p (a, b), q (c, d): two roots with two children each. */
+const twoFamilies: WorldOp[] = [
+  { op: "spawn", sceneId: "p", components: {} },
+  { op: "spawn", sceneId: "a", components: { "icicle.ChildOf": { parent: "~0" } } },
+  { op: "spawn", sceneId: "b", components: { "icicle.ChildOf": { parent: "~0" } } },
+  { op: "spawn", sceneId: "q", components: {} },
+  { op: "spawn", sceneId: "c", components: { "icicle.ChildOf": { parent: "~3" } } },
+  { op: "spawn", sceneId: "d", components: { "icicle.ChildOf": { parent: "~3" } } },
+];
+
+test("reparent puts an Entity under a parent just before a sibling, and its inverse puts it back in its old place", async () => {
+  const { client } = connect();
+  await client.call("world.apply", { ops: twoFamilies });
+  const before = await client.call("world.hash");
+  expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+
+  const { results, inverse } = await client.call("world.apply", {
+    ops: [{ op: "reparent", entity: "c", parent: "p", before: "b" }],
+  });
+  expect(results[0]).toMatchObject({ sceneId: "c" });
+  expect(await hierarchy(client)).toEqual(["p", "a", "c", "b", "q", "d"]);
+
+  await client.call("world.apply", { ops: inverse });
+  expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
+test("reparent under the Entity itself or its descendant, or before an Entity not on the new sibling list, fails and the batch leaves no trace", async () => {
+  const { client } = connect();
+  await client.call("world.apply", { ops: twoFamilies });
+  const before = await client.call("world.hash");
+  const fail = (op: WorldOp) =>
+    client
+      .call("world.apply", { ops: [op, { op: "spawn", components: {} }] })
+      .catch((e: IcicleError) => e);
+
+  for (const parent of ["p", "a"]) {
+    expect(await fail({ op: "reparent", entity: "p", parent })).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "ops[0].parent",
+      message: expect.stringContaining("is the Entity itself or its descendant"),
+    });
+  }
+  expect(await fail({ op: "reparent", entity: "c", parent: "p", before: "d" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].before",
+    message: expect.stringContaining("is not a child of"),
+  });
+  expect(await fail({ op: "reparent", entity: "c", parent: null, before: "a" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].before",
+    message: expect.stringContaining("is not a root"),
+  });
+  expect(await fail({ op: "reparent", entity: "c", parent: "q", before: "c" })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].before",
+  });
+  expect(await fail({ op: "reparent", entity: "x", parent: null })).toMatchObject({
+    kind: "icicle.no_entity",
+    path: "ops[0].entity",
+  });
+  const late = await client
+    .call("world.apply", {
+      ops: [
+        { op: "reparent", entity: "c", parent: "p", before: "a" },
+        { op: "reparent", entity: "d", parent: "d" },
+      ],
+    })
+    .catch((e: IcicleError) => e);
+  expect(late).toMatchObject({ kind: "icicle.invalid_params", path: "ops[1].parent" });
+  expect(await client.call("world.hash")).toEqual(before);
+  expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+});
+
+/** An App with Transforms: roots A at (5, 0, 0) and B turned 90° about Y at (0, 0, 3), c under A. */
+async function placed() {
+  const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const half = Math.SQRT1_2;
+  await client.call("world.apply", {
+    ops: [
+      { op: "spawn", sceneId: "A", components: { "icicle.Transform": { translation: [5, 0, 0] } } },
+      {
+        op: "spawn",
+        sceneId: "B",
+        components: {
+          "icicle.Transform": { rotation: [0, half, 0, half], translation: [0, 0, 3] },
+        },
+      },
+      {
+        op: "spawn",
+        sceneId: "c",
+        components: {
+          "icicle.ChildOf": { parent: "A" },
+          "icicle.Transform": {
+            translation: [1, 2, 0],
+            rotation: [0, 0, half, half],
+            scale: [1, 2, 3],
+          },
+        },
+      },
+    ],
+  });
+  app.step(0);
+  const get = async (component: string) =>
+    (await client.call("world.get_components", { entity: "c", components: [component] }))
+      .components[component] as Record<string, number[]>;
+  return { app, client, get };
+}
+
+const expectNear = (actual: number[] | undefined, expected: readonly number[]) => {
+  expect(actual).toHaveLength(expected.length);
+  actual?.forEach((v, i) => {
+    expect(Math.abs(v - (expected[i] as number))).toBeLessThan(1e-5);
+  });
+};
+
+test("reparent with keepWorldTransform keeps the world placement, and its inverse restores the Transform exactly", async () => {
+  const { app, client, get } = await placed();
+  const was = await get("icicle.Transform");
+  const world = (await get("icicle.GlobalTransform")).matrix as number[];
+
+  const { inverse } = await client.call("world.reparent_entity", {
+    entity: "c",
+    parent: "B",
+    keepWorldTransform: true,
+  });
+  expect(await get("icicle.Transform")).not.toEqual(was);
+  app.step(0);
+  expectNear((await get("icicle.GlobalTransform")).matrix, world);
+
+  await client.call("world.apply", { ops: inverse });
+  expect(await get("icicle.Transform")).toEqual(was);
+  expect(await hierarchy(client)).toEqual(["A", "c", "B"]);
+});
+
+test("keepWorldTransform follows a parent moved earlier in the same batch, not the GlobalTransform of the last Step", async () => {
+  const { client, get } = await placed();
+  await client.call("world.apply", {
+    ops: [
+      { op: "mutate", entity: "c", components: { "icicle.Transform": { translation: [1, 0, 0] } } },
+      { op: "reparent", entity: "A", parent: "B" },
+      { op: "reparent", entity: "c", parent: null, keepWorldTransform: true },
+    ],
+  });
+  // B turns A's (6, 0, 0) to (0, 0, -6), then moves it to (0, 0, -3).
+  const t = await get("icicle.Transform");
+  expectNear(t.translation, [0, 0, -3]);
+  expectNear(t.scale, [1, 2, 3]);
+});
+
+test("keepWorldTransform under a parent with a zero scale leaves the Transform as it was", async () => {
+  const { client, get } = await placed();
+  await client.call("world.apply", {
+    ops: [{ op: "mutate", entity: "B", components: { "icicle.Transform": { scale: [0, 1, 1] } } }],
+  });
+  const was = await get("icicle.Transform");
+  const { inverse } = await client.call("world.reparent_entity", {
+    entity: "c",
+    parent: "B",
+    keepWorldTransform: true,
+  });
+  expect(await get("icicle.Transform")).toEqual(was);
+  expect(inverse).toHaveLength(1);
+});
+
+test("undoing despawns of neighbouring siblings, or of a root, puts each back in its old place, round trip after round trip", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [
+      ...twoFamilies,
+      { op: "spawn", sceneId: "e", components: { "icicle.ChildOf": { parent: "p" } } },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "a" } } },
+    ],
+  });
+  const before = await client.call("world.hash");
+  const order = ["p", "a", "-", "b", "e", "q", "c", "d"];
+
+  for (const ops of [
+    [
+      { op: "despawn", entity: "a" },
+      { op: "despawn", entity: "b" },
+    ],
+    [{ op: "despawn", entity: "p" }],
+  ] as WorldOp[][]) {
+    let { inverse } = await client.call("world.apply", { ops });
+    const done = await client.call("world.hash");
+    for (let round = 0; round < 2; round++) {
+      ({ inverse } = await client.call("world.apply", { ops: inverse }));
+      expect(await hierarchy(client)).toEqual(order);
+      expect(await client.call("world.hash")).toEqual(before);
+      ({ inverse } = await client.call("world.apply", { ops: inverse }));
+      expect(await client.call("world.hash")).toEqual(done);
+    }
+    await client.call("world.apply", { ops: inverse });
+  }
+});
+
+test("the inverse of moving an Entity to another parent by its ChildOf puts it back in its old place", async () => {
+  const { client } = connect();
+  await client.call("world.apply", { ops: twoFamilies });
+  const before = await client.call("world.hash");
+
+  for (const op of [
+    { op: "insert", entity: "a", components: { "icicle.ChildOf": { parent: "q" } } },
+    { op: "mutate", entity: "a", components: { "icicle.ChildOf": { parent: "c" } } },
+    { op: "remove", entity: "a", components: ["icicle.ChildOf"] },
+  ] as WorldOp[]) {
+    const { inverse } = await client.call("world.apply", { ops: [op] });
+    expect(await hierarchy(client)).not.toEqual(["p", "a", "b", "q", "c", "d"]);
+    await client.call("world.apply", { ops: inverse });
+    expect(await hierarchy(client)).toEqual(["p", "a", "b", "q", "c", "d"]);
+    expect(await client.call("world.hash")).toEqual(before);
+  }
 });
 
 test("inverses of insert, mutate and remove restore old values and drop Required Components that came along", async () => {
@@ -338,6 +574,44 @@ test("a mutate patches an array field item by item with an object keyed by index
   }
 });
 
+test("one batch mutating the same item on several Entities leaves their other items, and its inverse restores them all", async () => {
+  const { client } = connect();
+  const { results } = await client.call("world.apply", {
+    ops: [
+      [1, 2, 3],
+      [1, 5, 3],
+      [1, 7, 9],
+    ].map((at) => ({ op: "spawn" as const, components: { "game.Body": { at } } })),
+  });
+  const entities = results.map((r) => (r as { entity: number }).entity);
+  const before = await client.call("world.hash");
+  const { inverse } = await client.call("world.apply", {
+    ops: entities.map((entity) => ({
+      op: "mutate" as const,
+      entity,
+      components: { "game.Body": { at: { 0: 4 } } },
+    })),
+  });
+  const at = async () =>
+    Promise.all(
+      entities.map(
+        async (entity) =>
+          (
+            (await client.call("world.get_components", { entity })).components["game.Body"] as {
+              at: number[];
+            }
+          ).at,
+      ),
+    );
+  expect(await at()).toEqual([
+    [4, 2, 3],
+    [4, 5, 3],
+    [4, 7, 9],
+  ]);
+  await client.call("world.apply", { ops: inverse });
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
 test("a bad field fails with its path, and the field names, values or range that would fit", async () => {
   const { client } = connect();
   const { entity } = await client.call("world.spawn_entity", {
@@ -365,6 +639,44 @@ test("a bad field fails with its path, and the field names, values or range that
     path: "components.game.Health.max",
     hint: "It is an integer from 0 to 4294967295.",
   });
+});
+
+test("a number outside its field's hard range fails at its path, through every write", async () => {
+  const { client } = connect();
+  const { entity } = await client.call("world.spawn_entity", {
+    components: { "game.Bouncy": { restitution: 1, friction: 7, drag: -3, weights: [0, 1] } },
+  });
+  const hash = await client.call("world.hash");
+  const fail = (bouncy: JsonValue) =>
+    client
+      .call("world.mutate_components", { entity, components: { "game.Bouncy": bouncy } })
+      .catch((e: IcicleError) => e);
+
+  expect(await fail({ restitution: 1.5 })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "components.game.Bouncy.restitution",
+    message: 'Invalid params: "components.game.Bouncy.restitution" must be a number from 0 to 1.',
+    hint: "It is a number from 0 to 1.",
+  });
+  expect(await fail({ friction: -0.5 })).toMatchObject({
+    path: "components.game.Bouncy.friction",
+    hint: "It is a number of at least 0.",
+  });
+  expect(await fail({ drag: 2.5 })).toMatchObject({
+    path: "components.game.Bouncy.drag",
+    hint: "It is a number of at most 2.",
+  });
+  expect(await fail({ weights: { 1: 2 } })).toMatchObject({
+    path: "components.game.Bouncy.weights[1]",
+  });
+  expect(
+    await client
+      .call("world.apply", {
+        ops: [{ op: "insert", entity, components: { "game.Bouncy": { restitution: -1 } } }],
+      })
+      .catch((e: IcicleError) => e),
+  ).toMatchObject({ path: "ops[0].components.game.Bouncy.restitution" });
+  expect(await client.call("world.hash")).toEqual(hash);
 });
 
 test("a fixed-length string field reads and writes as its text; one longer than its bytes fails at its path", async () => {
@@ -610,6 +922,37 @@ test("world.duplicate copies the subtree beside it, Entity fields within it poin
   expect(await client.call("world.hash")).toEqual(before);
 });
 
+test("world.duplicate puts the copy right after the original's subtree, and undoing it leaves the order as it was", async () => {
+  const { client } = connect();
+  await client.call("world.apply", {
+    ops: [...twoFamilies, { op: "spawn", components: { "icicle.ChildOf": { parent: "a" } } }],
+  });
+  const before = await client.call("world.hash");
+
+  const { inverse } = await client.call("world.duplicate", { entity: "a" });
+  expect(await hierarchy(client)).toEqual(["p", "a", "-", "a-1", "-", "b", "q", "c", "d"]);
+  await client.call("world.duplicate", { entity: "q" });
+  expect(await hierarchy(client)).toEqual([
+    "p",
+    "a",
+    "-",
+    "a-1",
+    "-",
+    "b",
+    "q",
+    "c",
+    "d",
+    "q-1",
+    "c-1",
+    "d-1",
+  ]);
+
+  await client.call("world.despawn_entity", { entity: "q-1" });
+  await client.call("world.apply", { ops: inverse });
+  expect(await hierarchy(client)).toEqual(["p", "a", "-", "b", "q", "c", "d"]);
+  expect(await client.call("world.hash")).toEqual(before);
+});
+
 test("undo and redo of world.duplicate round-trip any number of times, copies with or without Scene Ids", async () => {
   const { client } = connect();
   await client.call("world.apply", {
@@ -648,7 +991,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
       app.add(ComponentKind, Health);
       app.add(
         AssetSourceKind,
-        memoryAssetSource("game.files", { "crate.scene.json": JSON.stringify(scene) }),
+        memoryAssetSource("game.files", { "crate.iscene": JSON.stringify(scene) }),
       );
     },
   });
@@ -657,7 +1000,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.spawn_entity", {
     sceneId: "box",
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
   });
   await app.assets.settled();
   app.step(0);
@@ -669,7 +1012,7 @@ test("world.duplicate of a Scene Instance copies only the instance, which spawns
       entity: "box-1",
       expect: {
         "icicle.SceneId": "box-1",
-        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" },
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" },
       },
     },
   ]);
@@ -691,7 +1034,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
       app.add(ComponentKind, Health);
       app.add(
         AssetSourceKind,
-        memoryAssetSource("game.files", { "crate.scene.json": JSON.stringify(scene) }),
+        memoryAssetSource("game.files", { "crate.iscene": JSON.stringify(scene) }),
       );
     },
   });
@@ -700,12 +1043,14 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   const client = createInspectionClient(serveInspection(app));
   await client.call("world.spawn_entity", {
     sceneId: "box",
-    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" } },
+    components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
   });
   await app.assets.settled();
   app.step(0);
   const crates = async () => (await client.call("world.query", { with: ["game.Health"] })).total;
   expect(await crates()).toBe(1);
+  // The instance's subtree is listed too, though a Scene does not cover it.
+  expect(await hierarchy(client)).toEqual(["box", "box/Crate"]);
 
   const { inverse } = await client.call("world.despawn_entity", { entity: "box" });
   expect(inverse).toEqual([
@@ -713,7 +1058,7 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
       op: "spawn",
       components: {
         "icicle.SceneId": "box",
-        "icicle.SceneInstance": { scene: "icicle.scene:crate.scene.json" },
+        "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" },
       },
     },
   ]);
@@ -722,7 +1067,84 @@ test("undoing a despawn of a Scene Instance respawns only the instance, which sp
   expect(await crates()).toBe(1);
 });
 
-test("world.hash with detail lists each Entity by Scene Id or canonical rank, whatever order Entities were allocated in", async () => {
+test("removing a Component that another Component staying on the Entity requires fails; removing both does not", async () => {
+  const { client } = connect();
+  await client.call("world.spawn_entity", {
+    sceneId: "rock",
+    components: { "game.Body": { at: [1, 2, 3] } },
+  });
+  const before = await client.call("world.hash");
+  expect(
+    await client
+      .call("world.apply", {
+        ops: [{ op: "remove", entity: "rock", components: ["game.Mood", "game.Health"] }],
+      })
+      .catch((e: IcicleError) => e),
+  ).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].components[1]",
+    message: expect.stringContaining('"game.Body"'),
+  });
+  expect(await client.call("world.hash")).toEqual(before);
+  await client.call("world.remove_components", {
+    entity: "rock",
+    components: ["game.Health", "game.Body"],
+  });
+  expect(
+    Object.keys((await client.call("world.get_components", { entity: "rock" })).components),
+  ).toEqual(["icicle.SceneId"]);
+});
+
+test("reparent of an Entity a Scene Instance made, or under a Scene Instance or what it made, fails: the instance's subtree is the Scene's", async () => {
+  const scene = {
+    format: "icicle.scene@1",
+    components: { "game.Health": 1 },
+    entities: [{ id: "Crate", components: { "game.Health": { hp: 5 } } }],
+  };
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(ComponentKind, Health);
+      app.add(
+        AssetSourceKind,
+        memoryAssetSource("game.files", { "crate.iscene": JSON.stringify(scene) }),
+      );
+    },
+  });
+  const app = createApp({ plugins: [InspectionPlugin, game] });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "box",
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
+      },
+      { op: "spawn", sceneId: "loose", components: {} },
+    ],
+  });
+  await app.assets.settled();
+  app.step(0);
+  const before = await client.call("world.hash");
+  const fail = (op: WorldOp) =>
+    client.call("world.apply", { ops: [op] }).catch((e: IcicleError) => e);
+
+  expect(await fail({ op: "reparent", entity: "box/Crate", parent: null })).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "ops[0].entity",
+  });
+  for (const parent of ["box", "box/Crate"]) {
+    expect(await fail({ op: "reparent", entity: "loose", parent })).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "ops[0].parent",
+    });
+  }
+  expect(await client.call("world.hash")).toEqual(before);
+  await client.call("world.apply", { ops: [{ op: "reparent", entity: "box", parent: "loose" }] });
+});
+
+test("world.hash with detail lists each Entity by Scene Id or canonical rank, however Entities were allocated", async () => {
   const a = connect();
   await a.client.call("world.apply", {
     ops: [
@@ -735,9 +1157,9 @@ test("world.hash with detail lists each Entity by Scene Id or canonical rank, wh
   const junk = await b.client.call("world.spawn_entity", { components: { "game.Mood": {} } });
   await b.client.call("world.apply", {
     ops: [
-      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 5 } } },
       { op: "spawn", components: { "game.Health": { hp: 1 } } },
-      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~1" } } },
+      { op: "spawn", components: { "game.Health": { hp: 2 }, "game.Target": { of: "~0" } } },
+      { op: "spawn", sceneId: "player", components: { "game.Health": { hp: 5 } } },
     ],
   });
   await b.client.call("world.despawn_entity", { entity: junk.entity });

@@ -1,4 +1,5 @@
 import {
+  AnimationPlugin,
   ComponentKind,
   component,
   definePlugin,
@@ -76,7 +77,7 @@ const FakeRender = definePlugin({
 /** A Game for MCP tests: each Step adds 1 to every game.Counter. */
 const game: Plugin = definePlugin({
   name: "game",
-  requires: [FakeRender],
+  requires: [FakeRender, AnimationPlugin],
   build(app) {
     app.add(ComponentKind, Counter).addSystems(Update, [
       system("game.count", { q: query([write(Counter)]) }, ({ q }) => {

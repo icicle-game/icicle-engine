@@ -12,7 +12,7 @@ import {
   TransformPlugin,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { entityName, entityTree, runtimeHidden } from "./entity-tree.ts";
+import { entityName, entityTree, runtimeHidden, type TreeEntity, topmost } from "./entity-tree.ts";
 
 async function start() {
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin] });
@@ -219,5 +219,91 @@ test("reads of several Entities that land together all show in the tree", async 
   expect([...tree.entities().values()]).toEqual([
     { entity: a, sceneId: "a", components: ["icicle.SceneId"] },
     { entity: b, sceneId: "b", components: ["icicle.SceneId"] },
+  ]);
+});
+
+test("an Entity moved among its siblings keeps its Components in the tree", async () => {
+  const { app, agent } = await start();
+  const { results } = await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "p" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } }, sceneId: "c" },
+    ],
+  });
+  const c = results[1]?.entity as number;
+  const tree = entityTree(createInspectionClient(serveInspection(app)));
+  await tree.load();
+  const before = tree.entities().get(c);
+
+  await tree.apply({
+    cursor: "",
+    structural: [{ kind: "reorder", entity: c, components: ["icicle.ChildOf"] }],
+    changed: [],
+  });
+
+  expect(before?.components).toContain("icicle.ChildOf");
+  expect(tree.entities().get(c)).toEqual(before);
+});
+
+test("the tree holds the Hierarchy order, read again as the Change Feed moves, spawns or reparents Entities", async () => {
+  const { app, agent } = await start();
+  const updates: Promise<void>[] = [];
+  const editor = createInspectionClient(
+    serveInspection(app, {
+      notify: (message) => {
+        updates.push(tree.apply(JSON.parse(message).params.result as Changes));
+      },
+    }),
+  );
+  const tree = entityTree(editor);
+  await editor.call("rpc.subscribe", { method: "world.changes" });
+  const { results } = await agent.call("world.apply", {
+    ops: [
+      { op: "spawn", components: {}, sceneId: "p" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } }, sceneId: "a" },
+      { op: "spawn", components: { "icicle.ChildOf": { parent: "~0" } }, sceneId: "b" },
+      { op: "spawn", components: {}, sceneId: "q" },
+    ],
+  });
+  const [p, a, b, q] = results.map((r) => r?.entity as number);
+  await tree.load();
+  await Promise.all(updates.splice(0));
+  const inOrder = () => [...tree.order()].sort((x, y) => x[1] - y[1]).map(([e]) => e);
+  expect(inOrder()).toEqual([p, a, b, q]);
+
+  await agent.call("world.reparent_entity", { entity: "b", parent: "p", before: "a" });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([p, b, a, q]);
+
+  await agent.call("world.reparent_entity", { entity: "q", parent: null, before: "p" });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([q, p, b, a]);
+
+  await agent.call("world.insert_components", {
+    entity: "q",
+    components: { "icicle.ChildOf": { parent: "a" } },
+  });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([p, b, a, q]);
+
+  const { entity: r } = await agent.call("world.spawn_entity", { components: {} });
+  await Promise.all(updates.splice(0));
+  expect(inOrder()).toEqual([p, b, a, q, r]);
+});
+
+test("of a parent and its child both selected, the topmost is the parent alone, in Selection order", () => {
+  const at = (entity: number, parent?: number): TreeEntity => ({
+    entity,
+    components: [],
+    ...(parent !== undefined && { parent }),
+  });
+  const entities = new Map([
+    [1, at(1)],
+    [2, at(2, 1)],
+    [3, at(3)],
+    [4, at(4, 2)],
+  ]);
+  expect(topmost([at(2, 1), at(3), at(1), at(4, 2)], entities).map((e) => e.entity)).toEqual([
+    3, 1,
   ]);
 });

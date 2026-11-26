@@ -6,7 +6,15 @@ import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
 import { SystemKind, system } from "./system.ts";
-import { angle2d, GlobalTransform, Transform, TransformPlugin, transform2d } from "./transform.ts";
+import {
+  angle2d,
+  GlobalTransform,
+  globalMatrix,
+  Transform,
+  TransformPlugin,
+  transform2d,
+  transformUnder,
+} from "./transform.ts";
 
 /** The GlobalTransform rows, with -0 read as 0. */
 const rows = (app: App, e: Entity) => app.world.get(e, GlobalTransform)?.matrix.map((v) => v + 0);
@@ -194,6 +202,47 @@ test("transform2d rotates about Z and angle2d reads the angle back", async () =>
     rotation: [0, 0, 0, 1],
     scale: [1, 1, 1],
   });
+});
+
+/** Expects each field of `actual` within 1e-5 of `expected`. */
+function expectNear(actual: Transform | undefined, expected: Transform) {
+  for (const key of ["translation", "rotation", "scale"] as const) {
+    (actual?.[key] ?? []).forEach((v, i) => {
+      expect(Math.abs(v - (expected[key][i] as number))).toBeLessThan(1e-5);
+    });
+    expect(actual?.[key]).toHaveLength(expected[key].length);
+  }
+}
+
+test("transformUnder gives back the Transform a world matrix was placed from under a parent", () => {
+  const half = Math.SQRT1_2;
+  // 90 degrees about Y, scaled 2, moved to (1, 2, 3).
+  const parent = globalMatrix({
+    rotation: [0, half, 0, half],
+    scale: [2, 2, 2],
+    translation: [1, 2, 3],
+  });
+  const q = Math.hypot(0.1, -0.3, 0.5, 0.8);
+  const t: Transform = {
+    translation: [0.5, -1, 2],
+    rotation: [0.1 / q, -0.3 / q, 0.5 / q, 0.8 / q],
+    scale: [1, 3, 0.5],
+  };
+  expectNear(transformUnder(globalMatrix(t, parent), parent), t);
+  expectNear(transformUnder(globalMatrix(t)), t);
+  // Half turns about each axis, where w is 0.
+  for (const rotation of [
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+  ] as const) {
+    const turned: Transform = { ...t, rotation: [...rotation] };
+    expectNear(transformUnder(globalMatrix(turned, parent), parent), turned);
+  }
+  // A mirroring matrix comes back with its x scale negated.
+  const mirrored: Transform = { ...t, scale: [-1, 3, 0.5] };
+  expectNear(transformUnder(globalMatrix(mirrored, parent), parent), mirrored);
+  expect(transformUnder(globalMatrix(t), globalMatrix({ scale: [0, 1, 1] }))).toBeUndefined();
 });
 
 test("moving a parent rewrites only the GlobalTransforms of its subtree's Chunks", async () => {

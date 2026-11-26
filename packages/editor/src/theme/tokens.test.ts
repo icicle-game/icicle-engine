@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "vitest";
-import { color, themeCss } from "./tokens.ts";
+import { describe, expect, test } from "vitest";
+import { color, effect, lightColor, lightEffect, themeCss } from "./tokens.ts";
 
 type Token = keyof typeof color;
 
@@ -94,6 +94,10 @@ const pairs: readonly (readonly [Token, Token, number])[] = [
   ["play.fg", "bg.frame", 3],
   ["axis.x", "bg.panel", 3],
   ["error.fg", "bg.input", 3],
+  ["chart.fixed", "bg.panel", 3],
+  ["chart.simulation", "bg.panel", 3],
+  ["chart.render", "bg.panel", 3],
+  ["chart.gpu", "bg.panel", 3],
   ["border.subtle", "bg.panel", 0],
   ["border.control", "bg.panel", 0],
 ];
@@ -119,23 +123,33 @@ test("contrast gives the WCAG ratios of known pairs", () => {
 });
 
 test("the contrast table has every pair once", () => {
-  expect(pairs).toHaveLength(89);
+  expect(pairs).toHaveLength(93);
 });
 
-test.each(pairs)("%s on %s reaches %f:1", (fg, bg, min) => {
-  expect(contrast(color[fg], color[bg])).toBeGreaterThanOrEqual(min);
+test("the light theme has every color and effect the dark one has, and no other", () => {
+  expect(Object.keys(lightColor).sort()).toEqual(Object.keys(color).sort());
+  expect(Object.keys(lightEffect).sort()).toEqual(Object.keys(effect).sort());
 });
 
-test("every text color, axis color, the Play color and the focus ring is checked as a foreground", () => {
+describe.each([
+  ["dark", color],
+  ["light", lightColor],
+])("the %s theme", (_, theme: Record<Token, string>) => {
+  test.each(pairs)("%s on %s reaches %f:1", (fg, bg, min) => {
+    expect(contrast(theme[fg], theme[bg])).toBeGreaterThanOrEqual(min);
+  });
+
+  test("colors that take part in contrast are opaque six-digit hex", () => {
+    for (const value of Object.values(theme)) expect(value).toMatch(/^#[0-9a-f]{6}$/);
+  });
+});
+
+test("every text color, axis color, chart color, the Play color and the focus ring is checked as a foreground", () => {
   const foregrounds = new Set(pairs.map(([fg]) => fg));
   const needed = (Object.keys(color) as Token[]).filter(
-    (t) => /^(text|axis)\./.test(t) || t === "play.fg" || t === "focus.ring",
+    (t) => /^(text|axis|chart)\./.test(t) || t === "play.fg" || t === "focus.ring",
   );
   expect(needed.filter((t) => !foregrounds.has(t))).toEqual([]);
-});
-
-test("colors that take part in contrast are opaque six-digit hex", () => {
-  for (const value of Object.values(color)) expect(value).toMatch(/^#[0-9a-f]{6}$/);
 });
 
 test("the theme sets each token as a CSS variable named with dashes for dots", () => {
@@ -144,15 +158,51 @@ test("the theme sets each token as a CSS variable named with dashes for dots", (
   expect(css).toContain("--text-on-selection-secondary: #c7d6ec;");
   expect(css).toContain("--space-8: 8px;");
   expect(css).toContain("--shadow-overlay: 0 4px 16px rgba(0,0,0,0.45);");
-  expect(css).toContain("color-scheme: dark;");
   expect(css).toMatch(/prefers-reduced-motion: reduce[^}]*--duration-fast: 0ms/);
+});
+
+/** The declarations of the first rule whose selector is `selector`, in `css`. */
+function block(css: string, selector: string): string {
+  const start = css.indexOf(`${selector} {`);
+  expect(start, selector).toBeGreaterThanOrEqual(0);
+  return css.slice(start + selector.length + 2, css.indexOf("}", start));
+}
+
+test("the theme is dark by default and on the scene, light where the OS prefers it unless dark is chosen, and light where chosen", () => {
+  const css = themeCss();
+  const dark = block(css, ":root, [data-on-scene]");
+  expect(dark).toContain("--bg-panel: #1c1c1c;");
+  expect(dark).toContain("--scrim: rgba(0,0,0,0.5);");
+  expect(dark).toContain("color-scheme: dark;");
+  expect(dark).not.toContain("--space-8");
+  const system = css.slice(css.indexOf("@media (prefers-color-scheme: light) {"));
+  const light = [
+    block(system, ':root:not([data-theme="dark"])'),
+    block(css, ':root[data-theme="light"]'),
+  ];
+  for (const b of light) {
+    expect(b).toContain(`--bg-panel: ${lightColor["bg.panel"]};`);
+    expect(b).toContain(`--scrim: ${lightEffect.scrim};`);
+    expect(b).toContain("color-scheme: light;");
+    expect(b.match(/--/g)).toHaveLength(Object.keys(color).length + Object.keys(effect).length);
+  }
+  expect(css.indexOf(":root, [data-on-scene]")).toBeLessThan(
+    css.indexOf(':root[data-theme="light"]'),
+  );
 });
 
 test("no Editor source writes a color of its own: colors come from the theme's tokens", () => {
   const src = join(import.meta.dirname, "..");
+  // The color picker draws the colors it picks from: its spectrum, and rings seen on any color.
+  const own = [
+    join("theme", "tokens.ts"),
+    join("ui", "color-field.tsx"),
+    join("ui", "color-field.css"),
+  ];
   const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(
-    (f) => /\.(ts|tsx|css)$/.test(f) && !/\.test\./.test(f) && f !== join("theme", "tokens.ts"),
+    (f) => /\.(ts|tsx|css)$/.test(f) && !/\.test\./.test(f) && !own.includes(f),
   );
-  const literal = /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i;
+  // A CSS color function, not a name ending in one, such as `hsvToRgb(`.
+  const literal = /#[0-9a-f]{3,8}\b|(?<![a-z])(rgba?|hsla?)\(/i;
   expect(files.filter((f) => literal.test(readFileSync(join(src, f), "utf8")))).toEqual([]);
 });

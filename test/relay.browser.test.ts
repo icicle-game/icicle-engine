@@ -17,7 +17,12 @@ declare module "vitest/browser" {
     relayPageWrite(path: string, text: string): Promise<string>;
     takeRelayFile(path: string, bytes: number): Promise<number[]>;
     /** `null` removes the file or directory. */
-    relayWriteFile(root: RelayRoot, path: string, text: string | null): Promise<void>;
+    relayWriteFile(
+      root: RelayRoot,
+      path: string,
+      text: string | null,
+      encoding?: "base64",
+    ): Promise<void>;
     closeRelayPage(root?: RelayRoot): Promise<void>;
   }
 }

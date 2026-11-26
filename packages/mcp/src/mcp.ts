@@ -15,6 +15,7 @@ import {
   endpointUrl,
   openProject,
   type RunOptions,
+  readRunScript,
   runHeadless,
   type ServeOptions,
   serve,
@@ -320,7 +321,7 @@ function tools(
     "icicle_screenshot",
     {
       description:
-        "Screenshots the last completed Step with render.screenshot: returns a preview at most 256 pixels a side, a link to the full PNG file, and its pixel statistics.",
+        "Screenshots the last frame, of a Step or a Redraw, with render.screenshot: returns a preview at most 256 pixels a side, a link to the full PNG file, and its pixel statistics.",
       annotations: hints("read"),
       inputSchema: fromJsonSchema<{ name?: string; path?: string; view?: string }>({
         type: "object",
@@ -404,7 +405,7 @@ function tools(
     guarded(async ({ script, frames, seed }) => {
       const loaded: RunScript =
         typeof script === "string"
-          ? JSON.parse(await readFile(resolve(root, script), "utf8"))
+          ? readRunScript(await readFile(resolve(root, script), "utf8"))
           : script;
       if (readOnly) {
         const known = await effects(client);

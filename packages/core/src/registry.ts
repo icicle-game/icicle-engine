@@ -109,6 +109,7 @@ export const reservedNamespaces: readonly string[] = [
   "input",
   "asset",
   "animation",
+  "vrm",
 ];
 const mayAddIn = (plugin: string, id: string): boolean =>
   namespaceOf(id) === namespaceOf(plugin) ||
@@ -194,6 +195,23 @@ function resolve(
   ops: readonly Op[],
   requires: Readonly<Record<string, readonly string[]>>,
 ): Registry {
+  // Kinds go by identity, so Plugins of two engine copies would each miss what the other registered.
+  const kinds = new Map<string, Op>();
+  for (const op of ops) {
+    const first = kinds.get(op.kind.id) ?? op;
+    kinds.set(op.kind.id, first);
+    if (first.kind === op.kind) continue;
+    throw new AppBuildError([
+      {
+        code: "registry/two-engines",
+        kind: op.kind.id,
+        id: op.id,
+        plugins: [first.plugin, op.plugin],
+        message: `Plugins "${first.plugin}" and "${op.plugin}" come from two copies of the engine, each with its own "${op.kind.id}".`,
+        hint: "A Game that vite build bundled carries its own engine, so only its page can run it; a Headless run takes the Project directory.",
+      },
+    ]);
+  }
   const issues: BuildIssue[] = [];
   const report = (op: Op, code: string, plugins: string[], message: string, hint?: string) =>
     issues.push({ code, kind: op.kind.id, id: op.id, plugins, message, ...(hint && { hint }) });

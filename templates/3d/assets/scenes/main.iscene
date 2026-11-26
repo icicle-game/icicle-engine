@@ -1,0 +1,45 @@
+format = "icicle.scene@1"
+
+[components]
+"game.Spin" = 1
+"icicle.Camera" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Transform" = 1
+
+[resourceVersions]
+"icicle.FixedTime" = 1
+"icicle.Rng" = 1
+"icicle.SortingLayers" = 1
+"icicle.Time" = 1
+
+[resources]
+"icicle.SortingLayers" = [
+  { name = "default", axis = [0, 0, 1] },
+]
+
+[resources."icicle.FixedTime"]
+step = 0.016666668
+maxSteps = 4
+
+[resources."icicle.Rng"]
+
+[resources."icicle.Time"]
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.5, 4.0]
+rotation = [-0.178425, 0.0, 0.0, 0.983954]
+
+[[entities]]
+id = "cube"
+
+[entities.components."game.Spin"]
+speed = 0.8
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:models/cube.glb#mesh/Cube"

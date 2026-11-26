@@ -98,6 +98,7 @@ test("icicle_discover lists methods with their effects, and describes one by nam
   expect(list).toEqual(
     expect.arrayContaining([
       { name: "app.step", summary: expect.any(String), effect: "control" },
+      { name: "animation.clip_keys", summary: expect.any(String), effect: "read" },
       { name: "render.screenshot", summary: "Writes a solid 2×2 PNG.", effect: "read" },
       { name: "world.spawn_entity", summary: expect.any(String), effect: "write" },
     ]),
@@ -181,7 +182,7 @@ test("icicle_run runs a Run Script file in a fresh App and returns the Run Resul
   const mcp = await connect("2026-07-28");
   const result = await mcp.callTool({
     name: "icicle_run",
-    arguments: { script: "checks.run.json", seed: 3 },
+    arguments: { script: "checks.irun", seed: 3 },
   });
   expect(result.isError).toBeFalsy();
   expect(result.structuredContent).toMatchObject({
@@ -441,7 +442,7 @@ test("--read-only fails a call that reaches the App it keeps to just after a reb
 });
 
 test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {
-  const scene = join(project, "probe.scene.json");
+  const scene = join(project, "probe.iscene");
   const mcp = await connect("2026-07-28", "--mode", "edit", "--seed", "9", "--scene", scene);
   const call = (method: string, params: object = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });

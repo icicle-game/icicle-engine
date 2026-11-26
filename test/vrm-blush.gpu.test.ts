@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import {
+  type AppMode,
   AssetSourceKind,
   ChildOf,
   createApp,
@@ -30,7 +31,10 @@ const half = (image: RgbaImage, right: boolean): RgbaImage => {
   return { width, height: image.height, data };
 };
 
-test("of two instances of one VRM, the one whose happy Expression blushes its skin turns red on its own clone of the skin Material, released with it", async () => {
+const golden = fileURLToPath(new URL("golden/vrm-blush.png", import.meta.url));
+
+/** Two instances of a VRM face whose happy Expression blushes its skin, side by side, in a `mode` App. */
+async function faces(mode: AppMode) {
   const happy = {
     materialColorBinds: [{ material: 0, type: "color", targetValue: [1, 0.3, 0.35, 1] }],
   };
@@ -51,6 +55,7 @@ test("of two instances of one VRM, the one whose happy Expression blushes its sk
       writeImage: async (path, image) => void images.set(path, image),
     },
     configure: { "icicle.render": { width: 128, height: 64 } },
+    mode,
   });
   await app.start();
   const { world, assets } = app;
@@ -82,6 +87,11 @@ test("of two instances of one VRM, the one whose happy Expression blushes its sk
     const { path } = await client.call("render.screenshot", {});
     return images.get(path) as RgbaImage;
   };
+  return { app, world, assets, client, steps, shot, left, right };
+}
+
+test("of two instances of one VRM, the one whose happy Expression blushes its skin turns red on its own clone of the skin Material, released with it", async () => {
+  const { app, world, assets, client, steps, shot, left, right } = await faces("play");
   const skin = "icicle.material:face.vrm#material/Skin";
   const clone = `icicle.material:#vrm/${left}/face.vrm/material/Skin`;
 
@@ -97,7 +107,6 @@ test("of two instances of one VRM, the one whose happy Expression blushes its sk
   expect(compareImages(await shot(), calm, { threshold: 0, ratio: 0 }).match).toBe(true);
   await steps(2);
   const blushing = await shot();
-  const golden = fileURLToPath(new URL("golden/vrm-blush.png", import.meta.url));
   expect((await expectGolden(blushing, golden)).status).toMatch(/^(match|updated)$/);
   expect(compareImages(half(blushing, false), half(calm, false)).match).toBe(false);
   const still = compareImages(half(blushing, true), half(calm, true), { threshold: 0, ratio: 0 });
@@ -138,5 +147,24 @@ test("of two instances of one VRM, the one whose happy Expression blushes its sk
   ]);
   expect((await client.call("log.read", { since: cursor })).records).toEqual([]);
   expect(world.alive(right)).toBe(true);
+  await app.dispose();
+});
+
+test("in Edit Mode, previewing the happy Expression blushes the face as Play Mode draws it, and ending the preview draws it calm again", async () => {
+  const { app, client, steps, shot, left } = await faces("edit");
+  await steps(3);
+  const calm = await shot();
+
+  await client.call("vrm.preview_expressions", {
+    entity: left,
+    weights: [{ name: "happy", weight: 1 }],
+  });
+  await steps(3);
+  const blushing = await shot();
+  expect((await expectGolden(blushing, golden)).status).toBe("match");
+
+  await client.call("vrm.preview_expressions", { entity: left, weights: [] });
+  await steps(3);
+  expect(compareImages(await shot(), calm, { threshold: 0, ratio: 0 }).match).toBe(true);
   await app.dispose();
 });

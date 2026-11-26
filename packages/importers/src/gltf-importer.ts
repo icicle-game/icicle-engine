@@ -41,10 +41,34 @@ import { bakeWrappedTexture } from "./image-importer.ts";
 export interface GltfSettings {
   /** Bake Outline Normals; defaults to on for VRM files, off otherwise. */
   readonly outlineNormals?: boolean | undefined;
+  /** Material references by the name after `material/`, drawn in place of those Materials; `""` keeps one. */
+  readonly materials?: Readonly<Record<string, string>> | undefined;
 }
+
+const materialRef = /^(icicle\.material:|$)/;
 
 const settings: Schema<GltfSettings> = schema.object({
   outlineNormals: schema.optional(schema.boolean()),
+  materials: schema.optional(
+    schema.raw<Record<string, string>>(
+      {
+        type: "object",
+        additionalProperties: { type: "string", pattern: materialRef.source },
+      },
+      (value, path) => {
+        if (typeof value !== "object" || value === null || Array.isArray(value))
+          return { path, message: "must be an object" };
+        for (const [name, ref] of Object.entries(value)) {
+          if (typeof ref !== "string" || !materialRef.test(ref))
+            return {
+              path: `${path}.${name}`,
+              message: 'must be an "icicle.material" reference or ""',
+            };
+        }
+        return undefined;
+      },
+    ),
+  ),
 });
 
 type Raw = Record<string, any>;
@@ -480,7 +504,7 @@ function appendPrimitive(
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: Importer<GltfSettings> = {
   id: "icicle.gltf",
-  version: 4,
+  version: 5,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",
@@ -494,6 +518,10 @@ export const gltfImporter: Importer<GltfSettings> = {
     name.startsWith("animation/") ? AnimationClipKind.id : `icicle.${name.split("/", 1)[0]}`,
   settings,
   defaults: {},
+  remap: (name, ref) =>
+    name.startsWith("material/")
+      ? { materials: { [name.slice("material/".length)]: ref } }
+      : undefined,
   async import(ctx) {
     const warned = new Set<string>();
     const warn = (message: string) => {
@@ -518,6 +546,8 @@ export const gltfImporter: Importer<GltfSettings> = {
     const vrm = "VRMC_vrm" in extensions;
     if ("VRM" in extensions) warn("VRM 0.x is not supported; imported as plain glTF.");
     const ref = (kind: string, name: string) => `${kind}:${ctx.path}#${name}`;
+    const material = (name: string) =>
+      ctx.settings.materials?.[name.slice("material/".length)] || ref("icicle.material", name);
     const assets: Record<string, Uint8Array> = {};
 
     // Textures by glTF texture index and color space, as the Material Mappers ask for them.
@@ -568,7 +598,7 @@ export const gltfImporter: Importer<GltfSettings> = {
     let defaultMaterial: string | undefined;
     const materialOf = (p: Primitive): string => {
       const m = p.getMaterial();
-      if (m) return ref("icicle.material", materialNames[root.listMaterials().indexOf(m)]!);
+      if (m) return material(materialNames[root.listMaterials().indexOf(m)]!);
       if (!defaultMaterial) {
         // A source material named "default" keeps its name; the default one then takes the next index.
         defaultMaterial = materialNames.includes("material/default")
@@ -576,7 +606,7 @@ export const gltfImporter: Importer<GltfSettings> = {
           : "material/default";
         mapMaterial({}, defaultMaterial);
       }
-      return ref("icicle.material", defaultMaterial);
+      return material(defaultMaterial);
     };
 
     const images = root.listTextures();
@@ -719,7 +749,7 @@ export const gltfImporter: Importer<GltfSettings> = {
       // Node indices in the VRM extensions resolve to Scene Ids through `nodes`, material indices through `materials`.
       const gltfNodes = root.listNodes();
       const nodes = gltfNodes.map((n) => ids.get(n) ?? null);
-      const materials = materialNames.map((name) => ref("icicle.material", name));
+      const materials = materialNames.map(material);
       const bone = (name: string) => {
         const index = extensions.VRMC_vrm?.humanoid?.humanBones?.[name]?.node;
         const node = typeof index === "number" ? gltfNodes[index] : undefined;

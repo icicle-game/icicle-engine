@@ -85,8 +85,15 @@ export interface World {
   despawn(e: Entity): void;
   /** False once despawned, even after its index is reused; the other methods throw for such an Entity. */
   alive(e: Entity): boolean;
-  /** Its children in the order they were attached; none for an Entity that is not alive. */
+  /** Its children in sibling order; none for an Entity that is not alive. */
   children(e: Entity): readonly Entity[];
+  /** The Entities without a parent, in root order. App Thread only. */
+  roots(): readonly Entity[];
+  /**
+   * Moves `e` among its siblings (its parent's children, or the roots) to just before `before`,
+   * or to the end without it. Throws unless `before` is another Entity of the same list.
+   */
+  reorder(e: Entity, before?: Entity): void;
   get<C extends Component>(e: Entity, c: C): ComponentValue<C> | undefined;
   get<T>(e: Entity, c: ObjectComponent<T>): T | undefined;
   /** Iteration order: Archetype creation, then Chunk allocation, then row. */
@@ -144,8 +151,11 @@ export interface ArchetypeData extends Archetype {
   readonly chunks: ChunkData[];
 }
 
-/** A structural change: an Entity spawned or despawned, or Components inserted or removed. */
-export type StructuralChange = "spawn" | "despawn" | "insert" | "remove";
+/**
+ * A structural change: an Entity spawned or despawned, Components inserted or removed, or an
+ * Entity moved among its siblings, which names ChildOf.
+ */
+export type StructuralChange = "spawn" | "despawn" | "insert" | "remove" | "reorder";
 
 /** Where an Entity's Components live. */
 export type Row = readonly [ArchetypeData, ChunkData, number];
@@ -587,33 +597,60 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       ? (read(row, ChildOf) as { parent: Entity }).parent
       : undefined;
   };
-  const detach = (e: Entity): void => {
+  /** One link word of the Entity index whose link is `link`. */
+  const linkOf = (link: number, word: number): number => {
+    const [words, at] = loc(link - 1);
+    return words[at + word] as number;
+  };
+  // The ends of the root list, as links. Only this thread has them: Systems read children alone.
+  let firstRoot = 0;
+  let lastRoot = 0;
+  /** The sibling list `e` is on: its parent's link, 0 for the roots, undefined when its parent is gone. */
+  const listOf = (e: Entity): number | undefined => {
     const parent = parentOf(e);
-    if (parent === undefined || !alive(parent)) return;
+    if (parent === undefined) return 0;
+    return alive(parent) ? (parent % INDEX) + 1 : undefined;
+  };
+  /** The FIRST or LAST end of a sibling list. */
+  const endOf = (list: number, word: number): number =>
+    list > 0 ? linkOf(list, word) : word === FIRST ? firstRoot : lastRoot;
+  const setEnd = (list: number, word: number, to: number): void => {
+    if (list > 0) relink(list, word, to);
+    else if (word === FIRST) firstRoot = to;
+    else lastRoot = to;
+  };
+  const detach = (e: Entity): void => {
+    const list = listOf(e);
+    if (list === undefined) return;
     const [words, at] = loc(e % INDEX);
     const prev = words[at + PREV] as number;
     const next = words[at + NEXT] as number;
-    if (prev === 0) relink((parent % INDEX) + 1, FIRST, next);
+    if (prev === 0) setEnd(list, FIRST, next);
     else relink(prev, NEXT, next);
-    if (next === 0) relink((parent % INDEX) + 1, LAST, prev);
+    if (next === 0) setEnd(list, LAST, prev);
     else relink(next, PREV, prev);
     words[at + PREV] = 0;
     words[at + NEXT] = 0;
   };
-  /** Attaches `e` to the parent its ChildOf names, or despawns it when that parent is gone. */
+  /** Links `e` into `list` just before the link `before`, or last for 0. */
+  const link = (e: Entity, list: number, before: number): void => {
+    const me = (e % INDEX) + 1;
+    const prev = before === 0 ? endOf(list, LAST) : linkOf(before, PREV);
+    relink(me, PREV, prev);
+    relink(me, NEXT, before);
+    if (prev === 0) setEnd(list, FIRST, me);
+    else relink(prev, NEXT, me);
+    if (before === 0) setEnd(list, LAST, me);
+    else relink(before, PREV, me);
+  };
+  /**
+   * Puts `e` last among the children of the parent its ChildOf names, or among the roots without
+   * one; despawns it when that parent is gone.
+   */
   const attach = (e: Entity): void => {
-    const parent = parentOf(e) as Entity;
-    if (!alive(parent)) {
-      world.despawn(e);
-      return;
-    }
-    const link = (e % INDEX) + 1;
-    const [up, p] = loc(parent % INDEX);
-    const last = up[p + LAST] as number;
-    relink(link, PREV, last);
-    if (last === 0) up[p + FIRST] = link;
-    else relink(last, NEXT, link);
-    up[p + LAST] = link;
+    const list = listOf(e);
+    if (list === undefined) world.despawn(e);
+    else link(e, list, 0);
   };
   /** Frees one Entity's row and index, leaving its children alone. */
   const destroy = (e: Entity): void => {
@@ -680,11 +717,18 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const e = row[1].entities[row[2]] as Entity;
       lifecycle(added, e, archetype.infos);
       world.observe?.("spawn", e, archetype.components);
-      if (archetype.slots.has(ChildOf)) attach(e);
+      attach(e);
       return e;
     },
     insert(e: Entity, c: AnyComponent, value?: unknown) {
-      if (c === ChildOf) {
+      // The same parent again keeps the Entity's place among its siblings.
+      const moves =
+        c === ChildOf &&
+        !(
+          parentOf(e) === (value as { parent?: Entity } | undefined)?.parent &&
+          listOf(e) !== undefined
+        );
+      if (moves) {
         const parent = (value as { parent?: Entity } | undefined)?.parent ?? 0;
         for (let a: Entity | undefined = parent; a !== undefined && alive(a); a = parentOf(a)) {
           if (a === e) {
@@ -709,7 +753,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
           e,
           gained.map((g) => g.c),
         );
-      if (c === ChildOf) attach(e);
+      if (moves) attach(e);
     },
     remove(e: Entity, c: AnyComponent) {
       const row = locate(e);
@@ -719,6 +763,30 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       move(e, row, archetypeOf(archetype.infos.filter((i) => i.c !== c)));
       lifecycle(removed, e, [infoOf(c)]);
       world.observe?.("remove", e, [c]);
+      if (c === ChildOf) attach(e);
+    },
+    reorder(e: Entity, before?: Entity) {
+      const list = listOf(e);
+      if (
+        before !== undefined &&
+        (before === e || !alive(before) || list === undefined || listOf(before) !== list)
+      ) {
+        throw new Error(
+          `Entity ${before} is not a sibling of Entity ${e}, so it cannot go before it.`,
+        );
+      }
+      const to = before === undefined ? 0 : (before % INDEX) + 1;
+      if (list === undefined || linkOf((e % INDEX) + 1, NEXT) === to) return;
+      detach(e);
+      link(e, list, to);
+      world.observe?.("reorder", e, [ChildOf]);
+    },
+    roots() {
+      const found: Entity[] = [];
+      for (let link = firstRoot; link !== 0; link = linkOf(link, NEXT)) {
+        found.push(link - 1 + linkOf(link, 0) * INDEX);
+      }
+      return found;
     },
     despawn(e) {
       detach(e);

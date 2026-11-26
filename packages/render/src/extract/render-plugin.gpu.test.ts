@@ -2,13 +2,16 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  drive,
   Extract,
   FramePacing,
   type Host,
+  type InspectionClient,
   InspectionPlugin,
   ResourceKind,
   res,
   SceneId,
+  StepNumber,
   serveInspection,
   system,
   Time,
@@ -105,7 +108,7 @@ interface Image {
   readonly data: Uint8Array;
 }
 
-async function start(clock?: Host["now"]) {
+async function start(clock?: Host["now"], gpu: GPU = navigator.gpu) {
   ids.clear();
   const written = new Map<string, Image>();
   const host: Host = {
@@ -113,7 +116,7 @@ async function start(clock?: Host["now"]) {
     threads: false,
     canBlock: false,
     coreBudget: 1,
-    gpu: navigator.gpu,
+    gpu,
     async writeImage(path, image) {
       written.set(path, image);
     },
@@ -165,6 +168,8 @@ test("a paused App's screenshot re-renders the last completed Step: twice the sa
 test("render.screenshot of a View writes only its viewport, named after the View by default", async () => {
   const { app, written, client } = await start();
   const camera = app.world.spawn(...camera3d({ path: "acme.path", viewport: [0.25, 0, 0.5, 1] }));
+  // Two Steps make the tint 0.2, which no GPU can round two ways (0.1 × 255 = 25.5).
+  app.step(1 / 60);
   app.step(1 / 60);
   const frame = app.world.resource(Time).frame;
   const view = `camera-${camera}`;
@@ -195,6 +200,8 @@ test("render.screenshot of a View writes only its viewport, named after the View
 test("a Camera renders to an image the size of the window, and render.screenshot of its View reads that image", async () => {
   const { app, written, client } = await start();
   const onImage = app.world.spawn(...camera3d({ path: "acme.path", target: "image", image: 7 }));
+  // Two Steps make the tint 0.2, which no GPU can round two ways (0.1 × 255 = 25.5).
+  app.step(1 / 60);
   app.step(1 / 60);
   const frame = app.world.resource(Time).frame;
   const view = `camera-${onImage}`;
@@ -369,6 +376,27 @@ test("after the World changes between Steps, screenshots and picks say the frame
   expect(await client.call("render.screenshot", {})).not.toHaveProperty("stale");
   app.world.spawn();
   expect(await client.call("render.screenshot", {})).toMatchObject({ stale: true });
+  await app.dispose();
+});
+
+test("a paused App a Driver drives says its next frame renders the changed World, and is no longer stale after that Redraw", async () => {
+  const { app, client } = await start();
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  app.step(1 / 60);
+  const frame = app.world.resource(Time).frame;
+  const frames: ((now: number) => void)[] = [];
+  drive(app, (callback) => frames.push(callback), { paused: true });
+
+  await client.call("world.spawn_entity", { sceneId: "probe", components: {} });
+  expect(await client.call("render.pick", { x: 0, y: 0 })).toEqual({
+    entity: null,
+    stale: true,
+    hint: `World changed since frame ${frame}; the Driver renders it at the next frame.`,
+  });
+
+  for (const callback of frames.splice(0)) callback(0);
+  expect(await client.call("render.pick", { x: 0, y: 0 })).toBeNull();
+  expect(app.world.resource(Time).frame).toBe(frame);
   await app.dispose();
 });
 
@@ -556,5 +584,119 @@ test("render.set_window_size rejects a zero size and one past the device's large
   await expect(
     client.call("render.set_window_size", { width: 4, height: max + 1 }),
   ).rejects.toMatchObject({ kind: "icicle.invalid_params", path: "height" });
+  await app.dispose();
+});
+
+/** `render.gpu_profiles` once the profile of Step `step`'s frame has come back from the GPU. */
+function untilKept(client: InspectionClient, step: number) {
+  return vi.waitFor(async () => {
+    const kept = await client.call("render.gpu_profiles", {});
+    expect(kept.profiles.at(-1)?.step).toBe(step);
+    return kept;
+  });
+}
+
+test("render.gpu_profiles keeps the GPU times of each Step's window frame by the Step number perf.profiles gives it; screenshots, picks, Redraws and disabled frames keep none", async () => {
+  const { app, client } = await start(() => 0);
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  for (let i = 0; i < 3; i++) app.step(1 / 60);
+  const kept = await untilKept(client, 2);
+  expect(kept).toMatchObject({ cursor: 3, passTiming: false });
+  expect(kept.profiles.map((p) => p.step)).toEqual([0, 1, 2]);
+  const { profiles: steps } = await client.call("perf.profiles", {});
+  expect(steps.map((p) => p.step)).toEqual([0, 1, 2]);
+  for (const profile of kept.profiles) {
+    expect(profile.ms).toBeGreaterThanOrEqual(0);
+    expect(profile).not.toHaveProperty("passes");
+    expect(profile).not.toHaveProperty("quantized");
+  }
+  expect(await client.call("render.gpu_profiles", { since: 1, limit: 1 })).toMatchObject({
+    cursor: 2,
+    profiles: [{ step: 1 }],
+  });
+
+  await client.call("render.screenshot", {});
+  await client.call("render.pick", { x: 0, y: 0 });
+  expect(app.redraw()).toBe(true);
+  await client.call("render.set_enabled", { enabled: false });
+  app.step(1 / 60);
+  await client.call("render.set_enabled", { enabled: true });
+  app.step(1 / 60);
+  const after = await untilKept(client, 4);
+  expect(after.profiles.map((p) => p.step)).toEqual([0, 1, 2, 4]);
+  expect(after.cursor).toBe(4);
+  await app.dispose();
+});
+
+test("render.set_pass_timing times each raster and compute pass of the frames after it until turned off, as render.gpu_profiles says", async () => {
+  const { app, client } = await start(() => 0);
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  expect(await client.call("render.set_pass_timing", { enabled: true })).toEqual({});
+  app.step(1 / 60);
+  const on = await untilKept(client, 0);
+  expect(on.passTiming).toBe(true);
+  const { passes } = await client.call("render.graph_snapshot");
+  const timed = passes.filter((p) => p.kind !== "copy" && p.culled === null).map((p) => p.id);
+  expect(timed.length).toBeGreaterThan(0);
+  expect(on.profiles[0]?.passes?.map((p) => p.id)).toEqual(timed);
+
+  await client.call("render.set_pass_timing", { enabled: false });
+  app.step(1 / 60);
+  const off = await untilKept(client, 1);
+  expect(off.passTiming).toBe(false);
+  expect(off.profiles[1]).not.toHaveProperty("passes");
+  await app.dispose();
+});
+
+test("after the GPU device is lost render.gpu_profiles answers while the render side rebuilds, keeps its cursor going, and pass timing stays on", async () => {
+  const { app, client } = await start(() => 0);
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  await client.call("render.set_pass_timing", { enabled: true });
+  app.step(1 / 60);
+  await untilKept(client, 0);
+
+  const lost = app.world.resource(Renderer) as Renderer;
+  lost.session.device.destroy();
+  await lost.session.device.lost;
+  // Sent together, so the new device cannot be ready before either is answered.
+  const [during] = await Promise.all([
+    client.call("render.gpu_profiles", {}),
+    client.call("render.set_pass_timing", { enabled: true }),
+  ]);
+  expect(lost.rebuilding).toBe(true);
+  expect(during).toMatchObject({ cursor: 1, passTiming: true });
+  for (let i = 0; i < 200 && app.world.resource(Renderer) === lost; i++) {
+    app.step(1 / 60);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await client.call("render.ready");
+  app.step(1 / 60);
+  const after = await untilKept(client, (app.world.resource(StepNumber) as StepNumber).value);
+  expect(after).toMatchObject({ cursor: 2, passTiming: true });
+  expect(after.profiles.at(-1)?.passes?.length).toBeGreaterThan(0);
+  await app.dispose();
+});
+
+test("render.gpu_profiles says a device without timestamp queries cannot time frames, and keeps none", async () => {
+  const gpu = {
+    async requestAdapter(options?: GPURequestAdapterOptions) {
+      const adapter = (await navigator.gpu.requestAdapter(options)) as GPUAdapter;
+      return {
+        features: new Set([...adapter.features].filter((f) => f !== "timestamp-query")),
+        requestDevice: (descriptor?: GPUDeviceDescriptor) => adapter.requestDevice(descriptor),
+      } as unknown as GPUAdapter;
+    },
+  } as GPU;
+  const { app, client } = await start(() => 0, gpu);
+  app.world.spawn(...camera3d({ path: "acme.path" }));
+  await client.call("render.set_pass_timing", { enabled: true });
+  app.step(1 / 60);
+  await app.world.resource(Renderer)?.session.device.queue.onSubmittedWorkDone();
+  expect(await client.call("render.gpu_profiles", {})).toEqual({
+    cursor: 0,
+    profiles: [],
+    passTiming: true,
+    gpuUnavailable: "unsupported",
+  });
   await app.dispose();
 });

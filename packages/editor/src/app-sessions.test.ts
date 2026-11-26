@@ -3,6 +3,7 @@ import {
   AnimationPlugin,
   type App,
   type AppMode,
+  AssetKindKind,
   type AssetSource,
   AssetSourceKind,
   createApp,
@@ -13,9 +14,13 @@ import {
   type HostApp,
   hostMethods,
   IcicleError,
+  ImporterKind,
   InspectionMethodKind,
   InspectionPlugin,
   inspectionMethod,
+  type JsonValue,
+  type LogLevel,
+  memoryAssetSource,
   type Send,
   schema,
   serveHost,
@@ -110,10 +115,10 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
   const methods = hostMethods({
     apps: list,
     project: () => ({
-      format: "icicle.project@1",
+      format: "icicle.project@2",
       game: "src/game.ts",
       assets: "assets",
-      startScene: "main.scene.json",
+      startScene: "icicle.scene:scenes/main.iscene",
     }),
     async createApp({ appId, mode, scene }) {
       const app = await build(mode);
@@ -146,7 +151,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
       changed();
       return listed(appId);
     },
-    addWindow({ window }) {
+    addWindow({ appId, window }) {
       if (lostFor > 0) {
         lostFor--;
         throw new IcicleError(
@@ -154,7 +159,7 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
           "The GPU device was lost; the render side is rebuilding on a new one.",
         );
       }
-      if (!windows.includes(window)) windows.push(window);
+      if (!windows.includes(`${appId}/${window}`)) windows.push(`${appId}/${window}`);
       return null;
     },
   });
@@ -189,9 +194,11 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
     components: { "icicle.Transform": {} },
     sceneId: "crate",
   });
-  await clientOf(seed).call("scene.save", { path: "main.scene.json" });
+  await clientOf(seed).call("scene.save", { path: "assets/scenes/main.iscene" });
   return {
     connect,
+    /** The Project's files by path. */
+    files,
     /** A client of `appId` as an agent outside the Editor has it. */
     agent: (appId?: string) => createInspectionClient(connect(appId)),
     async settle(appId: string) {
@@ -204,9 +211,9 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
     },
     stick: (appId: string) => void stuck.add(appId),
     /** Writes to the log of `appId` and steps it once, as a System would. */
-    log: (appId: string, level: "info" | "warn", msg: string) => {
+    log: (appId: string, level: LogLevel, msg: string, data?: JsonValue) => {
       const app = apps.get(appId)?.app;
-      app?.log.write(level, "fixture.logger", msg);
+      app?.log.write(level, "fixture.logger", msg, data);
       app?.step(0);
     },
     /** Holds back the answers to `method` until the returned function is called. */
@@ -250,19 +257,28 @@ test("playing shows a Play App of the Edit World with the Selection carried over
   await sessions.open();
   await expect.poll(() => sessions.session()).toBeDefined();
   const edit = sessions.session();
-  await edit?.inspect.select("crate");
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await edit?.inspect.select(["crate", "lamp"]);
   const before = await host.agent("edit").call("world.hash");
 
   await sessions.play();
   expect(sessions.shown()).toBe("play");
-  await expect.poll(() => sessions.session()?.inspect.selected()?.sceneId).toBe("crate");
+  expect(host.files.has(".icicle/editor/play.iscene")).toBe(true);
+  await expect
+    .poll(() =>
+      sessions
+        .session()
+        ?.inspect.selection()
+        .map((e) => e.sceneId),
+    )
+    .toEqual(["crate", "lamp"]);
   await host.agent("play").call("world.spawn_entity", { components: {}, sceneId: "bullet" });
   await expect.poll(() => names(sessions)).toContain("bullet");
 
   await sessions.stop();
   expect((await host.agent().call("host.apps")).map((a) => a.appId)).toEqual(["edit"]);
   expect(sessions.session()).toBe(edit);
-  expect(edit?.inspect.selected()?.sceneId).toBe("crate");
+  expect(edit?.inspect.selection().map((e) => e.sceneId)).toEqual(["crate", "lamp"]);
   expect(await host.agent("edit").call("world.hash")).toEqual(before);
 });
 
@@ -272,17 +288,23 @@ test("after a rebuild the Session follows the new build: the Selection stays on 
   await sessions.open();
   await expect.poll(() => sessions.session()).toBeDefined();
   const first = sessions.session();
-  await first?.inspect.select("crate");
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
+  await first?.inspect.select(["lamp", "crate"]);
 
   await host.agent().call("host.rebuild_app", { appId: "edit" });
   await expect.poll(() => sessions.session()).not.toBe(first);
-  expect(sessions.session()?.inspect.selected()?.sceneId).toBe("crate");
-  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "lamp" });
-  await expect.poll(() => names(sessions)).toContain("lamp");
+  expect(
+    sessions
+      .session()
+      ?.inspect.selection()
+      .map((e) => e.sceneId),
+  ).toEqual(["lamp", "crate"]);
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "post" });
+  await expect.poll(() => names(sessions)).toContain("post");
   // Panels subscribe the new build through its Session.
   const heard: unknown[] = [];
   await sessions.session()?.subscribe("world.changes", (changes) => heard.push(changes));
-  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "post" });
+  await host.agent("edit").call("world.spawn_entity", { components: {}, sceneId: "pole" });
   await expect.poll(() => heard.length).toBe(1);
 });
 
@@ -412,6 +434,47 @@ test("Stop disposes a stuck Play App at once, asking it nothing, when its asset 
   expect(calls.slice(before).filter((c) => c.appId === "play")).toEqual([]);
 });
 
+test("in Play the asset browser changes Import Settings through the Edit App", async () => {
+  const files = memoryAssetSource("fixture.files", { "a.txt": "ab" });
+  const game = definePlugin({
+    name: "fixture",
+    build: (app) =>
+      void app
+        .add(AssetKindKind, { id: "fixture.text", decode: (bytes: Uint8Array) => bytes })
+        .add(AssetSourceKind, files)
+        .add(ImporterKind, {
+          id: "fixture.copy",
+          version: 1,
+          extensions: [".txt"],
+          produces: ["fixture.text"],
+          settings: schema.object({ suffix: schema.string() }),
+          defaults: { suffix: "" },
+          import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
+        }),
+  });
+  const host = await fakeHost([game]);
+  const configured: (string | undefined)[] = [];
+  const connect: typeof host.connect = (appId, options) => {
+    const send = host.connect(appId, options);
+    return (message) => {
+      if (JSON.parse(message).method === "asset.configure") configured.push(appId);
+      return send(message);
+    };
+  };
+  const sessions = appSessions(connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.edit()).toBeDefined();
+  await sessions.play();
+  await expect.poll(() => sessions.session() && sessions.session() !== sessions.edit()).toBe(true);
+  const play = sessions.session() as Session;
+  await play.assets.load();
+  await play.assets.select("a.txt");
+  play.assets.stage({ suffix: "!" });
+  await play.assets.apply();
+  expect(configured).toEqual(["edit"]);
+  expect(play.assets.file()?.settings).toEqual({ suffix: "!" });
+});
+
 test("when the Edit App is rebuilt during Play, the Play App runs on and is marked as running the earlier code until it stops", async () => {
   const host = await fakeHost();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
@@ -442,20 +505,24 @@ test("when a rebuild fails, the Session stays on the old build and the App's las
   await expect.poll(() => names(sessions)).toContain("lamp");
 });
 
-test("the Console gets the log of each App's builds from info up, and each new last error of an App", async () => {
+test("the Console gets the log of each App's builds from debug up with its data, is cleared as Play starts before the Play App's first, and gets each new last error of an App", async () => {
   const host = await fakeHost();
   const log = consoleLog();
   const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message), log);
   await sessions.open();
   await expect.poll(() => sessions.session()).toBeDefined();
   const messages = () => log.entries().map((e) => `${e.app} ${e.level} ${e.source} ${e.message}`);
+  host.log("edit", "debug", "edit 0", { n: 1 });
   host.log("edit", "info", "edit 1");
-  await expect.poll(messages).toEqual(["edit info fixture.logger edit 1"]);
+  await expect
+    .poll(messages)
+    .toEqual(["edit debug fixture.logger edit 0", "edit info fixture.logger edit 1"]);
+  expect(log.entries()[0]?.data).toEqual({ n: 1 });
 
   await sessions.play();
   await expect.poll(() => sessions.session()?.client).toBeDefined();
   host.log("play", "warn", "play 1");
-  await expect.poll(messages).toContain("play warn fixture.logger play 1");
+  await expect.poll(messages).toEqual(["play warn fixture.logger play 1"]);
 
   // A new build's log starts empty; what came before stays.
   await host.agent().call("host.rebuild_app", { appId: "edit" });
@@ -463,16 +530,27 @@ test("the Console gets the log of each App's builds from info up, and each new l
   host.log("edit", "info", "edit 2");
   await expect
     .poll(messages)
-    .toEqual([
-      "edit info fixture.logger edit 1",
-      "play warn fixture.logger play 1",
-      "edit info fixture.logger edit 2",
-    ]);
+    .toEqual(["play warn fixture.logger play 1", "edit info fixture.logger edit 2"]);
 
   host.breakGame(true);
   await expect(host.agent().call("host.rebuild_app", { appId: "edit" })).rejects.toThrow();
   await expect(host.agent().call("host.rebuild_app", { appId: "edit" })).rejects.toThrow();
   expect(messages().filter((m) => m.includes("host"))).toEqual(["edit error host broken build"]);
+});
+
+test("with Clear on Play off, Play starting keeps the Console's entries", async () => {
+  const host = await fakeHost();
+  const log = consoleLog();
+  log.clearOnPlay.set(false);
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message), log);
+  await sessions.open();
+  await expect.poll(() => sessions.session()).toBeDefined();
+  host.log("edit", "info", "edit 1");
+  await expect.poll(() => log.entries().length).toBe(1);
+  await sessions.play();
+  await expect.poll(() => sessions.session()?.client).toBeDefined();
+  host.log("play", "info", "play 1");
+  await expect.poll(() => log.entries().map((e) => e.message)).toEqual(["edit 1", "play 1"]);
 });
 
 test("the hidden Edit App stops rendering during Play, also on a rebuild then, and renders again on Stop", async () => {
@@ -507,12 +585,12 @@ test("an Edit App disposed and created again under its appId during Play is a ne
 /** An Animation Clip and its rig, served to Apps built by the Host. */
 function rigFixture() {
   const target = targetId("Hips");
-  const scene = "icicle.scene:rig.scene.json";
+  const scene = "icicle.scene:rig.iscene";
   const clip = "icicle.animationClip:pose.clip";
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
   const assets = new Map([
     [
-      "rig.scene.json",
+      "rig.iscene",
       bytes({
         format: "icicle.scene@1",
         components: { "icicle.Transform": 1, "icicle.AnimationTarget": 1 },
@@ -612,9 +690,9 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
 
   const previous = sessions.edit() as Session;
   await previous.inspect.select(entity);
-  await previous.preview?.target(entity, scene);
+  await previous.timeline?.target(entity, scene);
   await agent.call("animation.preview", { entity, clip, time: 0.5 });
-  expect(previous.preview?.time()).toBe(0.5);
+  expect(previous.timeline?.time()).toBe(0.5);
   delayNotifications = true;
   await agent.call("animation.preview", { entity, clip, time: 1 });
   delayNotifications = false;
@@ -626,13 +704,13 @@ test("a rebuilt Edit App keeps its own preview when the retired Session is clean
   const selected = current.inspect.selected();
   expect(selected?.sceneId).toBe("dancer");
   await loadClip();
-  await current.preview?.target(selected?.entity, scene);
+  await current.timeline?.target(selected?.entity, scene);
   await agent.call("animation.preview", { entity: "dancer", clip, time: 1.5 });
 
   for (const deliver of deliveries) deliver();
-  await previous.preview?.target(undefined);
-  expect(previous.preview?.time()).toBeUndefined();
-  expect(current.preview?.time()).toBe(1.5);
+  await previous.timeline?.target(undefined);
+  expect(previous.timeline?.time()).toBeUndefined();
+  expect(current.timeline?.time()).toBe(1.5);
   expect((await agent.call("animation.preview_state")).updates[0]?.preview?.time).toBe(1.5);
 });
 
@@ -642,6 +720,7 @@ test("adding a Window while the render side rebuilds after a GPU device loss wai
   await sessions.open();
   host.loseDevice(2);
 
-  await sessions.addWindow("viewport-2");
-  expect(host.windows).toEqual(["viewport-2"]);
+  await sessions.addWindow("edit", "viewport-2");
+  await sessions.addWindow("play", "viewport");
+  expect(host.windows).toEqual(["edit/viewport-2", "play/viewport"]);
 });

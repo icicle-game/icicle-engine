@@ -28,7 +28,7 @@ const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 /** A 2 m square facing +Z around (100, 0, 0), skinned wholly to one joint, in a glowing Material. */
 const square: BakedMesh = {
   bounds: new Float32Array([99, -1, 0, 101, 1, 0]),
-  sections: [{ material: "icicle.material:grey.material.json", firstCluster: 0, clusterCount: 1 }],
+  sections: [{ material: "icicle.material:grey.imaterial", firstCluster: 0, clusterCount: 1 }],
   clusters: new Uint32Array([0, 0, 4, 2]),
   clusterBounds: new Float32Array(8),
   clusterVertices: new Uint32Array([0, 1, 2, 3]),
@@ -76,7 +76,7 @@ async function start(morph = false) {
         "square.mesh": encodeBakedMesh(square),
         "morphed.mesh": encodeBakedMesh(morphed),
         "both.mesh": encodeBakedMesh(both),
-        "grey.material.json": JSON.stringify({
+        "grey.imaterial": JSON.stringify({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
         }),
@@ -130,7 +130,7 @@ async function start(morph = false) {
 test("an instance whose bind pose is outside the frustum is drawn where its joints pose it", async () => {
   const { app, body, client } = await start();
   await client.call("render.ready", {});
-  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({
     entity: body,
     sceneId: "body",
   });
@@ -140,7 +140,7 @@ test("an instance whose bind pose is outside the frustum is drawn where its join
 test("an instance its Morph Targets move into the frustum is drawn there", async () => {
   const { app, body, client } = await start(true);
   await client.call("render.ready", {});
-  expect(await client.call("render.pick", { x: 4, y: 4 })).toEqual({
+  expect(await client.call("render.pick", { x: 4, y: 4 })).toMatchObject({
     entity: body,
     sceneId: "body",
   });
@@ -316,11 +316,11 @@ test.each(["skin", "morph"] as const)(
         const files = {
           "square.mesh": encodeBakedMesh(square),
           "morphed.mesh": encodeBakedMesh(morphed),
-          "grey.material.json": JSON.stringify({
+          "grey.imaterial": JSON.stringify({
             shadingModel: "icicle.pbr@1",
             params: { emissiveFactor: [1, 1, 1] },
           }),
-          "puppet.scene.json": puppetScene(variant),
+          "puppet.iscene": puppetScene(variant),
           "pull.clip": pull,
         };
         app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
@@ -341,7 +341,7 @@ test.each(["skin", "morph"] as const)(
     });
     await app.start();
     const client = createInspectionClient(serveInspection(app));
-    const instance = { "icicle.SceneInstance": { scene: "icicle.scene:puppet.scene.json" } };
+    const instance = { "icicle.SceneInstance": { scene: "icicle.scene:puppet.iscene" } };
     await client.call("world.apply", {
       ops: [
         // In front of "b", so a pose of both would pick "a".

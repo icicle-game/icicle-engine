@@ -1,5 +1,5 @@
 /* Above the Editor's rule for every panel. */
-.icicle-editor .icicle-panel[data-panel="console"] {
+.dockview-theme-icicle .icicle-panel[data-panel="console"] {
   padding: 0;
   overflow: hidden;
 }
@@ -13,7 +13,8 @@
 }
 .icicle-console > div {
   display: grid;
-  grid-template-columns: var(--size-icon) auto 36px minmax(0, 96px) minmax(0, 1fr);
+  /* Data toggle, icon, time, App, source, message, repeats. */
+  grid-template-columns: var(--size-icon) var(--size-icon) auto 36px minmax(0, 96px) minmax(0, 1fr) auto;
   gap: var(--space-8);
   align-items: center;
   min-height: var(--size-control);
@@ -28,7 +29,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.icicle-console > div > :first-child {
+.icicle-console > div > :is(:first-child, :nth-child(2)) {
   display: grid;
   place-items: center;
 }
@@ -36,22 +37,55 @@
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
-.icicle-console > div > :nth-child(3) {
+.icicle-console > div > :nth-child(4) {
   color: var(--text-secondary);
   font: var(--weight-medium) var(--font-xs) / var(--line-xs) var(--font-ui);
   text-align: center;
 }
-.icicle-console > div > :nth-child(4) {
+.icicle-console > div > :nth-child(5) {
   color: var(--text-secondary);
 }
-.icicle-console [data-level="error"] > :is(:first-child, :last-child) {
+.icicle-console [data-level="error"] > :is(:nth-child(2), :nth-child(6)) {
   color: var(--error-fg);
 }
-.icicle-console [data-level="warn"] > :is(:first-child, :last-child) {
+.icicle-console [data-level="warn"] > :is(:nth-child(2), :nth-child(6)) {
   color: var(--warning-fg);
 }
-.icicle-console [data-level="debug"] > :last-child {
+.icicle-console [data-level="debug"] > :is(:nth-child(2), :nth-child(6)) {
   color: var(--text-muted);
+}
+.icicle-console-data-toggle {
+  display: grid;
+  place-items: center;
+  width: var(--size-icon);
+  height: var(--size-icon);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-muted);
+}
+.icicle-console-data-toggle:hover {
+  background: var(--control-bg-hover);
+  color: var(--text-primary);
+}
+.icicle-console-repeat {
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.icicle-console pre {
+  grid-column: 1 / -1;
+  margin: 0 0 var(--space-4);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .icicle-group-actions .icicle-select {
   field-sizing: content;
@@ -80,5 +114,19 @@
   color: var(--error-fg);
 }
 .icicle-console-counts [data-level="warn"] > svg {
+  color: var(--warning-fg);
+}
+.icicle-console-level {
+  gap: var(--space-4);
+  padding: 0 var(--space-6);
+  font-variant-numeric: tabular-nums;
+}
+.icicle-console-level[aria-pressed="false"] {
+  color: var(--text-muted);
+}
+.icicle-console-level[data-level="error"][aria-pressed="true"] > svg {
+  color: var(--error-fg);
+}
+.icicle-console-level[data-level="warn"][aria-pressed="true"] > svg {
   color: var(--warning-fg);
 }

@@ -44,9 +44,9 @@ test("1. icicle schema describes the showcase's Components and Scene without a G
 });
 
 test("2. a mistyped field in the Scene exits 2 with its path and a hint", async () => {
-  const scene = await readFile(join(root, project, "assets/scenes/main.scene.json"), "utf8");
-  const broken = join(dir, "main.scene.json");
-  await writeFile(broken, scene.replace('"speed": 0.8', '"sped": 0.8'));
+  const scene = await readFile(join(root, project, "assets/scenes/main.iscene"), "utf8");
+  const broken = join(dir, "main.iscene");
+  await writeFile(broken, scene.replace("speed = 0.8", "sped = 0.8"));
   const { code, out } = await icicle("run", project, "--scene", broken, "--frames", "0");
   expect(code).toBe(2);
   expect(out.errors).toEqual([
@@ -62,8 +62,8 @@ test("2. a mistyped field in the Scene exits 2 with its path and a hint", async 
 const run = (...flags: string[]) =>
   icicle(
     ...["run", project, "--seed", "7", "--frames", "120", "--shot", "1:start", "--shot", "120:end"],
-    ...["--golden", `${project}/__golden__`, "--script", `${project}/checks.run.json`],
-    ...["--save", ".icicle/out/end.scene.json", ...flags],
+    ...["--golden", `${project}/__golden__`, "--script", `${project}/checks.irun`],
+    ...["--save", ".icicle/out/end.iscene", ...flags],
   );
 let worldHash: string;
 
@@ -81,7 +81,7 @@ test("3. 120 frames on the Parallel Executor pass every check and match the Gold
     expect(shot).not.toHaveProperty("failedPipelines");
     expect(shot.golden.status).toMatch(/^(match|updated)$/);
   }
-  await expect(stat(join(root, ".icicle/out/end.scene.json"))).resolves.toBeTruthy();
+  await expect(stat(join(root, ".icicle/out/end.iscene"))).resolves.toBeTruthy();
 }, 60_000);
 
 test("4. the Single-Thread Executor and Task Pools of 1 and 4 reach the same World Hash", async () => {
@@ -99,7 +99,7 @@ test("4. the Single-Thread Executor and Task Pools of 1 and 4 reach the same Wor
 
 test("5. the saved end Scene loads back to the same World Hash", async () => {
   const { code, out } = await icicle(
-    ...["run", project, "--scene", ".icicle/out/end.scene.json", "--frames", "0"],
+    ...["run", project, "--scene", ".icicle/out/end.iscene", "--frames", "0"],
   );
   expect(code).toBe(0);
   expect(out.worldHash).toBe(worldHash);
@@ -108,7 +108,7 @@ test("5. the saved end Scene loads back to the same World Hash", async () => {
 test("9. world.apply switches the dancer's Player slot; its pose, shots and World Hash agree on 1 and 4 Task Pool threads", async () => {
   const dance = (threads: string) =>
     icicle(
-      ...["run", project, "--seed", "7", "--script", `${project}/dance.run.json`],
+      ...["run", project, "--seed", "7", "--script", `${project}/dance.irun`],
       ...["--shot", "30:dance-sway", "--shot", "45:dance-hop", "--golden", `${project}/__golden__`],
       ...["--executor", "parallel", "--threads", threads, "--hash-every", "15"],
     );

@@ -1,0 +1,47 @@
+format = "icicle.scene@1"
+
+[components]
+"game.Spin" = 1
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+"icicle.Sprite" = 1
+
+[resourceVersions]
+"icicle.FixedTime" = 1
+"icicle.Rng" = 1
+"icicle.SortingLayers" = 1
+"icicle.Time" = 1
+
+[resources]
+"icicle.SortingLayers" = [
+  { name = "default", axis = [0, 0, 1] },
+]
+
+[resources."icicle.FixedTime"]
+step = 0.016666668
+maxSteps = 4
+
+[resources."icicle.Rng"]
+
+[resources."icicle.Time"]
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.2d"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1000.0
+scaling = "fixedHeight"
+
+[[entities]]
+id = "disc"
+
+[entities.components."game.Spin"]
+speed = 0.8
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:sprites/disc.png"
+size = [2.0, 2.0]

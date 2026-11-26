@@ -4,9 +4,11 @@ import {
   defaultCamera,
   type EditorCamera,
   focus,
+  gridPlane,
   orbit,
   pan,
   presetCamera,
+  presets,
   viewOverride,
   zoom,
 } from "./editor-camera.ts";
@@ -147,4 +149,10 @@ test("focusing on a box looks at its center from where the whole box fits the vi
   const ortho = viewOverride(focus(cameraFromView(orthographicView), box));
   expectClose(ortho.transform.translation, [12, 2, 2]);
   expect(ortho.projection.height).toBeCloseTo(2 * Math.sqrt(3), 6);
+});
+
+test("the ground grid lies across the preset's view: xz in perspective and from the top, xy from the front, yz from the right, and xy on a 2D Render Path whatever the preset", () => {
+  const planes = (path: string) => presets.map((preset) => gridPlane(preset, path));
+  expect(planes("icicle.forwardPlus")).toEqual(["xz", "xz", "xy", "yz"]);
+  expect(planes("icicle.2d")).toEqual(["xy", "xy", "xy", "xy"]);
 });

@@ -1,5 +1,7 @@
 # Editor 的进程结构：一个页面、App 各在 Worker 里，页面由 Project 的 dev server 提供，App 的增删走 Host Method
 
+> 进程结构（dev server 所在的进程与启动方式）已被 ADR-0045 取代，其余部分仍然有效。
+
 Editor 是一个窗口、一个渲染进程里的一个页面。页面主线程上跑 Editor 界面和 Browser Host 的启动代码（Page Bridge），Edit Mode 的 App 和 Play Mode 的 App 各自在页面创建的 App Worker 里（各带自己的 Task Pool 和 OffscreenCanvas），视口就是页面里的 canvas。这个页面不打包进 Electron，而是由 Project 的 Vite dev server 提供：dev server 装着 `vite` 包的 icicle 插件，它同时负责编译 Game 模块、加 COOP/COEP 头（共享内存要求 cross-origin isolated）、做 Relay（`/__icicle/rpc[/<appId>]`、`GET /__icicle/apps`），并经同一条 HMR 通道替 Browser Host 写项目目录内的文件、通知 Game 代码变更。Electron 主进程只做窗口、菜单、原生对话框、Linux 上合并 `--enable-features`（开 Vulkan），以及页面崩溃后重载；它不持有 World，也不转发协议消息。dev server 跑在启动 Electron 的那个真正的 Node 进程里，不在 Electron 内嵌的 Node 里。
 
 Editor 界面对 App 的每个操作都经 `InspectionClient` 发给 Page Bridge，界面拿到的端口与外部 agent 经 Relay 连到的是同一个端点，只是传输是页面内的 `MessagePort` 而不是 HTTP。App 本身的创建、丢弃和重建不属于任何 App，所以不能是 Inspection Method；它们是 **Host Method**（`host.*`）：由 Host（这里是 Page Bridge）在同一个端点上提供，`host.apps` 列出 App、`host.create_app {appId, mode, scene, paused?}`、`host.dispose_app`、`host.rebuild_app`（存 Scene → 用新的 Game 模块建 App → 读 Scene，失败时保留旧 App）。Relay 不解析消息，`host.*` 和其他方法一样转给页面。于是"运行""停止""代码改了重建"这些 Editor 操作，外部 agent 也能用同样的调用完成。界面与主进程之间只剩 Shell 通道：原生对话框（返回的路径再交给 Host Method）和窗口标题，不承载任何引擎操作。

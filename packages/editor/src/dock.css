@@ -1,6 +1,5 @@
 /* dockview's theme variables, every one from a token. */
 .dockview-theme-icicle {
-  color-scheme: dark;
   --dv-group-view-background-color: var(--bg-panel);
   --dv-tabs-and-actions-container-background-color: var(--bg-header);
   --dv-tabs-and-actions-container-height: var(--size-tab);
@@ -148,6 +147,12 @@
 .icicle-group-actions:has(.icicle-header-spacer),
 .icicle-header-spacer {
   flex: 1;
+}
+/* A group too narrow for its tabs and actions cuts the actions short, never the tabs. */
+.dv-right-actions-container:has(.icicle-header-spacer),
+.icicle-group-actions:has(.icicle-header-spacer) {
+  min-width: 0;
+  overflow: hidden;
 }
 .icicle-drag-ghost {
   padding: var(--space-2) var(--space-8);

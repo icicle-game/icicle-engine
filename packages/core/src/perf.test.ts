@@ -2,10 +2,11 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { ComponentKind, component, f32 } from "./component.ts";
 import { InspectionMethodKind, InspectionPlugin, serveInspection } from "./inspection.ts";
-import { PerfCounterKind } from "./perf.ts";
+import { PerfCounterKind, StepNumber } from "./perf.ts";
 import { definePlugin, type Host } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { ResourceKind, resource } from "./resource.ts";
+import { saveScene } from "./scene.ts";
 import { FixedUpdate, mainSchedules, Update } from "./schedule.ts";
 import { res, resMut, system } from "./system.ts";
 
@@ -225,4 +226,124 @@ test("perf.profile reports iterations of a Schedule and leaves the World Hash in
   expect((await client.call("perf.profile")).spans).toEqual(
     expect.not.arrayContaining([expect.objectContaining({ schedule: FixedUpdate })]),
   );
+});
+
+const clock = (): Host => {
+  let ms = 0;
+  return { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1, now: () => ms++ };
+};
+
+async function profiled(options: { mode?: "edit"; host?: Host; profile?: boolean } = {}) {
+  const app = createApp({ plugins: [InspectionPlugin, game], host: clock(), ...options });
+  await app.start();
+  return { app, client: createInspectionClient(serveInspection(app)) };
+}
+
+test.each(["play", "edit"] as const)(
+  "perf.profiles numbers every Step of a %s App from 0 and gives the Step after the last as the cursor",
+  async (mode) => {
+    const { app, client } = await profiled(mode === "edit" ? { mode } : {});
+    for (let i = 0; i < 5; i++) app.step(1 / 60);
+    const { cursor, profiles } = await client.call("perf.profiles", {});
+    expect(cursor).toBe(5);
+    expect(profiles.map((p) => p.step)).toEqual([0, 1, 2, 3, 4]);
+    expect(profiles.map((p) => p.frame)).toEqual(
+      mode === "edit" ? [0, 0, 0, 0, 0] : [0, 1, 2, 3, 4],
+    );
+    expect(profiles[4]?.schedules).toEqual((await client.call("perf.profile")).schedules);
+    expect(profiles[4]?.wallMs).toBeGreaterThan(0);
+    expect(profiles[4]?.startMs).toBeGreaterThan(profiles[3]?.startMs ?? Infinity);
+  },
+);
+
+test("perf.profiles keeps the last 300 Steps and reads them a limited number at a time", async () => {
+  const { app, client } = await profiled();
+  for (let i = 0; i < 305; i++) app.step(1 / 60);
+  const all = await client.call("perf.profiles", { since: 0 });
+  expect(all.profiles).toHaveLength(300);
+  expect(all.profiles[0]?.step).toBe(5);
+  expect(all.cursor).toBe(305);
+  const some = await client.call("perf.profiles", { since: 10, limit: 3 });
+  expect(some.profiles.map((p) => p.step)).toEqual([10, 11, 12]);
+  expect(some.cursor).toBe(13);
+  const rest = await client.call("perf.profiles", { since: some.cursor });
+  expect(rest.profiles[0]?.step).toBe(13);
+  expect(rest.cursor).toBe(305);
+});
+
+test("perf.profiles gives spans only when asked, as perf.profile gave them", async () => {
+  const { app, client } = await profiled();
+  app.step(1 / 60);
+  const { spans } = await client.call("perf.profile");
+  expect(spans.length).toBeGreaterThan(0);
+  expect((await client.call("perf.profiles", {})).profiles[0]).not.toHaveProperty("spans");
+  expect((await client.call("perf.profiles", { spans: true })).profiles[0]?.spans).toEqual(spans);
+});
+
+test.each([
+  [
+    "no Host clock",
+    { host: { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1 } },
+  ],
+  ["profiling off", { profile: false }],
+] as const)(
+  "with %s perf.profiles keeps nothing but its cursor still moves",
+  async (_, options) => {
+    const { app, client } = await profiled(options);
+    app.step(1 / 60);
+    app.step(1 / 60);
+    expect(await client.call("perf.profiles", {})).toEqual({ cursor: 2, profiles: [] });
+  },
+);
+
+test("a Step that throws keeps no Step Profile, and the next Step takes the number after it", async () => {
+  let fail = false;
+  const faulty = system("game.faulty", {}, () => {
+    if (fail) throw new Error("boom");
+  });
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({ name: "game", build: (app) => void app.addSystems(Update, [faulty]) }),
+    ],
+    host: clock(),
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  app.step(1 / 60);
+  fail = true;
+  expect(() => app.step(1 / 60)).toThrow("boom");
+  fail = false;
+  app.step(1 / 60);
+  expect(await client.call("perf.profiles", {})).toMatchObject({
+    cursor: 3,
+    profiles: [{ step: 0 }, { step: 2 }],
+  });
+});
+
+test("a perf.profiles subscriber hears of exactly one new Step Profile after each Step", async () => {
+  const { app } = await profiled();
+  app.step(1 / 60);
+  const inbox: { params: { result: { profiles: { step: number }[] } } }[] = [];
+  const client = createInspectionClient(
+    serveInspection(app, { notify: (message) => inbox.push(JSON.parse(message)) }),
+  );
+  const { result } = await client.call("rpc.subscribe", { method: "perf.profiles" });
+  expect(result).toMatchObject({ cursor: 1, profiles: [{ step: 0 }] });
+  app.step(1 / 60);
+  app.step(1 / 60);
+  expect(inbox.map((n) => n.params.result.profiles.map((p) => p.step))).toEqual([[1], [2]]);
+});
+
+test("the Step number stays out of the World Hash and saved Scenes", async () => {
+  const { app, client } = await profiled();
+  app.step(1 / 60);
+  const before = await client.call("world.hash");
+  const scene = saveScene(app.world);
+  const number = app.world.resource(StepNumber);
+  expect(number).toEqual({ value: 0 });
+  if (number) number.value = 41;
+  expect(await client.call("world.hash")).toEqual(before);
+  expect(saveScene(app.world)).toEqual(scene);
+  expect(scene.uncovered).not.toContain(StepNumber.id);
 });

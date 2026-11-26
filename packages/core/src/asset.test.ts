@@ -9,14 +9,18 @@ import {
   type AssetStore,
   AssetsResource,
   asset,
+  assetPath,
+  bakedAssetSource,
   memoryAssetSource,
   NotFoundError,
 } from "./asset.ts";
 import { array, ComponentKind, component, jsonSchema } from "./component.ts";
+import { type Importer, ImporterKind } from "./importer.ts";
 import { definePlugin } from "./plugin.ts";
 import { ResourceKind, resource } from "./resource.ts";
 import { loadScene, SceneError, saveScene, worldHash } from "./scene.ts";
 import { First } from "./schedule.ts";
+import { schema } from "./schema.ts";
 import { readMessages, system } from "./system.ts";
 
 const text: AssetKind<string> = {
@@ -108,6 +112,14 @@ test.each([
   const { assets } = await appWith(memoryAssetSource("game.files", {}));
   expect(() => assets.load(ref)).toThrow(message);
 });
+
+test.each(['a"b.png', "a\nb.png", "a.png#x\u0000"])(
+  "Asset Path %j cannot hold a quote or a control character",
+  (path) => {
+    expect(() => assetPath(path)).toThrow(RangeError);
+    expect(() => assetPath(path)).toThrow("cannot contain");
+  },
+);
 
 test("an Asset Path is read from the source with the longest matching prefix, without the prefix and name", async () => {
   const game = definePlugin({
@@ -234,10 +246,10 @@ test("a reference of another Asset Kind fails the Scene at its field", async () 
 
 test("the JSON Schema of an asset field is a reference string of its kind", () => {
   expect(jsonSchema(Label).properties).toEqual({
-    text: { type: ["string", "null"], pattern: "^game\\.text:", default: null },
+    text: { type: ["string", "null"], pattern: "^(game\\.text:|$)", default: null },
     more: {
       type: "array",
-      items: { type: ["string", "null"], pattern: "^game\\.text:" },
+      items: { type: ["string", "null"], pattern: "^(game\\.text:|$)" },
       minItems: 2,
       maxItems: 2,
       default: [null, null],
@@ -327,6 +339,66 @@ test("a failed load reports why, at the start of a Step", async () => {
     error: 'No file "missing.txt".',
   });
   expect(events).toEqual(["failed 1"]);
+});
+
+test("a file whose extension another Asset Kind claims fails to load, naming both kinds", async () => {
+  const scene: AssetKind<string> = { ...text, id: "game.scene", extensions: [".gscene"] };
+  const files = memoryAssetSource("game.files", { "a.gscene": "s", "dir/b.gscene": "t" });
+  const { app, assets } = await appWith(files, scene);
+  const wrong = assets.load("game.text:a.gscene");
+  const right = assets.load("game.scene:dir/b.gscene");
+  await assets.settled();
+  app.step(0);
+  expect(assets.info(wrong)).toMatchObject({
+    state: "failed",
+    error: '"a.gscene" is an Asset of kind "game.scene", not "game.text".',
+  });
+  expect(assets.get(right)).toBe("t");
+});
+
+test("a baked Asset Source serves each Asset by its Asset Manifest, and no Importer runs", async () => {
+  let imports = 0;
+  const pair: Importer = {
+    id: "game.pair",
+    version: 1,
+    extensions: [".pair"],
+    produces: ["game.text"],
+    settings: schema.raw({}),
+    defaults: {},
+    async import() {
+      imports++;
+      return {};
+    },
+  };
+  const manifest = {
+    format: "icicle.assetManifest@1",
+    assets: { "a.pair#left": "1.bin", "a.pair#right": "2.bin", "notes.txt": "3.bin" },
+  };
+  const baked = memoryAssetSource("game.baked", {
+    "manifest.json": JSON.stringify(manifest),
+    "1.bin": "L",
+    "2.bin": "R",
+    "3.bin": "N",
+  });
+  const source = bakedAssetSource("game.release", baked.read);
+  const game = definePlugin({
+    name: "game",
+    build: (app) =>
+      void app.add(AssetSourceKind, source).add(AssetKindKind, text).add(ImporterKind, pair),
+  });
+  const app = createApp({ plugins: [game] });
+  await app.start();
+  const refs = ["a.pair#left", "a.pair#right", "notes.txt", "a.pair#gone"];
+  const handles = refs.map((p) => app.assets.load(`game.text:${p}`));
+  await app.assets.settled();
+  app.step(0);
+  expect(handles.slice(0, 3).map((h) => app.assets.get(h))).toEqual(["L", "R", "N"]);
+  expect(app.assets.info(handles[3] as number)).toMatchObject({
+    state: "failed",
+    error: 'No Baked Data for "a.pair#gone".',
+  });
+  expect(imports).toBe(0);
+  expect(await source.list?.()).toEqual(["notes.txt"]);
 });
 
 test("what a decode warns about shows in the Asset's info, once per load", async () => {

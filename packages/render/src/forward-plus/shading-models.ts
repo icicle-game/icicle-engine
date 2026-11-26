@@ -1,4 +1,4 @@
-import { enumOf, f32, u32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
+import { color, enumOf, f32, u32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
 import { param, texture } from "../materials/material-schema.ts";
 import { defineShadingModel, type ShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
@@ -349,7 +349,7 @@ export const pbrShadingModel: ShadingModel = defineShadingModel({
   migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::pbr" },
   schema: {
-    baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorFactor: param(color(vec4f), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
     baseColorTextureTexCoord: texCoord,
     metallicFactor: param(f32, { default: 1, ...unit }),
@@ -362,7 +362,7 @@ export const pbrShadingModel: ShadingModel = defineShadingModel({
     occlusionTexture: texture,
     occlusionTextureTexCoord: texCoord,
     occlusionStrength: param(f32, { default: 1, ...unit }),
-    emissiveFactor: param(vec3f, { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
+    emissiveFactor: param(color(vec3f), { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
     emissiveTexture: texture,
     emissiveTextureTexCoord: texCoord,
     ...uvTransform,
@@ -377,7 +377,7 @@ export const unlitShadingModel: ShadingModel = defineShadingModel({
   migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::unlit" },
   schema: {
-    baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorFactor: param(color(vec4f), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
     baseColorTextureTexCoord: texCoord,
     ...uvTransform,
@@ -386,7 +386,7 @@ export const unlitShadingModel: ShadingModel = defineShadingModel({
 });
 
 const later = { evaluated: false } as const;
-const color = { min: 0, max: 1, doc: "Linear RGB." };
+const rgb = { min: 0, max: 1, doc: "Linear RGB." };
 
 /**
  * Toon shading as a superset of VRM MToon 1.0: MToon's params by MToon's names and defaults,
@@ -398,16 +398,16 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
   migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::toon" },
   schema: {
-    baseColorFactor: param(vec4f, { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorFactor: param(color(vec4f), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
     baseColorTextureTexCoord: texCoord,
     normalTexture: param(texture, later),
     normalTextureTexCoord: param(u32, { default: 0, min: 0, max: 1, ...later }),
     normalTextureScale: param(f32, { default: 1, ...later }),
-    emissiveFactor: param(vec3f, { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
+    emissiveFactor: param(color(vec3f), { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
     emissiveTexture: texture,
     emissiveTextureTexCoord: texCoord,
-    shadeColorFactor: param(vec3f, { default: [0, 0, 0], ...color }),
+    shadeColorFactor: param(color(vec3f), { default: [0, 0, 0], ...rgb }),
     shadeMultiplyTexture: texture,
     shadeMultiplyTextureTexCoord: texCoord,
     shadingShiftFactor: param(f32, { default: 0 }),
@@ -425,9 +425,9 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
       doc: "How far cast shadow pulls the surface to its shade color.",
     }),
     giEqualizationFactor: param(f32, { default: 0.9, ...unit }),
-    matcapFactor: param(vec3f, { default: [1, 1, 1], ...color, ...later }),
+    matcapFactor: param(color(vec3f), { default: [1, 1, 1], ...rgb, ...later }),
     matcapTexture: param(texture, later),
-    parametricRimColorFactor: param(vec3f, { default: [0, 0, 0], ...color, ...later }),
+    parametricRimColorFactor: param(color(vec3f), { default: [0, 0, 0], ...rgb, ...later }),
     parametricRimFresnelPowerFactor: param(f32, { default: 5, min: 0, ...later }),
     parametricRimLiftFactor: param(f32, { default: 0, ...later }),
     rimMultiplyTexture: param(texture, later),
@@ -438,7 +438,7 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
     }),
     outlineWidthFactor: param(f32, { default: 0, min: 0 }),
     outlineWidthMultiplyTexture: param(texture, later),
-    outlineColorFactor: param(vec3f, { default: [0, 0, 0], ...color }),
+    outlineColorFactor: param(color(vec3f), { default: [0, 0, 0], ...rgb }),
     outlineLightingMixFactor: param(f32, { default: 1, ...unit }),
     uvAnimationMaskTexture: param(texture, later),
     uvAnimationScrollXSpeedFactor: param(f32, { default: 0, ...later }),

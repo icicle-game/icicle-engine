@@ -1,5 +1,6 @@
 import {
   array,
+  bounds,
   type Component,
   ComponentKind,
   type ComponentValue,
@@ -30,6 +31,7 @@ import {
   res,
   resource,
   SystemSetKind,
+  slider,
   system,
   Transform,
   TransformPlugin,
@@ -72,7 +74,7 @@ const allLayers = 2 ** 32 - 1;
 type RigidBodyFields = {
   /** static never moves; dynamic is moved by the simulation; kinematic is moved by gameplay. */
   readonly kind: Field<"static" | "dynamic" | "kinematic">;
-  /** Kilograms; zero or less computes it from the Colliders' density. */
+  /** Kilograms; zero computes it from the Colliders' density. */
   readonly mass: Num;
   readonly linearDamping: Num;
   readonly angularDamping: Num;
@@ -82,9 +84,9 @@ type RigidBodyFields = {
 };
 const rigidBodyFields = (): RigidBodyFields => ({
   kind: enumOf("static", "dynamic", "kinematic"),
-  mass: f32,
-  linearDamping: zeroReadsAs(f32, 0.05),
-  angularDamping: zeroReadsAs(f32, 0.05),
+  mass: bounds(f32, { min: 0 }),
+  linearDamping: bounds(zeroReadsAs(f32, 0.05), { min: 0 }),
+  angularDamping: bounds(zeroReadsAs(f32, 0.05), { min: 0 }),
   gravityScale: zeroReadsAs(f32, 1),
   flags: zeroReadsAs(u32, RigidBodyFlags.canSleep),
 });
@@ -102,9 +104,9 @@ type SurfaceFields = {
   readonly flags: Num;
 };
 const surfaceFields = (): SurfaceFields => ({
-  friction: zeroReadsAs(f32, 0.2),
-  restitution: f32,
-  density: zeroReadsAs(f32, 1000),
+  friction: slider(bounds(zeroReadsAs(f32, 0.2), { min: 0 }), { min: 0, max: 1 }),
+  restitution: slider(bounds(f32, { min: 0, max: 1 }), { min: 0, max: 1 }),
+  density: bounds(zeroReadsAs(f32, 1000), { min: 0 }),
   layers: zeroReadsAs(u32, 1),
   mask: zeroReadsAs(u32, allLayers),
   flags: u32,
@@ -156,9 +158,9 @@ export const Collider: Component<
   1,
   {
     shape: enumOf("box", "sphere", "capsule", "cylinder"),
-    halfExtents: zeroReadsAs(vec3f, [0.5, 0.5, 0.5]),
-    radius: zeroReadsAs(f32, 0.5),
-    halfHeight: zeroReadsAs(f32, 0.5),
+    halfExtents: bounds(zeroReadsAs(vec3f, [0.5, 0.5, 0.5]), { min: 0 }),
+    radius: bounds(zeroReadsAs(f32, 0.5), { min: 0 }),
+    halfHeight: bounds(zeroReadsAs(f32, 0.5), { min: 0 }),
     ...surfaceFields(),
   },
   { track: true },
@@ -207,9 +209,9 @@ export const Collider2D: Component<
   1,
   {
     shape: enumOf("circle", "box", "capsule", "polygon"),
-    halfExtents: zeroReadsAs(vec2f, [0.5, 0.5]),
-    radius: zeroReadsAs(f32, 0.5),
-    halfHeight: zeroReadsAs(f32, 0.5),
+    halfExtents: bounds(zeroReadsAs(vec2f, [0.5, 0.5]), { min: 0 }),
+    radius: bounds(zeroReadsAs(f32, 0.5), { min: 0 }),
+    halfHeight: bounds(zeroReadsAs(f32, 0.5), { min: 0 }),
     vertices: array(vec2f, 8),
     vertexCount: u32,
     ...surfaceFields(),

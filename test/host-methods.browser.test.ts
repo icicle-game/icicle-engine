@@ -14,8 +14,11 @@ afterAll(async () => {
   await commands.closeRelayPage("relay-project");
   await commands.relayWriteFile("relay-project", ".icicle", null);
   await commands.relayWriteFile("relay-project", "assets/notes", null);
+  await commands.relayWriteFile("relay-project", "assets/watched.png", null);
 });
 
+// Rebuilds and loads that take 4–8 s beside the other browser test files take over 10 s on a
+// loaded machine, hence the 30 s waits.
 let id = 0;
 /** Calls `method` at `/__icicle/rpc/<appId>`, or at `/__icicle/rpc` without one; resolves to its result. */
 // biome-ignore lint/suspicious/noExplicitAny: each test knows the result it asked for.
@@ -53,7 +56,7 @@ test("an agent creates a Play App, steps it and disposes it, and the Edit App's 
     await call(undefined, "host.create_app", {
       appId: "play",
       mode: "play",
-      scene: "assets/scenes/main.scene.json",
+      scene: "assets/scenes/main.iscene",
       paused: true,
     }),
   ).toMatchObject({ appId: "play", mode: "play", generation: 0, status: "paused" });
@@ -65,7 +68,7 @@ test("an agent creates a Play App, steps it and disposes it, and the Edit App's 
 });
 
 test("the Play flow: scene.save to a Project path, then host.create_app on that file", async () => {
-  const path = ".icicle/editor/play.scene.json";
+  const path = ".icicle/editor/play.iscene";
   await call("edit", "world.spawn_entity", { sceneId: "added", components: {} });
   expect(await call("edit", "scene.save", { path })).toEqual({ path, uncovered: [] });
   await call(undefined, "host.create_app", {
@@ -79,7 +82,7 @@ test("the Play flow: scene.save to a Project path, then host.create_app on that 
 });
 
 test("an App the Host creates reads and writes assets under the Project's asset root", async () => {
-  expect(await call("edit", "asset.list")).toEqual({ paths: ["scenes/main.scene.json"] });
+  expect(await call("edit", "asset.list")).toEqual({ paths: ["scenes/main.iscene"] });
   await call("edit", "asset.write", { path: "notes/a.json", json: { n: 1 } });
   expect(await call("edit", "asset.list", { prefix: "notes/" })).toEqual({
     paths: ["notes/a.json"],
@@ -88,12 +91,42 @@ test("an App the Host creates reads and writes assets under the Project's asset 
   expect(await written.json()).toEqual({ n: 1 });
 });
 
+test("asset.move in an App the Host creates moves a file on disk through the dev server", async () => {
+  await call("edit", "asset.write", { path: "notes/b.json", json: { n: 2 } });
+  expect(
+    await call("edit", "asset.move", { from: "notes/b.json", to: "notes/moved/c.json" }),
+  ).toEqual({
+    moved: [{ from: "notes/b.json", to: "notes/moved/c.json" }],
+    rewritten: [],
+    project: false,
+    mentions: [],
+  });
+  expect((await call("edit", "asset.list", { prefix: "notes/" })).paths).toEqual([
+    "notes/a.json",
+    "notes/moved/c.json",
+  ]);
+  expect(await (await fetch(`${base}/assets/notes/moved/c.json`)).json()).toEqual({ n: 2 });
+});
+
+test("asset.delete in an App the Host creates deletes a file on disk through the dev server", async () => {
+  await call("edit", "asset.write", { path: "notes/d.json", json: { n: 3 } });
+  expect(await call("edit", "asset.delete", { path: "notes/d.json" })).toEqual({
+    deleted: ["notes/d.json"],
+    broken: [],
+    mentions: [],
+    reloaded: [],
+  });
+  expect((await call("edit", "asset.list", { prefix: "notes/" })).paths).not.toContain(
+    "notes/d.json",
+  );
+});
+
 test("a change to the Game's code rebuilds the Edit App: generation +1, new code, same World Hash", async () => {
   const before = await hash();
   const { generation } = await edit();
   await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 2;\n");
   await expect
-    .poll(async () => (await edit()).generation, { timeout: 10_000 })
+    .poll(async () => (await edit()).generation, { timeout: 30_000 })
     .toBe(generation + 1);
   expect(await call("edit", "fixture.version")).toBe(2);
   expect(await hash()).toBe(before);
@@ -107,7 +140,7 @@ test("when the changed Game throws, the old App keeps running and lastError says
     'export const version = 0;\nthrow new Error("broken build");\n',
   );
   await expect
-    .poll(async () => (await edit()).lastError, { timeout: 10_000 })
+    .poll(async () => (await edit()).lastError, { timeout: 30_000 })
     .toMatch(/broken build/);
   // Where it was thrown: the Game's own file is fine, the module it imports is not.
   expect((await edit()).lastError).toMatch(/version\.ts[^:\s]*:2:\d+/);
@@ -116,7 +149,7 @@ test("when the changed Game throws, the old App keeps running and lastError says
 
   await commands.relayWriteFile("relay-project", "src/version.ts", "export const version = 3;\n");
   await expect
-    .poll(async () => (await edit()).generation, { timeout: 10_000 })
+    .poll(async () => (await edit()).generation, { timeout: 30_000 })
     .toBe(generation + 1);
   expect(await edit()).not.toHaveProperty("lastError");
   expect(await call("edit", "fixture.version")).toBe(3);
@@ -138,4 +171,33 @@ test("host.rebuild_app on an Edit App holding a Camera carries the Camera over w
   expect(await call("edit", "world.get_components", { entity: "camera" })).toMatchObject({
     components: { "icicle.Camera": camera, "icicle.Projection": { kind: "orthographic" } },
   });
+});
+
+/** A PNG of `size` × `size` pixels, base64. */
+async function png(size: number): Promise<string> {
+  const canvas = new OffscreenCanvas(size, size);
+  (canvas.getContext("2d") as OffscreenCanvasRenderingContext2D).fillRect(0, 0, size, size);
+  const blob = await canvas.convertToBlob({ type: "image/png" });
+  return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+}
+
+test("a PNG rewritten outside the page reloads the texture an App loaded from it", async () => {
+  const ref = "icicle.texture:watched.png";
+  await commands.relayWriteFile("relay-project", "assets/watched.png", await png(1), "base64");
+  // Once the App has heard of the new file, a load reads it and no later report reloads it.
+  await expect
+    .poll(async () => (await call("edit", "asset.file_changes")).paths, { timeout: 30_000 })
+    .toContain("watched.png");
+  await call("edit", "asset.load", { ref });
+  await expect
+    .poll(async () => (await call("edit", "asset.info", { ref })).state, { timeout: 30_000 })
+    .toBe("ready");
+  const { cursor } = await call("edit", "asset.changes");
+
+  await commands.relayWriteFile("relay-project", "assets/watched.png", await png(2), "base64");
+  await expect
+    .poll(async () => (await call("edit", "asset.changes", { since: cursor })).events, {
+      timeout: 30_000,
+    })
+    .toEqual([expect.objectContaining({ ref, event: "reloaded" })]);
 });

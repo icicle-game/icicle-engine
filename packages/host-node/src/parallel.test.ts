@@ -11,6 +11,7 @@ import {
   createInspectionClient,
   type Entity,
   type ExecutorFactory,
+  GlobalTransform,
   type Host,
   importPlugin,
   PostUpdate,
@@ -82,6 +83,23 @@ test("a Task Pool Worker whose rebuild registers something else fails start", as
   await expect(app.start()).rejects.toThrow(
     /^A Task Pool Worker could not start: The Registry hash here is [0-9a-f]{16} but [0-9a-f]{16} on the App Thread; every Plugin's build must register the same things on every thread\.$/,
   );
+  await app.dispose();
+});
+
+test("a Task Pool Worker whose Plugin's module throws fails start, its stack naming where the module threw", async () => {
+  const root = await importPlugin({
+    module: new URL("./fixtures/main-thread-only.ts", import.meta.url).href,
+    export: "MainThreadOnlyPlugin",
+  });
+  const app = createApp({ plugins: [root], host: nodeHost(), workers: 1 });
+  const failed = await app.start().then(
+    () => undefined,
+    (e: Error) => e,
+  );
+  expect(failed?.message).toBe(
+    "A Task Pool Worker could not start: This module loads on the main thread only.",
+  );
+  expect(failed?.stack).toMatch(/main-thread-only\.ts:4:\d+/);
   await app.dispose();
 });
 
@@ -226,6 +244,59 @@ test("400 Players driving 1200 targets, a clip reloaded on the way, reach the sa
   expect(three.pinned?.filter((id) => id.startsWith("icicle.animation."))).toEqual([]);
   const apply = three.threads["icicle.animation.apply.icicle.Transform"] ?? new Set();
   expect([apply.size > 1, apply.has("app")]).toEqual([true, false]);
+});
+
+/**
+ * The dancers' World Hash after each of 10 Steps, with 3 Redraws after the fifth when `redraws`;
+ * then where a hips target is placed after it moved and the App redrew.
+ */
+async function redrawnDancers(options: Omit<AppOptions, "plugins">, redraws: boolean) {
+  const dancers = {
+    module: new URL("./fixtures/dancers.ts", import.meta.url).href,
+    export: "DancersPlugin",
+  };
+  const app = createApp({ plugins: [await importPlugin(dancers)], ...options });
+  await app.start();
+  try {
+    app.step(1 / 60);
+    await app.assets.settled();
+    const hashes: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      if (i === 5 && redraws) for (let k = 0; k < 3; k++) app.redraw();
+      app.step(1 / 60);
+      hashes.push(worldHash(app.world).hash);
+    }
+    let hips: Entity | undefined;
+    app.world.query(query([read(AnimationTarget)], { with: [Transform] })).forEach((_, e) => {
+      hips ??= e;
+    });
+    app.world.insert(hips as Entity, Transform, { translation: [4, 5, 6] });
+    app.redraw();
+    const matrix = app.world.get(hips as Entity, GlobalTransform)?.matrix ?? [];
+    return {
+      executor: app.registryReport().executor.kind,
+      hashes,
+      placed: [matrix[3], matrix[7], matrix[11]],
+    };
+  } finally {
+    await app.dispose();
+  }
+}
+
+test("Redraws between Steps leave the dancers' World Hash after every later Step unchanged, and place moved Transforms, on 1 thread and on a Task Pool of 3 Workers", {
+  timeout: 60_000,
+}, async () => {
+  const single = await redrawnDancers({ executor: "single" }, false);
+  const runs = [
+    await redrawnDancers({ executor: "single" }, true),
+    await redrawnDancers({ host: nodeHost(), executor: "parallel", workers: 3 }, false),
+    await redrawnDancers({ host: nodeHost(), executor: "parallel", workers: 3 }, true),
+  ];
+  // The clips keep moving the targets, so the Steps themselves change the World.
+  expect(new Set(single.hashes).size).toBe(10);
+  expect(runs.map((r) => r.executor)).toEqual(["single", "parallel", "parallel"]);
+  expect(runs.map((r) => r.hashes)).toEqual([single.hashes, single.hashes, single.hashes]);
+  expect([single, ...runs].map((r) => r.placed)).toEqual(Array(4).fill([4, 5, 6]));
 });
 
 /** Runs the springs for 90 Steps, moving every model on Step 60. */

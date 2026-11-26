@@ -1,0 +1,54 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 30
+call = "world.get_components"
+
+[steps.params]
+entity = "dancer/Rig/Hips/Spine"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+rotation = [0, 0, { "$approx" = [0.21644, 0.001] }, { "$approx" = [0.9763, 0.001] }]
+
+[[steps]]
+frame = 30
+call = "world.get_components"
+
+[steps.params]
+entity = "dancer/Rig/Body"
+components = ["icicle.MorphWeights"]
+
+[steps.expect.components."icicle.MorphWeights"]
+weights = [{ "$approx" = [1, 0.001] }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+[[steps]]
+frame = 30
+call = "world.apply"
+
+[steps.params]
+ops = [
+  { op = "mutate", entity = "dancer", components = { "icicle.AnimationPlayer" = { clip = { 1 = "icicle.animationClip:models/dancer.glb#animation/Hop" }, time = { 1 = 0 }, weight = { 0 = 0, 1 = 1 } } } },
+]
+
+[[steps]]
+frame = 45
+call = "world.get_components"
+
+[steps.params]
+entity = "dancer/Rig/Hips"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+translation = [0, { "$approx" = [0.85, 0.001] }, 0]
+
+[[steps]]
+frame = 45
+call = "world.get_components"
+
+[steps.params]
+entity = "dancer/Rig/Hips/Spine"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+rotation = [0, 0, 0, 1]

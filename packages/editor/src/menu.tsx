@@ -7,7 +7,7 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { type CommandId, type EditorCommands, type MenuItemId, menus } from "./editor-commands.ts";
 import { m } from "./i18n/i18n.ts";
-import { ariaChord, chordsOf, formatChord } from "./keymap.ts";
+import { ariaChord, formatChord } from "./keymap.ts";
 import { Check } from "./theme/icons.ts";
 
 /** The commands, and whether chords show as on macOS. */
@@ -19,6 +19,8 @@ export interface CommandUi {
 /** An item of a context menu that runs something other than a command. */
 export interface MenuAction {
   readonly label: string;
+  /** True by default. A disabled action shows greyed out and does not run. */
+  readonly enabled?: boolean;
   readonly run: () => void;
 }
 
@@ -40,7 +42,7 @@ function shownItems(ui: CommandUi, items: readonly Item[]): Item[] {
 
 /** The command's first chord on the platform, as shown and as `aria-keyshortcuts` writes it. */
 function shortcut(ui: CommandUi, id: CommandId): { shown: string; aria: string } | undefined {
-  const chord = chordsOf(ui.commands.get(id), ui.mac)[0];
+  const chord = ui.commands.chords(id)[0];
   return chord === undefined
     ? undefined
     : { shown: formatChord(chord, ui.mac, m()), aria: ariaChord(chord, ui.mac) };
@@ -70,7 +72,7 @@ function MenuItem(props: {
       tabindex={-1}
       data-command={props.id}
       aria-label={command().title(m())}
-      title={command().hint?.(m())}
+      title={(enabled() ? undefined : command().disabledReason?.(m())) ?? command().hint?.(m())}
       aria-checked={checked() === undefined ? undefined : checked() ? "true" : "false"}
       aria-disabled={enabled() ? undefined : "true"}
       aria-keyshortcuts={keys()?.aria}
@@ -98,6 +100,7 @@ function ActionItem(props: { action: MenuAction; onRun: (item: Item) => void }):
       role="menuitem"
       class="icicle-menu-item"
       tabindex={-1}
+      aria-disabled={props.action.enabled === false ? "true" : undefined}
       onClick={() => props.onRun(props.action)}
     >
       <span class="icicle-menu-check" />
@@ -124,7 +127,11 @@ function MenuList(props: {
   let menu!: HTMLDivElement;
   const entries = () => [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
   const run = (item: Item) => {
-    if (typeof item !== "string" || (props.ui.commands.get(item as CommandId).enabled?.() ?? true))
+    if (
+      typeof item === "string"
+        ? (props.ui.commands.get(item as CommandId).enabled?.() ?? true)
+        : item.enabled !== false
+    )
       props.onRun(item);
   };
   onSettled(() => {

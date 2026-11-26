@@ -90,6 +90,18 @@ export interface InspectionMethods {
     };
   };
   "perf.profile": { params: Record<never, never>; result: StepProfile };
+  "perf.profiles": {
+    params: {
+      /** The `cursor` of the previous read; the oldest kept by default. */
+      since?: number | undefined;
+      /** 300 by default. */
+      limit?: number | undefined;
+      /** Also give each Step's spans; false by default. */
+      spans?: boolean | undefined;
+    };
+    /** Kept Step Profiles from `since` on, oldest first; `cursor` is the Step number after the last one given. */
+    result: { cursor: number; profiles: StepProfileEntry[] };
+  };
   "world.hash": {
     /** `detail` adds each Entity and Resource, so two Worlds can be compared item by item. */
     params: { detail?: boolean | undefined };
@@ -136,6 +148,7 @@ export interface InspectionMethods {
   "world.remove_components": { params: OpParams<"remove">; result: AppliedOne };
   "world.mutate_components": { params: OpParams<"mutate">; result: AppliedOne };
   "world.despawn_entity": { params: OpParams<"despawn">; result: AppliedOne };
+  "world.reparent_entity": { params: OpParams<"reparent">; result: AppliedOne };
   /** The copy of the Entity, which heads a copy of its subtree. */
   "world.duplicate": { params: { entity: EntityRef }; result: AppliedOne };
   "world.insert_resources": {
@@ -146,6 +159,11 @@ export interface InspectionMethods {
     /** Systems read them in the next Step. */
     params: { message: string; values: readonly JsonObject[] };
     result: null;
+  };
+  "world.hierarchy": {
+    params: Record<never, never>;
+    /** Every live Entity in Hierarchy order: each root in root order, then its subtree depth first, children in sibling order. */
+    result: { order: number[] };
   };
   "world.changes": {
     /** Without `since`, returns no changes, only the cursor to read from next. */
@@ -171,6 +189,43 @@ export interface InspectionMethods {
   "animation.preview_state": {
     params: { entity?: EntityRef | undefined; since?: string | undefined };
     result: { cursor: string; updates: PosePreviewState[] };
+  };
+  "animation.clip_keys": {
+    /** A ready Animation Clip. */
+    params: { clip: string };
+    result: {
+      /** The clip's canonical reference. */
+      clip: string;
+      /** Seconds. */
+      duration: number;
+      /** By Target Id, ascending. */
+      targets: readonly {
+        target: number;
+        /** The Animation Target's name path in the imported scene, when the clip records it. */
+        targetPath?: string | undefined;
+        /** The Property Paths its Channels drive, sorted. */
+        paths: readonly string[];
+        /** Every key time of its Channels, ascending, without repeats, in seconds. */
+        times: readonly number[];
+      }[];
+    };
+  };
+  "vrm.preview_expressions": {
+    /**
+     * In Edit Mode, a VRM root that is a ready Scene Instance, and the whole Expression layer of
+     * its pose preview: Expressions left out weigh 0; an empty list ends the layer.
+     */
+    params: { entity: EntityRef; weights: readonly { name: string; weight: number }[] };
+    result: ExpressionState;
+  };
+  /**
+   * A VRM root's Expressions. Without `since`, or with a cursor of another state, `updates` holds
+   * the current one; otherwise it is empty. Null when the Entity is gone, not a VRM root, or its
+   * VRM is not ready.
+   */
+  "vrm.expression_state": {
+    params: { entity: EntityRef; since?: string | undefined };
+    result: { cursor: string; updates: (ExpressionState | null)[] };
   };
   "registry.schema": {
     params: Record<never, never>;
@@ -198,6 +253,38 @@ export interface InspectionMethods {
     params: { scene?: Scene | undefined; path?: string | undefined; mode: "replace" | "additive" };
     /** The spawned Entities in file order. */
     result: { entities: number[] };
+  };
+  /**
+   * Writes the Entity's Components as a Component Snippet: Scene-encoded text. Without
+   * `components`, every Component a Scene saves except icicle.SceneId and icicle.ChildOf.
+   */
+  "scene.copy_components": {
+    params: { entity: EntityRef; components?: readonly string[] | undefined };
+    result: {
+      text: string;
+      /** The Component ids in the snippet, sorted. */
+      components: readonly string[];
+      /** Paths in the snippet of Entity fields left without a target, as theirs has no Scene Id. */
+      unresolved: readonly string[];
+    };
+  };
+  /**
+   * Inserts a Component Snippet's Components, or only `components` of them, into every Entity
+   * in one all-or-nothing write: each replaces the whole value, so fields it leaves out go back
+   * to their default.
+   */
+  "scene.paste_components": {
+    params: {
+      entities: readonly EntityRef[];
+      text: string;
+      components?: readonly string[] | undefined;
+    };
+    result: {
+      inverse: readonly WorldOp[];
+      cursor: string;
+      /** Paths in the snippet of Entity fields left without a target, as no Entity here has their Scene Id. */
+      unresolved: readonly string[];
+    };
   };
   "asset.list": {
     /** Lists every file by default. */
@@ -227,6 +314,10 @@ export interface InspectionMethods {
       subAssets?: string[] | undefined;
       /** What the import lost or approximated. */
       warnings?: string[] | undefined;
+      /** Whether its data came from the Import Cache instead of an import. */
+      cached?: true | undefined;
+      /** Whether its data is from asset.preview, not from its file. */
+      previewed?: true | undefined;
       /** What its Asset Kind shows of a ready Asset's data, such as an Animation Clip's duration and Channels. */
       details?: JsonValue | undefined;
     };
@@ -235,14 +326,30 @@ export interface InspectionMethods {
     /** From the start by default. */
     params: { since?: number | undefined };
     result: {
-      /** Each load or release that took effect, in order: `generation` is the request's. */
+      /**
+       * Each load or release that took effect, in order: `generation` is the request's. A rename by
+       * asset.move gives the new `ref` and the old one as `from`.
+       */
       events: {
         ref: string;
         handle: number;
         generation: number;
-        event: "loaded" | "failed" | "reloaded" | "released";
+        event: "loaded" | "failed" | "reloaded" | "released" | "renamed";
         error?: string | undefined;
+        from?: string | undefined;
       }[];
+      cursor: number;
+    };
+  };
+  "asset.file_changes": {
+    /** From the start by default. */
+    params: { since?: number | undefined };
+    result: {
+      /**
+       * The Asset Paths of the files added, changed or removed, in order, as the Asset Sources told
+       * of them or the App wrote them; only the newest 1000 to 2000 are kept.
+       */
+      paths: string[];
       cursor: number;
     };
   };
@@ -252,9 +359,11 @@ export interface InspectionMethods {
     /** No `importer` and no import when no Importer claims the file. */
     result: {
       path: string;
+      /** The Asset Kind that claims it, whose Asset the file itself is. */
+      kind?: string | undefined;
       /** The `id@version` of the Importer that claims it. */
       importer?: string | undefined;
-      /** Its Import Settings: the Importer's defaults overlaid with `<file>.import.json`, even ones the Importer rejects. */
+      /** Its Import Settings: the Importer's defaults overlaid with `<file>.iimport`, even ones the Importer rejects. */
       settings?: JsonValue | undefined;
       /** Why the import failed. */
       error?: string | undefined;
@@ -282,10 +391,17 @@ export interface InspectionMethods {
         extensions: string[];
         /** Asset Kinds loaded through it. */
         produces: string[];
-        /** JSON Schema of its Import Settings, the contents of `<file>.import.json`. */
+        /** JSON Schema of its Import Settings, the contents of `<file>.iimport`. */
         settings: JsonValue;
         defaults: JsonValue;
       }[];
+    };
+  };
+  "asset.kinds": {
+    params: Record<never, never>;
+    result: {
+      /** Every Asset Kind, with the file endings of its authored files, like `[".iscene"]`. */
+      kinds: { id: string; extensions: string[] }[];
     };
   };
   "asset.load": {
@@ -332,18 +448,101 @@ export interface InspectionMethods {
     result: { refs: string[] };
   };
   "asset.write": {
-    /** A file's Asset Path, and its contents: JSON, written indented, or base64 bytes. */
-    params: { path: string; json?: JsonValue | undefined; base64?: string | undefined };
-    result: null;
+    /**
+     * A file's Asset Path, and its contents: JSON or base64 bytes. JSON for a file an Asset Kind
+     * authors, such as a `.iscene` or `.imaterial`, is written as that kind's canonical text,
+     * and JSON for the `<file>.iimport` of a file an Importer claims as canonical TOML by its
+     * settings schema, unchecked; other JSON is written indented.
+     * With `create`, fails when the file exists.
+     */
+    params: {
+      path: string;
+      json?: JsonValue | undefined;
+      base64?: string | undefined;
+      create?: true | undefined;
+    };
+    /** The reloads this queued: the requested Assets the file feeds, taking effect at the start of a Step. */
+    result: { reloaded: { ref: string; generation: number }[] };
+  };
+  "asset.preview": {
+    /** An authored Asset: `"<Asset Kind>:<path>"`, where the path is a file its kind claims. */
+    params: { ref: string; json: JsonValue };
+    /** Takes effect at the start of a Step, as a reload does; the file stays as it is. */
+    result: { handle: number; generation: number };
+  };
+  "asset.read": {
+    /** An authored Asset, Import Settings or `.json` file's Asset Path. */
+    params: { path: string };
+    /** The file parsed: a `.json` file as JSON, any other as TOML, or as JSON when it starts with "{". */
+    result: { json: JsonValue };
+  };
+  "asset.delete": {
+    /** A file's Asset Path, or a directory's: every file under `<path>/`. */
+    params: { path: string; dryRun?: boolean | undefined };
+    result: {
+      /** Every file deleted, or that would be with dryRun; Import Settings files included. */
+      deleted: string[];
+      /**
+       * References left in the remaining authored Assets, Import Settings and the Project Manifest
+       * that name a deleted file.
+       */
+      broken: { file: string; ref: string }[];
+      /** Lines of the Game's code that mention a deleted path; listed, never changed. */
+      mentions: { file: string; line: number }[];
+      /** The reloads this queued: requested Assets of the deleted files fail at the start of a Step. */
+      reloaded: { ref: string; generation: number }[];
+    };
   };
   "asset.configure": {
     /**
      * A source file's Asset Path, and a JSON Merge Patch of its Import Settings in effect: null
-     * deletes a setting, and an object patches an array item by item, keyed by index.
+     * deletes a setting, and an object patches an array item by item, keyed by index. Writes
+     * them to `<file>.iimport` as canonical TOML.
      */
     params: { path: string; patch: JsonObject };
-    /** The Import Settings in effect after the change. */
-    result: { settings: JsonValue };
+    result: {
+      /** The Import Settings in effect after the change. */
+      settings: JsonValue;
+      /** The reloads this queued: the file's requested Assets, taking effect at the start of a Step. */
+      reloaded: { ref: string; generation: number }[];
+    };
+  };
+  "asset.move": {
+    /** A file's Asset Path, or a directory's (every file under `<from>/`); `to` names the new place. */
+    params: { from: string; to: string };
+    result: {
+      /** Every file moved, Import Settings files included. */
+      moved: { from: string; to: string }[];
+      /** The Asset Paths of the files whose references were rewritten, at their new place if moved. */
+      rewritten: string[];
+      /** Whether the Project Manifest's references were rewritten. */
+      project: boolean;
+      /** Lines of the Game's code that mention an old path; listed, never changed. */
+      mentions: { file: string; line: number }[];
+    };
+  };
+  "asset.extract": {
+    /** An imported Asset whose kind has an authored file format, like "icicle.material:models/hero.vrm#material/Skin"; `to` is the new file. */
+    params: { ref: string; to: string };
+    result: {
+      path: string;
+      /** Files whose references to `ref` now refer to `to`, as asset.move rewrites them: Asset Paths, and the Project Manifest's file name. */
+      rewritten: string[];
+      /** The source file's Import Settings after the remap, when one was set. */
+      settings?: JsonValue | undefined;
+    };
+  };
+  "asset.broken_refs": {
+    /** Only the files under this prefix, and then not the Project Manifest; every file by default. */
+    params: { prefix?: string | undefined };
+    result: {
+      broken: {
+        /** The Asset Path of the file holding the reference, or the Project Manifest's file name. */
+        file: string;
+        ref: string;
+        reason: "missing_file" | "missing_asset" | "unknown_kind";
+      }[];
+    };
   };
 }
 
@@ -352,6 +551,30 @@ export interface InspectionMethods {
  * Entity that `ops[k]` of the same batch spawned.
  */
 export type EntityRef = number | string;
+
+/** What `vrm.expression_state` reads of a VRM root. */
+export interface ExpressionState {
+  readonly entity: number;
+  /** The canonical reference of its `icicle.vrm` Asset. */
+  readonly vrm: string;
+  /** Whether `input` is the Edit Mode Expression preview's. */
+  readonly preview: boolean;
+  /** In the Asset's order, which is the order of `icicle.vrm.Expressions.weights`. */
+  readonly expressions: readonly {
+    readonly name: string;
+    readonly isBinary: boolean;
+    readonly overrideMouth: "none" | "block" | "blend";
+    readonly overrideBlink: "none" | "block" | "blend";
+    readonly overrideLookAt: "none" | "block" | "blend";
+    /**
+     * Clamped to [0, 1]: in Edit Mode, the preview's Expression layer, or 0 without one; in Play
+     * Mode, `icicle.vrm.Expressions.weights`.
+     */
+    readonly input: number;
+    /** After isBinary and the overrides, as Expressions are evaluated. */
+    readonly effective: number;
+  }[];
+}
 
 /** What `animation.preview_state` reads. */
 export interface PosePreviewState {
@@ -471,6 +694,17 @@ export type WorldOp =
       readonly expect?: ComponentValues;
     }
   | {
+      readonly op: "reparent";
+      readonly entity: EntityRef;
+      /** The new parent; null makes it a root. */
+      readonly parent: EntityRef | null;
+      /** The sibling it goes before; null or omitted puts it last. */
+      readonly before?: EntityRef | null;
+      /** Rewrites its Transform so its world placement stays as it was. */
+      readonly keepWorldTransform?: boolean;
+      readonly expect?: ComponentValues;
+    }
+  | {
       readonly op: "set_resource";
       readonly resource: string;
       readonly value: JsonValue;
@@ -499,7 +733,7 @@ export type AppliedOne = EntityInfo & Omit<Applied, "results">;
 export interface Changes {
   readonly cursor: string;
   readonly structural: readonly {
-    readonly kind: "spawn" | "despawn" | "insert" | "remove";
+    readonly kind: "spawn" | "despawn" | "insert" | "remove" | "reorder";
     readonly entity: number;
     /** On a spawn or despawn, the Entity's Scene Id when it has one. */
     readonly sceneId?: string | undefined;
@@ -551,6 +785,21 @@ export interface ExecutorChoice {
 export interface StepProfile {
   readonly spans: readonly StepProfileSpan[];
   readonly schedules: readonly ScheduleProfile[];
+}
+
+/** One Step's Step Profile, as `perf.profiles` keeps it. */
+export interface StepProfileEntry {
+  /** Its Step number. */
+  readonly step: number;
+  /** `Time.frame` during the Step, as its log records carry; Edit Mode Steps all share one. */
+  readonly frame: number;
+  /** When the Step began, on the Host clock the spans use. */
+  readonly startMs: number;
+  /** The Step's wall time, its Schedules and the end of its Messages. */
+  readonly wallMs: number;
+  readonly schedules: readonly ScheduleProfile[];
+  /** Only with `spans: true`. */
+  readonly spans?: readonly StepProfileSpan[] | undefined;
 }
 
 /** Executed work on one thread, such as a Task Pool task or a System Run on the App Thread. */
@@ -720,21 +969,30 @@ export interface HostAppsChanged {
   readonly params: { readonly apps: readonly HostApp[] };
 }
 
-/** `icicle.json` in the Project root; its paths are relative to that root. */
+/** `project.iproject` in the Project root; its paths are relative to that root. */
 export interface ProjectManifest {
-  readonly format: "icicle.project@1";
+  readonly format: "icicle.project@2";
   /** The Game module: its default export is the Game's Plugin. */
   readonly game: string;
   /** The asset root, which Asset Paths are relative to. */
   readonly assets: string;
-  /** The Scene the Project opens with. */
+  /** An `icicle.scene:` reference to the `.iscene` file the Project opens with. */
   readonly startScene?: string;
   /** Project-wide settings, such as import defaults. */
   readonly settings?: JsonObject;
 }
 
+/** The Project path of the manifest's start Scene, for `scene.load` and `host.create_app`. */
+export function startScenePath(manifest: ProjectManifest): string | undefined {
+  const ref = manifest.startScene;
+  return ref && `${manifest.assets}/${ref.slice("icicle.scene:".length)}`;
+}
+
 /** The Endpoint File's path in the Project root. */
 export const endpointFile = ".icicle/endpoint.json";
+
+/** What a source file's name ends with in the name of its Import Settings file. */
+export const importSettingsSuffix = ".iimport";
 
 /** What the Endpoint File holds: where a server running the Project's Apps serves them. */
 export interface EndpointFile {

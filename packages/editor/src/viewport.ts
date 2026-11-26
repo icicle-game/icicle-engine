@@ -1,15 +1,21 @@
 import {
+  type ComponentValues,
+  type EntityInfo,
   type EntityRef,
   IcicleError,
   type InspectionClient,
 } from "@icicle-engine/core/protocol-client";
 import { createEffect, onCleanup } from "solid-js";
 import type { Session } from "./app-sessions.ts";
+import { dropAsset } from "./asset-drop.ts";
+import { type DroppedAsset, dragged } from "./drag.ts";
+import { dropPoint } from "./drop-point.ts";
 import {
   cameraFromView,
   defaultCamera,
   type EditorCamera,
   focus,
+  gridPlane,
   orbit,
   type Preset,
   pan,
@@ -18,23 +24,31 @@ import {
   viewOverride,
   zoom,
 } from "./editor-camera.ts";
+import { topmost } from "./entity-tree.ts";
 import {
-  alongAxis,
+  applyChange,
+  type Change,
+  dragChange,
   type Gizmo,
+  type GizmoAxes,
+  type GizmoMode,
+  gizmoOn,
   gizmoShapes,
-  hitAxis,
-  localAxes,
-  parentDelta,
-  translateGizmo,
+  type Handle,
+  hitHandle,
+  selectionPivot,
+  type Transform,
 } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { renderHidingOf } from "./render-hiding.ts";
+import type { SnapSteps } from "./snap.ts";
 
 /** A View as `render.view_info` gives it: on a Window, or none for an image's. */
-type View = ViewInfo & { readonly window: string | null; readonly override: boolean };
-
-/** Whether the Gizmo's handles run along the world's axes or the Selection's own. */
-export type GizmoAxes = "world" | "local";
+type View = ViewInfo & {
+  readonly window: string | null;
+  readonly override: boolean;
+  readonly path: string;
+};
 
 /** Each View Mode's title, in the order `render.set_view_mode` lists them. */
 export const viewModeTitles = {
@@ -61,6 +75,8 @@ export interface ViewportControl {
   /** The perspective camera the perspective preset goes back to, if it left one. */
   perspective(): EditorCamera | undefined;
   focusSelection(): Promise<void>;
+  /** Drops `asset` at the middle of the window, as a drag let go there does. */
+  place(asset: DroppedAsset): Promise<void>;
   /** Hears that the window is now `size` pixels. */
   resized(size: readonly number[]): void;
 }
@@ -103,19 +119,24 @@ export function fitWindow(
 const turn = 0.01;
 
 /**
- * Keeps the Edit App's Highlight on the Selection, and its Render Hiding on what the Editor hides in
- * the viewport and the tree it applies to, for every Window alike.
+ * Keeps the App's Highlight on the Selection, and its Render Hiding on what the Editor hides in
+ * the viewport and the tree it applies to, for every Window alike. Given `windows`, as for the
+ * Play App, the Highlight shows on those Windows alone and the Render Hiding is left as it is.
  * Call it under a reactive owner: what it watches stops with that owner.
  */
-export function showSelection(session: Session): void {
+export function showSelection(session: Session, windows?: string[]): void {
   const { client, inspect, undo, tree, report } = session;
   const error = (e: unknown) => report(e as Error);
-  createEffect(inspect.selected, {
+  createEffect(inspect.selection, {
     effect: (s) => {
-      client.call("render.set_highlight", { entities: s ? [s.entity] : [] }).catch(report);
+      const entities = s.map((e) => e.entity);
+      client
+        .call("render.set_highlight", windows ? { entities, windows } : { entities })
+        .catch(report);
     },
     error,
   });
+  if (windows) return;
   const hiding = renderHidingOf(undo);
   let hidden = "";
   createEffect(() => hiding.setHiddenParams(tree.entities()), {
@@ -134,15 +155,22 @@ export function showSelection(session: Session): void {
 
 /**
  * Makes `canvas`, where the Edit App presents its Window `window`, a Viewport, through Inspection
- * Methods alone. A click picks the Selection, which carries the translate Gizmo; dragging a Gizmo
- * handle moves the Selection along that axis as one Undo Group; `axes` says whether the handles run
- * along the world's axes or the Selection's own. The right button orbits the editor camera, or
- * pans an orthographic one, the middle button pans it, the wheel zooms it, and `focusSelection`
- * points it at the Selection. The editor camera looks through `preset`, from `carried` where given,
+ * Methods alone. A click picks the Selection, and with Shift or Mod adds to it or takes from it; an
+ * Asset dragged from the asset browser and let go spawns an Entity where it lands, or gives itself
+ * to the Entity under it. The Selection carries the Gizmo in `mode`, none for Select, at the mean
+ * of its world positions. Dragging a Gizmo handle moves, turns about that pivot, or scales each
+ * selected Entity, one under another selected one going along with it, as one Undo Group, and the
+ * handle under the pointer or dragged shows lighter; `axes` says whether the handles run along the
+ * world's axes or the Active Entity's own,
+ * though scale always runs along its own; a drag goes whole steps of what `snap` gives for the keys
+ * held at each move, none for a free drag. The right button orbits the editor camera, or pans an
+ * orthographic one, the middle button pans it, the wheel zooms it, and `focusSelection` points it
+ * at the Active Entity. The editor camera looks through `preset`, from `carried` where given,
  * or else the Window's Camera or, with none, a default one; on the perspective preset it starts as
  * `carried` is, and a change back to that preset goes back to the last perspective camera,
  * `perspective` at first. The View the editor camera looks through
- * renders in `viewMode`. On a new build of the App, set it up again with its editor camera as
+ * renders in `viewMode`, and draws the ground grid while `grid` is on, across what the preset looks
+ * at. On a new build of the App, set it up again with its editor camera as
  * `carried` and its `perspective`, to send that camera and the rest of the Window's render-side
  * state to the new App.
  * Call it under a reactive owner: what it watches stops with that owner.
@@ -153,20 +181,29 @@ export function controlViewport(
   {
     window,
     axes,
+    mode,
     preset,
     viewMode,
+    snap,
+    grid,
     carried,
     perspective,
+    mac,
   }: {
     window: string;
+    /** Whether ⌘ rather than Ctrl toggles what a click picks in the Selection. */
+    mac: boolean;
     axes: () => GizmoAxes;
+    mode: () => GizmoMode;
     preset: () => Preset;
     viewMode: () => ViewMode;
+    snap: (keys: PointerEvent) => SnapSteps | undefined;
+    grid: () => boolean;
     carried?: EditorCamera | undefined;
     perspective?: EditorCamera | undefined;
   },
 ): ViewportControl {
-  const { client, inspect, undo, report } = session;
+  const { client, inspect, undo, report, tree } = session;
   /** The View the editor camera looks through, as the last read of `render.view_info` had it. */
   let view: View | undefined;
   let camera = carried;
@@ -177,36 +214,58 @@ export function controlViewport(
     const s = inspect.selected();
     return s && (s.sceneId ?? s.entity);
   };
-  const translation = () =>
-    (inspect.components()["icicle.Transform"] as { translation: number[] } | undefined)
-      ?.translation;
-  /** The Gizmo on the Selection, if it has a Transform: at its world position. */
-  const gizmo = (): Gizmo | undefined => {
-    const global = inspect.components()["icicle.GlobalTransform"] as
-      | { matrix: number[] }
-      | undefined;
-    const m = global?.matrix;
-    return (
-      view &&
-      m &&
-      translation() &&
-      translateGizmo(
-        view,
-        [m[3], m[7], m[11]] as number[],
-        axes() === "local" ? localAxes(m) : undefined,
-      )
-    );
+  const matrixOf = (components: ComponentValues) =>
+    (components["icicle.GlobalTransform"] as { matrix: number[] }).matrix;
+  /** The selected Entities with a Transform, in Selection order, with their Components. */
+  const withTransform = (): { info: EntityInfo; components: ComponentValues }[] => {
+    const values = inspect.values();
+    return inspect.selection().flatMap((info) => {
+      const components = values.get(info.entity);
+      return components?.["icicle.Transform"] && components["icicle.GlobalTransform"]
+        ? [{ info, components }]
+        : [];
+    });
   };
-  /** The GlobalTransform matrix of the Selection's parent, or none for a root. */
-  const parentMatrix = async (): Promise<number[] | undefined> => {
-    const parent = (inspect.components()["icicle.ChildOf"] as { parent: number } | undefined)
-      ?.parent;
+  /**
+   * Those a Gizmo drag changes: the selected Entities with a Transform, but none under another of
+   * them, which it carries along.
+   */
+  const targets = () => {
+    const all = withTransform();
+    const moving = new Set(
+      topmost(
+        all.map((t) => t.info),
+        tree.entities(),
+      ).map((e) => e.entity),
+    );
+    return all.filter((t) => moving.has(t.info.entity));
+  };
+  /**
+   * The Gizmo of the Selection, if one has a Transform and the mode has one: at the mean of their
+   * world positions, along the axes of the last of them selected.
+   */
+  const gizmo = (): Gizmo | undefined => {
+    const all = withTransform();
+    const [g, last] = [mode(), all.at(-1)];
+    return view && last && g !== "none"
+      ? gizmoOn(
+          g,
+          view,
+          matrixOf(last.components),
+          axes(),
+          selectionPivot(all.map((t) => matrixOf(t.components))),
+        )
+      : undefined;
+  };
+  /** The handle under the pointer, or the one dragged. */
+  let hot: Handle | undefined;
+  /** The GlobalTransform matrix of the parent of an Entity with `of`, or none for a root. */
+  const parentMatrix = async (of: ComponentValues): Promise<number[] | undefined> => {
+    const parent = (of["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
     if (parent === undefined) return undefined;
     const { components } = await client.call("world.get_components", { entity: parent });
     // A parent without a Transform leaves its child a root.
-    return components["icicle.Transform"]
-      ? (components["icicle.GlobalTransform"] as { matrix: number[] }).matrix
-      : undefined;
+    return components["icicle.Transform"] ? matrixOf(components) : undefined;
   };
 
   /**
@@ -240,21 +299,59 @@ export function controlViewport(
     if (from.projection.kind === "perspective" && to !== "perspective") perspective = from;
     return presetCamera(from, to, perspective);
   };
-  const drawGizmo = latest(async () => {
-    const { views } = (await client.call("render.view_info")) as { views: View[] };
+  /** The ground grid last sent, as JSON. */
+  let gridSent: string | undefined;
+  /** How many times running the Window has been found with no View; a resize starts over. */
+  let looks = 0;
+  let looking: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(looking));
+  /**
+   * Reads the Window's View. A Window just shown, or a paused App's before its Redraw, has no View
+   * yet: look again, for 5 s, then each second while it is enabled, as its first frame may take
+   * long to compile. A disabled Window is looked at again when it next resizes, as it does when it
+   * shows.
+   */
+  const look = async (): Promise<void> => {
+    const { views, windows } = (await client.call("render.view_info")) as {
+      views: View[];
+      windows: { id: string; enabled: boolean }[];
+    };
     const mine = views.filter((v) => v.window === window);
     view = mine.find((v) => v.override) ?? mine[0];
+    clearTimeout(looking);
+    looks = view ? 0 : looks + 1;
+    const enabled = windows.some((w) => w.id === window && w.enabled);
+    if (!view && (looks <= 50 || enabled)) {
+      looking = setTimeout(drawGizmo, looks <= 50 ? 100 : 1000);
+    }
+  };
+  /** The View, looking once more when the last look found none: a drop need not wait for the next. */
+  const viewNow = async (): Promise<View | undefined> => {
+    if (view) return view;
+    await look();
+    if (view) drawGizmo();
+    return view;
+  };
+  // Along with the Gizmo, the grid follows the View: its Render Path and the preset it looks through.
+  const drawGizmo = latest(async () => {
+    await look();
     if (!camera && (!view || preset() !== "perspective")) {
       // Nothing renders to the window until an editor camera does, nor along an axis.
       camera = toPreset(view ? cameraFromView(view) : defaultCamera, preset());
       sendCamera();
       return;
     }
+    const plane = grid() && view && gridPlane(preset(), view.path);
+    const wanted = plane ? { plane } : null;
+    if (JSON.stringify(wanted) !== gridSent) {
+      await client.call("render.set_grid", { window, grid: wanted });
+      gridSent = JSON.stringify(wanted);
+    }
     const g = gizmo();
     await client.call("render.debug_draw", {
       layer: `editor.gizmo/${window}`,
       windows: [window],
-      shapes: g ? gizmoShapes(g) : null,
+      shapes: g && view ? gizmoShapes(g, view, hot) : null,
     });
   });
   const sendCamera = latest(async () => {
@@ -288,8 +385,10 @@ export function controlViewport(
   });
   createEffect(
     () => {
-      inspect.components();
+      inspect.values();
       axes();
+      mode();
+      grid();
     },
     { effect: drawGizmo, error },
   );
@@ -312,33 +411,50 @@ export function controlViewport(
 
   canvas.tabIndex = 0;
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  /** Lightens the handle under a pointer moved with no button down, if that changed. */
+  const hover = (e: PointerEvent) => {
+    if (e.buttons) return;
+    const [g, v] = [gizmo(), view];
+    const under = g && v ? hitHandle(v, g, pixel(e)) : undefined;
+    if (JSON.stringify(under) === JSON.stringify(hot)) return;
+    hot = under;
+    drawGizmo();
+  };
+  canvas.addEventListener("pointermove", hover);
   canvas.addEventListener("pointerdown", (down) => {
     canvas.setPointerCapture(down.pointerId);
     const from = pixel(down);
     const [grabbed, dragView] = [gizmo(), view];
-    const axis = down.button === 0 && grabbed && dragView ? hitAxis(dragView, grabbed, from) : -1;
-    const start = translation();
-    const entity = selectedRef();
+    const handle =
+      down.button === 0 && grabbed && dragView ? hitHandle(dragView, grabbed, from) : undefined;
+    if (handle) hot = handle;
+    const moving = handle ? targets() : [];
     let last = down;
     let moved = false;
-    // How far a drag has moved the Selection in world space, written once a frame as one gesture.
-    let delta: number[] = [];
-    let parent: Promise<number[] | undefined> | undefined;
+    // What a drag has done to the Selection, written once a frame as one gesture.
+    let change: Change | undefined;
+    let parents: Promise<(number[] | undefined)[]> | undefined;
     const gesture = {};
     const write = latest(async () => {
-      parent ??= parentMatrix();
-      const d = parentDelta(await parent, delta);
-      const to = (start as number[]).map((v, i) => v + (d[i] as number));
-      await undo.apply(
-        [
-          {
-            op: "mutate",
-            entity: entity as EntityRef,
-            components: { "icicle.Transform": { translation: to } },
-          },
-        ],
-        gesture,
-      );
+      parents ??= Promise.all(moving.map((t) => parentMatrix(t.components)));
+      const matrices = await parents;
+      const pivot = (grabbed as Gizmo).origin;
+      const ops = moving.map(({ info, components }, i) => {
+        const at = matrixOf(components);
+        // One Entity turns in place; several turn about their pivot too.
+        const fromPivot =
+          moving.length > 1
+            ? [at[3], at[7], at[11]].map((v, k) => (v as number) - (pivot[k] as number))
+            : undefined;
+        const start = components["icicle.Transform"] as unknown as Transform;
+        const fields = applyChange(start, matrices[i], change as Change, fromPivot);
+        return {
+          op: "mutate" as const,
+          entity: info.sceneId ?? info.entity,
+          components: { "icicle.Transform": fields },
+        };
+      });
+      await undo.apply(ops, gesture);
     });
     const move = (e: PointerEvent) => {
       const [dx, dy] = [e.clientX - last.clientX, e.clientY - last.clientY];
@@ -352,20 +468,33 @@ export function controlViewport(
             : pan(c, dx, dy, canvas.clientHeight),
         );
       }
-      if (axis >= 0 && grabbed && dragView && start) {
-        const along = (p: number[]) => alongAxis(dragView, grabbed, axis, p);
-        const meters = along(pixel(e)) - along(from);
-        delta = (grabbed.axes[axis] as number[]).map((v) => v * meters);
+      if (handle && grabbed && dragView && moving.length > 0) {
+        change = dragChange(dragView, grabbed, handle, from, pixel(e), snap(e));
         write();
       }
     };
     const up = () => {
       canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("pointerup", up);
-      if (down.button === 0 && !moved) pick(from).catch(report);
+      if (handle) {
+        hot = undefined;
+        drawGizmo();
+      }
+      const toggle = down.shiftKey || (mac ? down.metaKey : down.ctrlKey);
+      if (down.button === 0 && !moved) pick(from, toggle).catch(report);
     };
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
+  });
+  canvas.addEventListener("dragover", (e) => {
+    if (dragged.get()?.kind === "asset") e.preventDefault();
+  });
+  canvas.addEventListener("drop", (e) => {
+    const drag = dragged.get();
+    if (drag?.kind !== "asset") return;
+    e.preventDefault();
+    const at = pixel(e);
+    drag.asset.then((asset) => asset && drop(asset, at)).catch(report);
   });
   canvas.addEventListener(
     "wheel",
@@ -381,21 +510,54 @@ export function controlViewport(
     looking: () => camera ?? (view && cameraFromView(view)),
     perspective: () => perspective,
     focusSelection,
+    async place(asset) {
+      const [x = 0, y = 0, w = 0, h = 0] = (await viewNow())?.viewport ?? [];
+      await drop(asset, [x + w / 2, y + h / 2]);
+    },
     resized(to) {
       size = [...to];
+      looks = 0;
       // The next Step resizes the View, and the Gizmo's handles must keep their length in it.
       clearTimeout(redrawing);
       redrawing = setTimeout(drawGizmo, 100);
     },
   };
 
-  async function pick([x, y]: number[]): Promise<void> {
+  /** Selects the Entity at the pixel alone, or with `toggle` adds it to the Selection or takes it out. */
+  async function pick([x, y]: number[], toggle: boolean): Promise<void> {
     const picked = (await client.call("render.pick", {
       window,
       x: Math.floor(x as number),
       y: Math.floor(y as number),
     })) as { entity: number | null } | null;
-    await inspect.select(picked?.entity ?? undefined);
+    const entity = picked?.entity ?? undefined;
+    if (!toggle) return inspect.select(entity);
+    if (entity === undefined) return;
+    const was = inspect.selection().map((e) => e.entity);
+    await inspect.select(was.includes(entity) ? was.filter((e) => e !== entity) : [...was, entity]);
+  }
+
+  /**
+   * Drops `asset` at the window pixel: on the Entity there, landing on its surface where the View
+   * has depth, else on the ground grid's plane, else at the editor camera's pivot distance.
+   */
+  async function drop(asset: DroppedAsset, [x, y]: number[]): Promise<void> {
+    const v = await viewNow();
+    const looks = camera ?? (v && cameraFromView(v));
+    if (!v || !looks) return;
+    const picked = (await client.call("render.pick", {
+      window,
+      x: Math.floor(x as number),
+      y: Math.floor(y as number),
+    })) as { entity: number | null; point?: number[] } | null;
+    const at = dropPoint(
+      v,
+      [x as number, y as number],
+      picked?.point,
+      gridPlane(preset(), v.path),
+      looks.distance,
+    );
+    await dropAsset(session, asset, { on: picked?.entity ?? undefined, place: { at } });
   }
 
   async function focusSelection(): Promise<void> {

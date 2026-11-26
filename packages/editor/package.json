@@ -6,15 +6,20 @@
   "exports": {
     ".": "./src/editor.tsx",
     "./messages": "./src/i18n/en-US/index.ts",
-    "./untranslated": "./src/i18n/untranslated.ts"
+    "./messages/zh-CN": "./src/i18n/zh-CN/index.ts",
+    "./templates": "./src/start/templates.ts",
+    "./untranslated": "./src/i18n/untranslated.ts",
+    "./clipped": "./src/i18n/clipped.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "catalog:",
     "@fontsource-variable/jetbrains-mono": "catalog:",
+    "@fontsource-variable/noto-sans-sc": "catalog:",
     "@icicle-engine/core": "workspace:^",
     "@lucide/solid": "catalog:",
     "dockview-core": "catalog:",
     "@solidjs/web": "catalog:",
+    "smol-toml": "catalog:",
     "solid-js": "catalog:"
   },
   "devDependencies": {

@@ -2,8 +2,11 @@ import {
   AssetSourceKind,
   assetReferrers,
   createApp,
+  createInspectionClient,
   definePlugin,
+  InspectionPlugin,
   memoryAssetSource,
+  serveInspection,
   vec3f,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -34,12 +37,12 @@ async function appWith(files: Record<string, string | Uint8Array>) {
 
 test("a Material asset is read by its Shading Model's Material Schema and loads its textures with it", async () => {
   const app = await appWith({
-    "rusty.material.json": JSON.stringify({
+    "rusty.imaterial": JSON.stringify({
       shadingModel: "acme.flat@1",
       params: { color: [1, 0.5, 0], albedo: "icicle.texture:./rust.png" },
     }),
   });
-  const rusty = app.assets.load("icicle.material:rusty.material.json");
+  const rusty = app.assets.load("icicle.material:rusty.imaterial");
   await app.assets.settled();
   app.step(0);
 
@@ -58,12 +61,12 @@ test("a Material asset is read by its Shading Model's Material Schema and loads 
 
 test("a Material asset that breaks its Material Schema fails with the path of each bad field", async () => {
   const app = await appWith({
-    "bad.material.json": JSON.stringify({
+    "bad.imaterial": JSON.stringify({
       shadingModel: "acme.flat@1",
       params: { color: [1, 0, 2], shine: 1 },
     }),
   });
-  const bad = app.assets.load("icicle.material:bad.material.json");
+  const bad = app.assets.load("icicle.material:bad.imaterial");
   await app.assets.settled();
   app.step(0);
 
@@ -75,15 +78,13 @@ test("a Material asset that breaks its Material Schema fails with the path of ea
 
 test("a Material refers to the textures it loads, and a Mesh to its Sections' default Materials", async () => {
   const app = await appWith({
-    "rusty.material.json": JSON.stringify({
+    "rusty.imaterial": JSON.stringify({
       shadingModel: "acme.flat@1",
       params: { color: [1, 0.5, 0], albedo: "icicle.texture:rust.png" },
     }),
     "crate.mesh": encodeBakedMesh({
       bounds: new Float32Array([0, 0, 0, 1, 1, 0]),
-      sections: [
-        { material: "icicle.material:rusty.material.json", firstCluster: 0, clusterCount: 1 },
-      ],
+      sections: [{ material: "icicle.material:rusty.imaterial", firstCluster: 0, clusterCount: 1 }],
       clusters: new Uint32Array([0, 0, 3, 1]),
       clusterBounds: new Float32Array([0.5, 0.5, 0, 0.8, 0, 0, 1, 0.5]),
       clusterVertices: new Uint32Array([0, 1, 2]),
@@ -98,8 +99,77 @@ test("a Material refers to the textures it loads, and a Mesh to its Sections' de
   app.step(0);
 
   expect(assetReferrers(app.world, app.assets.load("icicle.texture:rust.png"))).toEqual([
-    { asset: "icicle.material:rusty.material.json" },
+    { asset: "icicle.material:rusty.imaterial" },
   ]);
-  const rusty = app.assets.load("icicle.material:rusty.material.json");
+  const rusty = app.assets.load("icicle.material:rusty.imaterial");
   expect(assetReferrers(app.world, rusty)).toEqual([{ asset: "icicle.mesh:crate.mesh" }]);
+});
+
+test("a Material asset reads the same data from TOML as from JSON", async () => {
+  const material = {
+    shadingModel: "acme.flat@1",
+    params: { color: [1, 0.5, 0], albedo: "icicle.texture:rust.png" },
+    renderState: { doubleSided: true },
+  };
+  const app = await appWith({
+    "a.imaterial": JSON.stringify(material),
+    "b.imaterial": [
+      'shadingModel = "acme.flat@1"',
+      "",
+      "[params]",
+      "color = [1.0, 0.5, 0.0]",
+      'albedo = "icicle.texture:rust.png"',
+      "",
+      "[renderState]",
+      "doubleSided = true",
+      "",
+    ].join("\n"),
+  });
+  const a = app.assets.load("icicle.material:a.imaterial");
+  const b = app.assets.load("icicle.material:b.imaterial");
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.info(b).state).toBe("ready");
+  expect(app.assets.get(b)).toEqual(app.assets.get(a));
+});
+
+test("asset.write of a .imaterial writes the canonical TOML of its Shading Model's Material Schema; other JSON stays JSON", async () => {
+  const files = memoryAssetSource("acme.files", {});
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "acme",
+        requires: [RenderAssetsPlugin],
+        build: (app) => void app.add(AssetSourceKind, files),
+      }),
+    ],
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const read = async (path: string) => new TextDecoder().decode(await files.read(path));
+
+  await client.call("asset.write", {
+    path: "m.imaterial",
+    json: {
+      renderState: { alphaMode: "mask" },
+      params: { baseColorFactor: [0.6, 0.62, 0.6, 1] },
+      shadingModel: "icicle.pbr@1",
+    },
+  });
+  expect(await read("m.imaterial")).toBe(
+    [
+      'shadingModel = "icicle.pbr@1"',
+      "",
+      "[params]",
+      "baseColorFactor = [0.6, 0.62, 0.6, 1.0]",
+      "",
+      "[renderState]",
+      'alphaMode = "mask"',
+      "",
+    ].join("\n"),
+  );
+
+  await client.call("asset.write", { path: "d.json", json: { a: [1] } });
+  expect(await read("d.json")).toBe('{\n  "a": [\n    1\n  ]\n}\n');
 });

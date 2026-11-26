@@ -15,6 +15,7 @@ import { type Formatters, formatters } from "./format.ts";
 /** Each locale loads its catalog on first use; en-US is the source and always loaded. */
 const catalogs = {
   "en-US": async (): Promise<Messages> => enUS,
+  "zh-CN": async (): Promise<Messages> => (await import("./zh-CN/index.ts")).zhCN,
   "en-XA": async (): Promise<Messages> => (await import("./pseudo.ts")).pseudoLocalize(enUS),
 };
 
@@ -40,14 +41,34 @@ export function locale(): Locale {
   return active().locale;
 }
 
+/** What the user picked: a shipped real locale, or the system's languages. */
+export type LanguagePreference = "system" | Exclude<Locale, "en-XA">;
+
+export const languagePreferences: readonly LanguagePreference[] = ["system", "en-US", "zh-CN"];
+
+/** A stored value read back: anything not offered, `en-XA` included, is "system". */
+export function parseLanguagePreference(value: unknown): LanguagePreference {
+  return languagePreferences.find((p) => p === value) ?? "system";
+}
+
 /** Formatters for the active locale, for numbers outside messages. */
 export function fmt(): Formatters {
   return formatters(locale() === PSEUDO ? "en-US" : locale());
 }
 
+/** A tag's language and script, `zh-Hans` for `zh-SG`; undefined for a malformed tag. */
+function script(tag: string): string | undefined {
+  try {
+    const { language, script } = new Intl.Locale(tag).maximize();
+    return `${language}-${script}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * The locale to show for tags in order of preference: the first one shipped, or else the first
- * real locale of the first tag's language.
+ * The locale to show for tags in order of preference: the first tag shipped, or else the first
+ * real locale in the language and script of a tag, so `zh-TW` (Traditional) skips zh-CN.
  */
 export function matchLocale(requested: readonly (string | null | undefined)[]): Locale {
   for (const tag of requested) {
@@ -55,8 +76,8 @@ export function matchLocale(requested: readonly (string | null | undefined)[]): 
     const lower = tag.toLowerCase();
     const exact = locales.find((l) => l.toLowerCase() === lower);
     if (exact) return exact;
-    const language = lower.split("-")[0];
-    const near = locales.find((l) => l !== PSEUDO && l.toLowerCase().split("-")[0] === language);
+    const wanted = script(tag);
+    const near = wanted && locales.find((l) => l !== PSEUDO && script(l) === wanted);
     if (near) return near;
   }
   return "en-US";

@@ -320,21 +320,21 @@ test("an App of only RenderPlugin and Path2dPlugin draws a Scene's Sprites whose
         },
       },
       { id: "plain", ...sprite(-0.22) },
-      { id: "tinted", ...sprite(0.22, "icicle.material:tint.material.json") },
+      { id: "tinted", ...sprite(0.22, "icicle.material:tint.imaterial") },
     ],
   };
   const { app, client, shot } = await start(
     {
       "checker.png": checker,
-      "tint.material.json": json({
+      "tint.imaterial": json({
         shadingModel: "icicle.unlit@1",
         params: { baseColorFactor: [1, 0.3, 0.1, 1] },
       }),
-      "sprites.scene.json": json(scene),
+      "sprites.iscene": json(scene),
     },
     [RenderPlugin, Path2dPlugin],
   );
-  app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.scene.json") }]);
+  app.world.spawn([SceneInstance, { scene: app.assets.load("icicle.scene:sprites.iscene") }]);
   await settle(app);
 
   const plugins = app.registryReport().plugins.map((p) => p.name);

@@ -1,7 +1,8 @@
 import type { App } from "./app.ts";
 import { assetMethods } from "./asset-methods.ts";
 import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
-import { pausedOf } from "./driver.ts";
+import { componentSnippetMethods } from "./component-snippet.ts";
+import { pausedOf, RedrawRequest } from "./driver.ts";
 import {
   type AnyMethod,
   type Connection,
@@ -11,7 +12,7 @@ import {
 } from "./inspection-method.ts";
 import { logRead } from "./log.ts";
 import { MessageKind } from "./message.ts";
-import { entityCount, PerfCounterKind, perfProfile, perfRead } from "./perf.ts";
+import { entityCount, PerfCounterKind, perfProfile, perfProfiles, perfRead } from "./perf.ts";
 import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
 import {
   IcicleError,
@@ -47,6 +48,7 @@ export const InspectionPlugin: Plugin = definePlugin({
       .add(InspectionMethodKind, logRead)
       .add(InspectionMethodKind, perfRead)
       .add(InspectionMethodKind, perfProfile)
+      .add(InspectionMethodKind, perfProfiles)
       .add(PerfCounterKind, entityCount);
     for (const m of [
       registrySchema,
@@ -56,6 +58,7 @@ export const InspectionPlugin: Plugin = definePlugin({
       unsubscribe,
       ...worldMethods,
       ...sceneMethods,
+      ...componentSnippetMethods,
       ...assetMethods,
     ]) {
       app.add(InspectionMethodKind, m);
@@ -161,10 +164,15 @@ const registrySchema: InspectionMethod<
   params: schema.object({}),
   result: schema.object({ components: schemas, resources: schemas, messages: schemas }),
   handle(_, app) {
-    const byId = <T extends { readonly id: string }>(kind: Kind<T>, of: (x: T) => JsonObject) =>
-      Object.fromEntries(app.registry.entries(kind).map((e) => [e.id, of(e.value)]));
+    const byId = <T extends { readonly id: string }>(
+      kind: Kind<T>,
+      of: (x: T, plugin: string) => JsonObject,
+    ) => Object.fromEntries(app.registry.entries(kind).map((e) => [e.id, of(e.value, e.plugin)]));
     return {
-      components: byId(ComponentKind, jsonSchema),
+      components: byId(ComponentKind, (c, plugin) => {
+        const s = jsonSchema(c);
+        return { ...s, "x-icicle": { ...(s["x-icicle"] as JsonObject), plugin } };
+      }),
       resources: byId(ResourceKind, (r) => ({
         ...(r.object
           ? { $schema: "https://json-schema.org/draft/2020-12/schema", title: r.id }
@@ -226,7 +234,11 @@ export function serveInspection(app: App, { readOnly = false, notify }: ServeOpt
     try {
       return await runMethod(m, params, readOnly, () => m.handle(params, app, connection));
     } finally {
-      if (m.effect !== "read") pollSubscriptions(app);
+      if (m.effect !== "read") {
+        pollSubscriptions(app);
+        // A paused App shows the change at the next frame.
+        app.world.resource(RedrawRequest)?.request();
+      }
     }
   });
 }

@@ -1,7 +1,18 @@
-import { AssetSourceKind, createApp, definePlugin, memoryAssetSource } from "@icicle-engine/core";
+import {
+  type AnyPlugin,
+  AssetSourceKind,
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  InspectionPlugin,
+  memoryAssetSource,
+  serveInspection,
+} from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { RenderAssetsPlugin } from "../extract/asset-kinds.ts";
 import { ForwardPlusPlugin } from "../extract/forward-plus-plugin.ts";
+import { Path2dPlugin } from "../extract/path-2d-plugin.ts";
+import { ToonPlugin } from "../extract/toon-plugin.ts";
 import { materialJsonSchema, readMaterial } from "../materials/material.ts";
 import { pbrShadingModel, toonShadingModel, unlitShadingModel } from "./shading-models.ts";
 
@@ -62,7 +73,7 @@ test("a glTF unlit material validates against icicle.unlit, and left-out params 
 
 test("with the forward+ Plugin, a Material asset of icicle.pbr loads", async () => {
   const files = memoryAssetSource("acme.files", {
-    "red.material.json": JSON.stringify({
+    "red.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0, 0, 1], roughnessFactor: 0.5 },
       renderState,
@@ -77,7 +88,7 @@ test("with the forward+ Plugin, a Material asset of icicle.pbr loads", async () 
   });
   const app = createApp({ plugins: [acme] });
   await app.start();
-  const red = app.assets.load("icicle.material:red.material.json");
+  const red = app.assets.load("icicle.material:red.imaterial");
   await app.assets.settled();
   app.step(0);
 
@@ -107,4 +118,72 @@ test("Material JSON of icicle.pbr, icicle.unlit and icicle.toon at version 1 loa
       uvOffset: { type: "array", minItems: 2, default: [0, 0] },
     });
   }
+});
+
+const paramsOf = (model: typeof pbrShadingModel): Record<string, unknown> =>
+  (materialJsonSchema(model) as { properties: { params: { properties: Record<string, unknown> } } })
+    .properties.params.properties;
+const linear = { color: { space: "linear", premultiplied: false } };
+
+test("color params carry a linear, straight-alpha color hint beside their range, and unevaluated ones keep both hints", () => {
+  expect(paramsOf(pbrShadingModel).baseColorFactor).toMatchObject({
+    items: { type: "number", minimum: 0, maximum: 1 },
+    "x-icicle": linear,
+  });
+  expect(paramsOf(pbrShadingModel).emissiveFactor).toMatchObject({
+    items: { type: "number", minimum: 0 },
+    "x-icicle": linear,
+  });
+  expect(paramsOf(unlitShadingModel).baseColorFactor).toMatchObject({ "x-icicle": linear });
+  for (const name of [
+    "baseColorFactor",
+    "emissiveFactor",
+    "shadeColorFactor",
+    "outlineColorFactor",
+  ]) {
+    expect(paramsOf(toonShadingModel)[name], name).toMatchObject({ "x-icicle": linear });
+  }
+  for (const name of ["matcapFactor", "parametricRimColorFactor"]) {
+    expect(paramsOf(toonShadingModel)[name], name).toMatchObject({
+      "x-icicle": { ...linear, evaluated: false },
+    });
+  }
+});
+
+/** The render.shading_models of a GPU-less App of these Plugins. */
+async function shadingModelsOf(...plugins: AnyPlugin[]) {
+  const app = createApp({ plugins: [InspectionPlugin, RenderAssetsPlugin, ...plugins] });
+  await app.start();
+  const result = await createInspectionClient(serveInspection(app)).call(
+    "render.shading_models",
+    {},
+  );
+  await app.dispose();
+  return result;
+}
+
+test("render.shading_models lists each enabled Shading Model with its Material's JSON Schema; a new Material is pbr with forward+", async () => {
+  const forwardPlus = await shadingModelsOf(ForwardPlusPlugin, ToonPlugin);
+  const ids = forwardPlus.models.map((m) => m.id);
+  expect(ids).toEqual(expect.arrayContaining(["icicle.pbr@2", "icicle.unlit@2", "icicle.toon@2"]));
+  for (const model of [pbrShadingModel, unlitShadingModel, toonShadingModel]) {
+    expect(forwardPlus.models.find((m) => m.id === `${model.id}@2`)?.schema).toEqual(
+      materialJsonSchema(model),
+    );
+  }
+  expect(forwardPlus.default).toBe("icicle.pbr@2");
+
+  const path2d = await shadingModelsOf(Path2dPlugin);
+  expect(path2d.models.map((m) => m.id)).not.toContain("icicle.toon@2");
+  expect(path2d.default).toBe("icicle.unlit@2");
+});
+
+test("texture params name the icicle.texture Asset Kind, and unevaluated ones keep both hints", () => {
+  expect(paramsOf(pbrShadingModel).baseColorTexture).toMatchObject({
+    pattern: "^icicle\\.(texture|image):",
+    "x-icicle": { asset: "icicle.texture" },
+  });
+  expect(paramsOf(toonShadingModel).matcapTexture).toMatchObject({
+    "x-icicle": { asset: "icicle.texture", evaluated: false },
+  });
 });

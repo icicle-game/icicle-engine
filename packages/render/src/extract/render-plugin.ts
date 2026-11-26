@@ -12,6 +12,7 @@ import {
   type InspectionMethod,
   InspectionMethodKind,
   inspectionMethod,
+  type JsonObject,
   type JsonValue,
   type Kind,
   type LogLevel,
@@ -22,10 +23,12 @@ import {
   type Plugin,
   type PresentationTarget,
   query,
+  RedrawRequest,
   Render,
   ResourceKind,
   read,
   SceneId,
+  StepNumber,
   schema,
   system,
   Time,
@@ -38,7 +41,9 @@ import {
   createRenderGraph,
   type FrameStats,
   type FrameStatsCollector,
+  type GpuFrameProfile,
   type GpuSession,
+  type GraphBuilder,
   type GraphSnapshot,
   type GraphTexture,
   type RenderFeature,
@@ -48,10 +53,14 @@ import {
   type ViewFeature,
 } from "@icicle-engine/gpu";
 import { compositeFeature } from "../features/composite.ts";
+import { fromAffine, invert, multiply, project } from "../forward-plus/view-math.ts";
+import { materialJsonSchema } from "../materials/material.ts";
+import { ShadingModelKind } from "../materials/shading-model.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { type DebugShape, debugDraw } from "./debug-draw.ts";
+import { gridFeature, setGrid } from "./grid.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
@@ -88,6 +97,17 @@ export const RenderPathKind: Kind<RenderPath> = defineKind<RenderPath>("icicle.r
   verbs: ["add", "replace"],
 });
 
+/** The GPU Frame Profiles `render.gpu_profiles` reads, and whether `render.set_pass_timing` turned pass timing on. */
+export interface GpuProfileLog {
+  passTiming: boolean;
+  /** The last 300 kept, oldest first. */
+  readonly kept: GpuFrameProfile[];
+  /** How many were ever kept: one past the cursor of the newest. */
+  count: number;
+  /** The Step number of the last frame Render ran for: a Redraw runs again under the same one. */
+  rendered: number;
+}
+
 /**
  * The render side's state: what the last Step's Extract handed it and the frame it rendered. A
  * device loss replaces it with one on a new GPU Session.
@@ -107,6 +127,8 @@ export interface Renderer {
   draws: number;
   /** Frame Stats of the frames Steps render on this GPU Session. */
   readonly frameStats: FrameStatsCollector;
+  /** The GPU Frame Profiles of window frames since the App started; survives a device loss. */
+  readonly gpuProfiles: GpuProfileLog;
   /**
    * Adds a Session Setup: runs `setup` with this Renderer, and after each device loss with the new
    * one before it renders a frame, in the order setups were added. Render-side state made from the
@@ -145,7 +167,10 @@ export interface Renderer {
   readonly features: readonly string[];
   /** Registered Render Features that publish `icicle.sceneId`, known once `graph` is built. */
   readonly sceneIdFeatures: ReadonlySet<string>;
-  /** While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each. */
+  /**
+   * While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each,
+   * then out of their `icicle.sceneDepth` where they publish one, 4 bytes each after those.
+   */
   pick: { readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] } | undefined;
 }
 
@@ -208,30 +233,111 @@ declare module "@icicle-engine/gpu" {
 
 const spriteBit = 0x80000000;
 
-/** Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`. */
+/** A texture View `view` published as `name`, or undefined when it has none. */
+function publishedIn(graph: GraphBuilder, name: string, view: string): GraphTexture | undefined {
+  try {
+    return graph.published(name, view) as GraphTexture;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The texel of `texture`, which a View renders over its whole size, under a pick's window pixel. */
+function texelOf(texture: GPUTexture, { view, x, y }: PickTexel): [number, number] {
+  const [vx, vy, vw, vh] = view.viewport;
+  return [
+    Math.floor(((x - vx + 0.5) / vw) * texture.width),
+    Math.floor(((y - vy + 0.5) / vh) * texture.height),
+  ];
+}
+
+// A depth texture copies out only whole, so a draw loads the one texel into a color target. The
+// texel rides in the draw's firstInstance (x) and firstVertex / 3 (y).
+const depthTexelShader = /* wgsl */ `
+@group(0) @binding(0) var depth: texture_depth_2d;
+
+struct Texel {
+  @builtin(position) position: vec4f,
+  @location(0) @interpolate(flat) at: vec2u,
+}
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) x: u32) -> Texel {
+  let k = v % 3u;
+  let p = vec2f(f32((k << 1u) & 2u), f32(k & 2u)) * 2.0 - 1.0;
+  return Texel(vec4f(p, 0.0, 1.0), vec2u(x, v / 3u));
+}
+
+@fragment fn fs(t: Texel) -> @location(0) vec4f {
+  return vec4f(textureLoad(depth, t.at, 0), 0.0, 0.0, 0.0);
+}
+`;
+
+const depthTexelPipelines = new WeakMap<GPUDevice, GPURenderPipeline>();
+
+function depthTexelPipeline(device: GPUDevice): GPURenderPipeline {
+  let pipeline = depthTexelPipelines.get(device);
+  if (!pipeline) {
+    const module = device.createShaderModule({ label: "pick depth", code: depthTexelShader });
+    pipeline = device.createRenderPipeline({
+      label: "pick depth",
+      layout: "auto",
+      vertex: { module },
+      fragment: { module, targets: [{ format: "r32float" }] },
+    });
+    depthTexelPipelines.set(device, pipeline);
+  }
+  return pipeline;
+}
+
+/**
+ * Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`, then out of its
+ * `icicle.sceneDepth` where it has one, 0 where it has none.
+ */
 const pickFeature = (renderer: () => Renderer | undefined): ViewFeature => ({
   id: "icicle.pick",
   setup(graph) {
     const pick = renderer()?.pick;
     if (!pick) return;
-    const ids = pick.texels.map((t) => graph.published("icicle.sceneId", t.view.id));
+    const { texels } = pick;
+    const ids = texels.map((t) => graph.published("icicle.sceneId", t.view.id));
+    const depths = texels.map((t) => publishedIn(graph, "icicle.sceneDepth", t.view.id));
+    const sampled = depths.filter((t) => t !== undefined);
     const out = graph.importBuffer("pick", pick.buffer);
-    const reads = ids.map((t) => [t, "copy-src"] as const);
-    graph.copyPass("pick", { reads, writes: [[out, "copy-dst"]] }, (encoder, r) => {
-      pick.texels.forEach(({ view, x, y }, i) => {
-        const texture = r.texture(ids[i] as GraphTexture);
-        const [vx, vy, vw, vh] = view.viewport;
-        // Each View renders over its whole target size, then lands in its viewport.
-        const origin = [
-          Math.floor(((x - vx + 0.5) / vw) * texture.width),
-          Math.floor(((y - vy + 0.5) / vh) * texture.height),
-        ];
-        encoder.copyTextureToBuffer(
-          { texture, origin },
-          { buffer: r.buffer(out), offset: 4 * i },
-          [1, 1],
-        );
+    // Texel i holds the depth under texel i of the pick; cleared to 0 where no draw loads one.
+    const row =
+      sampled.length > 0
+        ? graph.createTexture("pick depth", { format: "r32float", size: [texels.length, 1] })
+        : undefined;
+    if (row) {
+      const reads = sampled.map((t) => [t, "sampled"] as const);
+      graph.rasterPass("pick depth", { color: [row], reads }, (pass, r) => {
+        const pipeline = depthTexelPipeline(r.device);
+        const layout = pipeline.getBindGroupLayout(0);
+        pass.setPipeline(pipeline);
+        texels.forEach((texel, i) => {
+          const depth = depths[i];
+          if (!depth) return;
+          const texture = r.texture(depth);
+          const [x, y] = texelOf(texture, texel);
+          const entries = [{ binding: 0, resource: texture.createView() }];
+          pass.setBindGroup(0, r.device.createBindGroup({ layout, entries }));
+          pass.setViewport(i, 0, 1, 1, 0, 1);
+          pass.draw(3, 1, 3 * y, x);
+        });
       });
+    }
+    const reads = [...ids, ...(row ? [row] : [])].map((t) => [t, "copy-src"] as const);
+    graph.copyPass("pick", { reads, writes: [[out, "copy-dst"]] }, (encoder, r) => {
+      const buffer = r.buffer(out);
+      texels.forEach((texel, i) => {
+        const texture = r.texture(ids[i] as GraphTexture);
+        const origin = texelOf(texture, texel);
+        encoder.copyTextureToBuffer({ texture, origin }, { buffer, offset: 4 * i }, [1, 1]);
+      });
+      if (row) {
+        const destination = { buffer, offset: 4 * texels.length };
+        encoder.copyTextureToBuffer({ texture: r.texture(row) }, destination, [texels.length, 1]);
+      }
     });
     graph.output(out);
   },
@@ -293,12 +399,24 @@ const renderFrame = system(
     const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
     if (!(renderer && views)) return;
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
+    const step = world.resource(StepNumber)?.value ?? -1;
+    // A Redraw keeps the Step's number, and timing it would keep a second profile under that number.
+    const redraw = step === renderer.gpuProfiles.rendered;
+    renderer.gpuProfiles.rendered = step;
     if (down(renderer) || !renderer.enabled) return;
     for (const w of renderer.windows.values()) w.target = views.targets.windows.get(w.id);
-    renderer.graph.render(withImageCopies(views.views, renderer.images), renderer.frameStats);
+    renderer.graph.render(
+      withImageCopies(views.views, renderer.images),
+      redraw ? undefined : renderer.frameStats.frame(step),
+    );
     renderer.frames++;
     renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
     renderer.snapshot = undefined;
+    // A pipeline this frame first requested draws nothing until compiled, so a paused App redraws then.
+    const { pipelines } = renderer.session;
+    if (pipelines.entries().some(([, p]) => p.status === "pending")) {
+      void pipelines.ready().then(() => world.resource(RedrawRequest)?.request());
+    }
   },
 );
 
@@ -395,7 +513,11 @@ function windowFor(
 function lag(app: App, renderer: Renderer): { stale: true; hint: string } | undefined {
   if (!renderer.stale()) return undefined;
   const { frame } = app.world.resource(Time);
-  return { stale: true, hint: `World changed since frame ${frame}; call app.step to render it.` };
+  // A Driver renders at its next frame: a Step, or a paused App's Redraw.
+  const next = app.world.resource(RedrawRequest)
+    ? "the Driver renders it at the next frame"
+    : "call app.step to render it";
+  return { stale: true, hint: `World changed since frame ${frame}; ${next}.` };
 }
 
 /**
@@ -552,7 +674,7 @@ const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: p
 const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
   id: "render.screenshot",
   summary:
-    'Writes the last completed Step\'s frame as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
+    'Writes the last frame, of a Step or a Redraw, as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
   effect: "read",
   params: schema.object({
     /**
@@ -648,16 +770,21 @@ async function preview(image: Rgba): Promise<NonNullable<Screenshot["preview"]>>
   return { width: small.width, height: small.height, base64: await pngBase64(small) };
 }
 
-/** The Entity a Pick ID points to, and its Scene Id if it has one. */
+/**
+ * The Entity a Pick ID points to, its Scene Id if it has one, and the world-space point hit where
+ * the View has depth.
+ */
 export interface Picked {
   readonly entity: Entity;
   readonly sceneId?: string | undefined;
+  readonly point?: [number, number, number] | undefined;
 }
 
 /** A pick on a frame the World changed since: what the frame shows, `entity` null for nothing. */
 export interface StalePick {
   readonly entity: Entity | null;
   readonly sceneId?: string | undefined;
+  readonly point?: [number, number, number] | undefined;
   readonly stale: true;
   readonly hint: string;
 }
@@ -676,6 +803,16 @@ function pickedEntity(world: World, id: number): Picked | null {
 
 type Pick = Picked | StalePick | null;
 
+/** x, y and z in meters, world space. */
+const hitPoint = schema.optional(
+  schema.raw<[number, number, number]>({
+    type: "array",
+    items: { type: "number" },
+    minItems: 3,
+    maxItems: 3,
+  }),
+);
+
 type PickParams = {
   x: number;
   y: number;
@@ -686,7 +823,7 @@ type PickParams = {
 const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
   id: "render.pick",
   summary:
-    "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last completed Step's frame, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
+    "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last frame, of a Step or a Redraw, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target; and, where the View has depth, point: the world-space point hit. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
   effect: "read",
   params: schema.object({
     x: schema.integer(),
@@ -697,10 +834,15 @@ const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
     view: schema.optional(schema.string()),
   }),
   result: schema.union(
-    schema.object({ entity: schema.integer(), sceneId: schema.optional(schema.string()) }),
+    schema.object({
+      entity: schema.integer(),
+      sceneId: schema.optional(schema.string()),
+      point: hitPoint,
+    }),
     schema.object({
       entity: schema.union(schema.integer(), schema.literal(null)),
       sceneId: schema.optional(schema.string()),
+      point: hitPoint,
       stale: schema.literal(true),
       hint: schema.string(),
     }),
@@ -746,14 +888,27 @@ async function pickAt(app: App, renderer: Renderer, { x, y, view, ...params }: P
   if (texels.length === 0) return null;
   const buffer = renderer.session.device.createBuffer({
     label: "pick readback",
-    size: 4 * texels.length,
+    size: 8 * texels.length,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   (await capture(renderer, window, { buffer, texels })).destroy();
   await mapped(buffer);
-  const id = new Uint32Array(buffer.getMappedRange()).find((v) => v !== 0);
+  const range = buffer.getMappedRange();
+  const ids = new Uint32Array(range, 0, texels.length);
+  const i = ids.findIndex((v) => v !== 0);
+  const depth = new Float32Array(range, 4 * texels.length)[i] ?? 0;
+  const picked = i < 0 ? null : pickedEntity(app.world, ids[i] as number);
   buffer.destroy();
-  return id === undefined ? null : pickedEntity(app.world, id);
+  const texel = texels[i];
+  // Reverse Z clears depth to 0, the far plane, where nothing was drawn.
+  return picked && texel && depth > 0 ? { ...picked, point: unproject(texel, depth) } : picked;
+}
+
+/** The world-space point at a pick's window pixel, `depth` deep in its View's clip space. */
+function unproject({ view, x, y }: PickTexel, depth: number): [number, number, number] {
+  const [vx, vy, vw, vh] = view.viewport;
+  const ndc = [((x - vx + 0.5) / vw) * 2 - 1, 1 - ((y - vy + 0.5) / vh) * 2, depth] as const;
+  return project(multiply(fromAffine(view.transform), invert(view.projection)), ndc);
 }
 
 type WindowSize = { width: number; height: number };
@@ -860,7 +1015,7 @@ const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspe
 const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> = inspectionMethod({
   id: "render.remove_window",
   summary:
-    "Removes a Window that render.add_window added, with its View Override and View Mode; the main Window stays. The World is unchanged.",
+    "Removes a Window that render.add_window added, with its View Override, View Mode and ground grid; the main Window stays. The World is unchanged.",
   effect: "control",
   params: schema.object({ window: schema.string() }),
   result: schema.object({}),
@@ -878,6 +1033,7 @@ const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> =
     viewOverrides(app.world).delete(id);
     forgetWindowMode(app.world, id);
     const views = viewsOf(app);
+    views.grids?.delete(id);
     views.views = views.views.filter((v) => v.window !== id);
     return {};
   },
@@ -895,10 +1051,45 @@ const ready: InspectionMethod<Record<never, never>, Record<never, never>> = insp
   },
 });
 
+export interface ShadingModels {
+  /** Every enabled Shading Model, in Registry order, with the JSON Schema of a Material of it. */
+  readonly models: { readonly id: string; readonly schema: JsonObject }[];
+  /** The Shading Model a new Material starts with. */
+  readonly default: string;
+}
+
+const shadingModels: InspectionMethod<Record<never, never>, ShadingModels> = inspectionMethod({
+  id: "render.shading_models",
+  summary:
+    'Lists every enabled Shading Model as "<id>@<version>" with the JSON Schema of a Material of it, and the one a new Material starts with: icicle.pbr where the App has the forward+ Render Path, else icicle.unlit. Answers without a GPU.',
+  effect: "read",
+  params: schema.object({}),
+  result: schema.object({
+    models: schema.array(
+      schema.object({ id: schema.string(), schema: schema.raw<JsonObject>({ type: "object" }) }),
+    ),
+    default: schema.string(),
+  }),
+  async handle(_, { registry }) {
+    const models = registry
+      .entries(ShadingModelKind)
+      .filter((e) => e.enabled)
+      .map(({ value: model }) => ({
+        id: `${model.id}@${model.version}`,
+        schema: materialJsonSchema(model),
+      }));
+    const forwardPlus = registry
+      .entries(RenderPathKind)
+      .some((e) => e.enabled && e.id === "icicle.forwardPlus");
+    const start = forwardPlus ? "icicle.pbr@" : "icicle.unlit@";
+    return { models, default: models.find((m) => m.id.startsWith(start))?.id ?? "" };
+  },
+});
+
 const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
   id: "render.graph_snapshot",
   summary:
-    "The Graph Snapshot of the last completed Step's frame: its Views, passes with draw, dispatch and per-Draw-Bucket counts, resources, and each pipeline's status with why it failed.",
+    "The Graph Snapshot of the last frame, of a Step or a Redraw: its Views, passes with draw, dispatch and per-Draw-Bucket counts, resources, and each pipeline's status with why it failed.",
   effect: "read",
   params: schema.object({}),
   result: schema.raw<GraphSnapshot>({ type: "object" }),
@@ -918,6 +1109,61 @@ const frameStats: InspectionMethod<Record<never, never>, FrameStats> = inspectio
   params: schema.object({}),
   result: schema.raw<FrameStats>({ type: "object" }),
   handle: (_, app) => liveRenderer(app).frameStats.read(),
+});
+
+type GpuProfilesParams = { since?: number | undefined; limit?: number | undefined };
+type GpuProfiles = {
+  /** Counts every GPU Frame Profile kept since the App started, across device losses. */
+  cursor: number;
+  profiles: GpuFrameProfile[];
+  /** Whether `render.set_pass_timing` turned pass timing on. */
+  passTiming: boolean;
+  /** Present when the device lacks timestamp-query, so no frame is ever timed. */
+  gpuUnavailable?: "unsupported";
+};
+
+// Neither fails while the render side rebuilds: a failed read would end an rpc.subscribe subscription.
+const readGpuProfiles: InspectionMethod<GpuProfilesParams, GpuProfiles> = inspectionMethod({
+  id: "render.gpu_profiles",
+  summary:
+    "Reads the GPU times of the last 300 timed window frames from a cursor, each with its Step number, and each pass's time while pass timing is on; a frame's times come a few Steps after it.",
+  effect: "read",
+  params: schema.object({
+    since: schema.optional(schema.integer()),
+    limit: schema.optional(schema.integer()),
+  }),
+  result: schema.raw<GpuProfiles>({ type: "object" }),
+  handle({ since = 0, limit = Infinity }, app) {
+    const { session, gpuProfiles: log } = rendererOf(app);
+    const oldest = log.count - log.kept.length;
+    const from = Math.max(since, oldest);
+    const given = log.kept.slice(from - oldest).slice(0, Math.max(0, limit));
+    return {
+      // Past the newest, the cursor is where the next one kept will be.
+      cursor: Math.min(from + given.length, log.count),
+      profiles: given,
+      passTiming: log.passTiming,
+      ...(!session.device.features.has("timestamp-query") && {
+        gpuUnavailable: "unsupported" as const,
+      }),
+    };
+  },
+});
+
+const setPassTiming: InspectionMethod<
+  { enabled: boolean },
+  Record<never, never>
+> = inspectionMethod({
+  id: "render.set_pass_timing",
+  summary:
+    "Turns per-pass GPU timing of window frames on or off; off at first. Each timed pass costs two timestamp queries.",
+  effect: "control",
+  params: schema.object({ enabled: schema.boolean() }),
+  result: schema.object({}),
+  handle({ enabled }, app) {
+    rendererOf(app).gpuProfiles.passTiming = enabled;
+    return {};
+  },
 });
 
 const pathSchema = {
@@ -1001,12 +1247,17 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       .add(RenderFeatureKind, outline.feature)
       .add(InspectionMethodKind, outline.method)
       .add(RenderFeatureKind, viewModeFeature)
+      .add(RenderFeatureKind, gridFeature)
+      .add(InspectionMethodKind, setGrid)
       .add(InspectionMethodKind, screenshot)
       .add(InspectionMethodKind, pick)
       .add(InspectionMethodKind, ready)
       .add(InspectionMethodKind, graphSnapshot)
       .add(InspectionMethodKind, frameStats)
+      .add(InspectionMethodKind, readGpuProfiles)
+      .add(InspectionMethodKind, setPassTiming)
       .add(InspectionMethodKind, thumbnailMethod)
+      .add(InspectionMethodKind, shadingModels)
       .add(InspectionMethodKind, getPath)
       .add(InspectionMethodKind, setPath)
       .add(RenderFeatureKind, {
@@ -1036,7 +1287,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   async start({ registry, world, host, onStep }, { width, height }) {
     const { gpu } = host;
     if (!gpu) return;
-    // Writes between Steps move the Change Feed cursor; a Step's own writes are in its frame.
+    // Writes between frames move the Change Feed cursor; a Step's or Redraw's own writes are in its frame.
     const feed = changeFeed(world);
     let stepped = feed.cursor();
     onStep(() => {
@@ -1052,6 +1303,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       ? { width: presented.canvas.width, height: presented.canvas.height }
       : { width, height };
     const windows = new Map([["main", newWindow("main", size, presented)]]);
+    const gpuProfiles: GpuProfileLog = { passTiming: false, kept: [], count: 0, rendered: -1 };
     let renderer: Renderer;
 
     /** The Renderer of a new GPU Session, its Render Graph built by its first frame. */
@@ -1097,7 +1349,16 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         frames: 0,
         draws: 0,
         // biome-ignore lint/style/noRestrictedGlobals: Frame Stats measure the machine, never the World, on the Host clock when it has one.
-        frameStats: createFrameStats(session, () => host.now?.() ?? performance.now()),
+        frameStats: createFrameStats(session, () => host.now?.() ?? performance.now(), {
+          passTiming: () => gpuProfiles.passTiming,
+          keep(profile) {
+            gpuProfiles.kept.push(profile);
+            gpuProfiles.count++;
+            // shortcut: keeps the last 300 frames; raise it if a panel needs more history.
+            if (gpuProfiles.kept.length > 300) gpuProfiles.kept.shift();
+          },
+        }),
+        gpuProfiles,
         onSession: async (setup) => {
           setups.push(setup);
           await setup(renderer);
@@ -1232,8 +1493,11 @@ declare module "@icicle-engine/core/protocol-client" {
     "render.screenshot": { params: ScreenshotParams; result: Screenshot };
     "render.pick": { params: PickParams; result: Pick };
     "render.ready": { params: Record<never, never>; result: Record<never, never> };
+    "render.shading_models": { params: Record<never, never>; result: ShadingModels };
     "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
     "render.frame_stats": { params: Record<never, never>; result: FrameStats };
+    "render.gpu_profiles": { params: GpuProfilesParams; result: GpuProfiles };
+    "render.set_pass_timing": { params: { enabled: boolean }; result: Record<never, never> };
     "render.get_path": { params: { id: string }; result: PathParams };
     "render.set_path": { params: PathParams; result: PathParams };
     "render.set_window_size": { params: SetWindowSizeParams; result: Record<never, never> };

@@ -24,14 +24,14 @@ test("a quaternion's fourth component is W", () => {
   expect(screen.getByText("W")).toBeTruthy();
 });
 
-test("changing one component commits the whole vector with it changed", () => {
+test("changing one component commits it by its index", () => {
   const commits: number[][] = [];
   render(() => (
-    <VectorField label="axis" value={[0, 1, 0]} commit={(value) => commits.push(value)} />
+    <VectorField label="axis" value={[0, 1, 0]} commit={(i, value) => commits.push([i, value])} />
   ));
   const y = screen.getByLabelText("axis[2]") as HTMLInputElement;
   y.focus();
   y.value = "5";
   fireEvent.change(y);
-  expect(commits).toEqual([[0, 1, 5]]);
+  expect(commits).toEqual([[2, 5]]);
 });

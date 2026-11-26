@@ -26,6 +26,7 @@ export {
   type AssetInfo,
   type AssetKind,
   AssetKindKind,
+  type AssetManifest,
   type AssetSource,
   AssetSourceKind,
   type AssetState,
@@ -34,8 +35,11 @@ export {
   AssetsResource,
   asset,
   assetPath,
+  bakedAssetSource,
+  longestClaim,
   memoryAssetSource,
   NotFoundError,
+  parseAssetManifest,
   parseAssetRef,
 } from "./asset.ts";
 export {
@@ -45,17 +49,20 @@ export {
   cascadeRelease,
   unreferencedAssets,
 } from "./asset-referrers.ts";
+export { rewriteStrings } from "./asset-refs.ts";
 export { changeFeed } from "./change-feed.ts";
 export type { Commands } from "./commands.ts";
 export {
   type AnyComponent,
   animatable,
   array,
+  bounds,
   type Component,
   ComponentKind,
   type ComponentOptions,
   type ComponentTraits,
   type ComponentValue,
+  color,
   component,
   type Entity,
   entity,
@@ -85,6 +92,7 @@ export {
   type ObjectComponentOptions,
   objectComponent,
   type Serializer,
+  slider,
   type Tuple,
   tag,
   u32,
@@ -106,6 +114,7 @@ export {
   DriverPlugin,
   drive,
   FramePacing,
+  RedrawRequest,
   stopDriver,
 } from "./driver.ts";
 export {
@@ -132,6 +141,7 @@ export {
   ImporterKind,
   type ImportResult,
   importAsset,
+  importSettingsSuffix,
   type MaterialMapContext,
   type MaterialMapper,
   MaterialMapperKind,
@@ -157,7 +167,7 @@ export {
   message,
   removed,
 } from "./message.ts";
-export { type PerfCounter, PerfCounterKind } from "./perf.ts";
+export { type PerfCounter, PerfCounterKind, StepNumber } from "./perf.ts";
 export {
   type AddressedPlugin,
   type AnyPlugin,
@@ -177,7 +187,13 @@ export {
   type TaskPort,
   type TaskWorker,
 } from "./plugin.ts";
-export { parseProjectManifest, projectManifestFile } from "./project.ts";
+export {
+  noProjectManifestHint,
+  parseProjectManifest,
+  projectManifestFile,
+  projectManifestOf,
+  projectText,
+} from "./project.ts";
 export {
   type Applied,
   type AppliedOne,
@@ -189,6 +205,7 @@ export {
   type EntityInfo,
   type EntityRef,
   type ExecutorChoice,
+  type ExpressionState,
   endpointFile,
   type HostApp,
   type HostAppsChanged,
@@ -207,7 +224,9 @@ export {
   type ScheduleProfile,
   type Send,
   type StepProfile,
+  type StepProfileEntry,
   type StepProfileSpan,
+  startScenePath,
   type WorldDetail,
   type WorldDifference,
   type WorldOp,
@@ -255,7 +274,9 @@ export {
   type RunScript,
   type RunScriptOptions,
   type RunScriptReport,
+  readRunScript,
   runScript,
+  runScriptText,
   type StepOutcome,
 } from "./run-script.ts";
 export {
@@ -266,6 +287,8 @@ export {
   SceneId,
   saveScene,
   sceneSchema,
+  sceneText,
+  sceneValueSchema,
   shortestF32,
   type WorldHash,
   worldDetail,
@@ -324,6 +347,7 @@ export {
 export { type TaskWorkerLifeline, taskWorkerDied } from "./task-pool.ts";
 export { serveTaskWorker } from "./task-worker.ts";
 export { FixedTime, Rng, random, Time } from "./time.ts";
+export { parseDocument, parseToml, TomlSyntaxError, TomlValueError, tomlText } from "./toml.ts";
 export {
   angle2d,
   GlobalTransform,
@@ -334,8 +358,10 @@ export {
   Transform,
   TransformPlugin,
   transform2d,
+  transformUnder,
 } from "./transform.ts";
 export {
+  ExpressionPreview,
   Expressions,
   evaluateExpressions,
   LookAt,

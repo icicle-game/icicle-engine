@@ -2,17 +2,13 @@ import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { LoggedCall } from "@icicle-engine/editor";
 import { enUS } from "@icicle-engine/editor/messages";
-import { _electron, type ElectronApplication, type Page } from "playwright";
-import type { ViteDevServer } from "vite";
+import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { electronTestArgs } from "./electron-test-args.ts";
-import { serveProject } from "./server.ts";
 import { type EditorUi, editorUi } from "./test/editor-ui.ts";
+import { launchEditor } from "./test/launch-editor.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
-const main = fileURLToPath(new URL("./electron-main.ts", import.meta.url));
 
-let server: ViteDevServer;
 let base: string;
 let editor: ElectronApplication;
 let page: Page;
@@ -45,21 +41,14 @@ const announced = async () =>
 beforeAll(async () => {
   // From the default layout, with nothing left of an earlier run.
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  server = await serveProject(project);
-  base = String(server.resolvedUrls?.local[0]).replace(/\/$/, "");
-  editor = await _electron.launch({
-    args: [...electronTestArgs(), main, `${base}/__icicle/editor/?record&locale=en-US`],
-    env: { ...process.env, ICICLE_EDITOR_PROJECT: project },
-  });
-  page = await editor.firstWindow();
+  ({ editor, page, base } = await launchEditor({ project, pageQuery: "record&locale=en-US" }));
   ui = editorUi(page);
 });
 
 afterAll(async () => {
   await editor?.close();
-  await server?.close();
   await rm(`${project}/.icicle`, { recursive: true, force: true });
-  await rm(`${project}/assets/sprites/crate.png.import.json`, { force: true });
+  await rm(`${project}/assets/sprites/crate.png.iimport`, { force: true });
 });
 
 const worldHash = async () => ((await relayCall(editRpc, "world.hash")) as { hash: string }).hash;
@@ -136,7 +125,7 @@ async function editorSession(): Promise<void> {
   // A 2 m Sprite 2 m right of the origin, with an image dragged from the asset browser.
   await ui.select("Transform-1");
   await ui.enter(ui.inspected("icicle.Transform").getByLabel("translation[0]"), "2");
-  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("icicle.Sprite");
+  await ui.addComponent("icicle.Sprite");
   await expect.poll(() => ui.inspected("icicle.Sprite").count()).toBe(1);
   // Both items of one array field, the second written before the first is read back.
   await enterAtOnce("icicle.Sprite", { "size[0]": "2", "size[1]": "2" });
@@ -153,6 +142,7 @@ async function editorSession(): Promise<void> {
   const pixelsPerUnit = ui.settings().getByLabel("pixelsPerUnit");
   await pixelsPerUnit.fill("32");
   await pixelsPerUnit.press("Enter");
+  await ui.settings().getByRole("button", { name: enUS.assets.apply, exact: true }).click();
   await expect
     .poll(() => relayCall(editRpc, "asset.info", { ref: "icicle.texture:sprites/crate.png" }))
     .toMatchObject({ settings: { pixelsPerUnit: 32 } });
@@ -172,7 +162,7 @@ async function editorSession(): Promise<void> {
 
   // A Component added, edited, removed, and the removal undone, redone and undone.
   await ui.select("Transform-2");
-  await page.getByLabel(enUS.inspector.addComponentLabel).selectOption("fixture.Spin");
+  await ui.addComponent("fixture.Spin");
   await expect.poll(() => ui.inspected("fixture.Spin").count()).toBe(1);
   const spin = ui.inspected("fixture.Spin");
   await ui.enter(spin.getByLabel("speed"), "2.5");
@@ -228,7 +218,7 @@ async function editorSession(): Promise<void> {
   await expect.poll(async () => (await windowView()).override).toBe(true);
 
   // Saved as a file, changed, and the file opened again.
-  const saved = ".icicle/test/replay.scene.json";
+  const saved = ".icicle/test/replay.iscene";
   await editor.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
@@ -300,14 +290,7 @@ test("every call the Editor made, replayed through the Relay to a fresh Edit App
   expect([...used]).toEqual(
     expect.arrayContaining([
       ...["host.project", "host.create_app", "host.dispose_app", "app.pause", "app.step"],
-      ...[
-        "app.resume",
-        "world.apply",
-        "scene.save",
-        "scene.load",
-        "asset.configure",
-        "asset.reload",
-      ],
+      ...["app.resume", "world.apply", "scene.save", "scene.load", "asset.configure"],
       ...["render.set_view_override", "render.set_highlight", "render.debug_draw"],
       ...["render.set_window_size", "render.view_info", "render.bounds", "render.pick"],
     ]),

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -122,6 +122,9 @@ test("the Relay routes a request to the App named in the path, or else the lates
   expect((await (await rpc("/__icicle/rpc")).json()).result).toBe("play");
 });
 
+/** The Project Manifest of a Project whose Game is `src/game.ts`. */
+const manifest = 'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "assets"\n';
+
 test("with no App open, a request without appId goes to the page that hosts the Project", async () => {
   expect((await rpc("/__icicle/rpc")).status).toBe(404);
   await pageWithApps([], true);
@@ -130,8 +133,7 @@ test("with no App open, a request without appId goes to the page that hosts the 
 });
 
 test("the dev server of a Project keeps its Endpoint File: the Relay's url and the Apps open to it, latest last, until it closes", async () => {
-  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
-  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "project.iproject"), manifest);
   await serve();
   const file = join(root, ".icicle", "endpoint.json");
   const endpoint = async () => JSON.parse(await readFile(file, "utf8").catch(() => "null"));
@@ -148,8 +150,7 @@ test("the dev server of a Project keeps its Endpoint File: the Relay's url and t
 });
 
 test("a dev server that closes leaves the Endpoint File another server of the Project has written since", async () => {
-  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
-  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "project.iproject"), manifest);
   const file = join(root, ".icicle", "endpoint.json");
   const url = async () => JSON.parse(await readFile(file, "utf8").catch(() => "{}")).url;
   await serve();
@@ -167,8 +168,7 @@ test("a change to code the Project's Game module imports reaches pages as icicle
   await writeFile(join(root, "src", "game.ts"), 'import { n } from "./n.ts";\nexport default n;\n');
   await writeFile(join(root, "src", "n.ts"), "export const n = 1;\n");
   await writeFile(join(root, "src", "other.ts"), "export const m = 1;\n");
-  const manifest = { format: "icicle.project@1", game: "src/game.ts", assets: "assets" };
-  await writeFile(join(root, "icicle.json"), JSON.stringify(manifest));
+  await writeFile(join(root, "project.iproject"), manifest);
   const p = await page();
   // Loading the Game, as an App Worker does, puts it and its imports in the module graph.
   expect((await fetch(`${base}/src/game.ts`)).ok).toBe(true);
@@ -225,8 +225,8 @@ async function write(path: string, text: string) {
 }
 
 test("a page writes files under the Project root through the Relay", async () => {
-  expect(await write("assets/scenes/main.scene.json", "{}")).toEqual({ id: 1 });
-  expect(await readFile(join(root, "assets/scenes/main.scene.json"), "utf8")).toBe("{}");
+  expect(await write("assets/scenes/main.iscene", "{}")).toEqual({ id: 1 });
+  expect(await readFile(join(root, "assets/scenes/main.iscene"), "utf8")).toBe("{}");
 });
 
 test("writes of one file at once through the Relay leave one of them whole, never a mix", async () => {
@@ -250,9 +250,9 @@ async function list(dir: string) {
 }
 
 test("a page lists the files under a directory of the Project root through the Relay", async () => {
-  await write("assets/scenes/main.scene.json", "{}");
+  await write("assets/scenes/main.iscene", "{}");
   await write("assets/a.png", "");
-  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.scene.json"] });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["a.png", "scenes/main.iscene"] });
   expect(await list("missing")).toEqual({ id: 2, paths: [] });
   await symlink(dir, join(root, "link"));
   for (const path of ["..", dir, "link"]) {
@@ -261,6 +261,93 @@ test("a page lists the files under a directory of the Project root through the R
       error: expect.stringContaining("outside the Project root"),
     });
   }
+});
+
+async function move(from: string, to: string) {
+  const p = await page();
+  p.send("icicle:move", { id: 3, from, to });
+  return p.next("icicle:move");
+}
+
+test("a page moves a file under the Project root through the Relay, which removes the directories it leaves empty", async () => {
+  await write("assets/models/kit/a.png", "a");
+  await write("assets/models/b.png", "b");
+  expect(await move("assets/models/kit/a.png", "assets/chars/a.png")).toEqual({ id: 3 });
+  expect(await readFile(join(root, "assets/chars/a.png"), "utf8")).toBe("a");
+  expect(await list("assets")).toEqual({ id: 2, paths: ["chars/a.png", "models/b.png"] });
+  expect(await move("assets/models/b.png", "assets/chars/a.png")).toEqual({
+    id: 3,
+    error: '"assets/chars/a.png" already exists.',
+  });
+  expect(await move("assets/models/b.png", "assets/b.png")).toEqual({ id: 3 });
+  expect(await readdir(join(root, "assets"))).toEqual(["b.png", "chars"]);
+});
+
+test("a move from or to outside the Project root is refused and moves nothing", async () => {
+  await write("a.txt", "a");
+  await symlink(dir, join(root, "link"));
+  for (const [from, to] of [
+    ["a.txt", "../moved.txt"],
+    ["a.txt", "link/moved.txt"],
+    ["../outside.txt", "b.txt"],
+    ["link/outside.txt", "b.txt"],
+  ]) {
+    expect(await move(from as string, to as string)).toEqual({
+      id: 3,
+      error: expect.stringContaining("outside the Project root"),
+    });
+  }
+  expect(await readFile(join(root, "a.txt"), "utf8")).toBe("a");
+  expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
+});
+
+async function remove(path: string) {
+  const p = await page();
+  p.send("icicle:remove", { id: 4, path });
+  return p.next("icicle:remove");
+}
+
+test("a page deletes a file under the Project root through the Relay, which removes the directories it leaves empty", async () => {
+  await write("assets/models/kit/a.png", "a");
+  await write("assets/models/b.png", "b");
+  expect(await remove("assets/models/kit/a.png")).toEqual({ id: 4 });
+  expect(await list("assets")).toEqual({ id: 2, paths: ["models/b.png"] });
+  expect(await readdir(join(root, "assets/models"))).toEqual(["b.png"]);
+  expect(await remove("assets/models/b.png")).toEqual({ id: 4 });
+  expect(await readdir(root)).not.toContain("assets");
+  expect(await remove("assets/models/b.png")).toEqual({
+    id: 4,
+    error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
+  });
+  expect(await move("assets/models/b.png", "assets/c.png")).toEqual({
+    id: 3,
+    error: expect.stringContaining("ENOENT"),
+    name: "NotFoundError",
+  });
+});
+
+test("deleting or moving away the last file under the Project's asset root keeps the asset root", async () => {
+  await writeFile(
+    join(root, "project.iproject"),
+    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./content/assets"\n',
+  );
+  await write("content/assets/models/a.png", "a");
+  await write("content/assets/models/b.png", "b");
+  expect(await remove("content/assets/models/a.png")).toEqual({ id: 4 });
+  expect(await move("content/assets/models/b.png", "b.png")).toEqual({ id: 3 });
+  expect(await readdir(join(root, "content", "assets"))).toEqual([]);
+});
+
+test("a delete outside the Project root is refused and deletes nothing", async () => {
+  await symlink(dir, join(root, "link"));
+  for (const path of ["../outside.txt", join(dir, "outside.txt"), "link/outside.txt"]) {
+    expect(await remove(path)).toEqual({
+      id: 4,
+      error: expect.stringContaining("outside the Project root"),
+    });
+  }
+  expect(await readFile(join(dir, "outside.txt"), "utf8")).toBe("keep");
 });
 
 test("a write that would leave the Project root is refused and writes nothing", async () => {
@@ -292,4 +379,54 @@ test("a request the App does not answer in time fails with icicle.timeout", asyn
     id: null,
     error: { code: -32010, data: { kind: "icicle.timeout" } },
   });
+});
+
+test("files changing under the Project's asset root reach pages as one icicle:files-changed, relative to the Project root; others do not", async () => {
+  await writeFile(
+    join(root, "project.iproject"),
+    'format = "icicle.project@2"\ngame = "src/game.ts"\nassets = "./assets/"\n',
+  );
+  await mkdir(join(root, "assets", "tex"), { recursive: true });
+  await mkdir(join(root, ".icicle"), { recursive: true });
+  await serve();
+  const p = await page();
+  // The watcher may start after the server listens: write until it tells.
+  await expect
+    .poll(async () => {
+      await writeFile(join(root, "assets", "ready.txt"), String(Math.random()));
+      return p.inbox.some((m) => m.event === "icicle:files-changed");
+    })
+    .toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  p.inbox.length = 0;
+
+  await writeFile(join(root, ".icicle", "cache.bin"), "x");
+  await writeFile(join(root, "other.txt"), "x");
+  await writeFile(join(root, "assets", "tex", "a.png"), "x");
+  await writeFile(join(root, "assets", "b.png"), "x");
+  expect((await p.next("icicle:files-changed")).paths).toEqual(
+    expect.arrayContaining(["assets/tex/a.png", "assets/b.png"]),
+  );
+  await rm(join(root, "assets", "b.png"));
+  expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/b.png"] });
+  // A write through the Relay goes by a temporary file, which no page hears of.
+  p.send("icicle:write", { id: 1, path: "assets/c.txt", base64: btoa("c") });
+  expect(await p.next("icicle:files-changed")).toEqual({ paths: ["assets/c.txt"] });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(p.inbox.filter((m) => m.event === "icicle:files-changed")).toEqual([]);
+});
+
+test("the Project's code fails to load, naming its tsconfig.json, when that extends a file that is not there", async () => {
+  await writeFile(
+    join(root, "tsconfig.json"),
+    '{\n  // shared\n  "extends": "./missing/base",\n}\n',
+  );
+  await mkdir(join(root, "src"));
+  await writeFile(join(root, "src", "game.ts"), "export const a: number = 1;\n");
+  await expect(server?.transformRequest("/src/game.ts")).rejects.toThrow(
+    /tsconfig\.json extends "\.\/missing\/base", which does not exist/,
+  );
+  await writeFile(join(root, "missing.json"), "{}");
+  await writeFile(join(root, "tsconfig.json"), '{ "extends": ["./missing"] }\n');
+  await expect(server?.transformRequest("/src/game.ts")).resolves.toBeTruthy();
 });

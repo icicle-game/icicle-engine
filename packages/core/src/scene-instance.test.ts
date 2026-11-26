@@ -26,7 +26,7 @@ const crate = JSON.stringify({
   ],
 });
 
-async function crateApp(files = memoryAssetSource("game.files", { "crate.scene.json": crate })) {
+async function crateApp(files = memoryAssetSource("game.files", { "crate.iscene": crate })) {
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -68,14 +68,14 @@ const subtree = (app: { world: unknown }, e: Entity): unknown[] =>
   ]);
 
 async function spawnedCrate() {
-  const files = memoryAssetSource("game.files", { "crate.scene.json": crate });
+  const files = memoryAssetSource("game.files", { "crate.iscene": crate });
   const app = await crateApp(files);
-  const scene = app.assets.load("icicle.scene:crate.scene.json");
+  const scene = app.assets.load("icicle.scene:crate.iscene");
   const instance = app.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await app.assets.settled();
   app.step(0);
   const edit = async (json: string) =>
-    files.write?.("crate.scene.json", new TextEncoder().encode(json));
+    files.write?.("crate.iscene", new TextEncoder().encode(json));
   return { app, instance, edit };
 }
 
@@ -84,7 +84,7 @@ const childrenOf = (app: { world: unknown }, parent: Entity): readonly Entity[] 
 
 test("a Scene Instance spawns its Scene under it once the Scene loads, outside the World Hash and saved Scenes", async () => {
   const app = await crateApp();
-  const scene = app.assets.load("icicle.scene:crate.scene.json");
+  const scene = app.assets.load("icicle.scene:crate.iscene");
   const named = app.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   const anonymous = app.world.spawn([SceneInstance, { scene }]);
   app.step(0);
@@ -132,7 +132,7 @@ test("a Scene Instance's subtree is spawned again from its Scene's new content a
   ]);
 
   await edit(editedCrate);
-  app.assets.reload("icicle.scene:crate.scene.json");
+  app.assets.reload("icicle.scene:crate.iscene");
   await app.assets.settled();
   app.step(0);
   expect(subtree(app, instance)).toEqual([
@@ -148,26 +148,54 @@ test("a failed reload of a Scene keeps its Scene Instances' subtrees and logs wh
   const spawned = subtree(app, instance);
 
   await edit("{ not json");
-  app.assets.reload("icicle.scene:crate.scene.json");
+  app.assets.reload("icicle.scene:crate.iscene");
   await app.assets.settled();
   app.step(0);
   expect(childrenOf(app, instance)).toEqual(before);
   expect(subtree(app, instance)).toEqual(spawned);
   const [record] = app.log.read({ level: "error" }).records;
-  expect(record?.msg).toMatch(/^Asset "icicle\.scene:crate\.scene\.json" failed to load: .*JSON/);
+  expect(record?.msg).toMatch(/^Asset "icicle\.scene:crate\.iscene" failed to load: .*JSON/);
+});
+
+test("a Scene holding an instance of itself spawns one level, logs why, and stops growing", async () => {
+  const nest = JSON.stringify({
+    format: "icicle.scene@1",
+    components: { "game.Health": 1, "icicle.SceneInstance": 1 },
+    entities: [
+      {
+        id: "Inner",
+        components: {
+          "game.Health": { hp: 1 },
+          "icicle.SceneInstance": { scene: "icicle.scene:nest.iscene" },
+        },
+      },
+    ],
+  });
+  const app = await crateApp(memoryAssetSource("game.files", { "nest.iscene": nest }));
+  const scene = app.assets.load("icicle.scene:nest.iscene");
+  const outer = app.world.spawn([SceneId, "outer"], [SceneInstance, { scene }]);
+  await app.assets.settled();
+  for (let i = 0; i < 4; i++) app.step(0);
+
+  expect(subtree(app, outer)).toEqual([
+    { id: "outer/Inner", health: { hp: 1 }, translation: undefined },
+  ]);
+  const [inner] = childrenOf(app, outer);
+  const records = app.log.read({ level: "error" }).records.map((r) => r.msg);
+  expect(records).toEqual([
+    `Scene Instance ${inner} cannot spawn icicle.scene:nest.iscene: it is inside an instance of the same Scene.`,
+  ]);
 });
 
 test("the World Hash after a rebuild matches a World that spawned the new content directly", async () => {
   const { app, edit } = await spawnedCrate();
   await edit(editedCrate);
-  app.assets.reload("icicle.scene:crate.scene.json");
+  app.assets.reload("icicle.scene:crate.iscene");
   await app.assets.settled();
   app.step(0);
 
-  const direct = await crateApp(
-    memoryAssetSource("game.files", { "crate.scene.json": editedCrate }),
-  );
-  const scene = direct.assets.load("icicle.scene:crate.scene.json");
+  const direct = await crateApp(memoryAssetSource("game.files", { "crate.iscene": editedCrate }));
+  const scene = direct.assets.load("icicle.scene:crate.iscene");
   direct.world.spawn([SceneId, "left"], [SceneInstance, { scene }]);
   await direct.assets.settled();
   // As many Steps as the rebuilt World took, since the frame count is state.
@@ -179,13 +207,13 @@ test("the World Hash after a rebuild matches a World that spawned the new conten
 test("a Release keeps the subtree, and loading the Scene again spawns it from the new content", async () => {
   const { app, instance, edit } = await spawnedCrate();
   const spawned = subtree(app, instance);
-  app.assets.release("icicle.scene:crate.scene.json");
+  app.assets.release("icicle.scene:crate.iscene");
   app.step(0);
   app.step(0);
   expect(subtree(app, instance)).toEqual(spawned);
 
   await edit(editedCrate);
-  app.assets.load("icicle.scene:crate.scene.json");
+  app.assets.load("icicle.scene:crate.iscene");
   await app.assets.settled();
   app.step(0);
   expect(subtree(app, instance)).toEqual([
@@ -198,8 +226,8 @@ test("a Release undone by a load before the next Step keeps the subtree without 
   const { app, instance, edit } = await spawnedCrate();
   const spawned = subtree(app, instance);
   await edit(editedCrate);
-  app.assets.release("icicle.scene:crate.scene.json");
-  app.assets.load("icicle.scene:crate.scene.json");
+  app.assets.release("icicle.scene:crate.iscene");
+  app.assets.load("icicle.scene:crate.iscene");
   await app.assets.settled();
   app.step(0);
   app.step(0);
@@ -226,7 +254,7 @@ test("a Scene loads the Assets its Entities' fields and array items refer to, be
       },
     ],
   });
-  const files = { "sign.scene.json": scene, "a.txt": "A", "b.txt": "B" };
+  const files = { "sign.iscene": scene, "a.txt": "A", "b.txt": "B" };
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -236,7 +264,7 @@ test("a Scene loads the Assets its Entities' fields and array items refer to, be
   });
   const app = createApp({ plugins: [TransformPlugin, game] });
   await app.start();
-  const handle = app.assets.load("icicle.scene:sign.scene.json");
+  const handle = app.assets.load("icicle.scene:sign.iscene");
   await app.assets.settled();
   app.step(0);
   expect(app.assets.dependsOn(handle).map((h) => app.assets.info(h))).toMatchObject([

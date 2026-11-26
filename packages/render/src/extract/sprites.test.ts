@@ -3,6 +3,7 @@ import {
   createInspectionClient,
   type Entity,
   InspectionPlugin,
+  jsonSchema,
   layoutOf,
   serveInspection,
   Transform,
@@ -19,6 +20,12 @@ import {
   spriteRecord,
 } from "./sprites.ts";
 import { Visibility } from "./visibility.ts";
+
+test("a Sprite's tint is a linear RGBA color with straight alpha", () => {
+  expect(jsonSchema(Sprite).properties).toMatchObject({
+    color: { "x-icicle": { color: { space: "linear", premultiplied: false } } },
+  });
+});
 
 async function started() {
   const app = createApp({ plugins: [SpritePlugin] });

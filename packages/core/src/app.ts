@@ -7,7 +7,7 @@ import {
   createAssets,
 } from "./asset.ts";
 import { ComponentKind, type JsonObject } from "./component.ts";
-import { FramePacing } from "./driver.ts";
+import { FramePacing, RedrawRequest } from "./driver.ts";
 import {
   builtInExecutor,
   createScheduleRuns,
@@ -20,6 +20,7 @@ import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
 import { MessageKind } from "./message.ts";
+import { StepNumber } from "./perf.ts";
 import {
   type AddressedPlugin,
   type AnyPlugin,
@@ -34,7 +35,12 @@ import {
   resolvePlugins,
   type TaskWorker,
 } from "./plugin.ts";
-import type { ExecutorChoice, RegistryReport, StepProfile } from "./protocol-client.ts";
+import type {
+  ExecutorChoice,
+  RegistryReport,
+  StepProfile,
+  StepProfileEntry,
+} from "./protocol-client.ts";
 import {
   AppBuildError,
   type BuildIssue,
@@ -118,13 +124,21 @@ export interface App {
   /** Timings and concurrency ratios from the last completed Step; empty without a Host clock. */
   readonly timings: Readonly<Record<string, Readonly<Record<string, number>>>>;
   readonly profile: StepProfile;
+  /** The Step Profiles of the last 300 completed Steps, oldest first; empty while `profile` is. */
+  readonly profiles: readonly StepProfileEntry[];
   /** True while a Step runs. */
   readonly stepping: boolean;
   /** Starts Plugins in order. A failed start disposes the App before rejecting. */
   start(): Promise<void>;
   /** Advances one frame by `dt` seconds. */
   step(dt: number): void;
-  /** Calls `listener` after every Step that completes from now on. */
+  /**
+   * Redraws without a Step: runs once the Systems an Edit Mode Step runs, startup aside, leaving
+   * Time, fixed update, Messages and the Step Profile alone. False, running nothing, before the
+   * first Step.
+   */
+  redraw(): boolean;
+  /** Calls `listener` after every Step or Redraw that completes from now on. */
   onStep(listener: () => void): void;
   /** Stops startup and disposes started Plugins in reverse order, then the Executor and Task Pool. */
   dispose(): Promise<void>;
@@ -146,7 +160,10 @@ const AppPlugin: Plugin<AppConfig> = definePlugin({
       if (previous) app.order(ScheduleKind, id, { after: [previous] });
     });
     app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
-    app.add(ResourceKind, FramePacing);
+    app
+      .add(ResourceKind, FramePacing)
+      .add(ResourceKind, StepNumber)
+      .add(ResourceKind, RedrawRequest);
     app.add(ComponentKind, ChildOf).add(ComponentKind, SceneId);
     app.add(ResourceKind, AssetsResource).add(MessageKind, AssetEvent);
     app.add(AssetKindKind, SceneAssetKind);
@@ -233,14 +250,20 @@ export function createApp(options: AppOptions): App {
   const appConfig = (resolution.plugins[0] as ResolvedPlugin).config as AppConfig;
   world.insertResource(FixedTime, { step: appConfig.fixedStep, maxSteps: appConfig.maxFixedSteps });
   world.insertResource(Rng, { state: appConfig.seed });
-  const assets = createAssets(registry);
+  const assets = createAssets(registry, {
+    ...(host.files && { files: host.files }),
+    warn: (message) => log.write("warn", "icicle.assets", message),
+  });
   world.insertResource(AssetsResource, assets);
+  const stepNumber: StepNumber = { value: -1 };
+  world.insertResource(StepNumber, stepNumber);
   const time = resourceCursor(world, Time, true);
   const fixed = resourceCursor(world, FixedTime, true);
   const log = createLog(() => time.frame);
   const now = host.now?.bind(host);
   const collectProfile = now !== undefined && options.profile !== false;
   let profile: StepProfile = { spans: [], schedules: [] };
+  const profiles: StepProfileEntry[] = [];
   let systemMs: Record<string, number> = {};
   const runs = createScheduleRuns(world, schedules, {
     edit,
@@ -312,8 +335,8 @@ export function createApp(options: AppOptions): App {
       )
     : undefined;
   let scheduleMs: Record<string, number> = {};
-  const run = (id: string, recording?: ScheduleRecording): void =>
-    runs.run(executor, id, recording);
+  const run = (id: string, recording?: ScheduleRecording, editOnly?: boolean): void =>
+    runs.run(executor, id, recording, editOnly);
 
   const stepListeners: (() => void)[] = [];
   const onStep = (listener: () => void): void => void stepListeners.push(listener);
@@ -325,6 +348,9 @@ export function createApp(options: AppOptions): App {
   let disposing: Promise<void> | undefined;
   let stepping = false;
   let ranStartup = false;
+  const assertNotStepping = () => {
+    if (stepping) throw new Error("A Step is already running; Systems cannot step their own App.");
+  };
 
   const assertStarting = () => {
     if (state === "disposed") throw new Error("The App was disposed during startup.");
@@ -352,6 +378,7 @@ export function createApp(options: AppOptions): App {
       ),
       () => executor.dispose(),
       () => pool?.terminate(),
+      () => assets.dispose(),
     ];
     started.length = 0;
     const errors: unknown[] = [];
@@ -404,6 +431,7 @@ export function createApp(options: AppOptions): App {
     get profile() {
       return profile;
     },
+    profiles,
     get stepping() {
       return stepping;
     },
@@ -421,13 +449,15 @@ export function createApp(options: AppOptions): App {
       }
     },
     step(dt) {
-      if (stepping)
-        throw new Error("A Step is already running; Systems cannot step their own App.");
+      assertNotStepping();
       if (state !== "started") throw new Error(`The App cannot step: it is ${state}, not started.`);
       if (!(Number.isFinite(dt) && dt >= 0)) {
         throw new RangeError(`dt must be a finite number of seconds >= 0, not ${dt}.`);
       }
       stepping = true;
+      // A failed Step keeps its number, so no two Steps share one.
+      const step = ++stepNumber.value;
+      const timeFrame = time.frame;
       const previousScheduleMs = scheduleMs;
       const previousSystemMs = systemMs;
       scheduleMs = {};
@@ -438,6 +468,7 @@ export function createApp(options: AppOptions): App {
             schedules: StepProfile["schedules"][number][];
           }
         | undefined = collectProfile ? { spans: [], schedules: [] } : undefined;
+      const startMs = frame && now ? now() : 0;
       try {
         // Time is World state, so Edit Mode never moves it.
         if (!edit) {
@@ -485,7 +516,13 @@ export function createApp(options: AppOptions): App {
         world.messages.endStep();
         ranStartup = true;
         if (!edit) time.frame += 1;
-        if (frame) profile = frame;
+        if (frame && now) {
+          profile = frame;
+          const wallMs = now() - startMs;
+          profiles.push({ step, frame: timeFrame, startMs, wallMs, ...frame });
+          // shortcut: keeps the last 300 Steps; raise it if a panel needs more history.
+          if (profiles.length > 300) profiles.shift();
+        }
       } catch (error) {
         scheduleMs = previousScheduleMs;
         systemMs = previousSystemMs;
@@ -494,6 +531,24 @@ export function createApp(options: AppOptions): App {
         stepping = false;
       }
       for (const listener of stepListeners) listener();
+    },
+    redraw() {
+      assertNotStepping();
+      if (state !== "started" || !ranStartup) return false;
+      stepping = true;
+      // System milliseconds stay those of the last Step.
+      const stepSystemMs = systemMs;
+      systemMs = {};
+      try {
+        for (const { id } of schedules) {
+          if (id !== Startup && id !== FixedUpdate) run(id, undefined, true);
+        }
+      } finally {
+        systemMs = stepSystemMs;
+        stepping = false;
+      }
+      for (const listener of stepListeners) listener();
+      return true;
     },
     onStep,
     dispose,

@@ -1,19 +1,15 @@
-import { createHasher } from "./hash.ts";
-import type { JsonObject } from "./protocol-client.ts";
-import {
-  AppBuildError,
-  type BuildIssue,
-  defineKind,
-  type Kind,
-  type Registry,
-} from "./registry.ts";
+import { importSettingsSuffix, type JsonObject } from "./protocol-client.ts";
+import { defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
+import { parseToml } from "./toml.ts";
+
+export { importSettingsSuffix };
 
 /** Everything an Importer may read. */
 export interface ImportContext<S> {
   /** The source file's Asset Path. */
   readonly path: string;
-  /** The Importer's defaults overlaid with the source file's `<file>.import.json`. */
+  /** The Importer's defaults overlaid with the source file's `<file>.iimport`. */
   readonly settings: S;
   /** Reads a file by Asset Path, the source file included, and records it as a dependency. */
   read(path: string): Promise<Uint8Array>;
@@ -63,6 +59,11 @@ export interface Importer<S = unknown> {
   kindOf?(name: string): string;
   readonly settings: Schema<S>;
   readonly defaults: S;
+  /**
+   * The Import Settings JSON Merge Patch after which the import refers to `ref` wherever it referred
+   * to its Asset `name`, as asset.extract writes; undefined when it cannot.
+   */
+  remap?(name: string, ref: string): JsonObject | undefined;
   /** Baked Data by the name after `#`; `""` is the source file's own Asset. */
   import(ctx: ImportContext<S>): Promise<Readonly<Record<string, Uint8Array>>>;
 }
@@ -78,34 +79,12 @@ export const ImporterKind: Kind<Importer<unknown>> = defineKind<Importer<unknown
   },
 );
 
-/** The enabled Importers; throws AppBuildError when two claim one extension. */
-export function claimedImporters(registry: Registry): Importer<unknown>[] {
-  const enabled = registry.entries(ImporterKind).filter((e) => e.enabled);
-  const claims = new Map<string, (typeof enabled)[number]>();
-  const issues: BuildIssue[] = [];
-  for (const e of enabled) {
-    for (const ext of e.value.extensions) {
-      const first = claims.get(ext);
-      if (!first) {
-        claims.set(ext, e);
-        continue;
-      }
-      issues.push({
-        code: "asset/extension-claimed",
-        kind: ImporterKind.id,
-        id: e.id,
-        plugins: [first.plugin, e.plugin],
-        message: `Importers "${first.id}" (Plugin "${first.plugin}") and "${e.id}" (Plugin "${e.plugin}") both claim "${ext}".`,
-        hint: "Replace or disable one of them in a Plugin that requires the other.",
-      });
-    }
-  }
-  if (issues.length > 0) throw new AppBuildError(issues);
-  return enabled.map((e) => e.value);
-}
-
 export interface ImportResult {
-  /** Changes whenever the Importer's id or version, the Import Settings or any file read changes. */
+  /**
+   * The Import Key: changes whenever the Importer's id or version, the Import Settings, a Material
+   * Mapper's version, the Baked Data version of a kind it produces, or any file read changes. Empty
+   * where the Host lacks WebCrypto.
+   */
   readonly key: string;
   /** The Asset Paths read, in order. */
   readonly reads: readonly string[];
@@ -117,31 +96,60 @@ export interface ImportResult {
   readonly warnings: readonly string[];
 }
 
-/** A source file's Import Settings: the Importer's defaults overlaid with its `.import.json`, unchecked. */
+/** A source file's Import Settings: the Importer's defaults overlaid with its `.iimport` (TOML), unchecked. */
 export async function importSettings<S>(
   importer: Importer<S>,
   path: string,
   read: (path: string) => Promise<Uint8Array>,
 ): Promise<S> {
-  const sidecar = `${path}.import.json`;
+  const sidecar = `${path}${importSettingsSuffix}`;
   let given: Record<string, unknown> = {};
-  const json = await read(sidecar).then(
+  const toml = await read(sidecar).then(
     (bytes) => new TextDecoder().decode(bytes),
     (e) => {
       if ((e as Error | undefined)?.name === "NotFoundError") return undefined;
       throw new Error(`"${sidecar}" could not be read: ${e instanceof Error ? e.message : e}`);
     },
   );
-  if (json !== undefined) {
+  if (toml !== undefined) {
     try {
-      given = JSON.parse(json);
+      given = parseToml(toml);
     } catch (e) {
-      throw new Error(`"${sidecar}" is not JSON: ${e instanceof Error ? e.message : e}`);
+      throw new Error(`"${sidecar}" is not TOML: ${e instanceof Error ? e.message : e}`);
     }
   }
   // Names the Importer for whoever reads the file; the extension already chose it.
   const { importer: _, ...overrides } = given;
   return { ...importer.defaults, ...overrides } as S;
+}
+
+/** The SHA-256 of the bytes as 64 hex digits; undefined where the Host lacks WebCrypto, as off a secure context. */
+export async function sha256(bytes: Uint8Array): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return undefined;
+  const digest = new Uint8Array(await subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The Import Key of an import with these inputs, `files` being the files it read in order; undefined without WebCrypto. */
+export async function importKey(
+  importer: Importer<unknown>,
+  settings: unknown,
+  materialMappers: readonly MaterialMapper[],
+  bakedVersion: (kind: string) => number,
+  files: readonly (readonly [path: string, bytes: Uint8Array])[],
+): Promise<string | undefined> {
+  const hashes = await Promise.all(files.map(([, bytes]) => sha256(bytes)));
+  if (hashes.includes(undefined)) return undefined;
+  const lines = [
+    "icicle.importKey@1",
+    `${importer.id}@${importer.version}`,
+    JSON.stringify(settings),
+    ...materialMappers.map((m) => `${m.id}@${m.version}`),
+    ...importer.produces.map((kind) => `${kind}@${bakedVersion(kind)}`),
+    ...files.map(([path], i) => `${path} ${hashes[i]}`),
+  ];
+  return sha256(new TextEncoder().encode(lines.join("\n")));
 }
 
 /** Runs an Importer on one source file; loading and baking both import through this. */
@@ -150,6 +158,7 @@ export async function importAsset<S>(
   path: string,
   read: (path: string) => Promise<Uint8Array>,
   materialMappers: readonly MaterialMapper[] = [],
+  bakedVersion: (kind: string) => number = () => 0,
 ): Promise<ImportResult> {
   const settings = await importSettings(importer, path, read);
   const problem = importer.settings.check(settings, "");
@@ -177,14 +186,13 @@ export async function importAsset<S>(
   };
   const assets = await importer.import(ctx);
 
-  const hasher = createHasher();
-  const text = (s: string) => hasher.bytes(new TextEncoder().encode(`${s}\n`));
-  text(`${importer.id}@${importer.version}`);
-  text(JSON.stringify(settings));
-  for (const m of materialMappers) text(`${m.id}@${m.version}`);
-  for (const [i, bytes] of (await Promise.all(files)).entries()) {
-    text(reads[i] as string);
-    hasher.bytes(bytes);
-  }
-  return { key: hasher.digest(), reads, settings, assets, warnings };
+  const inputs = (await Promise.all(files)).map((bytes, i) => [reads[i] as string, bytes] as const);
+  const key = await importKey(
+    importer as Importer<unknown>,
+    settings,
+    materialMappers,
+    bakedVersion,
+    inputs,
+  );
+  return { key: key ?? "", reads, settings, assets, warnings };
 }

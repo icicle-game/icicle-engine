@@ -9,6 +9,7 @@ import {
   createInspectionClient,
   definePlugin,
   type Host,
+  InspectionMethodKind,
   InspectionPlugin,
   memoryAssetSource,
   type Plugin,
@@ -20,7 +21,7 @@ import {
   vec3f,
   worldHash,
 } from "@icicle-engine/core";
-import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
+import { decodePng, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
 import {
   type BakedMesh,
   camera2d,
@@ -80,25 +81,27 @@ const solid = (color: number[]) =>
 const files: Record<string, Uint8Array> = {
   "orange.mesh": encodeBakedMesh({
     ...square,
-    sections: [
-      { material: "icicle.material:orange.material.json", firstCluster: 0, clusterCount: 1 },
-    ],
+    sections: [{ material: "icicle.material:orange.imaterial", firstCluster: 0, clusterCount: 1 }],
   } satisfies BakedMesh),
-  "orange.material.json": json({
+  "orange.imaterial": json({
     shadingModel: "icicle.pbr@1",
     params: { baseColorFactor: [1, 0.4, 0, 1] },
   }),
-  "teal.material.json": json({
+  "grey.imaterial": json({
+    shadingModel: "icicle.pbr@2",
+    params: { baseColorFactor: [0.5, 0.5, 0.5, 1] },
+  }),
+  "teal.imaterial": json({
     shadingModel: "icicle.pbr@1",
     params: { baseColorFactor: [0.1, 0.6, 0.6, 1] },
   }),
-  "painted.material.json": json({
+  "painted.imaterial": json({
     shadingModel: "icicle.unlit@1",
     params: { baseColorTexture: "icicle.texture:paint.texture" },
   }),
   "paint.texture": solid(red),
   // The orange square lying flat as a 4 m teal floor, and standing upright as a 2 m board 1 m above it.
-  "board.scene.json": json({
+  "board.iscene": json({
     format: "icicle.scene@1",
     components: { "icicle.ChildOf": 1, "icicle.MeshRenderer": 1, "icicle.Transform": 1 },
     entities: [
@@ -107,7 +110,7 @@ const files: Record<string, Uint8Array> = {
         components: {
           "icicle.MeshRenderer": {
             mesh: "icicle.mesh:orange.mesh",
-            material: "icicle.material:teal.material.json",
+            material: "icicle.material:teal.imaterial",
           },
           "icicle.Transform": { rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], scale: [2, 2, 2] },
         },
@@ -126,10 +129,10 @@ const files: Record<string, Uint8Array> = {
       },
     ],
   }),
-  "mesh-branch.scene.json": sceneFile(
+  "mesh-branch.iscene": sceneFile(
     instance(
       "Board",
-      "board.scene.json",
+      "board.iscene",
       { translation: [0.6, 0, 0], scale: [0.65, 0.65, 0.65] },
       "Hinge",
     ),
@@ -140,26 +143,26 @@ const files: Record<string, Uint8Array> = {
       },
     },
   ),
-  "nested-mesh.scene.json": sceneFile(
-    instance("Left", "mesh-branch.scene.json", { translation: [-2.4, 0, 0] }),
-    instance("Right", "mesh-branch.scene.json", {
+  "nested-mesh.iscene": sceneFile(
+    instance("Left", "mesh-branch.iscene", { translation: [-2.4, 0, 0] }),
+    instance("Right", "mesh-branch.iscene", {
       translation: [2.4, 0.75, -0.5],
       scale: [0.7, 0.7, 0.7],
       rotation: [0, -Math.SQRT1_2, 0, Math.SQRT1_2],
     }),
   ),
-  "mixed.scene.json": sceneFile(
-    instance("Meshes", "board.scene.json", {}),
-    instance("Sprites", "sprites.scene.json", { translation: [10, 0, 0] }),
+  "mixed.iscene": sceneFile(
+    instance("Meshes", "board.iscene", {}),
+    instance("Sprites", "sprites.iscene", { translation: [10, 0, 0] }),
   ),
-  "cycle-a.scene.json": sceneFile(instance("B", "cycle-b.scene.json", {})),
-  "cycle-b.scene.json": sceneFile(instance("A", "cycle-a.scene.json", {})),
-  "empty.scene.json": json({
+  "cycle-a.iscene": sceneFile(instance("B", "cycle-b.iscene", {})),
+  "cycle-b.iscene": sceneFile(instance("A", "cycle-a.iscene", {})),
+  "empty.iscene": json({
     format: "icicle.scene@1",
     components: { "icicle.Transform": 1 },
     entities: [{ id: "Marker", components: { "icicle.Transform": {} } }],
   }),
-  "sprites.scene.json": json({
+  "sprites.iscene": json({
     format: "icicle.scene@1",
     components: { "icicle.Sprite": 1, "icicle.Transform": 1 },
     entities: [
@@ -181,14 +184,14 @@ const files: Record<string, Uint8Array> = {
           "icicle.Sprite": {
             size: [0.02, 0.02],
             anchor: [0, 0],
-            material: "icicle.material:ramp.material.json",
+            material: "icicle.material:ramp.imaterial",
           },
         },
       },
     ],
   }),
-  "sprites-branch.scene.json": sceneFile(
-    instance("Signpost", "sprites.scene.json", { translation: [0.02, 0, 0] }, "Hinge"),
+  "sprites-branch.iscene": sceneFile(
+    instance("Signpost", "sprites.iscene", { translation: [0.02, 0, 0] }, "Hinge"),
     {
       id: "Hinge",
       components: {
@@ -199,14 +202,14 @@ const files: Record<string, Uint8Array> = {
       },
     },
   ),
-  "nested-sprites.scene.json": sceneFile(
-    instance("Left", "sprites-branch.scene.json", {}),
-    instance("Right", "sprites-branch.scene.json", {
+  "nested-sprites.iscene": sceneFile(
+    instance("Left", "sprites-branch.iscene", {}),
+    instance("Right", "sprites-branch.iscene", {
       translation: [0.09, 0.04, -3],
       scale: [2, 0.5, 1],
     }),
   ),
-  "stacked-sprites.scene.json": json({
+  "stacked-sprites.iscene": json({
     format: "icicle.scene@1",
     components: { "icicle.Sprite": 1, "icicle.Sorting": 1, "icicle.Transform": 1 },
     resourceVersions: { "icicle.SortingLayers": 1 },
@@ -256,7 +259,7 @@ const files: Record<string, Uint8Array> = {
       },
     ],
   }),
-  "ramp.material.json": json({ shadingModel: "acme.ramp@1", params: { ink: [1, 0.5, 0] } }),
+  "ramp.imaterial": json({ shadingModel: "acme.ramp@1", params: { ink: [1, 0.5, 0] } }),
   // 4×2, its left half red and its right half blue.
   "halves.texture": encodeBakedTexture({
     colorSpace: "srgb",
@@ -307,7 +310,7 @@ async function start({
   path2dOnly?: boolean;
   plugins?: readonly Plugin[];
 } = {}) {
-  const written = new Map<string, RgbaImage>();
+  const written = new Map<string | undefined, RgbaImage>();
   const host: Host = {
     sharedMemory: false,
     threads: false,
@@ -344,12 +347,12 @@ async function start({
       { translation: [0, 0, 3] },
     ]);
     world.spawn([MeshRenderer, { mesh: assets.load("icicle.mesh:orange.mesh") }], [Transform, {}]);
-    assets.load("icicle.scene:board.scene.json");
+    assets.load("icicle.scene:board.iscene");
   }
   for (const ref of [
-    "icicle.material:teal.material.json",
+    "icicle.material:teal.imaterial",
     "icicle.texture:halves.texture",
-    "icicle.material:ramp.material.json",
+    "icicle.material:ramp.imaterial",
   ]) {
     assets.load(ref);
   }
@@ -362,6 +365,8 @@ async function start({
   return { app, client, written };
 }
 
+// Hardware GPUs may round a channel one level the other way (25.5 → 25); software renders exactly.
+const exact = { threshold: process.env.ICICLE_GPU === "hardware" ? 1 / 255 : 0, ratio: 0 };
 const golden = (name: string) => fileURLToPath(new URL(`golden/${name}.png`, import.meta.url));
 const pixel = ({ width, data }: RgbaImage, x: number, y: number) => [
   ...data.subarray(4 * (y * width + x), 4 * (y * width + x + 1)),
@@ -370,7 +375,7 @@ const pixel = ({ width, data }: RgbaImage, x: number, y: number) => [
 test("a Path2d-only App frames a Scene's textured and shaded Sprites in its Thumbnail", async () => {
   const { app, client, written } = await start({ path2dOnly: true });
   try {
-    const ref = "icicle.scene:sprites.scene.json";
+    const ref = "icicle.scene:sprites.iscene";
     await client.call("asset.load", { ref });
     await app.assets.settled();
     app.step(0);
@@ -383,9 +388,7 @@ test("a Path2d-only App frames a Scene's textured and shaded Sprites in its Thum
     expect(pixel(image, 30, 32)).toEqual([188, 0, 0, 255]);
     expect(pixel(image, 55, 32)).toEqual([212, 155, 0, 168]);
     expect(pixel(image, 32, 10)).toEqual([0, 0, 0, 0]);
-    expect(
-      (await expectGolden(image, golden("thumbnail-scene-2d"), { threshold: 0, ratio: 0 })).status,
-    ).toBe("match");
+    expect((await expectGolden(image, golden("thumbnail-scene-2d"), exact)).status).toBe("match");
 
     expect(await client.call("world.hash")).toEqual(hash);
     expect((await client.call("render.screenshot", {})).pixelHash).toBe(frame);
@@ -400,7 +403,7 @@ test("a Path2d-only App frames a Scene's textured and shaded Sprites in its Thum
 test("render.thumbnail places two levels of Sprite Scene Instances and follows a deep Texture reload", async () => {
   const { app, client, written } = await start({ path2dOnly: true });
   try {
-    const ref = "icicle.scene:nested-sprites.scene.json";
+    const ref = "icicle.scene:nested-sprites.iscene";
     const texture = "icicle.texture:halves.texture";
     await client.call("asset.load", { ref });
     await app.assets.settled();
@@ -416,10 +419,9 @@ test("render.thumbnail places two levels of Sprite Scene Instances and follows a
     expect(pixel(image, 9, 32)).toEqual([188, 0, 0, 255]);
     expect(pixel(image, 50, 36)).toEqual([188, 0, 0, 255]);
     expect(pixel(image, 32, 32)).toEqual([0, 0, 0, 0]);
-    expect(
-      (await expectGolden(image, golden("thumbnail-scene-nested-2d"), { threshold: 0, ratio: 0 }))
-        .status,
-    ).toBe("match");
+    expect((await expectGolden(image, golden("thumbnail-scene-nested-2d"), exact)).status).toBe(
+      "match",
+    );
     expect(await thumbnail()).toMatchObject({ cached: true, pixelHash: before.pixelHash });
 
     await (app.world.resource(AssetsResource) as AssetStore).write("halves.texture", solid(green));
@@ -466,16 +468,16 @@ test.each(["Sprite", "MeshRenderer"])(
       },
     });
     const { app, client } = await start({ path2dOnly: kind === "Sprite", plugins: [Hierarchy] });
-    const child = "leaf.scene.json";
+    const child = "leaf.iscene";
     try {
       const store = app.world.resource(AssetsResource) as AssetStore;
       await store.write(child, sceneFile(drawable("Draw")));
       await store.write(
-        "flat.scene.json",
+        "flat.iscene",
         sceneFile(drawable("A", 0), drawable("B", 2), drawable("C", -8)),
       );
       await store.write(
-        "hierarchy.scene.json",
+        "hierarchy.iscene",
         sceneFile(
           { id: "Far", components: { "icicle.Transform": { translation: [12, 0, 0] } } },
           {
@@ -495,8 +497,8 @@ test.each(["Sprite", "MeshRenderer"])(
           instance("UnderJoint", child, { translation: [-2, 0, 0] }, "WithRequiredTransform"),
         ),
       );
-      const nested = "icicle.scene:hierarchy.scene.json";
-      const flat = "icicle.scene:flat.scene.json";
+      const nested = "icicle.scene:hierarchy.iscene";
+      const flat = "icicle.scene:flat.iscene";
       await client.call("asset.load", { ref: nested });
       await client.call("asset.load", { ref: flat });
       await app.assets.settled();
@@ -527,7 +529,7 @@ test("a Scene Thumbnail places a Sprite under a deep Hierarchy in any Scene Enti
   try {
     const store = app.world.resource(AssetsResource) as AssetStore;
     await store.write(
-      "deep.scene.json",
+      "deep.iscene",
       sceneFile(
         marker,
         {
@@ -538,14 +540,14 @@ test("a Scene Thumbnail places a Sprite under a deep Hierarchy in any Scene Enti
       ),
     );
     await store.write(
-      "flat.scene.json",
+      "flat.iscene",
       sceneFile(marker, {
         id: "Draw",
         components: { "icicle.Sprite": sprite, "icicle.Transform": { translation: [2, 0, 0] } },
       }),
     );
-    const flat = "icicle.scene:flat.scene.json";
-    const deep = "icicle.scene:deep.scene.json";
+    const flat = "icicle.scene:flat.iscene";
+    const deep = "icicle.scene:deep.iscene";
     app.assets.load(flat);
     app.assets.load(deep);
     await app.assets.settled();
@@ -562,7 +564,7 @@ test("a Scene Thumbnail places a Sprite under a deep Hierarchy in any Scene Enti
 test("a Sprite Scene Thumbnail uses the Scene's Sort Keys and frames Sprites with area", async () => {
   const { app, client, written } = await start({ path2dOnly: true });
   try {
-    const ref = "icicle.scene:stacked-sprites.scene.json";
+    const ref = "icicle.scene:stacked-sprites.iscene";
     await client.call("asset.load", { ref });
     await app.assets.settled();
     app.step(0);
@@ -583,7 +585,7 @@ test("a Path2d-only App draws Material Thumbnails without changing its World or 
     const frame = (await client.call("render.screenshot", {})).pixelHash;
 
     const ramp = await client.call("render.thumbnail", {
-      ref: "icicle.material:ramp.material.json",
+      ref: "icicle.material:ramp.imaterial",
       size: 64,
     });
     expect(
@@ -596,7 +598,7 @@ test("a Path2d-only App draws Material Thumbnails without changing its World or 
     ).toBe("match");
 
     const teal = await client.call("render.thumbnail", {
-      ref: "icicle.material:teal.material.json",
+      ref: "icicle.material:teal.imaterial",
       size: 64,
     });
     // The Sprite fills the image, including the corners outside a sphere's silhouette.
@@ -623,7 +625,7 @@ test("render.thumbnail draws a Mesh and a Material in a scene of their own, leav
     /^(match|updated)$/,
   );
   const material = await client.call("render.thumbnail", {
-    ref: "icicle.material:teal.material.json",
+    ref: "icicle.material:teal.imaterial",
     size: 64,
   });
   const materialImage = written.get(material.path) as RgbaImage;
@@ -645,15 +647,13 @@ test("render.thumbnail draws a whole Scene, each MeshRenderer where its hierarch
   const frame = (await client.call("render.screenshot", {})).pixelHash;
 
   const scene = await client.call("render.thumbnail", {
-    ref: "icicle.scene:board.scene.json",
+    ref: "icicle.scene:board.iscene",
     size: 64,
   });
   const image = written.get(scene.path) as RgbaImage;
-  expect(
-    (await expectGolden(image, golden("thumbnail-scene"), { threshold: 0, ratio: 0 })).status,
-  ).toBe("match");
+  expect((await expectGolden(image, golden("thumbnail-scene"), exact)).status).toBe("match");
 
-  const ref = "icicle.scene:mixed.scene.json";
+  const ref = "icicle.scene:mixed.iscene";
   await client.call("asset.load", { ref });
   await app.assets.settled();
   app.step(0);
@@ -670,7 +670,7 @@ test("render.thumbnail draws a whole Scene, each MeshRenderer where its hierarch
 test("render.thumbnail frames the Meshes and Material overrides of two levels of Scene Instances", async () => {
   const { app, client, written } = await start();
   try {
-    const ref = "icicle.scene:nested-mesh.scene.json";
+    const ref = "icicle.scene:nested-mesh.iscene";
     await client.call("asset.load", { ref });
     await app.assets.settled();
     app.step(0);
@@ -685,10 +685,9 @@ test("render.thumbnail frames the Meshes and Material overrides of two levels of
     expect(pixel(image, 51, 32)).toEqual([143, 93, 0, 255]);
     expect(pixel(image, 51, 39)).toEqual([38, 153, 157, 255]);
     expect(pixel(image, 32, 32)).toEqual([0, 0, 0, 0]);
-    expect(
-      (await expectGolden(image, golden("thumbnail-scene-nested-3d"), { threshold: 0, ratio: 0 }))
-        .status,
-    ).toBe("match");
+    expect((await expectGolden(image, golden("thumbnail-scene-nested-3d"), exact)).status).toBe(
+      "match",
+    );
 
     expect((await client.call("render.residency", {})).geometry).toEqual(geometry);
     expect(await client.call("world.hash")).toEqual(hash);
@@ -701,8 +700,8 @@ test("render.thumbnail frames the Meshes and Material overrides of two levels of
 });
 
 test("render.thumbnail reports a pending Scene Instance dependency until its Scene takes effect", async () => {
-  const ref = "icicle.scene:nested-mesh.scene.json";
-  const child = "icicle.scene:mesh-branch.scene.json";
+  const ref = "icicle.scene:nested-mesh.iscene";
+  const child = "icicle.scene:mesh-branch.iscene";
   const ready = Promise.withResolvers<void>();
   const DelayChild = definePlugin({
     name: "acme.delayChild",
@@ -710,7 +709,7 @@ test("render.thumbnail reports a pending Scene Instance dependency until its Sce
       void app.replace(AssetKindKind, SceneAssetKind.id, {
         ...SceneAssetKind,
         async decode(bytes, ctx) {
-          if (ctx.path === "mesh-branch.scene.json") await ready.promise;
+          if (ctx.path === "mesh-branch.iscene") await ready.promise;
           return SceneAssetKind.decode(bytes, ctx);
         },
       }),
@@ -745,8 +744,8 @@ test.each(["section", "whole-mesh", "section with an inline replacement"])(
   "a nested Mesh Thumbnail draws the %s Material through MaterialOverrides while the replacement is resident",
   async (base) => {
     const { app, client } = await start();
-    const orange = "icicle.material:orange.material.json";
-    const teal = "icicle.material:teal.material.json";
+    const orange = "icicle.material:orange.imaterial";
+    const teal = "icicle.material:teal.imaterial";
     const [from, to] = base === "whole-mesh" ? [teal, orange] : [orange, teal];
     const inline = base === "section with an inline replacement";
     const mesh = "icicle.mesh:orange.mesh";
@@ -758,7 +757,7 @@ test.each(["section", "whole-mesh", "section with an inline replacement"])(
       const store = app.world.resource(AssetsResource) as AssetStore;
       const entity = board(from);
       await store.write(
-        "override.scene.json",
+        "override.iscene",
         sceneFile({
           ...entity,
           components: {
@@ -779,13 +778,13 @@ test.each(["section", "whole-mesh", "section with an inline replacement"])(
         }),
       );
       await store.write(
-        "nested-override.scene.json",
-        sceneFile(instance("Nested", "override.scene.json", {})),
+        "nested-override.iscene",
+        sceneFile(instance("Nested", "override.iscene", {})),
       );
-      await store.write("from.scene.json", sceneFile(entity));
-      await store.write("to.scene.json", sceneFile(board(to)));
+      await store.write("from.iscene", sceneFile(entity));
+      await store.write("to.iscene", sceneFile(board(to)));
       const load = async (name: string) => {
-        const ref = `icicle.scene:${name}.scene.json`;
+        const ref = `icicle.scene:${name}.iscene`;
         await client.call("asset.load", { ref });
         return ref;
       };
@@ -815,7 +814,7 @@ test.each(["section", "whole-mesh", "section with an inline replacement"])(
 test("render.thumbnail reports a Scene Instance cycle", async () => {
   const { app, client } = await start({ path2dOnly: true });
   try {
-    const ref = "icicle.scene:cycle-a.scene.json";
+    const ref = "icicle.scene:cycle-a.iscene";
     await client.call("asset.load", { ref });
     await app.assets.settled();
     app.step(0);
@@ -830,7 +829,7 @@ test("render.thumbnail reports a Scene Instance cycle", async () => {
 
 test("a pure Sprite Scene draws its inline Material independently and instances share the dependency across reloads", async () => {
   const { app, client, written } = await start({ path2dOnly: true });
-  const ref = "icicle.scene:inline-sprite.scene.json";
+  const ref = "icicle.scene:inline-sprite.iscene";
   const sprite = {
     size: [1, 1],
     material: { shadingModel: "acme.ramp@1", params: { ink: [1, 0.5, 0] } },
@@ -838,7 +837,7 @@ test("a pure Sprite Scene draws its inline Material independently and instances 
   const scene = sceneFile({ id: "InlineSprite", components: { "icicle.Sprite": sprite } });
   try {
     const store = app.world.resource(AssetsResource) as AssetStore;
-    await store.write("inline-sprite.scene.json", scene);
+    await store.write("inline-sprite.iscene", scene);
     const handle = app.assets.load(ref);
     await app.assets.settled();
     app.step(0);
@@ -890,11 +889,11 @@ test("a pure Sprite Scene draws its inline Material independently and instances 
 
 test("a Scene with no drawable Entity has an empty Thumbnail", async () => {
   const { app, client, written } = await start();
-  app.assets.load("icicle.scene:empty.scene.json");
+  app.assets.load("icicle.scene:empty.iscene");
   await app.assets.settled();
   app.step(1 / 60);
   const { path } = await client.call("render.thumbnail", {
-    ref: "icicle.scene:empty.scene.json",
+    ref: "icicle.scene:empty.iscene",
     size: 2,
   });
   expect(written.get(path)).toEqual({ width: 2, height: 2, data: new Uint8Array(16) });
@@ -907,7 +906,7 @@ test("a Material only the 2D Render Path draws is drawn on a white Sprite fillin
   const frame = (await client.call("render.screenshot", {})).pixelHash;
 
   const material = await client.call("render.thumbnail", {
-    ref: "icicle.material:ramp.material.json",
+    ref: "icicle.material:ramp.imaterial",
     size: 64,
   });
   const image = written.get(material.path) as RgbaImage;
@@ -942,9 +941,9 @@ test("one Registry replacement per kind draws Material and Scene Thumbnails for 
     }
 
     for (const ref of [
-      "icicle.material:ramp.material.json",
-      "icicle.material:teal.material.json",
-      "icicle.scene:board.scene.json",
+      "icicle.material:ramp.imaterial",
+      "icicle.material:teal.imaterial",
+      "icicle.scene:board.iscene",
     ]) {
       const { path } = await client.call("render.thumbnail", { ref, size: 64 });
       expect(written.get(path)).toEqual(green);
@@ -972,7 +971,7 @@ test("Thumbnails asked for at once are each drawn as if alone", async () => {
   const { app, client, written } = await start();
   const [mesh, material] = await Promise.all([
     client.call("render.thumbnail", { ref: "icicle.mesh:orange.mesh", size: 64 }),
-    client.call("render.thumbnail", { ref: "icicle.material:teal.material.json", size: 64 }),
+    client.call("render.thumbnail", { ref: "icicle.material:teal.imaterial", size: 64 }),
   ]);
   const meshImage = written.get(mesh.path) as RgbaImage;
   expect((await expectGolden(meshImage, golden("thumbnail-mesh"))).status).toBe("match");
@@ -983,7 +982,7 @@ test("Thumbnails asked for at once are each drawn as if alone", async () => {
 
 test("a Material's Thumbnail shows its Texture anew once a reload of the Texture takes effect", async () => {
   const { app, client } = await start();
-  const ref = "icicle.material:painted.material.json";
+  const ref = "icicle.material:painted.imaterial";
   app.assets.load(ref);
   const step = async () => {
     await app.assets.settled();
@@ -1005,4 +1004,46 @@ test("a Material's Thumbnail shows its Texture anew once a reload of the Texture
   expect(after.generation).toBe(before.generation);
   expect(after.pixelHash).not.toBe(before.pixelHash);
   await app.dispose();
+});
+
+test("a Material's Thumbnail drawn without a file shows the data asset.preview put in place of its file", async ({
+  skip,
+}) => {
+  const { app, client } = await start();
+  try {
+    skip(
+      !app.registry.entries(InspectionMethodKind).some((e) => e.id === "asset.preview"),
+      "this App has no asset.preview yet",
+    );
+    const ref = "icicle.material:grey.imaterial";
+    app.assets.load(ref);
+    const step = async () => {
+      await app.assets.settled();
+      app.step(1 / 60);
+    };
+    await step();
+    const draw = async () => {
+      const { pixelHash, preview } = await client.call("render.thumbnail", {
+        ref,
+        size: 64,
+        file: false,
+        inline: "preview",
+      });
+      const image = decodePng(Uint8Array.from(atob(preview?.base64 ?? ""), (c) => c.charCodeAt(0)));
+      return { pixelHash, center: pixel(image, 32, 32) };
+    };
+    const before = await draw();
+
+    await client.call("asset.preview", {
+      ref,
+      json: { shadingModel: "icicle.pbr@2", params: { baseColorFactor: [1, 0, 0, 1] } },
+    });
+    await step();
+    const after = await draw();
+    expect(after.pixelHash).not.toBe(before.pixelHash);
+    const [r = 0, g = 0, b = 0] = after.center;
+    expect(r).toBeGreaterThan(2 * Math.max(g, b, 8));
+  } finally {
+    await app.dispose();
+  }
 });

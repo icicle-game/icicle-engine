@@ -18,9 +18,17 @@ _Avoid_: Module, Addon, Extension, Mod
 把 App 推进一帧的唯一原语；本帧的 `dt` 由调用方作为输入给出。
 _Avoid_: Tick, Update
 
+**Step Number**:
+App 构建以来第几次 Step，从 0 起，Edit Mode 的 Step 也计。和 Time 的 frame 不同，Edit Mode 不推进 frame。取决于运行过程，不进 World Hash。
+_Avoid_: Frame number（那是 Time 的 frame）, Tick
+
 **Driver**:
 决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
+
+**Redraw**:
+暂停的 App 不 Step、只按 Edit Mode 的规则运行派生、Extract 与渲染的一次运行，把渲染侧状态和 World 的当前样子画上屏；不推进时间和帧号，不轮转 Message。由 Driver 在每个非读取的 Inspection 调用之后的下一帧做。
+_Avoid_: Re-render, Refresh, Repaint
 
 **Frame Pacing**:
 实时 Driver 在 GPU 还有 2 帧没做完时，让这一帧不 Step 的节流。只作用于实时 Driver。
@@ -149,7 +157,7 @@ _Avoid_: Event, Signal
 _Avoid_: Hook, Observer, Trigger
 
 **Hierarchy**:
-由 ChildOf Component 和它的反向 Children 索引构成的父子关系；销毁父 Entity 时连同其后代一起销毁。
+由 ChildOf Component 和它的反向 Children 索引构成的父子关系，带层级顺序：每个父的子 Entity 有同级顺序，根 Entity 有根顺序；顺序属于状态，进 Scene 和 World Hash。销毁父 Entity 时连同其后代一起销毁。
 _Avoid_: Scene graph, Parenting, Tree
 
 **System**:
@@ -201,11 +209,11 @@ App 构建后导出的调度记录，可以序列化：每个 Schedule 的线性
 _Avoid_: Schedule graph, Schedule dump, Plan
 
 **Step Profile**:
-最近一次 Step 里每个 System Run 在哪个线程上、何时开始和结束的记录，以及由此得出的每个 Schedule 的并发度和关键路径；取决于机器与负载，不参与 World Hash。
-_Avoid_: Trace（Trace 指空间查询）, Timeline, Flame graph
+一次 Step 里每个 System Run 在哪个线程上、何时开始和结束的记录，以及由此得出的每个 Schedule 的并发度和关键路径。App 保留最近若干次 Step 的 Step Profile，按 Step Number 读取。取决于机器与负载，不参与 World Hash。
+_Avoid_: Trace（Trace 指空间查询）, Timeline（那是动画 Panel）, Flame graph
 
 **World Hash**:
-对 World 中属于状态的部分所做的规范化 hash；只取决于内容，与 Entity 的编号和分配历史无关，也不包含派生数据。
+对 World 中属于状态的部分所做的规范化 hash；只取决于内容（包括层级顺序），与 Entity 的编号和分配历史无关，也不包含派生数据。
 _Avoid_: Checksum, State hash, Snapshot hash
 
 ### 游戏内容
@@ -280,6 +288,10 @@ _Avoid_: Visibility（那是状态）, Solo/Isolate（那是 Editor 对它的一
 调用方按图层设置、叠加画在画面上的线条形状，属于渲染侧状态，不属于 World。
 _Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
 
+**Ground Grid**:
+按 Window 设置、画在某个世界平面上的参考网格，属于渲染侧状态，不属于 World。
+_Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw
+
 ### 编辑器
 
 **Editor**:
@@ -291,8 +303,16 @@ Editor 和 CLI 打开游戏的单位：一个目录，包含 Game 模块、资�
 _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 
 **Project Manifest**:
-Project 根目录下的清单文件，声明 Game 模块、资产根目录、起始 Scene 和项目级设置。
+Project 根目录下固定名字的清单文件，声明 Game 模块、资产根目录、起始 Scene（Asset 引用）和项目级设置。
 _Avoid_: Config, Project settings file, package.json
+
+**Project Template**:
+新建 Project 时原样复制的一个目录；它本身就是一个能打开的 Project，随引擎一起发布。
+_Avoid_: Starter, Boilerplate, Scaffold
+
+**Bundled Engine**:
+Editor 随附的那份引擎包源码；Editor 打开的 Project 里对 `@icicle-engine/*` 的 import 总是解析到它，与 Project 自己的依赖无关。
+_Avoid_: Runtime, SDK, Embedded engine
 
 **Edit Mode**:
 App 的一种构建方式：不运行 Simulation System，Step 也不推进时间，所以 World 只会被 Inspection Method 改变；用来编辑 World。
@@ -307,8 +327,16 @@ _Avoid_: Runtime mode, Game mode, PIE
 _Avoid_: Gameplay system, Logic system, Runtime system
 
 **Selection**:
-Editor 里当前选中的 Entity 集合，是客户端的界面状态，不属于 World。
+Editor 里当前选中的 Entity 的有序集合，是客户端的界面状态，不属于 World。
 _Avoid_: Highlight（高亮是渲染侧状态）, Focus, Active object
+
+**Active Entity**:
+Selection 里最后选中的那个 Entity；只对单个 Entity 起作用的操作（Gizmo、聚焦、复制组件）以它为准。
+_Avoid_: Primary selection, Lead, Focus（焦点是键盘的）
+
+**Component Snippet**:
+一个 Entity 上若干 Component 的值，按 Scene 编码写成的一段文本，用来粘贴到别的 Entity 上。
+_Avoid_: Clipboard data, Preset, Prefab（那是 Scene）
 
 **Undo Group**:
 客户端撤销栈里的一项：一次用户手势产生的写操作，连同引擎返回的逆操作。
@@ -323,12 +351,40 @@ Editor 中可停靠的一块界面，有固定的 Panel Id，同时只有一个�
 _Avoid_: Window, Tool window, Pane
 
 **Layout**:
-Panel 在 Dock 中的排列，按 Project 存在本机。
+Panel 在 Dock 和 Popout 中的排列；当前的按 Project 存在本机，命名的存在用户级。
 _Avoid_: Workspace, Perspective
 
+**Named Layout**:
+以名字保存、在任何 Project 里都能应用的 Layout；内置的叫预设，随 Editor 版本提供，用户的存在用户配置目录。
+_Avoid_: Saved workspace, Layout preset（预设只指内置的那些）
+
+**Popout**:
+从 Dock 弹出、放在独立 OS 窗口里的 Panel 组；关闭窗口就回到 Dock。
+_Avoid_: Window（Window 是 App 的呈现目标）, Detached panel, Floating window（浮动是 Dock 内的状态）
+
+**Keymap**:
+Editor Command 到组合键的绑定：命令自带默认值，用户可以按命令整条替换。
+_Avoid_: Keybindings, Shortcuts config, Hotkeys
+
+**User Preferences**:
+跟着用户、不属于任何 Project 的 Editor 设置：主题、语言、Keymap、Named Layout。
+_Avoid_: Editor settings（容易和 Project 的设置混淆）, Config
+
 **Viewport**:
-Editor 视口 Panel 里的一格，显示 Edit App 的一个 Window，有自己的编辑器相机、相机预设和 View Mode；视口命令作用于焦点格。
+Editor 视口 Panel 里的一格，用编辑器相机显示一个 App 的一个 Window：Edit 时是 Edit App 的 Window，各有相机预设和 View Mode；Play 时只有一格，显示 Play App。视口命令作用于焦点格。
 _Avoid_: View, Window, Split, Pane
+
+**Timeline**:
+Editor 中预览和查看 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、显示关键帧；Edit Mode 下驱动 Pose Preview，Play Mode 下只读跟随 Animation Player。
+_Avoid_: Dopesheet（那只是其中一部分）, Sequencer, Animation window
+
+**Game View**:
+Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。
+_Avoid_: Game window, Game panel, Play view
+
+**Profiler**:
+Editor 中查看一个 App 录下的帧的 Panel：每帧 CPU 与 GPU 时间的历史；所选帧的 Threads 标签页按线程画出 Step Profile 的 System Run 和 GPU Frame Profile 的 Pass，另两个标签页按 System 和 GPU Pass 汇总耗时，范围可以是所选帧或全部录下的帧。取决于机器，不进 World Hash。
+_Avoid_: Timeline（那是动画 Panel）, Trace（Trace 指空间查询）, Performance monitor
 
 **Editor Command**:
 Editor 命令注册表里的一项操作，有固定的 id；菜单、按钮、右键菜单、快捷键和 Command Palette 都由它生成，并经同一个入口运行。它不是 ECS 的 Commands。
@@ -337,6 +393,10 @@ _Avoid_: Action, Command（Commands 是 ECS 概念）, Menu item, Shortcut
 **Command Palette**:
 按标题、所在菜单或 id 搜索并运行可见 Editor Command 的弹出列表。
 _Avoid_: Quick open, Command bar, Omnibox, Launcher
+
+**Field Hint**:
+Component Schema 字段上给编辑客户端的显示提示，如颜色空间、滑条区间；不改变存储，也不参与校验。
+_Avoid_: Attribute, Decorator, Annotation
 
 ### GPU 访问
 
@@ -401,6 +461,10 @@ _Avoid_: Frame capture, Graph dump, Debug view
 **Frame Stats**:
 渲染侧最近 1 秒窗口帧的统计，包括完成帧率、请求帧率、在途帧数和整帧 GPU 时间。取决于机器，不进 World Hash，也不进 Graph Snapshot。
 _Avoid_: Perf counters（那是确定性计数）, Profile
+
+**GPU Frame Profile**:
+一个窗口帧的 GPU 计时：整帧 GPU 时间，开启逐 Pass 计时时还有每个 raster 和 compute Pass 的起点与耗时。按 Step Number 对应 Step Profile，比它晚到。取决于机器，不进 Graph Snapshot。
+_Avoid_: Frame Stats（那是 1 秒窗口的统计）, GPU trace（Trace 指空间查询）
 
 ### GPU-driven 渲染
 
@@ -561,7 +625,7 @@ _Avoid_: Animated node, Binding, Bone target
 _Avoid_: Animator, Animation controller, Mixer, State machine
 
 **Pose Preview**:
-Edit Mode 里把一个 Animation Clip 在某一秒的采样姿态写进所选 Scene Instance 派生子树的 Transform 和 MorphWeights；每个 App 至多一个，结束时还原它写过、之后没有被改写的字段项，不经过 Animation Player。
+Edit Mode 里写进所选 Scene Instance 派生子树的临时姿态，分两层：Animation Clip 在某一秒的采样，以及 VRM Expression 的预览权重。每个 App 至多一个；结束时还原它写过、之后没有被改写的字段项；不经过 Animation Player，也不进 Scene 和 Undo。
 _Avoid_: Scrubbing, Preview mode, Animation preview player
 
 **Pose Modifier**:
@@ -651,12 +715,20 @@ _Avoid_: Smoothing, Extrapolation, Render transform
 ### 资产
 
 **Asset**:
-由 Asset Path 标识、从源文件导入得到的共享数据，例如 Mesh、Texture、Material、Scene；它被实体引用，但不属于 World 的状态。
+由 Asset Path 标识的共享数据，来自作者资产文件，或从源文件导入，例如 Mesh、Texture、Material、Scene；它被实体引用，但不属于 World 的状态。
 _Avoid_: Resource（Resource 是 ECS 的全局单例）, Content, File
 
 **Asset Kind**:
 Asset 的种类，以带命名空间的注册名加版本号标识，决定这种 Asset 的数据形状和驻留方式。
 _Avoid_: Asset type, Resource type, Loader
+
+**Authored Asset**:
+引擎定义格式、由人和 agent 直接编写的 Asset 文件，例如 Scene、Material；它没有 Importer，由 Asset Kind 直接读取，扩展名由该 Asset Kind 认领。
+_Avoid_: Native asset, Engine file, Resource file, Prefab
+
+**Source File**:
+由 Importer 认领的外部格式文件，例如 glTF、PNG；它连同 Import Settings 是导入产物的事实来源。
+_Avoid_: Raw asset, Original, Input file
 
 **Asset Path**:
 Asset 的持久身份：相对 Asset Source 根目录的路径，可带 `#` 后的名字指向同一源文件导入出的某一个 Asset。
@@ -670,8 +742,12 @@ _Avoid_: Asset ID, Asset ref, Texture Handle（那是 GPU 侧的纹理引用）
 代码直接创建、没有源文件的 Asset，引用写作 `<Asset Kind>:#<名字>`；和加载一样在下一次 Step 开头生效，再次创建时新数据原地替换旧数据。例如 VRM 实例按需克隆的 Material。World Hash 按内容计入它，与名字和 Handle 无关；Scene 把它内联成对象（Asset Kind 的 `inline` 给出，Material 就是 Material JSON），加载时以内容 hash 命名为 `#inline/<hash>`；种类没有 `inline` 时保存报错并给出字段路径。
 _Avoid_: Runtime asset, Dynamic asset, Generated asset
 
+**Asset Preview**:
+不写文件、临时换给一个 Authored Asset 的数据；和加载一样在下一次 Step 开头生效，之后任何重新加载都以文件内容取代它。
+_Avoid_: Draft, Live edit, Override, Dirty asset
+
 **Asset Source**:
-由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入和变更通知。它区分"文件不存在"与"读取失败"：不存在等于没有这个文件，读取失败是错误。
+由 Host 提供、按 Asset Path 读取源文件字节的后端，可以另外支持写入、移动和变更通知；提供 Baked Data 的 Asset Source 让加载不运行 Importer。它区分"文件不存在"与"读取失败"：不存在等于没有这个文件，读取失败是错误。
 _Avoid_: File system, VFS, Storage, Loader
 
 **Importer**:
@@ -679,15 +755,27 @@ _Avoid_: File system, VFS, Storage, Loader
 _Avoid_: Loader, Converter, Processor, Asset pipeline
 
 **Import Settings**:
-某个源文件交给 Importer 的参数，存放在源文件旁；缺省的项取 Importer 声明的默认值。
+某个源文件交给 Importer 的参数，存放在源文件旁，可选；缺省的项取 Importer 声明的默认值。
 _Avoid_: Meta file, Import options, Preset
 
 **Baked Data**:
 Importer 的输出，引擎可以直接驻留的 Asset 数据；它是随时可从源文件重建的缓存，不是事实来源。
 _Avoid_: Cooked data, Processed asset, Artifact, Binary asset
 
+**Import Cache**:
+Project 内存放 Baked Data 的缓存，按 Import Key 判定是否仍然有效；删掉只会让加载变慢。
+_Avoid_: Library, DDC, Imported folder
+
+**Import Key**:
+覆盖一次导入全部输入（Importer 与 Material Mapper 的版本、Import Settings、Baked Data 布局版本、读入的每个文件）的 hash，输入相同则导入结果相同。
+_Avoid_: Fingerprint, Checksum, Cache key
+
+**Asset Extraction**:
+把一个导入出的 Asset 写成 Authored Asset 文件，并让引用改指这个文件，此后由作者维护；由 Inspection Method `asset.extract` 完成。
+_Avoid_: Extract（那是渲染阶段）, Export, Unpack, Convert
+
 **Bake**:
-在发行前离线运行 Importer，产出 Baked Data 文件和 Asset Manifest。
+在发行前对资产目录下的每个文件运行 Importer 或原样收下，产出按内容命名的 Baked Data 文件和 Asset Manifest。
 _Avoid_: Build, Cook, Export, Compile
 
 **Asset Manifest**:
@@ -747,5 +835,5 @@ _Avoid_: Memory limit, VRAM quota, Pool size
 _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 
 **Scene Instance**:
-引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存。
+引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存，所以在 Edit World 里对子树的修改在进入 Play 或重新载入时丢失，子树按 Scene 重新生成。`world.apply` 不让子树里的 Entity 换父项，也不让别的 Entity 挂到 Scene Instance 或它的子树下。
 _Avoid_: Prefab instance, Nested scene, Model

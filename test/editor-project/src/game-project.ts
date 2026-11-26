@@ -147,6 +147,10 @@ const game: Plugin = definePlugin({
           });
         },
       })
+      /**
+       * The Render Path of the start Scene's Camera draws that picture alone: no Mesh, no ground
+       * grid. A test that needs Entities drawn in the viewport gives its Camera `icicle.forwardPlus`.
+       */
       .add(RenderPathKind, { id: "fixture.path", features: ["fixture.half"] });
   },
 });

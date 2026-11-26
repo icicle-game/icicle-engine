@@ -4,10 +4,17 @@ import {
   definePlugin,
   type JsonObject,
   type Plugin,
+  parseDocument,
   type Registry,
+  tomlText,
 } from "@icicle-engine/core";
 import { pbrShadingModel, unlitShadingModel } from "../forward-plus/shading-models.ts";
-import { type Material, readMaterial, writeMaterial } from "../materials/material.ts";
+import {
+  type Material,
+  materialJsonSchema,
+  readMaterial,
+  writeMaterial,
+} from "../materials/material.ts";
 import { baseOf, defaultOf, texture } from "../materials/material-schema.ts";
 import { type ShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
@@ -42,16 +49,24 @@ const shadingModels = (registry: Registry): ShadingModel[] =>
     .map((e) => e.value);
 
 /**
- * The Asset Kind `icicle.material`: Material JSON, checked against its Shading Model's Material
+ * The Asset Kind `icicle.material`: a Material as TOML or JSON text, checked against its Shading Model's Material
  * Schema; it loads the texture Assets it refers to with it. Scenes hold an anonymous Material
  * inline as its Material JSON.
  */
 export const MaterialAssetKind: AssetKind<Material> = {
   id: "icicle.material",
+  extensions: [".imaterial"],
   inline: (material, registry) => writeMaterial(material, shadingModels(registry)),
+  author(json, registry) {
+    const name = (json as JsonObject).shadingModel;
+    const id = typeof name === "string" ? name.split("@")[0] : undefined;
+    const model = shadingModels(registry).find((m) => m.id === id);
+    const schema = model && materialJsonSchema(model);
+    return new TextEncoder().encode(tomlText(json as JsonObject, schema));
+  },
   decode(bytes, ctx) {
     const models = shadingModels(ctx.registry);
-    const material = readMaterial(JSON.parse(new TextDecoder().decode(bytes)), models);
+    const material = readMaterial(parseDocument(new TextDecoder().decode(bytes)), models);
     const model = models.find((m) => m.id === material.shadingModel);
     const unevaluated: string[] = [];
     for (const [name, field] of Object.entries(model?.schema ?? {})) {

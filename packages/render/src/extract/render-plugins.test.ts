@@ -29,6 +29,16 @@ test("without a GPU on the Host, an App of the default render Plugins steps and 
   await expect(client.call("render.frame_stats")).rejects.toMatchObject({
     kind: "icicle.bad_state",
   });
+  await expect(client.call("render.gpu_profiles", {})).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  await expect(client.call("render.set_pass_timing", { enabled: true })).rejects.toMatchObject({
+    kind: "icicle.bad_state",
+  });
+  const { methods } = await client.call("rpc.discover");
+  expect(methods.map((m) => m.name)).toEqual(
+    expect.arrayContaining(["render.gpu_profiles", "render.set_pass_timing"]),
+  );
   expect(world.resource(FramePacing)).toBeUndefined();
   await app.dispose();
 });

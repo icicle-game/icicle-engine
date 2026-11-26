@@ -1,8 +1,9 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveConfig } from "vite";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { icicle } from "./index.ts";
 
 test("the dev server serves jolt-physics as it is, not pre-bundled, so it finds its Wasm and pthread script beside itself", async () => {
@@ -12,10 +13,34 @@ test("the dev server serves jolt-physics as it is, not pre-bundled, so it finds 
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
-test("each Project root keeps its own pre-bundled dependencies, so dev servers for two roots in one repository do not replace each other's", async () => {
+test("the dev server does not watch .icicle, so writing the Import Cache sets off no file change", async () => {
   const config = await resolveConfig({ root, configFile: false, plugins: [icicle()] }, "serve");
-  expect(config.cacheDir).toBe(join(root, "node_modules", ".vite"));
+  expect(config.server.watch?.ignored).toContain("**/.icicle/**");
 });
+
+test("each Project root keeps its own pre-bundled dependencies under .icicle, so dev servers for two roots in one repository do not replace each other's, and a Project without dependencies gets no node_modules", async () => {
+  const config = await resolveConfig({ root, configFile: false, plugins: [icicle()] }, "serve");
+  expect(config.cacheDir).toBe(join(root, ".icicle", "vite"));
+});
+
+test.each([
+  ["an older Project Manifest", "project.iproject", 'format = "icicle.project@1"\n'],
+  ["a Project Manifest that does not parse", "project.iproject", "format = "],
+  ["an icicle.json and no Project Manifest", "icicle.json", "{}"],
+])(
+  "a build of %s fails, and the dev server warns of it, saying how to migrate",
+  async (_, file, text) => {
+    const project = await mkdtemp(join(tmpdir(), "icicle-old-"));
+    await writeFile(join(project, file), text);
+    const config = { root: project, configFile: false as const, plugins: [icicle()] };
+    await expect(resolveConfig(config, "build")).rejects.toThrow(/Project Manifest/);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await resolveConfig(config, "serve");
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/icicle migrate/));
+    warn.mockRestore();
+    await rm(project, { recursive: true });
+  },
+);
 
 test("a cacheDir the config gives stays as it is", async () => {
   const cacheDir = join(tmpdir(), "icicle-cache");

@@ -25,7 +25,9 @@
               "**/*.test.tsx",
               "**/*.config.ts",
               "**/test/**",
-              "**/scripts/**"
+              "**/scripts/**",
+              "**/electron-main.ts",
+              "**/preload.cjs"
             ]
           }
         }
@@ -48,6 +50,7 @@
         "!packages/editor-electron/**",
         "!**/*.test.ts",
         "!**/*.test.tsx",
+        "!packages/editor/src/test/**",
         "!examples/*/src/main.ts"
       ],
       "linter": {
@@ -81,7 +84,12 @@
       }
     },
     {
-      "includes": ["packages/editor/**", "!**/*.test.ts", "!**/*.test.tsx"],
+      "includes": [
+        "packages/editor/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!packages/editor/src/test/**"
+      ],
       "linter": {
         "rules": {
           "style": {
@@ -115,8 +123,17 @@
       }
     },
     {
-      "includes": ["**/*.config.ts", "examples/*/src/game.ts", "**/test/**/game-*.ts"],
+      "includes": [
+        "**/*.config.ts",
+        "examples/*/src/game.ts",
+        "templates/*/src/game.ts",
+        "**/test/**/game-*.ts"
+      ],
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
+    },
+    {
+      "includes": ["templates/**"],
+      "linter": { "rules": { "correctness": { "noUndeclaredDependencies": "off" } } }
     },
     {
       "includes": [
@@ -135,6 +152,7 @@
                   "@icicle-engine/core": {
                     "message": "Render code reads the World only in Extract and the Plugin entry; elsewhere it may use only the schema and Registry vocabulary of core.",
                     "allowImportNames": [
+                      "color",
                       "defineKind",
                       "enumOf",
                       "f32",

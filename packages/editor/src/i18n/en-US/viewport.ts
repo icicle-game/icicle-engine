@@ -18,6 +18,8 @@ export const viewport = {
   cellLabel: (p: { camera: string; mode: string }): string => `${p.camera} · ${p.mode}`,
   viewMode: "View Mode",
   viewModeButton: (p: { mode: string }): string => `View Mode: ${p.mode}`,
+  snap: "Snap",
+  snapButton: (p: { on: boolean }): string => (p.on ? "Snap: On" : "Snap: Off"),
   viewModeNormalsHint: "Vertex normals, without normal maps",
   stats: {
     title: "Statistics",

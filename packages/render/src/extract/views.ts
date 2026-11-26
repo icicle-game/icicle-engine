@@ -19,6 +19,7 @@ import {
   world,
 } from "@icicle-engine/core";
 import { Camera, CameraPlugin, type CameraView, extractViews, type ViewTargets } from "./camera.ts";
+import type { GridSettings } from "./grid.ts";
 import type { ViewMode } from "./view-mode.ts";
 
 /** The render side's Views: whoever owns the targets sets `targets`; Extract refills `views` each Step. */
@@ -27,6 +28,8 @@ export interface RenderViews {
   views: readonly CameraView[];
   /** Each View's View Mode by View id, lit ones left out; ViewModePlugin refills it after `views`. */
   modes?: ReadonlyMap<string, ViewMode>;
+  /** Each Window's Ground Grid, its defaults filled in, by Window id; `render.set_grid` sets it. */
+  grids?: Map<string, GridSettings>;
   /** Every Window, enabled or not, by id in the order they were added; absent, those of `targets`. */
   windows?: ReadonlyMap<string, WindowState>;
 }

@@ -3,17 +3,20 @@ import { createApp } from "./app.ts";
 import {
   type AssetKind,
   AssetKindKind,
+  type AssetSource,
   AssetSourceKind,
   asset,
   memoryAssetSource,
 } from "./asset.ts";
 import { ComponentKind, component } from "./component.ts";
+import { importSettingsSuffix } from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
-import { createInspectionClient, type IcicleError } from "./protocol-client.ts";
+import { createInspectionClient, type IcicleError, type JsonValue } from "./protocol-client.ts";
 import { SceneId } from "./scene.ts";
 
 const Label = component("game.Label", 1, { text: asset("game.text") });
+const Skin = component("game.Skin", 1, { surface: asset("game.surface") });
 
 const text: AssetKind<string> = {
   id: "game.text",
@@ -24,9 +27,28 @@ const text: AssetKind<string> = {
   },
 };
 
-/** Lists, a line each, the references of the Assets it loads with it. */
+/** An authored kind of `.imaterial` files, written as JSON; JSON whose `rough` is a string does not decode. */
+const mat: AssetKind<string> = {
+  id: "game.surface",
+  extensions: [".imaterial"],
+  decode(bytes, ctx) {
+    const s = new TextDecoder().decode(bytes);
+    const json = s.startsWith("{") ? JSON.parse(s) : {};
+    if (typeof json.rough === "string") {
+      throw Object.assign(new Error("rough: must be a number"), {
+        issues: [{ path: "rough", message: "must be a number" }],
+      });
+    }
+    if (typeof json.base === "string") ctx.load(json.base);
+    return s;
+  },
+  author: (json) => new TextEncoder().encode(JSON.stringify(json)),
+};
+
+/** Lists, a line each, the references of the Assets it loads with it; its `.ilist` files are not written by it. */
 const list: AssetKind<string[]> = {
   id: "game.list",
+  extensions: [".ilist"],
   decode(bytes, ctx) {
     const refs = new TextDecoder().decode(bytes).split("\n");
     for (const ref of refs) ctx.load(ref);
@@ -34,15 +56,20 @@ const list: AssetKind<string[]> = {
   },
 };
 
-async function connect(files: Record<string, string>) {
+async function connect(
+  files: Record<string, string>,
+  source: AssetSource = memoryAssetSource("game.files", files),
+) {
   const game = definePlugin({
     name: "game",
     build(app) {
       app
         .add(ComponentKind, Label)
+        .add(ComponentKind, Skin)
         .add(AssetKindKind, text)
         .add(AssetKindKind, list)
-        .add(AssetSourceKind, memoryAssetSource("game.files", files))
+        .add(AssetKindKind, mat)
+        .add(AssetSourceKind, source)
         .add(AssetSourceKind, memoryAssetSource("game.builtin", { "white.txt": "w" }, "@game/"));
     },
   });
@@ -59,6 +86,61 @@ test("rpc.discover describes the asset methods", async () => {
   const { methods } = await client.call("rpc.discover");
   expect(methods.filter((m) => m.name.startsWith("asset."))).toMatchInlineSnapshot(`
     [
+      {
+        "name": "asset.broken_refs",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "prefix",
+            "required": false,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "broken": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                    },
+                    "reason": {
+                      "enum": [
+                        "missing_file",
+                        "missing_asset",
+                        "unknown_kind",
+                      ],
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "file",
+                    "ref",
+                    "reason",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "broken",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Lists the references, in authored Assets, Import Settings and the Project Manifest (under a prefix if given), that name a file that is missing, an Asset its file does not make, or an Asset Kind none registered.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
       {
         "name": "asset.changes",
         "paramStructure": "by-name",
@@ -92,7 +174,11 @@ test("rpc.discover describes the asset methods", async () => {
                         "failed",
                         "reloaded",
                         "released",
+                        "renamed",
                       ],
+                    },
+                    "from": {
+                      "type": "string",
                     },
                     "generation": {
                       "type": "integer",
@@ -122,7 +208,7 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released.",
+        "summary": "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released; and each rename asset.move made, with the reference it had before.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -150,15 +236,182 @@ test("rpc.discover describes the asset methods", async () => {
           "schema": {
             "additionalProperties": false,
             "properties": {
+              "reloaded": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "generation": {
+                      "type": "integer",
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "ref",
+                    "generation",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
               "settings": {},
             },
             "required": [
               "settings",
+              "reloaded",
             ],
             "type": "object",
           },
         },
-        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .import.json; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. asset.reload imports the file's Assets with them.",
+        "summary": "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .iimport; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.delete",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "broken": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "file",
+                    "ref",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "deleted": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+              "mentions": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                    },
+                    "line": {
+                      "type": "integer",
+                    },
+                  },
+                  "required": [
+                    "file",
+                    "line",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "reloaded": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "generation": {
+                      "type": "integer",
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "ref",
+                    "generation",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "deleted",
+              "broken",
+              "mentions",
+              "reloaded",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Deletes a file, with its Import Settings, or a directory, and lists the references to what it deleted left in the other authored Assets, Import Settings and the Project Manifest, and the lines of the Game's code that mention a deleted path, which it never changes. With dryRun, only lists. Requested Assets of the deleted files reload, and so fail, at the start of a Step.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.extract",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "to",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+              },
+              "rewritten": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+              "settings": {},
+            },
+            "required": [
+              "path",
+              "rewritten",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Writes an imported Asset, such as a model's Material or #scene, as the authored file \`to\` of its kind, in canonical form, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings. The requested Assets the written files feed reload, so the model's import refers to the new file from the start of a Step.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -218,6 +471,9 @@ test("rpc.discover describes the asset methods", async () => {
               "importer": {
                 "type": "string",
               },
+              "kind": {
+                "type": "string",
+              },
               "path": {
                 "type": "string",
               },
@@ -236,7 +492,45 @@ test("rpc.discover describes the asset methods", async () => {
             "type": "object",
           },
         },
-        "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state.",
+        "summary": "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state. For a file an Asset Kind claims, that kind, and the file as its Asset.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.file_changes",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "integer",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "type": "integer",
+              },
+              "paths": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "paths",
+              "cursor",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Reads, from a cursor, the Asset Paths of the files added, changed or removed, as the Asset Sources told of them or the App wrote them.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -314,6 +608,9 @@ test("rpc.discover describes the asset methods", async () => {
           "schema": {
             "additionalProperties": false,
             "properties": {
+              "cached": {
+                "const": true,
+              },
               "dependencies": {
                 "items": {
                   "type": "string",
@@ -335,6 +632,9 @@ test("rpc.discover describes the asset methods", async () => {
               },
               "pending": {
                 "type": "boolean",
+              },
+              "previewed": {
+                "const": true,
               },
               "ref": {
                 "type": "string",
@@ -372,6 +672,48 @@ test("rpc.discover describes the asset methods", async () => {
           },
         },
         "summary": "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",
+        "x-icicle-effect": "read",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.kinds",
+        "paramStructure": "by-name",
+        "params": [],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "kinds": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "extensions": {
+                      "items": {
+                        "type": "string",
+                      },
+                      "type": "array",
+                    },
+                    "id": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "id",
+                    "extensions",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "kinds",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Lists the Asset Kinds and the file endings of the authored files each claims.",
         "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -442,6 +784,160 @@ test("rpc.discover describes the asset methods", async () => {
         },
         "summary": "Requests an Asset unless it has been already; its data takes effect at the start of a Step.",
         "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.move",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "from",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "to",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "mentions": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                    },
+                    "line": {
+                      "type": "integer",
+                    },
+                  },
+                  "required": [
+                    "file",
+                    "line",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "moved": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                    },
+                    "to": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "from",
+                    "to",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+              "project": {
+                "type": "boolean",
+              },
+              "rewritten": {
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "moved",
+              "rewritten",
+              "project",
+              "mentions",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Moves a file, with its Import Settings, or a directory, then rewrites in place the references to what moved in every authored Asset, Import Settings and the Project Manifest, keeping their formatting; running Assets keep their Handles under the new references. Lists the lines of the Game's code that mention an old path, which it never changes.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.preview",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+          {
+            "name": "json",
+            "required": true,
+            "schema": {},
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "generation": {
+                "type": "integer",
+              },
+              "handle": {
+                "type": "integer",
+              },
+            },
+            "required": [
+              "handle",
+              "generation",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Gives an authored Asset, such as a Material of a .imaterial file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
+        "x-icicle-effect": "write",
+        "x-icicle-plugin": "icicle.inspection",
+      },
+      {
+        "name": "asset.read",
+        "paramStructure": "by-name",
+        "params": [
+          {
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+            },
+          },
+        ],
+        "result": {
+          "name": "result",
+          "schema": {
+            "additionalProperties": false,
+            "properties": {
+              "json": {},
+            },
+            "required": [
+              "json",
+            ],
+            "type": "object",
+          },
+        },
+        "summary": "Reads an authored Asset, such as a .iscene or .imaterial, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML, or as JSON when it starts with {.",
+        "x-icicle-effect": "read",
         "x-icicle-plugin": "icicle.inspection",
       },
       {
@@ -670,14 +1166,46 @@ test("rpc.discover describes the asset methods", async () => {
               "type": "string",
             },
           },
+          {
+            "name": "create",
+            "required": false,
+            "schema": {
+              "const": true,
+            },
+          },
         ],
         "result": {
           "name": "result",
           "schema": {
-            "const": null,
+            "additionalProperties": false,
+            "properties": {
+              "reloaded": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "generation": {
+                      "type": "integer",
+                    },
+                    "ref": {
+                      "type": "string",
+                    },
+                  },
+                  "required": [
+                    "ref",
+                    "generation",
+                  ],
+                  "type": "object",
+                },
+                "type": "array",
+              },
+            },
+            "required": [
+              "reloaded",
+            ],
+            "type": "object",
           },
         },
-        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path.",
+        "summary": "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, or for the .iimport of a file an Importer claims, is written as its canonical TOML, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
         "x-icicle-effect": "write",
         "x-icicle-plugin": "icicle.inspection",
       },
@@ -689,20 +1217,42 @@ test("asset.list gives the Asset Paths of the source files under a prefix, sorte
   const { client } = await connect({
     "textures/b.png": "",
     "textures/a.png": "",
-    "textures/a.png.import.json": "{}",
-    "scenes/main.scene.json": "{}",
+    "textures/a.png.iimport": "",
+    "scenes/main.iscene": "{}",
     // The source mounted at "@game/" shadows this one.
     "@game/hidden.txt": "",
   });
   expect(await client.call("asset.list", { prefix: "textures/" })).toEqual({
-    paths: ["textures/a.png", "textures/a.png.import.json", "textures/b.png"],
+    paths: ["textures/a.png", "textures/a.png.iimport", "textures/b.png"],
   });
   expect((await client.call("asset.list", {})).paths).toEqual([
     "@game/white.txt",
-    "scenes/main.scene.json",
+    "scenes/main.iscene",
     "textures/a.png",
-    "textures/a.png.import.json",
+    "textures/a.png.iimport",
     "textures/b.png",
+  ]);
+});
+
+test("asset.kinds lists each Asset Kind with the file endings it claims", async () => {
+  const { client } = await connect({});
+  const { kinds } = await client.call("asset.kinds");
+  expect(kinds).toContainEqual({ id: "icicle.scene", extensions: [".iscene"] });
+  expect(kinds).toContainEqual({ id: "game.text", extensions: [] });
+});
+
+test("asset.file gives the kind of a file an Asset Kind claims, and lists the file as its Asset", async () => {
+  const { app, client } = await connect({ "s.iscene": "{}" });
+  expect(await client.call("asset.file", { path: "s.iscene" })).toEqual({
+    path: "s.iscene",
+    kind: "icicle.scene",
+    assets: [{ path: "s.iscene", kind: "icicle.scene" }],
+  });
+  app.assets.load("icicle.scene:s.iscene");
+  await app.assets.settled();
+  app.step(0);
+  expect((await client.call("asset.file", { path: "s.iscene" })).assets).toEqual([
+    { path: "s.iscene", kind: "icicle.scene", state: "ready" },
   ]);
 });
 
@@ -962,17 +1512,16 @@ test("a subscriber to asset.changes hears that a reload took effect, without ask
   ]);
 });
 
-test("asset.write changes a source file, and asset.reload brings the change in under the same Handle", async () => {
+test("asset.write changes a source file, whose Asset reloads under the same Handle at the start of a Step", async () => {
   const { app, client } = await connect({ "a.txt": "old" });
   const a = app.assets.load("game.text:a.txt");
   await app.assets.settled();
   app.step(0);
 
-  expect(await client.call("asset.write", { path: "./a.txt", base64: btoa("new") })).toBeNull();
-  expect(await client.call("asset.reload", { ref: "game.text:a.txt" })).toEqual({
-    handle: a,
-    generation: 2,
+  expect(await client.call("asset.write", { path: "./a.txt", base64: btoa("new") })).toEqual({
+    reloaded: [{ ref: "game.text:a.txt", generation: 2 }],
   });
+  expect(app.assets.info(a)).toMatchObject({ generation: 2, pending: true });
   await app.assets.settled();
   app.step(0);
   expect(app.assets.get(a)).toBe("new");
@@ -1019,4 +1568,166 @@ test("asset.write fails on a bad path, bad content, or a path no writable Asset 
     kind: "icicle.forbidden",
     message: 'No writable Asset Source mounts "ro/a.txt".',
   });
+});
+
+test("asset.read parses an authored Asset, Import Settings or .json file: TOML, or JSON when it starts with {", async () => {
+  const { client } = await connect({
+    "m.imaterial": '# A material\nshadingModel = "game.lit@1"\n[params]\nrough = 0.5\n',
+    "s.iscene": '{ "format": "icicle.scene@1", "entities": [] }',
+    [`a.png${importSettingsSuffix}`]: "srgb = false\n",
+    "notes/d.json": "[1, 2]",
+  });
+  const read = async (path: string) => (await client.call("asset.read", { path })).json;
+  expect(await read("m.imaterial")).toEqual({
+    shadingModel: "game.lit@1",
+    params: { rough: 0.5 },
+  });
+  expect(await read("s.iscene")).toEqual({ format: "icicle.scene@1", entities: [] });
+  expect(await read(`a.png${importSettingsSuffix}`)).toEqual({ srgb: false });
+  expect(await read("notes/d.json")).toEqual([1, 2]);
+});
+
+test("asset.read fails for a file that is not a document or does not exist, and with icicle.bad_state where it does not parse", async () => {
+  const { fail } = await connect({
+    "a.png": "png",
+    "bad.imaterial": 'shadingModel = "x"\nrough = \n',
+  });
+  for (const path of ["a.png", "gone.imaterial", "a.png#frame"]) {
+    expect(await fail("asset.read", { path })).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "path",
+    });
+  }
+  expect(await fail("asset.read", { path: "bad.imaterial" })).toMatchObject({
+    kind: "icicle.bad_state",
+    message: expect.stringMatching(/"bad\.imaterial": line 2, column \d+/),
+  });
+});
+
+test("asset.write with create writes a new file, and fails without changing one that exists", async () => {
+  const { client, fail } = await connect({ "m.imaterial": "a = 0\n" });
+  expect(
+    await fail("asset.write", { path: "m.imaterial", json: { a: 1 }, create: true }),
+  ).toMatchObject({ kind: "icicle.invalid_params", path: "path" });
+  expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({ json: { a: 0 } });
+  await client.call("asset.write", { path: "n.imaterial", json: { a: 1 }, create: true });
+  expect(await client.call("asset.read", { path: "n.imaterial" })).toEqual({ json: { a: 1 } });
+});
+
+test("asset.write with create fails, writing nothing, when it cannot tell whether the file exists", async () => {
+  const source = memoryAssetSource("game.files", { "m.imaterial": "a = 0\n" });
+  const read = source.read.bind(source);
+  const { fail } = await connect(
+    {},
+    {
+      ...source,
+      read: (path) => (path === "m.imaterial" ? Promise.reject(new Error("EACCES")) : read(path)),
+    },
+  );
+  expect(
+    await fail("asset.write", { path: "m.imaterial", json: { a: 1 }, create: true }),
+  ).toMatchObject({ message: expect.stringMatching(/EACCES/) });
+  expect(new TextDecoder().decode(await read("m.imaterial"))).toBe("a = 0\n");
+});
+
+test("asset.preview gives an authored Asset new data at the start of a Step under its Handle, leaving its file; a reload reads the file again", async () => {
+  const { app, client } = await connect({ "m.imaterial": '{"rough":0.5}', "a.txt": "hi" });
+  const m = app.assets.load("game.surface:m.imaterial");
+  await app.assets.settled();
+  app.step(0);
+  const { cursor } = await client.call("asset.changes", {});
+
+  expect(
+    await client.call("asset.preview", {
+      ref: "game.surface:./m.imaterial",
+      json: { rough: 0.9, base: "game.text:a.txt" },
+    }),
+  ).toEqual({ handle: m, generation: 2 });
+  expect(app.assets.get(m)).toBe('{"rough":0.5}');
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(m)).toBe('{"rough":0.9,"base":"game.text:a.txt"}');
+  expect(await client.call("asset.info", { ref: "game.surface:m.imaterial" })).toMatchObject({
+    handle: m,
+    state: "ready",
+    previewed: true,
+  });
+  const { handle: a } = await client.call("asset.info", { ref: "game.text:a.txt" });
+  expect(app.assets.dependsOn(m)).toEqual([a]);
+  expect((await client.call("asset.changes", { since: cursor })).events).toMatchObject([
+    { ref: "game.text:a.txt", event: "loaded" },
+    { ref: "game.surface:m.imaterial", event: "reloaded", generation: 2 },
+  ]);
+  expect(await client.call("asset.read", { path: "m.imaterial" })).toEqual({
+    json: { rough: 0.5 },
+  });
+
+  await client.call("asset.reload", { ref: "game.surface:m.imaterial" });
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(m)).toBe('{"rough":0.5}');
+  expect(await client.call("asset.info", { ref: "game.surface:m.imaterial" })).not.toHaveProperty(
+    "previewed",
+  );
+});
+
+test("asset.preview of an Asset not yet requested requests it, and its data loads from the preview, the file not even there", async () => {
+  const { app, client } = await connect({});
+  const { handle } = await client.call("asset.preview", {
+    ref: "game.surface:new.imaterial",
+    json: { rough: 1 },
+  });
+  await app.assets.settled();
+  app.step(0);
+  expect(app.assets.get(handle)).toBe('{"rough":1}');
+  expect((await client.call("asset.changes", {})).events).toMatchObject([
+    { ref: "game.surface:new.imaterial", event: "loaded" },
+  ]);
+});
+
+test("asset.preview fails, changing nothing, for a reference that is no authored file's Asset, or JSON its kind does not decode", async () => {
+  const { app, fail } = await connect({ "m.imaterial": '{"rough":0.5}', "a.ilist": "" });
+  const m = app.assets.load("game.surface:m.imaterial");
+  await app.assets.settled();
+  app.step(0);
+  for (const ref of [
+    "game.surface:m.imaterial#part",
+    "game.text:m.imaterial",
+    "game.surface:m.txt",
+    "game.list:a.ilist",
+    "game.nope:m.imaterial",
+  ]) {
+    expect(await fail("asset.preview", { ref, json: {} })).toMatchObject({
+      kind: "icicle.invalid_params",
+      path: "ref",
+    });
+  }
+  expect(
+    await fail("asset.preview", { ref: "game.surface:m.imaterial", json: { rough: "x" } }),
+  ).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "json",
+    details: { issues: [{ path: "rough", message: "must be a number" }] },
+  });
+  expect(app.assets.info(m)).toMatchObject({ generation: 1, pending: false });
+  // Nothing else was requested.
+  expect(() => app.assets.info(m + 1)).toThrow(RangeError);
+});
+
+test("asset.preview leaves the World Hash as it is without the preview", async () => {
+  const hashed = async (json?: JsonValue) => {
+    const { app, client } = await connect({ "m.imaterial": '{"rough":0.5}' });
+    const m = app.assets.load("game.surface:m.imaterial");
+    app.world.spawn([Skin, { surface: m }]);
+    await app.assets.settled();
+    app.step(0);
+    if (json) await client.call("asset.preview", { ref: "game.surface:m.imaterial", json });
+    await app.assets.settled();
+    app.step(0);
+    return [app.assets.get(m), (await client.call("world.hash")).hash];
+  };
+  const [plain, hash] = await hashed();
+  const [previewed, previewedHash] = await hashed({ rough: 0.9 });
+  expect([plain, previewed]).toEqual(['{"rough":0.5}', '{"rough":0.9}']);
+  expect(previewedHash).toBe(hash);
 });

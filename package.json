@@ -24,6 +24,8 @@
     "test": "vitest run --project unit --project gpu-node --project editor",
     "test:browser": "vitest run --project browser",
     "test:electron": "vitest run --project electron",
+    "package:editor": "node packages/editor-electron/scripts/package-editor.ts",
+    "test:artifact": "vitest run --project artifact",
     "test:showcase": "vitest run --project gpu-node --project browser showcase",
     "verify": "pnpm check && pnpm typecheck && pnpm test && pnpm test:browser"
   },

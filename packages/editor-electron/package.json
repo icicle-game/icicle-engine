@@ -6,11 +6,8 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "bin": {
-    "icicle-editor": "./src/launch.ts"
-  },
   "scripts": {
-    "dev": "node src/launch.ts"
+    "dev": "electron src/electron-main.ts"
   },
   "dependencies": {
     "@icicle-engine/core": "workspace:^",
@@ -18,13 +15,16 @@
     "@icicle-engine/host-browser": "workspace:^",
     "@icicle-engine/vite": "workspace:^",
     "@solidjs/vite-plugin": "catalog:",
-    "electron": "catalog:",
+    "smol-toml": "catalog:",
     "vite": "catalog:"
   },
   "devDependencies": {
+    "@electron/get": "catalog:",
     "@types/node": "catalog:",
+    "electron": "catalog:",
     "fast-png": "catalog:",
     "playwright": "catalog:",
+    "resedit": "catalog:",
     "vitest": "catalog:"
   }
 }

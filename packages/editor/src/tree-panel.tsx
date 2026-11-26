@@ -11,6 +11,8 @@ import {
   Show,
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
+import { dropAsset } from "./asset-drop.ts";
+import { dragged } from "./drag.ts";
 import { treeBackgroundMenu, treeRowMenu } from "./editor-commands.ts";
 import { type EntityKind, entityKinds, kindOf } from "./entity-kind.ts";
 import {
@@ -19,6 +21,7 @@ import {
   runtimeHidden,
   selfAndAncestors,
   type TreeEntity,
+  topmost,
 } from "./entity-tree.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
@@ -44,6 +47,7 @@ import {
   Video,
   Weight,
 } from "./theme/icons.ts";
+import { byOrder, type DropAt, dropAt, reparentOps, takesChildren } from "./tree-drop.ts";
 import { matches, parseFilter, toggleWord } from "./tree-filter.ts";
 import { EmptyLine } from "./ui/empty-state.tsx";
 import { SearchBox } from "./ui/search-box.tsx";
@@ -106,6 +110,8 @@ export function TreePanel(props: {
       siblings.push(e);
       children.set(parent, siblings);
     }
+    const sorted = byOrder(tree.order());
+    for (const siblings of children.values()) siblings.sort(sorted);
     return children;
   });
   const filter = createMemo(() => parseFilter(view.query.get()));
@@ -189,6 +195,18 @@ export function TreePanel(props: {
   const focus = (e: TreeEntity | undefined) =>
     e &&
     scroller.querySelector<HTMLElement>(`[data-entity="${e.entity}"] > [role=treeitem]`)?.focus();
+  /** The row with the focus: taken out of the page, as a move to another parent makes it again, its new row takes the focus back. */
+  let focused: { e: TreeEntity; row: HTMLElement } | undefined;
+  createEffect(shown, {
+    effect: () => {
+      const doc = scroller.ownerDocument;
+      // Once the rows made again are in the page.
+      doc.defaultView?.requestAnimationFrame(() => {
+        if (focused && !focused.row.isConnected && doc.activeElement === doc.body) focus(focused.e);
+      });
+    },
+    error: (e) => report(e as Error),
+  });
 
   const [menu, setMenu] = createSignal<MenuAt>();
   const [typeMenu, setTypeMenu] = createSignal<MenuAt>();
@@ -199,34 +217,170 @@ export function TreePanel(props: {
       all.some((e) => k.components.some((c) => e.components.includes(c))),
     );
   });
-  /** Opens the row's context menu on its Entity, made the Selection first. */
+  const selectedSet = createMemo(() => new Set(inspect.selection().map((s) => s.entity)));
+  /** The Selection the last range made; while it stands, the next range starts where that one did. */
+  let ranged: { selection: unknown; anchor: number } | undefined;
+  /**
+   * Selects `e` alone, toggles it in the Selection, or selects the rows shown from the anchor to
+   * it: the Active Entity before the first of the ranges made in a row.
+   */
+  const selectRow = async (e: TreeEntity, how: "only" | "toggle" | "range") => {
+    if (how === "only") return inspect.select(e.entity);
+    const was = inspect.selection().map((s) => s.entity);
+    if (how === "toggle")
+      return inspect.select(
+        was.includes(e.entity) ? was.filter((s) => s !== e.entity) : [...was, e.entity],
+      );
+    const anchor =
+      ranged?.selection === inspect.selection() ? ranged.anchor : inspect.selected()?.entity;
+    const rows = shown().map((r) => r.entity);
+    const [from, to] = [rows.indexOf(anchor as number), rows.indexOf(e.entity)];
+    const range =
+      from < 0
+        ? [e.entity]
+        : from <= to
+          ? rows.slice(from, to + 1)
+          : rows.slice(to, from + 1).reverse();
+    await inspect.select(range);
+    ranged = { selection: inspect.selection(), anchor: range[0] as number };
+  };
+  /** How a click with these modifiers selects. */
+  const how = (event: MouseEvent) =>
+    event.shiftKey ? "range" : (props.ui.mac ? event.metaKey : event.ctrlKey) ? "toggle" : "only";
+  /** Opens the row's context menu on the Selection, made its Entity alone first if it is not in it. */
   const rowMenu = async (e: TreeEntity, x: number, y: number, back: HTMLElement) => {
-    await inspect.select(e.entity);
+    if (!selectedSet().has(e.entity)) await inspect.select(e.entity);
     setMenu({ items: treeRowMenu, x, y, back });
   };
-  /** Makes `child` a child of `parent`, or a root without one. */
-  const reparent = (child: TreeEntity, parent?: TreeEntity) =>
-    undo.apply([
-      parent
-        ? {
-            op: "insert",
-            entity: entityRef(child),
-            components: { "icicle.ChildOf": { parent: entityRef(parent) } },
-          }
-        : { op: "remove", entity: entityRef(child), components: ["icicle.ChildOf"] },
-    ]);
-  const dropOn = (parent?: TreeEntity) => (event: DragEvent) => {
+  /** Where a drop on `row`, or on none past the rows, lands. */
+  const landing = (row: TreeEntity | undefined, event: DragEvent): DropAt => {
+    if (!row) return { parent: undefined, before: undefined };
+    const entities = tree.entities();
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const kids = kidsOf(row.entity);
+    const parent = row.parent !== undefined && entities.has(row.parent) ? row.parent : undefined;
+    const siblings = kidsOf(parent) ?? [];
+    const next = siblings[siblings.indexOf(row) + 1]?.entity;
+    return dropAt(row, event.clientY - box.top, box.height, {
+      open: isOpen(row) && kids !== undefined,
+      ...(kids?.[0] && { firstChild: kids[0].entity }),
+      ...(next !== undefined && { next }),
+      takesChildren: takesChildren(row, entities),
+    });
+  };
+  /** The ops a drop at `at` makes of the rows dragged; none for another drag, or one not allowed. */
+  const moving = (at: DropAt) => {
+    const drag = dragged.get();
+    return drag?.kind === "entities"
+      ? reparentOps(
+          drag.entities.map((entity) => ({ entity })),
+          at,
+          tree.entities(),
+          tree.order(),
+        )
+      : undefined;
+  };
+  /** Where the drag under way would land: into a row, or at a line, by its top and level. */
+  const [mark, setMark] = createSignal<{ into: number } | { top: number; level: number }>();
+  // A drag ended anywhere, or cancelled with Esc, takes its mark with it.
+  const marked = () => (dragged.get() ? mark() : undefined);
+  const dropInto = () => {
+    const at = marked();
+    return at && "into" in at ? at.into : undefined;
+  };
+  const line = () => {
+    const at = marked();
+    return at && "top" in at ? at : undefined;
+  };
+  /** The row a drag rests on the middle of, which opens if it is still there after 600 ms. */
+  let opening: { entity: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  const openLater = (row: TreeEntity | undefined) => {
+    if (opening?.entity === row?.entity) return;
+    clearTimeout(opening?.timer);
+    opening = row && {
+      entity: row.entity,
+      timer: setTimeout(() => {
+        opening = undefined;
+        setOpen(row, true);
+      }, 600),
+    };
+  };
+  const unmark = () => {
+    setMark(undefined);
+    openLater(undefined);
+  };
+  /** Shows where a drag over `row`, or past the rows, lands, and lets it drop there if it may. */
+  const dragOver = (row?: TreeEntity) => (event: DragEvent) => {
+    event.stopPropagation();
+    const at = landing(row, event);
+    if (dragged.get()?.kind !== "asset" && !moving(at)) return unmark();
+    event.preventDefault();
+    if ("into" in at) {
+      setMark(at);
+      openLater(kidsOf(at.into) && !isOpen(row as TreeEntity) ? row : undefined);
+      return;
+    }
+    openLater(undefined);
+    const box = event.currentTarget as HTMLElement;
+    if (!row) {
+      // Last among the roots: under the whole tree.
+      const list = box.querySelector<HTMLElement>("[role=tree]");
+      return setMark({ top: list ? list.offsetTop + list.offsetHeight : 0, level: 1 });
+    }
+    const level = Number(box.getAttribute("aria-level"));
+    setMark(
+      at.before === row.entity
+        ? { top: box.offsetTop, level }
+        : {
+            top: box.offsetTop + box.offsetHeight,
+            level: at.parent === row.entity ? level + 1 : level,
+          },
+    );
+  };
+  const drop = (row?: TreeEntity) => (event: DragEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    const child = tree.entities().get(Number(event.dataTransfer?.getData("text/plain")));
-    if (child && child.entity !== parent?.entity) reparent(child, parent).catch(report);
+    unmark();
+    const at = landing(row, event);
+    const drag = dragged.get();
+    if (drag?.kind === "asset") {
+      const target = "into" in at ? { on: at.into, place: { parent: at.into } } : { place: at };
+      drag.asset.then((asset) => asset && dropAsset(props.session, asset, target)).catch(report);
+      return;
+    }
+    const ops = moving(at);
+    if (ops) undo.apply(ops).catch(report);
+  };
+  /** Drags the topmost of the Selection where `e` is in it, else `e` alone, selected first. */
+  const dragStart = (e: TreeEntity, event: DragEvent) => {
+    const entities = selectedSet().has(e.entity)
+      ? topmost(inspect.selection(), tree.entities()).map((s) => s.entity)
+      : [e.entity];
+    if (!selectedSet().has(e.entity)) inspect.select(e.entity).catch(report);
+    dragged.set({ kind: "entities", entities });
+    event.dataTransfer?.setData("text/plain", entities.join(","));
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+  };
+  const dragEnd = () => {
+    dragged.set(undefined);
+    unmark();
   };
 
   /** Handles a key on the row `row` of `e`; false for a key it leaves to others. */
   const onKey = (e: TreeEntity, row: HTMLElement, event: KeyboardEvent): boolean => {
+    // Alt with an arrow moves the Selection: the keymap's.
+    if (event.altKey) return false;
     const rows = shown();
     const i = rows.findIndex((r) => r.entity === e.entity);
     const kids = kidsOf(e.entity);
+    if (event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      const to = rows[event.key === "ArrowDown" ? i + 1 : i - 1];
+      if (to) {
+        focus(to);
+        selectRow(to, "range").catch(report);
+      }
+      return true;
+    }
     switch (event.key) {
       case "ArrowDown":
         focus(rows[i + 1]);
@@ -277,11 +431,18 @@ export function TreePanel(props: {
           aria-description={kind().name(m())}
           data-runtime-hidden={runtimeHidden(e(), tree.entities()) ? "" : undefined}
           aria-expanded={kids() ? (open() ? "true" : "false") : undefined}
-          aria-selected={e().entity === inspect.selected()?.entity ? "true" : "false"}
+          aria-selected={selectedSet().has(e().entity) ? "true" : "false"}
+          aria-current={e().entity === inspect.selected()?.entity ? "true" : undefined}
           tabindex={e().entity === tabStop() ? 0 : -1}
           draggable="true"
-          onFocus={() => setActive(e().entity)}
-          onClick={() => inspect.select(e().entity).catch(report)}
+          onFocus={(event) => {
+            setActive(e().entity);
+            focused = { e: e(), row: event.currentTarget };
+          }}
+          onBlur={(event) => {
+            if (event.relatedTarget) focused = undefined;
+          }}
+          onClick={(event) => selectRow(e(), how(event)).catch(report)}
           onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -290,9 +451,11 @@ export function TreePanel(props: {
           onKeyDown={(event) => {
             if (onKey(e(), event.currentTarget, event)) event.preventDefault();
           }}
-          onDragStart={(event) => event.dataTransfer?.setData("text/plain", String(e().entity))}
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => dropOn(e())(event)}
+          data-drop={dropInto() === e().entity ? "into" : undefined}
+          onDragStart={(event) => dragStart(e(), event)}
+          onDragEnd={dragEnd}
+          onDragOver={(event) => dragOver(e())(event)}
+          onDrop={(event) => drop(e())(event)}
         >
           <span class="icicle-tree-twisty">
             <Show when={kids()}>{open() ? <ChevronDown /> : <ChevronRight />}</Show>
@@ -378,7 +541,7 @@ export function TreePanel(props: {
           <ScanEye />
         </CommandButton>
       </div>
-      {/* Dropping outside every row detaches the Entity from its parent. */}
+      {/* Dropping outside every row makes the rows dragged the last roots. */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: what a pointer does past the rows; keys act on the rows */}
       <div
         ref={scroller}
@@ -386,8 +549,11 @@ export function TreePanel(props: {
         onScroll={() => {
           view.scroll = scroller.scrollTop;
         }}
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={dropOn()}
+        onDragOver={dragOver()}
+        onDrop={drop()}
+        onDragLeave={(event) => {
+          if (!scroller.contains(event.relatedTarget as Node | null)) unmark();
+        }}
         onContextMenu={(event) => {
           event.preventDefault();
           setMenu({ items: treeBackgroundMenu, x: event.clientX, y: event.clientY });
@@ -401,11 +567,19 @@ export function TreePanel(props: {
         >
           {(roots) => (
             // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: the tree's rows nest as list items, as its markup has them
-            <ul role="tree" aria-label={m().tree.title}>
+            <ul role="tree" aria-label={m().tree.title} aria-multiselectable="true">
               <For each={roots()} keyed={byEntity}>
                 {(e) => node(e, 1)}
               </For>
             </ul>
+          )}
+        </Show>
+        <Show when={line()}>
+          {(at) => (
+            <div
+              class="icicle-tree-drop-line"
+              style={{ top: `${at().top - 1}px`, "--level": at().level - 1 }}
+            />
           )}
         </Show>
       </div>

@@ -1,10 +1,14 @@
 import {
+  type AppMode,
   AssetSourceKind,
   type AssetStore,
   AssetsResource,
   createApp,
+  createInspectionClient,
   definePlugin,
+  InspectionPlugin,
   memoryAssetSource,
+  serveInspection,
   VrmModel,
   vrm,
 } from "@icicle-engine/core";
@@ -12,7 +16,7 @@ import { expect, test } from "vitest";
 import type { Material } from "../materials/material.ts";
 import { VrmMaterialsPlugin } from "./vrm-materials.ts";
 
-const skin = "icicle.material:skin.material.json";
+const skin = "icicle.material:skin.imaterial";
 const happy = {
   materialColorBinds: [
     { material: 0, type: "color", targetValue: [0, 0, 0, 1] },
@@ -21,8 +25,12 @@ const happy = {
     { material: 0, type: "shadeColor", targetValue: [1, 1, 1, 1] },
   ],
 };
-const angry = { materialColorBinds: [{ material: 0, type: "color", targetValue: [1, 1, 1, 1] }] };
-const eyes = "icicle.material:eyes.material.json";
+// Binary, so any weight over 0.5 counts as 1.
+const angry = {
+  isBinary: true,
+  materialColorBinds: [{ material: 0, type: "color", targetValue: [1, 1, 1, 1] }],
+};
+const eyes = "icicle.material:eyes.imaterial";
 const surprised = {
   textureTransformBinds: [
     { material: 0, scale: [2, 1], offset: [0.5, 0] },
@@ -31,7 +39,7 @@ const surprised = {
 };
 const sad = { textureTransformBinds: [{ material: 0, scale: [1, 3], offset: [0, -0.25] }] };
 
-async function started() {
+async function started(mode: AppMode = "play", more: Record<string, string> = {}) {
   const files = {
     "face.vrm": JSON.stringify({
       VRMC_vrm: {
@@ -41,20 +49,21 @@ async function started() {
       nodes: [],
       materials: [skin, eyes],
     }),
-    "skin.material.json": JSON.stringify({
+    "skin.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@1",
       params: { baseColorFactor: [1, 0.8, 0.6, 1] },
     }),
-    "eyes.material.json": JSON.stringify({
+    "eyes.imaterial": JSON.stringify({
       shadingModel: "icicle.pbr@2",
       params: { uvScale: [4, 4], uvOffset: [0.5, 0.5] },
     }),
+    ...more,
   };
   const Files = definePlugin({
     name: "acme.files",
     build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
   });
-  const app = createApp({ plugins: [VrmMaterialsPlugin, Files] });
+  const app = createApp({ plugins: [VrmMaterialsPlugin, InspectionPlugin, Files], mode });
   await app.start();
   const root = app.world.spawn([VrmModel, { vrm: app.assets.load("icicle.vrm:face.vrm") }]);
   app.assets.load(skin);
@@ -68,7 +77,7 @@ const rounded = (v: unknown) => (v as number[]).map((x) => Math.round(x * 1e6) /
 
 test("a VRM root's clone of a Material moves each bound color from the Material's by every Expression's weight, summed", async () => {
   const { app, root, assets } = await started();
-  const clone = `icicle.material:#vrm/${root}/skin.material.json`;
+  const clone = `icicle.material:#vrm/${root}/skin.imaterial`;
   // No Expression moves the skin yet, so nothing is cloned.
   expect(assets.refs()).not.toContain(clone);
 
@@ -95,7 +104,7 @@ test("a VRM root's clone of a Material moves each bound color from the Material'
 
 test("a VRM root's clone of a Material moves its UV scale and offset from the Material's by every Expression's weight, summed", async () => {
   const { app, root, assets } = await started();
-  const clone = (of: string) => `icicle.material:#vrm/${root}/${of}.material.json`;
+  const clone = (of: string) => `icicle.material:#vrm/${root}/${of}.imaterial`;
   const params = (of: string) => (assets.get(assets.load(clone(of))) as Material).params;
   const uv = (of: string) => [rounded(params(of).uvScale), rounded(params(of).uvOffset)];
 
@@ -149,4 +158,83 @@ test("a VRM root's clone of a Material moves its UV scale and offset from the Ma
     uvScale: [4, 4],
     uvOffset: [0.5, 0.5],
   });
+});
+
+/** A Scene whose one Entity, Body, draws with the skin. */
+const bodyScene = {
+  format: "icicle.scene@1",
+  components: { "icicle.Transform": 1, "icicle.MeshRenderer": 1 },
+  entities: [
+    {
+      id: "Body",
+      components: {
+        "icicle.Transform": { translation: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+        "icicle.MeshRenderer": { mesh: null, material: skin },
+      },
+    },
+  ],
+};
+
+test("in Edit Mode, an Expression preview has the VRM root's MeshRenderers draw with clones blended by the effective weights, which go back to the Material's params once it ends, and the World Hash never changes", async () => {
+  const { app, assets } = await started("edit", { "body.iscene": JSON.stringify(bodyScene) });
+  const client = createInspectionClient(serveInspection(app));
+  await client.call("world.apply", {
+    ops: [
+      {
+        op: "spawn",
+        sceneId: "a",
+        components: {
+          "icicle.SceneInstance": { scene: "icicle.scene:body.iscene" },
+          "icicle.vrm.Model": { vrm: "icicle.vrm:face.vrm" },
+          // The root is authored, so the preview leaves its own MeshRenderer alone.
+          "icicle.MeshRenderer": { mesh: null, material: skin },
+        },
+      },
+    ],
+  });
+  await app.assets.settled();
+  app.step(0);
+  const unchanged = async () => ({
+    hash: (await client.call("world.hash", {})).hash,
+    scene: await client.call("scene.save", {}),
+  });
+  const before = await unchanged();
+  const { entity: root } = await client.call("world.get_components", { entity: "a" });
+  const clone = `icicle.material:#vrm/${root}/skin.imaterial`;
+  const params = (ref: string) => (assets.get(assets.load(ref)) as Material).params;
+
+  await client.call("vrm.preview_expressions", {
+    entity: "a",
+    weights: [
+      { name: "happy", weight: 0.5 },
+      { name: "angry", weight: 0.6 },
+      { name: "surprised", weight: 0.5 },
+    ],
+  });
+  app.step(0);
+  app.step(0);
+  const { components } = await client.call("world.get_components", {
+    entity: "a/Body",
+    components: ["icicle.MaterialOverrides"],
+  });
+  const none = Array.from({ length: 7 }, () => null);
+  expect(components["icicle.MaterialOverrides"]).toEqual({
+    from: [skin, ...none],
+    to: [clone, ...none],
+  });
+  const blended = params(clone);
+  // happy at 0.5 and angry, binary, at 1 on base color; surprised at 0.5 on the UV transform.
+  expect(rounded(blended.baseColorFactor)).toEqual([0.5, 0.6, 0.7, 1]);
+  expect(rounded(blended.emissiveFactor)).toEqual([0.5, 0.25, 0]);
+  expect([rounded(blended.uvScale), rounded(blended.uvOffset)]).toEqual([
+    [1.5, 1],
+    [0.25, 0],
+  ]);
+  expect(await unchanged()).toEqual(before);
+
+  await client.call("vrm.preview_expressions", { entity: "a", weights: [] });
+  app.step(0);
+  expect(params(clone)).toEqual(params(skin));
+  app.step(0);
+  expect(await unchanged()).toEqual(before);
 });

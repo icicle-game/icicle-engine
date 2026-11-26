@@ -4,6 +4,21 @@
   padding-bottom: var(--space-16);
 }
 
+/* Under the count of several selected: the Active Entity. */
+.icicle-inspector-active {
+  margin-top: calc(-1 * var(--space-8));
+  color: var(--text-secondary);
+}
+.icicle-inspector-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.icicle-inspector-header > h2 {
+  flex: 1;
+  min-width: 0;
+}
+
 .icicle-inspector .icicle-section {
   display: flex;
   flex-direction: column;
@@ -53,11 +68,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.icicle-inspector .icicle-add-component {
-  width: 100%;
-  margin-top: var(--space-8);
 }
 
 /* Too narrow for a vector's numbers beside its name: they go under it, never cut short. */

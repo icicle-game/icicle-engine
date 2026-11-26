@@ -126,8 +126,9 @@ test("the JSON Schema marks every param icicle.toon does not evaluate yet", () =
   const schema = params();
 
   for (const [name, json] of Object.entries(schema)) {
-    if (evaluated.includes(name)) expect({ name, ...json }).not.toHaveProperty("x-icicle");
-    else {
+    if (evaluated.includes(name)) {
+      expect({ name, ...json }).not.toHaveProperty("x-icicle.evaluated");
+    } else {
       expect({ name, ...json }).toMatchObject({
         name,
         description: expect.stringMatching(/Not evaluated yet/),
@@ -141,16 +142,16 @@ test("with the toon Plugin a toon Material loads, warning once about the params 
   const material = (params: JsonObject) =>
     JSON.stringify({ shadingModel: "icicle.toon@1", params });
   const app = await appWith({
-    "skin.material.json": material({ shadeColorFactor: [0.6, 0.4, 0.4], shadingToonyFactor: 0.5 }),
-    "hair.material.json": material({
+    "skin.imaterial": material({ shadeColorFactor: [0.6, 0.4, 0.4], shadingToonyFactor: 0.5 }),
+    "hair.imaterial": material({
       shadeColorFactor: [0.2, 0.2, 0.5],
       matcapFactor: [1, 1, 1],
       rimLightingMixFactor: 0.5,
       matcapTexture: "icicle.texture:hair-matcap.png",
     }),
   });
-  const skin = app.assets.load("icicle.material:skin.material.json");
-  const hair = app.assets.load("icicle.material:hair.material.json");
+  const skin = app.assets.load("icicle.material:skin.imaterial");
+  const hair = app.assets.load("icicle.material:hair.imaterial");
   await app.assets.settled();
   app.step(0);
 
@@ -172,7 +173,7 @@ test("with the toon Plugin a toon Material loads, warning once about the params 
   });
 });
 
-test("ToonFace refers to its head Joint by Entity, and ToonLight's fields are animatable", async () => {
+test("ToonFace refers to its head Joint by Entity, and ToonLight's fields are animatable, its weight from 0 to 1", async () => {
   const app = await appWith({});
   const head = app.world.spawn();
   const face = app.world.spawn([ToonFace, { head }]);
@@ -180,7 +181,12 @@ test("ToonFace refers to its head Joint by Entity, and ToonLight's fields are an
   expect(app.world.get(face, ToonFace)).toEqual({ head, forward: [0, 0, 1], right: [-1, 0, 0] });
   expect(jsonSchema(ToonLight).properties).toMatchObject({
     direction: { default: [0, 1, 0], "x-icicle": { animatable: true } },
-    weight: { default: 0, "x-icicle": { animatable: true } },
+    weight: {
+      default: 0,
+      minimum: 0,
+      maximum: 1,
+      "x-icicle": { animatable: true, slider: { min: 0, max: 1 } },
+    },
   });
 });
 

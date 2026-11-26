@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotFoundError } from "@icicle-engine/core";
@@ -18,6 +18,10 @@ test("reads and writes files under its root", async () => {
   await source.write?.("dir/b.bin", new Uint8Array([1, 2, 3]));
   expect([...(await readFile(join(root, "dir/b.bin")))]).toEqual([1, 2, 3]);
   expect([...(await source.read("dir/b.bin"))]).toEqual([1, 2, 3]);
+});
+
+test("does not watch its files, so a Headless run reloads nothing on its own", async () => {
+  expect(fileAssetSource("game.files", await tempRoot()).watch).toBeUndefined();
 });
 
 test("a missing file fails to read with a NotFoundError; one that cannot be read fails otherwise", async () => {
@@ -53,22 +57,57 @@ test("lists every file under its root by forward-slash path", async () => {
   expect((await source.list?.())?.sort()).toEqual(["a.txt", "dir/sub/b.png"]);
 });
 
+test("moves a file into new directories, removes the directories it leaves empty, and never replaces a file", async () => {
+  const root = await tempRoot();
+  const source = fileAssetSource("game.files", root);
+  await source.write?.("models/kit/a.png", new Uint8Array([1]));
+  await source.write?.("models/b.png", new Uint8Array([2]));
+  await source.move?.("models/kit/a.png", "chars/new/a.png");
+  expect([...(await readFile(join(root, "chars/new/a.png")))]).toEqual([1]);
+  expect((await readdir(root)).sort()).toEqual(["chars", "models"]);
+  expect(await readdir(join(root, "models"))).toEqual(["b.png"]);
+  await source.move?.("models/b.png", "b.png");
+  expect((await readdir(root)).sort()).toEqual(["b.png", "chars"]);
+
+  await expect(source.move?.("b.png", "chars/new/a.png")).rejects.toThrow(
+    '"chars/new/a.png" already exists.',
+  );
+  expect([...(await readFile(join(root, "b.png")))]).toEqual([2]);
+  await expect(source.move?.("missing.png", "c.png")).rejects.toBeInstanceOf(NotFoundError);
+});
+
+test("removes a file and the directories it leaves empty, but never its root", async () => {
+  const root = await tempRoot();
+  const source = fileAssetSource("game.files", root);
+  await source.write?.("models/kit/a.png", new Uint8Array([1]));
+  await source.write?.("models/b.png", new Uint8Array([2]));
+  await source.remove?.("models/kit/a.png");
+  expect(await readdir(root)).toEqual(["models"]);
+  expect(await readdir(join(root, "models"))).toEqual(["b.png"]);
+  await source.remove?.("models/b.png");
+  expect(await readdir(root)).toEqual([]);
+  await expect(source.remove?.("models/b.png")).rejects.toBeInstanceOf(NotFoundError);
+});
+
 test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
   "refuses %j, which is outside its root",
   async (path) => {
     const source = fileAssetSource("game.files", await tempRoot());
     await expect(source.read(path)).rejects.toThrow(`"${path}" is outside the Asset Source root`);
     await expect(source.write?.(path, new Uint8Array())).rejects.toThrow("outside");
+    await expect(source.move?.(path, "a.txt")).rejects.toThrow("outside");
+    await expect(source.move?.("a.txt", path)).rejects.toThrow("outside");
+    await expect(source.remove?.(path)).rejects.toThrow("outside");
   },
 );
 
 test("the Node Host's files are those under its root, which they cannot leave", async () => {
   const root = await tempRoot();
   const files = nodeHost({ root }).files;
-  await files?.write(".icicle/editor/play.scene.json", new TextEncoder().encode("{}"));
-  expect(await readFile(join(root, ".icicle/editor/play.scene.json"), "utf8")).toBe("{}");
-  expect(new TextDecoder().decode(await files?.read(".icicle/editor/play.scene.json"))).toBe("{}");
-  expect(await files?.list(".icicle")).toEqual(["editor/play.scene.json"]);
+  await files?.write(".icicle/editor/play.iscene", new TextEncoder().encode("{}"));
+  expect(await readFile(join(root, ".icicle/editor/play.iscene"), "utf8")).toBe("{}");
+  expect(new TextDecoder().decode(await files?.read(".icicle/editor/play.iscene"))).toBe("{}");
+  expect(await files?.list(".icicle")).toEqual(["editor/play.iscene"]);
   expect(await files?.list("missing")).toEqual([]);
   await expect(files?.read("../outside.txt")).rejects.toThrow("outside");
   await expect(files?.list("..")).rejects.toThrow("outside");

@@ -7,6 +7,7 @@ import {
   type App,
   AppBuildError,
   type AppMode,
+  type AssetManifest,
   addressedInspectionPlugin,
   createApp,
   createInspectionClient,
@@ -19,23 +20,30 @@ import {
   type JsonObject,
   type LogLevel,
   loadScene,
+  noProjectManifestHint,
   type PluginRef,
   type ProjectManifest,
-  parseProjectManifest,
+  parseAssetManifest,
+  parseAssetRef,
+  parseDocument,
   projectManifestFile,
+  projectManifestOf,
   type RunScript,
+  readRunScript,
   runScript,
   type Scene,
   SceneError,
   type StepOutcome,
   saveScene,
+  sceneText,
   serveInspection,
+  startScenePath,
   Time,
   type WorldDifference,
   worldDetail,
   worldHash,
 } from "@icicle-engine/core";
-import { assetDirectory, writeWhole } from "./file-asset-source.ts";
+import { assetDirectory, bakedDirectory, writeWhole } from "./file-asset-source.ts";
 import { expectGolden, type GoldenResult, type Tolerance } from "./golden.ts";
 import type { NodeGpuOptions } from "./node-gpu.ts";
 import { nodeHost } from "./node-host.ts";
@@ -68,6 +76,8 @@ export interface RunOptions {
   readonly configure?: Readonly<Record<string, JsonObject>>;
   /** A directory served as the Asset Source `icicle.files`, mounted at the root. */
   readonly assets?: string;
+  /** Whether `assets` holds what `icicle bake` wrote, served as the baked Asset Source `icicle.baked` instead. */
+  readonly baked?: boolean;
   /** The root of Host IO, such as `scene.save`'s path: the Project directory; the working directory by default. */
   readonly root?: string;
   /** The GPU adapter; `software` (lavapipe) by default. */
@@ -140,6 +150,7 @@ const replayed = [
   "without",
   "configure",
   "assets",
+  "baked",
   "root",
   "script",
 ] as const;
@@ -184,10 +195,14 @@ export function toRunError(e: unknown): RunError {
   return JSON.parse(JSON.stringify({ code, kind, message, hint, path, candidates, details }));
 }
 
-async function readJson<T>(source: T | string, what: string): Promise<T> {
+async function readJson<T>(
+  source: T | string,
+  what: string,
+  parse: (text: string) => unknown = JSON.parse,
+): Promise<T> {
   if (typeof source !== "string") return source;
   try {
-    return JSON.parse(await readFile(source, "utf8"));
+    return parse(await readFile(source, "utf8")) as T;
   } catch (e) {
     throw new IcicleError(
       "icicle.invalid_input",
@@ -216,22 +231,59 @@ export async function openProject(
   dir: string,
 ): Promise<{ readonly root: string; readonly manifest: ProjectManifest } | undefined> {
   if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return undefined;
-  const manifest = parseProjectManifest(
-    await readJson<unknown>(join(dir, projectManifestFile), "Project Manifest"),
-  );
-  return { root: resolve(dir), manifest };
+  const file = join(dir, projectManifestFile);
+  const text = await readFile(file, "utf8").catch((e: Error) => {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the Project Manifest "${file}": ${e.message}`,
+      { hint: noProjectManifestHint },
+    );
+  });
+  return { root: resolve(dir), manifest: projectManifestOf(text) };
 }
 
-/** `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start Scene. */
+/** The Asset Manifest at `file`, or undefined when there is none: the Project is not baked. */
+async function readAssetManifest(file: string): Promise<AssetManifest["assets"] | undefined> {
+  const text = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return undefined;
+    throw e;
+  });
+  if (text === undefined) return undefined;
+  try {
+    return parseAssetManifest(text);
+  } catch (e) {
+    throw new IcicleError(
+      "icicle.invalid_input",
+      `Cannot read the Asset Manifest "${file}": ${(e as Error).message}`,
+      { hint: "Run icicle bake again to write it anew." },
+    );
+  }
+}
+
+/**
+ * `inputs` with a Project directory in `game` swapped for the Project's Game, asset root and start
+ * Scene. A Project with `baked/manifest.json`, as `icicle bake` writes it, has `baked/` for its
+ * asset root, and a start Scene under the asset root is read from there by the Asset Manifest.
+ */
 export async function projectInputs<T extends AppInputs>(inputs: T): Promise<T> {
   const project = typeof inputs.game === "string" ? await openProject(inputs.game) : undefined;
   if (!project) return inputs;
   const { root, manifest } = project;
-  const scene = inputs.scene ?? (manifest.startScene && join(root, manifest.startScene));
+  const bakedDir = join(root, "baked");
+  const baked =
+    inputs.assets === undefined
+      ? await readAssetManifest(join(bakedDir, "manifest.json"))
+      : undefined;
+  const start = startScenePath(manifest);
+  const asset = manifest.startScene && parseAssetRef(manifest.startScene).path;
+  const bakedStart = asset && baked && Object.hasOwn(baked, asset) && baked[asset];
+  const scene =
+    inputs.scene ?? (bakedStart ? join(bakedDir, bakedStart) : start && join(root, start));
   return {
     ...inputs,
     game: join(root, manifest.game),
-    assets: inputs.assets ?? join(root, manifest.assets),
+    assets: inputs.assets ?? (baked ? bakedDir : join(root, manifest.assets)),
+    ...(baked && { baked: true }),
     root: inputs.root ?? root,
     ...(scene && { scene }),
   };
@@ -250,6 +302,7 @@ export type AppInputs = Pick<
   | "without"
   | "configure"
   | "assets"
+  | "baked"
   | "root"
 >;
 
@@ -274,10 +327,11 @@ export async function startApp(
     without,
     configure,
     assets,
+    baked,
     root,
   } = await projectInputs(inputs);
   const plugin = await loadGame(game);
-  const loaded = scene && (await readJson(scene, "Scene"));
+  const loaded = scene && (await readJson(scene, "Scene", parseDocument));
   // Task Pool Workers import the roots again, so the Parallel Executor and a third-party one, which
   // may take the Task Pool, get them by address. The Game is addressed only then, so `auto` keeps a
   // Headless run on the App Thread.
@@ -290,7 +344,7 @@ export async function startApp(
     plugins: [
       addressedInspectionPlugin,
       ...extra,
-      ...(assets ? [assetDirectory(resolve(assets))] : []),
+      ...(assets ? [(baked ? bakedDirectory : assetDirectory)(resolve(assets))] : []),
       gameRef,
     ],
     host: nodeHost({
@@ -348,7 +402,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   let perf: RunResult["perf"] = null;
   try {
     const script = options.script
-      ? await readJson(options.script, "Run Script")
+      ? await readJson(options.script, "Run Script", readRunScript)
       : { format: "icicle.run@1" as const, steps: [] };
     // The Host writes shots under the root of its IO, the Project directory of a Project run.
     const { root = "." } = await projectInputs(options);
@@ -405,7 +459,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     }
     if (options.save) {
       await mkdir(dirname(options.save), { recursive: true });
-      const text = `${JSON.stringify(saveScene(app.world).scene, null, 2)}\n`;
+      const text = sceneText(saveScene(app.world).scene, app.registry);
       await writeWhole(options.save, new TextEncoder().encode(text));
     }
   } catch (e) {
@@ -493,7 +547,7 @@ export async function diffRuns(
           app: apps[i] as App,
           dt: run.dt,
           send: serveInspection(apps[i] as App),
-          steps: script ? (await readJson(script, "Run Script")).steps : [],
+          steps: script ? (await readJson(script, "Run Script", readRunScript)).steps : [],
         };
       }),
     );

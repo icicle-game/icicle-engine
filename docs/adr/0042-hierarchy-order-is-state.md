@@ -1,0 +1,25 @@
+# 层级顺序是状态：同级顺序和根顺序进 Scene 和 World Hash，`reparent` 按位置挂接
+
+每个父 Entity 的子 Entity 有先后（**同级顺序**），没有父的根 Entity 也有先后（**根顺序**），两者合称**层级顺序**，属于 World 的状态。存储沿用 ADR-0032 的 Entity 表侵入式链表：子 Entity 挂在父的链上，根串成另一条链，根链的链头只在 App Thread 上（`World.roots()`）。不为顺序新增 Component。生成时、挂到新的父上时、移除 ChildOf 时，Entity 排到所在链的末尾；ChildOf 改成同一个父时位置不变；`World.reorder(e, before?)` 在同一条链里挪动，并在 Change Feed 里记一条 `reorder`（Component 为 `icicle.ChildOf`）。
+
+Scene 按层级先序写出：根按根顺序排，每个 Entity 后面紧跟它的子树，子 Entity 按同级顺序排。加载照旧按文件顺序生成，所以文件顺序就是层级顺序。手写文件里子实体写在父实体之前仍然合法，保存后规整为先序。World Hash 给每个实体多记一个字，即它在同级（或根）中的名次，所以只有顺序不同的两个 World hash 也不同。Scene 覆盖的范围仍与 World Hash 相同。
+
+协议上，`world.apply` 新增 `reparent {entity, parent, before?, keepWorldTransform?}`，单写方法是 `world.reparent_entity`。`keepWorldTransform` 时，按 Transform 链算出旧的世界矩阵，再求出新父下的本地 Transform（切变丢弃）。所有会改变位置的写操作（`reparent`、改 ChildOf、销毁），逆操作都恢复原来的父和位置。`world.duplicate` 的副本紧跟在原件后面。`world.hierarchy` 按层级顺序返回所有 Entity。
+
+Scene Instance 不生成"自己套自己"的子树：某个祖先是同一个 Scene 的 Scene Instance 时，它不生成，记一条错误日志。
+
+## Considered Options
+
+- **显式顺序字段**（`ChildOf.order` 或单独的 SiblingIndex，整数或浮点）：拒绝。agent 写 Scene 时要维护编号；整数插队要给兄弟重新编号，diff 大；浮点会用尽精度；根没有 ChildOf，还要再加一个 Component。链表已经存在。
+- **父上存 Children 数组**（Unity、Bevy）：拒绝。与 ChildOf 双写，同一条关系在 Scene 里写两遍。
+- **顺序只进 Scene、不进 World Hash**：拒绝。破坏"Scene 覆盖范围等于 World Hash"；Editor 用 hash 判断未保存，重排后不会提示保存。
+- **根按 Entity 编号排**：拒绝。编号随分配变化，replace 读档后顺序会乱；根也需要能排序。
+- **用层级先序直接当 World Hash 的规范顺序，去掉按内容细分**：暂不做。代码会更少，但这是对 hash 的整体改写；现在只加一个字，以后可以再简化。
+
+## Consequences
+
+- 根的生成顺序现在属于内容：同样的实体按不同顺序生成，hash 不同。Entity 编号和分配历史仍然不影响 hash。
+- 名次字写在实体自己的字的末尾，所以规范顺序仍先按 Component 内容排，名次只在内容相同时区分。
+- 撤销销毁时，逆操作多一个 `reparent`，实体回到原来的位置，不再排到末尾（取代 ADR-0019 Consequences 中的对应条目）。
+- 第一次保存旧文件时可能出现一次性的重排 diff。写死的 World Hash golden 需要重新生成。
+- System 的 `hierarchy()` 参数只提供 `children`，不提供根顺序。

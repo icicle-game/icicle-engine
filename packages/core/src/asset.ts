@@ -1,15 +1,23 @@
 import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
-import { hash64 } from "./hash.ts";
+import { createHasher, hash64 } from "./hash.ts";
+import { importCached } from "./import-cache.ts";
 import {
-  claimedImporters,
   type Importer,
+  ImporterKind,
   type ImportResult,
-  importAsset,
   importSettings,
+  importSettingsSuffix,
   MaterialMapperKind,
 } from "./importer.ts";
 import { type Message, message } from "./message.ts";
-import { defineKind, type Kind, type Registry } from "./registry.ts";
+import type { HostFiles } from "./plugin.ts";
+import {
+  AppBuildError,
+  type BuildIssue,
+  defineKind,
+  type Kind,
+  type Registry,
+} from "./registry.ts";
 import { type ObjectResource, objectResource } from "./resource.ts";
 import { logger, resMut, type System, system, world, writeMessages } from "./system.ts";
 import type { WorldData } from "./world.ts";
@@ -50,6 +58,12 @@ export interface AssetKind<T = unknown> {
    * Scene cannot hold an anonymous Asset of this kind.
    */
   inline?(data: T, registry: Registry): JsonObject;
+  /** File endings of this kind's authored files, like [".iscene"]; such a file is an Asset of this kind. */
+  readonly extensions?: readonly string[];
+  /** The layout version of its Baked Data, 0 by default; raise it when the layout changes, so imports are made anew. */
+  readonly bakedVersion?: number;
+  /** The canonical authored file of its JSON form: the shape `decode` reads as JSON. */
+  author?(json: JsonValue, registry: Registry): Uint8Array;
 }
 
 /** Reads source files for the Asset Paths under its prefix; the path it gets has the prefix removed. */
@@ -65,6 +79,17 @@ export interface AssetSource {
   write?(path: string, bytes: Uint8Array): Promise<void>;
   /** Every file's path, relative to the prefix. */
   list?(): Promise<string[]>;
+  /** Calls back with the paths, relative to the prefix, of files added, changed or removed; returns an unsubscribe. */
+  watch?(onChange: (paths: readonly string[]) => void): () => void;
+  /**
+   * Moves a file, creating directories as needed and removing those it leaves empty; fails when
+   * `to` exists, and with NotFoundError when `from` does not.
+   */
+  move?(from: string, to: string): Promise<void>;
+  /** Serves Baked Data: `read` gets Asset Paths with their `#` name, and no Importer runs. */
+  readonly baked?: boolean;
+  /** Deletes a file, then each directory it leaves empty; NotFoundError when it does not exist. */
+  remove?(path: string): Promise<void>;
 }
 
 /** What an Asset Source's `read` rejects with for a file that does not exist; known by its name. */
@@ -75,6 +100,47 @@ export class NotFoundError extends Error {
 export const AssetKindKind: Kind<AssetKind> = defineKind<AssetKind>("icicle.assetKind", {
   verbs: ["add", "replace", "disable"],
 });
+
+/**
+ * The enabled Asset Kinds and Importers; throws AppBuildError when two of them claim one extension.
+ */
+export function claimedExtensions(registry: Registry): {
+  kinds: AssetKind[];
+  importers: Importer<unknown>[];
+} {
+  const kinds = registry.entries(AssetKindKind).filter((e) => e.enabled);
+  const importers = registry.entries(ImporterKind).filter((e) => e.enabled);
+  const claimants = [
+    ...kinds.map((e) => ({ e, kind: AssetKindKind.id, what: "Asset Kind" })),
+    ...importers.map((e) => ({ e, kind: ImporterKind.id, what: "Importer" })),
+  ];
+  const claims = new Map<string, (typeof claimants)[number]>();
+  const issues: BuildIssue[] = [];
+  for (const c of claimants) {
+    for (const ext of c.e.value.extensions ?? []) {
+      const first = claims.get(ext);
+      if (!first) {
+        claims.set(ext, c);
+        continue;
+      }
+      const [a, b] = [first.e, c.e];
+      const names =
+        first.what === c.what
+          ? `${c.what}s "${a.id}" (Plugin "${a.plugin}") and "${b.id}"`
+          : `${first.what} "${a.id}" (Plugin "${a.plugin}") and ${c.what} "${b.id}"`;
+      issues.push({
+        code: "asset/extension-claimed",
+        kind: c.kind,
+        id: b.id,
+        plugins: [a.plugin, b.plugin],
+        message: `${names} (Plugin "${b.plugin}") both claim "${ext}".`,
+        hint: "Replace or disable one of them in a Plugin that requires the other.",
+      });
+    }
+  }
+  if (issues.length > 0) throw new AppBuildError(issues);
+  return { kinds: kinds.map((e) => e.value), importers: importers.map((e) => e.value) };
+}
 
 /** The data and dependencies of a content-addressed Asset, prepared without starting a load. */
 export interface InlineAsset {
@@ -134,14 +200,14 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export function asset(kind: string): Field<AssetHandle> {
   return {
     ...u32,
-    json: { type: ["string", "null"], pattern: `^${escapeRegExp(kind)}:` },
+    json: { type: ["string", "null"], pattern: `^(${escapeRegExp(kind)}:|$)` },
     asset: kind,
   };
 }
 
 /**
- * The canonical form of an Asset Path: `.` and empty segments dropped. Throws for `..`, `:`,
- * backslashes, absolute and empty paths.
+ * The canonical form of an Asset Path: `.` and empty segments dropped. Throws for `..`, `:`, `"`,
+ * control characters, backslashes, absolute and empty paths.
  */
 export function assetPath(path: string): string {
   const hash = path.indexOf("#");
@@ -150,6 +216,9 @@ export function assetPath(path: string): string {
   const bad = (why: string) => new RangeError(`Asset Path "${path}" ${why}.`);
   if (path.includes("\\")) throw bad("must use forward slashes");
   if (path.includes(":")) throw bad('cannot contain ":"');
+  // Engine text formats hold references as strings with nothing escaped, so asset moves can rewrite them in place.
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
+  if (/["\u0000-\u001f\u007f]/.test(path)) throw bad('cannot contain "\\"" or control characters');
   if (file.startsWith("/")) throw bad("must be relative");
   const segments = file.split("/").filter((s) => s !== "" && s !== ".");
   if (segments.includes("..")) throw bad('cannot contain ".."');
@@ -194,6 +263,57 @@ export function memoryAssetSource(
     },
     write: async (path, bytes) => void held.set(path, bytes.slice()),
     list: async () => [...held.keys()],
+    move: async (from, to) => {
+      const file = held.get(from);
+      if (file === undefined) throw new NotFoundError(`No file "${from}".`);
+      if (held.has(to)) throw new Error(`"${to}" already exists.`);
+      held.delete(from);
+      held.set(to, file);
+    },
+    remove: async (path) => {
+      if (!held.delete(path)) throw new NotFoundError(`No file "${path}".`);
+    },
+  };
+}
+
+/** What `icicle bake` writes beside its Baked Data files: the file of each Asset Path, `#` names included. */
+export interface AssetManifest {
+  readonly format: "icicle.assetManifest@1";
+  readonly assets: Readonly<Record<string, string>>;
+}
+
+/** The files of an Asset Manifest's text by Asset Path; throws when it is not an "icicle.assetManifest@1". */
+export function parseAssetManifest(text: string): AssetManifest["assets"] {
+  const json = JSON.parse(text) as AssetManifest | null;
+  if (json?.format !== "icicle.assetManifest@1" || typeof json.assets !== "object") {
+    throw new Error('The Asset Manifest is not "icicle.assetManifest@1".');
+  }
+  return json.assets;
+}
+
+/**
+ * A baked Asset Source mounted at the root, serving what `icicle bake` wrote: `read` reads a file
+ * of that output by its name, `manifest.json` first.
+ */
+export function bakedAssetSource(
+  id: string,
+  read: (file: string) => Promise<Uint8Array>,
+): AssetSource {
+  let manifest: Promise<AssetManifest["assets"]> | undefined;
+  const assets = () =>
+    (manifest ??= read("manifest.json").then((bytes) =>
+      parseAssetManifest(new TextDecoder().decode(bytes)),
+    ));
+  return {
+    id,
+    prefix: "",
+    baked: true,
+    async read(path) {
+      const all = await assets();
+      if (!Object.hasOwn(all, path)) throw new NotFoundError(`No Baked Data for "${path}".`);
+      return read(all[path] as string);
+    },
+    list: async () => Object.keys(await assets()).filter((p) => !p.includes("#")),
   };
 }
 
@@ -217,11 +337,15 @@ export interface AssetInfo {
   readonly subAssets?: string[];
   /** What the import lost or approximated; absent when nothing. */
   readonly warnings?: string[];
+  /** Whether its data came from the Import Cache instead of an import. */
+  readonly cached?: true;
+  /** Whether its data is from `preview`, not from its file. */
+  readonly previewed?: true;
 }
 
 type Imported = Pick<
   AssetInfo,
-  "importer" | "settings" | "dependencies" | "subAssets" | "warnings"
+  "importer" | "settings" | "dependencies" | "subAssets" | "warnings" | "cached"
 >;
 
 /** The App's Assets. Loads finish in the background but take effect only at the start of a Step. */
@@ -236,6 +360,12 @@ export interface Assets {
    * It loads `loads`, the Assets its data depends on, as a decode loads its dependencies.
    */
   create(ref: string, data: unknown, loads?: readonly string[]): AssetHandle;
+  /**
+   * Gives the Asset of a source file `data` in place of its file's, requesting it if it was not; as
+   * a reload, it takes effect at the start of a Step under the same Handle, and the file stays as it
+   * is. Any later reload reads the file again. It loads `loads` as `create` does.
+   */
+  preview(ref: string, data: unknown, loads?: readonly string[]): AssetHandle;
   /**
    * Drops the data at the start of a Step, in request order with loads; the Handle still refers to
    * the reference, and loading it again reuses the Handle.
@@ -263,19 +393,44 @@ export interface AssetStore extends Assets {
   refs(): readonly string[];
   /** The Asset Paths of the source files under `prefix`, sorted. */
   list(prefix: string): Promise<string[]>;
-  /** Writes a source file through the Asset Source that mounts it; a RangeError when none can. */
-  write(path: string, bytes: Uint8Array): Promise<void>;
+  /** Reads a file through the Asset Source that mounts it. */
+  read(path: string): Promise<Uint8Array>;
+  /** The Asset Source that mounts the file: the one of the longest matching prefix. */
+  mount(file: string): AssetSource | undefined;
+  /**
+   * Moves a source file through the Asset Source that mounts both paths, a RangeError when none
+   * can; then gives each Asset of the file `from`, its `#` names included, the reference of the
+   * file `to`, keeping its Handle and data, records it as renamed, and reloads it, and reloads the
+   * Assets the two paths feed as a change an Asset Source tells of does; resolves to the Handles it
+   * reloaded.
+   */
+  move(from: string, to: string): Promise<AssetHandle[]>;
+  /**
+   * Writes a source file through the Asset Source that mounts it, reloading the Assets it feeds as a
+   * change an Asset Source tells of does; a RangeError when no Asset Source can write it. Resolves
+   * to the Handles it reloaded.
+   */
+  write(path: string, bytes: Uint8Array): Promise<AssetHandle[]>;
+  /**
+   * Deletes source files in order through the Asset Sources that mount them, then reloads the
+   * Assets they fed as a change an Asset Source tells of does, those of the files themselves
+   * failing, and gives their Handles. A RangeError, deleting none, when no Asset Source can delete
+   * one; when a delete fails, the files deleted before it count as changed all the same.
+   */
+  remove(paths: readonly string[]): Promise<AssetHandle[]>;
   /** The enabled Importers. */
   importers(): readonly Importer[];
+  /** The Asset Kind claiming the file's longest ending; undefined when none does. */
+  authoredKind(file: string): AssetKind | undefined;
   /**
    * The Importer of the file's longest claimed ending, and the file's Import Settings with its
    * defaults for those left out; undefined when no Importer claims it. Throws when their file is not JSON.
    */
   settings(file: string): Promise<{ importer: Importer; settings: unknown } | undefined>;
   /**
-   * Imports a source file afresh with the Importer of its longest claimed file ending, as loading
-   * its Assets would; undefined when no Importer claims it. `settings` is absent when the Import
-   * Settings cannot be read, `result` when the import failed.
+   * Imports a source file with the Importer of its longest claimed file ending, through the Import
+   * Cache as loading its Assets would; undefined when no Importer claims it. `settings` is absent
+   * when the Import Settings cannot be read, `result` when the import failed.
    */
   importFile(file: string): Promise<
     | {
@@ -300,15 +455,26 @@ export interface AssetStore extends Assets {
   apply(): { asset: AssetHandle; event: AssetEventKind }[];
   /** The loads and releases that took effect from the `since` cursor on, and the cursor after them. */
   changes(since: number): { events: AssetChange[]; cursor: number };
+  /**
+   * The Asset Paths of the files added, changed or removed from the `since` cursor on, as the Asset
+   * Sources told or the App wrote them, and the cursor after them.
+   */
+  fileChanges(since: number): { paths: string[]; cursor: number };
+  /** Stops listening to the Asset Sources' file changes. */
+  dispose(): void;
 }
 
-/** A request that took effect: the request of `generation` made the Asset `ref` loaded, failed, reloaded or released. */
+/**
+ * A request that took effect: the request of `generation` made the Asset `ref` loaded, failed,
+ * reloaded or released; or the Asset was renamed to `ref` from `from`.
+ */
 export interface AssetChange {
   readonly ref: string;
   readonly handle: AssetHandle;
   readonly generation: number;
-  readonly event: AssetEventKind;
+  readonly event: AssetEventKind | "renamed";
   readonly error?: string;
+  readonly from?: string;
 }
 
 // shortcut: keeps only the newest 1k to 2k changes; a client further behind reads asset.info instead.
@@ -316,9 +482,9 @@ const CHANGES_KEPT = 1000;
 
 interface Entry {
   readonly handle: AssetHandle;
-  readonly ref: string;
+  ref: string;
   readonly kind: AssetKind;
-  readonly path: string;
+  path: string;
   state: AssetState;
   data: unknown;
   error: string | undefined;
@@ -332,6 +498,8 @@ interface Entry {
   held: { data: unknown } | undefined;
   /** While a release is pending: it, and what a load undoing it restores. */
   releasing: { request: Request; generation: number; pending: boolean } | undefined;
+  /** Whether its data is from `preview`. */
+  previewed: boolean;
 }
 
 interface Request {
@@ -339,20 +507,41 @@ interface Request {
   readonly generation: number;
   readonly reload: boolean;
   readonly release?: true;
+  readonly preview?: true;
   /** The Assets its decode loaded so far. */
   readonly loads: Set<AssetHandle>;
   outcome?: { data: unknown; imported: Imported } | { error: string; imported: Imported };
 }
 
-export function createAssets(registry: Registry): AssetStore {
+/** The one of `claimants` claiming the file's longest ending. */
+export function longestClaim<T extends { readonly extensions?: readonly string[] | undefined }>(
+  claimants: readonly T[],
+  file: string,
+): T | undefined {
+  return claimants
+    .flatMap((c) =>
+      (c.extensions ?? []).filter((e) => file.endsWith(e)).map((e) => [e, c] as const),
+    )
+    .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+}
+
+export function createAssets(
+  registry: Registry,
+  host: {
+    /** The Host's files, which hold the Import Cache. */
+    readonly files?: HostFiles;
+    readonly warn?: (message: string) => void;
+  } = {},
+): AssetStore {
   const enabled = <T>(kind: Kind<T & { id: string }>) =>
     registry
       .entries(kind)
       .filter((e) => e.enabled)
       .map((e) => e.value);
-  const kinds = new Map(enabled(AssetKindKind).map((k) => [k.id, k]));
+  const claimed = claimedExtensions(registry);
+  const kinds = new Map(claimed.kinds.map((k) => [k.id, k]));
+  const importers = claimed.importers;
   const sources = enabled(AssetSourceKind).sort((a, b) => b.prefix.length - a.prefix.length);
-  const importers = claimedImporters(registry);
   const materialMappers = enabled(MaterialMapperKind);
   const entries: Entry[] = [];
   const byRef = new Map<string, Entry>();
@@ -361,6 +550,8 @@ export function createAssets(registry: Registry): AssetStore {
   const changes: AssetChange[] = [];
   /** How many changes were dropped from the front; cursors count every change ever made. */
   let dropped = 0;
+  const fileChanges: string[] = [];
+  let filesDropped = 0;
 
   const parse = (ref: string) => {
     const { kind, path } = parseAssetRef(ref);
@@ -377,11 +568,10 @@ export function createAssets(registry: Registry): AssetStore {
     return source.read(file.slice(source.prefix.length));
   };
   const readFile = (path: string) => read(assetPath(path));
+  /** The Asset Kind of the file's longest ending an Asset Kind claims. */
+  const authoredKind = (file: string): AssetKind | undefined => longestClaim(claimed.kinds, file);
   /** The Importer of the file's longest claimed ending. */
-  const claimant = (file: string): Importer<unknown> | undefined =>
-    importers
-      .flatMap((i) => i.extensions.filter((e) => file.endsWith(e)).map((e) => [e, i] as const))
-      .sort(([a], [b]) => b.length - a.length)[0]?.[1];
+  const claimant = (file: string): Importer<unknown> | undefined => longestClaim(importers, file);
   const importerOf = (kind: string, file: string): Importer<unknown> | undefined => {
     let found: Importer<unknown> | undefined;
     let longest = 0;
@@ -393,19 +583,41 @@ export function createAssets(registry: Registry): AssetStore {
     }
     return found;
   };
-  // shortcut: each Asset of a file imports the whole file again; share one import per file when sprite sheets get large.
+  const bakedVersion = (kind: string) => kinds.get(kind)?.bakedVersion ?? 0;
+  /** The imports under way, by Importer and source file; the Assets of one file share its import. */
+  const importing = new Map<string, ReturnType<typeof importCached>>();
+  const imported = (importer: Importer<unknown>, file: string) => {
+    const id = `${importer.id}\0${file}`;
+    let running = importing.get(id);
+    if (!running) {
+      const started = importCached(file, {
+        importer,
+        read: readFile,
+        materialMappers,
+        bakedVersion,
+        ...(host.files && { files: host.files }),
+        warn: host.warn ?? (() => {}),
+      }).finally(() => {
+        if (importing.get(id) === started) importing.delete(id);
+      });
+      running = started;
+      importing.set(id, running);
+    }
+    return running;
+  };
   const baked = async (entry: Entry): Promise<[Uint8Array, Imported]> => {
     const [file, name = ""] = entry.path.split("#") as [string, string?];
     if (file === "")
       throw new Error("An anonymous Asset has no source file; create gives it its data.");
+    const owner = authoredKind(file);
+    if (owner && owner !== entry.kind) {
+      throw new Error(`"${file}" is an Asset of kind "${owner.id}", not "${entry.kind.id}".`);
+    }
+    const source = mount(file);
+    if (source?.baked) return [await source.read(entry.path.slice(source.prefix.length)), {}];
     const importer = importerOf(entry.kind.id, file);
     if (!importer) return [await read(file), {}];
-    const result = await importAsset(
-      importer,
-      file,
-      (path) => read(assetPath(path)),
-      materialMappers,
-    );
+    const { result, cached } = await imported(importer, file);
     const data = result.assets[name];
     if (!data) throw new Error(`Importer "${importer.id}" made no Asset "${entry.path}".`);
     return [
@@ -416,6 +628,7 @@ export function createAssets(registry: Registry): AssetStore {
         dependencies: [...result.reads],
         subAssets: Object.keys(result.assets).filter((n) => n !== ""),
         ...(result.warnings.length > 0 && { warnings: [...result.warnings] }),
+        ...(cached && { cached: true as const }),
       },
     ];
   };
@@ -423,12 +636,19 @@ export function createAssets(registry: Registry): AssetStore {
     entry: Entry,
     reload: boolean,
     held?: { data: unknown; loads: readonly string[] },
+    preview?: true,
   ): void => {
     entry.generation++;
     entry.pending = true;
     entry.releasing = undefined;
     if (entry.state === "released") entry.state = "loading";
-    const r: Request = { entry, generation: entry.generation, reload, loads: new Set() };
+    const r: Request = {
+      entry,
+      generation: entry.generation,
+      reload,
+      ...(preview && { preview }),
+      loads: new Set(),
+    };
     requests.push(r);
     const warnings: string[] = [];
     const ctx: AssetContext = {
@@ -486,11 +706,86 @@ export function createAssets(registry: Registry): AssetStore {
       pending: false,
       held: undefined,
       releasing: undefined,
+      previewed: false,
     };
     entries.push(entry);
     byRef.set(canonical, entry);
     return [entry, true];
   };
+  /**
+   * Files added, changed or removed, by Asset Path: reloads, in Handle order, each requested Asset
+   * whose source file, Import Settings or import's reads are among them, except those `reloaded`,
+   * and gives the Handles it reloaded.
+   */
+  const touched = (paths: readonly string[], reloaded = new Set<Entry>()): AssetHandle[] => {
+    fileChanges.push(...paths);
+    if (fileChanges.length >= 2 * CHANGES_KEPT) {
+      filesDropped += fileChanges.splice(0, CHANGES_KEPT).length;
+    }
+    const changed = new Set(paths);
+    const handles: AssetHandle[] = [];
+    // Imports under way may have read the old bytes; later requests import afresh.
+    importing.clear();
+    for (const entry of entries) {
+      if (entry.path.startsWith("#") || entry.releasing || entry.state === "released") continue;
+      if (reloaded.has(entry)) continue;
+      const file = entry.path.split("#", 1)[0] as string;
+      if (
+        changed.has(file) ||
+        changed.has(`${file}${importSettingsSuffix}`) ||
+        entry.imported.dependencies?.some((d) => changed.has(d))
+      ) {
+        handles.push(store.reload(entry.ref));
+      }
+    }
+    return handles;
+  };
+  /** What the App's own writes, moves and deletes left at each path, until a change told of it is checked. */
+  const own = new Map<string, string>();
+  const ABSENT = "absent";
+  const fingerprint = (bytes: Uint8Array) => {
+    const h = createHasher();
+    h.bytes(bytes);
+    return h.digest();
+  };
+  /** Records what `act` leaves at each path, forgetting it when `act` fails. */
+  const owning = async (left: [string, string][], act: () => Promise<void> | undefined) => {
+    for (const [path, what] of left) own.set(path, what);
+    try {
+      await act();
+    } catch (e) {
+      for (const [path, what] of left) if (own.get(path) === what) own.delete(path);
+      throw e;
+    }
+  };
+  /** A change an Asset Source told of; a path still as the App's own change left it is its echo, skipped. */
+  const told = (paths: readonly string[]): void => {
+    const mine = paths.filter((p) => own.has(p));
+    if (mine.length === 0) {
+      touched(paths);
+      return;
+    }
+    const checked: Promise<void> = (async () => {
+      const echoes = new Set<string>();
+      await Promise.all(
+        mine.map(async (path) => {
+          const was = own.get(path);
+          const now = await read(path).then(fingerprint, (e) =>
+            (e as Error | undefined)?.name === "NotFoundError" ? ABSENT : undefined,
+          );
+          // Each record is used once; one a newer change made stays for its own echo.
+          if (own.get(path) === was) own.delete(path);
+          if (now === was) echoes.add(path);
+        }),
+      );
+      const changed = paths.filter((p) => !echoes.has(p));
+      if (changed.length > 0) touched(changed);
+    })().then(() => void inflight.delete(checked));
+    inflight.add(checked);
+  };
+  const unwatch = sources.flatMap((s) =>
+    s.watch ? [s.watch((paths) => told(paths.map((p) => s.prefix + p)))] : [],
+  );
   const entryOf = (handle: AssetHandle): Entry => {
     const entry = entries[handle - 1];
     if (!entry) throw new RangeError(`No Asset has Handle ${handle}.`);
@@ -531,6 +826,15 @@ export function createAssets(registry: Registry): AssetStore {
       request(entry, entry.state === "ready" || entry.state === "failed", { data, loads });
       return entry.handle;
     },
+    preview(ref, data, loads = []) {
+      if (parse(ref).path.includes("#")) {
+        throw new RangeError(`"${ref}" names no source file's own Asset, which a preview needs.`);
+      }
+      const [entry] = bind(ref);
+      const reload = entry.state === "ready" || entry.state === "failed";
+      request(entry, reload, { data, loads }, true);
+      return entry.handle;
+    },
     release(ref) {
       const entry = byRef.get(parse(ref).ref);
       if (!entry || entry.releasing || (entry.state === "released" && !entry.pending)) return;
@@ -553,7 +857,7 @@ export function createAssets(registry: Registry): AssetStore {
       while (inflight.size > 0) await Promise.all(inflight);
     },
     info(handle) {
-      const { ref, state, generation, pending, error, imported } = entryOf(handle);
+      const { ref, state, generation, pending, error, imported, previewed } = entryOf(handle);
       return {
         ref,
         state,
@@ -561,6 +865,7 @@ export function createAssets(registry: Registry): AssetStore {
         pending,
         ...(error !== undefined && { error }),
         ...imported,
+        ...(previewed && { previewed: true as const }),
       };
     },
     get: (handle) => entryOf(handle).data,
@@ -578,6 +883,7 @@ export function createAssets(registry: Registry): AssetStore {
       const entry = entryOf(handle);
       // An anonymous Asset has no source; its data is what it holds.
       if (entry.path.startsWith("#")) return entry.data;
+      // shortcut: a previewed Asset rereads its file, not the preview; hold the preview's data if a lost device must keep it.
       const [bytes] = await baked(entry);
       return entry.kind.decode(bytes, {
         path: entry.path,
@@ -591,6 +897,7 @@ export function createAssets(registry: Registry): AssetStore {
     canonical: (ref) => parse(ref).ref,
     lookup: (ref) => byRef.get(parse(ref).ref)?.handle,
     importers: () => importers,
+    authoredKind,
     async settings(file) {
       const importer = claimant(file);
       return importer && { importer, settings: await importSettings(importer, file, readFile) };
@@ -600,7 +907,7 @@ export function createAssets(registry: Registry): AssetStore {
       if (!importer) return undefined;
       const settings = await importSettings(importer, file, readFile).catch(() => undefined);
       try {
-        const result = await importAsset(importer, file, readFile, materialMappers);
+        const { result } = await imported(importer, file);
         return { importer, settings, result };
       } catch (e) {
         return { importer, settings, error: e instanceof Error ? e.message : String(e) };
@@ -616,10 +923,66 @@ export function createAssets(registry: Registry): AssetStore {
         .flatMap((paths, i) => paths.filter((p) => p.startsWith(prefix) && mount(p) === sources[i]))
         .sort();
     },
+    read: readFile,
+    mount,
+    async move(from, to) {
+      const source = mount(from);
+      if (!source?.move || mount(to) !== source) {
+        throw new RangeError(`No Asset Source can move "${from}" to "${to}".`);
+      }
+      // Unread, what lands at `to` is unknown: no fingerprint matches it, so its echo reloads.
+      const moving = await read(from).then(fingerprint, () => "unread");
+      await owning(
+        [
+          [from, ABSENT],
+          [to, moving],
+        ],
+        () => source.move?.(from.slice(source.prefix.length), to.slice(source.prefix.length)),
+      );
+      const renamed = new Set<Entry>();
+      for (const entry of entries) {
+        const [file, name] = entry.path.split("#") as [string, string?];
+        if (file !== from) continue;
+        const old = entry.ref;
+        entry.path = name === undefined ? to : `${to}#${name}`;
+        entry.ref = `${entry.kind.id}:${entry.path}`;
+        byRef.delete(old);
+        byRef.set(entry.ref, entry);
+        const { ref, handle, generation } = entry;
+        changes.push({ ref, handle, generation, event: "renamed", from: old });
+        // Imported data may hold its own path, like a model's Scene its Materials' references.
+        if (!entry.releasing && (entry.state !== "released" || entry.pending)) {
+          store.reload(entry.ref);
+          renamed.add(entry);
+        }
+      }
+      return [...[...renamed].map((e) => e.handle), ...touched([from, to], renamed)];
+    },
     async write(path, bytes) {
       const source = mount(path);
       if (!source?.write) throw new RangeError(`No writable Asset Source mounts "${path}".`);
-      await source.write(path.slice(source.prefix.length), bytes);
+      await owning([[path, fingerprint(bytes)]], () =>
+        source.write?.(path.slice(source.prefix.length), bytes),
+      );
+      return touched([path]);
+    },
+    async remove(paths) {
+      const unmounted = paths.find((p) => !mount(p)?.remove);
+      if (unmounted !== undefined) {
+        throw new RangeError(`No Asset Source can delete "${unmounted}".`);
+      }
+      const done: string[] = [];
+      try {
+        for (const path of paths) {
+          const source = mount(path) as AssetSource;
+          await owning([[path, ABSENT]], () => source.remove?.(path.slice(source.prefix.length)));
+          done.push(path);
+        }
+      } catch (e) {
+        if (done.length > 0) touched(done);
+        throw e;
+      }
+      return touched(done);
     },
     apply() {
       const events: ReturnType<AssetStore["apply"]> = [];
@@ -633,6 +996,7 @@ export function createAssets(registry: Registry): AssetStore {
           continue;
         }
         entry.pending = false;
+        entry.previewed = r.preview === true;
         if (r.release) {
           Object.assign(entry, {
             state: "released",
@@ -676,6 +1040,16 @@ export function createAssets(registry: Registry): AssetStore {
     changes(since) {
       const from = Math.max(since, dropped);
       return { events: changes.slice(from - dropped), cursor: dropped + changes.length };
+    },
+    fileChanges(since) {
+      const from = Math.max(since, filesDropped);
+      return {
+        paths: fileChanges.slice(from - filesDropped),
+        cursor: filesDropped + fileChanges.length,
+      };
+    },
+    dispose() {
+      for (const stop of unwatch.splice(0)) stop();
     },
   };
   return store;

@@ -1,8 +1,0 @@
-{
-  "shadingModel": "icicle.pbr@1",
-  "params": {
-    "baseColorFactor": [0.6, 0.62, 0.6, 1],
-    "metallicFactor": 0,
-    "roughnessFactor": 0.9
-  }
-}

@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
 import { ComponentKind, component, f32 } from "./component.ts";
+import { MessageKind, message } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { AppBuildError, type BuildIssue } from "./registry.ts";
@@ -17,7 +18,16 @@ import {
   Startup,
   Update,
 } from "./schedule.ts";
-import { res, resMut, SystemKind, SystemSetKind, system, world } from "./system.ts";
+import {
+  readMessages,
+  res,
+  resMut,
+  SystemKind,
+  SystemSetKind,
+  system,
+  world,
+  writeMessages,
+} from "./system.ts";
 import { FixedTime, Rng, random, Time } from "./time.ts";
 
 const Position = component("game.Position", 1, { x: f32 });
@@ -347,6 +357,24 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
           "after": [],
           "before": [],
           "enabled": true,
+          "id": "icicle.StepNumber",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
+          "id": "icicle.RedrawRequest",
+          "kind": "icicle.resource",
+          "overriddenBy": null,
+          "plugin": "icicle.app",
+        },
+        {
+          "after": [],
+          "before": [],
+          "enabled": true,
           "id": "icicle.Assets",
           "kind": "icicle.resource",
           "overriddenBy": null,
@@ -459,7 +487,7 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
         "kind": "single",
         "reason": "The Host cannot share memory between threads.",
       },
-      "hash": "4f7b9822246a345c",
+      "hash": "40e563cbb9ff7e39",
       "kinds": [
         {
           "id": "icicle.schedule",
@@ -804,4 +832,92 @@ test("in Edit Mode, a System's edit option overrides its Schedule's default: run
     "game.derive",
     "game.animate",
   ]);
+});
+
+test("a Redraw of a Play App runs once what an Edit Mode Step runs, and leaves Time alone", async () => {
+  const log: string[] = [];
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      for (const id of [Startup, First, FixedUpdate, Update, PostUpdate, Last, Extract, Render]) {
+        app.addSystems(id, [note(`game.in.${id.split(".")[1]}`, log)]);
+      }
+      app.addSystems(PostUpdate, [
+        system("game.animate", {}, () => log.push("game.animate"), { edit: "skip" }),
+      ]);
+    },
+  });
+  const app = await started({ plugins: [game] });
+  app.step(1 / 60);
+  app.step(1 / 60);
+  const time = app.world.resource(Time);
+  log.length = 0;
+  expect(app.redraw()).toBe(true);
+  expect(log).toEqual([
+    "game.in.first",
+    "game.in.postUpdate",
+    "game.in.last",
+    "game.in.extract",
+    "game.in.render",
+  ]);
+  expect(app.world.resource(Time)).toEqual(time);
+});
+
+test("a Redraw before the first Step runs nothing, and one from inside a System fails like a Step", async () => {
+  const log: string[] = [];
+  let failure: unknown;
+  const game = definePlugin({
+    name: "game",
+    build(b) {
+      b.addSystems(Render, [
+        system("game.redraw", {}, () => {
+          log.push("game.redraw");
+          try {
+            app.redraw();
+          } catch (e) {
+            failure = e;
+          }
+        }),
+      ]);
+    },
+  });
+  const app = await started({ plugins: [game] });
+  expect(app.redraw()).toBe(false);
+  expect(log).toEqual([]);
+  app.step(0);
+  expect((failure as Error).message).toBe(
+    "A Step is already running; Systems cannot step their own App.",
+  );
+});
+
+test("Messages written in a Step are still read by the next Step after Redraws", async () => {
+  const Ping = message("game.Ping", { n: f32 });
+  const read: number[] = [];
+  const game = definePlugin({
+    name: "game",
+    build(app) {
+      app.add(MessageKind, Ping).addSystems(Update, [
+        system("game.hear", { pings: readMessages(Ping) }, ({ pings }) => {
+          for (const { n } of pings) read.push(n);
+        }),
+        system("game.say", { pings: writeMessages(Ping), time: res(Time) }, ({ pings, time }) => {
+          if (time.frame === 0) pings.write({ n: 7 });
+        }),
+      ]);
+    },
+  });
+  const app = await started({ plugins: [game] });
+  app.step(1 / 60);
+  for (let i = 0; i < 3; i++) app.redraw();
+  app.step(1 / 60);
+  expect(read).toEqual([7]);
+});
+
+test("onStep listeners hear each Redraw", async () => {
+  const app = await started({ plugins: [] });
+  let heard = 0;
+  app.onStep(() => heard++);
+  app.step(0);
+  app.redraw();
+  expect(heard).toBe(2);
 });

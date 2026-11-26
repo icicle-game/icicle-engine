@@ -61,4 +61,6 @@ test("host.dispose_app blanks and frees the page's canvas: each later host.creat
     // The disposed App's last frame does not linger.
     expect((await shown()).size).toBe(1);
   }
-});
+  // Up to four 30 s waits for a frame: beside the other browser test files on a loaded machine,
+  // the screenshots alone take tens of seconds.
+}, 180_000);
