@@ -137,7 +137,13 @@ if (url.searchParams.has("start")) {
     // The editor package reads no `navigator`: the page says which platform it runs on.
     platform: /^Mac/.test(navigator.platform) ? "mac" : "other",
     scene: url.searchParams.get("scene") ?? undefined,
-    recover: true,
+    recover: url.searchParams.has("recover")
+      ? true
+      : async (path) => {
+          const response = await fetch(new URL(path, location.origin), { cache: "no-store" });
+          const html = response.headers.get("content-type")?.includes("text/html");
+          return response.ok && !html;
+        },
     sceneChanged(path) {
       if (path === undefined) url.searchParams.delete("scene");
       else url.searchParams.set("scene", path);

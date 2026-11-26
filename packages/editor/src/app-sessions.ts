@@ -70,7 +70,10 @@ export interface AppSessions {
    * Creates the Edit App on the Scene file `path`, the Project's start Scene by default; with
    * `recover`, on its recovery Scene where there is one. Resolves to whether it recovered.
    */
-  open(options?: { path?: string | undefined; recover?: boolean }): Promise<boolean>;
+  open(options?: {
+    path?: string | undefined;
+    recover?: boolean | ((recoveryPath: string) => Promise<boolean>);
+  }): Promise<boolean>;
   /** Plays the Edit World as it is now in a new Play App. */
   play(): Promise<void>;
   /**
@@ -338,10 +341,13 @@ export function appSessions(
       const create = (scene: string | undefined) =>
         host.call("host.create_app", { appId: "edit", mode: "edit", scene });
       // A new App, not a load into this one: that keeps the World Hash it had before the crash.
+      const recovery = recoveryPath(path);
+      const shouldRecover =
+        typeof recover === "function" ? await recover(recovery).catch(() => false) : recover;
       opened = { path, recovered: true };
       if (
-        recover &&
-        (await create(recoveryPath(path)).then(
+        shouldRecover &&
+        (await create(recovery).then(
           () => true,
           () => false,
         ))

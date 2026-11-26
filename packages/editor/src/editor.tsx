@@ -122,7 +122,7 @@ export interface EditorOptions {
   /** The Scene file to open instead of the start Scene, as on a reload. */
   readonly scene?: string | undefined;
   /** Whether to open the Scene's recovery Scene, if it has one, as after a crash. */
-  readonly recover?: boolean | undefined;
+  readonly recover?: boolean | ((recoveryPath: string) => Promise<boolean>) | undefined;
   /** Hears which Scene file is open, so a reload can open it again. */
   readonly sceneChanged?: ((path: string | undefined) => void) | undefined;
   /** Where the Dock's popped-out panel groups open their windows: an empty page of the page's origin. */
