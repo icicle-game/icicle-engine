@@ -29,6 +29,7 @@ export const viewport: Messages["viewport"] = {
     cpu: "CPU",
     draws: "绘制调用",
     entities: "实体",
+    tier: "分级",
     unavailable: "—",
     requested: (p) => `/ ${p.fps}`,
   },

@@ -504,12 +504,14 @@ test("render.frame_stats counts the frames Steps completed and times them on the
   for (let i = 0; i < 3; i++) app.step(1 / 60);
   const hash = worldHash(app.world).hash;
   ms = 500;
+  const tier = app.world.resource(Renderer)?.session.tier;
   await vi.waitFor(async () =>
     expect(await client.call("render.frame_stats")).toMatchObject({
       sampleMs: 500,
       completedFps: 6,
       inFlight: 0,
       gpuSamples: 3,
+      tier,
     }),
   );
   const stats = await client.call("render.frame_stats");
@@ -571,6 +573,7 @@ test("while rendering is disabled render.frame_stats answers with no frames rath
     inFlight: 0,
     gpuSamples: 0,
     gpuUnavailable: "no_samples",
+    tier: app.world.resource(Renderer)?.session.tier,
   });
   await app.dispose();
 });

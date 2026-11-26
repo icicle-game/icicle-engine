@@ -12,6 +12,8 @@ export interface ViewportStats {
   readonly cpuMs?: number | undefined;
   readonly draws?: number | undefined;
   readonly entities?: number | undefined;
+  /** The active GPU Session's Capability Tier. */
+  readonly tier?: "T0" | "T1" | "T2" | undefined;
 }
 
 /** The fields of `render.frame_stats` read here; the render plugin owns the full type. */
@@ -19,6 +21,7 @@ interface FrameStatsRead {
   completedFps: number;
   requestedFps?: number;
   gpuFrameMs?: number;
+  tier?: "T0" | "T1" | "T2";
 }
 
 /**
@@ -52,6 +55,7 @@ export function pollStats(
       cpuMs: schedules && Object.values(schedules).reduce((sum, ms) => sum + ms, 0),
       draws: perf?.counters["icicle.render.draws"],
       entities: perf?.counters["icicle.entities"],
+      tier: frame?.tier,
     });
     timer = setTimeout(round, intervalMs);
   };
