@@ -937,6 +937,16 @@ test("new leaves behind what the Editor or a release build left in a template", 
   expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.iproject"]);
 });
 
+test("new copies a template even when the templates directory itself sits under node_modules", async () => {
+  const from = join(dir, "node_modules", "icicle", "templates");
+  await mkdir(join(from, "t", ".icicle"), { recursive: true });
+  await writeFile(join(from, "t", ".icicle", "tsconfig.json"), "left");
+  await writeFile(join(from, "t", "project.iproject"), "format");
+  const io = { stdout: { write: () => true }, stderr: { write: () => true } };
+  expect(await newProject([join(dir, "a"), "--template", "t"], io, from)).toBe(0);
+  expect(Object.keys(await tree(join(dir, "a")))).toEqual(["project.iproject"]);
+});
+
 test("an unknown command's hint names every command, new included", async () => {
   const { code, stdout } = await icicle("wat");
   expect(code).toBe(2);

@@ -33,9 +33,9 @@ async function listed(userDir: string): Promise<string[] | undefined> {
   return isPaths(projects) ? projects : none('"projects" is no array of paths');
 }
 
-/** The Projects opened lately, the latest first. */
+/** The Projects opened lately, the latest first, no more than the Editor keeps. */
 export async function recentProjects(userDir: string): Promise<string[]> {
-  return (await listed(userDir)) ?? [];
+  return ((await listed(userDir)) ?? []).slice(0, maxProjects);
 }
 
 /** Puts `dir` first among the recent Projects, where it is listed once. */
