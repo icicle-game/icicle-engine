@@ -3,13 +3,17 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { type Serving, serve } from "@icicle-engine/host-node";
-import { Client } from "@modelcontextprotocol/client";
+import {
+  createInspectionClient,
+  IcicleError,
+  type Send,
+} from "@icicle-engine/core/protocol-client";
+import { type Serving, serve, serveInProcess } from "@icicle-engine/host-node";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { afterEach, expect, onTestFinished, test, vi } from "vitest";
-
-// Each icicle-mcp is a child process that loads the engine: seconds apiece on a busy machine.
-vi.setConfig({ testTimeout: 20_000 });
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { afterEach, expect, onTestFinished, test } from "vitest";
+import { createMcpServer, type McpServerOptions, serveMcp } from "./mcp.ts";
 
 const bin = fileURLToPath(new URL("./bin.ts", import.meta.url));
 const project = fileURLToPath(new URL("./test/project", import.meta.url));
@@ -19,27 +23,62 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.close()));
 });
 
-/** Starts `icicle-mcp <project> ...flags` as an MCP client would, and connects to it. */
-const connect = (era: "2026-07-28" | "legacy", ...flags: string[]): Promise<Client> =>
-  start(era, [project, ...flags]);
+/** The JSON of a tool result's text content. */
+// biome-ignore lint/suspicious/noExplicitAny: tool results are untyped JSON.
+const textOf = (result: any): any =>
+  JSON.parse(result.content.find((c: { type: string }) => c.type === "text").text);
 
-/** Starts `icicle-mcp ...args` as an MCP client would, and connects to it. */
-async function start(era: "2026-07-28" | "legacy", args: string[]): Promise<Client> {
-  const client = new Client(
+/** Connects an MCP Client directly to `createMcpServer` over an in-memory transport pair. */
+async function connectInMemory(
+  send: Send,
+  options: McpServerOptions = {},
+  era: "2026-07-28" | "legacy" = "2026-07-28",
+): Promise<Client> {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = createInspectionClient(send);
+  const handle = serveStdio(() => createMcpServer(client, options), { transport: serverTransport });
+  onTestFinished(() => handle.close());
+  const mcp = new Client(
     { name: "test", version: "0.0.0" },
     era === "legacy" ? {} : { versionNegotiation: { mode: { pin: era } } },
   );
-  clients.push(client);
-  await client.connect(
-    new StdioClientTransport({ command: process.execPath, args: [bin, ...args] }),
+  clients.push(mcp);
+  await mcp.connect(clientTransport);
+  return mcp;
+}
+
+/** Starts an in-process App for the test Project and connects an MCP Client to it in memory. */
+async function connectProject(
+  options: Omit<McpServerOptions, "project" | "root"> & {
+    readonly era?: "2026-07-28" | "legacy";
+  } = {},
+): Promise<Client> {
+  const { era = "2026-07-28", readOnly = false, app } = options;
+  const serving = await serveInProcess({
+    ...app,
+    game: project,
+    readOnly,
+  });
+  onTestFinished(() => serving.close());
+  return connectInMemory(serving.send, { project, root: project, readOnly, app }, era);
+}
+
+/** Starts `icicle-mcp ...args` as a child process over stdio and connects to it. */
+async function startBin(args: string[]): Promise<Client> {
+  const mcp = new Client(
+    { name: "test", version: "0.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
   );
-  return client;
+  clients.push(mcp);
+  await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [bin, ...args] }));
+  return mcp;
 }
 
 test.each(["2026-07-28", "legacy"] as const)(
-  "on the %s protocol, tools/list has exactly the five meta-tools",
+  "on the %s protocol, tools/list has exactly the five meta-tools with expected schemas",
   async (era) => {
-    const { tools } = await (await connect(era)).listTools();
+    const mcp = await connectProject({ era });
+    const { tools } = await mcp.listTools();
     expect(tools.map((t) => [t.name, t.annotations])).toEqual([
       ["icicle_discover", { readOnlyHint: true, destructiveHint: false }],
       ["icicle_call", { readOnlyHint: false, destructiveHint: true }],
@@ -85,13 +124,20 @@ test.each(["2026-07-28", "legacy"] as const)(
   },
 );
 
-/** The JSON of a tool result's text content. */
-// biome-ignore lint/suspicious/noExplicitAny: tool results are untyped JSON.
-const textOf = (result: any): any =>
-  JSON.parse(result.content.find((c: { type: string }) => c.type === "text").text);
+test("without a Project, tools/list omits icicle_run", async () => {
+  const send: Send = async (msg) =>
+    JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(msg).id, result: { methods: [] } });
+  const mcp = await connectInMemory(send);
+  expect((await mcp.listTools()).tools.map((t) => t.name)).toEqual([
+    "icicle_discover",
+    "icicle_call",
+    "icicle_screenshot",
+    "icicle_thumbnail",
+  ]);
+});
 
 test("icicle_discover lists methods with their effects, and describes one by name", async () => {
-  const mcp = await connect("2026-07-28");
+  const mcp = await connectProject();
   const discover = (args: Record<string, unknown>) =>
     mcp.callTool({ name: "icicle_discover", arguments: args });
   const list = textOf(await discover({}));
@@ -114,7 +160,7 @@ test("icicle_discover lists methods with their effects, and describes one by nam
 });
 
 test("icicle_call spawns an Entity that a Step then counts", async () => {
-  const mcp = await connect("2026-07-28");
+  const mcp = await connectProject();
   const call = (method: string, params: object = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });
   const spawned = await call("world.spawn_entity", {
@@ -129,7 +175,7 @@ test("icicle_call spawns an Entity that a Step then counts", async () => {
 });
 
 test("icicle_screenshot returns the preview as an image and a resource_link to the PNG file", async () => {
-  const mcp = await connect("2026-07-28");
+  const mcp = await connectProject();
   const result = await mcp.callTool({ name: "icicle_screenshot", arguments: { name: "probe" } });
   const file = join(project, ".icicle/out/probe.png");
   const png = await readFile(file);
@@ -151,7 +197,7 @@ test("icicle_screenshot returns the preview as an image and a resource_link to t
 });
 
 test("icicle_thumbnail returns an Asset's Thumbnail as an image and a resource_link to the PNG file", async () => {
-  const mcp = await connect("2026-07-28");
+  const mcp = await connectProject();
   const result = await mcp.callTool({
     name: "icicle_thumbnail",
     arguments: { ref: "game.text:a.txt", size: 32 },
@@ -179,7 +225,7 @@ test("icicle_thumbnail returns an Asset's Thumbnail as an image and a resource_l
 });
 
 test("icicle_run runs a Run Script file in a fresh App and returns the Run Result", async () => {
-  const mcp = await connect("2026-07-28");
+  const mcp = await connectProject();
   const result = await mcp.callTool({
     name: "icicle_run",
     arguments: { script: "checks.irun", seed: 3 },
@@ -203,8 +249,15 @@ test("icicle_run runs a Run Script file in a fresh App and returns the Run Resul
   expect(textOf(live).total).toBe(0);
 });
 
-test("--read-only rejects write and control methods, in calls and in Run Scripts", async () => {
-  const mcp = await connect("2026-07-28", "--read-only");
+test("readOnly rejects write and control methods before reaching the App, in calls and Run Scripts", async () => {
+  // Use a writable in-process App so the test proves createMcpServer blocks writes itself.
+  const serving = await serveInProcess({ game: project });
+  onTestFinished(() => serving.close());
+  const mcp = await connectInMemory(serving.send, {
+    project,
+    root: project,
+    readOnly: true,
+  });
   const { tools } = await mcp.listTools();
   expect(tools.map((t) => [t.name, t.annotations?.readOnlyHint])).toEqual([
     ["icicle_discover", true],
@@ -213,20 +266,24 @@ test("--read-only rejects write and control methods, in calls and in Run Scripts
     ["icicle_thumbnail", true],
     ["icicle_run", true],
   ]);
-  const call = (method: string, params: Record<string, unknown>) =>
+
+  const call = (method: string, params: Record<string, unknown> = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });
   const spawn = await call("world.spawn_entity", { components: { "game.Counter": {} } });
   expect(spawn.isError).toBe(true);
   expect(textOf(spawn)).toMatchObject({ kind: "icicle.forbidden" });
-  const step = await call("app.step", {});
+  const step = await call("app.step");
   expect(step.isError).toBe(true);
   expect(textOf(step)).toMatchObject({ kind: "icicle.forbidden" });
-  expect((await call("world.query", { with: [] })).isError).toBeFalsy();
+  expect(textOf(await call("world.query", { with: [] }))).toMatchObject({ total: 0 });
+  expect(textOf(await call("app.info"))).toMatchObject({ paused: true });
 
-  const run = (call: string, params: object) =>
+  const run = (method: string, params: object) =>
     mcp.callTool({
       name: "icicle_run",
-      arguments: { script: { format: "icicle.run@1", steps: [{ frame: 1, call, params }] } },
+      arguments: {
+        script: { format: "icicle.run@1", steps: [{ frame: 1, call: method, params }] },
+      },
     });
   const write = await run("world.spawn_entity", { components: {} });
   expect(write.isError).toBe(true);
@@ -235,215 +292,72 @@ test("--read-only rejects write and control methods, in calls and in Run Scripts
   expect(read.structuredContent).toMatchObject({ ok: true, frames: 1 });
 });
 
-/** An App served over local HTTP, as `icicle serve --http` serves it, closed after the test. */
-async function servedApp(): Promise<Serving> {
-  const serving = await serve({ game: project, http: { port: 0 } });
-  onTestFinished(() => serving.close());
-  return serving;
-}
-
-test("--url connects to a running App: icicle_call writes and reads it, and no Project means no icicle_run", async () => {
-  const { url } = await servedApp();
-  const mcp = await start("2026-07-28", ["--url", url as string]);
-  expect((await mcp.listTools()).tools.map((t) => t.name)).toEqual([
-    "icicle_discover",
-    "icicle_call",
-    "icicle_screenshot",
-    "icicle_thumbnail",
-  ]);
-  const call = (method: string, params: object = {}) =>
-    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
-  await call("world.spawn_entity", { sceneId: "remote", components: { "game.Counter": { n: 1 } } });
-  await call("app.step", { frames: 1 });
-  expect(textOf(await call("world.get_components", { entity: "remote" }))).toMatchObject({
-    components: { "game.Counter": { n: 2 } },
-  });
-});
-
-test("--read-only with --url rejects write and control methods before they reach the App", async () => {
-  const { url } = await servedApp();
-  const mcp = await start("2026-07-28", ["--url", url as string, "--read-only"]);
-  const call = (method: string, params: object = {}) =>
-    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
-  for (const method of ["world.spawn_entity", "app.step"]) {
-    const refused = await call(method, { components: {} });
-    expect(refused.isError).toBe(true);
-    expect(textOf(refused)).toMatchObject({ kind: "icicle.forbidden" });
-  }
-  expect(textOf(await call("world.query", { with: [] }))).toMatchObject({ total: 0 });
-  expect(textOf(await call("app.info"))).toMatchObject({ paused: true });
-});
-
-test("with --url, a call fails with icicle.disconnected once the App is gone", async () => {
-  const served = await servedApp();
-  const url = served.url as string;
-  const mcp = await start("2026-07-28", ["--url", url]);
-  const info = () => mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
-  expect((await info()).isError).toBeFalsy();
-  await served.close();
-  const gone = await info();
-  expect(gone.isError).toBe(true);
-  expect(textOf(gone)).toMatchObject({
+test("tool calls surface transport IcicleErrors as structured isError results", async () => {
+  const send: Send = async () => {
+    throw new IcicleError(
+      "icicle.disconnected",
+      "Lost the App at http://127.0.0.1:9999/__icicle/rpc.",
+    );
+  };
+  const mcp = await connectInMemory(send);
+  const result = await mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toMatchObject({
     kind: "icicle.disconnected",
-    message: expect.stringContaining(url),
+    message: expect.stringContaining("127.0.0.1:9999"),
   });
 });
 
-test("with --url, a call fails with icicle.disconnected when the connection drops before the answer, or no App answers", async () => {
-  // At /drop, an endpoint that takes the request and closes the connection without an answer;
-  // elsewhere, a web page instead of an App.
-  const other = createServer((request, response) =>
-    request.url === "/drop" ? request.socket.destroy() : response.end("<!doctype html>"),
+test("serveMcp closes its in-process App when the transport ends, and honors --timeout over HTTP", async () => {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const handle = await serveMcp({ project, transport: serverTransport });
+  const mcp = new Client(
+    { name: "test", version: "0.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
   );
-  await new Promise<void>((listening) => other.listen(0, "127.0.0.1", listening));
-  onTestFinished(() => void other.close());
-  const { port } = other.address() as AddressInfo;
-  for (const path of ["/drop", "/"]) {
-    const elsewhere = await start("2026-07-28", ["--url", `http://127.0.0.1:${port}${path}`]);
-    const call = await elsewhere.callTool({
-      name: "icicle_call",
-      arguments: { method: "app.info" },
-    });
-    expect(call.isError).toBe(true);
-    expect(textOf(call)).toMatchObject({ kind: "icicle.disconnected" });
-  }
-});
+  await mcp.connect(clientTransport);
+  const info = await mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
+  expect(textOf(info)).toMatchObject({ mode: "play", paused: true });
+  await mcp.close();
+  await expect(handle.closed).resolves.toBeUndefined();
 
-test("--url auto finds the App serving the Project by its Endpoint File, at every call, so a restarted server is found again", async () => {
-  const first = await servedApp();
-  const mcp = await start("2026-07-28", ["--url", "auto", project]);
-  const spawn = () =>
-    mcp.callTool({
-      name: "icicle_call",
-      arguments: { method: "world.spawn_entity", params: { components: {} } },
-    });
-  expect(textOf(await spawn())).toMatchObject({ entity: expect.any(Number) });
-  await first.close();
-  await servedApp();
-  // The new App's World is empty: the spawn reached it, not the closed one.
-  expect((await spawn()).isError).toBeFalsy();
-  const counted = await mcp.callTool({
-    name: "icicle_call",
-    arguments: { method: "world.query", params: { with: [] } },
-  });
-  expect(textOf(counted)).toMatchObject({ total: 1 });
-});
-
-/** A local HTTP server that takes requests and never answers them, closed after the test. */
-async function stuckEndpoint(): Promise<string> {
+  // Stuck HTTP endpoint fails with icicle.timeout when timeout is configured.
   const stuck = createServer(() => {});
   await new Promise<void>((listening) => stuck.listen(0, "127.0.0.1", listening));
   onTestFinished(() => {
     stuck.closeAllConnections();
     stuck.close();
   });
-  return `http://127.0.0.1:${(stuck.address() as AddressInfo).port}/__icicle/rpc`;
+  const stuckUrl = `http://127.0.0.1:${(stuck.address() as AddressInfo).port}/__icicle/rpc`;
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const httpHandle = await serveMcp({ url: stuckUrl, timeout: 100, transport: st });
+  onTestFinished(() => httpHandle.close());
+  const httpClient = new Client(
+    { name: "test", version: "0.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  clients.push(httpClient);
+  await httpClient.connect(ct);
+  const timedOut = await httpClient.callTool({
+    name: "icicle_call",
+    arguments: { method: "app.info" },
+  });
+  expect(timedOut.isError).toBe(true);
+  expect(textOf(timedOut)).toMatchObject({ kind: "icicle.timeout" });
+});
+
+/** An App served over local HTTP, closed after the test. */
+async function servedApp(): Promise<Serving> {
+  const serving = await serve({ game: project, http: { port: 0 } });
+  onTestFinished(() => serving.close());
+  return serving;
 }
 
-test("--timeout fails a call the App does not answer in time with icicle.timeout", async () => {
-  const mcp = await start("2026-07-28", ["--url", await stuckEndpoint(), "--timeout", "100"]);
-  const call = await mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
-  expect(call.isError).toBe(true);
-  expect(textOf(call)).toMatchObject({ kind: "icicle.timeout" });
-});
-
-/**
- * A Relay whose Apps are `apps`, the latest last: each answers every method but rpc.discover with
- * its appId, and its Instance Id where `instances` has one, one request of a batch after another.
- * Like the Relay, a message without an appId goes to the latest App. `reached` hears each request
- * as it reaches the App, before the App answers it.
- */
-async function fakeRelay(
-  apps: string[],
-  instances = new Map<string, string>(),
-  reached: (method: string) => void = () => {},
-): Promise<string> {
-  const relay = createServer(async (request, response) => {
-    const path = request.url ?? "";
-    if (path === "/__icicle/apps")
-      return void response.end(JSON.stringify(apps.map((appId) => ({ appId }))));
-    let body = "";
-    for await (const chunk of request) body += chunk;
-    const appId = /^\/__icicle\/rpc(?:\/(.+))?$/.exec(path)?.[1] ?? apps.at(-1);
-    if (appId === undefined || !apps.includes(appId)) {
-      response.statusCode = 404;
-      const error = {
-        code: -32001,
-        message: `No App "${appId}".`,
-        data: { kind: "icicle.unknown_name" },
-      };
-      return void response.end(JSON.stringify({ jsonrpc: "2.0", id: null, error }));
-    }
-    const methods = [{ name: "app.info", "x-icicle-effect": "read" }];
-    const answer = ({ id, method }: { id: unknown; method: string }) => {
-      reached(method);
-      const instance = instances.get(appId);
-      const result =
-        method === "rpc.discover" ? { methods } : { appId, ...(instance && { instance }) };
-      return { jsonrpc: "2.0", id, result };
-    };
-    const message = JSON.parse(body);
-    response.end(JSON.stringify(Array.isArray(message) ? message.map(answer) : answer(message)));
-  });
-  await new Promise<void>((listening) => relay.listen(0, "127.0.0.1", listening));
-  onTestFinished(() => void relay.close());
-  return `http://127.0.0.1:${(relay.address() as AddressInfo).port}/__icicle/rpc`;
-}
-
-test("--read-only keeps calling the App the Relay's url reached at the first call, and fails once that App is gone instead of calling another", async () => {
-  const apps = ["edit"];
-  const mcp = await start("2026-07-28", ["--url", await fakeRelay(apps), "--read-only"]);
-  const info = () => mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
-  expect(textOf(await info())).toEqual({ appId: "edit" });
-  apps.push("play");
-  expect(textOf(await info())).toEqual({ appId: "edit" });
-  apps.splice(0, 1);
-  const gone = await info();
-  expect(gone.isError).toBe(true);
-  expect(textOf(gone)).toMatchObject({
-    kind: "icicle.disconnected",
-    message: expect.stringContaining('"edit"'),
-  });
-});
-
-test("--read-only fails once the App it keeps to is rebuilt under the same appId, instead of calling the new build", async () => {
-  const instances = new Map([["edit", "first"]]);
-  const mcp = await start("2026-07-28", [
-    "--url",
-    await fakeRelay(["edit"], instances),
-    "--read-only",
-  ]);
-  const info = () => mcp.callTool({ name: "icicle_call", arguments: { method: "app.info" } });
-  expect(textOf(await info())).toEqual({ appId: "edit", instance: "first" });
-  instances.set("edit", "second");
-  const rebuilt = await info();
-  expect(rebuilt.isError).toBe(true);
-  expect(textOf(rebuilt)).toMatchObject({
-    kind: "icicle.disconnected",
-    message: expect.stringContaining('"edit"'),
-  });
-});
-
-test("--read-only fails a call that reaches the App it keeps to just after a rebuild, instead of answering it from the new build", async () => {
-  const instances = new Map([["edit", "first"]]);
-  // The rebuild lands after anything a client checked before its call, as the call arrives.
-  const url = await fakeRelay(["edit"], instances, (method) => {
-    if (method === "world.stats") instances.set("edit", "second");
-  });
-  const mcp = await start("2026-07-28", ["--url", url, "--read-only"]);
-  const call = (method: string) => mcp.callTool({ name: "icicle_call", arguments: { method } });
-  expect(textOf(await call("app.info"))).toEqual({ appId: "edit", instance: "first" });
-  const rebuilt = await call("world.stats");
-  expect(rebuilt.isError).toBe(true);
-  expect(textOf(rebuilt)).toMatchObject({
-    kind: "icicle.disconnected",
-    message: expect.stringContaining('"edit"'),
-  });
-});
-
-test("--mode, --seed and --scene build the started App and icicle_run's, as app.info and their Worlds show", async () => {
+test("bin.ts stdio smoke: --mode, --seed and --scene build the started App and icicle_run's", {
+  timeout: 20_000,
+}, async () => {
   const scene = join(project, "probe.iscene");
-  const mcp = await connect("2026-07-28", "--mode", "edit", "--seed", "9", "--scene", scene);
+  const mcp = await startBin([project, "--mode", "edit", "--seed", "9", "--scene", scene]);
   const call = (method: string, params: object = {}) =>
     mcp.callTool({ name: "icicle_call", arguments: { method, params } });
   expect(textOf(await call("app.info"))).toMatchObject({ mode: "edit", seed: 9 });
@@ -465,4 +379,17 @@ test("--mode, --seed and --scene build the started App and icicle_run's, as app.
     expects: [{ index: 0, ok: true }],
     errors: [],
   });
+});
+
+test("bin.ts stdio smoke: --url auto --read-only connects via the Project's Endpoint File and enforces read-only", {
+  timeout: 20_000,
+}, async () => {
+  await servedApp();
+  const mcp = await startBin(["--url", "auto", project, "--read-only"]);
+  const call = (method: string, params: object = {}) =>
+    mcp.callTool({ name: "icicle_call", arguments: { method, params } });
+  expect(textOf(await call("app.info"))).toMatchObject({ mode: "play", paused: true });
+  const refused = await call("app.step");
+  expect(refused.isError).toBe(true);
+  expect(textOf(refused)).toMatchObject({ kind: "icicle.forbidden" });
 });

@@ -1,6 +1,6 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
 import { type FeatureSlot, orderFeatures } from "./feature-order.ts";
-import type { FrameTiming } from "./frame-stats.ts";
+import { type FrameStatsCollector, recordFrame, type TimedPassInfo } from "./frame-stats.ts";
 import type { GpuSession } from "./gpu-session.ts";
 import type { PipelineStatus, ShaderDiagnostic } from "./pipeline-cache.ts";
 
@@ -182,10 +182,14 @@ export interface RenderGraphOptions {
 
 export interface RenderGraph {
   /**
-   * Builds, compiles and executes one frame covering `views`, in order, with one submit; `timing`
-   * brackets the frame's commands, outside the Graph Snapshot.
+   * Builds, compiles and executes one frame covering `views`, in order, with one submit; `frame`
+   * records Frame Stats and, when `step` is given, keeps a GPU Frame Profile under that Step
+   * number, outside the Graph Snapshot.
    */
-  render(views: readonly View[], timing?: FrameTiming): void;
+  render(
+    views: readonly View[],
+    frame?: { readonly stats: FrameStatsCollector; readonly step?: Optional<number> },
+  ): void;
   /** The Graph Snapshot of the last rendered frame. */
   snapshot(): GraphSnapshot;
 }
@@ -693,7 +697,11 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     return { live, usage, ops, poolKey, poolSlot, snapshot };
   }
 
-  function execute(frame: Frame, compiled: Compiled, timing?: FrameTiming): PassCount[] {
+  function execute(
+    frame: Frame,
+    compiled: Compiled,
+    timing?: { readonly stats: FrameStatsCollector; readonly step?: Optional<number> },
+  ): PassCount[] {
     const used = new Map<string, number>();
     const create = (r: ResourceNode, label: string, usage: number): GPUTexture | GPUBuffer =>
       r.type === "texture"
@@ -750,31 +758,38 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     };
     const counts = frame.passes.map((): PassCount => ({ draws: 0, dispatches: 0 }));
     const encoder = device.createCommandEncoder({ label: "render graph" });
-    timing?.begin(
-      encoder,
-      frame.passes.filter((p, i) => compiled.live[i] && p.kind !== "copy").length,
-    );
-    frame.passes.forEach((p, i) => {
-      if (!compiled.live[i]) return;
-      const count = counts[i] as PassCount;
-      if (p.kind === "copy") {
-        p.execute(encoder, resourcesFor(p, count));
-        return;
-      }
-      const tw = timing?.pass({ id: p.id, feature: p.feature, view: p.view });
-      const pass =
-        p.kind === "raster"
-          ? encoder.beginRenderPass({
-              ...renderPass(p, frame.resources, objects, compiled.ops[i] ?? []),
-              ...(tw && { timestampWrites: tw }),
-            })
-          : encoder.beginComputePass({ label: p.id, ...(tw && { timestampWrites: tw }) });
-      p.execute(counting(pass, count), resourcesFor(p, count));
-      pass.end();
-    });
-    timing?.end(encoder);
-    device.queue.submit([encoder.finish()]);
-    timing?.submitted();
+    const encode = (
+      passTiming?: (info: TimedPassInfo) => Optional<GPURenderPassTimestampWrites>,
+    ) => {
+      frame.passes.forEach((p, i) => {
+        if (!compiled.live[i]) return;
+        const count = counts[i] as PassCount;
+        if (p.kind === "copy") {
+          p.execute(encoder, resourcesFor(p, count));
+          return;
+        }
+        const tw = passTiming?.({ id: p.id, feature: p.feature, view: p.view });
+        const pass =
+          p.kind === "raster"
+            ? encoder.beginRenderPass({
+                ...renderPass(p, frame.resources, objects, compiled.ops[i] ?? []),
+                ...(tw && { timestampWrites: tw }),
+              })
+            : encoder.beginComputePass({ label: p.id, ...(tw && { timestampWrites: tw }) });
+        p.execute(counting(pass, count), resourcesFor(p, count));
+        pass.end();
+      });
+    };
+    const submit = () => device.queue.submit([encoder.finish()]);
+    if (timing) {
+      const timedPasses = frame.passes.filter(
+        (p, i) => compiled.live[i] && p.kind !== "copy",
+      ).length;
+      recordFrame(timing.stats, encoder, timedPasses, timing.step, encode, submit);
+    } else {
+      encode();
+      submit();
+    }
     // Free pooled resources this frame did not use, so a resize does not keep the old ones alive.
     for (const [key, list] of pool) {
       for (const stale of list.splice(used.get(key) ?? 0)) stale.destroy();

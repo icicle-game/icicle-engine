@@ -13,8 +13,8 @@ import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-refe
 import { array, ComponentKind, defineComponent, f32 } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
-import { SceneId } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
+import { SceneId } from "./value-codec.ts";
 
 const text: AssetKind<string> = {
   id: "game.text",
@@ -171,7 +171,7 @@ test("a cascade release also releases the dependencies only the released Assets 
   expect(cascadeRelease(app.world, "game.list:m.list")).toEqual([]);
   app.step(0);
   const store = app.world.resource(AssetsResource) as AssetStore;
-  const state = (ref: string) => store.info(store.refs().indexOf(ref) + 1).state;
+  const state = (ref: string) => store.info(store.lookup(ref) as number).state;
   expect(["m.list", "n.list", "other.list"].map((f) => state(`game.list:${f}`))).toEqual([
     "released",
     "released",

@@ -2,10 +2,10 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { attachKeymap } from "./keymap.ts";
 import { focusedMaterialEditor, MaterialPanel } from "./material-panel.tsx";
-import { state } from "./state.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 import { materialApp, red, stopMaterialApps } from "./test/material-app.ts";
 
 afterEach(() => {
@@ -83,21 +83,17 @@ test("a drag of the hue slider previews each tick and writes the file once, when
 
 /** Undo and Redo as the Editor runs them, by keys in the document. */
 function keys(session: Session) {
-  const commands = createEditorCommands({
-    apps: {
-      session: () => session,
-      edit: () => session,
-      shown: () => "edit",
-      apps: () => [],
-    },
-    focusedMaterial: () => focusedMaterialEditor(document),
-    dock: {},
-    mac: false,
-    keyOverrides: state({}),
-    report: (e: Error) => {
-      throw e;
-    },
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: { session: () => session, edit: () => session },
+      ui: {
+        focusedMaterial: () => focusedMaterialEditor(document),
+        report: (e: Error) => {
+          throw e;
+        },
+      },
+    }),
+  );
   return attachKeymap(document, commands, false);
 }
 const modZ = (target: Element) => {

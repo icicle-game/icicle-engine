@@ -13,14 +13,14 @@ import { type AssetFile, assetBrowser, assetPathType, type ImporterInfo } from "
 import { AssetsPanel } from "./asset-panel.tsx";
 import { PanelWindow } from "./dock.tsx";
 import { dragged } from "./drag.ts";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { mergePatch } from "./field-editor.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
 import type { CommandUi } from "./menu.tsx";
 import type { SceneFile } from "./scene-file.ts";
-import { state } from "./state.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 
 /** What the drag going on drops, where it is an Asset's. */
 const droppedNow = () => {
@@ -310,20 +310,17 @@ type Of = ReturnType<typeof session>;
 /** The commands of an Editor showing `of`, in Edit unless `play`. */
 function commandsOf(of: Of, play = false): CommandUi {
   const s = of as unknown as Session;
-  const commands = createEditorCommands({
-    apps: {
-      session: () => s,
-      edit: () => s,
-      shown: () => (play ? "play" : "edit"),
-      apps: () => [],
-    },
-    dock: {},
-    mac: false,
-    keyOverrides: state({}),
-    report: of.report,
-    notify: of.notify,
-    viewport: () => ({ place: of.place }),
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: {
+        session: () => s,
+        edit: () => s,
+        shown: () => (play ? "play" : "edit"),
+      },
+      viewport: { ready: () => true, place: of.place },
+      ui: { report: of.report, notify: of.notify },
+    }),
+  );
   return { commands, mac: false };
 }
 

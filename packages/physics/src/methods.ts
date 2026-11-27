@@ -2,15 +2,21 @@ import {
   type App,
   defineMethod,
   IcicleError,
-  type MethodOf,
   type Optional,
   type Registrable,
   schema,
 } from "@icicle-engine/core";
 import type { PhysicsQueryPose, PhysicsQueryShape } from "./protocol.ts";
-import { PhysicsQueries, type QueryFilter, type QueryHit, type QueryHit2D } from "./queries.ts";
-
-export type { PhysicsBody, PhysicsStats } from "./protocol.ts";
+import {
+  PhysicsQueries,
+  type Pose,
+  type Pose2D,
+  type QueryFilter,
+  type QueryHit,
+  type QueryHit2D,
+  type QueryShape,
+  type QueryShape2D,
+} from "./queries.ts";
 
 const numbers = schema.array(schema.number());
 const dim = schema.optional(schema.enum("3d", "2d"));
@@ -45,15 +51,17 @@ const hits = schema.object({
   ),
 });
 
-type Dim = Optional<"3d" | "2d">;
+type XY = readonly [number, number];
+type XYZ = readonly [number, number, number];
+type Quat = readonly [number, number, number, number];
 
 const plain = (h: QueryHit | QueryHit2D) => ({ ...h, point: [...h.point], normal: [...h.normal] });
 type Filter = { mask?: Optional<number>; exclude?: Optional<readonly number[]> };
 
-/** The Backend's Physics Queries, which answer only in Play Mode once a Backend has started. */
+/** The Backend's PhysicsQueries, which answer only in Play Mode once a Backend has started. */
 function queriesOf(app: App): PhysicsQueries {
   if (app.mode === "edit")
-    throw new IcicleError("icicle.bad_state", "Physics Queries do not run in Edit Mode.");
+    throw new IcicleError("icicle.bad_state", "Physics methods do not run in Edit Mode.");
   const pq = app.world.resource(PhysicsQueries);
   if (!pq)
     throw new IcicleError("icicle.bad_state", "No physics Backend has started.", {
@@ -65,36 +73,83 @@ function queriesOf(app: App): PhysicsQueries {
 const invalid = (path: string, must: string) =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" must ${must}.`, { path });
 
-/** A vector param of the length its dimension needs, typed to pass as either. */
-function vec(v: readonly number[], d: Dim, path: string): never {
-  const n = d === "2d" ? 2 : 3;
-  if (v.length !== n) throw invalid(path, `have ${n} numbers`);
-  return v as never;
+function vec2(v: readonly number[], path: string): XY {
+  const [x, y] = v;
+  if (v.length !== 2 || x === undefined || y === undefined) throw invalid(path, "have 2 numbers");
+  return [x, y];
+}
+
+function vec3(v: readonly number[], path: string): XYZ {
+  const [x, y, z] = v;
+  if (v.length !== 3 || x === undefined || y === undefined || z === undefined)
+    throw invalid(path, "have 3 numbers");
+  return [x, y, z];
+}
+
+function quat(v: readonly number[], path: string): Quat {
+  const [x, y, z, w] = v;
+  if (v.length !== 4 || x === undefined || y === undefined || z === undefined || w === undefined)
+    throw invalid(path, "have 4 numbers");
+  return [x, y, z, w];
 }
 
 const filterOf = ({ mask = 2 ** 32 - 1, exclude }: Filter): QueryFilter =>
   exclude ? { mask, exclude } : { mask };
 
-/** A query shape of the dimension; sizes left out are a Collider's defaults. */
-const shapeOf = (s: PhysicsQueryShape, d: Dim): never => {
-  const shapes =
-    d === "2d" ? ["circle", "box", "capsule", "polygon"] : ["box", "sphere", "capsule", "cylinder"];
-  if (!shapes.includes(s.shape)) throw invalid("shape.shape", `be one of ${shapes.join(", ")}`);
-  const halfExtents = vec(
-    s.halfExtents ?? Array(d === "2d" ? 2 : 3).fill(0.5),
-    d,
-    "shape.halfExtents",
+function polygonVertices(vertices: Optional<readonly (readonly number[])[]>): XY[] {
+  if (!vertices || vertices.length < 3) throw invalid("shape.vertices", "have at least 3 vertices");
+  const corners = vertices.map((v, i) => vec2(v, `shape.vertices[${i}]`));
+  const [x0, y0] = corners[0] as XY;
+  const hasArea = corners.some(([ax, ay]) =>
+    corners.some(([bx, by]) => Math.abs((ax - x0) * (by - y0) - (ay - y0) * (bx - x0)) > 1e-6),
   );
-  return { radius: 0.5, halfHeight: 0.5, ...s, halfExtents } as never;
-};
+  if (!hasArea) throw invalid("shape.vertices", "not all lie on one line");
+  return corners;
+}
 
-const poseOf = (p: PhysicsQueryPose, d: Dim): never => {
-  const translation = vec(p.translation, d, "pose.translation");
-  if (d === "2d") return { translation, angle: p.angle ?? 0 } as never;
-  const rotation = p.rotation ?? [0, 0, 0, 1];
-  if (rotation.length !== 4) throw invalid("pose.rotation", "have 4 numbers");
-  return { translation, rotation } as never;
-};
+/** Decodes a 3D query shape; omitted sizes take Collider defaults. */
+function shape3d(s: PhysicsQueryShape): QueryShape {
+  switch (s.shape) {
+    case "box":
+      return {
+        shape: "box",
+        halfExtents: vec3(s.halfExtents ?? [0.5, 0.5, 0.5], "shape.halfExtents"),
+      };
+    case "sphere":
+      return { shape: "sphere", radius: s.radius ?? 0.5 };
+    case "capsule":
+    case "cylinder":
+      return { shape: s.shape, radius: s.radius ?? 0.5, halfHeight: s.halfHeight ?? 0.5 };
+    default:
+      throw invalid("shape.shape", "be one of box, sphere, capsule, cylinder");
+  }
+}
+
+/** Decodes a 2D query shape; omitted sizes take Collider2D defaults. */
+function shape2d(s: PhysicsQueryShape): QueryShape2D {
+  switch (s.shape) {
+    case "circle":
+      return { shape: "circle", radius: s.radius ?? 0.5 };
+    case "box":
+      return { shape: "box", halfExtents: vec2(s.halfExtents ?? [0.5, 0.5], "shape.halfExtents") };
+    case "capsule":
+      return { shape: "capsule", radius: s.radius ?? 0.5, halfHeight: s.halfHeight ?? 0.5 };
+    case "polygon":
+      return { shape: "polygon", vertices: polygonVertices(s.vertices) };
+    default:
+      throw invalid("shape.shape", "be one of circle, box, capsule, polygon");
+  }
+}
+
+const pose3d = (p: PhysicsQueryPose): Pose => ({
+  translation: vec3(p.translation, "pose.translation"),
+  rotation: quat(p.rotation ?? [0, 0, 0, 1], "pose.rotation"),
+});
+
+const pose2d = (p: PhysicsQueryPose): Pose2D => ({
+  translation: vec2(p.translation, "pose.translation"),
+  angle: p.angle ?? 0,
+});
 
 const raycast = defineMethod({
   id: "physics.raycast",
@@ -112,17 +167,15 @@ const raycast = defineMethod({
   result: hits,
   handle: ({ dim: d, origin, direction, maxDistance, all, ...filter }, app) => {
     const pq = queriesOf(app);
-    const o = vec(origin, d, "origin");
-    const dir = vec(direction, d, "direction");
     const f = filterOf(filter);
     const found =
       d === "2d"
         ? all
-          ? pq.raycastAll2d(o, dir, maxDistance, f)
-          : pq.raycast2d(o, dir, maxDistance, f)
+          ? pq.raycastAll2d(vec2(origin, "origin"), vec2(direction, "direction"), maxDistance, f)
+          : pq.raycast2d(vec2(origin, "origin"), vec2(direction, "direction"), maxDistance, f)
         : all
-          ? pq.raycastAll(o, dir, maxDistance, f)
-          : pq.raycast(o, dir, maxDistance, f);
+          ? pq.raycastAll(vec3(origin, "origin"), vec3(direction, "direction"), maxDistance, f)
+          : pq.raycast(vec3(origin, "origin"), vec3(direction, "direction"), maxDistance, f);
     return { hits: (found === null ? [] : [found].flat()).map(plain) };
   },
 });
@@ -141,13 +194,11 @@ const shapeCast = defineMethod({
   result: hits,
   handle: ({ dim: d, shape, pose, direction, maxDistance, ...filter }, app) => {
     const pq = queriesOf(app);
-    const s = shapeOf(shape, d);
-    const p = poseOf(pose, d);
     const f = filterOf(filter);
     const hit =
       d === "2d"
-        ? pq.shapeCast2d(s, p, vec(direction, d, "direction"), maxDistance, f)
-        : pq.shapeCast(s, p, vec(direction, d, "direction"), maxDistance, f);
+        ? pq.shapeCast2d(shape2d(shape), pose2d(pose), vec2(direction, "direction"), maxDistance, f)
+        : pq.shapeCast(shape3d(shape), pose3d(pose), vec3(direction, "direction"), maxDistance, f);
     return { hits: hit ? [plain(hit)] : [] };
   },
 });
@@ -160,23 +211,19 @@ const overlap = defineMethod({
   result: schema.object({ entities: schema.array(schema.integer()) }),
   handle: ({ dim: d, shape, pose, ...filter }, app) => {
     const pq = queriesOf(app);
-    const s = shapeOf(shape, d);
-    const p = poseOf(pose, d);
+    const f = filterOf(filter);
     return {
       entities:
-        d === "2d" ? pq.overlap2d(s, p, filterOf(filter)) : pq.overlap(s, p, filterOf(filter)),
+        d === "2d"
+          ? pq.overlap2d(shape2d(shape), pose2d(pose), f)
+          : pq.overlap(shape3d(shape), pose3d(pose), f),
     };
   },
 });
 
 const xyz = schema.array(schema.number());
 
-const undescribed = (what: string) => () => {
-  throw new IcicleError("icicle.bad_state", `The physics Backend does not describe ${what}.`);
-};
-
-/** `physics.body`; a Backend replaces it with one whose handler describes its bodies. */
-export const physicsBody: MethodOf<"physics.body"> = defineMethod({
+const body = defineMethod({
   id: "physics.body",
   summary:
     "Describes an Entity's Rigid Body as the Physics World has it: handle, sleep, mass, pose and velocity.",
@@ -192,11 +239,21 @@ export const physicsBody: MethodOf<"physics.body"> = defineMethod({
     linear: xyz,
     angular: xyz,
   }),
-  handle: undescribed("bodies"),
+  handle: ({ entity }, app) => {
+    const found = queriesOf(app).body(entity);
+    if (!found)
+      throw new IcicleError(
+        "icicle.bad_state",
+        `Entity ${entity} has no body in the Physics World.`,
+        {
+          hint: "A Rigid Body needs a Collider and must be a root Entity; log.read tells why one was skipped.",
+        },
+      );
+    return found;
+  },
 });
 
-/** `physics.stats`; a Backend replaces it with one whose handler counts its Physics World. */
-export const physicsStats: MethodOf<"physics.stats"> = defineMethod({
+const stats = defineMethod({
   id: "physics.stats",
   summary:
     "Counts bodies, active bodies, reported contacts and dropped events, and gives heap use, build and worker threads.",
@@ -211,13 +268,7 @@ export const physicsStats: MethodOf<"physics.stats"> = defineMethod({
     build: schema.string(),
     workerThreads: schema.integer(),
   }),
-  handle: undescribed("its Physics World"),
+  handle: (_, app) => queriesOf(app).stats(),
 });
 
-export const physicsMethods: readonly Registrable[] = [
-  raycast,
-  shapeCast,
-  overlap,
-  physicsBody,
-  physicsStats,
-];
+export const physicsMethods: readonly Registrable[] = [raycast, shapeCast, overlap, body, stats];

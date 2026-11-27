@@ -1,5 +1,4 @@
 import {
-  type App,
   defineMethod,
   type MethodOf,
   type Optional,
@@ -156,7 +155,7 @@ const shader: ShaderSource = {
  * after `icicle.tonemap`, and `render.debug_draw`, which sets one layer's shapes. The shapes are
  * render-side state: they stay until their layer is set again and never touch the World.
  */
-export function debugDraw(check: (app: App) => unknown): {
+export function debugDraw(): {
   readonly feature: DefinedRenderFeature;
   readonly method: MethodOf<"render.debug_draw">;
 } {
@@ -292,8 +291,8 @@ export function debugDraw(check: (app: App) => unknown): {
     }),
     result: schema.empty(),
     handle({ layer, shapes, windows }, app) {
-      check(app);
-      windows?.forEach((w, i) => void knownWindow(viewsOf(app), w, `windows.${i}`));
+      const views = viewsOf(app);
+      windows?.forEach((w, i) => void knownWindow(views, w, `windows.${i}`));
       if (shapes) layers.set(layer, { shapes, windows: windows && new Set(windows) });
       else layers.delete(layer);
       version++;

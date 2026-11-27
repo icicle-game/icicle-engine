@@ -42,7 +42,6 @@ import {
   type Transform,
 } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
-import { renderHidingOf } from "./render-hiding.ts";
 import type { SnapSteps } from "./snap.ts";
 
 /** A View as `render.view_info` gives it: on a Window, or none for an image's. */
@@ -127,7 +126,7 @@ const turn = 0.01;
  * Call it under a reactive owner: what it watches stops with that owner.
  */
 export function showSelection(session: Session, windows?: string[]): void {
-  const { client, inspect, undo, tree, report } = session;
+  const { client, inspect, hiding, tree, report } = session;
   const error = (e: unknown) => report(e as Error);
   createEffect(inspect.selection, {
     effect: (s) => {
@@ -138,8 +137,7 @@ export function showSelection(session: Session, windows?: string[]): void {
     },
     error,
   });
-  if (windows) return;
-  const hiding = renderHidingOf(undo);
+  if (windows || !hiding) return;
   let hidden = "";
   createEffect(() => hiding.setHiddenParams(tree.entities()), {
     effect: (params) => {

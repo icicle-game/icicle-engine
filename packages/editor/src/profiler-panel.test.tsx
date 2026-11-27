@@ -6,8 +6,8 @@ import {
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createRoot, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
-import type { AppSessions, Session } from "./app-sessions.ts";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import type { Session } from "./app-sessions.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import type { CommandUi } from "./menu.tsx";
@@ -19,6 +19,7 @@ import {
   type ProfilerTab,
 } from "./profiler-panel.tsx";
 import { state } from "./state.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 
 afterEach(async () => {
   cleanup();
@@ -82,14 +83,12 @@ async function setUp(options: { gpuError?: Error; app?: "edit" | "play" } = {}) 
     onTestFinished(dispose);
     return profiler(() => session);
   });
-  const commands = createEditorCommands({
-    apps: { session: () => session } as unknown as AppSessions,
-    dock: {},
-    profiler: p,
-    mac: false,
-    keyOverrides: state({}),
-    report: vi.fn(),
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: { session: () => session },
+      profiler: p,
+    }),
+  );
   const ui: CommandUi = { commands, mac: false };
   const tab = state<ProfilerTab>("systems");
   const { container } = render(() => (

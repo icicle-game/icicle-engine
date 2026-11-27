@@ -1,5 +1,4 @@
 import {
-  type App,
   defineMethod,
   type Entity,
   GlobalTransform,
@@ -158,7 +157,7 @@ function reach(
  * `render.set_highlight`, which sets them. The Highlight is render-side state: it never touches
  * the World, and while it is empty the Feature adds no pass.
  */
-export function highlight(check: (app: App) => unknown): {
+export function highlight(): {
   readonly feature: DefinedRenderFeature;
   readonly method: MethodOf<"render.set_highlight">;
 } {
@@ -299,8 +298,8 @@ export function highlight(check: (app: App) => unknown): {
     }),
     result: schema.empty(),
     handle(params, app) {
-      check(app);
-      params.windows?.forEach((w, i) => void knownWindow(viewsOf(app), w, `windows.${i}`));
+      const views = viewsOf(app);
+      params.windows?.forEach((w, i) => void knownWindow(views, w, `windows.${i}`));
       entities = params.entities;
       color = params.color ?? orange;
       windows = params.windows && new Set(params.windows);

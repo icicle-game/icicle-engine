@@ -1,14 +1,12 @@
 import type { Optional } from "@icicle-engine/core";
 import {
+  createUserSettings,
   type LoggedCall,
   logCalls,
-  matchLocale,
   type PickScene,
-  parseLanguagePreference,
   type StartError,
   type StartProjects,
   type StartShell,
-  setLocale,
   showStartScreen,
   startEditor,
   type Theme,
@@ -39,20 +37,6 @@ const userFileStore: UserFileStore = {
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
   },
 };
-// The Editor reports a settings.toml it can't read when it reads the theme there.
-const settings = await userFiles(userFileStore, () => {}).read("settings.toml");
-const language = {
-  preference: parseLanguagePreference(settings.locale),
-  system: navigator.languages,
-};
-// The UI's language: `?locale=` (en-XA for the pseudo locale), the user's, or the system's.
-await setLocale(
-  matchLocale([
-    url.searchParams.get("locale"),
-    language.preference === "system" ? null : language.preference,
-    ...language.system,
-  ]),
-);
 // The preload's Shell channel; absent in a plain browser.
 const shell = (
   window as {
@@ -64,6 +48,16 @@ const shell = (
     };
   }
 ).icicleShell;
+// Read settings.toml once before rendering: applies locale and theme, and buffers any error until
+// the start screen or Editor attaches its reporter.
+const prefs = userFiles(userFileStore);
+const settings = createUserSettings(prefs, {
+  doc: document,
+  setTheme: shell?.setTheme,
+  systemLocales: navigator.languages,
+  localeOverride: url.searchParams.get("locale"),
+});
+await settings.load();
 
 if (url.searchParams.has("start")) {
   // No Project: the main process says why with `error` and what it names.
@@ -105,8 +99,8 @@ if (url.searchParams.has("start")) {
       : error === "not-a-project" || error === "old-project"
         ? { error, path: param("path") }
         : undefined) satisfies Optional<StartError>,
-    userFiles: userFileStore,
-    setTheme: shell?.setTheme,
+    userFiles: prefs,
+    settings,
   });
 } else {
   // This page is the Project's Host; the Editor drives it only through Inspection clients.
@@ -126,15 +120,14 @@ if (url.searchParams.has("start")) {
       },
       save: (text) => writeProjectFile(layoutFile, text),
     },
-    userFiles: userFileStore,
-    language,
+    userFiles: prefs,
+    settings,
     // The dev server's page for it, the only window the Electron main process lets the page open.
     popoutUrl: new URL("popout.html", location.href).pathname,
     pickScene: shell?.pickScene,
     pickProject: shell?.pickProject,
     openProject: shell?.openProject,
     toggleDevTools: shell?.toggleDevTools,
-    setTheme: shell?.setTheme,
     // The editor package reads no `navigator`: the page says which platform it runs on.
     platform: /^Mac/.test(navigator.platform) ? "mac" : "other",
     scene: url.searchParams.get("scene") ?? undefined,

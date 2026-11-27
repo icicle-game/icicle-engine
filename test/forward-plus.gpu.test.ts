@@ -13,7 +13,6 @@ import {
 } from "@icicle-engine/core";
 import { type CapabilityTier, createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { compareImages, expectGolden, type RgbaImage } from "@icicle-engine/host-node";
-import { encodeOctahedral } from "@icicle-engine/importers";
 import {
   type CameraView,
   camera3d,
@@ -21,6 +20,7 @@ import {
   createForwardPlus,
   defineShadingModel,
   encodeBakedMesh,
+  encodeOctahedral,
   ForwardPlus,
   GeometryPool,
   InstancePool,

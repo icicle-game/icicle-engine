@@ -23,7 +23,7 @@ import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
-import { assetsOf, NO_ENTITY, SceneId } from "./scene.ts";
+import { assetsOf, NO_ENTITY, SceneId } from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
 
 const note: AssetKind<{ text: string }> = {
@@ -37,7 +37,7 @@ const Note = defineComponent("game.Note", { note: asset("game.note") });
 const Armor = defineComponent("game.Armor", { level: u32 }, { requires: [Body] });
 const Player = defineTag("game.Player");
 const Bag = defineObjectComponent<JsonValue>("game.Bag", {
-  serialize: { save: (v) => v, load: (json) => json },
+  serialize: { save: (v) => v, load: (json) => structuredClone(json) },
 });
 const Cache = defineObjectComponent<number>("game.Cache");
 const Speed = defineComponent("game.Speed", { value: f32 }, { derived: true });
@@ -334,4 +334,52 @@ text = "inside"
   const b = w.spawn([SceneId, "b"]);
   await client.call("scene.paste_components", { entities: ["b"], text });
   expect(assetsOf(w as WorldData).inline(w.get(b, Note)?.note ?? 0)).toEqual({ text: "inside" });
+});
+
+test("an invalid Component Snippet with an inline Asset on an earlier Component does not write to the AssetStore", async () => {
+  const { app, client } = await snippetApp();
+  app.world.spawn([SceneId, "a"]);
+  const text = `format = "icicle.components@1"
+
+[versions]
+"game.Note" = 1
+"game.Player" = 1
+
+[components."game.Note".note]
+text = "must-not-load"
+
+[components."game.Player"]
+unknown = 1
+`;
+  await expect(
+    client.call("scene.paste_components", { entities: ["a"], text }),
+  ).rejects.toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "text.components.game.Player.unknown",
+  });
+  expect(assetsOf(app.world as WorldData).entries()).toEqual([]);
+});
+
+test("pasting an inline Asset and an Object Component into several Entities commits the Asset once and gives each Entity its own object", async () => {
+  const { app, client } = await snippetApp();
+  const w = app.world;
+  const note = app.assets.create("game.note:#shared", { text: "shared" });
+  w.spawn([SceneId, "src"], [Note, { note }], [Bag, { items: [1, 2] }]);
+  const { text } = await client.call("scene.copy_components", { entity: "src" });
+
+  const other = await snippetApp();
+  const b = other.app.world.spawn([SceneId, "b"]);
+  const c = other.app.world.spawn([SceneId, "c"]);
+  await other.client.call("scene.paste_components", { entities: ["b", "c"], text });
+
+  const noteB = other.app.world.get(b, Note)?.note ?? 0;
+  const noteC = other.app.world.get(c, Note)?.note ?? 0;
+  expect(noteB).toBeGreaterThan(0);
+  expect(noteC).toBe(noteB);
+  expect(assetsOf(other.app.world as WorldData).entries()).toHaveLength(1);
+  const bagB = other.app.world.get(b, Bag) as { items: number[] };
+  const bagC = other.app.world.get(c, Bag) as { items: number[] };
+  expect(bagB).toEqual({ items: [1, 2] });
+  expect(bagC).toEqual({ items: [1, 2] });
+  expect(bagB).not.toBe(bagC);
 });

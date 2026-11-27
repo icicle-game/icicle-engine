@@ -9,7 +9,6 @@ import {
   type Entity,
   Extract,
   FramePacing,
-  type Host,
   IcicleError,
   type JsonObject,
   type JsonValue,
@@ -63,9 +62,10 @@ import type {
 } from "../protocol.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
+import { boundsMethod } from "./bounds.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { debugDraw } from "./debug-draw.ts";
-import { gridFeature, setGrid } from "./grid.ts";
+import { gridFeature } from "./grid.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
@@ -81,10 +81,15 @@ import {
 } from "./render-feature.ts";
 import { SpritePool } from "./sprites.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
-import { forgetWindowMode, ViewModePlugin } from "./view-mode.ts";
 import { viewModeFeature } from "./view-mode-feature.ts";
-import { ViewOverridePlugin, viewOverrides } from "./view-override.ts";
-import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf, windowParam } from "./views.ts";
+import {
+  createRenderViews,
+  knownWindow,
+  RenderViews,
+  RenderViewsPlugin,
+  viewsOf,
+  windowParam,
+} from "./views.ts";
 
 export {
   type DefinedRenderFeature,
@@ -102,7 +107,7 @@ export {
 };
 
 /** The GPU Frame Profiles `render.gpu_profiles` reads, and whether `render.set_pass_timing` turned pass timing on. */
-export interface GpuProfileLog {
+interface GpuProfileLog {
   passTiming: boolean;
   /** The last 300 kept, oldest first. */
   readonly kept: GpuFrameProfile[];
@@ -113,73 +118,69 @@ export interface GpuProfileLog {
 }
 
 /**
- * The render side's state: what the last Step's Extract handed it and the frame it rendered. A
- * device loss replaces it with one on a new GPU Session.
+ * The render side's public state on the current GPU Session. A device loss replaces this Resource
+ * with a new instance on the new GPU Session and re-runs every Session Setup registered with
+ * `onSession`.
  */
 export interface Renderer {
-  readonly host: Host;
   readonly session: GpuSession;
-  /** From a device loss until every Session Setup has run on the new GPU Session; no frame renders meanwhile. */
-  rebuilding: boolean;
-  /** Why rebuilding after a device loss failed; no frame renders once it is set. */
-  failed: Optional<string>;
+  /** The Texture Pages every Render Path samples through, bound at `@group(1)`. */
+  readonly pages: TexturePages;
+  /** Texture Handles of the Textures resident in `pages`; one not loaded yet samples as white. */
+  readonly textures: TextureTable;
+  /** The Render Paths by id, as `render.set_path` last left them. */
+  readonly paths: ReadonlyMap<string, RenderPath>;
   /** Whether Steps render a frame, as `render.set_enabled` last left it; true at first. */
-  enabled: boolean;
+  readonly enabled: boolean;
+  /** From a device loss until every Session Setup has run on the new GPU Session; no frame renders meanwhile. */
+  readonly rebuilding: boolean;
   /** How many frames Steps have rendered, as the perf counter `icicle.render.frames` reads. */
-  frames: number;
-  /** The draws of the last frame a Step rendered, as the perf counter `icicle.render.draws` reads. */
-  draws: number;
-  /** Frame Stats of the frames Steps render on this GPU Session. */
-  readonly frameStats: FrameStatsCollector;
-  /** The GPU Frame Profiles of window frames since the App started; survives a device loss. */
-  readonly gpuProfiles: GpuProfileLog;
+  readonly frames: number;
   /**
    * Adds a Session Setup: runs `setup` with this Renderer, and after each device loss with the new
    * one before it renders a frame, in the order setups were added. Render-side state made from the
    * GPU Session belongs in one, so it is made again on the new device. Steps run while one awaits.
    */
   onSession(setup: (renderer: Renderer) => void | Promise<void>): Promise<void>;
-  /** What happened to the GPU Session, for the next Step to log. */
+}
+
+/** Internal mutable runtime state backing one public `Renderer` instance. */
+interface RendererState {
+  readonly renderer: Renderer;
+  readonly session: GpuSession;
+  rebuilding: boolean;
+  failed: Optional<string>;
+  enabled: boolean;
+  frames: number;
+  draws: number;
+  readonly frameStats: FrameStatsCollector;
+  readonly gpuProfiles: GpuProfileLog;
   readonly notices: [LogLevel, string, JsonValue?][];
-  /** Built by the first frame, which makes every factory's Render Feature. */
   readonly graph: RenderGraph;
-  /** The Texture Pages every Render Path samples through, bound at `@group(1)`. */
-  readonly pages: TexturePages;
-  /** Texture Handles of the Textures resident in `pages`; one not loaded yet samples as white. */
-  readonly textures: TextureTable;
-  /** The Render Paths by id, as `render.set_path` last left them. */
   readonly paths: Map<string, RenderPath>;
-  /** Every Window in the order they were added, `main` first; survives a device loss. */
   readonly windows: Map<string, RenderWindow>;
-  /** The Window's texture this frame, taking a pending resize; acquires the canvas texture. */
   texture(window: RenderWindow): GPUTexture;
-  /**
-   * The textures Views onto each image of `sizes` render to this frame, by image number in the order
-   * of their render-target pages, each made again when its size changes. Texture Handle
-   * `icicle.image:<image>` samples the image's page; an image left out samples as white again.
-   */
   placeImages(sizes: ReadonlyMap<number, readonly [number, number]>): Map<number, GPUTexture>;
-  /** The images of the last Step's Views, as `placeImages` gave them. */
   readonly images: ReadonlyMap<number, GPUTexture>;
-  /** The last rendered Step's Views as RenderViews holds them, onto each Window's `target`. */
   readonly views: readonly CameraView[];
-  /** Whether the World changed since the last Step completed, so a capture of its frame lags it. */
   stale(): boolean;
-  /** The last Step's Graph Snapshot, kept before a capture renders the frame again. */
   snapshot: Optional<GraphSnapshot>;
-  /** Every registered Render Feature id. */
   readonly features: readonly string[];
-  /** Registered Render Features that publish `icicle.sceneId`, known once `graph` is built. */
   readonly sceneIdFeatures: ReadonlySet<string>;
-  /**
-   * While `render.pick` renders: the texels to copy out of Views' `icicle.sceneId`, 4 bytes each,
-   * then out of their `icicle.sceneDepth` where they publish one, 4 bytes each after those.
-   */
-  pick: Optional<{ readonly buffer: GPUBuffer; readonly texels: readonly PickTexel[] }>;
+}
+
+const states = new WeakMap<Renderer, RendererState>();
+
+function stateOf(renderer: Renderer): RendererState {
+  const state = states.get(renderer);
+  if (!state) {
+    throw new IcicleError("icicle.bad_state", "The App renders nothing: its Host has no GPU.");
+  }
+  return state;
 }
 
 /** One Window of the App: a canvas the Host presents, or a texture of its own. */
-export interface RenderWindow {
+interface RenderWindow {
   readonly id: string;
   size: WindowSize;
   /** What render.set_window_size asked for, until the next frame takes it. */
@@ -209,7 +210,7 @@ const newWindow = (
 });
 
 /** The most Windows an App has, `main` among them. */
-export const maxWindows = 4;
+const maxWindows = 4;
 
 const windowId = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -223,6 +224,11 @@ interface PickTexel {
   readonly view: CameraView;
   readonly x: number;
   readonly y: number;
+}
+
+interface PickRequest {
+  readonly buffer: GPUBuffer;
+  readonly texels: readonly PickTexel[];
 }
 
 declare module "@icicle-engine/gpu" {
@@ -297,10 +303,10 @@ function depthTexelPipeline(device: GPUDevice): GPURenderPipeline {
  * Copies the texels of a pending `render.pick` out of each View's `icicle.sceneId`, then out of its
  * `icicle.sceneDepth` where it has one, 0 where it has none.
  */
-const pickFeature = (renderer: () => Optional<Renderer>): ViewFeature => ({
+const pickFeature: ViewFeature = {
   id: "icicle.pick",
-  setup(graph) {
-    const pick = renderer()?.pick;
+  setup(graph, view) {
+    const pick = view.options.pick as Optional<PickRequest>;
     if (!pick) return;
     const { texels } = pick;
     const ids = texels.map((t) => graph.published("icicle.sceneId", t.view.id));
@@ -345,7 +351,7 @@ const pickFeature = (renderer: () => Optional<Renderer>): ViewFeature => ({
     });
     graph.output(out);
   },
-});
+};
 
 export const Renderer: ObjectResource<Renderer> = defineObjectResource<Renderer>(
   "icicle.Renderer",
@@ -367,21 +373,21 @@ const extractTargets = defineSystem({
   run({ world }) {
     const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
     if (!renderer || !views) return;
-    if (down(renderer) || !renderer.enabled) {
+    const state = stateOf(renderer);
+    if (down(state) || !state.enabled) {
       views.enabled = false;
       return;
     }
     views.enabled = true;
-    const overrides = viewOverrides(world);
     const windows = new Map<string, GPUTexture>();
-    for (const w of renderer.windows.values()) {
-      if (w.enabled && (w.id === "main" || overrides.has(w.id))) {
-        windows.set(w.id, renderer.texture(w));
+    for (const w of state.windows.values()) {
+      if (w.enabled && (w.id === "main" || views.hasOverride(w.id))) {
+        windows.set(w.id, state.texture(w));
       }
     }
-    const main = renderer.windows.get("main") as RenderWindow;
+    const main = state.windows.get("main") as RenderWindow;
     const fallback = main.resize ?? main.size;
-    const max = renderer.session.device.limits.maxTextureDimension2D;
+    const max = state.session.device.limits.maxTextureDimension2D;
     const sizes = new Map<number, { camera: Entity; width: number; height: number }>();
     world.query(cameras).forEach(({ target, image, width: w, height: h }, camera) => {
       if (target !== "image") return;
@@ -401,10 +407,10 @@ const extractTargets = defineSystem({
     });
     // By image number, so the pages are the same however the Cameras are stored.
     const ordered = [...sizes].sort(([a], [b]) => a - b);
-    const images = renderer.placeImages(
+    const images = state.placeImages(
       new Map(ordered.map(([image, { width, height }]) => [image, [width, height]])),
     );
-    views.targets = { windows, images, paths: [...renderer.paths.values()] };
+    views.targets = { windows, images, paths: [...state.paths.values()] };
   },
 });
 
@@ -415,22 +421,23 @@ const renderFrame = defineSystem({
   run({ world, log }) {
     const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
     if (!(renderer && views)) return;
-    for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
+    const state = stateOf(renderer);
+    for (const [level, msg, data] of state.notices.splice(0)) log[level](msg, data);
     const step = world.resource(StepNumber)?.value ?? -1;
-    // A Redraw keeps the Step's number, and timing it would keep a second profile under that number.
-    const redraw = step === renderer.gpuProfiles.rendered;
-    renderer.gpuProfiles.rendered = step;
-    if (down(renderer) || !renderer.enabled) return;
-    for (const w of renderer.windows.values()) w.target = views.targets.windows.get(w.id);
-    renderer.graph.render(
-      withImageCopies(views.views, renderer.images),
-      redraw ? undefined : renderer.frameStats.frame(step),
+    // A Redraw keeps the Step's number, so omit `step` to avoid keeping a duplicate GPU Frame Profile.
+    const redraw = step === state.gpuProfiles.rendered;
+    state.gpuProfiles.rendered = step;
+    if (down(state) || !state.enabled) return;
+    for (const w of state.windows.values()) w.target = views.targets.windows.get(w.id);
+    state.graph.render(
+      withImageCopies(views.views, state.images),
+      redraw ? { stats: state.frameStats } : { stats: state.frameStats, step },
     );
-    renderer.frames++;
-    renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
-    renderer.snapshot = undefined;
+    state.frames++;
+    state.draws = state.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);
+    state.snapshot = undefined;
     // A pipeline this frame first requested draws nothing until compiled, so a paused App redraws then.
-    const { pipelines } = renderer.session;
+    const { pipelines } = state.session;
     if (pipelines.entries().some(([, p]) => p.status === "pending")) {
       void pipelines.ready().then(() => world.resource(RedrawRequest)?.request());
     }
@@ -445,8 +452,12 @@ function rendererOf(app: App): Renderer {
   return renderer;
 }
 
+function rendererStateOf(app: App): RendererState {
+  return stateOf(rendererOf(app));
+}
+
 /** Whether the render side is on no live device: rebuilding, or failed to rebuild. */
-const down = ({ rebuilding, failed }: Renderer): boolean => rebuilding || failed !== undefined;
+const down = ({ rebuilding, failed }: RendererState): boolean => rebuilding || failed !== undefined;
 
 const lost = (failed?: string) =>
   failed === undefined
@@ -465,24 +476,49 @@ const lost = (failed?: string) =>
  * once that has failed.
  */
 export function liveRenderer(app: App): Renderer {
-  const renderer = rendererOf(app);
-  if (down(renderer)) throw lost(renderer.failed);
-  return renderer;
+  const state = rendererStateOf(app);
+  if (down(state)) throw lost(state.failed);
+  return state.renderer;
 }
 
 /** Fails with icicle.bad_state unless the render side is live and enabled. */
-function rendering(renderer: Renderer): void {
-  if (down(renderer)) throw lost(renderer.failed);
-  if (!renderer.enabled) {
+function rendering(state: RendererState): void {
+  if (down(state)) throw lost(state.failed);
+  if (!state.enabled) {
     throw new IcicleError("icicle.bad_state", "Rendering is disabled.", {
       hint: 'Call render.set_enabled {"enabled": true}, then app.step.',
     });
   }
 }
 
+/**
+ * The Renderer, failing with icicle.bad_state unless the render side is live and enabled.
+ */
+export function renderingRenderer(app: App): Renderer {
+  const state = stateOf(liveRenderer(app));
+  rendering(state);
+  return state.renderer;
+}
+
+/**
+ * Calls `draw` until no GPU pipeline it requested is still pending, up to three passes, so a
+ * capture or thumbnail reflects pipelines first requested on this frame.
+ */
+export async function renderSettled(session: GpuSession, draw: () => void): Promise<void> {
+  const { pipelines } = session;
+  // A frame requests its pipelines as it renders; once they settle, the next one draws with them.
+  for (let attempt = 0; ; attempt++) {
+    draw();
+    const pending = pipelines.entries().some(([, p]) => p.status === "pending");
+    // shortcut: gives up after 3 frames in case each requests new pipelines; none does so far.
+    if (!pending || attempt === 2) return;
+    await pipelines.ready();
+  }
+}
+
 /** The Window `id`, `main` by default; icicle.unknown_name when there is none. */
-function windowOf(app: App, renderer: Renderer, id = "main"): RenderWindow {
-  return renderer.windows.get(knownWindow(viewsOf(app), id)) as RenderWindow;
+function windowOf(app: App, state: RendererState, id = "main"): RenderWindow {
+  return state.windows.get(knownWindow(viewsOf(app), id)) as RenderWindow;
 }
 
 const noFrameYet = () =>
@@ -491,8 +527,8 @@ const noFrameYet = () =>
   });
 
 /** The texture of `window` in the last Step's frame. */
-function lastTarget(renderer: Renderer, window: RenderWindow): GPUTexture {
-  rendering(renderer);
+function lastTarget(state: RendererState, window: RenderWindow): GPUTexture {
+  rendering(state);
   const { id, enabled, target } = window;
   if (!enabled) {
     throw new IcicleError("icicle.bad_state", `Window "${id}" is disabled.`, {
@@ -512,7 +548,7 @@ function lastTarget(renderer: Renderer, window: RenderWindow): GPUTexture {
  */
 function windowFor(
   app: App,
-  renderer: Renderer,
+  state: RendererState,
   view: Optional<CameraView>,
   window: Optional<string>,
 ): RenderWindow {
@@ -523,12 +559,12 @@ function windowFor(
       { path: "view" },
     );
   }
-  return windowOf(app, renderer, view?.window ?? window);
+  return windowOf(app, state, view?.window ?? window);
 }
 
 /** What a capture's result adds when the World changed since the frame it shows. */
-function lag(app: App, renderer: Renderer): Optional<{ stale: true; hint: string }> {
-  if (!renderer.stale()) return undefined;
+function lag(app: App, state: RendererState): Optional<{ stale: true; hint: string }> {
+  if (!state.stale()) return undefined;
   const { frame } = app.world.resource(Time);
   // A Driver renders at its next frame: a Step, or a paused App's Redraw.
   const next = app.world.resource(RedrawRequest)
@@ -543,14 +579,10 @@ function lag(app: App, renderer: Renderer): Optional<{ stale: true; hint: string
  * Window's that the caller destroys. Other Windows' textures, a canvas's expired once presented,
  * are never touched. `pick` Views run after the frame's own.
  */
-function renderAgain(
-  renderer: Renderer,
-  window: RenderWindow,
-  pick?: Renderer["pick"],
-): GPUTexture {
-  const target = lastTarget(renderer, window);
-  const { session, graph, views } = renderer;
-  renderer.snapshot ??= graph.snapshot();
+function renderAgain(state: RendererState, window: RenderWindow, pick?: PickRequest): GPUTexture {
+  const target = lastTarget(state, window);
+  const { session, graph, views } = state;
+  state.snapshot ??= graph.snapshot();
   const texture = session.createTexture({
     label: "capture",
     size: [target.width, target.height],
@@ -561,14 +593,15 @@ function renderAgain(
     .filter((v) => v.window === undefined || v.window === window.id)
     .map((v) => (v.target === target ? { ...v, target: texture } : v));
   const extra = pick
-    ? [{ id: "pick", path: { id: "icicle.pick", features: ["icicle.pick"] }, target: texture }]
+    ? [
+        {
+          id: "pick",
+          path: { id: "icicle.pick", features: ["icicle.pick"], options: { pick } },
+          target: texture,
+        },
+      ]
     : [];
-  renderer.pick = pick;
-  try {
-    graph.render([...withImageCopies(again, renderer.images), ...extra]);
-  } finally {
-    renderer.pick = undefined;
-  }
+  graph.render([...withImageCopies(again, state.images), ...extra]);
   return texture;
 }
 
@@ -577,32 +610,34 @@ function renderAgain(
  * render-side state set since the Step, such as a Highlight whose pipeline it requests first.
  */
 async function capture(
-  renderer: Renderer,
+  state: RendererState,
   window: RenderWindow,
-  pick?: Renderer["pick"],
+  pick?: PickRequest,
 ): Promise<GPUTexture> {
-  const { pipelines } = renderer.session;
-  // A frame requests its pipelines as it renders; once they settle, the next one draws with them.
-  for (let attempt = 0; ; attempt++) {
-    const texture = renderAgain(renderer, window, pick);
-    const pending = pipelines.entries().some(([, p]) => p.status === "pending");
-    // shortcut: gives up after 3 frames in case each requests new pipelines; none does so far.
-    if (!pending || attempt === 2) return texture;
-    texture.destroy();
-    await pipelines.ready();
+  let texture: Optional<GPUTexture>;
+  try {
+    await renderSettled(state.session, () => {
+      texture?.destroy();
+      texture = undefined;
+      texture = renderAgain(state, window, pick);
+    });
+    return texture as GPUTexture;
+  } catch (e) {
+    texture?.destroy();
+    throw e;
   }
 }
 
 /** The last Step's View `id`, as `render.view_info` lists it. */
-function viewOf(renderer: Renderer, id: string): CameraView {
-  rendering(renderer);
-  const view = renderer.views.find((v) => v.id === id);
+function viewOf(state: RendererState, id: string): CameraView {
+  rendering(state);
+  const view = state.views.find((v) => v.id === id);
   if (!view) {
     throw new IcicleError("icicle.unknown_name", `The last frame has no View "${id}".`, {
       path: "view",
       candidates: closest(
         id,
-        renderer.views.map((v) => v.id),
+        state.views.map((v) => v.id),
       ),
       hint: "render.view_info lists the Views.",
     });
@@ -690,21 +725,21 @@ const screenshot = defineMethod({
     ),
   }),
   async handle(params, app) {
-    const renderer = rendererOf(app);
-    const { host } = renderer;
+    const state = rendererStateOf(app);
+    const { host } = app;
     if (!host.writeImage) {
       throw new IcicleError("icicle.bad_state", "The Host cannot write files.");
     }
     // Time counts the Step once it ends, so this is the Step that rendered the frame.
     const { frame } = app.world.resource(Time);
-    const view = params.view === undefined ? undefined : viewOf(renderer, params.view);
-    const window = windowFor(app, renderer, view, params.window);
-    const captured = await capture(renderer, window);
+    const view = params.view === undefined ? undefined : viewOf(state, params.view);
+    const window = windowFor(app, state, view, params.window);
+    const captured = await capture(state, window);
     // A View onto an image renders into that image's texture, which the capture renders again too.
     const texture = view && view.window === undefined ? view.target : captured;
     const region = view?.viewport ?? ([0, 0, captured.width, captured.height] as const);
     const [, , width, height] = region;
-    const data = await readPixels(renderer.session, texture, region);
+    const data = await readPixels(state.session, texture, region);
     captured.destroy();
     const name =
       params.name ??
@@ -721,7 +756,7 @@ const screenshot = defineMethod({
       for (let i = c; i < data.length; i += 4) sum += data[i] as number;
       return Math.round(sum / pixels);
     });
-    const failed = renderer.session.pipelines
+    const failed = state.session.pipelines
       .entries()
       .filter(([, p]) => p.status === "failed")
       .map(([key, p]) => [key, p.diagnostics]);
@@ -737,7 +772,7 @@ const screenshot = defineMethod({
       likelyBlank: data.every((byte, i) => byte === data[i % 4]),
       meanColor,
       ...(failed.length > 0 && { failedPipelines: Object.fromEntries(failed) }),
-      ...lag(app, renderer),
+      ...lag(app, state),
       ...(params.inline === "preview" && { preview: await preview({ width, height, data }) }),
     };
   },
@@ -806,17 +841,17 @@ const pick = defineMethod({
     schema.literal(null),
   ),
   async handle(params, app) {
-    const renderer = rendererOf(app);
-    const picked = await pickAt(app, renderer, params);
-    const behind = lag(app, renderer);
+    const state = rendererStateOf(app);
+    const picked = await pickAt(app, state, params);
+    const behind = lag(app, state);
     return behind ? { ...(picked ?? { entity: null }), ...behind } : picked;
   },
 });
 
-async function pickAt(app: App, renderer: Renderer, { x, y, view, ...params }: PickParams) {
-  const only = view === undefined ? undefined : viewOf(renderer, view);
-  const window = windowFor(app, renderer, only, params.window);
-  const target = only?.target ?? lastTarget(renderer, window);
+async function pickAt(app: App, state: RendererState, { x, y, view, ...params }: PickParams) {
+  const only = view === undefined ? undefined : viewOf(state, view);
+  const window = windowFor(app, state, only, params.window);
+  const target = only?.target ?? lastTarget(state, window);
   for (const [key, value, size] of [
     ["x", x, target.width],
     ["y", y, target.height],
@@ -829,7 +864,7 @@ async function pickAt(app: App, renderer: Renderer, { x, y, view, ...params }: P
       );
     }
   }
-  const texels = renderer.views
+  const texels = state.views
     .filter((v) => only === undefined || v === only)
     .filter(
       ({ target: t, viewport: [vx, vy, vw, vh], path }) =>
@@ -838,17 +873,17 @@ async function pickAt(app: App, renderer: Renderer, { x, y, view, ...params }: P
         x < vx + vw &&
         y >= vy &&
         y < vy + vh &&
-        path.features.some((f) => renderer.sceneIdFeatures.has(f)),
+        path.features.some((f) => state.sceneIdFeatures.has(f)),
     )
     .reverse()
     .map((view) => ({ view, x, y }));
   if (texels.length === 0) return null;
-  const buffer = renderer.session.device.createBuffer({
+  const buffer = state.session.device.createBuffer({
     label: "pick readback",
     size: 8 * texels.length,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
-  (await capture(renderer, window, { buffer, texels })).destroy();
+  (await capture(state, window, { buffer, texels })).destroy();
   await mapped(buffer);
   const range = buffer.getMappedRange();
   const ids = new Uint32Array(range, 0, texels.length);
@@ -871,8 +906,8 @@ function unproject({ view, x, y }: PickTexel, depth: number): [number, number, n
 type WindowSize = { width: number; height: number };
 
 /** `size`, failing with icicle.invalid_params unless each side is in [1, the device's largest texture]. */
-function checkSize(renderer: Renderer, size: WindowSize): WindowSize {
-  const max = renderer.session.device.limits.maxTextureDimension2D;
+function checkSize(state: RendererState, size: WindowSize): WindowSize {
+  const max = state.session.device.limits.maxTextureDimension2D;
   for (const key of ["width", "height"] as const) {
     if (size[key] < 1 || size[key] > max) {
       throw new IcicleError(
@@ -893,9 +928,9 @@ const setWindowSize = defineMethod({
   params: schema.object({ ...windowParam, width: schema.integer(), height: schema.integer() }),
   result: schema.empty(),
   handle({ window, width, height }, app) {
-    const renderer = rendererOf(app);
-    const size = checkSize(renderer, { width, height });
-    windowOf(app, renderer, window).resize = size;
+    const state = rendererStateOf(app);
+    const size = checkSize(state, { width, height });
+    windowOf(app, state, window).resize = size;
     return {};
   },
 });
@@ -908,9 +943,9 @@ const setEnabled = defineMethod({
   params: schema.object({ enabled: schema.boolean(), ...windowParam }),
   result: schema.empty(),
   handle({ enabled, window }, app) {
-    const renderer = rendererOf(app);
-    if (window === undefined) renderer.enabled = enabled;
-    else windowOf(app, renderer, window).enabled = enabled;
+    const state = rendererStateOf(app);
+    if (window === undefined) state.enabled = enabled;
+    else windowOf(app, state, window).enabled = enabled;
     return {};
   },
 });
@@ -927,8 +962,9 @@ const addWindow = defineMethod({
   }),
   result: schema.empty(),
   handle({ window: id, width, height }, app) {
-    const renderer = liveRenderer(app);
-    const { windows, host } = renderer;
+    const state = stateOf(liveRenderer(app));
+    const { windows } = state;
+    const { host } = app;
     if (!windowId.test(id)) {
       throw new IcicleError(
         "icicle.invalid_params",
@@ -947,7 +983,7 @@ const addWindow = defineMethod({
     const presented = host.presentationTargets?.get(id);
     const main = windows.get("main") as RenderWindow;
     const fallback = presented?.canvas ?? main.resize ?? main.size;
-    const size = checkSize(renderer, {
+    const size = checkSize(state, {
       width: width ?? fallback.width,
       height: height ?? fallback.height,
     });
@@ -955,7 +991,7 @@ const addWindow = defineMethod({
       presented.canvas.width = size.width;
       presented.canvas.height = size.height;
     }
-    present(presented, renderer.session);
+    present(presented, state.session);
     windows.set(id, newWindow(id, size, presented));
     return {};
   },
@@ -969,21 +1005,17 @@ const removeWindow = defineMethod({
   params: schema.object({ window: schema.string() }),
   result: schema.empty(),
   handle({ window: id }, app) {
-    const renderer = rendererOf(app);
+    const state = rendererStateOf(app);
     if (id === "main") {
       throw new IcicleError("icicle.invalid_params", "The main Window cannot be removed.", {
         path: "window",
       });
     }
-    const window = windowOf(app, renderer, id);
+    const window = windowOf(app, state, id);
     window.presented?.unconfigure();
     window.own?.destroy();
-    renderer.windows.delete(id);
-    viewOverrides(app.world).delete(id);
-    forgetWindowMode(app.world, id);
-    const views = viewsOf(app);
-    views.grids?.delete(id);
-    views.views = views.views.filter((v) => v.window !== id);
+    state.windows.delete(id);
+    viewsOf(app).removeWindow(id);
     return {};
   },
 });
@@ -1036,10 +1068,9 @@ const graphSnapshot = defineMethod({
   params: schema.empty(),
   result: schema.raw<GraphSnapshot>({ type: "object" }),
   handle(_, app) {
-    const renderer = rendererOf(app);
-    rendering(renderer);
-    if (![...renderer.windows.values()].some((w) => w.target)) throw noFrameYet();
-    return renderer.snapshot ?? renderer.graph.snapshot();
+    const state = stateOf(renderingRenderer(app));
+    if (![...state.windows.values()].some((w) => w.target)) throw noFrameYet();
+    return state.snapshot ?? state.graph.snapshot();
   },
 });
 
@@ -1051,8 +1082,8 @@ const frameStats = defineMethod({
   params: schema.empty(),
   result: schema.raw<RenderFrameStats>({ type: "object" }),
   handle(_, app) {
-    const renderer = liveRenderer(app);
-    return { ...renderer.frameStats.read(), tier: renderer.session.tier };
+    const state = stateOf(liveRenderer(app));
+    return { ...state.frameStats.read(), tier: state.session.tier };
   },
 });
 
@@ -1068,7 +1099,7 @@ const readGpuProfiles = defineMethod({
   }),
   result: schema.raw<GpuProfiles>({ type: "object" }),
   handle({ since = 0, limit = Infinity }, app) {
-    const { session, gpuProfiles: log } = rendererOf(app);
+    const { session, gpuProfiles: log } = rendererStateOf(app);
     const oldest = log.count - log.kept.length;
     const from = Math.max(since, oldest);
     const given = log.kept.slice(from - oldest).slice(0, Math.max(0, limit));
@@ -1092,7 +1123,7 @@ const setPassTiming = defineMethod({
   params: schema.object({ enabled: schema.boolean() }),
   result: schema.empty(),
   handle({ enabled }, app) {
-    rendererOf(app).gpuProfiles.passTiming = enabled;
+    rendererStateOf(app).gpuProfiles.passTiming = enabled;
     return {};
   },
 });
@@ -1104,12 +1135,12 @@ const pathSchema = {
 };
 
 /** The Render Path `id` as `render.set_path` last left it, as JSON. */
-function pathOf(renderer: Renderer, id: string): RenderPathData {
-  const path = renderer.paths.get(id);
+function pathOf(state: RendererState, id: string): RenderPathData {
+  const path = state.paths.get(id);
   if (!path) {
     throw new IcicleError("icicle.unknown_name", `No Render Path "${id}" is registered.`, {
       path: "id",
-      candidates: closest(id, [...renderer.paths.keys()]),
+      candidates: closest(id, [...state.paths.keys()]),
     });
   }
   const { features, options } = path;
@@ -1122,7 +1153,7 @@ const getPath = defineMethod({
   effect: "read",
   params: schema.object({ id: schema.string() }),
   result: schema.object(pathSchema),
-  handle: ({ id }, app) => pathOf(rendererOf(app), id),
+  handle: ({ id }, app) => pathOf(rendererStateOf(app), id),
 });
 
 const setPath = defineMethod({
@@ -1133,21 +1164,21 @@ const setPath = defineMethod({
   params: schema.object(pathSchema),
   result: schema.object(pathSchema),
   handle({ id, features, options }, app) {
-    const renderer = rendererOf(app);
-    pathOf(renderer, id);
+    const state = rendererStateOf(app);
+    pathOf(state, id);
     features.forEach((feature, i) => {
-      if (renderer.features.includes(feature)) return;
+      if (state.features.includes(feature)) return;
       throw new IcicleError(
         "icicle.unknown_name",
         `No Render Feature "${feature}" is registered.`,
         {
           path: `features.${i}`,
-          candidates: closest(feature, renderer.features),
+          candidates: closest(feature, state.features),
         },
       );
     });
-    renderer.paths.set(id, options ? { id, features, options } : { id, features });
-    return pathOf(renderer, id);
+    state.paths.set(id, options ? { id, features, options } : { id, features });
+    return pathOf(state, id);
   },
 });
 
@@ -1160,11 +1191,11 @@ export type RenderConfig = { readonly width: number; readonly height: number };
  */
 export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   name: "icicle.render",
-  requires: [RenderViewsPlugin, ViewOverridePlugin, ViewModePlugin],
+  requires: [RenderViewsPlugin],
   defaults: { width: 1280, height: 720 },
   register() {
-    const debug = debugDraw(rendererOf);
-    const outline = highlight(rendererOf);
+    const debug = debugDraw();
+    const outline = highlight();
     return [
       Renderer,
       debug.feature,
@@ -1173,7 +1204,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       outline.method,
       viewModeFeature,
       gridFeature,
-      setGrid,
+      boundsMethod,
       screenshot,
       pick,
       ready,
@@ -1204,7 +1235,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       }),
       PerfCounterKind.define({
         id: "icicle.render.draws",
-        read: (app) => app.world.resource(Renderer)?.draws ?? 0,
+        read: (app) => {
+          const renderer = app.world.resource(Renderer);
+          return renderer ? stateOf(renderer).draws : 0;
+        },
       }),
       extractTargets,
       renderFrame,
@@ -1224,16 +1258,16 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
     const presented = host.presentationTargets?.get("main");
     const setups: Parameters<Renderer["onSession"]>[0][] = [];
-    const notices: Renderer["notices"] = [];
+    const notices: RendererState["notices"] = [];
     const size = presented
       ? { width: presented.canvas.width, height: presented.canvas.height }
       : { width, height };
     const windows = new Map([["main", newWindow("main", size, presented)]]);
     const gpuProfiles: GpuProfileLog = { passTiming: false, kept: [], count: 0, rendered: -1 };
-    let renderer: Renderer;
+    let current: RendererState;
 
-    /** The Renderer of a new GPU Session, its Render Graph built by its first frame. */
-    const open = (session: GpuSession): Renderer => {
+    /** The Renderer and its internal state for a new GPU Session, its Render Graph built by its first frame. */
+    const open = (session: GpuSession): RendererState => {
       const sceneIdFeatures = new Set<string>();
       let graph: Optional<RenderGraph>;
       const buildGraph = (): RenderGraph => {
@@ -1248,7 +1282,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           } as RenderFeature;
         });
         return createRenderGraph(session, {
-          features: [...made, pickFeature(() => renderer)],
+          features: [...made, pickFeature],
           disable: features.filter((f) => !f.enabled).map((f) => f.id),
         });
       };
@@ -1257,6 +1291,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         renderTargets: { format: "rgba8unorm-srgb", size: 1, layers: 1 },
         bindGroup: 1,
       });
+      const textures = new TextureTable(pages.white);
       for (const w of windows.values()) {
         present(w.presented, session);
         Object.assign(w, { own: undefined, target: undefined });
@@ -1267,7 +1302,26 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       /** Each image's Texture Table entry as last placed, as JSON. */
       const placed = new Map<number, string>();
       const opened: Renderer = {
-        host,
+        session,
+        pages,
+        textures,
+        paths,
+        get enabled() {
+          return state.enabled;
+        },
+        get rebuilding() {
+          return state.rebuilding;
+        },
+        get frames() {
+          return state.frames;
+        },
+        onSession: async (setup) => {
+          setups.push(setup);
+          await setup(current.renderer);
+        },
+      };
+      const state: RendererState = {
+        renderer: opened,
         session,
         rebuilding: false,
         failed: undefined,
@@ -1285,17 +1339,11 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           },
         }),
         gpuProfiles,
-        onSession: async (setup) => {
-          setups.push(setup);
-          await setup(renderer);
-        },
         notices,
         get graph() {
           graph ??= buildGraph();
           return graph;
         },
-        pages,
-        textures: new TextureTable(pages.white),
         paths,
         windows,
         texture(w) {
@@ -1323,7 +1371,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
             made.destroy();
             images.delete(image);
             placed.delete(image);
-            opened.textures.place(`icicle.image:${image}`, pages.white);
+            textures.place(`icicle.image:${image}`, pages.white);
           }
           const entries = pages.placeImages([...sizes.values()]);
           const out = new Map<number, GPUTexture>();
@@ -1339,7 +1387,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
             const key = JSON.stringify(entry);
             if (placed.get(image) === key) return;
             placed.set(image, key);
-            opened.textures.place(`icicle.image:${image}`, entry);
+            textures.place(`icicle.image:${image}`, entry);
           });
           return out;
         },
@@ -1354,13 +1402,13 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
         snapshot: undefined,
         features: features.map((f) => f.id),
         sceneIdFeatures,
-        pick: undefined,
       };
+      states.set(opened, state);
       // The whole render side is made again on a new device; the World never notices.
       void session.device.lost.then(({ reason, message }) => {
         lostDevices.add(session.device);
         if (disposed.has(world)) return;
-        opened.rebuilding = true;
+        state.rebuilding = true;
         notices.push([
           "warn",
           "The GPU device was lost; rebuilding the render side on a new one.",
@@ -1370,37 +1418,37 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
           try {
             const next = await createGpuSession(gpu, { generation: session.generation + 1 });
             if (disposed.has(world)) return next.device.destroy();
-            const { enabled, frames } = renderer;
-            renderer = open(next);
-            Object.assign(renderer, { enabled, frames });
-            renderer.rebuilding = true;
-            world.insertResource(Renderer, renderer);
-            for (const setup of setups) await setup(renderer);
-            if (!lostDevices.has(next.device)) renderer.rebuilding = false;
+            const { enabled, frames } = current;
+            current = open(next);
+            current.enabled = enabled;
+            current.frames = frames;
+            current.rebuilding = true;
+            world.insertResource(Renderer, current.renderer);
+            for (const setup of setups) await setup(current.renderer);
+            if (!lostDevices.has(next.device)) current.rebuilding = false;
             notices.push([
               "info",
               `The render side was rebuilt on GPU Session generation ${next.generation}.`,
             ]);
           } catch (e) {
-            renderer.rebuilding = false;
-            renderer.failed = (e as Error).message;
-            notices.push(["error", `Rebuilding the render side failed: ${renderer.failed}`]);
+            current.rebuilding = false;
+            current.failed = (e as Error).message;
+            notices.push(["error", `Rebuilding the render side failed: ${current.failed}`]);
           }
         });
       });
-      return opened;
+      return state;
     };
     let rebuilt = Promise.resolve();
-    renderer = open(await createGpuSession(gpu));
-    world.insertResource(RenderViews, {
-      targets: { windows: new Map(), paths: [] },
-      views: [],
-      windows,
-    });
-    world.insertResource(Renderer, renderer);
+    current = open(await createGpuSession(gpu));
+    world.insertResource(
+      RenderViews,
+      createRenderViews({ windows: new Map(), paths: [] }, windows),
+    );
+    world.insertResource(Renderer, current.renderer);
     // A Renderer that submits no frames never holds the Driver back.
     world.insertResource(FramePacing, {
-      ready: () => down(renderer) || !renderer.enabled || renderer.frameStats.ready(),
+      ready: () => down(current) || !current.enabled || current.frameStats.ready(),
     });
   },
   dispose({ world }) {

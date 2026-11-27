@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
 import { defaultCamera } from "./editor-camera.ts";
 import type { TreeEntity } from "./entity-tree.ts";
+import { renderHiding } from "./render-hiding.ts";
 import { state } from "./state.ts";
 import { controlViewport, showSelection, type ViewportControl } from "./viewport.ts";
 
@@ -22,7 +23,7 @@ function setUp(windows?: string[]) {
       }),
     },
     inspect: { selection: selection.get },
-    undo: {},
+    hiding: windows ? undefined : renderHiding(),
     tree: { entities: () => new Map<number, TreeEntity>() },
     report: (e: Error) => expect.unreachable(e.message),
   } as unknown as Session;

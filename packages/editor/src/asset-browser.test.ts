@@ -92,16 +92,16 @@ const thumbnail = defineMethod({
     if (!/^game\.(text|list|note):/.test(ref)) {
       throw new IcicleError("icicle.unknown_name", "No Thumbnailer draws it.", { path: "ref" });
     }
-    const handle = (app.world.resource(AssetsResource) as AssetStore).refs().indexOf(ref) + 1;
-    const ready = handle > 0 && app.assets.info(handle).state === "ready";
+    const store = app.world.resource(AssetsResource) as AssetStore;
+    const handle = store.lookup(ref);
+    const ready = handle !== undefined && app.assets.info(handle).state === "ready";
     if (!ready || app.assets.info(handle).pending) {
       throw new IcicleError("icicle.bad_state", "Not ready.");
     }
     const { generation } = app.assets.info(handle);
-    const refs = (app.world.resource(AssetsResource) as AssetStore).refs();
     const drawn = (ref: string): string => {
-      const handle = refs.indexOf(ref) + 1;
-      if (handle === 0 || app.assets.info(handle).state !== "ready") return "_";
+      const handle = store.lookup(ref);
+      if (handle === undefined || app.assets.info(handle).state !== "ready") return "_";
       const data = app.assets.get(handle) as string;
       return ref.startsWith("game.list:") ? data.split(" ").map(drawn).join(" ") : data;
     };
@@ -382,7 +382,7 @@ test("a Thumbnail drawn as an Import Setting changes waits for the reload to tak
     app.step(0);
   };
   void browser.view("a.txt", true);
-  await expect.poll(() => store.refs()).toEqual(["game.text:a.txt"]);
+  await expect.poll(() => store.entries().map((e) => e.ref)).toEqual(["game.text:a.txt"]);
   await browser.select("a.txt");
   // The load takes effect, the browser hears it, and the Import Setting changes as it draws.
   await step();
@@ -513,7 +513,12 @@ test("only the files in view request their Assets and show Thumbnails", async ()
     );
   const store = app.world.resource(AssetsResource) as AssetStore;
   // The two rows request their Assets at once, in either order.
-  expect([...store.refs()].sort()).toEqual(["game.text:t03.txt", "game.text:t04.txt"]);
+  expect(
+    store
+      .entries()
+      .map((e) => e.ref)
+      .sort(),
+  ).toEqual(["game.text:t03.txt", "game.text:t04.txt"]);
 });
 
 test("Thumbnails that change in the same read of the asset changes all change", async () => {

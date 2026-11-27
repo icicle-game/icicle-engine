@@ -1,23 +1,16 @@
 import type { HostApp, Optional } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
-import { createRoot, createSignal, flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
-import type { AppSessions } from "./app-sessions.ts";
 import { createEditorCommands } from "./editor-commands.ts";
-import type { GizmoMode } from "./gizmo.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
-import { defaultViewportLayout, type ViewportLayout } from "./layout.ts";
+import { defaultViewportLayout } from "./layout.ts";
 import type { CommandUi } from "./menu.tsx";
-import { namedLayouts } from "./named-layouts.ts";
-import { profiler } from "./profiler.ts";
-import { state } from "./state.ts";
-import { userFiles } from "./user-files.ts";
-import type { ViewMode } from "./viewport.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
-import { viewportSettings } from "./viewport-settings.ts";
-import type { ViewportState } from "./viewport-state.ts";
+import type { ViewportState } from "./viewport-host.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
 
 afterEach(async () => {
@@ -159,68 +152,26 @@ test("the frame rate shows the rate the Driver asked for only while the GPU fall
 function header(listed: HostApp[]) {
   const [apps, setApps] = createSignal(listed);
   const shown = () => (apps().some((a) => a.appId === "play") ? "play" : "edit");
-  const sessions: Pick<AppSessions, "apps" | "shown" | "session" | "edit"> = {
-    apps,
-    shown,
-    session: () => ({ inspect: { selected: () => ({ entity: 1 }) } }) as never,
-    edit: () => ({}) as never,
-  };
-  const axes = state<"world" | "local">("world");
-  const gizmo = state<GizmoMode>("translate");
-  const stats = state(false);
-  const viewMode = state<ViewMode>("lit");
-  const layout = state<ViewportLayout>(defaultViewportLayout);
-  const settings = viewportSettings(
-    userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
-  );
-  const commands = createEditorCommands({
-    apps: { ...sessions, playOutdated: () => false } as AppSessions,
-    dock: {
-      showPanel: vi.fn(),
-      applyPreset: vi.fn(),
-      layout: () => undefined,
-      restore: vi.fn(() => true),
-      toggleMaximize: vi.fn(),
-      maximized: () => false,
-      hasActiveGroup: () => true,
-      togglePopout: vi.fn(),
-      popped: () => false,
-      canPopOut: () => true,
+  const ctx = createTestCommandContext({
+    apps: {
+      apps,
+      shown,
+      session: () => ({ inspect: { selected: () => ({ entity: 1 }) } }) as never,
+      edit: () => ({}) as never,
     },
-    axes,
-    gizmo,
-    stats,
-    viewMode,
-    viewportLayout: layout,
-    viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
-    profiler: createRoot(() => profiler(() => undefined)),
-    saveFile: vi.fn(),
-    palette: { open: vi.fn() },
-    quickPick: { open: vi.fn() },
-    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
-    notify: vi.fn(),
-    menuBar: { focus: vi.fn() },
-    mac: false,
-    keyOverrides: state({}),
-    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
-    viewportSettings: settings,
-    clipboard: {} as never,
-    focusedComponent: () => undefined,
-    focusedMaterial: () => undefined,
-    report: vi.fn(),
   });
+  const commands = createEditorCommands(ctx);
   const ui: CommandUi = { commands, mac: false };
   const { container } = render(() => <ViewportHeaderActions ui={ui} />);
   return {
     container,
-    settings,
+    settings: ctx.settings.viewport,
     commands,
-    axes,
-    gizmo,
-    stats,
-    viewMode,
-    layout,
+    axes: ctx.viewport.axes,
+    gizmo: ctx.viewport.gizmo,
+    stats: ctx.viewport.stats,
+    viewMode: ctx.viewport.viewMode,
+    layout: ctx.viewport.layout,
     setApps: (a: HostApp[]) => {
       setApps(a);
       flush();

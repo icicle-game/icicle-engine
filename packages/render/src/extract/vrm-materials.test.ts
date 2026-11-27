@@ -78,7 +78,7 @@ test("a VRM root's clone of a Material moves each bound color from the Material'
   const { app, root, assets } = await started();
   const clone = `icicle.material:#vrm/${root}/skin.imaterial`;
   // No Expression moves the skin yet, so nothing is cloned.
-  expect(assets.refs()).not.toContain(clone);
+  expect(assets.lookup(clone)).toBeUndefined();
 
   vrm.setExpression(app.world, root, "happy", 0.5);
   vrm.setExpression(app.world, root, "angry", 1);
@@ -111,7 +111,7 @@ test("a VRM root's clone of a Material moves its UV scale and offset from the Ma
   app.step(0);
   app.step(0);
   // At weight 0 nothing moves, so nothing is cloned.
-  expect(assets.refs()).not.toContain(clone("skin"));
+  expect(assets.lookup(clone("skin"))).toBeUndefined();
 
   vrm.setExpression(app.world, root, "surprised", 0.5);
   app.step(0);

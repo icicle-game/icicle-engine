@@ -1,7 +1,7 @@
 import type { AssetHandle } from "./asset.ts";
 import type { AnyComponent, Entity, Field } from "./component.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
-import { assetsOf, mapLeaves, SceneId } from "./scene.ts";
+import { assetsOf, mapLeaves, SceneId } from "./value-codec.ts";
 import type { World, WorldData } from "./world.ts";
 
 /** What holds an Asset Handle: an Entity's field, a Resource's field, or another Asset's data. */
@@ -73,8 +73,8 @@ export function assetReferences(world: World): Map<AssetHandle, AssetReferrer[]>
     }
   }
   const assets = assetsOf(w);
-  const byRef = assets.refs().map((ref, i) => [ref, i + 1] as const);
-  for (const [ref, handle] of byRef.sort(([a], [b]) => (a < b ? -1 : 1))) {
+  const byRef = [...assets.entries()].sort((a, b) => (a.ref < b.ref ? -1 : 1));
+  for (const { ref, handle } of byRef) {
     for (const h of assets.dependsOn(handle)) found(h, { asset: ref });
   }
   return references;
@@ -89,8 +89,9 @@ export function unreferencedAssets(world: World, kind?: string): string[] {
   const referred = assetReferences(world);
   const assets = assetsOf(world as WorldData);
   return assets
-    .refs()
-    .filter((_, i) => !referred.has(i + 1) && assets.info(i + 1).state === "ready")
+    .entries()
+    .filter(({ handle }) => !referred.has(handle) && assets.info(handle).state === "ready")
+    .map(({ ref }) => ref)
     .filter((ref) => kind === undefined || ref.startsWith(`${kind}:`))
     .sort();
 }

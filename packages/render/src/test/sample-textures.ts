@@ -36,8 +36,15 @@ struct Sample { handle: u32, uv: vec2f }
     },
   });
   const { device } = session;
+  const ioLayout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: 4, buffer: { type: "read-only-storage" } },
+      { binding: 1, visibility: 4, buffer: { type: "storage" } },
+    ],
+  });
+  const bindGroupLayouts = pagesAt === 0 ? [pages.layout, ioLayout] : [ioLayout, pages.layout];
   const pipeline = await device.createComputePipelineAsync({
-    layout: "auto",
+    layout: device.createPipelineLayout({ bindGroupLayouts }),
     compute: {
       module: device.createShaderModule({
         code: libraries.link({ root: "acme_test::main", tier: session.tier }).code,
@@ -68,14 +75,11 @@ struct Sample { handle: u32, uv: vec2f }
   const encoder = device.createCommandEncoder();
   const pass = encoder.beginComputePass();
   pass.setPipeline(pipeline);
-  pass.setBindGroup(
-    pagesAt,
-    pages.bindGroup(pipeline.getBindGroupLayout(pagesAt), table.upload(session)),
-  );
+  pass.setBindGroup(pagesAt, pages.bindGroup(table.upload(session)));
   pass.setBindGroup(
     1 - pagesAt,
     device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(1 - pagesAt),
+      layout: ioLayout,
       entries: [
         { binding: 0, resource: { buffer: inputBuffer } },
         { binding: 1, resource: { buffer: out } },

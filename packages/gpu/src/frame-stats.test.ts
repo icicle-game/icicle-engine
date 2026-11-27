@@ -1,28 +1,135 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { createFrameStats, type GpuFrameProfile } from "./frame-stats.ts";
+import { createFrameStats, createFrameWindow, type GpuFrameProfile } from "./frame-stats.ts";
 import type { GpuSession } from "./gpu-session.ts";
+import { createRenderGraph, type RenderFeature, type View } from "./render-graph.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A device whose submitted work and timestamp reads complete when the test says, on a clock it sets. */
-function fake({ timestamps = true, passTiming = false } = {}) {
+test("completed frames per second cover the last second, or the time since collection began", () => {
+  let ms = 0;
+  const window = createFrameWindow(() => ms);
+  const done = [window.submitted(), window.submitted(), window.submitted()];
+  expect(window.read()).toMatchObject({ sampleMs: 0, completedFps: 0, inFlight: 3 });
+  ms = 500;
+  for (const finish of done) finish(true);
+  expect(window.read()).toMatchObject({ sampleMs: 500, completedFps: 6, inFlight: 0 });
+  ms = 1400;
+  expect(window.read()).toMatchObject({ sampleMs: 1000, completedFps: 3 });
+  ms = 1600;
+  expect(window.read()).toMatchObject({ sampleMs: 1000, completedFps: 0 });
+});
+
+test("a frame not done after a second stops counting as in flight, and counts as completed once done", () => {
+  let ms = 0;
+  const window = createFrameWindow(() => ms);
+  const first = window.submitted();
+  ms = 999;
+  const second = window.submitted();
+  expect(window.read().inFlight).toBe(2);
+  ms = 1001;
+  expect(window.read().inFlight).toBe(1);
+  first(true);
+  second(true);
+  expect(window.read()).toMatchObject({ inFlight: 0, completedFps: 2 });
+});
+
+test("gpuFrameMs averages samples in the last second, keeps 0, drops negative and over-1 s spans, and reports why it is absent", () => {
+  let ms = 0;
+  const unsupported = createFrameWindow(() => ms, false);
+  expect(unsupported.read()).toEqual({
+    sampleMs: 0,
+    completedFps: 0,
+    inFlight: 0,
+    gpuSamples: 0,
+    gpuUnavailable: "unsupported",
+  });
+
+  const window = createFrameWindow(() => ms);
+  expect(window.recordGpuTime(2)).toBe(true);
+  expect(window.recordGpuTime(0)).toBe(true);
+  expect(window.recordGpuTime(-1)).toBe(false);
+  expect(window.recordGpuTime(2000)).toBe(false);
+  expect(window.recordGpuTime(1)).toBe(true);
+  expect(window.read()).toMatchObject({ gpuFrameMs: 1, gpuSamples: 3 });
+  expect(window.read().gpuUnavailable).toBeUndefined();
+  ms = 1500;
+  expect(window.read()).toMatchObject({ gpuSamples: 0, gpuUnavailable: "no_samples" });
+  expect(window.read().gpuFrameMs).toBeUndefined();
+});
+
+test("ready answers whether fewer than two frames are in flight, and each ask counts toward requestedFps", () => {
+  let ms = 0;
+  const window = createFrameWindow(() => ms);
+  expect(window.read().requestedFps).toBeUndefined();
+  expect(window.ready()).toBe(true);
+  const first = window.submitted();
+  expect(window.ready()).toBe(true);
+  const second = window.submitted();
+  expect(window.ready()).toBe(false);
+  expect(window.ready()).toBe(false);
+  ms = 500;
+  expect(window.read()).toMatchObject({ requestedFps: 8, inFlight: 2 });
+  first(true);
+  second(false);
+  expect(window.ready()).toBe(true);
+  expect(window.read()).toMatchObject({ inFlight: 0, completedFps: 2 });
+  ms = 1600;
+  expect(window.read().requestedFps).toBeUndefined();
+});
+
+test("a frame stuck past a second no longer holds ready back", () => {
+  let ms = 0;
+  const window = createFrameWindow(() => ms);
+  window.submitted();
+  window.submitted();
+  expect(window.ready()).toBe(false);
+  ms = 1001;
+  expect(window.ready()).toBe(true);
+});
+
+/** A minimal RenderGraph + FrameStats harness whose GPU timestamp reads settle on demand. */
+function timedGraph({
+  timestamps = true,
+  passTiming = false,
+  passCount = 0,
+  onPass,
+}: {
+  timestamps?: boolean;
+  passTiming?: boolean;
+  passCount?: number;
+  onPass?: (index: number) => void;
+} = {}) {
   vi.stubGlobal("GPUBufferUsage", { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, QUERY_RESOLVE: 0x200 });
   vi.stubGlobal("GPUMapMode", { READ: 1 });
   const clock = { ms: 0 };
-  const timing = { on: passTiming };
   const works: (() => void)[] = [];
-  /** Settles the oldest pending timestamp read with the slot's timestamps in ns, or fails it. */
   const maps: ((stamps: number[] | Error) => void)[] = [];
   const querySets: { count: number; destroyed: boolean }[] = [];
   const buffers: { size: number; destroyed: boolean }[] = [];
   const resolves: [first: number, count: number][] = [];
-  const passes: GPUComputePassDescriptor[] = [];
+  const computePasses: GPUComputePassDescriptor[] = [];
   const kept: GpuFrameProfile[] = [];
+  const encoder = {
+    beginRenderPass: () => ({ end() {} }),
+    beginComputePass(descriptor: GPUComputePassDescriptor) {
+      computePasses.push(descriptor);
+      return { end() {} };
+    },
+    resolveQuerySet(_: GPUQuerySet, first: number, count: number) {
+      resolves.push([first, count]);
+    },
+    copyBufferToBuffer() {},
+    finish: () => ({}),
+  };
   const session = {
+    tier: "T1",
+    generation: 1,
+    pipelines: { entries: () => [] },
     device: {
       features: new Set(timestamps ? ["timestamp-query"] : []),
+      createCommandEncoder: () => encoder,
       createQuerySet({ count }: GPUQuerySetDescriptor) {
         const set = {
           count,
@@ -34,10 +141,13 @@ function fake({ timestamps = true, passTiming = false } = {}) {
         querySets.push(set);
         return set;
       },
-      queue: { onSubmittedWorkDone: () => new Promise<void>((done) => works.push(done)) },
+      queue: {
+        submit() {},
+        onSubmittedWorkDone: () => new Promise<void>((done) => works.push(done)),
+      },
     },
     createBuffer({ size }: GPUBufferDescriptor) {
-      const data = new BigUint64Array(size / 8);
+      const data = new BigUint64Array(Math.ceil(size / 8));
       const buffer = {
         size,
         destroyed: false,
@@ -52,34 +162,41 @@ function fake({ timestamps = true, passTiming = false } = {}) {
               resolve();
             }),
           ),
-        getMappedRange: (offset = 0, bytes = size - offset) =>
-          data.buffer.slice(offset, offset + bytes),
+        getMappedRange: (offset = 0, length = size - offset) =>
+          data.buffer.slice(offset, offset + length),
         unmap() {},
       };
       buffers.push(buffer);
       return buffer;
     },
   } as unknown as GpuSession;
-  const encoder = {
-    beginComputePass(descriptor: GPUComputePassDescriptor) {
-      passes.push(descriptor);
-      return { end() {} };
+
+  const feature: RenderFeature = {
+    id: "test.feature",
+    setup(graph) {
+      if (passCount === 0) return;
+      const buf = graph.createBuffer("data", { size: 16 });
+      for (let k = 0; k < passCount; k++) {
+        graph.computePass(`p${k}`, { writes: [[buf, "storage"]] }, () => onPass?.(k));
+      }
+      graph.output(buf);
     },
-    resolveQuerySet(_: GPUQuerySet, first: number, count: number) {
-      resolves.push([first, count]);
-    },
-    copyBufferToBuffer() {},
-  } as unknown as GPUCommandEncoder;
+  };
+  const target = {
+    format: "rgba8unorm",
+    width: 4,
+    height: 4,
+    usage: 0x10,
+    createView: () => ({}),
+  } as unknown as GPUTexture;
+  const views: View[] = [
+    { id: "main", path: { id: "test.path", features: ["test.feature"] }, target },
+  ];
+  const graph = createRenderGraph(session, { features: [feature] });
   const stats = createFrameStats(session, () => clock.ms, {
-    passTiming: () => timing.on,
+    passTiming: () => passTiming,
     keep: (profile) => kept.push(profile),
   });
-  const frame = (step = 0) => {
-    const f = stats.frame(step);
-    f.begin(encoder, 0);
-    f.end(encoder);
-    f.submitted();
-  };
   const settle = async (...reads: (number[] | Error)[]) => {
     for (const read of reads) maps.shift()?.(read);
     await new Promise((r) => setTimeout(r, 0));
@@ -90,60 +207,30 @@ function fake({ timestamps = true, passTiming = false } = {}) {
   };
   return {
     clock,
-    timing,
-    maps,
-    passes,
-    resolves,
+    graph,
+    views,
     stats,
-    encoder,
-    frame,
-    settle,
-    complete,
-    kept,
+    maps,
+    resolves,
+    computePasses,
     querySets,
     buffers,
+    kept,
+    settle,
+    complete,
   };
 }
 
-const info = (id: string) => ({ id, feature: "test.feature", view: "main" });
-
-test("completed frames per second cover the last second, or the time since collection began", async () => {
-  const { clock, stats, frame, complete } = fake();
-  frame();
-  frame();
-  frame();
-  expect(stats.read()).toMatchObject({ sampleMs: 0, completedFps: 0, inFlight: 3 });
-  clock.ms = 500;
-  await complete();
-  expect(stats.read()).toMatchObject({ sampleMs: 500, completedFps: 6, inFlight: 0 });
-  clock.ms = 1400;
-  expect(stats.read()).toMatchObject({ sampleMs: 1000, completedFps: 3 });
-  clock.ms = 1600;
-  expect(stats.read()).toMatchObject({ sampleMs: 1000, completedFps: 0 });
-});
-
-test("a frame not done after a second stops counting as in flight, and counts as completed once done", async () => {
-  const { clock, stats, frame, complete } = fake();
-  frame();
-  clock.ms = 999;
-  frame();
-  expect(stats.read().inFlight).toBe(2);
-  clock.ms = 1001;
-  expect(stats.read().inFlight).toBe(1);
-  await complete();
-  expect(stats.read()).toMatchObject({ inFlight: 0, completedFps: 2 });
-});
-
-test("a frame is timed only while one of three slots is free; the mean keeps 0 and drops negative and over-1 s spans", async () => {
-  const { stats, frame, settle, maps, passes } = fake();
-  for (let i = 0; i < 4; i++) frame();
+test("at most three in-flight frames are timed at once; readback errors release their slot", async () => {
+  const { graph, views, stats, maps, computePasses, settle } = timedGraph();
+  for (let step = 0; step < 4; step++) graph.render(views, { stats, step });
   expect(maps.length).toBe(3);
-  expect(passes.length).toBe(6);
+  expect(computePasses.length).toBe(6);
   await settle([0, 2e6], [5e6, 5e6], [9e6, 1e6]);
-  frame();
-  frame();
+  graph.render(views, { stats, step: 4 });
+  graph.render(views, { stats, step: 5 });
   await settle([0, 2e9], new Error("device lost"));
-  frame();
+  graph.render(views, { stats, step: 6 });
   expect(maps.length).toBe(1);
   await settle([1e6, 2e6]);
   expect(stats.read()).toEqual({
@@ -155,73 +242,62 @@ test("a frame is timed only while one of three slots is free; the mean keeps 0 a
   });
 });
 
-test("a frame begun but never submitted gives its slot back to the next frame", async () => {
-  const { stats, frame, maps } = fake();
-  const encoder = { beginComputePass: () => ({ end() {} }) } as unknown as GPUCommandEncoder;
-  frame();
-  frame();
-  stats.frame(2).begin(encoder, 0);
-  frame();
+test("when a pass throws during render, its timestamp slot is released immediately and no frame is counted in flight", () => {
+  let fail = false;
+  const { graph, views, stats, maps } = timedGraph({
+    passCount: 1,
+    onPass() {
+      if (fail) throw new Error("boom");
+    },
+  });
+  graph.render(views, { stats, step: 0 });
+  graph.render(views, { stats, step: 1 });
+  fail = true;
+  expect(() => graph.render(views, { stats, step: 2 })).toThrow("boom");
+  expect(stats.read().inFlight).toBe(2);
+  fail = false;
+  graph.render(views, { stats, step: 3 });
   expect(maps.length).toBe(3);
+  expect(stats.read().inFlight).toBe(3);
 });
 
-test("without timestamp-query no frame is timed and the GPU time says why; with it, a window of no timed frames says so", async () => {
-  const unsupported = fake({ timestamps: false });
-  unsupported.frame();
-  expect(unsupported.querySets).toEqual([]);
-  expect(unsupported.passes).toEqual([]);
-  expect(unsupported.maps).toEqual([]);
-  expect(unsupported.stats.read()).toEqual({
+test("without timestamp-query no frame is timed and read reports unsupported", () => {
+  const { graph, views, stats, querySets, computePasses, maps } = timedGraph({ timestamps: false });
+  graph.render(views, { stats, step: 0 });
+  expect(querySets).toEqual([]);
+  expect(computePasses).toEqual([]);
+  expect(maps).toEqual([]);
+  expect(stats.read()).toEqual({
     sampleMs: 0,
     completedFps: 0,
     inFlight: 1,
     gpuSamples: 0,
     gpuUnavailable: "unsupported",
   });
-
-  const { clock, stats, frame, settle } = fake();
-  frame();
-  await settle([0, 1e6]);
-  expect(stats.read()).toMatchObject({ gpuFrameMs: 1, gpuSamples: 1 });
-  clock.ms = 1500;
-  expect(stats.read()).toMatchObject({ gpuSamples: 0, gpuUnavailable: "no_samples" });
-  expect(stats.read().gpuFrameMs).toBeUndefined();
 });
 
-test("ready answers whether fewer than two frames are in flight, and each ask counts toward requestedFps", async () => {
-  const { clock, stats, frame, complete } = fake();
-  expect(stats.read().requestedFps).toBeUndefined();
-  expect(stats.ready()).toBe(true);
-  frame();
-  expect(stats.ready()).toBe(true);
-  frame();
-  expect(stats.ready()).toBe(false);
-  expect(stats.ready()).toBe(false);
-  clock.ms = 500;
-  expect(stats.read()).toMatchObject({ requestedFps: 8, inFlight: 2 });
+test("omitting step records Frame Stats without keeping a GPU Frame Profile or timing passes", async () => {
+  const { graph, views, stats, kept, resolves, settle, complete } = timedGraph({
+    passTiming: true,
+    passCount: 2,
+  });
+  graph.render(views, { stats });
+  expect(resolves).toEqual([[0, 2]]);
+  await settle([1e6, 4e6]);
   await complete();
-  expect(stats.ready()).toBe(true);
-  clock.ms = 1600;
-  expect(stats.read().requestedFps).toBeUndefined();
-});
-
-test("a frame stuck past a second no longer holds ready back", () => {
-  const { clock, stats, frame } = fake();
-  frame();
-  frame();
-  expect(stats.ready()).toBe(false);
-  clock.ms = 1001;
-  expect(stats.ready()).toBe(true);
+  expect(kept).toEqual([]);
+  expect(stats.read()).toMatchObject({ inFlight: 0, gpuFrameMs: 3, gpuSamples: 1 });
 });
 
 test("each timed frame is kept once, after its read, with the Step number it rendered; untimed passes while pass timing is off", async () => {
-  const { stats, encoder, settle, kept, querySets, resolves } = fake();
-  const frame = stats.frame(7);
-  frame.begin(encoder, 2);
-  expect(frame.pass(info("main/a"))).toBeUndefined();
-  frame.end(encoder);
-  frame.submitted();
+  const { graph, views, stats, settle, kept, querySets, resolves, computePasses } = timedGraph({
+    passCount: 2,
+  });
+  graph.render(views, { stats, step: 7 });
   expect(querySets.map((q) => q.count)).toEqual([2, 2, 2]);
+  expect(
+    computePasses.filter((p) => p.label?.startsWith("main/")).map((p) => p.timestampWrites),
+  ).toEqual([undefined, undefined]);
   expect(resolves).toEqual([[0, 2]]);
   expect(kept).toEqual([]);
   await settle([1e6, 4e6]);
@@ -231,9 +307,9 @@ test("each timed frame is kept once, after its read, with the Step number it ren
 });
 
 test("with pass timing on, a slot grows to a power of two that fits its passes and each pass reads back from the frame's start", async () => {
-  const { stats, encoder, settle, kept, querySets, buffers, resolves } = fake({ passTiming: true });
-  const frame = stats.frame(3);
-  frame.begin(encoder, 4);
+  const { graph, views, stats, settle, kept, querySets, buffers, resolves, computePasses } =
+    timedGraph({ passTiming: true, passCount: 4 });
+  graph.render(views, { stats, step: 3 });
   expect(querySets.map((q) => [q.count, q.destroyed])).toEqual([
     [2, true],
     [2, false],
@@ -242,37 +318,41 @@ test("with pass timing on, a slot grows to a power of two that fits its passes a
   ]);
   expect(buffers.filter((b) => b.destroyed).length).toBe(2);
   const grown = querySets[3];
-  const passes = ["main/a", "main/b", "main/c", "main/d"].map((id) => frame.pass(info(id)));
-  expect(passes).toEqual([
+  const writes = computePasses
+    .filter((p) => p.label?.startsWith("main/"))
+    .map((p) => p.timestampWrites);
+  expect(writes).toEqual([
     { querySet: grown, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 },
     { querySet: grown, beginningOfPassWriteIndex: 4, endOfPassWriteIndex: 5 },
     { querySet: grown, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 },
     { querySet: grown, beginningOfPassWriteIndex: 8, endOfPassWriteIndex: 9 },
   ]);
-  frame.end(encoder);
-  frame.submitted();
   expect(resolves).toEqual([[0, 10]]);
-  // Pass b ends before it begins, so it is left out.
+  // Pass p1 ends before it begins, so it is left out.
   await settle([1e6, 9e6, 2e6, 3e6, 5e6, 4e6, 6e6, 8.5e6, 8.6e6, 8.8e6]);
   expect(kept).toEqual([
     {
       step: 3,
       ms: 8,
       passes: [
-        { id: "main/a", feature: "test.feature", view: "main", startMs: 1, ms: 1 },
-        { id: "main/c", feature: "test.feature", view: "main", startMs: 5, ms: 2.5 },
-        { id: "main/d", feature: "test.feature", view: "main", startMs: 7.6, ms: 0.2 },
+        { id: "main/p0", feature: "test.feature", view: "main", startMs: 1, ms: 1 },
+        { id: "main/p2", feature: "test.feature", view: "main", startMs: 5, ms: 2.5 },
+        { id: "main/p3", feature: "test.feature", view: "main", startMs: 7.6, ms: 0.2 },
       ],
     },
   ]);
 });
 
 test("passes past 4096 timestamps are not timed", () => {
-  const { stats, encoder, querySets } = fake({ passTiming: true });
-  const frame = stats.frame(0);
-  frame.begin(encoder, 3000);
+  const { graph, views, stats, querySets, computePasses } = timedGraph({
+    passTiming: true,
+    passCount: 2050,
+  });
+  graph.render(views, { stats, step: 0 });
   expect(querySets.at(-1)?.count).toBe(4096);
-  const writes = Array.from({ length: 3000 }, (_, k) => frame.pass(info(`main/${k}`)));
+  const writes = computePasses
+    .filter((p) => p.label?.startsWith("main/"))
+    .map((p) => p.timestampWrites);
   expect(writes[2046]).toMatchObject({
     beginningOfPassWriteIndex: 4094,
     endOfPassWriteIndex: 4095,
@@ -281,18 +361,18 @@ test("passes past 4096 timestamps are not timed", () => {
 });
 
 test("a frame whose span is negative or over a second is not kept", async () => {
-  const { frame, settle, kept } = fake();
-  frame(1);
-  frame(2);
-  frame(3);
+  const { graph, views, stats, settle, kept } = timedGraph();
+  graph.render(views, { stats, step: 1 });
+  graph.render(views, { stats, step: 2 });
+  graph.render(views, { stats, step: 3 });
   await settle([5e6, 1e6], [0, 2e9], [0, 1e6]);
   expect(kept).toEqual([{ step: 3, ms: 1 }]);
 });
 
 test("a frame is quantized when every timestamp it read has its low 16 bits zero", async () => {
-  const { frame, settle, kept } = fake();
-  frame(1);
-  frame(2);
+  const { graph, views, stats, settle, kept } = timedGraph();
+  graph.render(views, { stats, step: 1 });
+  graph.render(views, { stats, step: 2 });
   await settle([0x10000, 0x30000], [0x10000, 0x30001]);
   expect(kept.map((p) => p.quantized)).toEqual([true, undefined]);
 });

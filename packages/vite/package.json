@@ -7,7 +7,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@icicle-engine/core": "workspace:^"
+    "@icicle-engine/core": "workspace:^",
+    "@icicle-engine/node-io": "workspace:^"
   },
   "peerDependencies": {
     "vite": "catalog:"

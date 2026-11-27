@@ -1,492 +1,54 @@
-import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import {
-  type AssetContext,
+  type AssetHandle,
   AssetKindKind,
-  type AssetStore,
-  AssetsResource,
-  assetPath,
-  decodeInlineAsset,
-  longestClaim,
+  authoredKindOf,
+  enabledOf,
   parseAssetRef,
 } from "./asset.ts";
+import {
+  assetFileExists,
+  assetFilePath,
+  authorAssetBytes,
+  brokenAssetRefs,
+  configureAsset,
+  deleteAsset,
+  extractAsset,
+  invalid,
+  moveAsset,
+  param,
+  readAssetDocument,
+  storeOf,
+  writeAssetFile,
+} from "./asset-authoring.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
-import {
-  gameMentions,
-  type RefHolder,
-  refHolders,
-  refParts,
-  replaceRefs,
-  rewriteRefs,
-  scanRefs,
-} from "./asset-refs.ts";
-import { importSettingsSuffix } from "./importer.ts";
+import { ImporterKind } from "./importer.ts";
 import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
-import type { HostFiles } from "./plugin.ts";
-import { projectManifestFile } from "./project.ts";
-import {
-  IcicleError,
-  type InspectionMethods,
-  type JsonObject,
-  type JsonValue,
-} from "./protocol-client.ts";
+import { IcicleError, type JsonObject, type JsonValue } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
-import { isObject } from "./scene.ts";
 import { schema } from "./schema.ts";
-import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
-import { mergePatch } from "./world-methods.ts";
-
-type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
-type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
-
-const storeOf = (app: App): AssetStore => app.world.resource(AssetsResource) as AssetStore;
-
-const invalid = (key: string, message: string): IcicleError =>
-  new IcicleError("icicle.invalid_params", `Invalid params: "${key}" ${message}.`, { path: key });
-
-/** `f()`, failing with icicle.invalid_params at `key` when it throws. */
-function param<T>(key: string, f: () => T): T {
-  try {
-    return f();
-  } catch (e) {
-    throw invalid(key, `is invalid: ${(e as Error).message.replace(/\.$/, "")}`);
-  }
-}
+import { isObject } from "./value-codec.ts";
 
 const json = schema.raw<JsonValue>({});
-
-/** The canonical Asset Path of a file, failing at `key` for a bad one or one with a `#` name. */
-function filePath(given: string, key = "path"): string {
-  const path = param(key, () => assetPath(given));
-  if (path.includes("#")) throw invalid(key, "names an Asset inside a file, not a file");
-  return path;
-}
-
-const utf8 = new TextEncoder();
-
-/** Whether the file exists; rejects when it cannot be read for another reason. */
-const exists = (store: AssetStore, path: string): Promise<boolean> =>
-  store.read(path).then(
-    () => true,
-    (e) => {
-      if ((e as Optional<Error>)?.name === "NotFoundError") return false;
-      throw e;
-    },
-  );
-
-/** The holders `rewrite` changes, with their new text; icicle.bad_state when one cannot be rewritten. */
-function rewriteHolders(
-  holders: readonly RefHolder[],
-  rewrite: (text: string) => Optional<string>,
-): RefHolder[] {
-  return holders.flatMap((h) => {
-    let text: Optional<string>;
-    try {
-      text = rewrite(h.text);
-    } catch (e) {
-      const why = (e as Error).message;
-      throw new IcicleError("icicle.bad_state", `Cannot rewrite "${h.file}": ${why}.`);
-    }
-    return text === undefined ? [] : [{ ...h, text }];
-  });
-}
-
-/** Writes a rewritten holder back: the Project Manifest through the Host's files, any other file through the Assets. */
-const writeHolder = (app: App, h: RefHolder) => () =>
-  h.project
-    ? (app.host.files as HostFiles).write(projectManifestFile, utf8.encode(h.text))
-    : storeOf(app).write(h.file, utf8.encode(h.text));
-
-type Step = { write: string } | { move: string; to: string };
-
-/**
- * Runs the steps in order after those `done` lists; when one fails, icicle.bad_state whose
- * `details.done` lists the steps that finished.
- */
-async function inSteps(
-  verb: string,
-  steps: readonly (readonly [Step, () => Promise<unknown>])[],
-  done: Step[] = [],
-): Promise<void> {
-  for (const [step, act] of steps) {
-    try {
-      await act();
-    } catch (e) {
-      throw new IcicleError(
-        "icicle.bad_state",
-        `The ${verb} stopped part way: ${(e as Error).message}`,
-        { details: { done }, hint: "asset.broken_refs lists the references left to fix." },
-      );
-    }
-    done.push(step);
-  }
-}
-
-/** Moves files and rewrites the references to them, as asset.move does. */
-async function move(app: App, params: Params<"asset.move">): Promise<Result<"asset.move">> {
-  const store = storeOf(app);
-  const from = filePath(params.from, "from");
-  const to = filePath(params.to, "to");
-  const all = await store.list("");
-  const exists = new Set(all);
-  const isDir = !exists.has(from);
-  const sidecar = `${from}${importSettingsSuffix}`;
-  const files = isDir
-    ? all.filter((p) => p.startsWith(`${from}/`))
-    : [from, ...(exists.has(sidecar) ? [sidecar] : [])];
-  if (files.length === 0) throw invalid("from", "names no file, nor a directory with files");
-  if (to === from || to.startsWith(`${from}/`)) throw invalid("to", "is where it is, or inside it");
-  const target = (file: string): Optional<string> =>
-    isDir
-      ? file.startsWith(`${from}/`)
-        ? to + file.slice(from.length)
-        : undefined
-      : file === from
-        ? to
-        : file === sidecar
-          ? `${to}${importSettingsSuffix}`
-          : undefined;
-  const moved = files.map((f) => ({ from: f, to: target(f) as string }));
-  const claim = (f: string) => store.authoredKind(f) ?? longestClaim(store.importers(), f);
-  const taken = (p: string) => exists.has(p) || all.some((q) => q.startsWith(`${p}/`));
-  if (taken(to)) throw invalid("to", "names a file or directory that exists");
-  for (const m of moved) {
-    if (taken(m.to)) throw invalid("to", `would replace "${m.to}"`);
-    const [was, now] = [claim(m.from), claim(m.to)];
-    if (was !== now) {
-      const name = (c: typeof was) => (c ? `"${c.id}"` : "nothing");
-      throw invalid("to", `would be claimed by ${name(now)}, not ${name(was)} as "${m.from}" is`);
-    }
-    const source = store.mount(m.from);
-    if (!source?.move || !source.write || store.mount(m.to) !== source) {
-      throw new IcicleError(
-        "icicle.bad_state",
-        `No Asset Source can move "${m.from}" to "${m.to}".`,
-      );
-    }
-  }
-  const hostFiles = app.host.files;
-  const rewrites = rewriteHolders(await refHolders(store, hostFiles), (t) =>
-    rewriteRefs(t, target),
-  );
-  // Every rewrite first, the files that move included, written where they are; then the moves.
-  await inSteps("move", [
-    ...rewrites.map((r) => [{ write: r.file }, writeHolder(app, r)] as const),
-    ...moved.map((m) => [{ move: m.from, to: m.to }, () => store.move(m.from, m.to)] as const),
-  ]);
-  return {
-    moved,
-    rewritten: rewrites
-      .filter((r) => !r.project)
-      .map((r) => target(r.file) ?? r.file)
-      .sort(),
-    project: rewrites.some((r) => r.project),
-    mentions: await gameMentions(hostFiles, files),
-  };
-}
-
-/** Deletes files and lists the references they leave broken, as asset.delete does. */
-async function remove(app: App, params: Params<"asset.delete">): Promise<Result<"asset.delete">> {
-  const store = storeOf(app);
-  const path = filePath(params.path);
-  const all = await store.list("");
-  const sidecar = `${path}${importSettingsSuffix}`;
-  const deleted = all.includes(path)
-    ? [path, ...(all.includes(sidecar) ? [sidecar] : [])]
-    : all.filter((p) => p.startsWith(`${path}/`));
-  if (deleted.length === 0) throw invalid("path", "names no file, nor a directory with files");
-  for (const file of deleted) {
-    if (!store.mount(file)?.remove) {
-      throw new IcicleError("icicle.bad_state", `No Asset Source can delete "${file}".`);
-    }
-  }
-  const gone = new Set(deleted);
-  const holders = (await refHolders(store, app.host.files)).filter((h) => !gone.has(h.file));
-  const result = {
-    deleted,
-    broken: scanRefs(holders, gone),
-    mentions: await gameMentions(app.host.files, deleted),
-    reloaded: [] as { ref: string; generation: number }[],
-  };
-  if (params.dryRun) return result;
-  // The store reloads the requested Assets the files fed: those of the deleted files fail.
-  const handles = await store.remove(deleted).catch(async (e: Error) => {
-    const missing = await Promise.all(
-      deleted.map((file) =>
-        exists(store, file).then(
-          (there) => !there,
-          () => false,
-        ),
-      ),
-    );
-    throw new IcicleError("icicle.bad_state", `The delete stopped part way: ${e.message}`, {
-      details: { done: deleted.filter((_, i) => missing[i]) },
-    });
-  });
-  result.reloaded = reloadsOf(store, handles);
-  return result;
-}
-
-/** The references that name no registered kind, no file, or no Asset its file makes. */
-async function brokenRefs(app: App, prefix: string): Promise<Result<"asset.broken_refs">> {
-  const store = storeOf(app);
-  const kinds = new Set(
-    app.registry.entries(AssetKindKind).flatMap((e) => (e.enabled ? [e.id] : [])),
-  );
-  const listed = new Set(await store.list(""));
-  const there = new Map<string, Promise<boolean>>();
-  const made = new Map<string, Promise<Optional<string[]>>>();
-  // A file that cannot be read is there, if broken in another way.
-  const fileThere = (file: string) => listed.has(file) || exists(store, file).catch(() => true);
-  const names = async (file: string) => {
-    const found = await store.importFile(file);
-    if (!found) return [];
-    return found.result && Object.keys(found.result.assets);
-  };
-  const broken: Result<"asset.broken_refs">["broken"] = [];
-  for (const { file, ref } of scanRefs(await refHolders(store, app.host.files, prefix))) {
-    const { kind, file: target, name } = refParts(ref) as NonNullable<ReturnType<typeof refParts>>;
-    if (!kinds.has(kind)) {
-      broken.push({ file, ref, reason: "unknown_kind" });
-      continue;
-    }
-    if (!there.has(target)) there.set(target, Promise.resolve(fileThere(target)));
-    if (!(await there.get(target))) {
-      broken.push({ file, ref, reason: "missing_file" });
-      continue;
-    }
-    if (name === "") continue;
-    if (!made.has(target)) made.set(target, names(target));
-    const assets = await made.get(target);
-    if (assets && !assets.includes(name.slice(1)))
-      broken.push({ file, ref, reason: "missing_asset" });
-  }
-  return { broken };
-}
-
-/** The Handle of a requested Asset, failing with icicle.unknown_name for a reference none has. */
-function requested(app: App, ref: string): number {
-  const store = storeOf(app);
-  const handle = param("ref", () => store.lookup(ref));
-  if (handle === undefined) {
-    throw new IcicleError("icicle.unknown_name", `No Asset "${ref}" has been requested.`, {
-      candidates: closest(ref, store.refs()),
-      hint: "Loading it, or setting an asset field to it, requests it.",
-    });
-  }
-  return handle;
-}
-
-type Reloaded = { ref: string; generation: number }[];
-
-/** The reference and generation of each Handle a change reloaded. */
-const reloadsOf = (store: AssetStore, handles: readonly number[]): Reloaded =>
-  handles.map((h) => {
-    const { ref, generation } = store.info(h);
-    return { ref, generation };
-  });
 
 const reloadedSchema = schema.array(
   schema.object({ ref: schema.string(), generation: schema.integer() }),
 );
 
-/** Writes a source file, failing with icicle.forbidden where no Asset Source may write it. */
-async function write(app: App, path: string, bytes: Uint8Array): Promise<Reloaded> {
+/** The Handle of a requested Asset, failing with icicle.unknown_name for a reference none has. */
+function requested(app: App, ref: string): AssetHandle {
   const store = storeOf(app);
-  try {
-    return reloadsOf(store, await store.write(path, bytes));
-  } catch (e) {
-    // The store's RangeError means no Asset Source may write the path.
-    if (e instanceof RangeError) throw new IcicleError("icicle.forbidden", e.message);
-    throw e;
+  const handle = param("ref", () => store.lookup(ref));
+  if (handle === undefined) {
+    throw new IcicleError("icicle.unknown_name", `No Asset "${ref}" has been requested.`, {
+      candidates: closest(
+        ref,
+        store.entries().map((e) => e.ref),
+      ),
+      hint: "Loading it, or setting an asset field to it, requests it.",
+    });
   }
-}
-
-const jsonBytes = (value: JsonValue): Uint8Array =>
-  new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
-
-/**
- * The file's bytes for `value`, given as the param `param`: the canonical text of the Asset Kind
- * authoring the path, or of the Import Settings of a file an Importer claims; else JSON.
- */
-function authored(app: App, path: string, value: JsonValue, param = "json"): Uint8Array {
-  const store = storeOf(app);
-  const kind = store.authoredKind(path);
-  const source = path.endsWith(importSettingsSuffix)
-    ? path.slice(0, -importSettingsSuffix.length)
-    : undefined;
-  const importer = source === undefined ? undefined : longestClaim(store.importers(), source);
-  if (!kind?.author && !importer) return jsonBytes(value);
-  const what = kind?.author ? `a "${kind.id}" file` : `the Import Settings of "${source}"`;
-  if (!isObject(value)) throw invalid(param, `must be an object to write ${what}`);
-  try {
-    return kind?.author
-      ? kind.author(value, app.registry)
-      : utf8.encode(tomlText(value, importer?.settings.json));
-  } catch (e) {
-    if (!(e instanceof TomlValueError)) throw e;
-    throw invalid(`${param}.${e.path}`, e.message.slice(e.path.length + 2));
-  }
-}
-
-/** An authored Asset, Import Settings or `.json` file, parsed, as asset.read gives it. */
-async function readDocument(app: App, path: string): Promise<JsonValue> {
-  const store = storeOf(app);
-  if (
-    !store.authoredKind(path)?.author &&
-    !path.endsWith(importSettingsSuffix) &&
-    !path.endsWith(".json")
-  ) {
-    throw invalid("path", "is not a document: no authored Asset, Import Settings or .json file");
-  }
-  const bytes = await store.read(path).catch((e: Error) => {
-    if (e?.name === "NotFoundError") throw invalid("path", "names no file");
-    throw e;
-  });
-  try {
-    const text = new TextDecoder().decode(bytes);
-    return path.endsWith(".json") ? JSON.parse(text) : parseDocument(text);
-  } catch (e) {
-    throw new IcicleError("icicle.bad_state", `Cannot read "${path}": ${(e as Error).message}`);
-  }
-}
-
-/** Decodes `json` as the data of an authored Asset and gives the Asset it, as asset.preview does. */
-async function preview(
-  app: App,
-  params: Params<"asset.preview">,
-): Promise<Result<"asset.preview">> {
-  const store = storeOf(app);
-  const ref = param("ref", () => store.canonical(params.ref));
-  const { kind: id, path } = parseAssetRef(ref);
-  const kind = store.authoredKind(path);
-  if (path.includes("#") || kind?.id !== id || !kind.author) {
-    throw invalid("ref", "names no authored Asset: a file its Asset Kind claims and writes");
-  }
-  const loads: number[] = [];
-  const ctx: AssetContext = {
-    path,
-    load: (r) => {
-      const handle = store.load(r);
-      loads.push(handle);
-      return handle;
-    },
-    loadInline: (k, value) => {
-      const handle = store.loadInline(decodeInlineAsset(app.registry, store.canonical, k, value));
-      loads.push(handle);
-      return handle;
-    },
-    warn: () => {},
-    registry: app.registry,
-  };
-  let data: unknown;
-  try {
-    data = await kind.decode(utf8.encode(JSON.stringify(params.json)), ctx);
-  } catch (e) {
-    const { message, issues } = e as Error & { issues?: unknown };
-    throw new IcicleError(
-      "icicle.invalid_params",
-      `Invalid params: "json" is invalid: ${message}`,
-      {
-        path: "json",
-        ...(Array.isArray(issues) && { details: { issues } }),
-      },
-    );
-  }
-  const refs = store.refs();
-  const handle = store.preview(
-    ref,
-    data,
-    loads.map((h) => refs[h - 1] as string),
-  );
-  return { handle, generation: store.info(handle).generation };
-}
-
-/** The last asset.configure of each App's Assets, which the next one waits for. */
-const configuring = new WeakMap<AssetStore, Promise<unknown>>();
-
-/** Merges the patch into a source file's Import Settings and writes them, after the configure before it. */
-function configure(
-  app: App,
-  path: string,
-  patch: JsonObject,
-): Promise<{ settings: JsonValue; reloaded: Reloaded }> {
-  const store = storeOf(app);
-  const run = async () => {
-    const found = await store.settings(path);
-    if (!found) throw invalid("path", "is a file no Importer claims");
-    const settings = mergePatch(found.settings as JsonValue, patch, "patch");
-    const sidecar = `${path}${importSettingsSuffix}`;
-    const reloaded = await write(app, sidecar, authored(app, sidecar, settings, "patch"));
-    const defaults = found.importer.defaults as JsonObject;
-    return { settings: { ...defaults, ...(settings as JsonObject) }, reloaded };
-  };
-  const done = (configuring.get(store) ?? Promise.resolve()).catch(() => {}).then(run);
-  configuring.set(store, done);
-  return done;
-}
-
-const decoder = new TextDecoder();
-
-/** Writes an imported Asset as an authored file and points references and its import at it, as asset.extract does. */
-async function extract(
-  app: App,
-  params: Params<"asset.extract">,
-): Promise<Result<"asset.extract">> {
-  const store = storeOf(app);
-  const ref = param("ref", () => store.canonical(params.ref));
-  const { kind: id, path } = parseAssetRef(ref);
-  const hash = path.indexOf("#");
-  if (hash <= 0) throw invalid("ref", "names no Asset imported from a source file");
-  const [file, name] = [path.slice(0, hash), path.slice(hash + 1)];
-  const kind = app.registry.entries(AssetKindKind).find((e) => e.enabled && e.id === id)?.value;
-  if (!kind?.author || !kind.extensions?.length) {
-    throw invalid("ref", `is of kind "${id}", which has no authored file format`);
-  }
-  const to = filePath(params.to, "to");
-  if (store.authoredKind(to) !== kind) {
-    const endings = kind.extensions.map((e) => `"${e}"`).join(" or ");
-    throw invalid("to", `must end with ${endings}, as "${id}" files do`);
-  }
-  if (await exists(store, to)) throw invalid("to", "names a file that exists");
-  const found = await store.importFile(file);
-  if (!found) throw invalid("ref", "names no Asset imported from a source file");
-  if (!found.result) throw invalid("ref", `names a file that does not import: ${found.error}`);
-  const bytes = found.result.assets[name];
-  const { importer } = found;
-  if (!bytes || (importer.kindOf?.(name) ?? importer.produces[0]) !== id) {
-    throw invalid("ref", `names no Asset "${file}" imports to`);
-  }
-  let authored: Uint8Array;
-  try {
-    authored = kind.author(parseDocument(decoder.decode(bytes)), app.registry);
-  } catch (e) {
-    const why = (e as Error).message;
-    throw new IcicleError("icicle.bad_state", `Cannot write "${ref}" as a "${id}" file: ${why}`);
-  }
-  const target = `${id}:${to}`;
-  const rewrites = rewriteHolders(await refHolders(store, app.host.files), (t) =>
-    replaceRefs(t, (r) => (`${r.kind}:${r.file}${r.name}` === ref ? target : undefined)),
-  );
-  await write(app, to, authored);
-  const patch = importer.remap?.(name, target);
-  let settings: Optional<JsonValue>;
-  const remap = async () => {
-    settings = patch && (await configure(app, file, patch)).settings;
-  };
-  await inSteps(
-    "extract",
-    [
-      ...rewrites.map((r) => [{ write: r.file }, writeHolder(app, r)] as const),
-      ...(patch ? [[{ write: `${file}${importSettingsSuffix}` }, remap] as const] : []),
-    ],
-    [{ write: to }],
-  );
-  return {
-    path: to,
-    rewritten: rewrites.map((r) => r.file).sort(),
-    ...(settings !== undefined && { settings }),
-  };
+  return handle;
 }
 
 export const assetMethods: readonly DefinedMethod[] = [
@@ -561,10 +123,7 @@ export const assetMethods: readonly DefinedMethod[] = [
     params: schema.object({ kind: schema.optional(schema.string()) }),
     result: schema.object({ refs: schema.array(schema.string()) }),
     handle({ kind }, app) {
-      const kinds = app.registry
-        .entries(AssetKindKind)
-        .filter((e) => e.enabled)
-        .map((e) => e.id);
+      const kinds = enabledOf(app.registry, AssetKindKind).map((k) => k.id);
       if (kind !== undefined && !kinds.includes(kind)) {
         throw new IcicleError("icicle.unknown_name", `No Asset Kind is registered as "${kind}".`, {
           path: "kind",
@@ -627,7 +186,7 @@ export const assetMethods: readonly DefinedMethod[] = [
       ),
     }),
     async handle(params, app) {
-      const path = filePath(params.path);
+      const path = assetFilePath(params.path);
       const store = storeOf(app);
       // shortcut: rehashes the files its import read on every call; keep the last result per file if large glTFs make it slow.
       const found = await store.importFile(path);
@@ -637,14 +196,14 @@ export const assetMethods: readonly DefinedMethod[] = [
         path: name === "" ? path : `${path}#${name}`,
         kind: kindOf(name),
       }));
-      const authored = store.authoredKind(path)?.id;
+      const authored = authoredKindOf(app.registry, path)?.id;
       if (authored !== undefined) assets.push({ path, kind: authored });
-      const requestedHere = new Map<string, number>();
+      const requestedHere = new Map<string, AssetHandle>();
       // Then the Assets requested of the file that the import did not make, as when it fails.
-      for (const [i, ref] of store.refs().entries()) {
+      for (const { handle, ref } of store.entries()) {
         const { kind, path: asset } = parseAssetRef(ref);
         if (asset.split("#", 1)[0] !== path) continue;
-        requestedHere.set(ref, i + 1);
+        requestedHere.set(ref, handle);
         if (!assets.some((a) => a.kind === kind && a.path === asset)) {
           assets.push({ path: asset, kind });
         }
@@ -683,16 +242,14 @@ export const assetMethods: readonly DefinedMethod[] = [
       ),
     }),
     handle: (_, app) => ({
-      importers: storeOf(app)
-        .importers()
-        .map((i) => ({
-          id: i.id,
-          version: i.version,
-          extensions: [...i.extensions],
-          produces: [...i.produces],
-          settings: i.settings.json,
-          defaults: i.defaults as JsonValue,
-        })),
+      importers: enabledOf(app.registry, ImporterKind).map((i) => ({
+        id: i.id,
+        version: i.version,
+        extensions: [...i.extensions],
+        produces: [...i.produces],
+        settings: i.settings.json,
+        defaults: i.defaults as JsonValue,
+      })),
     }),
   }),
   defineMethod({
@@ -706,10 +263,10 @@ export const assetMethods: readonly DefinedMethod[] = [
       ),
     }),
     handle: (_, app) => ({
-      kinds: app.registry
-        .entries(AssetKindKind)
-        .filter((e) => e.enabled)
-        .map((e) => ({ id: e.id, extensions: [...(e.value.extensions ?? [])] })),
+      kinds: enabledOf(app.registry, AssetKindKind).map((k) => ({
+        id: k.id,
+        extensions: [...(k.extensions ?? [])],
+      })),
     }),
   }),
   defineMethod({
@@ -756,7 +313,10 @@ export const assetMethods: readonly DefinedMethod[] = [
           'Invalid params: "ref" names no requested Asset.',
           {
             path: "ref",
-            candidates: closest(ref, store.refs()),
+            candidates: closest(
+              ref,
+              store.entries().map((e) => e.ref),
+            ),
           },
         );
       }
@@ -781,7 +341,7 @@ export const assetMethods: readonly DefinedMethod[] = [
     }),
     result: schema.object({ reloaded: reloadedSchema }),
     async handle(params, app) {
-      const path = filePath(params.path);
+      const path = assetFilePath(params.path);
       if ("json" in params === "base64" in params) {
         throw new IcicleError(
           "icicle.invalid_params",
@@ -790,15 +350,15 @@ export const assetMethods: readonly DefinedMethod[] = [
       }
       const bytes =
         params.base64 === undefined
-          ? authored(app, path, params.json as JsonValue)
+          ? authorAssetBytes(app.registry, path, params.json as JsonValue)
           : param("base64", () =>
               Uint8Array.from(atob(params.base64 as string), (c) => c.charCodeAt(0)),
             );
       // shortcut: a file made between this read and the write is replaced; calls of one App run in order, so only another writer can race it.
-      if (params.create && (await exists(storeOf(app), path))) {
+      if (params.create && (await assetFileExists(storeOf(app), path))) {
         throw invalid("path", "names a file that exists");
       }
-      return { reloaded: await write(app, path, bytes) };
+      return { reloaded: await writeAssetFile(app, path, bytes) };
     },
   }),
   defineMethod({
@@ -808,7 +368,30 @@ export const assetMethods: readonly DefinedMethod[] = [
     effect: "write",
     params: schema.object({ ref: schema.string(), json }),
     result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
-    handle: (params, app) => preview(app, params),
+    async handle(params, app) {
+      const store = storeOf(app);
+      const ref = param("ref", () => store.canonical(params.ref));
+      const { kind: id, path } = parseAssetRef(ref);
+      const kind = authoredKindOf(app.registry, path);
+      if (path.includes("#") || kind?.id !== id || !kind.author) {
+        throw invalid("ref", "names no authored Asset: a file its Asset Kind claims and writes");
+      }
+      let handle: AssetHandle;
+      try {
+        handle = await store.previewJson(ref, params.json);
+      } catch (e) {
+        const { message, issues } = e as Error & { issues?: unknown };
+        throw new IcicleError(
+          "icicle.invalid_params",
+          `Invalid params: "json" is invalid: ${message}`,
+          {
+            path: "json",
+            ...(Array.isArray(issues) && { details: { issues } }),
+          },
+        );
+      }
+      return { handle, generation: store.info(handle).generation };
+    },
   }),
   defineMethod({
     id: "asset.read",
@@ -817,7 +400,7 @@ export const assetMethods: readonly DefinedMethod[] = [
     effect: "read",
     params: schema.object({ path: schema.string() }),
     result: schema.object({ json }),
-    handle: async (params, app) => ({ json: await readDocument(app, filePath(params.path)) }),
+    handle: async ({ path }, app) => ({ json: await readAssetDocument(app, path) }),
   }),
   defineMethod({
     id: "asset.configure",
@@ -831,7 +414,7 @@ export const assetMethods: readonly DefinedMethod[] = [
       ),
     }),
     result: schema.object({ settings: json, reloaded: reloadedSchema }),
-    handle: (params, app) => configure(app, filePath(params.path), params.patch),
+    handle: ({ path, patch }, app) => configureAsset(app, path, patch),
   }),
   defineMethod({
     id: "asset.move",
@@ -845,7 +428,7 @@ export const assetMethods: readonly DefinedMethod[] = [
       project: schema.boolean(),
       mentions: schema.array(schema.object({ file: schema.string(), line: schema.integer() })),
     }),
-    handle: (params, app) => move(app, params),
+    handle: ({ from, to }, app) => moveAsset(app, from, to),
   }),
   defineMethod({
     id: "asset.extract",
@@ -858,7 +441,7 @@ export const assetMethods: readonly DefinedMethod[] = [
       rewritten: schema.array(schema.string()),
       settings: schema.optional(json),
     }),
-    handle: (params, app) => extract(app, params),
+    handle: ({ ref, to }, app) => extractAsset(app, ref, to),
   }),
   defineMethod({
     id: "asset.delete",
@@ -872,7 +455,7 @@ export const assetMethods: readonly DefinedMethod[] = [
       mentions: schema.array(schema.object({ file: schema.string(), line: schema.integer() })),
       reloaded: reloadedSchema,
     }),
-    handle: (params, app) => remove(app, params),
+    handle: ({ path, dryRun }, app) => deleteAsset(app, path, { dryRun }),
   }),
   defineMethod({
     id: "asset.broken_refs",
@@ -889,6 +472,6 @@ export const assetMethods: readonly DefinedMethod[] = [
         }),
       ),
     }),
-    handle: ({ prefix = "" }, app) => brokenRefs(app, prefix),
+    handle: async ({ prefix = "" }, app) => ({ broken: await brokenAssetRefs(app, prefix) }),
   }),
 ] as never;

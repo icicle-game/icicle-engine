@@ -1,4 +1,4 @@
-import { type Entity, IcicleError, type Nullable, type Optional } from "@icicle-engine/core";
+import type { Entity, Nullable, Optional } from "@icicle-engine/core";
 import type {
   PhysicsQueries,
   Pose,
@@ -118,12 +118,18 @@ const pose3d = (p: Pose2D): Pose => ({
   rotation: aboutZ(p.angle),
 });
 
+/** Narrow-phase Physics Queries together with the cleanup for their Jolt scratch objects. */
+export interface JoltQueries {
+  readonly queries: Omit<PhysicsQueries, "body" | "stats">;
+  dispose(): void;
+}
+
 /**
  * Physics Queries over Jolt's narrow phase. Every query gathers all hits, then filters and sorts
  * them, since Jolt finds them in no fixed order. 2D queries run in the plane z = 0, where every 2D
  * body lies.
  */
-export function joltQueries(world: QueryWorld): PhysicsQueries {
+export function joltQueries(world: QueryWorld): JoltQueries {
   const { jolt: J, physicsSystem } = world;
   const npq = physicsSystem.GetNarrowPhaseQuery();
   const locks = physicsSystem.GetBodyLockInterfaceNoLock();
@@ -160,8 +166,7 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
     use: (s: Jolt.Shape, m: Jolt.RMat44) => T,
   ): T => {
     if (!s)
-      throw new IcicleError(
-        "icicle.invalid_params",
+      throw new RangeError(
         "A polygon query shape needs at least three corners that are not on one line.",
       );
     const m = new J.RMat44();
@@ -291,26 +296,37 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
     }
   };
 
+  let disposed = false;
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    for (const o of [...all, r, q, v, zero, one]) J.destroy(o);
+  };
+
   return {
-    raycast: (origin, dir, maxDistance, filter) =>
-      raycastAll(origin, dir, maxDistance, filter, false)[0] ?? null,
-    raycastAll: (origin, dir, maxDistance, filter) =>
-      raycastAll(origin, dir, maxDistance, filter, false),
-    shapeCast: (shape, pose, dir, maxDistance, filter) =>
-      shapeCast(shapeOf(J, shape, v), pose, dir, maxDistance, filter, false),
-    overlap: (shape, pose, filter) => overlap(shapeOf(J, shape, v), pose, filter, false),
-    pointQuery: (point, filter) => pointQuery(point, filter, false),
-    raycast2d: (origin, dir, maxDistance, filter) => {
-      const hit = raycastAll(origin, dir, maxDistance, filter, true)[0];
-      return hit ? flat(hit) : null;
+    queries: {
+      raycast: (origin, dir, maxDistance, filter) =>
+        raycastAll(origin, dir, maxDistance, filter, false)[0] ?? null,
+      raycastAll: (origin, dir, maxDistance, filter) =>
+        raycastAll(origin, dir, maxDistance, filter, false),
+      shapeCast: (shape, pose, dir, maxDistance, filter) =>
+        shapeCast(shapeOf(J, shape, v), pose, dir, maxDistance, filter, false),
+      overlap: (shape, pose, filter) => overlap(shapeOf(J, shape, v), pose, filter, false),
+      pointQuery: (point, filter) => pointQuery(point, filter, false),
+      raycast2d: (origin, dir, maxDistance, filter) => {
+        const hit = raycastAll(origin, dir, maxDistance, filter, true)[0];
+        return hit ? flat(hit) : null;
+      },
+      raycastAll2d: (origin, dir, maxDistance, filter) =>
+        raycastAll(origin, dir, maxDistance, filter, true).map(flat),
+      shapeCast2d: (shape, pose, dir, maxDistance, filter) => {
+        const hit = shapeCast(shape2dOf(J, shape, v), pose3d(pose), dir, maxDistance, filter, true);
+        return hit ? flat(hit) : null;
+      },
+      overlap2d: (shape, pose, filter) =>
+        overlap(shape2dOf(J, shape, v), pose3d(pose), filter, true),
+      pointQuery2d: (point, filter) => pointQuery(point, filter, true),
     },
-    raycastAll2d: (origin, dir, maxDistance, filter) =>
-      raycastAll(origin, dir, maxDistance, filter, true).map(flat),
-    shapeCast2d: (shape, pose, dir, maxDistance, filter) => {
-      const hit = shapeCast(shape2dOf(J, shape, v), pose3d(pose), dir, maxDistance, filter, true);
-      return hit ? flat(hit) : null;
-    },
-    overlap2d: (shape, pose, filter) => overlap(shape2dOf(J, shape, v), pose3d(pose), filter, true),
-    pointQuery2d: (point, filter) => pointQuery(point, filter, true),
+    dispose,
   };
 }

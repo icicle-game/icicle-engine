@@ -23,10 +23,9 @@ import {
 } from "./protocol-client.ts";
 import { closest, type Kind, type Verb } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
-import { sceneMethods } from "./scene.ts";
 import { schema } from "./schema.ts";
 import { pollSubscriptions, subscribe, unsubscribe } from "./subscription.ts";
-import { worldMethods } from "./world-methods.ts";
+import { sceneMethods, worldMethods } from "./world-methods.ts";
 
 export {
   type Connection,

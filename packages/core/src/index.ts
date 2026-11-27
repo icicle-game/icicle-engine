@@ -22,6 +22,7 @@ export { type App, type AppMode, type AppOptions, createApp, type RegistryReport
 export {
   type AssetChange,
   type AssetContext,
+  type AssetEntry,
   AssetEvent,
   type AssetHandle,
   type AssetInfo,
@@ -48,13 +49,33 @@ export {
   parseAssetRef,
 } from "./asset.ts";
 export {
+  type AuthorAssetOptions,
+  authorAssetBytes,
+  type BrokenAssetReason,
+  type BrokenAssetRef,
+  brokenAssetRefs,
+  type ConfigureAssetResult,
+  configureAsset,
+  type DeleteAssetOptions,
+  type DeleteAssetResult,
+  deleteAsset,
+  type ExtractAssetResult,
+  extractAsset,
+  type GameMention,
+  gameCodeMentions,
+  type MoveAssetResult,
+  moveAsset,
+  type ReloadedAsset,
+  readAssetDocument,
+  rewriteStrings,
+} from "./asset-authoring.ts";
+export {
   type AssetReferrer,
   assetReferences,
   assetReferrers,
   cascadeRelease,
   unreferencedAssets,
 } from "./asset-referrers.ts";
-export { rewriteStrings } from "./asset-refs.ts";
 export { changeFeed } from "./change-feed.ts";
 export type { Commands } from "./commands.ts";
 export {
@@ -237,6 +258,7 @@ export {
   type PosePreviewState,
   type ProjectManifest,
   type RpcNotify,
+  type SceneInstanceState,
   type ScheduleProfile,
   type Send,
   type StepProfile,
@@ -256,6 +278,7 @@ export {
   type Query,
   type QuerySpec,
   query,
+  type RowLocation,
   read,
   type Term,
   type TermAccess,
@@ -301,6 +324,7 @@ export {
   type ResourceValue,
 } from "./resource.ts";
 export {
+  createScriptRunner,
   type Difference,
   type RunScript,
   type RunScriptOptions,
@@ -308,19 +332,17 @@ export {
   readRunScript,
   runScript,
   runScriptText,
+  type ScriptRunner,
+  type ScriptRunnerHooks,
   type StepOutcome,
 } from "./run-script.ts";
 export {
   loadScene,
   type Scene,
   type SceneEntity,
-  SceneError,
-  SceneId,
   saveScene,
   sceneSchema,
   sceneText,
-  sceneValueSchema,
-  shortestF32,
   type WorldHash,
   worldDetail,
   worldHash,
@@ -396,6 +418,7 @@ export {
   transform2d,
   transformUnder,
 } from "./transform.ts";
+export { SceneError, SceneId, sceneValueSchema, shortestF32 } from "./value-codec.ts";
 export {
   ExpressionPreview,
   Expressions,

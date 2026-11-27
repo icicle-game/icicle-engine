@@ -3,9 +3,10 @@ import { cleanup, render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, test } from "vitest";
 import { commands } from "vitest/browser";
-import { gameView } from "../game-view.ts";
-import { viewportCells } from "../viewport-cells.ts";
+import { defaultGameSettings } from "../game-view.ts";
+import { defaultSnap } from "../snap.ts";
 import { ViewportOverlay } from "../viewport-chrome.tsx";
+import { createViewportHost } from "../viewport-host.ts";
 import { color, lightColor, themeCss } from "./tokens.ts";
 
 declare module "vitest/browser" {
@@ -25,13 +26,27 @@ const rgb = (hex: string) =>
   `rgb(${[1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
 
 function setUp() {
-  const cells = viewportCells(document, gameView(document));
+  const viewports = createViewportHost(document, {
+    apps: {
+      apps: () => [],
+      shown: () => "edit",
+      session: () => undefined,
+      edit: () => undefined,
+      addWindow: async () => {},
+    },
+    settings: { snap: () => false, steps: () => defaultSnap, grid: () => true },
+    gameSettings: () => defaultGameSettings,
+    panelShown: () => true,
+    openError: () => undefined,
+    mac: false,
+    report: () => {},
+  });
   let panel!: HTMLDivElement;
   const { container } = render(() => (
     <>
       <style>{themeCss()}</style>
       <div ref={panel} style={{ background: "var(--bg-panel)" }} />
-      {cells.element}
+      {viewports.viewportElement}
       <ViewportOverlay
         state={{ kind: "play", status: "running" }}
         error={undefined}
@@ -43,7 +58,7 @@ function setUp() {
   flush();
   const onScene = [
     ...container.querySelectorAll<HTMLElement>(".icicle-mode-badge, .icicle-viewport-stats"),
-    cells.element.querySelector(".cell-label") as HTMLElement,
+    viewports.viewportElement.querySelector(".cell-label") as HTMLElement,
   ];
   expect(onScene).toHaveLength(3);
   for (const e of onScene) expect(e.hasAttribute("data-on-scene")).toBe(true);

@@ -10,12 +10,16 @@ afterEach(cleanup);
 /** A Session of the Scene file `path` with an undo conflict, enough for the prompts. */
 function session(path: string, conflict: string) {
   const open = vi.fn(async () => {});
+  const replaceScene = vi.fn(async (load: () => Promise<void>) => {
+    await load();
+  });
   const s = {
     scene: { path: () => path, open, create: vi.fn(async () => {}) },
     undo: { conflict: () => ({ error: conflict }), clear: vi.fn(), resolve: vi.fn() },
+    replaceScene,
     report: vi.fn(),
   } as unknown as Session;
-  return { s, open };
+  return { s, open, replaceScene };
 }
 
 test("during Play the recovery prompt reverts the Edit App's World, and the undo conflict is the Play App's", async () => {
