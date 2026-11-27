@@ -71,6 +71,8 @@ export class MaterialTable {
   readonly #images = new Map<number, readonly number[]>();
   readonly #free: number[] = [];
   readonly #bucketNumbers = new Map<string, number>();
+  readonly #drawBuckets: string[] = [];
+  #bucketsVersion = 0;
   #dirty = true;
   #buffer: Optional<GPUBuffer>;
 
@@ -92,7 +94,12 @@ export class MaterialTable {
 
   /** Text keys of the Draw Buckets; a header refers to one by its index here. */
   get drawBuckets(): readonly string[] {
-    return [...this.#bucketNumbers.keys()];
+    return this.#drawBuckets;
+  }
+
+  /** Monotonic version incremented whenever a slot's Draw Buckets may have changed. */
+  get bucketsVersion(): number {
+    return this.#bucketsVersion;
   }
 
   /** The Draw Bucket number of the Material in `slot` in the pass at index `pass` of `passes`; nothing when it takes no part there or the slot is empty. */
@@ -136,6 +143,7 @@ export class MaterialTable {
     );
     if (images.length > 0) this.#images.set(slot, images);
     else this.#images.delete(slot);
+    this.#bucketsVersion++;
     this.#dirty = true;
   }
 
@@ -143,6 +151,7 @@ export class MaterialTable {
     this.#slots[slot] = undefined;
     this.#images.delete(slot);
     this.#free.push(slot);
+    this.#bucketsVersion++;
     this.#dirty = true;
   }
 
@@ -166,6 +175,7 @@ export class MaterialTable {
       if (number === undefined) {
         number = this.#bucketNumbers.size;
         this.#bucketNumbers.set(key, number);
+        this.#drawBuckets.push(key);
       }
       return number;
     });

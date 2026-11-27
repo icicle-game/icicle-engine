@@ -66,8 +66,40 @@ export class InstancePool {
   // shortcut: freed ranges are never merged, so many multi-Section frees fragment; merge when that shows.
   readonly #free: Slots[] = [];
   #words = { u32: new Uint32Array(0), f32: new Float32Array(0) };
-  readonly #dirty = new Set<number>();
+  #dirtyBits = new Uint32Array(0);
+  #dirtyMinWord = 0x7fffffff;
+  #dirtyMaxWord = -1;
+  readonly #clustersByMaterial = new Map<number, number>();
+  #clustersVersion = 0;
   #buffer: Optional<GPUBuffer>;
+
+  #markDirty(slot: number): void {
+    const word = slot >>> 5;
+    if (word >= this.#dirtyBits.length) {
+      const next = new Uint32Array(Math.max((word + 1) * 2, 16));
+      next.set(this.#dirtyBits);
+      this.#dirtyBits = next;
+    }
+    this.#dirtyBits[word] = (this.#dirtyBits[word] as number) | (1 << (slot & 31));
+    if (word < this.#dirtyMinWord) this.#dirtyMinWord = word;
+    if (word > this.#dirtyMaxWord) this.#dirtyMaxWord = word;
+  }
+
+  #clearDirty(): void {
+    if (this.#dirtyMaxWord >= this.#dirtyMinWord) {
+      this.#dirtyBits.fill(0, this.#dirtyMinWord, this.#dirtyMaxWord + 1);
+      this.#dirtyMinWord = 0x7fffffff;
+      this.#dirtyMaxWord = -1;
+    }
+  }
+
+  #adjustClusters(material: number, delta: number): void {
+    if (delta === 0) return;
+    const next = (this.#clustersByMaterial.get(material) ?? 0) + delta;
+    if (next > 0) this.#clustersByMaterial.set(material, next);
+    else this.#clustersByMaterial.delete(material);
+    this.#clustersVersion++;
+  }
 
   /** Slots handed out so far, freed ones included; a shader walks this many. */
   get length(): number {
@@ -79,16 +111,19 @@ export class InstancePool {
     return this.#slots.size;
   }
 
+  /** Monotonic version incremented whenever any Material's Cluster total changes. */
+  get clustersVersion(): number {
+    return this.#clustersVersion;
+  }
+
   /** Clusters of every record together, by Material Table slot. */
   clustersByMaterial(): Map<number, number> {
-    const sums = new Map<number, number>();
-    const { u32 } = this.#words;
-    for (let s = 0; s < this.length; s++) {
-      const clusters = u32[s * recordWords + 17] ?? 0;
-      const material = u32[s * recordWords + 18] ?? 0;
-      if (clusters > 0) sums.set(material, (sums.get(material) ?? 0) + clusters);
-    }
-    return sums;
+    return new Map(this.#clustersByMaterial);
+  }
+
+  /** Visits each Material Table slot with non-zero Clusters without copying the map. */
+  forEachMaterialClusters(visit: (material: number, clusters: number) => void): void {
+    for (const [material, clusters] of this.#clustersByMaterial) visit(material, clusters);
   }
 
   /**
@@ -147,9 +182,15 @@ export class InstancePool {
     this.#entities.fill(undefined, slots.first, slots.first + slots.count);
     this.#free.push(slots);
     // A zeroed record has no Clusters, so nothing draws from a freed slot.
+    const { u32 } = this.#words;
     for (let s = slots.first; s < slots.first + slots.count; s++) {
-      this.#words.u32.fill(0, s * recordWords, (s + 1) * recordWords);
-      this.#dirty.add(s);
+      const at = s * recordWords;
+      if (at + recordWords <= u32.length) {
+        const oldClusters = u32[at + 17] as number;
+        if (oldClusters > 0) this.#adjustClusters(u32[at + 18] as number, -oldClusters);
+        u32.fill(0, at, at + recordWords);
+      }
+      this.#markDirty(s);
     }
   }
 
@@ -171,6 +212,12 @@ export class InstancePool {
     }
     const { u32, f32 } = this.#words;
     const at = slot * recordWords;
+    const oldClusters = u32[at + 17] as number;
+    const oldMaterial = u32[at + 18] as number;
+    if (oldClusters !== record.clusterCount || oldMaterial !== record.material) {
+      if (oldClusters > 0) this.#adjustClusters(oldMaterial, -oldClusters);
+      if (record.clusterCount > 0) this.#adjustClusters(record.material, record.clusterCount);
+    }
     f32.set(record.world, at);
     f32.set(record.bounds, at + 12);
     u32[at + 16] = record.firstCluster;
@@ -180,7 +227,41 @@ export class InstancePool {
     u32[at + 20] = record.deformVertexBase;
     u32[at + 21] = record.staticVertexBase;
     u32[at + 22] = record.instanceData;
-    this.#dirty.add(slot);
+    this.#markDirty(slot);
+  }
+
+  /** Updates only the 3x4 world matrix across `count` contiguous slots starting at `first`. */
+  writeWorld(first: number, count: number, world: ArrayLike<number>, offset = 0): void {
+    const { f32 } = this.#words;
+    const m0 = world[offset] as number;
+    const m1 = world[offset + 1] as number;
+    const m2 = world[offset + 2] as number;
+    const m3 = world[offset + 3] as number;
+    const m4 = world[offset + 4] as number;
+    const m5 = world[offset + 5] as number;
+    const m6 = world[offset + 6] as number;
+    const m7 = world[offset + 7] as number;
+    const m8 = world[offset + 8] as number;
+    const m9 = world[offset + 9] as number;
+    const m10 = world[offset + 10] as number;
+    const m11 = world[offset + 11] as number;
+    for (let i = 0; i < count; i++) {
+      const slot = first + i;
+      const at = slot * recordWords;
+      f32[at] = m0;
+      f32[at + 1] = m1;
+      f32[at + 2] = m2;
+      f32[at + 3] = m3;
+      f32[at + 4] = m4;
+      f32[at + 5] = m5;
+      f32[at + 6] = m6;
+      f32[at + 7] = m7;
+      f32[at + 8] = m8;
+      f32[at + 9] = m9;
+      f32[at + 10] = m10;
+      f32[at + 11] = m11;
+      this.#markDirty(slot);
+    }
   }
 
   /**
@@ -199,17 +280,63 @@ export class InstancePool {
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       });
       session.device.queue.writeBuffer(this.#buffer, 0, u32);
-      this.#dirty.clear();
+      this.#clearDirty();
+      return this.#buffer;
     }
-    const dirty = [...this.#dirty].sort((a, b) => a - b);
-    for (let i = 0; i < dirty.length; ) {
-      const first = dirty[i] as number;
-      let end = first + 1;
-      while (dirty[++i] === end) end++;
-      const run = u32.subarray(first * recordWords, end * recordWords);
-      session.device.queue.writeBuffer(this.#buffer, first * recordWords * 4, run);
+    if (this.#dirtyMaxWord < this.#dirtyMinWord) return this.#buffer;
+
+    const bits = this.#dirtyBits;
+    const minW = this.#dirtyMinWord;
+    const maxW = this.#dirtyMaxWord;
+    const maxSlot = u32.length / recordWords;
+    let runStart = -1;
+    for (let w = minW; w <= maxW; w++) {
+      let mask = bits[w] as number;
+      if (mask === 0) {
+        if (runStart >= 0) {
+          const runEnd = w << 5;
+          session.device.queue.writeBuffer(
+            this.#buffer,
+            runStart * recordWords * 4,
+            u32.subarray(runStart * recordWords, runEnd * recordWords),
+          );
+          runStart = -1;
+        }
+        continue;
+      }
+      bits[w] = 0;
+      if (mask === 0xffffffff) {
+        if (runStart < 0) runStart = w << 5;
+        continue;
+      }
+      const base = w << 5;
+      for (let b = 0; b < 32; b++) {
+        if ((mask & 1) !== 0) {
+          if (runStart < 0) runStart = base + b;
+        } else if (runStart >= 0) {
+          const runEnd = base + b;
+          session.device.queue.writeBuffer(
+            this.#buffer,
+            runStart * recordWords * 4,
+            u32.subarray(runStart * recordWords, runEnd * recordWords),
+          );
+          runStart = -1;
+        }
+        mask >>>= 1;
+      }
     }
-    this.#dirty.clear();
+    if (runStart >= 0) {
+      const runEnd = Math.min((maxW + 1) << 5, maxSlot);
+      if (runEnd > runStart) {
+        session.device.queue.writeBuffer(
+          this.#buffer,
+          runStart * recordWords * 4,
+          u32.subarray(runStart * recordWords, runEnd * recordWords),
+        );
+      }
+    }
+    this.#dirtyMinWord = 0x7fffffff;
+    this.#dirtyMaxWord = -1;
     return this.#buffer;
   }
 }

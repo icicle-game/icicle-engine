@@ -311,3 +311,72 @@ test("a Mesh whose vertex streams disagree on the vertex count is rejected", asy
   );
   session.device.destroy();
 });
+
+test("reserve and batch coalesce writes across many Meshes into one writeBuffer per stream, including mid-batch grow", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  let writeCalls = 0;
+  const origWrite = session.device.queue.writeBuffer.bind(session.device.queue);
+  session.device.queue.writeBuffer = ((...args: Parameters<typeof origWrite>) => {
+    writeCalls++;
+    return origWrite(...args);
+  }) as typeof origWrite;
+
+  // Reserve enough room up front so 100 meshes fit with a single grow (if needed) and coalesced uploads.
+  const count = 40;
+  pool.reserve({
+    vertices: count * 4,
+    staticVertices: count * 4,
+    clusters: count,
+    slots: count * 4,
+    triangleWords: count * 2,
+  });
+  writeCalls = 0;
+
+  const added = pool.batch(() => {
+    const out = [];
+    for (let i = 0; i < count; i++) out.push(pool.add(quad));
+    return out;
+  });
+
+  // 8 active streams (positions, normals, outlineNormals, attributes, clusters, clusterBounds, clusterVertices, triangles);
+  // uv1 is skipped on fresh virgin tail memory and deform is absent.
+  expect(writeCalls).toBeLessThanOrEqual(9);
+  expect(added).toHaveLength(count);
+  const firstAdded = added[0];
+  const lastAdded = added[count - 1];
+  expect(firstAdded && lastAdded).toBeTruthy();
+  expect(
+    await firstTriangles(session, pool, [
+      [firstAdded?.sections[0]?.firstCluster ?? -1, firstAdded?.vertexBase ?? -1],
+      [lastAdded?.sections[0]?.firstCluster ?? -1, lastAdded?.vertexBase ?? -1],
+    ]),
+  ).toEqual([
+    ...draw([1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2]),
+    ...draw([1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2]),
+  ]);
+
+  // Mid-batch grow flushes prior pending writes before copying to the bigger buffer.
+  const bigVerts = Array.from({ length: 5000 }, (_, i) => 100 + i);
+  const bigMesh = mesh(bigVerts, {
+    bounds: new Float32Array(6),
+    sections: [{ firstCluster: 0, clusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 3, 1]),
+    clusterBounds: new Float32Array(8),
+    clusterVertices: new Uint32Array([0, 2500, 4999]),
+    clusterTriangles: new Uint8Array([0, 1, 2]),
+  });
+  const [preGrow, postGrow] = pool.batch(() => [pool.add(twoSections), pool.add(bigMesh)]);
+  expect(
+    await firstTriangles(session, pool, [
+      [preGrow.sections[0]?.firstCluster ?? -1, preGrow.vertexBase],
+      [postGrow.sections[0]?.firstCluster ?? -1, postGrow.vertexBase],
+    ]),
+  ).toEqual([
+    ...draw([11, 12, 13, 14, 15, 16, 17, 18], [10, 11, 12]),
+    ...draw(Array(8).fill(0), [100, 2600, 5099]),
+  ]);
+
+  session.device.queue.writeBuffer = origWrite;
+  session.device.destroy();
+});

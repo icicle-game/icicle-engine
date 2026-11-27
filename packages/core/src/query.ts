@@ -106,6 +106,10 @@ export interface Query<T extends readonly Term[] = readonly Term[]> {
   chunks(): Iterable<Chunk>;
   /** One Entity's values, valid until the World's structure changes; undefined if the Query does not match it. */
   get(e: Entity): Optional<TermValues<T>>;
+  /** Whether the Query matches `e`, including its `changed` filter and Slice limit. */
+  has(e: Entity): boolean;
+  /** Whether at least one live row matches the Query and its `changed` filter. */
+  any(): boolean;
 }
 
 /** Change ticks older than this, relative to the World tick, count as this old so wrapped comparisons stay right. */
@@ -176,6 +180,10 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   slices(partitions?: number): Slice[];
   /** Limits `forEach`, `chunks` and `get` to one slice; undefined lifts the limit. */
   only: Optional<Slice>;
+  /** Visits each matched Chunk slice directly without allocating generators or subarray views. */
+  forEachSlice(fn: (chunk: ChunkData, from: number, to: number) => void): void;
+  /** Locates `e` into `out` and stamps `write` ticks without allocating Cursors or arrays. */
+  locateRow(e: Entity, out: { chunk: Optional<ChunkData>; row: number }): boolean;
 }
 
 export function bindQuery<T extends readonly Term[]>(
@@ -221,12 +229,17 @@ export function bindQuery<T extends readonly Term[]>(
       lastRun = (tick - MAX_TICK_AGE) >>> 0;
     }
   };
-  /** Whether the Chunk passes `changed`; if so, marks its written columns as changed now. */
-  const reach = (chunk: ChunkData, match: Match): boolean => {
+  /** Whether the Chunk passes `changed`, without stamping `writes`. */
+  const passesChanged = (chunk: ChunkData, match: Match): boolean => {
     for (const slot of match.changed) {
       if (lastRun !== undefined && (((chunk.ticks[slot] as number) - lastRun) | 0) <= 0)
         return false;
     }
+    return true;
+  };
+  /** Whether the Chunk passes `changed`; if so, marks its written columns as changed now. */
+  const reach = (chunk: ChunkData, match: Match): boolean => {
+    if (!passesChanged(chunk, match)) return false;
     for (const slot of match.writes) chunk.ticks[slot] = tick as number;
     return true;
   };
@@ -338,6 +351,54 @@ export function bindQuery<T extends readonly Term[]>(
       const match = archetypes().get(archetype);
       if (!match || !reach(chunk, match)) return undefined;
       return values([], chunk, match, row, true) as TermValues<T>;
+    },
+    has(e) {
+      if (!world.alive(e)) return false;
+      begin();
+      const [archetype, chunk, row] = world.locate(e);
+      if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return false;
+      const match = archetypes().get(archetype);
+      return match !== undefined && reach(chunk, match);
+    },
+    any() {
+      begin();
+      if (q.only) {
+        const [archetype, chunk, from, to] = q.only;
+        if (to <= from) return false;
+        const match = archetypes().get(archetype);
+        return match !== undefined && passesChanged(chunk, match);
+      }
+      for (const [archetype, match] of archetypes()) {
+        for (const chunk of archetype.chunks) {
+          if (chunk.length > 0 && passesChanged(chunk, match)) return true;
+        }
+      }
+      return false;
+    },
+    forEachSlice(fn) {
+      begin();
+      if (q.only) {
+        const [archetype, chunk, from, to] = q.only;
+        const match = archetypes().get(archetype);
+        if (match && reach(chunk, match)) fn(chunk, from, to);
+        return;
+      }
+      for (const [archetype, match] of archetypes()) {
+        for (const chunk of archetype.chunks) {
+          if (reach(chunk, match)) fn(chunk, 0, chunk.length);
+        }
+      }
+    },
+    locateRow(e, out) {
+      if (!world.alive(e)) return false;
+      begin();
+      const [archetype, chunk, row] = world.locate(e);
+      if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return false;
+      const match = archetypes().get(archetype);
+      if (!match || !reach(chunk, match)) return false;
+      out.chunk = chunk;
+      out.row = row;
+      return true;
     },
   };
   return q;

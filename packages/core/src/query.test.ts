@@ -44,6 +44,30 @@ test("forEach visits each Entity that has every read and write Component, and wr
   expect(world.get(b, Position)).toEqual({ p: [5, 0, 1] });
 });
 
+test("has and any check Query membership and non-emptiness with changed filters", () => {
+  const world = createWorld(registryOf(Position, Velocity));
+  const moved = world.query(query([], { changed: [Position] }));
+  expect(moved.any()).toBe(false);
+
+  world.tick = 1;
+  const a = world.spawn([Position]);
+  const b = world.spawn([Velocity]);
+  expect(moved.any()).toBe(true);
+  expect(moved.has(a)).toBe(true);
+  expect(moved.has(b)).toBe(false);
+
+  world.tick = 2;
+  expect(moved.any()).toBe(false);
+  expect(moved.has(a)).toBe(false);
+
+  world.tick = 3;
+  world.insert(a, Position, { p: [1, 0, 0] });
+  expect(moved.any()).toBe(true);
+  expect(moved.has(a)).toBe(true);
+  world.despawn(a);
+  expect(moved.has(a)).toBe(false);
+});
+
 const Player = defineTag("game.Player");
 const Frozen = defineTag("game.Frozen");
 

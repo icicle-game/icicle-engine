@@ -88,6 +88,10 @@ export interface World {
   alive(e: Entity): boolean;
   /** Its children in sibling order; none for an Entity that is not alive. */
   children(e: Entity): readonly Entity[];
+  /** Whether a live Entity has at least one child. */
+  hasChildren(e: Entity): boolean;
+  /** Calls `fn` for each child of `e` in sibling order, doing nothing if it is not alive. */
+  forEachChild(e: Entity, fn: (child: Entity) => void): void;
   /** The Entities without a parent, in root order. App Thread only. */
   roots(): readonly Entity[];
   /**
@@ -576,15 +580,23 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     for (const { c } of infos) if (c.track) messages.write(kind(c), { entity: e });
   };
 
-  const children = (parent: Entity): Entity[] => {
-    if (!alive(parent)) return [];
-    const found: Entity[] = [];
+  const hasChildren = (parent: Entity): boolean => {
+    if (!alive(parent)) return false;
+    const [words, at] = loc(parent % INDEX);
+    return (words[at + FIRST] as number) !== 0;
+  };
+  const forEachChild = (parent: Entity, fn: (child: Entity) => void): void => {
+    if (!alive(parent)) return;
     const [words, at] = loc(parent % INDEX);
     for (let link = words[at + FIRST] as number; link !== 0; ) {
       const [child, c] = loc(link - 1);
-      found.push(link - 1 + (child[c] as number) * INDEX);
+      fn(link - 1 + (child[c] as number) * INDEX);
       link = child[c + NEXT] as number;
     }
+  };
+  const children = (parent: Entity): Entity[] => {
+    const found: Entity[] = [];
+    forEachChild(parent, (child) => void found.push(child));
     return found;
   };
   /** Sets one link word of the Entity index whose link is `link`. */
@@ -798,6 +810,8 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     },
     alive,
     children,
+    hasChildren,
+    forEachChild,
     locate,
     get: (e: Entity, c: AnyComponent) => read(locate(e), c),
     // shortcut: the whole structure is listed each time; send changes only if dispatch cost shows.

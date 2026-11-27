@@ -722,6 +722,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   let bases: Optional<GPUBuffer>;
   // This frame's Draw Buckets by indirect draw slot, those on one pipeline next to each other.
   let drawOrder: number[] = [];
+  let cachedBucketCount = -1;
+  let cachedCapacities: number[] = [];
+  let cachedInstancesVersion = -1;
+  let cachedMaterialsVersion = -1;
+  let cachedBasesTotal = 0;
+  let basesDirty = true;
 
   /** The View's matrices and the sun's shadow cascade fit to it. */
   function viewMatrices(view: CameraView) {
@@ -764,14 +770,25 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   }
 
   /** Each Draw Bucket's capacity: the Clusters of the instances whose Material falls into it. */
-  function capacities(): number[] {
-    const room = materials.drawBuckets.map(() => 0);
-    for (const [slot, clusters] of instances.clustersByMaterial()) {
-      materialPasses.forEach((_, pass) => {
+  function capacities(): readonly number[] {
+    const iv = instances.clustersVersion;
+    const mv = materials.bucketsVersion;
+    if (iv === cachedInstancesVersion && mv === cachedMaterialsVersion) {
+      return cachedCapacities;
+    }
+    const bucketCount = materials.drawBuckets.length;
+    const passCount = materialPasses.length;
+    const room = new Array<number>(bucketCount).fill(0);
+    instances.forEachMaterialClusters((slot, clusters) => {
+      for (let pass = 0; pass < passCount; pass++) {
         const b = materials.drawBucketOf(slot, pass);
         if (b !== undefined) room[b] = (room[b] ?? 0) + clusters;
-      });
-    }
+      }
+    });
+    cachedCapacities = room;
+    cachedInstancesVersion = iv;
+    cachedMaterialsVersion = mv;
+    basesDirty = true;
     return room;
   }
 
@@ -781,6 +798,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
    * Clusters of all Draw Buckets together.
    */
   function writeBases(room: readonly number[]): [GPUBuffer, number] {
+    if (bases && !basesDirty) return [bases, cachedBasesTotal];
     const size = offsetAlignment * Math.max(1, room.length);
     if (!bases || bases.size < size) {
       bases?.destroy();
@@ -800,6 +818,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       words[(offsetAlignment / 4) * b + 1] = slot;
     });
     device.queue.writeBuffer(bases, 0, words);
+    cachedBasesTotal = total;
+    basesDirty = false;
     return [bases, total];
   }
 
@@ -816,13 +836,16 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     ],
     setup(graph, context) {
       const view = cameraView(views, context.id);
-      // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
-      forwardPlus.drawBuckets();
       const keys = materials.drawBuckets;
       const buckets = keys.length;
-      drawOrder = [
-        ...Map.groupBy(keys.keys(), (b) => pipelineOf(keys[b] as string)).values(),
-      ].flat();
+      // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
+      if (buckets !== cachedBucketCount) {
+        drawOrder = [
+          ...Map.groupBy(keys.keys(), (b) => pipelineOf(keys[b] as string)).values(),
+        ].flat();
+        cachedBucketCount = buckets;
+        basesDirty = true;
+      }
       const [baseBuffer, total] = writeBases(capacities());
       const uniforms = graph.importBuffer("icicle.view", writeView(view, buckets));
       const instanceBuffer = graph.importBuffer("icicle.instancePool", instances.upload(session));

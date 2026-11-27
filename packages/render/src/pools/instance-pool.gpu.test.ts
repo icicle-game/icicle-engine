@@ -59,3 +59,32 @@ test("an empty pool uploads a buffer that holds one record, the least a shader b
   // A record is 24 words.
   expect(size).toBeGreaterThanOrEqual(96);
 });
+
+test("upload coalesces dirty runs across 32-slot bitset word boundaries without uploading clean gaps", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new InstancePool();
+  for (let i = 0; i < 80; i++) {
+    pool.allocate(i, 1);
+    pool.write(i, record(i));
+  }
+  pool.upload(session);
+
+  const writes = vi.spyOn(session.device.queue, "writeBuffer");
+  // Touch slots 30..65 (spans word 0 tail, full word 1, and word 2 head) plus isolated slot 75.
+  for (let s = 30; s <= 65; s++) pool.write(s, record(s + 100));
+  pool.write(75, record(999));
+  const buffer = pool.upload(session);
+
+  expect(writes.mock.calls.map((c) => [c[1], (c[2] as Uint32Array).byteLength])).toEqual([
+    [30 * 96, 36 * 96],
+    [75 * 96, 96],
+  ]);
+
+  const back = await readInstances(session, buffer, 80);
+  session.device.destroy();
+  expect(back[29]).toEqual(record(29));
+  expect(back[30]).toEqual(record(130));
+  expect(back[65]).toEqual(record(165));
+  expect(back[66]).toEqual(record(66));
+  expect(back[75]).toEqual(record(999));
+});

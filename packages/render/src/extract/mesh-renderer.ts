@@ -121,10 +121,16 @@ function place(
   mesh: number,
   material: number,
   shown: boolean,
+  checkOverrides = true,
+  checkDeforming = true,
 ): void {
   const { instances, deformer } = target;
   const resolved = shown
-    ? target.resolve(mesh, material, entities.get(entity, MaterialOverrides))
+    ? target.resolve(
+        mesh,
+        material,
+        checkOverrides ? entities.get(entity, MaterialOverrides) : undefined,
+      )
     : undefined;
   const count = resolved?.mesh.sections.length ?? 0;
   if (instances.slotsOf(entity)?.count !== count) {
@@ -132,7 +138,7 @@ function place(
     if (count > 0) instances.allocate(entity, count);
   }
   const first = instances.slotsOf(entity)?.first;
-  const deformed = deforming.some((c) => entities.get(entity, c) !== undefined);
+  const deformed = checkDeforming && deforming.some((c) => entities.get(entity, c) !== undefined);
   const region = resolved && deformed ? deformer?.place(entity, resolved.mesh) : undefined;
   if (region === undefined) deformer?.free(entity);
   if (!resolved || first === undefined) return;
@@ -207,24 +213,28 @@ const extractMeshRenderers = defineSystem({
       }
     }
     const done = new Set<Chunk>();
-    const changed = reload
+    const full = reload
       ? all.chunks()
-      : [...moved.chunks(), ...edited.chunks(), ...swapped.chunks(), ...toggled.chunks()];
-    for (const chunk of changed) {
+      : [...edited.chunks(), ...swapped.chunks(), ...toggled.chunks()];
+    for (const chunk of full) {
       if (done.has(chunk)) continue;
       done.add(chunk);
       const g = chunk.column(GlobalTransform);
       const m = chunk.column(MeshRenderer);
       const v = chunk.column(InheritedVisibility);
-      if (!g || !m || !v) continue;
+      if (!g || !m || !v || chunk.length === 0) continue;
+      const e0 = chunk.entities[0] as number;
+      const checkOverrides = chunk.column(MaterialOverrides) !== undefined;
+      const checkDeforming = deforming.some((c) => world.get(e0, c) !== undefined);
+      const gAt = g.at.matrix as number;
+      const mMeshAt = m.at.mesh as number;
+      const mMatAt = m.at.material as number;
+      const vAt = v.at.state as number;
       for (let row = 0; row < chunk.length; row++) {
-        const at = row * g.stride + (g.at.matrix as number);
-        const mesh = m.u32[row * m.stride + (m.at.mesh as number)] as number;
-        const material = m.u32[row * m.stride + (m.at.material as number)] as number;
-        const state = InheritedVisibility.fields.state.read(
-          v,
-          row * v.stride + (v.at.state as number),
-        );
+        const at = row * g.stride + gAt;
+        const mesh = m.u32[row * m.stride + mMeshAt] as number;
+        const material = m.u32[row * m.stride + mMatAt] as number;
+        const state = InheritedVisibility.fields.state.read(v, row * v.stride + vAt);
         const entity = chunk.entities[row] as number;
         place(
           target,
@@ -234,7 +244,27 @@ const extractMeshRenderers = defineSystem({
           mesh,
           material,
           drawn({ state }, hidden, entity),
+          checkOverrides,
+          checkDeforming,
         );
+      }
+    }
+    // Chunks where only GlobalTransform changed copy world matrices directly into existing slots.
+    for (const chunk of moved.chunks()) {
+      if (done.has(chunk)) continue;
+      done.add(chunk);
+      const g = chunk.column(GlobalTransform);
+      if (!g) continue;
+      const gf = g.f32;
+      const gStride = g.stride;
+      const gAt = g.at.matrix as number;
+      const entities = chunk.entities;
+      const { instances } = target;
+      for (let row = 0; row < chunk.length; row++) {
+        const slots = instances.slotsOf(entities[row] as number);
+        if (slots !== undefined) {
+          instances.writeWorld(slots.first, slots.count, gf, row * gStride + gAt);
+        }
       }
     }
     target.instances.upload(target.session);

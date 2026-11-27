@@ -42,8 +42,19 @@ const notEvaluated = "Not evaluated yet: stored and validated, but it changes no
 // The field a param() wraps, which decides the stored type.
 const bases = new WeakMap<Field<unknown>, Field<unknown>>();
 /** The field that decides the stored type, seen through param() and core's hints such as .color(), which keep its write. */
-export const baseOf = (field: Field<unknown>): Field<unknown> =>
-  bases.get(field) ?? [...wgslTypes.keys()].find((base) => base.write === field.write) ?? field;
+export const baseOf = (field: Field<unknown>): Field<unknown> => {
+  const cached = bases.get(field);
+  if (cached) return cached;
+  let resolved = field;
+  for (const base of wgslTypes.keys()) {
+    if (base.write === field.write) {
+      resolved = base;
+      break;
+    }
+  }
+  bases.set(field, resolved);
+  return resolved;
+};
 
 /** A Material Schema field with a default, a range or a description for authors and agents. */
 export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Field<V> {

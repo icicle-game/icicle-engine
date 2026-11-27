@@ -1109,14 +1109,23 @@ export const applyAssetLoads: PlacedSystem = defineSystem({
     w: world(),
   },
   run({ assets, events, log, w }) {
+    const applied = assets.apply();
+    if (applied.length === 0) return;
     const { registry, assetData } = w as WorldData;
-    for (const e of assets.apply()) {
+    const encoders = new Map<string, (data: unknown) => Uint8Array>();
+    for (const k of registry.entries(AssetKindKind)) {
+      if (k.enabled && k.value.encode) encoders.set(k.id, k.value.encode);
+    }
+    for (const e of applied) {
       events.write(e);
-      const id = assets.info(e.asset).ref.split(":", 1)[0];
-      const kind = registry.entries(AssetKindKind).find((k) => k.enabled && k.id === id)?.value;
-      if (kind?.encode) {
-        const ready = e.event === "loaded" || e.event === "reloaded";
-        assetData.set(e.asset, kind.id, ready ? kind.encode(assets.get(e.asset)) : undefined);
+      if (encoders.size > 0) {
+        const ref = assets.info(e.asset).ref;
+        const id = ref.slice(0, ref.indexOf(":"));
+        const encode = encoders.get(id);
+        if (encode) {
+          const ready = e.event === "loaded" || e.event === "reloaded";
+          assetData.set(e.asset, id, ready ? encode(assets.get(e.asset)) : undefined);
+        }
       }
       if (e.event !== "failed") continue;
       const { ref, importer, error = "" } = assets.info(e.asset);

@@ -37,6 +37,43 @@ test("the Hierarchy lists each parent's children in the order they were attached
   expect(children(b as Entity)).toEqual([]);
 });
 
+test("hasChildren and forEachChild report parenthood and visit children in sibling order without copying", async () => {
+  const visited: Entity[] = [];
+  const flags: boolean[] = [];
+  let root!: Entity;
+  let leaf!: Entity;
+  let gone!: Entity;
+  const app = worldWith(
+    defineSystem({
+      id: "game.inspect",
+      params: { h: hierarchy() },
+      run({ h }) {
+        flags.push(h.hasChildren(root), h.hasChildren(leaf), h.hasChildren(gone));
+        h.forEachChild(root, (child) => void visited.push(child));
+      },
+    }),
+  );
+  await app.start();
+  const { world } = app;
+  root = world.spawn();
+  const a = world.spawn([ChildOf, { parent: root }]);
+  const b = world.spawn([ChildOf, { parent: root }]);
+  leaf = world.spawn();
+  gone = world.spawn();
+  world.despawn(gone);
+
+  app.step(0);
+
+  expect(flags).toEqual([true, false, false]);
+  expect(visited).toEqual([a, b]);
+  expect(world.hasChildren(root)).toBe(true);
+  expect(world.hasChildren(leaf)).toBe(false);
+  expect(world.hasChildren(gone)).toBe(false);
+  const direct: Entity[] = [];
+  world.forEachChild(root, (child) => void direct.push(child));
+  expect(direct).toEqual([a, b]);
+});
+
 test("roots keep the order they were spawned in, and reorder moves an Entity among its siblings", () => {
   const { world } = worldWith();
   const [a, b, c] = [0, 1, 2].map(() => world.spawn()) as [Entity, Entity, Entity];

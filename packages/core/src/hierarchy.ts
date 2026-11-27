@@ -18,4 +18,8 @@ export const ChildOf: ComponentOf<ChildOf> = defineComponent(
 export interface Hierarchy {
   /** In sibling order; none for an Entity that is not alive. */
   children(parent: Entity): readonly Entity[];
+  /** Whether a live Entity has at least one child. */
+  hasChildren(parent: Entity): boolean;
+  /** Calls `fn` for each child of `parent` in sibling order, doing nothing if it is not alive. */
+  forEachChild(parent: Entity, fn: (child: Entity) => void): void;
 }

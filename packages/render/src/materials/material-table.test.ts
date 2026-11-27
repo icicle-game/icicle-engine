@@ -72,3 +72,20 @@ test("a header holds the Draw Buckets of at most five Material Passes", () => {
     () => new MaterialTable({ models: [hair], passes: six, textures: new TextureTable() }),
   ).toThrow(/6 Material Passes.*at most 5/);
 });
+
+test("bucketsVersion increments when slots change and drawBuckets stays stable between additions", () => {
+  const materials = table();
+  const v0 = materials.bucketsVersion;
+  const slot = materials.add(material({}));
+  const v1 = materials.bucketsVersion;
+  expect(v1).toBeGreaterThan(v0);
+  const buckets = materials.drawBuckets;
+  expect(materials.drawBuckets).toBe(buckets);
+
+  materials.set(slot, material({ renderState: { alphaMode: "mask" } }));
+  const v2 = materials.bucketsVersion;
+  expect(v2).toBeGreaterThan(v1);
+
+  materials.remove(slot);
+  expect(materials.bucketsVersion).toBeGreaterThan(v2);
+});
