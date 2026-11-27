@@ -2,6 +2,7 @@
  * The Layout file, `.icicle/editor/layout.toml` in the Project: how the Dock's panels, popout
  * windows among them, were arranged when the Editor last saved it, kept on this machine.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import type { SerializedDockview } from "dockview-core";
 import { parse, stringify } from "smol-toml";
@@ -37,7 +38,7 @@ export interface PanelDef {
   readonly title: (msg: Messages) => string;
   readonly view: () => JSX.Element;
   /** What its Dock group's header holds while it is the group's active panel. */
-  readonly actions?: (() => JSX.Element) | undefined;
+  readonly actions?: Optional<() => JSX.Element>;
   readonly closable: boolean;
   /** For a panel holding an App's canvas, which must stay in the page while hidden. */
   readonly renderer?: "always";
@@ -308,7 +309,7 @@ export interface LayoutFile {
 /** Where the Layout file is read and written: the Project, through the page that starts the Editor. */
 export interface LayoutStore {
   /** The file's text, none where there is no file. */
-  load(): Promise<string | undefined>;
+  load(): Promise<Optional<string>>;
   save(text: string): Promise<void>;
 }
 
@@ -327,7 +328,7 @@ export function serializeLayout(
  * The Layout in `text`, or none where it cannot be restored as written: not TOML, another version,
  * a panel the Editor does not have, or no viewport.
  */
-export function parseLayout(text: string, panelIds: readonly string[]): LayoutFile | undefined {
+export function parseLayout(text: string, panelIds: readonly string[]): Optional<LayoutFile> {
   let file: Partial<LayoutFile>;
   try {
     file = parse(text) as Partial<LayoutFile>;

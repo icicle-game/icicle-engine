@@ -1,4 +1,4 @@
-import type { JsonValue, WorldOp } from "@icicle-engine/core/protocol-client";
+import type { JsonValue, Optional, WorldOp } from "@icicle-engine/core/protocol-client";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { type AssetTarget, type AssetView, assetView, namesIn } from "./asset-browser.ts";
 import { assetMutation, droppedAsset, fileAsset } from "./asset-drop.ts";
@@ -57,7 +57,7 @@ export interface EditorCommand {
   /** Reactive; true by default. A disabled command shows greyed out and does not run. */
   readonly enabled?: () => boolean;
   /** Reactive; why it is disabled, where that is worth telling: its button's tooltip says so. */
-  readonly disabledReason?: (msg: Messages) => string | undefined;
+  readonly disabledReason?: (msg: Messages) => Optional<string>;
   /** Reactive; false hides it from menus, buttons and the palette, and frees its keys. */
   readonly visible?: () => boolean;
   /** Reactive; a checkbox item in menus and `aria-pressed` on its button. */
@@ -175,7 +175,7 @@ export interface DockControl {
   /** Lays the Dock out as the preset does, and saves it at once. */
   applyPreset(preset: LayoutPreset): void;
   /** The Layout file's text for the Dock as it is now; none before it is laid out. */
-  layout(): string | undefined;
+  layout(): Optional<string>;
   /**
    * Lays the Dock out as a Layout file's text has it, saved once it stays put; false, leaving the
    * Dock as it was, where it cannot be restored.
@@ -207,9 +207,10 @@ export interface CommandContext {
   /** Whether the viewport shows the statistics of the App it shows. */
   readonly stats: State<boolean>;
   /** The Viewport the viewport commands act on, once set up. */
-  readonly viewport: () =>
-    | { focusSelection(): Promise<void>; place(asset: DroppedAsset): Promise<void> }
-    | undefined;
+  readonly viewport: () => Optional<{
+    focusSelection(): Promise<void>;
+    place(asset: DroppedAsset): Promise<void>;
+  }>;
   readonly console: {
     readonly entries: () => readonly unknown[];
     clear(): void;
@@ -232,34 +233,30 @@ export interface CommandContext {
   /** The ground grid and snapping, kept in the user's settings. */
   readonly viewportSettings: ViewportSettings;
   /** The user's language preference and where it is kept; without it the language commands are hidden. */
-  readonly language?:
-    | {
-        readonly preference: LanguagePreference;
-        /** The system's languages in order, as `navigator.languages` gives them. */
-        readonly system: readonly string[];
-        save(preference: LanguagePreference): Promise<void>;
-      }
-    | undefined;
+  readonly language?: Optional<{
+    readonly preference: LanguagePreference;
+    /** The system's languages in order, as `navigator.languages` gives them. */
+    readonly system: readonly string[];
+    save(preference: LanguagePreference): Promise<void>;
+  }>;
   /** Without it, there is no opening another file or saving to a new one. */
-  readonly pickScene?: PickScene | undefined;
-  readonly shell?:
-    | {
-        readonly toggleDevTools?: (() => void) | undefined;
-        readonly pickProject?:
-          | ((text: { title: string; filterName: string }) => Promise<string | undefined>)
-          | undefined;
-        readonly openProject?: ((dir: string | undefined) => Promise<void>) | undefined;
-      }
-    | undefined;
+  readonly pickScene?: Optional<PickScene>;
+  readonly shell?: Optional<{
+    readonly toggleDevTools?: Optional<() => void>;
+    readonly pickProject?: Optional<
+      (text: { title: string; filterName: string }) => Promise<Optional<string>>
+    >;
+    readonly openProject?: Optional<(dir: Optional<string>) => Promise<void>>;
+  }>;
   /** Whether chords are macOS's. */
   readonly mac: boolean;
   /** The user's chords of the commands they rebound. */
   readonly keyOverrides: State<KeyOverrides>;
   readonly clipboard: ComponentClipboard;
   /** The Component whose inspector section holds the focus, if one does. */
-  readonly focusedComponent: () => string | undefined;
+  readonly focusedComponent: () => Optional<string>;
   /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
-  readonly focusedMaterial: () => MaterialEditor | undefined;
+  readonly focusedMaterial: () => Optional<MaterialEditor>;
   readonly report: (error: Error) => void;
 }
 
@@ -629,7 +626,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     await then(apps.edit() as Session);
   };
   /** Asks the Shell for a Scene file in the Project; none if cancelled. */
-  const pick = async (purpose: "open" | "save"): Promise<string | undefined> => {
+  const pick = async (purpose: "open" | "save"): Promise<Optional<string>> => {
     const title = purpose === "open" ? m().shell.openSceneTitle : m().shell.saveSceneTitle;
     const picked = await pickScene?.(purpose, { title, filter: m().shell.sceneFilter });
     // Host IO stays within the Project; a path outside it would only fail there.
@@ -734,12 +731,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     return assets && assetView(assets).target.get();
   };
   /** The row, if it is a file's or a folder's. */
-  const named = (t: AssetTarget | undefined) =>
+  const named = (t: Optional<AssetTarget>) =>
     t?.kind === "file" || t?.kind === "folder" ? t : undefined;
   /** Where a paste on the row puts what was cut: a file's folder, else the folder itself. */
   const pasteInto = (t: AssetTarget) => (t.kind === "file" ? parentOf(t.path) : t.path);
   /** Where a paste on the row the commands act on moves what was cut; none where it cannot. */
-  const pasteTo = (): string | undefined => {
+  const pasteTo = (): Optional<string> => {
     const s = apps.session();
     const cut = s && assetView(s.assets).cut.get();
     const t = assetTarget();

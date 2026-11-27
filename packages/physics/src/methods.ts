@@ -4,6 +4,7 @@ import {
   IcicleError,
   type InspectionMethod,
   inspectionMethod,
+  type Optional,
   schema,
 } from "@icicle-engine/core";
 import { PhysicsQueries, type QueryFilter, type QueryHit, type QueryHit2D } from "./queries.ts";
@@ -41,10 +42,10 @@ const hits = schema.object({
   ),
 });
 
-type Dim = "3d" | "2d" | undefined;
+type Dim = Optional<"3d" | "2d">;
 
 const plain = (h: QueryHit | QueryHit2D) => ({ ...h, point: [...h.point], normal: [...h.normal] });
-type Filter = { mask?: number | undefined; exclude?: number[] | undefined };
+type Filter = { mask?: Optional<number>; exclude?: Optional<number[]> };
 
 /** The Backend's Physics Queries, which answer only in Play Mode once a Backend has started. */
 function queriesOf(app: App): PhysicsQueries {
@@ -73,7 +74,7 @@ const filterOf = ({ mask = 2 ** 32 - 1, exclude }: Filter): QueryFilter =>
 
 /** A query shape of the dimension; sizes left out are a Collider's defaults. */
 const shapeOf = (
-  s: { shape: string; halfExtents?: number[] | undefined; vertices?: number[][] | undefined },
+  s: { shape: string; halfExtents?: Optional<number[]>; vertices?: Optional<number[][]> },
   d: Dim,
 ): never => {
   const shapes =
@@ -88,7 +89,7 @@ const shapeOf = (
 };
 
 const poseOf = (
-  p: { translation: number[]; rotation?: number[] | undefined; angle?: number | undefined },
+  p: { translation: number[]; rotation?: Optional<number[]>; angle?: Optional<number> },
   d: Dim,
 ): never => {
   const translation = vec(p.translation, d, "pose.translation");

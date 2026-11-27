@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { GpuSession } from "./gpu-session.ts";
 
 /** Frame Stats: the Window frames of the last second, measured on the machine, so never in a World Hash. */
@@ -47,11 +48,7 @@ export interface FrameTiming {
    */
   begin(encoder: GPUCommandEncoder, passes: number): void;
   /** Per raster or compute pass, in order: where it writes its timestamps, or undefined when it is not timed. */
-  pass(info: {
-    id: string;
-    feature: string;
-    view: string;
-  }): GPURenderPassTimestampWrites | undefined;
+  pass(info: { id: string; feature: string; view: string }): Optional<GPURenderPassTimestampWrites>;
   /** Right before the encoder finishes: an empty pass stamps the end, copied out for reading. */
   end(encoder: GPUCommandEncoder): void;
   /** Right after the submit: reads the timestamps back and waits for the frame's GPU work. */
@@ -82,7 +79,7 @@ interface Slot {
   busy: boolean;
   step: number;
   /** The passes timed in the frame, while pass timing is on. */
-  passes: { id: string; feature: string; view: string }[] | undefined;
+  passes: Optional<{ id: string; feature: string; view: string }[]>;
 }
 
 /**
@@ -104,8 +101,8 @@ export function createFrameStats(
   let samples: { at: number; ms: number }[] = [];
   /** When each frame still on the GPU was submitted. */
   const pending = new Set<{ at: number }>();
-  let slots: Slot[] | undefined;
-  let current: Slot | undefined;
+  let slots: Optional<Slot[]>;
+  let current: Optional<Slot>;
   let step = -1;
 
   /** Makes the slot's query set and buffers hold `count` timestamps. */

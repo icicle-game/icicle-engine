@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { Nullable } from "@icicle-engine/core";
 import type { LoggedCall } from "@icicle-engine/editor";
 import { enUS } from "@icicle-engine/editor/messages";
 import type { ElectronApplication, Page } from "playwright";
@@ -79,7 +80,7 @@ const playApp = async () =>
   );
 
 interface View {
-  window: string | null;
+  window: Nullable<string>;
   override: boolean;
   viewport: number[];
   view: number[];

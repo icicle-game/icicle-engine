@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import {
   type AssetContext,
@@ -422,7 +423,7 @@ const bind: System = system(
   ({ targets, parents, players }) => {
     targets.forEach((target, e) => {
       if (players.get(target.player)) return;
-      for (let a: Entity | undefined = e; a !== undefined; a = parents.get(a)?.[0].parent) {
+      for (let a: Optional<Entity> = e; a !== undefined; a = parents.get(a)?.[0].parent) {
         if (players.get(a)) {
           target.player = a;
           return;
@@ -557,7 +558,7 @@ function firstChannel(channels: readonly Channel[], id: number): number {
 function blend(
   c: Component,
   id: number,
-  clips: readonly (AnimationClip | undefined)[],
+  clips: readonly Optional<AnimationClip>[],
   time: readonly number[],
   weight: readonly number[],
   value: Record<string, unknown>,
@@ -595,7 +596,7 @@ function blend(
   }
   for (const [name, { sum, total, ch }] of blends) {
     const f = c.fields[name] as Field<unknown>;
-    const names = (f.of ?? f).json.enum as string[] | undefined;
+    const names = (f.of ?? f).json.enum as Optional<string[]>;
     const current = value[name];
     const items = Array.isArray(current) ? [...current] : [current];
     sum.forEach((v, i) => {
@@ -855,7 +856,7 @@ const previewState: Method<"animation.preview_state"> = {
       p && pose
         ? { entity: p.entity, clip: pose.clip, time: pose.time, duration: pose.duration }
         : null;
-    let root: Entity | undefined;
+    let root: Optional<Entity>;
     try {
       if (entity !== undefined) root = resolveEntity(world, entity, "entity");
     } catch {} // An Entity gone, as when its Scene was replaced, reads as no instance.

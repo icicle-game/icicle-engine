@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { JsonObject, JsonValue } from "./component.ts";
 
 /** Where a value fails a Schema and why. */
@@ -11,7 +12,7 @@ export interface Mismatch {
 export interface Schema<T> {
   readonly json: JsonObject;
   /** Why `value` does not match, or nothing when it does. */
-  check(value: unknown, path: string): Mismatch | undefined;
+  check(value: unknown, path: string): Optional<Mismatch>;
   /** In an object, the property may be left out. */
   readonly optional?: true;
   /** Type-only: the value this Schema describes. */
@@ -122,7 +123,7 @@ export const schema = {
     check,
   }),
   /** Lets an object property be left out. */
-  optional: <T>(s: Schema<T>): Schema<T | undefined> & { readonly optional: true } => ({
+  optional: <T>(s: Schema<T>): Schema<Optional<T>> & { readonly optional: true } => ({
     ...s,
     optional: true,
   }),

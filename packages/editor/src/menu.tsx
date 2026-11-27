@@ -2,6 +2,7 @@
  * What the Editor Commands show as: the menu bar, context menus and buttons. Each runs its command
  * through `execute`, like a key chord or the Command Palette.
  */
+import type { Nullable, Optional } from "@icicle-engine/core/protocol-client";
 import "./menu.css";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
@@ -41,7 +42,7 @@ function shownItems(ui: CommandUi, items: readonly Item[]): Item[] {
 }
 
 /** The command's first chord on the platform, as shown and as `aria-keyshortcuts` writes it. */
-function shortcut(ui: CommandUi, id: CommandId): { shown: string; aria: string } | undefined {
+function shortcut(ui: CommandUi, id: CommandId): Optional<{ shown: string; aria: string }> {
   const chord = ui.commands.chords(id)[0];
   return chord === undefined
     ? undefined
@@ -122,7 +123,7 @@ function MenuList(props: {
   onRun: (item: Item) => void;
   /** With `back`, the focus goes back to where it was before the menu opened. */
   onClose: (back: boolean) => void;
-  onSide?: ((step: 1 | -1) => void) | undefined;
+  onSide?: Optional<(step: 1 | -1) => void>;
 }): JSX.Element {
   let menu!: HTMLDivElement;
   const entries = () => [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
@@ -166,7 +167,7 @@ function MenuList(props: {
         e.preventDefault();
       }}
       onFocusOut={(e) => {
-        if (!menu.contains(e.relatedTarget as Node | null)) props.onClose(false);
+        if (!menu.contains(e.relatedTarget as Nullable<Node>)) props.onClose(false);
       }}
     >
       <For each={shownItems(props.ui, props.items)} keyed={false}>
@@ -191,7 +192,7 @@ function MenuList(props: {
  */
 export function MenuBar(props: { ui: CommandUi }): JSX.Element {
   let bar!: HTMLDivElement;
-  let before: HTMLElement | undefined;
+  let before: Optional<HTMLElement>;
   const [open, setOpen] = createSignal<string>();
   const shown = createMemo(() =>
     menus.filter((menu) => shownItems(props.ui, menu.items).length > 0),
@@ -206,7 +207,7 @@ export function MenuBar(props: { ui: CommandUi }): JSX.Element {
   };
   const giveBack = () => {
     if (before?.isConnected) before.focus();
-    else (bar.ownerDocument.activeElement as HTMLElement | null)?.blur();
+    else (bar.ownerDocument.activeElement as Nullable<HTMLElement>)?.blur();
     before = undefined;
   };
   return (
@@ -216,7 +217,7 @@ export function MenuBar(props: { ui: CommandUi }): JSX.Element {
       class="icicle-menubar"
       aria-label={m().shell.menuBarLabel}
       onFocusIn={(e) => {
-        const from = e.relatedTarget as HTMLElement | null;
+        const from = e.relatedTarget as Nullable<HTMLElement>;
         if (!bar.contains(from)) before = from ?? undefined;
       }}
     >
@@ -291,14 +292,14 @@ export interface MenuAt {
   readonly items: readonly Item[];
   readonly x: number;
   readonly y: number;
-  readonly back?: HTMLElement | undefined;
+  readonly back?: Optional<HTMLElement>;
 }
 
 /** A context menu while `at` says where; `onClose` must clear `at`. */
 export function ContextMenu(props: {
   ui: CommandUi;
   label: string;
-  at: MenuAt | undefined;
+  at: Optional<MenuAt>;
   onClose: () => void;
 }): JSX.Element {
   return (

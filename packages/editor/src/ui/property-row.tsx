@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import "./property-row.css";
 
@@ -8,10 +9,10 @@ import "./property-row.css";
 export function PropertyRow(props: {
   label: string;
   /** The field's id. */
-  for?: string | undefined;
-  drag?: ((down: PointerEvent) => void) | undefined;
+  for?: Optional<string>;
+  drag?: Optional<(down: PointerEvent) => void>;
   /** `"no"` where the name is Project data, a field's own name, not the Editor's text. */
-  translate?: "no" | undefined;
+  translate?: Optional<"no">;
   children: JSX.Element;
 }): JSX.Element {
   return (

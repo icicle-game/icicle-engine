@@ -10,6 +10,7 @@ import {
   type ExecutorAddress,
   importExecutor,
   importPlugin,
+  type Optional,
   serveInspection,
 } from "@icicle-engine/core";
 import { describe, located } from "./errors.ts";
@@ -20,7 +21,7 @@ import { browserHost } from "./host.ts";
 const scope = globalThis as unknown as MessagePort;
 
 /** Set once the App has started; until then an error nothing catches fails the start. */
-let started: App | undefined;
+let started: Optional<App>;
 
 /**
  * Writes an error nothing caught to the App's log and tells the page, instead of only the console;

@@ -2,6 +2,7 @@
  * The user's own Editor files, which follow the user rather than a Project: `settings.toml`,
  * `keymap.toml` and `layouts.toml`, each a TOML table.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { parse, stringify, TomlError } from "smol-toml";
 import { m } from "./i18n/i18n.ts";
 
@@ -13,7 +14,7 @@ export type UserFileName = "settings.toml" | "keymap.toml" | "layouts.toml";
  */
 export interface UserFileStore {
   /** The file's text, none where there is no file. */
-  load(name: UserFileName): Promise<string | undefined>;
+  load(name: UserFileName): Promise<Optional<string>>;
   save(name: UserFileName, text: string): Promise<void>;
 }
 
@@ -34,7 +35,7 @@ export interface UserFiles {
 export function userFiles(store: UserFileStore, report: (e: Error) => void): UserFiles {
   const queues = new Map<UserFileName, Promise<void>>();
   /** None when the file can't be read, so that it is never written over. */
-  async function load(name: UserFileName): Promise<Record<string, unknown> | undefined> {
+  async function load(name: UserFileName): Promise<Optional<Record<string, unknown>>> {
     try {
       const text = await store.load(name);
       return text === undefined ? {} : parse(text);

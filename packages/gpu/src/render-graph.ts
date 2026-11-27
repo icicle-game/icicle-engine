@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
 import { type FeatureSlot, orderFeatures } from "./feature-order.ts";
 import type { FrameTiming } from "./frame-stats.ts";
 import type { GpuSession } from "./gpu-session.ts";
@@ -205,7 +206,7 @@ export interface SnapshotPass {
   readonly feature: string;
   readonly view: string;
   /** Why the pass was culled, or null when it ran. */
-  readonly culled: string | null;
+  readonly culled: Nullable<string>;
   readonly accesses: readonly SnapshotAccess[];
   /** Draw and dispatch calls the pass encoded in the last frame. */
   readonly draws: number;
@@ -225,9 +226,9 @@ export interface SnapshotResource {
   readonly usage: readonly string[];
   readonly output: boolean;
   /** The first and last pass that use it, or null when no pass that ran uses it. */
-  readonly lifetime: { readonly first: string; readonly last: string } | null;
+  readonly lifetime: Nullable<{ readonly first: string; readonly last: string }>;
   /** Its slot in the cross-frame pool, or null when the graph does not pool it. */
-  readonly poolSlot: number | null;
+  readonly poolSlot: Nullable<number>;
 }
 
 export interface SnapshotView {
@@ -309,7 +310,7 @@ interface Compiled {
   readonly usage: readonly number[];
   /** Per pass, the load and store op of each attachment, color first. */
   readonly ops: readonly (readonly (readonly [GPULoadOp, GPUStoreOp])[])[];
-  readonly poolKey: readonly (string | undefined)[];
+  readonly poolKey: readonly Optional<string>[];
   readonly poolSlot: readonly number[];
   readonly snapshot: Omit<GraphSnapshot, "pipelines">;
 }
@@ -376,8 +377,8 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     string,
     { key: string; textures: GPUTexture[]; flip: number; used: boolean }
   >();
-  let cached: { key: string; compiled: Compiled } | undefined;
-  let last: { compiled: Compiled; counts: readonly PassCount[] } | undefined;
+  let cached: Optional<{ key: string; compiled: Compiled }>;
+  let last: Optional<{ compiled: Compiled; counts: readonly PassCount[] }>;
 
   function build(views: readonly View[]): Frame {
     const frame: Frame = { frameFeatures: [], views: [], resources: [], passes: [] };
@@ -405,7 +406,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
     const scope = (
       scopeId: string,
       enabled: readonly FeatureSlot<RenderFeature>[],
-      context: ViewContext | undefined,
+      context: Optional<ViewContext>,
     ): string[] => {
       const publishedHere = new Map<string, GraphResource>();
       publishedIn.set(scopeId, publishedHere);
@@ -577,7 +578,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
       live[i] = true;
       for (const a of accesses) needed[a.resource] = true;
     }
-    const first: (number | undefined)[] = [];
+    const first: Optional<number>[] = [];
     const lastUse: number[] = [];
     const usage = resources.map((r) => r.usage);
     passes.forEach((p, i) => {
@@ -870,7 +871,7 @@ function counting<T extends object>(encoder: T, count: PassCount): T {
 function renderPass(
   p: PassNode,
   resources: readonly ResourceNode[],
-  objects: readonly (GPUTexture | GPUBuffer | undefined)[],
+  objects: readonly Optional<GPUTexture | GPUBuffer>[],
   ops: readonly (readonly [GPULoadOp, GPUStoreOp])[],
 ): GPURenderPassDescriptor {
   return {

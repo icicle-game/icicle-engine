@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { AssetEvent, type AssetHandle, type AssetKind, AssetsResource, asset } from "./asset.ts";
 import {
   type Component,
@@ -17,8 +18,7 @@ import type { WorldData } from "./world.ts";
 const inlineAssets = new WeakMap<JsonObject, AssetHandle>();
 
 /** The dependency prepared for an inline Asset value of a decoded Scene Asset. */
-export const sceneInlineAsset = (json: JsonObject): AssetHandle | undefined =>
-  inlineAssets.get(json);
+export const sceneInlineAsset = (json: JsonObject): Optional<AssetHandle> => inlineAssets.get(json);
 
 /**
  * The Asset Kind `icicle.scene`: a Scene, as TOML or JSON text. It loads the Assets its Entities'

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { Optional } from "@icicle-engine/core";
 import { parse, stringify } from "smol-toml";
 import { writeWhole } from "./write-whole.ts";
 
@@ -13,7 +14,7 @@ const isPaths = (value: unknown): value is string[] =>
  * The Projects opened lately as their file lists them, the latest first: none without the file,
  * undefined for a file that is no list of paths, which is never written over.
  */
-async function listed(userDir: string): Promise<string[] | undefined> {
+async function listed(userDir: string): Promise<Optional<string[]>> {
   const path = file(userDir);
   const none = (why?: string) => {
     console.warn(

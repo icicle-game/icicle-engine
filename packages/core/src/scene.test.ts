@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import {
@@ -383,7 +384,7 @@ function serve(...components: AnyComponent[]) {
   return serveOn(undefined, ...components);
 }
 
-function serveOn(host: Host | undefined, ...components: AnyComponent[]) {
+function serveOn(host: Optional<Host>, ...components: AnyComponent[]) {
   const game = definePlugin({
     name: "game",
     build(app) {

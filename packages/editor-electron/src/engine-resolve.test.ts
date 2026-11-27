@@ -80,6 +80,9 @@ test("in the repository, the Bundled Engine is the workspace's own packages", ()
   expect(engineModule("@icicle-engine/core")?.href).toBe(
     import.meta.resolve("@icicle-engine/core"),
   );
+  expect(engineModule("@icicle-engine/types")?.href).toBe(
+    import.meta.resolve("@icicle-engine/types"),
+  );
   expect(engineModule("@icicle-engine/editor/messages")?.href).toBe(
     import.meta.resolve("@icicle-engine/editor/messages"),
   );
@@ -165,6 +168,7 @@ test("in the repository, the engine tsconfig maps every export of every package 
   });
   const { compilerOptions } = JSON.parse(engineTsconfig());
   expect(Object.keys(compilerOptions.paths).sort()).toEqual(specifiers.sort());
+  expect(compilerOptions.paths).toHaveProperty("@icicle-engine/types");
   for (const specifier of specifiers) {
     expect(compilerOptions.paths[specifier], specifier).toEqual([
       fileURLToPath(engineModule(specifier) as URL).replaceAll("\\", "/"),

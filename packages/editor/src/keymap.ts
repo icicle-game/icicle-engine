@@ -2,6 +2,7 @@
  * Key chords of Editor Commands: written `Mod+Alt+Shift+K`, where `Mod` is ⌘ on macOS and Ctrl
  * elsewhere; elsewhere `Ctrl` is `Mod` too, and on macOS it is the Control key.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { CommandId, EditorCommand, EditorCommands } from "./editor-commands.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { m } from "./i18n/i18n.ts";
@@ -34,7 +35,7 @@ type KeyPress = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "al
  * labelled with where that is a Latin letter or a digit, else its place on a US keyboard where it
  * has a letter or digit there (other alphabets, Option on macOS, Shift with a digit).
  */
-export function chordOf(e: KeyPress, mac: boolean): string | undefined {
+export function chordOf(e: KeyPress, mac: boolean): Optional<string> {
   if (modifierKeys.has(e.key)) return undefined;
   const place = /^(?:Key|Digit)(.)$/.exec(e.code)?.[1];
   const key = /^[a-z0-9]$/i.test(e.key)
@@ -147,7 +148,7 @@ export interface UserKeymap {
   /** The defaults until keymap.toml is read. */
   readonly overrides: State<KeyOverrides>;
   /** Gives each command these chords, or with none its defaults again; shown at once. */
-  set(changes: Partial<Record<CommandId, readonly string[] | undefined>>): Promise<void>;
+  set(changes: Partial<Record<CommandId, Optional<readonly string[]>>>): Promise<void>;
   /** Gives every command its defaults again. */
   resetAll(): Promise<void>;
 }
@@ -165,7 +166,7 @@ export function userKeymap(files: UserFiles, mac: boolean, report: (e: Error) =>
     const shown: Record<string, unknown> = { ...overrides.get() };
     change(shown);
     overrides.set(shown as KeyOverrides);
-    let written: KeyOverrides | undefined;
+    let written: Optional<KeyOverrides>;
     await files.update("keymap.toml", (doc) => {
       const bindings =
         typeof doc.bindings === "object" && doc.bindings !== null ? doc.bindings : {};
@@ -247,7 +248,7 @@ const editing = `${textEntry}, [role=menu], [role=menubar], [role=dialog]`;
 
 function scopeMatches(scope: KeyScope, target: Element): boolean {
   if (scope === "global") return true;
-  const panel = target.closest<HTMLElement>("[data-panel]")?.dataset.panel as PanelId | undefined;
+  const panel = target.closest<HTMLElement>("[data-panel]")?.dataset.panel as Optional<PanelId>;
   // The Game view's keys are the Game's.
   if (target.closest(editing) || panel === "game") return false;
   if (scope === "editor") return true;

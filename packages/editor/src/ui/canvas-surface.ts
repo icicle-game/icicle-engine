@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { type Accessor, createSignal, onSettled } from "solid-js";
 
 /** A cleared canvas's context, and the theme's tokens by name, without their `--`. */
@@ -15,7 +16,7 @@ export interface CanvasSurface {
   /** Draws when the next display frame comes, in place of a draw asked for before. */
   later(draw: () => void): void;
   /** The cleared canvas sized `width` by `height` CSS px; none while it is out of the page. */
-  begin(width: number, height: number): CanvasDraw | undefined;
+  begin(width: number, height: number): Optional<CanvasDraw>;
 }
 
 /**
@@ -31,7 +32,7 @@ export function canvasSurface(
   const [height, setHeight] = createSignal(0);
   const [theme, setTheme] = createSignal(0);
   /** Cancels the draw asked for and not yet made. */
-  let cancelDraw: (() => void) | undefined;
+  let cancelDraw: Optional<() => void>;
   /** The window the canvas is in now: the Editor's, or a popout's. */
   const win = () => (canvas().isConnected ? canvas().ownerDocument.defaultView : null);
   // Watches the box's size, and the theme's colors: a chosen theme, or the OS's.

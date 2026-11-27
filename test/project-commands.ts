@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Nullable } from "@icicle-engine/core";
 import { bake } from "@icicle-engine/host-node";
 import { icicle } from "@icicle-engine/vite";
 import { build, createServer, preview, type ResolvedServerUrls } from "vite";
@@ -26,7 +27,7 @@ async function serve(how: "dev" | "build", csp?: string) {
     logLevel: "silent",
     build: { outDir },
   } as const;
-  let server: { resolvedUrls: ResolvedServerUrls | null; close(): Promise<void> };
+  let server: { resolvedUrls: Nullable<ResolvedServerUrls>; close(): Promise<void> };
   if (how === "dev") {
     const dev = await createServer({
       ...config,

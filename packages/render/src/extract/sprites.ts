@@ -17,6 +17,7 @@ import {
   layoutOf,
   mat3x4f,
   type ObjectResource,
+  type Optional,
   objectResource,
   PerfCounterKind,
   type Plugin,
@@ -109,7 +110,7 @@ export const SortingLayers: ObjectResource<readonly SortingLayer[]> = objectReso
 });
 
 export function spriteSortKey(
-  sorting: Readonly<Partial<Sorting>> | undefined,
+  sorting: Optional<Readonly<Partial<Sorting>>>,
   matrix: readonly number[],
   layers?: readonly SortingLayer[],
 ): SortKey {
@@ -184,8 +185,8 @@ export interface SpritePool {
   drawBucket: (material: number) => number;
   /** A Sprite's texture Asset's region size in meters, its pixels over Pixels Per Unit; sizes zero-sized Sprites. */
   textureSize: (texture: number) => readonly [number, number];
-  slotOf(e: Entity): number | undefined;
-  entityOf(slot: number): Entity | undefined;
+  slotOf(e: Entity): Optional<number>;
+  entityOf(slot: number): Optional<Entity>;
   /** Sends the records changed since the last upload, and the sorted slots and segments if they changed. */
   upload(session: GpuSession): SpritePoolBuffers;
 }
@@ -208,7 +209,7 @@ export class Pool implements SpritePool {
   drawBucket: (material: number) => number = () => 0;
   textureSize: (texture: number) => readonly [number, number] = () => [0, 0];
   readonly #slots = new Map<Entity, number>();
-  readonly #entities: (Entity | undefined)[] = [];
+  readonly #entities: Optional<Entity>[] = [];
   readonly #free: number[] = [];
   #words: Words = wordsOf(new ArrayBuffer(0));
   readonly #dirty = new Set<number>();
@@ -216,17 +217,17 @@ export class Pool implements SpritePool {
   #reordered = true;
   #buffers: { -readonly [K in keyof SpritePoolBuffers]?: GPUBuffer } = {};
   /** The GPU Session `#buffers` live in. */
-  #session: GpuSession | undefined;
+  #session: Optional<GpuSession>;
 
   get records(): Uint32Array {
     return this.#words.u32.subarray(0, this.#entities.length * recordWords);
   }
 
-  slotOf(e: Entity): number | undefined {
+  slotOf(e: Entity): Optional<number> {
     return this.#slots.get(e);
   }
 
-  entityOf(slot: number): Entity | undefined {
+  entityOf(slot: number): Optional<Entity> {
     return this.#entities[slot];
   }
 

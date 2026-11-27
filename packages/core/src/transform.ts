@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import {
   animatable,
   type Component,
@@ -136,7 +137,7 @@ const det3 = (m: readonly number[]): number =>
 export function transformUnder(
   world: readonly number[],
   parent?: readonly number[],
-): Transform | undefined {
+): Optional<Transform> {
   let m = world;
   if (parent) {
     const d = det3(parent);
@@ -200,7 +201,7 @@ export function transformUnder(
 export function placeSubtree(
   e: Entity,
   nodes: {
-    get(e: Entity): readonly [Readonly<Transform>, { matrix: Tuple<number, 12> }] | undefined;
+    get(e: Entity): Optional<readonly [Readonly<Transform>, { matrix: Tuple<number, 12> }]>;
   },
   hierarchy: Hierarchy,
   parent?: readonly number[],

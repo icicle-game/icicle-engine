@@ -1,21 +1,21 @@
-import type { InspectionClient } from "@icicle-engine/core/protocol-client";
+import type { InspectionClient, Optional } from "@icicle-engine/core/protocol-client";
 
 type CapabilityTier = "T0" | "T1" | "T2";
 
 /** What the viewport's statistics show of an App; a value is undefined when its call failed or it has none. */
 export interface ViewportStats {
   /** Frames whose GPU work completed per second. */
-  readonly fps?: number | undefined;
+  readonly fps?: Optional<number>;
   /** Frames the real-time Driver asked for per second. */
-  readonly requestedFps?: number | undefined;
+  readonly requestedFps?: Optional<number>;
   /** Mean GPU time of a frame, in ms. */
-  readonly gpuMs?: number | undefined;
+  readonly gpuMs?: Optional<number>;
   /** The last Step's wall time over all its Schedules, in ms. */
-  readonly cpuMs?: number | undefined;
-  readonly draws?: number | undefined;
-  readonly entities?: number | undefined;
+  readonly cpuMs?: Optional<number>;
+  readonly draws?: Optional<number>;
+  readonly entities?: Optional<number>;
   /** The active GPU Session's Capability Tier. */
-  readonly tier?: CapabilityTier | undefined;
+  readonly tier?: Optional<CapabilityTier>;
 }
 
 /** The fields of `render.frame_stats` read here; the render plugin owns the full type. */
@@ -37,7 +37,7 @@ export function pollStats(
   intervalMs = 500,
 ): () => void {
   let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: Optional<ReturnType<typeof setTimeout>>;
   const round = async () => {
     const [frame, perf] = await Promise.all([
       client.call("render.frame_stats", {}).then(

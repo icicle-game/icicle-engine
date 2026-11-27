@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { dirname, resolve } from "node:path";
 import { MessageChannel, type MessagePort, type ResourceLimits, Worker } from "node:worker_threads";
-import type { Host, TaskWorkerLifeline } from "@icicle-engine/core";
+import type { Host, Optional, TaskWorkerLifeline } from "@icicle-engine/core";
 import { nodeFiles, writeWhole } from "./file-asset-source.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { encodePng } from "./png.ts";
@@ -34,7 +34,7 @@ type ParentRequest =
   | { readonly type: "terminate"; readonly n: number };
 
 /** The thread that starts every Node Host's Task Pool Workers; a new one replaces it if it ends. */
-let parent: Worker | undefined;
+let parent: Optional<Worker>;
 /** How to fail each running Task Pool Worker, by its number across all Node Hosts. */
 const failures = new Map<number, (message: string) => void>();
 let parented = 0;

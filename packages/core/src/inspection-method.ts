@@ -1,4 +1,5 @@
 /** What an Inspection Method is; the Inspection Protocol's own methods are in other modules. */
+import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import { defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
@@ -22,7 +23,7 @@ export interface InspectionMethod<P = never, R = unknown> {
 /** The client a request came from. */
 export interface Connection {
   /** Sends the client a JSON-RPC notification; absent when its transport cannot push, like HTTP. */
-  readonly notify: ((method: string, params: object) => void) | undefined;
+  readonly notify: Optional<(method: string, params: object) => void>;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: a method of any params and result.

@@ -1,9 +1,10 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { expect, test, vi } from "vitest";
 import { type UserFileStore, userFiles } from "../user-files.ts";
 import { editorTheme } from "./choice.ts";
 
 function setUp(settings?: string) {
-  const files: { "settings.toml"?: string | undefined } = { "settings.toml": settings };
+  const files: { "settings.toml"?: Optional<string> } = { "settings.toml": settings };
   const store: UserFileStore = {
     load: async (name) => (name === "settings.toml" ? files[name] : undefined),
     async save(_, text) {

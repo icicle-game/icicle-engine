@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type App, createApp } from "./app.ts";
 import { ComponentKind, component, enumOf, f32, u32, vec3f } from "./component.ts";
@@ -403,8 +404,8 @@ test("an App without the Inspection Protocol Plugin cannot be served", () => {
 });
 
 test("a call made from a System while the App steps fails with icicle.busy", async () => {
-  let client: InspectionClient | undefined;
-  let during: Promise<unknown> | undefined;
+  let client: Optional<InspectionClient>;
+  let during: Optional<Promise<unknown>>;
   const reenter = system("game.reenter", {}, () => {
     during = client?.call("game.add", { a: 1 });
   });

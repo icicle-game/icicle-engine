@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type {
   AnyComponent,
   Component,
@@ -41,7 +42,7 @@ export type TermValue<T> =
       ? Value<C>
       : A extends "read"
         ? Readonly<Value<C>>
-        : Readonly<Value<C>> | undefined
+        : Optional<Readonly<Value<C>>>
     : never;
 
 export type TermValues<T extends readonly Term[]> = { [K in keyof T]: TermValue<T[K]> };
@@ -79,7 +80,7 @@ export interface Query<T extends readonly Term[] = readonly Term[]> {
   /** Matched Chunks or their sliced row ranges. Only columns of `write` terms count as changed. */
   chunks(): Iterable<Chunk>;
   /** One Entity's values, valid until the World's structure changes; undefined if the Query does not match it. */
-  get(e: Entity): TermValues<T> | undefined;
+  get(e: Entity): Optional<TermValues<T>>;
 }
 
 /** Change ticks older than this, relative to the World tick, count as this old so wrapped comparisons stay right. */
@@ -130,7 +131,7 @@ function readerOf({ component: c, access }: Term): Reader {
 /** Slots in one matched Archetype. */
 interface Match {
   /** By term; undefined for an `opt` term the Archetype lacks. */
-  readonly terms: readonly (number | undefined)[];
+  readonly terms: readonly Optional<number>[];
   readonly changed: readonly number[];
   readonly writes: readonly number[];
 }
@@ -143,13 +144,13 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   /** Starts a run at the World tick unless one has; `changed` compares against the previous run. */
   begin(): void;
   /** The previous run's tick, as `changed` uses it; undefined in the first run. */
-  readonly lastRun: number | undefined;
+  readonly lastRun: Optional<number>;
   /** Starts a run at the World tick whose previous run was `lastRun`, as another thread's copy decided. */
-  resume(lastRun: number | undefined): void;
+  resume(lastRun: Optional<number>): void;
   /** Every matched row range in iteration order, `changed` aside. */
   slices(partitions?: number): Slice[];
   /** Limits `forEach`, `chunks` and `get` to one slice; undefined lifts the limit. */
-  only: Slice | undefined;
+  only: Optional<Slice>;
 }
 
 export function bindQuery<T extends readonly Term[]>(
@@ -184,8 +185,8 @@ export function bindQuery<T extends readonly Term[]>(
 
   // A run is everything done at one World tick; `changed` compares against the previous run's.
   // Ticks are u32 that wrap, so they compare by signed distance; the first run sees every Chunk as changed.
-  let tick: number | undefined;
-  let lastRun: number | undefined;
+  let tick: Optional<number>;
+  let lastRun: Optional<number>;
   const begin = (): void => {
     if (world.tick === tick) return;
     lastRun = tick;

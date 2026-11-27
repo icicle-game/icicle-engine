@@ -9,6 +9,7 @@ import {
   InspectionPlugin,
   type JsonObject,
   memoryAssetSource,
+  type Optional,
   type PluginRef,
   ResourceKind,
   resource,
@@ -582,8 +583,8 @@ test("render.residency reports each page group's and stream's use against its bu
 });
 
 test("a Texture past the device's layer limit is not resident and samples as magenta, rather than throwing out of the Step", async () => {
-  let pages: TexturePages | undefined;
-  let textures: TextureTable | undefined;
+  let pages: Optional<TexturePages>;
+  let textures: Optional<TextureTable>;
   // Pages of one 4×4 Size Tier, which the device's layer limit fills cheaply, and an atlas for the placeholders.
   const Small = definePlugin({
     name: "acme.small",

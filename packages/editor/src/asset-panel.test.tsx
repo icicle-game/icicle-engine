@@ -3,6 +3,7 @@ import {
   type InspectionClient,
   type InspectionMethods,
   type JsonObject,
+  type Optional,
 } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
@@ -279,7 +280,7 @@ function session(
   /** The listener of each subscription by method. */
   const listeners = new Map<string, (result: unknown) => void>();
   const scene = {
-    path: (): string | undefined => "scenes/main.iscene",
+    path: (): Optional<string> => "scenes/main.iscene",
     unsaved: () => false,
     moved: vi.fn(async () => {}),
   } as unknown as SceneFile;

@@ -2,6 +2,7 @@ import {
   IcicleError,
   importSettingsSuffix,
   type JsonObject,
+  type Optional,
 } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import {
@@ -131,10 +132,8 @@ const noEntities: ReadonlyMap<number, TreeEntity> = new Map();
 const noFolder: Folder = { folders: new Map(), files: [] };
 
 /** The folder at `path` ("a/b", "" for the root), none if there is none. */
-const folderAt = (root: Folder, path: string): Folder | undefined =>
-  path === ""
-    ? root
-    : path.split("/").reduce<Folder | undefined>((f, n) => f?.folders.get(n), root);
+const folderAt = (root: Folder, path: string): Optional<Folder> =>
+  path === "" ? root : path.split("/").reduce<Optional<Folder>>((f, n) => f?.folders.get(n), root);
 
 /** The folder's files and those of the folders in it, each folder's before its own files. */
 const filesIn = (folder: Folder): string[] => [
@@ -167,7 +166,7 @@ function FileKindIcon(props: { browser: AssetBrowser; path: string }): JSX.Eleme
 function RenameBox(props: {
   target: AssetTarget;
   /** Resolves to why the name was refused, if it was. */
-  commit: (name: string) => Promise<string | undefined>;
+  commit: (name: string) => Promise<Optional<string>>;
   cancel: () => void;
 }): JSX.Element {
   const name = baseName(props.target.path);
@@ -296,7 +295,7 @@ export function AssetsPanel(props: {
   session: Pick<Session, "client" | "assets" | "subscribe" | "report" | "scene">;
   ui: CommandUi;
   /** Where Materials are edited: the Edit App's Session, and the other Apps' that preview edits too. */
-  materials?: MaterialSessions | undefined;
+  materials?: Optional<MaterialSessions>;
   /** Tells the user what a move did, where it does not show. */
   notify: (message: string) => void;
   /** Reactive; whether files may move: not during Play. */
@@ -424,7 +423,7 @@ export function AssetsPanel(props: {
     );
   };
   /** Renames the file or folder; resolves to why the name was refused, if it was. */
-  const rename = async (target: AssetTarget, typed: string): Promise<string | undefined> => {
+  const rename = async (target: AssetTarget, typed: string): Promise<Optional<string>> => {
     const name = typed.trim();
     const at = parentOf(target.path);
     if (name === baseName(target.path)) return void endRename(target);
@@ -445,14 +444,14 @@ export function AssetsPanel(props: {
   /** The folder a drag shows as taking the drop. */
   const [over, setOver] = createSignal<string>();
   /** The folder tile that opens if the drag stays over it. */
-  let opening: { path: string; timer: ReturnType<typeof setTimeout> } | undefined;
+  let opening: Optional<{ path: string; timer: ReturnType<typeof setTimeout> }>;
   const stopOpening = () => {
     clearTimeout(opening?.timer);
     opening = undefined;
   };
   onCleanup(stopOpening);
   /** Where a drop into `folder` moves what is dragged; none where the folder does not take it. */
-  const dropTo = (folder: string): string | undefined => {
+  const dropTo = (folder: string): Optional<string> => {
     const d = dragged.get();
     // A sub-Asset is no file of its own.
     if (
@@ -814,7 +813,7 @@ export function AssetsPanel(props: {
 }
 
 interface MaterialSessions {
-  readonly edit: () => Session | undefined;
+  readonly edit: () => Optional<Session>;
   readonly others: () => readonly Session[];
 }
 
@@ -854,7 +853,7 @@ function Details(props: {
   path: string;
   browser: AssetBrowser;
   report: Session["report"];
-  materials?: MaterialSessions | undefined;
+  materials?: Optional<MaterialSessions>;
   /** What an Asset's row does with the keys that open its context menu, and with a context click. */
   rowMenu: (target: () => AssetTarget) => JSX.HTMLAttributes<HTMLButtonElement>;
 }): JSX.Element {

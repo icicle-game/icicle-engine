@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import {
   type AnimationClipData,
@@ -105,7 +106,7 @@ test("a linear translation Channel gives its keyframe values on keyframes and th
 const deg = (d: number) => (d * Math.PI) / 180;
 /** The quaternion of `d` degrees about Z. */
 const aboutZ = (d: number) => [0, 0, Math.sin(deg(d) / 2), Math.cos(deg(d) / 2)];
-const expectClose = (actual: readonly number[] | undefined, expected: readonly number[]) => {
+const expectClose = (actual: Optional<readonly number[]>, expected: readonly number[]) => {
   expect(actual).toHaveLength(expected.length);
   expected.forEach((v, i) => {
     expect(actual?.[i]).toBeCloseTo(v, 6);

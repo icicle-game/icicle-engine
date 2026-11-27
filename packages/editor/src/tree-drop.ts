@@ -1,10 +1,10 @@
-import type { EntityInfo, WorldOp } from "@icicle-engine/core/protocol-client";
+import type { EntityInfo, Optional, WorldOp } from "@icicle-engine/core/protocol-client";
 import { entityRef, selfAndAncestors, type TreeEntity, topmost } from "./entity-tree.ts";
 
 /** Where rows dropped go: the last children of an Entity, or among siblings before one, or last. */
 export type DropAt =
   | { readonly into: number }
-  | { readonly parent: number | undefined; readonly before: number | undefined };
+  | { readonly parent: Optional<number>; readonly before: Optional<number> };
 
 type Entities = ReadonlyMap<number, TreeEntity>;
 /** Each Entity's place in the Hierarchy order. */
@@ -52,7 +52,7 @@ export function dropAt(
 }
 
 /** The children of `parent`, or the roots, in sibling order. */
-const siblings = (parent: number | undefined, entities: Entities, order: Order) =>
+const siblings = (parent: Optional<number>, entities: Entities, order: Order) =>
   [...entities.values()].filter((e) => parentIn(e, entities) === parent).sort(byOrder(order));
 
 /**
@@ -61,8 +61,8 @@ const siblings = (parent: number | undefined, entities: Entities, order: Order) 
  */
 function place(
   moved: readonly TreeEntity[],
-  parent: number | undefined,
-  before: number | undefined,
+  parent: Optional<number>,
+  before: Optional<number>,
   entities: Entities,
   order: Order,
 ): WorldOp[] {
@@ -75,7 +75,7 @@ function place(
   const at = anchor === undefined ? kept.length : kept.indexOf(anchor);
   const after = [...kept.slice(0, at), ...moved.map((e) => e.entity), ...kept.slice(at)];
   if (after.length === now.length && after.every((e, i) => e === now[i])) return [];
-  const ref = (e: number | undefined) => {
+  const ref = (e: Optional<number>) => {
     const at = e === undefined ? undefined : entities.get(e);
     return at ? entityRef(at) : null;
   };
@@ -104,7 +104,7 @@ export function reparentOps(
   at: DropAt,
   entities: Entities,
   order: Order,
-): WorldOp[] | undefined {
+): Optional<WorldOp[]> {
   const rows = topmostRows(moved, entities, order);
   if (rows.length === 0 || rows.some((e) => derived(e, entities))) return undefined;
   const parent = "into" in at ? at.into : at.parent;
@@ -130,7 +130,7 @@ export function moveOps(
   selection: readonly EntityInfo[],
   entities: Entities,
   order: Order,
-): WorldOp[] | undefined {
+): Optional<WorldOp[]> {
   const rows = topmostRows(selection, entities, order);
   if (rows.some((e) => derived(e, entities))) return undefined;
   const groups = Map.groupBy(rows, (e) => parentIn(e, entities));

@@ -1,4 +1,5 @@
 // The Profiler's canvases laid out and drawn by Chromium, and its export downloaded there.
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { cleanup, render, screen } from "@solidjs/testing-library";
 import { createRoot, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
@@ -12,7 +13,7 @@ import { state } from "./state.ts";
 afterEach(cleanup);
 
 test("clicking a bar of the history selects its frame and stops following the latest; hovering one names it", async () => {
-  let deliver: ((result: unknown) => void) | undefined;
+  let deliver: Optional<(result: unknown) => void>;
   const session = {
     subscribe: async (method: string, listener: (result: unknown) => void) => {
       if (method === "perf.profiles") deliver = listener;
@@ -69,7 +70,7 @@ test("clicking a bar of the history selects its frame and stops following the la
 
 /** A Profiler recording a stand-in Session, the panel with its header, and delivery of Step Profiles. */
 async function recorded(profiles: unknown[]) {
-  let deliver: ((result: unknown) => void) | undefined;
+  let deliver: Optional<(result: unknown) => void>;
   const session = {
     subscribe: async (method: string, listener: (result: unknown) => void) => {
       if (method === "perf.profiles") deliver = listener;

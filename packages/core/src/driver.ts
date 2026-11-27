@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import { InspectionMethodKind, inspectionMethod } from "./inspection-method.ts";
 import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
@@ -41,13 +42,13 @@ export interface DriveOptions {
 
 interface Driving {
   paused: boolean;
-  last?: number | undefined;
+  last?: Optional<number>;
   /** Each run of frames has its own number, so a frame requested before a pause never steps. */
   run: number;
   /** The run whose Redraw frame is requested and has not redrawn yet. */
-  redrawRun?: number | undefined;
-  requestFrame?: ((callback: (now: number) => void) => unknown) | undefined;
-  onPausedChange?: ((paused: boolean, reason?: string) => void) | undefined;
+  redrawRun?: Optional<number>;
+  requestFrame?: Optional<(callback: (now: number) => void) => unknown>;
+  onPausedChange?: Optional<(paused: boolean, reason?: string) => void>;
 }
 
 /** Each App's Driver state, created by `drive` or the first `app.pause`. */
@@ -59,7 +60,7 @@ const stateOf = (app: App): Driving => {
 };
 
 /** Whether the Driver has paused `app`; undefined when nothing drives it. */
-export const pausedOf = (app: App): boolean | undefined => driving.get(app)?.paused;
+export const pausedOf = (app: App): Optional<boolean> => driving.get(app)?.paused;
 
 function setPaused(state: Driving, paused: boolean, reason?: string): void {
   if (state.paused === paused) return;

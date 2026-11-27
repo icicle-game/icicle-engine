@@ -8,6 +8,7 @@ import {
   hostMethods,
   IcicleError,
   noProjectManifestHint,
+  type Optional,
   projectManifestFile,
   type Send,
   serveHost,
@@ -47,7 +48,7 @@ export interface Serving {
  * steps by `app.step`, or in real time after `app.resume`.
  */
 export async function serve(options: ServeOptions): Promise<Serving> {
-  let lastError: string | undefined;
+  let lastError: Optional<string>;
   const app = await startApp(options, [addressedDriver], (message) => {
     lastError = message;
   });

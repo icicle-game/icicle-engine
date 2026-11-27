@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 
@@ -60,13 +61,13 @@ interface Slots {
  * per Section of its Mesh, and keeps them until it is freed.
  */
 export class InstancePool {
-  readonly #entities: (number | undefined)[] = [];
+  readonly #entities: Optional<number>[] = [];
   readonly #slots = new Map<number, Slots>();
   // shortcut: freed ranges are never merged, so many multi-Section frees fragment; merge when that shows.
   readonly #free: Slots[] = [];
   #words = { u32: new Uint32Array(0), f32: new Float32Array(0) };
   readonly #dirty = new Set<number>();
-  #buffer: GPUBuffer | undefined;
+  #buffer: Optional<GPUBuffer>;
 
   /** Slots handed out so far, freed ones included; a shader walks this many. */
   get length(): number {
@@ -152,12 +153,12 @@ export class InstancePool {
     }
   }
 
-  slotsOf(entity: number): Slots | undefined {
+  slotsOf(entity: number): Optional<Slots> {
     return this.#slots.get(entity);
   }
 
   /** The Entity a slot belongs to, for picking from an instance ID. */
-  entityOf(slot: number): number | undefined {
+  entityOf(slot: number): Optional<number> {
     return this.#entities[slot];
   }
 

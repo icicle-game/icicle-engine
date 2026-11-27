@@ -1,4 +1,5 @@
 // The timeline stands in for the Pose Preview's controller; the Play App's Session for the Inspector's reads.
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
@@ -17,7 +18,7 @@ const WALK = "icicle.animationClip:hero.rig#animation/Walk";
 const msg = enUS.timeline;
 const titles = enUS.commands;
 
-let detach: (() => void) | undefined;
+let detach: Optional<() => void>;
 afterEach(async () => {
   detach?.();
   cleanup();
@@ -36,7 +37,7 @@ const walkKeys = {
 /** A timeline with Walk, 2 s long, posed at 0.5 s; its moves are recorded. */
 function posed() {
   const playing = state(false);
-  const time = state<number | undefined>(0.5);
+  const time = state<Optional<number>>(0.5);
   return {
     keys: () => walkKeys,
     previousKey: vi.fn(async () => {}),

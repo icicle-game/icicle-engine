@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/core";
 import { enUS } from "@icicle-engine/editor/messages";
 import type { Locator, Page } from "playwright";
 import { expect } from "vitest";
@@ -14,7 +15,7 @@ export interface EditorUi {
   command(name: string): {
     click(): Promise<void>;
     isEnabled(): Promise<boolean>;
-    pressed(): Promise<string | null>;
+    pressed(): Promise<Nullable<string>>;
   };
   /** Runs an item of a menu of the menu bar, both by their titles. */
   menu(menu: string, item: string): Promise<void>;
@@ -38,7 +39,7 @@ export interface EditorUi {
   /** Adds a Component to the inspected Entity, found by its id in the Add Component list. */
   addComponent(component: string): Promise<void>;
   /** The name of the Entity the inspector shows. */
-  selection(): Promise<string | null>;
+  selection(): Promise<Nullable<string>>;
   /** The asset browser's row of a source file, by its Asset Path. */
   assetRow(path: string): Locator;
   /** The scrolling list of the asset browser's source files. */
@@ -52,16 +53,16 @@ export interface EditorUi {
   /** The selected source file's Import Settings form. */
   settings(): Locator;
   /** Whether the Scene has changes since it was last saved or opened: `"true"` or `"false"`. */
-  unsaved(): Promise<string | null>;
+  unsaved(): Promise<Nullable<string>>;
   /** The mode and status of the App the viewport shows, as the protocol names them. */
-  appShown(): Promise<{ mode: string | undefined; status: string | undefined }>;
+  appShown(): Promise<{ mode: Optional<string>; status: Optional<string> }>;
   /**
    * The Editor's mode and the Play App's status, as the protocol names them, and the line style and
    * color of the viewport's frame and the Game view's.
    */
   mode(): Promise<{
-    mode: string | undefined;
-    status: string | undefined;
+    mode: Optional<string>;
+    status: Optional<string>;
     frame: string;
     gameFrame: string;
   }>;
@@ -99,7 +100,7 @@ export interface EditorUi {
   /** The status bar's latest error of a call, which opens the Console. */
   statusError(): Locator;
   /** The id of the Dock panel the focus is in, if any. */
-  focusedPanel(): Promise<string | null>;
+  focusedPanel(): Promise<Nullable<string>>;
   /** The Timeline panel; its tab must be the one shown. */
   timelinePanel(): Locator;
   /** The Profiler panel; the tables of its tabs are in its tab panel. */

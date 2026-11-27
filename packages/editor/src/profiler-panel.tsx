@@ -1,4 +1,5 @@
 /** The Profiler panel: the shown App's frame history, the selected frame's summary, its timeline and its tables. */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import "./profiler-panel.css";
@@ -46,7 +47,7 @@ const ms = (value: number, digits: number) =>
     maximumFractionDigits: digits,
   });
 
-const selectedFrame = (p: Profiler): ProfiledFrame | undefined => {
+const selectedFrame = (p: Profiler): Optional<ProfiledFrame> => {
   const step = p.selected();
   return p.frames().find((f) => f.step === step);
 };
@@ -99,7 +100,7 @@ function FrameHistory(props: { profiler: Profiler }): JSX.Element {
 
   const draw = (d: {
     frames: readonly ProfiledFrame[];
-    selected: number | undefined;
+    selected: Optional<number>;
     live: boolean;
     width: number;
     guides: readonly (readonly [string, number])[];
@@ -253,7 +254,7 @@ function Timeline(props: { frame: ProfiledFrame }): JSX.Element {
   const layout = createMemo(() => timelineLayout(props.frame, surface.width(), view()));
   const [tooltip, setTooltip] = createSignal<string>();
   /** Where the drag was last, while one is on. */
-  let dragX: number | undefined;
+  let dragX: Optional<number>;
 
   const draw = (l: TimelineLayout, width: number) => {
     const drawn = surface.begin(width, l.rows * ROW);
@@ -608,7 +609,7 @@ export function ProfilerPanel(props: {
 export function ProfilerActions(props: {
   profiler: Profiler;
   ui: CommandUi;
-  app: "edit" | "play" | undefined;
+  app: Optional<"edit" | "play">;
 }): JSX.Element {
   return (
     <>

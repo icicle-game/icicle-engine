@@ -1,4 +1,4 @@
-import type { HostApp } from "@icicle-engine/core/protocol-client";
+import type { HostApp, Optional } from "@icicle-engine/core/protocol-client";
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
@@ -25,12 +25,12 @@ afterEach(async () => {
   await setLocale("en-US");
 });
 
-type Shown = { appId: string; message: string } | undefined;
+type Shown = Optional<{ appId: string; message: string }>;
 
 function overlay(initial: ViewportState, error?: Shown, stats?: ViewportStats) {
   const [viewport, setViewport] = createSignal<ViewportState>(initial);
   const [shownError, setError] = createSignal<Shown>(error);
-  const [shownStats, setStats] = createSignal<ViewportStats | undefined>(stats);
+  const [shownStats, setStats] = createSignal<Optional<ViewportStats>>(stats);
   const showConsole = vi.fn();
   const { container } = render(() => (
     <ViewportOverlay
@@ -43,7 +43,7 @@ function overlay(initial: ViewportState, error?: Shown, stats?: ViewportStats) {
   return {
     container,
     showConsole,
-    setStats: (s: ViewportStats | undefined) => {
+    setStats: (s: Optional<ViewportStats>) => {
       setStats(() => s);
       flush();
     },

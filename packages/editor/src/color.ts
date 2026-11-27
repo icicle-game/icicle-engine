@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 /**
  * Colors as a color picker shows them, straight sRGB from 0 to 1, and as a color field stores
  * them, in its space and maybe premultiplied. Alpha is never converted between spaces.
@@ -20,7 +21,7 @@ export const linearToSrgb = (c: number): number =>
   c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
 
 /** Straight sRGB RGBA from `#RRGGBB` or `#RRGGBBAA`, the `#` optional; undefined for anything else. */
-export function parseHex(text: string): number[] | undefined {
+export function parseHex(text: string): Optional<number[]> {
   const hex = /^#?([0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text.trim())?.[1];
   if (!hex) return undefined;
   const channels = hex.match(/../g)?.map((pair) => Number.parseInt(pair, 16) / 255) ?? [];

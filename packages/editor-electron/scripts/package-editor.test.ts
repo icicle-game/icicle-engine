@@ -95,8 +95,9 @@ test("the artifact bundles every engine package but the Node-only ones", () => {
       name: "@icicle-engine/editor",
       dependencies: { "@icicle-engine/core": "workspace:^" },
     },
+    types: { name: "@icicle-engine/types" },
   };
-  expect(bundledPackages(manifests)).toEqual(["core", "editor"]);
+  expect(bundledPackages(manifests)).toEqual(["core", "editor", "types"]);
 });
 
 test("a bundled package that depends on a Node-only one fails the build", () => {

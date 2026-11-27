@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, rmdir, utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { parseToml } from "@icicle-engine/core";
+import { type Nullable, type Optional, parseToml } from "@icicle-engine/core";
 import type { HostApp } from "@icicle-engine/core/protocol-client";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
@@ -389,7 +389,7 @@ test("a reloaded Scene Instance's subtree keeps the Selection, inspector and tre
 
 describe("the viewport", () => {
   interface View {
-    window: string | null;
+    window: Nullable<string>;
     override: boolean;
     mode: string;
     viewport: number[];
@@ -523,7 +523,7 @@ describe("the viewport", () => {
       .poll(
         async () =>
           (
-            (await componentsOf("tile"))["icicle.Transform"]?.translation as number[] | undefined
+            (await componentsOf("tile"))["icicle.Transform"]?.translation as Optional<number[]>
           )?.[0],
       )
       .toBeCloseTo(2 + moved, 1);
@@ -935,7 +935,7 @@ describe("the viewport", () => {
       const hit = (await relayCall("/__icicle/rpc/edit", "render.pick", {
         x: Math.floor(x),
         y: Math.floor(y),
-      })) as { entity: number } | null;
+      })) as Nullable<{ entity: number }>;
       return hit?.entity ?? null;
     };
     const { entity: tile } = (await relayCall("/__icicle/rpc/edit", "world.get_components", {
@@ -1598,7 +1598,7 @@ const framesOfEdit = async () =>
 const windowView = async () =>
   (
     (await relayCall(editRpc, "render.view_info")) as {
-      views: { window: string | null; override: boolean; mode: string; view: number[] }[];
+      views: { window: Nullable<string>; override: boolean; mode: string; view: number[] }[];
     }
   ).views.find((v) => v.window === "main");
 /** Whether the viewport shows a frame: a canvas no App presents to stays one flat color. */
@@ -1771,7 +1771,7 @@ test("during Play the Play App's main window follows the Game view's size, so it
       ),
     window: (
       (await relayCall(playRpc, "render.view_info")) as {
-        views: { window: string | null; size: number[] }[];
+        views: { window: Nullable<string>; size: number[] }[];
       }
     ).views.find((v) => v.window === "main")?.size,
   });
@@ -1894,7 +1894,7 @@ describe("the timeline's Pose Preview", () => {
   const previewTime = async () =>
     (
       (await relayCall(editRpc, "animation.preview_state")) as {
-        updates: { preview: { time: number } | null }[];
+        updates: { preview: Nullable<{ time: number }> }[];
       }
     ).updates[0]?.preview?.time;
   const showTimeline = () => ui.tab(enUS.timeline.title).click();
@@ -1922,7 +1922,7 @@ describe("the timeline's Pose Preview", () => {
     ).preview.base64;
   let rest: unknown;
   /** What `read` gives once it gives something, trying again every 100 ms. */
-  async function until<T>(read: () => Promise<T | undefined>): Promise<T> {
+  async function until<T>(read: () => Promise<Optional<T>>): Promise<T> {
     for (;;) {
       const value = await read().catch(() => undefined);
       if (value !== undefined) return value;

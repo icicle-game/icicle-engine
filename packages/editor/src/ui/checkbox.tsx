@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect } from "solid-js";
 import { Check, Minus } from "../theme/icons.ts";
@@ -8,12 +9,12 @@ export function Checkbox(props: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   /** The accessible name, where no `<label>` names it. */
-  label?: string | undefined;
-  id?: string | undefined;
-  mixed?: boolean | undefined;
-  disabled?: boolean | undefined;
+  label?: Optional<string>;
+  id?: Optional<string>;
+  mixed?: Optional<boolean>;
+  disabled?: Optional<boolean>;
   /** `"no"` where the name is Project data. */
-  translate?: "no" | undefined;
+  translate?: Optional<"no">;
 }): JSX.Element {
   let input!: HTMLInputElement;
   // A property alone, with no attribute to set it by.

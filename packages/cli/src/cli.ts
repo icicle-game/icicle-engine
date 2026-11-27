@@ -11,6 +11,7 @@ import {
   IcicleError,
   InspectionPlugin,
   type JsonObject,
+  type Optional,
   type Send,
   serveInspection,
 } from "@icicle-engine/core";
@@ -64,7 +65,7 @@ export async function main(args: readonly string[], io: Io): Promise<number> {
   }
 }
 
-function integer(flag: string, text: string | undefined): number | undefined {
+function integer(flag: string, text: Optional<string>): Optional<number> {
   if (text === undefined) return undefined;
   if (!/^\d+$/.test(text)) throw usage(`--${flag} must be a whole number, not "${text}".`);
   return Number(text);
@@ -86,7 +87,7 @@ function executorFlags(values: { executor?: string; threads?: string }) {
   const executor: AppInputs["executor"] =
     path && name
       ? { module: pathToFileURL(resolve(path)).href, export: name }
-      : (given as "auto" | "single" | "parallel" | undefined);
+      : (given as Optional<"auto" | "single" | "parallel">);
   return {
     executor: executor ?? (workers !== undefined && workers > 1 ? "parallel" : undefined),
     workers,
@@ -122,7 +123,7 @@ function tolerance(text: string): Tolerance {
 }
 
 /** A positive number of seconds, such as `0.02` or `1/60`. */
-function seconds(flag: string, text: string | undefined): number | undefined {
+function seconds(flag: string, text: Optional<string>): Optional<number> {
   if (text === undefined) return undefined;
   const [, a, b = "1"] = /^(\d*\.?\d+)(?:\/(\d*\.?\d+))?$/.exec(text) ?? [];
   const value = Number(a) / Number(b);
@@ -131,13 +132,13 @@ function seconds(flag: string, text: string | undefined): number | undefined {
   return value;
 }
 
-function oneOf<T extends string>(flag: string, text: string | undefined, choices: readonly T[]) {
-  if (text === undefined || choices.includes(text as T)) return text as T | undefined;
+function oneOf<T extends string>(flag: string, text: Optional<string>, choices: readonly T[]) {
+  if (text === undefined || choices.includes(text as T)) return text as Optional<T>;
   throw usage(`--${flag} must be one of ${choices.join(", ")}, not "${text}".`);
 }
 
 /** Leaves out the keys whose value is undefined. */
-const defined = <T extends object>(o: { [K in keyof T]: T[K] | undefined }): T =>
+const defined = <T extends object>(o: { [K in keyof T]: Optional<T[K]> }): T =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
 /** Opens `path` for writing, creating its directory. */
@@ -155,7 +156,7 @@ const appFlags = {
 } as const;
 
 /** Each `--config <plugin>=<json object>` by Plugin name. */
-function configs(texts: readonly string[] | undefined): Record<string, JsonObject> | undefined {
+function configs(texts: Optional<readonly string[]>): Optional<Record<string, JsonObject>> {
   if (!texts) return undefined;
   return Object.fromEntries(
     texts.map((text) => {
@@ -410,7 +411,7 @@ async function rpc(args: string[], io: Io): Promise<number> {
       signal: signal ?? null,
     }).catch((e: Error) => {
       throw usage(
-        `Cannot reach an App at ${url}: ${(e.cause as Error | undefined)?.message ?? e.message}`,
+        `Cannot reach an App at ${url}: ${(e.cause as Optional<Error>)?.message ?? e.message}`,
       );
     });
     const text = await response.text();

@@ -8,6 +8,7 @@ import {
   f32,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
@@ -685,7 +686,7 @@ async function destinationApp(gpu: GPU) {
 }
 
 /** The Destination 3D scene's screenshot after one Step, and the tier it ran at. */
-async function destinationScene(gpu: GPU): Promise<[RgbaImage, CapabilityTier | undefined]> {
+async function destinationScene(gpu: GPU): Promise<[RgbaImage, Optional<CapabilityTier>]> {
   const { app, shot } = await destinationApp(gpu);
   app.step(1 / 60);
   const image = await shot();

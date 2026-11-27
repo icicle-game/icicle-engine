@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core";
 import {
   type LoggedCall,
   logCalls,
@@ -20,7 +21,7 @@ import { connect, openProject, writeProjectFile } from "@icicle-engine/host-brow
 // The URL keeps the open Scene file, and after a crash, the main process adds `recover`.
 const url = new URL(location.href);
 // With `record`, `icicleEditorCalls` holds every call the Editor makes, for an agent to replay.
-const calls: LoggedCall[] | undefined = url.searchParams.has("record") ? [] : undefined;
+const calls: Optional<LoggedCall[]> = url.searchParams.has("record") ? [] : undefined;
 Object.assign(window, { icicleEditorCalls: calls });
 // Next to the page, whatever its query.
 const userFile = (name: string) => new URL(`user/${name}`, location.href);
@@ -103,13 +104,13 @@ if (url.searchParams.has("start")) {
       ? { error, code: Number(param("code")) }
       : error === "not-a-project" || error === "old-project"
         ? { error, path: param("path") }
-        : undefined) satisfies StartError | undefined,
+        : undefined) satisfies Optional<StartError>,
     userFiles: userFileStore,
     setTheme: shell?.setTheme,
   });
 } else {
   // This page is the Project's Host; the Editor drives it only through Inspection clients.
-  let viewport: Viewport | undefined;
+  let viewport: Optional<Viewport>;
   // A Window the viewport has no place for renders to a texture of its own.
   await openProject({ canvas: (appId, window) => viewport?.canvas(appId, window) });
   // Kept with the Project, on this machine, like the Editor's other files under `.icicle/`.

@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Nullable, Optional } from "@icicle-engine/core";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -15,17 +16,17 @@ const project = "examples/showcase";
 
 /** Runs `icicle <args>` from the repository root, as `pnpm icicle` does, and parses its stdout. */
 // biome-ignore lint/suspicious/noExplicitAny: the CLI prints untyped JSON.
-async function icicle(...args: string[]): Promise<{ code: number | null; out: any }> {
+async function icicle(...args: string[]): Promise<{ code: Nullable<number>; out: any }> {
   const child = spawn(process.execPath, [bin, ...args], { cwd: root });
   let stdout = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.resume();
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  const code = await new Promise<Nullable<number>>((resolve) => child.on("close", resolve));
   return { code, out: JSON.parse(stdout) };
 }
 
 let dir: string;
-let serving: ChildProcess | undefined;
+let serving: Optional<ChildProcess>;
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "icicle-showcase-"));
 });

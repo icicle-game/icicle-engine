@@ -2,7 +2,7 @@
  * The Game view: the panel that shows the Play App's `main` Window, apart from the viewport. It
  * never picks; with the focus in it, only global commands take keys.
  */
-import type { InspectionClient } from "@icicle-engine/core/protocol-client";
+import type { InspectionClient, Optional } from "@icicle-engine/core/protocol-client";
 import { createEffect, onCleanup, untrack } from "solid-js";
 
 /**
@@ -100,8 +100,8 @@ export function fitGame(
   report: (error: Error) => void,
   percent: (value: number) => void,
 ): void {
-  let fitting: ReturnType<typeof setTimeout> | undefined;
-  let sent: string | undefined;
+  let fitting: Optional<ReturnType<typeof setTimeout>>;
+  let sent: Optional<string>;
   // The host's own window, which a panel moved out to a window of its own would change.
   const win = host.ownerDocument.defaultView as typeof globalThis;
   const fit = (send = true) => {

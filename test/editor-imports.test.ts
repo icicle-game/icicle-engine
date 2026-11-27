@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { Nullable } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 /** Lints one Editor source file with the given import line; returns what Biome reported. */
-function lintEditorImport(specifier: string): { status: number | null; output: string } {
+function lintEditorImport(specifier: string): { status: Nullable<number>; output: string } {
   const path = `packages/editor/src/import-probe-${process.pid}.ts`;
   writeFileSync(
     `${root}/${path}`,

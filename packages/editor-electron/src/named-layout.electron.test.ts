@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Optional } from "@icicle-engine/core";
 import { enUS } from "@icicle-engine/editor/messages";
 import type { ElectronApplication } from "playwright";
 import { afterEach, expect, test } from "vitest";
@@ -10,7 +11,7 @@ import { outsideProject } from "./test/outside-project.ts";
 const layouts = join(process.env.ICICLE_CONFIG_DIR as string, "editor", "layouts.toml");
 const { inspector } = { inspector: enUS.inspector.title };
 
-let editor: ElectronApplication | undefined;
+let editor: Optional<ElectronApplication>;
 
 afterEach(async () => {
   await editor?.close();

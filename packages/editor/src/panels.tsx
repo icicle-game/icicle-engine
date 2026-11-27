@@ -1,4 +1,9 @@
-import type { JsonObject, JsonValue } from "@icicle-engine/core/protocol-client";
+import type {
+  JsonObject,
+  JsonValue,
+  Nullable,
+  Optional,
+} from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { type Accessor, createMemo, createUniqueId, For, Show } from "solid-js";
 import { assetPathType } from "./asset-browser.ts";
@@ -39,7 +44,7 @@ export function nameDrag(
   id: string,
   value: () => JsonValue,
   commit: (value: number, gesture?: object) => void,
-): ((down: PointerEvent) => void) | undefined {
+): Optional<(down: PointerEvent) => void> {
   if (editor.kind !== "number") return undefined;
   const { slider, min, max } = editor;
   const step = slider ? (slider.max - slider.min) / 100 : editor.integer ? 1 : 0.1;
@@ -62,7 +67,7 @@ export function nameDrag(
  */
 export function Field(props: {
   /** The input's id, for a number field whose row's name drags it. */
-  id?: string | undefined;
+  id?: Optional<string>;
   path: string;
   entities: ReadonlyMap<number, TreeEntity>;
   /** Fixed for the life of the field. */
@@ -70,13 +75,13 @@ export function Field(props: {
   /** The selected Entities' value, `MIXED` where they differ. */
   value: Shown;
   /** The Active Entity's value, which a mixed field drags and picks from; none where nothing is mixed. */
-  active?: JsonValue | undefined;
+  active?: Optional<JsonValue>;
   /** Writes of one drag pass the same gesture. */
   commit: (value: Shown, gesture?: object) => void;
   /** The names an `assetMap` lists besides those set: those of the Assets of its kind a file imports. */
-  names?: ((assetKind: string) => readonly string[]) | undefined;
+  names?: Optional<(assetKind: string) => readonly string[]>;
   /** What an empty Asset field shows. */
-  placeholder?: string | undefined;
+  placeholder?: Optional<string>;
 }): JSX.Element {
   const editor = props.editor;
   // Bound controls are set only when their value changes, not over the user's input whenever the
@@ -143,7 +148,7 @@ export function Field(props: {
         <Select
           label={label()}
           translate="no"
-          value={mixed() ? "" : ((value() as string | null) ?? "")}
+          value={mixed() ? "" : ((value() as Nullable<string>) ?? "")}
           onChange={(v) => props.commit(v)}
         >
           {/* An optional setting left unset, or settings that differ. */}
@@ -166,7 +171,7 @@ export function Field(props: {
             // Counts UTF-16 units, not bytes: the engine rejects a value too long in UTF-8.
             maxlength={editor.maxBytes}
             placeholder={mixed() ? "—" : undefined}
-            defaultValue={mixed() ? "" : ((props.value as string | null) ?? "")}
+            defaultValue={mixed() ? "" : ((props.value as Nullable<string>) ?? "")}
             onChange={({ currentTarget: { value: text } }) =>
               props.commit(text === "" && editor.nullable ? null : text)
             }
@@ -184,7 +189,7 @@ export function Field(props: {
             aria-label={label()}
             translate="no"
             placeholder={mixed() ? "—" : assetHint}
-            defaultValue={mixed() ? "" : ((props.value as string | null) ?? "")}
+            defaultValue={mixed() ? "" : ((props.value as Nullable<string>) ?? "")}
             onChange={({ currentTarget: { value: text } }) =>
               props.commit(text === "" ? null : text)
             }
@@ -285,7 +290,7 @@ export function Field(props: {
             {Object.entries(editor.fields).map(([key, field]) => {
               const name = () => (props.path === "" ? key : `${props.path}.${key}`);
               /** Commits the object with `key` set to `v`, or left out when `v` is undefined. */
-              const set = (v: Shown | undefined, gesture?: object) => {
+              const set = (v: Optional<Shown>, gesture?: object) => {
                 const { [key]: _, ...rest } = object();
                 props.commit(v === undefined ? rest : { ...object(), [key]: v }, gesture);
               };
@@ -360,7 +365,7 @@ export function Field(props: {
                   path={`${props.path}.${name}`}
                   entities={props.entities}
                   editor={{ kind: "asset", assetKind: editor.assetKind }}
-                  value={(map()[name] as JsonValue | undefined) ?? null}
+                  value={(map()[name] as Optional<JsonValue>) ?? null}
                   commit={(v) => set(name, v as JsonValue)}
                   placeholder={m().assets.remapImported}
                 />
@@ -377,7 +382,7 @@ export function Field(props: {
       // An Entity without a Scene Id shows as its name, a placeholder; empty means no Entity.
       const target = () => (mixed() ? undefined : props.entities.get(props.value as number));
       return (
-        <Keyed by={mixed() ? MIXED : `${props.value as number | null}:${target()?.sceneId}`}>
+        <Keyed by={mixed() ? MIXED : `${props.value as Nullable<number>}:${target()?.sceneId}`}>
           <input
             class="icicle-input"
             type="text"

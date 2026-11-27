@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type App, createApp } from "./app.ts";
 import { ComponentKind, type Entity, tag } from "./component.ts";
@@ -205,7 +206,7 @@ test("transform2d rotates about Z and angle2d reads the angle back", async () =>
 });
 
 /** Expects each field of `actual` within 1e-5 of `expected`. */
-function expectNear(actual: Transform | undefined, expected: Transform) {
+function expectNear(actual: Optional<Transform>, expected: Transform) {
   for (const key of ["translation", "rotation", "scale"] as const) {
     (actual?.[key] ?? []).forEach((v, i) => {
       expect(Math.abs(v - (expected[key][i] as number))).toBeLessThan(1e-5);
@@ -344,7 +345,7 @@ test("propagating only changed subtrees gives the same bits as propagating every
     return alive[next(alive.length)];
   };
   // Each edit is drawn once and applied to both Worlds.
-  const edit = (): ((world: App["world"]) => void) | undefined => {
+  const edit = (): Optional<(world: App["world"]) => void> => {
     const e = pick();
     const other = pick();
     switch (next(8)) {

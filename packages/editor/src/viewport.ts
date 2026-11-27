@@ -4,6 +4,8 @@ import {
   type EntityRef,
   IcicleError,
   type InspectionClient,
+  type Nullable,
+  type Optional,
 } from "@icicle-engine/core/protocol-client";
 import { createEffect, onCleanup } from "solid-js";
 import type { Session } from "./app-sessions.ts";
@@ -45,7 +47,7 @@ import type { SnapSteps } from "./snap.ts";
 
 /** A View as `render.view_info` gives it: on a Window, or none for an image's. */
 type View = ViewInfo & {
-  readonly window: string | null;
+  readonly window: Nullable<string>;
   readonly override: boolean;
   readonly path: string;
 };
@@ -69,11 +71,11 @@ export const viewModes = Object.keys(viewModeTitles) as ViewMode[];
 
 export interface ViewportControl {
   /** The editor camera, none until the user first moves it. */
-  camera(): EditorCamera | undefined;
+  camera(): Optional<EditorCamera>;
   /** The camera it looks through now: the editor camera, or else its View's. */
-  looking(): EditorCamera | undefined;
+  looking(): Optional<EditorCamera>;
   /** The perspective camera the perspective preset goes back to, if it left one. */
-  perspective(): EditorCamera | undefined;
+  perspective(): Optional<EditorCamera>;
   focusSelection(): Promise<void>;
   /** Drops `asset` at the middle of the window, as a drag let go there does. */
   place(asset: DroppedAsset): Promise<void>;
@@ -93,7 +95,7 @@ export function fitWindow(
   report: (error: Error) => void,
   resized?: (size: readonly number[]) => void,
 ): void {
-  let resizing: ReturnType<typeof setTimeout> | undefined;
+  let resizing: Optional<ReturnType<typeof setTimeout>>;
   // The canvas's own window, which a panel moved out to a window of its own would change.
   const win = canvas.ownerDocument.defaultView as typeof globalThis;
   const resizes = new win.ResizeObserver(() => {
@@ -197,20 +199,20 @@ export function controlViewport(
     mode: () => GizmoMode;
     preset: () => Preset;
     viewMode: () => ViewMode;
-    snap: (keys: PointerEvent) => SnapSteps | undefined;
+    snap: (keys: PointerEvent) => Optional<SnapSteps>;
     grid: () => boolean;
-    carried?: EditorCamera | undefined;
-    perspective?: EditorCamera | undefined;
+    carried?: Optional<EditorCamera>;
+    perspective?: Optional<EditorCamera>;
   },
 ): ViewportControl {
   const { client, inspect, undo, report, tree } = session;
   /** The View the editor camera looks through, as the last read of `render.view_info` had it. */
-  let view: View | undefined;
+  let view: Optional<View>;
   let camera = carried;
   /** The window size in pixels. */
   let size: number[] = [canvas.width, canvas.height];
 
-  const selectedRef = (): EntityRef | undefined => {
+  const selectedRef = (): Optional<EntityRef> => {
     const s = inspect.selected();
     return s && (s.sceneId ?? s.entity);
   };
@@ -244,7 +246,7 @@ export function controlViewport(
    * The Gizmo of the Selection, if one has a Transform and the mode has one: at the mean of their
    * world positions, along the axes of the last of them selected.
    */
-  const gizmo = (): Gizmo | undefined => {
+  const gizmo = (): Optional<Gizmo> => {
     const all = withTransform();
     const [g, last] = [mode(), all.at(-1)];
     return view && last && g !== "none"
@@ -258,10 +260,10 @@ export function controlViewport(
       : undefined;
   };
   /** The handle under the pointer, or the one dragged. */
-  let hot: Handle | undefined;
+  let hot: Optional<Handle>;
   /** The GlobalTransform matrix of the parent of an Entity with `of`, or none for a root. */
-  const parentMatrix = async (of: ComponentValues): Promise<number[] | undefined> => {
-    const parent = (of["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
+  const parentMatrix = async (of: ComponentValues): Promise<Optional<number[]>> => {
+    const parent = (of["icicle.ChildOf"] as Optional<{ parent: number }>)?.parent;
     if (parent === undefined) return undefined;
     const { components } = await client.call("world.get_components", { entity: parent });
     // A parent without a Transform leaves its child a root.
@@ -300,10 +302,10 @@ export function controlViewport(
     return presetCamera(from, to, perspective);
   };
   /** The ground grid last sent, as JSON. */
-  let gridSent: string | undefined;
+  let gridSent: Optional<string>;
   /** How many times running the Window has been found with no View; a resize starts over. */
   let looks = 0;
-  let looking: ReturnType<typeof setTimeout> | undefined;
+  let looking: Optional<ReturnType<typeof setTimeout>>;
   onCleanup(() => clearTimeout(looking));
   /**
    * Reads the Window's View. A Window just shown, or a paused App's before its Redraw, has no View
@@ -326,7 +328,7 @@ export function controlViewport(
     }
   };
   /** The View, looking once more when the last look found none: a drop need not wait for the next. */
-  const viewNow = async (): Promise<View | undefined> => {
+  const viewNow = async (): Promise<Optional<View>> => {
     if (view) return view;
     await look();
     if (view) drawGizmo();
@@ -370,7 +372,7 @@ export function controlViewport(
 
   const error = (e: unknown) => report(e as Error);
   /** The preset the editor camera last looked through; none before the first. */
-  let applied: Preset | undefined;
+  let applied: Optional<Preset>;
   createEffect(preset, {
     effect: (to) => {
       const first = applied === undefined;
@@ -400,7 +402,7 @@ export function controlViewport(
     },
     error,
   });
-  let redrawing: ReturnType<typeof setTimeout> | undefined;
+  let redrawing: Optional<ReturnType<typeof setTimeout>>;
   onCleanup(() => clearTimeout(redrawing));
 
   /** The window pixel under a pointer. */
@@ -432,8 +434,8 @@ export function controlViewport(
     let last = down;
     let moved = false;
     // What a drag has done to the Selection, written once a frame as one gesture.
-    let change: Change | undefined;
-    let parents: Promise<(number[] | undefined)[]> | undefined;
+    let change: Optional<Change>;
+    let parents: Optional<Promise<Optional<number[]>[]>>;
     const gesture = {};
     const write = latest(async () => {
       parents ??= Promise.all(moving.map((t) => parentMatrix(t.components)));
@@ -529,7 +531,7 @@ export function controlViewport(
       window,
       x: Math.floor(x as number),
       y: Math.floor(y as number),
-    })) as { entity: number | null } | null;
+    })) as Nullable<{ entity: Nullable<number> }>;
     const entity = picked?.entity ?? undefined;
     if (!toggle) return inspect.select(entity);
     if (entity === undefined) return;
@@ -549,7 +551,7 @@ export function controlViewport(
       window,
       x: Math.floor(x as number),
       y: Math.floor(y as number),
-    })) as { entity: number | null; point?: number[] } | null;
+    })) as Nullable<{ entity: Nullable<number>; point?: number[] }>;
     const at = dropPoint(
       v,
       [x as number, y as number],
@@ -563,10 +565,10 @@ export function controlViewport(
   async function focusSelection(): Promise<void> {
     const entity = selectedRef();
     if (entity === undefined) return;
-    const box = (await client.call("render.bounds", { entities: [entity] })) as {
+    const box = (await client.call("render.bounds", { entities: [entity] })) as Nullable<{
       min: number[];
       max: number[];
-    } | null;
+    }>;
     if (box) moveCamera((c) => focus(c, box));
   }
 }

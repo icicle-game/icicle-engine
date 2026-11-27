@@ -10,6 +10,7 @@ import {
   definePlugin,
   InspectionMethodKind,
   inspectionMethod,
+  type Optional,
   type Send,
   schema,
 } from "@icicle-engine/core";
@@ -33,7 +34,7 @@ const game = definePlugin({
     ),
 });
 
-let serving: Serving | undefined;
+let serving: Optional<Serving>;
 afterEach(async () => {
   await serving?.close();
   serving = undefined;

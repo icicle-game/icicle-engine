@@ -1,4 +1,4 @@
-import type { LogLevel } from "@icicle-engine/core/protocol-client";
+import type { LogLevel, Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import "./console-panel.css";
@@ -58,7 +58,7 @@ export function ConsolePanel(props: { log: ConsoleLog }): JSX.Element {
       if (!next.delete(seq)) next.add(seq);
       return next;
     });
-  let list: HTMLDivElement | undefined;
+  let list: Optional<HTMLDivElement>;
   createEffect(
     () => rows().at(-1),
     () => {

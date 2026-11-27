@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { importSettingsSuffix, type JsonObject } from "./protocol-client.ts";
 import { defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
@@ -25,7 +26,7 @@ export interface MaterialMapContext {
    * The Texture reference string for a texture reference of the source format, read in the
    * color space the Mapper chooses; undefined when there is none.
    */
-  texture(source: unknown, colorSpace: "srgb" | "linear"): string | undefined;
+  texture(source: unknown, colorSpace: "srgb" | "linear"): Optional<string>;
   warn(message: string): void;
 }
 
@@ -63,7 +64,7 @@ export interface Importer<S = unknown> {
    * The Import Settings JSON Merge Patch after which the import refers to `ref` wherever it referred
    * to its Asset `name`, as asset.extract writes; undefined when it cannot.
    */
-  remap?(name: string, ref: string): JsonObject | undefined;
+  remap?(name: string, ref: string): Optional<JsonObject>;
   /** Baked Data by the name after `#`; `""` is the source file's own Asset. */
   import(ctx: ImportContext<S>): Promise<Readonly<Record<string, Uint8Array>>>;
 }
@@ -107,7 +108,7 @@ export async function importSettings<S>(
   const toml = await read(sidecar).then(
     (bytes) => new TextDecoder().decode(bytes),
     (e) => {
-      if ((e as Error | undefined)?.name === "NotFoundError") return undefined;
+      if ((e as Optional<Error>)?.name === "NotFoundError") return undefined;
       throw new Error(`"${sidecar}" could not be read: ${e instanceof Error ? e.message : e}`);
     },
   );
@@ -124,7 +125,7 @@ export async function importSettings<S>(
 }
 
 /** The SHA-256 of the bytes as 64 hex digits; undefined where the Host lacks WebCrypto, as off a secure context. */
-export async function sha256(bytes: Uint8Array): Promise<string | undefined> {
+export async function sha256(bytes: Uint8Array): Promise<Optional<string>> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return undefined;
   const digest = new Uint8Array(await subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
@@ -138,7 +139,7 @@ export async function importKey(
   materialMappers: readonly MaterialMapper[],
   bakedVersion: (kind: string) => number,
   files: readonly (readonly [path: string, bytes: Uint8Array])[],
-): Promise<string | undefined> {
+): Promise<Optional<string>> {
   const hashes = await Promise.all(files.map(([, bytes]) => sha256(bytes)));
   if (hashes.includes(undefined)) return undefined;
   const lines = [

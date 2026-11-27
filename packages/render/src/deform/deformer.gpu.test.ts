@@ -1,3 +1,4 @@
+import type { Nullable } from "@icicle-engine/core";
 import { createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
@@ -137,7 +138,7 @@ function reference(mesh: BakedMesh) {
     positions: [] as number[][],
     normals: [] as number[][],
     tangents: [] as number[][],
-    outlines: [] as (number[] | null)[],
+    outlines: [] as Nullable<number[]>[],
   };
   const deltas = mesh.morphDeltas as NonNullable<BakedMesh["morphDeltas"]>;
   const skin = mesh.skin as NonNullable<BakedMesh["skin"]>;

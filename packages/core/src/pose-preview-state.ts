@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { Component, Entity } from "./component.ts";
 import { SceneInstance, SpawnedScene } from "./scene-instance.ts";
 import type { World } from "./world.ts";
@@ -40,8 +41,8 @@ export interface Preview {
   readonly entity: Entity;
   /** The `spawn` of the subtree it posed. */
   readonly spawn: number;
-  readonly pose?: PoseLayer | undefined;
-  readonly expressions?: ExpressionLayer | undefined;
+  readonly pose?: Optional<PoseLayer>;
+  readonly expressions?: Optional<ExpressionLayer>;
   readonly targets: readonly Entity[];
   readonly written: readonly Written[];
 }
@@ -51,7 +52,7 @@ export const previews: WeakMap<World, Preview> = new WeakMap();
 
 /** Puts back each item that still holds what was written, latest first, so an item written twice gets its first value. */
 function putBack(world: World, written: readonly Written[]): void {
-  type Value = Record<string, unknown[]> | undefined;
+  type Value = Optional<Record<string, unknown[]>>;
   const values = new Map<string, [Entity, Component, Value]>();
   for (const w of [...written].reverse()) {
     // A despawned Entity's number never comes back, so a respawned subtree is left alone.
@@ -84,8 +85,8 @@ export function restore(world: World): void {
 export function repose(
   world: World,
   entity: Entity,
-  pose: PoseLayer | undefined,
-  expressions: ExpressionLayer | undefined,
+  pose: Optional<PoseLayer>,
+  expressions: Optional<ExpressionLayer>,
 ): void {
   putBack(world, previews.get(world)?.written ?? []);
   previews.delete(world);
@@ -117,7 +118,7 @@ export function repose(
 }
 
 /** The World's preview of `entity` while it is live; any other preview ends first. */
-export function previewOf(world: World, entity: Entity): Preview | undefined {
+export function previewOf(world: World, entity: Entity): Optional<Preview> {
   const preview = previews.get(world);
   if (preview?.entity === entity && livePreview(world, preview)) return preview;
   restore(world);

@@ -6,6 +6,7 @@ import {
   type Host,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   type PresentationTarget,
   SceneInstance,
   serveInspection,
@@ -36,10 +37,10 @@ const atCube: ViewOverride = {
  * as a browser does once the frame is presented.
  */
 function canvasTarget(width: number, height: number) {
-  let device: GPUDevice | undefined;
+  let device: Optional<GPUDevice>;
   let format: GPUTextureFormat = "rgba8unorm";
   let usage = 0;
-  let current: GPUTexture | undefined;
+  let current: Optional<GPUTexture>;
   const canvas = { width, height } as OffscreenCanvas;
   const target: PresentationTarget = {
     canvas,

@@ -13,6 +13,7 @@ import {
   type InspectionMethods,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   SceneAssetKind,
   schema,
   serveInspection,
@@ -532,7 +533,7 @@ test("an external preview lasts while the selected instance's next Scene is load
 
 /** Stands in for requestAnimationFrame: `advance` runs the frame asked for `ms` after the last one. */
 function fakeFrames() {
-  let next: ((now: number) => void) | undefined;
+  let next: Optional<(now: number) => void>;
   let now = 1000;
   const frame: FrameRequest = (callback) => {
     next = callback;

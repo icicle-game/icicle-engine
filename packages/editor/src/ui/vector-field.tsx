@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
 import { NumberField } from "./number-field.tsx";
@@ -15,12 +16,12 @@ export function VectorField(props: {
   value: readonly number[];
   commit: (index: number, value: number, gesture?: object) => void;
   /** The components whose Entities have different values. */
-  mixed?: readonly boolean[] | undefined;
-  integer?: boolean | undefined;
-  invalidText?: string | undefined;
-  disabled?: boolean | undefined;
+  mixed?: Optional<readonly boolean[]>;
+  integer?: Optional<boolean>;
+  invalidText?: Optional<string>;
+  disabled?: Optional<boolean>;
   /** The least each component takes; one typed below it is clamped. */
-  min?: number | undefined;
+  min?: Optional<number>;
 }): JSX.Element {
   return (
     <fieldset class="icicle-vector" aria-label={props.label} translate="no">

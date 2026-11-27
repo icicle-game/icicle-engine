@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import {
   type AssetHandle,
@@ -126,7 +127,7 @@ export const assetsOf = (w: WorldData): AssetStore => {
   if (!assets) throw new Error("This World has no Assets, so it cannot resolve Asset Handles.");
   return assets;
 };
-export const refOf = (w: WorldData, handle: AssetHandle): string | null =>
+export const refOf = (w: WorldData, handle: AssetHandle): Nullable<string> =>
   handle === 0 ? null : assetsOf(w).info(handle).ref;
 
 /** The World Hash and the ids of what it cannot cover. */
@@ -529,7 +530,7 @@ export function saveScene(world: World): { scene: Scene; uncovered: readonly str
   const { components, resources, uncovered } = coverage(w.registry);
   const { entities } = covered(w);
   const positions = new Map(entities.map((e, i) => [e, i]));
-  const idOf = (e: Entity): string | null => {
+  const idOf = (e: Entity): Nullable<string> => {
     const rank = positions.get(e);
     if (rank === undefined) return null;
     return w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : `~${rank}`;
@@ -612,7 +613,7 @@ export function decodeFields(
   json: unknown,
   path: string,
   entityOf: (v: unknown, path: string) => unknown,
-  assetOf?: (ref: string | JsonObject | null, path: string, kind: string) => unknown,
+  assetOf?: (ref: Nullable<string | JsonObject>, path: string, kind: string) => unknown,
 ): Record<string, unknown> {
   const leaf = (f: Field<unknown>, v: unknown, at: string): unknown => {
     const { json } = f;
@@ -624,7 +625,7 @@ export function decodeFields(
       if (v !== null && !ref && !isObject(v)) {
         return fail(at, `must be a "${f.asset}" reference, not ${JSON.stringify(v)}`);
       }
-      return assetOf(v as string | JsonObject | null, at, f.asset);
+      return assetOf(v as Nullable<string | JsonObject>, at, f.asset);
     }
     if (Array.isArray(json.enum)) {
       const values = json.enum.map(String);
@@ -654,8 +655,8 @@ export function decodeFields(
           })
         : fail(at, "must be a number");
     }
-    const min = json.minimum as number | undefined;
-    const max = json.maximum as number | undefined;
+    const min = json.minimum as Optional<number>;
+    const max = json.maximum as Optional<number>;
     if (
       (min === undefined || (v as number) >= min) &&
       (max === undefined || (v as number) <= max)

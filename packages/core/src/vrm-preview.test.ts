@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type AnimationClipData, encodeAnimationClip, targetId } from "./animation.ts";
 import { type AppMode, createApp } from "./app.ts";
@@ -153,7 +154,7 @@ test("the Expression layer goes over the pose layer and outlasts a new sample; e
 /** The root's derived ExpressionPreview weights, first five, or undefined without one. */
 async function previewComponent(client: Client, id: string) {
   const { components } = await client.call("world.get_components", { entity: id });
-  const value = components["icicle.vrm.ExpressionPreview"] as { weights: number[] } | undefined;
+  const value = components["icicle.vrm.ExpressionPreview"] as Optional<{ weights: number[] }>;
   return value?.weights.slice(0, 5);
 }
 
@@ -282,7 +283,7 @@ test("Play Mode and read-only connections refuse vrm.preview_expressions", async
 });
 
 /** The named Expressions' input and effective weights in a vrm.expression_state snapshot. */
-const rows = (state: ExpressionState | null | undefined, names: string[]) =>
+const rows = (state: Optional<Nullable<ExpressionState>>, names: string[]) =>
   Object.fromEntries(
     names.map((name) => {
       const row = state?.expressions.find((e) => e.name === name);
@@ -365,7 +366,7 @@ test("in Play Mode vrm.expression_state reads icicle.vrm.Expressions after the S
 
 test("a read-only subscriber to vrm.expression_state hears of each change to the Expression layer and nothing else, and a gone Entity reads null", async () => {
   const { app, client } = await faces();
-  const inbox: { updates: (ExpressionState | null)[] }[] = [];
+  const inbox: { updates: Nullable<ExpressionState>[] }[] = [];
   const reader = createInspectionClient(
     serveInspection(app, {
       readOnly: true,

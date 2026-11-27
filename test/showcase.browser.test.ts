@@ -1,8 +1,9 @@
+import type { Nullable } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
 interface Call {
-  readonly code: number | null;
+  readonly code: Nullable<number>;
   readonly out: Record<string, unknown>;
 }
 

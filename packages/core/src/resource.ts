@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import {
   type ComponentValue,
   type Fields,
@@ -24,7 +25,7 @@ export interface Resource<F extends Fields = Fields> extends ResourceTraits {
 /** A Resource whose value is any JS object, kept only on the App Thread. */
 export interface ObjectResource<T> extends ResourceTraits {
   readonly object: true;
-  readonly serialize: Serializer<T> | undefined;
+  readonly serialize: Optional<Serializer<T>>;
   /** Type-only: the value this Resource holds. */
   readonly value?: T;
 }

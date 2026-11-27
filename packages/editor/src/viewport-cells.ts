@@ -4,6 +4,7 @@
  * the panel shows one Viewport instead, the Play App's `viewport` Window, through the focused
  * cell's camera preset and View Mode.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { defaultViewportLayout, shownCells, type ViewportLayout } from "./layout.ts";
 import { type State, state } from "./state.ts";
 import type { ViewMode, ViewportControl } from "./viewport.ts";
@@ -22,28 +23,28 @@ export interface ViewportCells {
   readonly layout: State<ViewportLayout>;
   readonly viewModes: readonly State<ViewMode>[];
   /** Each cell's control, once its Window is set up. */
-  readonly controls: (ViewportControl | undefined)[];
+  readonly controls: Optional<ViewportControl>[];
   /** The control of the Play App's `viewport` Window, once set up. */
-  play: ViewportControl | undefined;
+  play: Optional<ViewportControl>;
   /** The focused cell's View Mode. */
   readonly viewMode: State<ViewMode>;
   /** The control the viewport commands act on: the focused cell's, the Play App's while it shows. */
-  control(): ViewportControl | undefined;
+  control(): Optional<ViewportControl>;
   /**
    * A new canvas, sized to where it shows, for the Host to give the App `appId` as Window `window`:
    * the Edit App's in its cell, another App's `viewport` over the whole viewport and its `main` in
    * the Game view; none for any other.
    */
-  canvas(appId: string, window: string): HTMLCanvasElement | undefined;
+  canvas(appId: string, window: string): Optional<HTMLCanvasElement>;
   /** Labels the cells, in cell order; the labels show while the viewport is split. */
   label(texts: readonly string[]): void;
   /** The canvas in cell `i`, once its Window has one. */
-  canvasOf(i: number): HTMLCanvasElement | undefined;
+  canvasOf(i: number): Optional<HTMLCanvasElement>;
   /**
    * Shows the canvases of the App `shown`, none when no App is: the cells the layout shows, all
    * hidden while another App's canvas shows instead.
    */
-  show(shown: string | undefined): void;
+  show(shown: Optional<string>): void;
 }
 
 /** The cells, with the Game view's canvas in `game`. */
@@ -72,10 +73,10 @@ export function viewportCells(doc: Document, game: HTMLElement): ViewportCells {
   element.addEventListener("focusin", focus);
   const viewModes = cellIndexes.map(() => state<ViewMode>("lit"));
   const focused = () => layout.get().focused;
-  const controls: (ViewportControl | undefined)[] = [];
+  const controls: Optional<ViewportControl>[] = [];
   const canvasOf = (i: number) => cells[i]?.querySelector("canvas") ?? undefined;
   /** The App `show` last showed. */
-  let shownApp: string | undefined;
+  let shownApp: Optional<string>;
   const canvases = () => [
     ...element.querySelectorAll<HTMLCanvasElement>("canvas[data-app]"),
     ...game.querySelectorAll<HTMLCanvasElement>("canvas[data-app]"),

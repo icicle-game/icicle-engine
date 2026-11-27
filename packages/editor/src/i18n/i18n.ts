@@ -8,6 +8,7 @@
  * - Logic modules expose state as data that components turn into messages; text made when
  *   something happens (an error shown to the user) may read `m()` then.
  */
+import type { Nullable, Optional } from "@icicle-engine/core/protocol-client";
 import { createSignal, flush } from "solid-js";
 import { enUS, type Messages } from "./en-US/index.ts";
 import { type Formatters, formatters } from "./format.ts";
@@ -57,7 +58,7 @@ export function fmt(): Formatters {
 }
 
 /** A tag's language and script, `zh-Hans` for `zh-SG`; undefined for a malformed tag. */
-function script(tag: string): string | undefined {
+function script(tag: string): Optional<string> {
   try {
     const { language, script } = new Intl.Locale(tag).maximize();
     return `${language}-${script}`;
@@ -70,7 +71,7 @@ function script(tag: string): string | undefined {
  * The locale to show for tags in order of preference: the first tag shipped, or else the first
  * real locale in the language and script of a tag, so `zh-TW` (Traditional) skips zh-CN.
  */
-export function matchLocale(requested: readonly (string | null | undefined)[]): Locale {
+export function matchLocale(requested: readonly Optional<Nullable<string>>[]): Locale {
   for (const tag of requested) {
     if (!tag) continue;
     const lower = tag.toLowerCase();

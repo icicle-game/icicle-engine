@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/core/protocol-client";
 import { type JSX, Portal } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import {
@@ -37,7 +38,7 @@ export function ColorField(props: {
   storage: ColorStorage;
   commit: (value: number[], gesture?: object) => void;
   /** Of Entities with different colors: the swatch is striped and the hex empty; the picker starts from `value`. */
-  mixed?: boolean | undefined;
+  mixed?: Optional<boolean>;
 }): JSX.Element {
   const named = (label: string) => (props.mixed ? m().inspector.mixedLabel({ label }) : label);
   let root!: HTMLSpanElement;
@@ -134,7 +135,7 @@ function HexInput(props: {
 
 /** One gesture from the first `input` of a native slider to its `change`, when the slide ends. */
 function slides() {
-  let gesture: object | undefined;
+  let gesture: Optional<object>;
   return {
     next: (): object => {
       gesture ??= {};
@@ -232,7 +233,7 @@ function ColorPicker(props: {
         props.onClose(true);
       }}
       onFocusOut={(event) => {
-        const to = event.relatedTarget as Node | null;
+        const to = event.relatedTarget as Nullable<Node>;
         if (!dialog.contains(to) && to !== props.swatch) props.onClose(false);
       }}
     >

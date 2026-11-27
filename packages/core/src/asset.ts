@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
 import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
 import { createHasher, hash64 } from "./hash.ts";
 import { importCached } from "./import-cache.ts";
@@ -284,7 +285,7 @@ export interface AssetManifest {
 
 /** The files of an Asset Manifest's text by Asset Path; throws when it is not an "icicle.assetManifest@1". */
 export function parseAssetManifest(text: string): AssetManifest["assets"] {
-  const json = JSON.parse(text) as AssetManifest | null;
+  const json = JSON.parse(text) as Nullable<AssetManifest>;
   if (json?.format !== "icicle.assetManifest@1" || typeof json.assets !== "object") {
     throw new Error('The Asset Manifest is not "icicle.assetManifest@1".');
   }
@@ -299,7 +300,7 @@ export function bakedAssetSource(
   id: string,
   read: (file: string) => Promise<Uint8Array>,
 ): AssetSource {
-  let manifest: Promise<AssetManifest["assets"]> | undefined;
+  let manifest: Optional<Promise<AssetManifest["assets"]>>;
   const assets = () =>
     (manifest ??= read("manifest.json").then((bytes) =>
       parseAssetManifest(new TextDecoder().decode(bytes)),
@@ -386,7 +387,7 @@ export interface AssetStore extends Assets {
   /** Validates a reference against the registered Asset Kinds and returns its canonical form. */
   canonical(ref: string): string;
   /** The Handle of a requested reference, including released Assets. Validates as `canonical` does. */
-  lookup(ref: string): AssetHandle | undefined;
+  lookup(ref: string): Optional<AssetHandle>;
   /** Requests an inline Asset, sharing its existing request or data when already held. */
   loadInline(asset: InlineAsset): AssetHandle;
   /** The reference of each Handle, at index Handle - 1. */
@@ -396,7 +397,7 @@ export interface AssetStore extends Assets {
   /** Reads a file through the Asset Source that mounts it. */
   read(path: string): Promise<Uint8Array>;
   /** The Asset Source that mounts the file: the one of the longest matching prefix. */
-  mount(file: string): AssetSource | undefined;
+  mount(file: string): Optional<AssetSource>;
   /**
    * Moves a source file through the Asset Source that mounts both paths, a RangeError when none
    * can; then gives each Asset of the file `from`, its `#` names included, the reference of the
@@ -421,25 +422,24 @@ export interface AssetStore extends Assets {
   /** The enabled Importers. */
   importers(): readonly Importer[];
   /** The Asset Kind claiming the file's longest ending; undefined when none does. */
-  authoredKind(file: string): AssetKind | undefined;
+  authoredKind(file: string): Optional<AssetKind>;
   /**
    * The Importer of the file's longest claimed ending, and the file's Import Settings with its
    * defaults for those left out; undefined when no Importer claims it. Throws when their file is not JSON.
    */
-  settings(file: string): Promise<{ importer: Importer; settings: unknown } | undefined>;
+  settings(file: string): Promise<Optional<{ importer: Importer; settings: unknown }>>;
   /**
    * Imports a source file with the Importer of its longest claimed file ending, through the Import
    * Cache as loading its Assets would; undefined when no Importer claims it. `settings` is absent
    * when the Import Settings cannot be read, `result` when the import failed.
    */
   importFile(file: string): Promise<
-    | {
-        importer: Importer;
-        settings?: unknown;
-        result?: ImportResult;
-        error?: string;
-      }
-    | undefined
+    Optional<{
+      importer: Importer;
+      settings?: unknown;
+      result?: ImportResult;
+      error?: string;
+    }>
   >;
   /** Replaces a ready Asset's data in place, as an upload does to drop the CPU copy. */
   replace(handle: AssetHandle, data: unknown): void;
@@ -450,7 +450,7 @@ export interface AssetStore extends Assets {
    * its kind's inline JSON; undefined for an Asset with a source file, once released, or when its
    * kind has no `inline`.
    */
-  inline(handle: AssetHandle): JsonObject | undefined;
+  inline(handle: AssetHandle): Optional<JsonObject>;
   /** Applies releases and finished loads in request order and returns their events. */
   apply(): { asset: AssetHandle; event: AssetEventKind }[];
   /** The loads and releases that took effect from the `since` cursor on, and the cursor after them. */
@@ -487,7 +487,7 @@ interface Entry {
   path: string;
   state: AssetState;
   data: unknown;
-  error: string | undefined;
+  error: Optional<string>;
   imported: Imported;
   /** The Assets the decode of its data loaded. */
   loads: readonly AssetHandle[];
@@ -495,9 +495,9 @@ interface Entry {
   generation: number;
   pending: boolean;
   /** An anonymous Asset's latest data, given by `create` or `replace`, until a release takes effect. */
-  held: { data: unknown } | undefined;
+  held: Optional<{ data: unknown }>;
   /** While a release is pending: it, and what a load undoing it restores. */
-  releasing: { request: Request; generation: number; pending: boolean } | undefined;
+  releasing: Optional<{ request: Request; generation: number; pending: boolean }>;
   /** Whether its data is from `preview`. */
   previewed: boolean;
 }
@@ -514,10 +514,10 @@ interface Request {
 }
 
 /** The one of `claimants` claiming the file's longest ending. */
-export function longestClaim<T extends { readonly extensions?: readonly string[] | undefined }>(
+export function longestClaim<T extends { readonly extensions?: Optional<readonly string[]> }>(
   claimants: readonly T[],
   file: string,
-): T | undefined {
+): Optional<T> {
   return claimants
     .flatMap((c) =>
       (c.extensions ?? []).filter((e) => file.endsWith(e)).map((e) => [e, c] as const),
@@ -559,7 +559,7 @@ export function createAssets(
     if (!k) throw new RangeError(`"${ref}" names no registered Asset Kind "${kind}".`);
     return { kind: k, path, ref: `${kind}:${path}` };
   };
-  const mount = (file: string): AssetSource | undefined =>
+  const mount = (file: string): Optional<AssetSource> =>
     sources.find((s) => file.startsWith(s.prefix));
   const read = async (path: string): Promise<Uint8Array> => {
     const file = path.split("#", 1)[0] as string;
@@ -569,11 +569,11 @@ export function createAssets(
   };
   const readFile = (path: string) => read(assetPath(path));
   /** The Asset Kind of the file's longest ending an Asset Kind claims. */
-  const authoredKind = (file: string): AssetKind | undefined => longestClaim(claimed.kinds, file);
+  const authoredKind = (file: string): Optional<AssetKind> => longestClaim(claimed.kinds, file);
   /** The Importer of the file's longest claimed ending. */
-  const claimant = (file: string): Importer<unknown> | undefined => longestClaim(importers, file);
-  const importerOf = (kind: string, file: string): Importer<unknown> | undefined => {
-    let found: Importer<unknown> | undefined;
+  const claimant = (file: string): Optional<Importer<unknown>> => longestClaim(importers, file);
+  const importerOf = (kind: string, file: string): Optional<Importer<unknown>> => {
+    let found: Optional<Importer<unknown>>;
     let longest = 0;
     for (const i of importers) {
       if (!i.produces.includes(kind)) continue;
@@ -749,7 +749,7 @@ export function createAssets(
     return h.digest();
   };
   /** Records what `act` leaves at each path, forgetting it when `act` fails. */
-  const owning = async (left: [string, string][], act: () => Promise<void> | undefined) => {
+  const owning = async (left: [string, string][], act: () => Optional<Promise<void>>) => {
     for (const [path, what] of left) own.set(path, what);
     try {
       await act();
@@ -771,7 +771,7 @@ export function createAssets(
         mine.map(async (path) => {
           const was = own.get(path);
           const now = await read(path).then(fingerprint, (e) =>
-            (e as Error | undefined)?.name === "NotFoundError" ? ABSENT : undefined,
+            (e as Optional<Error>)?.name === "NotFoundError" ? ABSENT : undefined,
           );
           // Each record is used once; one a newer change made stays for its own echo.
           if (own.get(path) === was) own.delete(path);

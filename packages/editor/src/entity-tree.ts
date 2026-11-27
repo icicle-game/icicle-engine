@@ -5,6 +5,7 @@ import {
   type EntityRef,
   IcicleError,
   type InspectionClient,
+  type Optional,
 } from "@icicle-engine/core/protocol-client";
 import { state } from "./state.ts";
 
@@ -32,7 +33,7 @@ export function* selfAndAncestors(
   entities: ReadonlyMap<number, TreeEntity>,
 ): Generator<TreeEntity> {
   const seen = new Set<number>();
-  for (let at: TreeEntity | undefined = e; at && !seen.has(at.entity); ) {
+  for (let at: Optional<TreeEntity> = e; at && !seen.has(at.entity); ) {
     seen.add(at.entity);
     yield at;
     at = at.parent === undefined ? undefined : entities.get(at.parent);
@@ -89,9 +90,9 @@ const node = (
   { entity, sceneId, components }: EntityInfo & { components: ComponentValues },
   names: readonly string[],
 ): TreeEntity => {
-  const parent = (components["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
+  const parent = (components["icicle.ChildOf"] as Optional<{ parent: number }>)?.parent;
   const visibility = (
-    components["icicle.Visibility"] as { mode: TreeEntity["visibility"] } | undefined
+    components["icicle.Visibility"] as Optional<{ mode: TreeEntity["visibility"] }>
   )?.mode;
   return {
     entity,
@@ -156,7 +157,7 @@ export function entityTree(
     },
     async load() {
       const found = new Map<number, TreeEntity>();
-      let cursor: string | undefined;
+      let cursor: Optional<string>;
       do {
         const page = await client.call("world.query", { with: [], select, cursor, names: true });
         for (const e of page.entities) found.set(e.entity, node(e, e.names ?? []));

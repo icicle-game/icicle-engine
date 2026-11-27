@@ -10,6 +10,7 @@ import {
   type Host,
   type HostApp,
   InspectionPlugin,
+  type Optional,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
@@ -109,7 +110,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     scene: await sceneFile(client, undefined),
     report,
   };
-  const play = state<HostApp | undefined>(undefined);
+  const play = state<Optional<HostApp>>(undefined);
   const apps: AppSessions = {
     apps: () => [play.get()].flatMap((a) => a ?? []),
     shown: () => (play.get() ? "play" : "edit"),
@@ -124,7 +125,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
   };
   const theme = state<Theme>("dark");
   /** layouts.toml's text, none while there is no file. */
-  const layouts: { text?: string | undefined } = {};
+  const layouts: { text?: Optional<string> } = {};
   const layoutsFile: UserFileStore = {
     load: async () => layouts.text,
     save: async (_name, text) => {
@@ -1477,9 +1478,9 @@ test("Open Project and Close Project sit at the start of File, are hidden withou
   expect(without.commands.chords("scene.open")).toEqual(["Mod+O"]);
 
   const pickProject = vi.fn<
-    (text: { title: string; filterName: string }) => Promise<string | undefined>
+    (text: { title: string; filterName: string }) => Promise<Optional<string>>
   >(async () => undefined);
-  const openProject = vi.fn<(dir: string | undefined) => Promise<void>>(async () => {});
+  const openProject = vi.fn<(dir: Optional<string>) => Promise<void>>(async () => {});
   const { commands, session } = await setUp({
     shell: { toggleDevTools: vi.fn(), pickProject, openProject },
   });

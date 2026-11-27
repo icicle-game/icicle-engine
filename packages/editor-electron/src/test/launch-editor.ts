@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import type { Nullable, Optional } from "@icicle-engine/core";
 import { _electron, type ElectronApplication, type Page } from "playwright";
 import { electronTestArgs } from "../electron-test-args.ts";
 
@@ -20,9 +21,9 @@ export async function launchEditor(
     executable?: string;
     args?: string[];
     /** Playwright emulates a light OS by default; `null` leaves the theme to the Shell. */
-    colorScheme?: "light" | "dark" | "no-preference" | null;
+    colorScheme?: Nullable<"light" | "dark" | "no-preference">;
     /** Extra environment variables for the Electron process. */
-    env?: Record<string, string | undefined>;
+    env?: Record<string, Optional<string>>;
   } = {},
 ): Promise<{ editor: ElectronApplication; page: Page; base: string }> {
   const {

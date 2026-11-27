@@ -1,4 +1,9 @@
-import { IcicleError, type JsonObject, type JsonValue } from "@icicle-engine/core/protocol-client";
+import {
+  IcicleError,
+  type JsonObject,
+  type JsonValue,
+  type Optional,
+} from "@icicle-engine/core/protocol-client";
 import type { Session } from "./app-sessions.ts";
 import { keptWith, state } from "./state.ts";
 
@@ -10,13 +15,13 @@ export interface MaterialIssue {
 
 export interface MaterialEditor {
   /** The file as asset.read gave it, with the edits since. */
-  readonly doc: () => JsonObject | undefined;
+  readonly doc: () => Optional<JsonObject>;
   /** Why the file cannot be read, or why its Asset failed to load. */
-  readonly error: () => string | undefined;
+  readonly error: () => Optional<string>;
   /** The params asset.preview refused in the latest edit. */
   readonly issues: () => readonly MaterialIssue[];
   /** A data URL of the preview image. */
-  readonly preview: () => string | undefined;
+  readonly preview: () => Optional<string>;
   /** Shows `next` at once, in the viewport and the preview, without writing the file. */
   edit(next: JsonObject): void;
   /** Writes the latest edit to the file, as one step of the file's history. */
@@ -66,11 +71,11 @@ export function materialEditor(
   const { edit: session } = sessions;
   const { client, report } = session;
   const ref = `icicle.material:${path}`;
-  const doc = state<JsonObject | undefined>(undefined);
-  const readError = state<string | undefined>(undefined);
-  const loadError = state<string | undefined>(undefined);
+  const doc = state<Optional<JsonObject>>(undefined);
+  const readError = state<Optional<string>>(undefined);
+  const loadError = state<Optional<string>>(undefined);
   const issues = state<readonly MaterialIssue[]>([]);
-  const preview = state<string | undefined>(undefined);
+  const preview = state<Optional<string>>(undefined);
   const all = histories(session.assets);
   const history = all.get(path) ?? { done: [], undone: [] };
   all.set(path, history);
@@ -80,10 +85,10 @@ export function materialEditor(
 
   let closed = false;
   /** The file's content as the editor last read or wrote it. */
-  let saved: JsonObject | undefined;
+  let saved: Optional<JsonObject>;
   /** The latest edit, and the one last sent to preview. */
-  let latest: JsonObject | undefined;
-  let sent: JsonObject | undefined;
+  let latest: Optional<JsonObject>;
+  let sent: Optional<JsonObject>;
   /** Whether the editor requested the Asset, which it then releases when closed. */
   let requested = false;
 
@@ -153,7 +158,7 @@ export function materialEditor(
         } catch (error) {
           if (!(error instanceof IcicleError) || error.kind !== "icicle.invalid_params")
             throw error;
-          const listed = (error.details as { issues?: MaterialIssue[] } | undefined)?.issues;
+          const listed = (error.details as Optional<{ issues?: MaterialIssue[] }>)?.issues;
           issues.set(listed ?? [{ path: "", message: error.message }]);
           continue;
         }
@@ -178,7 +183,7 @@ export function materialEditor(
     await draw();
   }
 
-  async function read(): Promise<JsonObject | undefined> {
+  async function read(): Promise<Optional<JsonObject>> {
     try {
       const { json } = await client.call("asset.read", { path });
       readError.set(undefined);
@@ -298,9 +303,9 @@ export function materialEditor(
  */
 export function switchShadingModel(doc: JsonObject, from: JsonObject, to: JsonObject): JsonObject {
   const props = (s: JsonObject, key: string) =>
-    ((s.properties as JsonObject)[key] as JsonObject | undefined)?.properties as
-      | Record<string, JsonObject>
-      | undefined;
+    ((s.properties as JsonObject)[key] as Optional<JsonObject>)?.properties as Optional<
+      Record<string, JsonObject>
+    >;
   const alike = (a: JsonObject, b: JsonObject) =>
     ["type", "minItems", "maxItems", "pattern"].every((k) => same(a[k] ?? null, b[k] ?? null));
   const keep = (

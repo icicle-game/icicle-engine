@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { decodeInlineAsset } from "./asset.ts";
 import { changeFeed } from "./change-feed.ts";
 import { type AnyComponent, ComponentKind, type Entity, type JsonValue } from "./component.ts";
@@ -143,7 +144,7 @@ const copyComponents: InspectionMethod<
 function snippetValues(
   w: WorldData,
   doc: Record<string, unknown>,
-  names: readonly string[] | undefined,
+  names: Optional<readonly string[]>,
   unresolved: string[],
 ): [string, JsonValue][] {
   const found = versioned(

@@ -1,4 +1,4 @@
-import { layoutOf } from "@icicle-engine/core";
+import { layoutOf, type Optional } from "@icicle-engine/core";
 import type {
   Access,
   CachedPipeline,
@@ -478,7 +478,7 @@ export function createPath2d({
   const over: GPUBlendComponent = { srcFactor: "one", dstFactor: "one-minus-src-alpha" };
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
   /** The pipeline of a Draw Bucket number, requested on first use; nothing for no Draw Bucket. */
-  function pipelineOf(bucket: number): CachedPipeline<GPURenderPipeline> | undefined {
+  function pipelineOf(bucket: number): Optional<CachedPipeline<GPURenderPipeline>> {
     const key = materials.drawBuckets[bucket];
     if (key === undefined) return undefined;
     let cached = pipelines.get(key);

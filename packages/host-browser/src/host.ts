@@ -1,6 +1,7 @@
 import type {
   Host,
   HostFiles,
+  Optional,
   PresentationTarget,
   TaskWorker,
   TaskWorkerLifeline,
@@ -29,7 +30,7 @@ export function browserHost(
   const threads = typeof scope.Worker === "function";
   let spawned = 0;
   /** Hears each Task Pool Worker's thread end; it ends with the App Worker. */
-  let watch: Worker | undefined;
+  let watch: Optional<Worker>;
   /** A Task Pool Worker nested in the App Worker; it needs no animation frames. */
   const spawnTaskWorker = (lifeline: TaskWorkerLifeline): TaskWorker => {
     // Started now, it loads while the Task Pool Workers rebuild the App.
@@ -48,7 +49,7 @@ export function browserHost(
     });
     // It holds its lock before it says anything, and the App hears it only once the watch waits
     // for that lock: a Worker started while the App Thread blocks would not start until it stops.
-    let watched: Promise<void> | undefined;
+    let watched: Optional<Promise<void>>;
     const listeners: ((message: unknown) => void)[] = [];
     worker.addEventListener("message", ({ data }) => {
       if (data.type === "uncaught") onUncaught?.(`${name}: ${data.message}`);

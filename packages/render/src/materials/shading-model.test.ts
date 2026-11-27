@@ -1,4 +1,13 @@
-import { enumOf, type Fields, f32, mat4x4f, vec2f, vec3f, vec4f } from "@icicle-engine/core";
+import {
+  enumOf,
+  type Fields,
+  f32,
+  mat4x4f,
+  type Nullable,
+  vec2f,
+  vec3f,
+  vec4f,
+} from "@icicle-engine/core";
 import { expect, expectTypeOf, test } from "vitest";
 import {
   defineShadingModel,
@@ -100,7 +109,7 @@ test("a Material's params are typed by its Material Schema", () => {
     baseColor: [number, number, number];
     tiling: [number, number];
     highlight: "single" | "double";
-    baseColorTexture: string | null;
+    baseColorTexture: Nullable<string>;
   }>();
 });
 

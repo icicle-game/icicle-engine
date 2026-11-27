@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import { state } from "../state.ts";
 import type { UserFiles } from "../user-files.ts";
 
@@ -21,7 +22,7 @@ export interface EditorTheme {
 export function editorTheme(
   doc: Document,
   prefs: UserFiles,
-  setTheme: ((theme: Theme) => void) | undefined,
+  setTheme: Optional<(theme: Theme) => void>,
 ): EditorTheme {
   const current = state<Theme>("dark");
   const show = (theme: Theme) => {

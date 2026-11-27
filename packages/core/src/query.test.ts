@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, expectTypeOf, test } from "vitest";
 import {
   type AnyComponent,
@@ -171,18 +172,19 @@ test("row values are typed by the terms: write is mutable, read is readonly, opt
   q.forEach((pos, vel, health, mind, e) => {
     expectTypeOf(pos).toEqualTypeOf<{ p: [number, number, number] }>();
     expectTypeOf(vel).toEqualTypeOf<{ readonly x: number }>();
-    expectTypeOf(health).toEqualTypeOf<{ readonly hp: number } | undefined>();
+    expectTypeOf(health).toEqualTypeOf<Optional<{ readonly hp: number }>>();
     expectTypeOf(mind).toEqualTypeOf<{ readonly mood: string }>();
     expectTypeOf(e).toEqualTypeOf<Entity>();
   });
   expectTypeOf(q.get).returns.toEqualTypeOf<
-    | readonly [
+    Optional<
+      readonly [
         { p: [number, number, number] },
         { readonly x: number },
-        { readonly hp: number } | undefined,
+        Optional<{ readonly hp: number }>,
         { readonly mood: string },
       ]
-    | undefined
+    >
   >();
 
   const e = world.spawn([Velocity, { x: 1 }], [Position], [Brain, { mood: "calm" }]);
