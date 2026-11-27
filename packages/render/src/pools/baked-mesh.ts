@@ -23,6 +23,26 @@ export interface BakedMorphDeltas {
   readonly normals: Float32Array;
 }
 
+/** A Mesh Section's baked local-space 3D signed distance field. */
+export interface BakedMeshSdf {
+  /** Padded local AABB minimum xyz in meters. */
+  readonly min: readonly [number, number, number];
+  /** Padded local AABB maximum xyz in meters. */
+  readonly max: readonly [number, number, number];
+  /** Voxel grid dimensions (dx, dy, dz). */
+  readonly dims: readonly [number, number, number];
+  /** Denormalization distance scale in meters (padded AABB diagonal length). */
+  readonly maxDist: number;
+  /** Bit 0: single-sided shell (thickened unsigned shell). */
+  readonly flags: number;
+  /**
+   * Voxels in Z-major order (`z * dy * dx + y * dx + x`):
+   * low 16 bits = snorm16 signed distance normalized by `maxDist`,
+   * bits 16..23 = unorm8 closest-point U, bits 24..31 = unorm8 closest-point V.
+   */
+  readonly voxels: Uint32Array;
+}
+
 /**
  * A Mesh's Baked Data: what the Geometry Pool takes, each Section's default Material, and the
  * Skin and Morph Target streams used by the Deformer.
@@ -35,6 +55,8 @@ export interface BakedMesh extends MeshData {
     readonly clusterCount: number;
     readonly leafClusterCount?: Optional<number>;
   }[];
+  /** Per-Section local 3D Mesh SDF aligned with `sections`; null falls back to an analytic box. */
+  readonly sdfs?: Optional<readonly Nullable<BakedMeshSdf>[]>;
   /** Per vertex: four joint indices into the source skin's joint list. */
   readonly joints?: Uint16Array;
   /** Per vertex: four unorm16 joint weights. */

@@ -76,6 +76,8 @@ export const Deformed: Tag = defineTag("icicle.Deformed", { track: true });
 export interface ResolvedMesh {
   readonly mesh: GeometryMesh;
   readonly materials: readonly number[];
+  /** Per-Section descriptor indices in `MeshSdfPool`; 0 or absent when none. */
+  readonly sdfIds?: Optional<readonly number[]>;
 }
 
 /** Where Extract puts MeshRenderers: the Instance Pool it fills and uploads, and how Asset Handles resolve. */
@@ -155,6 +157,7 @@ function place(
       deformVertexBase: region ?? vertexBase,
       staticVertexBase,
       instanceData: 0,
+      sdfId: resolved.sdfIds?.[i] ?? 0,
     });
   });
 }

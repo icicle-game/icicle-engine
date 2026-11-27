@@ -35,6 +35,7 @@ import {
   invert,
   multiply,
 } from "../forward-plus/view-math.ts";
+import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import {
@@ -194,7 +195,7 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 
 const visViewMode = /* wgsl */ `
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::set_hemisphere;
+import icicle::gi::{set_hemisphere, set_gi_context};
 import icicle::pbr::{Surface, direct, indirect};
 
 ${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n")}
@@ -209,8 +210,10 @@ fn neutral_lit(
   sun_col: vec3f,
   shadow_factor: f32,
 ) -> vec3f {
-  let s = Surface(vec3f(0.6), 1.0, normalize(input.normal), 0.0, 0.8, vec3f(0.0), 1.0);
+  let n = normalize(input.normal);
+  let s = Surface(vec3f(0.6), 1.0, n, 0.0, 0.8, vec3f(0.0), 1.0);
   set_hemisphere(sky, ground);
+  set_gi_context(input.position, n, v);
   let sun = LightSample(normalize(sun_dir), sun_col, shadow_factor, light_directional);
   return indirect(s, v) + direct(s, sun, v);
 }
@@ -259,12 +262,13 @@ const visOutlineEntry = /* wgsl */ `
 import icicle_vis::draw::{view, materials, vertex, outward, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::set_hemisphere;
+import icicle::gi::{set_hemisphere, set_gi_context};
 import icicle_vis::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 ${alphaTest}
 
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -396,10 +400,10 @@ import icicle_instance_pool::Instance;
 import icicle_material_table::header;
 import icicle_barycentrics::calc_bary_deriv;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::set_hemisphere;
+import icicle::gi::{set_hemisphere, set_gi_context, irradiance};
 import icicle::frame::set_time;
 import icicle_vis::view_mode::{
-  mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, wireframe_base, neutral_lit,
+  mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, wireframe_base, neutral_lit,
 };
 
 struct View {
@@ -455,6 +459,7 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -569,6 +574,11 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
     let d = l / fw;
     let a = 1.0 - saturate(min(d.x, min(d.y, d.z)) - 0.75 + 0.5);
     rgb = mix(wireframe_base, vec3f(0.8), a);
+  } else if (mode == mode_gi_irradiance) {
+    let n_unit = normalize(input.normal);
+    set_hemisphere(view.sky.rgb, view.ground.rgb);
+    set_gi_context(input.position, n_unit, v);
+    rgb = irradiance(n_unit);
   } else {
     rgb = model::resolve(s, shade(s, input, v), v).rgb;
     if (mode == mode_lit_wireframe) {
@@ -754,17 +764,18 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
     ],
   });
 
+  const giRes = ddgiBindResources(session);
   const rasterPipeLayout = device.createPipelineLayout({
     bindGroupLayouts: [drawLayout, pages.layout],
   });
   const outlinePipeLayout = device.createPipelineLayout({
-    bindGroupLayouts: [drawLayout, pages.layout, shadowLayout],
+    bindGroupLayouts: [drawLayout, pages.layout, shadowLayout, giRes.layout],
   });
   const classifyPipeLayout = device.createPipelineLayout({
     bindGroupLayouts: [classifyLayout],
   });
   const resolvePipeLayout = device.createPipelineLayout({
-    bindGroupLayouts: [resolveLayout, pages.layout, shadowLayout],
+    bindGroupLayouts: [resolveLayout, pages.layout, shadowLayout, giRes.layout],
   });
   const shadowSampler = device.createSampler({
     label: "icicle.vis.shadowSampler",
@@ -1068,6 +1079,9 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       ],
     });
 
+  const ddgiBinding = (graph: GraphBuilder) =>
+    ddgiGraphBinding(graph, device, giRes, "icicle.vis.ddgi");
+
   const visCullFeature: ViewFeature = {
     id: "icicle.visCull",
     publishes: [
@@ -1329,6 +1343,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
         },
       );
 
+      const gi = ddgiBinding(graph);
       graph.computePass(
         "visResolve",
         {
@@ -1345,6 +1360,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
             [tableBuffer, "storage"],
             [resolveDispatch, "indirect"],
             ...resolveImageReads,
+            ...gi.reads,
           ],
           writes: [
             [sceneColor, "storage"],
@@ -1372,6 +1388,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
           });
           pass.setBindGroup(1, pages.bindGroup(r.buffer(tableBuffer)));
           pass.setBindGroup(2, sunShadowGroup(r, shadowMap));
+          pass.setBindGroup(3, gi.bindGroup(r));
           const dispatchBuf = r.buffer(resolveDispatch);
           for (let b = 0; b < binCount; b++) {
             const pipe = resolvePipelineOf(bins[b] as ShadingBinSpec).pipeline;
@@ -1399,12 +1416,14 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const id = graph.published("icicle.sceneId") as GraphTexture;
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
       const map = graph.published("icicle.shadowMap") as GraphTexture;
+      const gi = ddgiBinding(graph);
       const { reads, encode } = drawing(graph, context.id, outlineMaterialPass);
       graph.rasterPass(
         "visOutline",
-        { color: [color, id], depth, reads: [...reads, [map, "sampled"]] },
+        { color: [color, id], depth, reads: [...reads, [map, "sampled"], ...gi.reads] },
         (encoder, r) => {
           encoder.setBindGroup(2, sunShadowGroup(r, map));
+          encoder.setBindGroup(3, gi.bindGroup(r));
           encode(encoder, r);
         },
       );

@@ -1,4 +1,6 @@
 import { enumOf, f32, u32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
+import { giModuleWesl } from "../gi/ddgi-binding.ts";
+import { globalSdfWesl } from "../gi/global-sdf.wesl.ts";
 import { param, texture } from "../materials/material-schema.ts";
 import { type DefinedShadingModel, defineShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
@@ -71,21 +73,7 @@ struct OutlineExtent {
   space: u32,
 }
 `,
-    "./gi.wesl": /* wgsl */ `
-var<private> sky: vec3f;
-var<private> ground: vec3f;
-
-/** Light arriving from direction \`dir\`: a hemisphere blending ground below into sky above. */
-fn irradiance(dir: vec3f) -> vec3f {
-  return mix(ground, sky, saturate(dir.y * 0.5 + 0.5));
-}
-
-/** Set by the Material Pass before it calls any Shading Model. */
-fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
-  sky = sky_color;
-  ground = ground_color;
-}
-`,
+    "./gi.wesl": giModuleWesl,
     "./frame.wesl": /* wgsl */ `
 var<private> elapsed: f32;
 
@@ -99,10 +87,11 @@ fn set_time(seconds: f32) {
   elapsed = seconds;
 }
 `,
+    "./global_sdf.wesl": globalSdfWesl,
     "./pbr.wesl": /* wgsl */ `
 import icicle_pbr_params::Params;
 import icicle::shading::{SurfaceInput, LightSample};
-import icicle::gi::irradiance;
+import icicle::gi::{irradiance, specular_indirect};
 import icicle_texture::sample;
 
 const pi = 3.14159265;
@@ -169,7 +158,7 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
 
 fn indirect(s: Surface, v: vec3f) -> vec3f {
   let diffuse = s.albedo * (1.0 - s.metallic) * irradiance(s.n);
-  return (diffuse + f0(s) * irradiance(reflect(-v, s.n))) * s.occlusion;
+  return (diffuse + f0(s) * specular_indirect(reflect(-v, s.n), s.roughness)) * s.occlusion;
 }
 
 fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {

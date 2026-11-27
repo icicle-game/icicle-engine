@@ -64,6 +64,9 @@ export const viewModeTitles = {
   clusters: (msg: Messages): string => msg.commands.viewModeClusters,
   lod: (msg: Messages): string => msg.commands.viewModeLod,
   triangles: (msg: Messages): string => msg.commands.viewModeTriangles,
+  giIrradiance: (msg: Messages): string => msg.commands.viewModeGiIrradiance,
+  giProbes: (msg: Messages): string => msg.commands.viewModeGiProbes,
+  globalSdf: (msg: Messages): string => msg.commands.viewModeGlobalSdf,
 };
 
 /** What the viewport's View renders instead of its lit image; `lit` is the normal image. */

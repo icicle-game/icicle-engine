@@ -306,8 +306,11 @@ test("the viewport header's View Mode menu, before the statistics, shows the mod
     ["Clusters", "false"],
     ["LOD Levels", "false"],
     ["Triangles", "false"],
+    ["GI Irradiance", "false"],
+    ["GI Probes", "false"],
+    ["Global SDF", "false"],
   ]);
-  expect(menu.querySelectorAll("hr")).toHaveLength(3);
+  expect(menu.querySelectorAll("hr")).toHaveLength(4);
   expect(items[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+1");
   const normals = screen.getByRole("menuitemradio", { name: "Normals" });
   expect(normals.title).toBe("Vertex normals, without normal maps");

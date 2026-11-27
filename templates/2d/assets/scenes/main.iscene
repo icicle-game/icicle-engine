@@ -8,6 +8,7 @@ format = "icicle.scene@1"
 
 [resourceVersions]
 "icicle.FixedTime" = 1
+"icicle.GlobalIllumination" = 1
 "icicle.Rng" = 1
 "icicle.SortingLayers" = 1
 "icicle.Time" = 1
@@ -20,6 +21,8 @@ format = "icicle.scene@1"
 [resources."icicle.FixedTime"]
 step = 0.016666668
 maxSteps = 4
+
+[resources."icicle.GlobalIllumination"]
 
 [resources."icicle.Rng"]
 

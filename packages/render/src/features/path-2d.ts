@@ -12,6 +12,7 @@ import { type CameraView, clipFromWorld } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
 import { type SpritePool, spriteRecord } from "../extract/sprites.ts";
 import { icicleLibrary, unlitShadingModel } from "../forward-plus/shading-models.ts";
+import { ddgiBindResources } from "../gi/ddgi-binding.ts";
 import { readMaterial } from "../materials/material.ts";
 import type { MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
@@ -445,8 +446,19 @@ export function createPath2d({
     label: "icicle.transparent2d.segmentBase",
     entries: [{ binding: 0, visibility: vertexStage, buffer: { type: "uniform" } }],
   });
+  const emptyLayout = device.createBindGroupLayout({
+    label: "icicle.transparent2d.empty",
+    entries: [],
+  });
+  const emptyGroup = device.createBindGroup({ layout: emptyLayout, entries: [] });
+  const giRes = ddgiBindResources(session);
   const drawLayout = device.createPipelineLayout({
-    bindGroupLayouts: [spritesLayout, pages.layout, ...(tier === "T0" ? [baseLayout] : [])],
+    bindGroupLayouts: [
+      spritesLayout,
+      pages.layout,
+      tier === "T0" ? baseLayout : emptyLayout,
+      giRes.layout,
+    ],
   });
 
   const culling = ["mark", "scan_blocks", "pack", "write_draws"].map((entryPoint) =>
@@ -657,6 +669,8 @@ export function createPath2d({
                 })),
               ),
             );
+            if (tier !== "T0") pass.setBindGroup(2, emptyGroup);
+            pass.setBindGroup(3, giRes.dummyGroup);
             const args = resources.buffer(draws);
             drawn.forEach((cached, s) => {
               const pipeline = cached?.pipeline;

@@ -5,7 +5,11 @@ import type {
   ShaderSource,
   ViewFeature,
 } from "@icicle-engine/gpu";
-import { invert } from "../forward-plus/view-math.ts";
+import { fromAffine, invert, multiply } from "../forward-plus/view-math.ts";
+import { DDGI_IRRADIANCE_TILE, ddgiCommonWesl } from "../gi/ddgi-binding.ts";
+import { globalSdfWesl } from "../gi/global-sdf.wesl.ts";
+import { ShaderLibraries } from "../shaders/shader-libraries.ts";
+import { GiRuntime, GlobalIllumination } from "./gi-resources.ts";
 import {
   type DefinedRenderFeature,
   defineRenderFeature,
@@ -183,10 +187,184 @@ function distanceAt(viewFromClip: readonly number[], d: number): number {
   return -(at(10) * d + at(14)) / (at(11) * d + at(15));
 }
 
+const displayFnWesl = /* wgsl */ `
+fn display(c: vec3f) -> vec4f {
+  let mapped = c / (vec3f(1.0) + c);
+  let linear = select(pow((mapped + 0.055) / 1.055, vec3f(2.4)), mapped / 12.92, mapped <= vec3f(0.04045));
+  return vec4f(select(mapped, linear, decode_srgb), 1.0);
+}
+`;
+
+const giDebugLibs = (() => {
+  const libs = new ShaderLibraries();
+  libs.register({
+    name: "icicle_gi_debug_sdf",
+    edition: "2026_pre",
+    modules: { "./lib.wesl": globalSdfWesl },
+  });
+  libs.register({
+    name: "icicle_gi_debug_ddgi",
+    edition: "2026_pre",
+    modules: { "./lib.wesl": ddgiCommonWesl },
+  });
+  libs.register({
+    name: "icicle_gi_debug",
+    edition: "2026_pre",
+    modules: {
+      "./global_sdf.wesl": /* wgsl */ `
+import icicle_gi_debug_sdf::{
+  GlobalSdfUniforms,
+  trace_global_sdf,
+  sample_global_sdf_gradient,
+  sample_global_surface,
+};
+
+override decode_srgb: bool;
+
+struct RayParams {
+  viewport: vec4f,
+  world_from_view: array<vec4f, 3>,
+  view_from_clip: mat4x4f,
+  camera_pos: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> params: RayParams;
+@group(0) @binding(1) var<uniform> sdf_cfg: GlobalSdfUniforms;
+@group(0) @binding(2) var global_sdf_tex: texture_3d<f32>;
+@group(0) @binding(3) var global_surf_tex: texture_3d<f32>;
+@group(0) @binding(4) var linear_sampler: sampler;
+
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
+  return vec4f(p, 0.0, 1.0);
+}
+${displayFnWesl}
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let ndc = (position.xy - params.viewport.xy) / params.viewport.zw * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
+  let vp = params.view_from_clip * vec4f(ndc, 0.5, 1.0);
+  let view_dir = normalize(vp.xyz / vp.w);
+  let r = params.world_from_view;
+  let world_dir = normalize(vec3f(
+    dot(r[0].xyz, view_dir),
+    dot(r[1].xyz, view_dir),
+    dot(r[2].xyz, view_dir),
+  ));
+  let hit = trace_global_sdf(global_sdf_tex, linear_sampler, sdf_cfg, params.camera_pos.xyz, world_dir, 0.05, 128.0, 64u);
+  if (!hit.hit) { return display(vec3f(0.04, 0.05, 0.08)); }
+  let voxel = sdf_cfg.cascades[min(hit.cascade, max(sdf_cfg.info.x, 1u) - 1u)].w;
+  let n = sample_global_sdf_gradient(global_sdf_tex, linear_sampler, sdf_cfg, hit.position, 0.5 * voxel);
+  let surf = sample_global_surface(global_surf_tex, global_sdf_tex, linear_sampler, sdf_cfg, hit.position);
+  let sun_dir = normalize(vec3f(0.4, 1.0, 0.3));
+  let lit = surf.albedo * (0.3 + 0.7 * max(dot(n, sun_dir), 0.0)) + surf.emissive;
+  let color = select(lit, n * 0.5 + 0.5, dot(lit, lit) < 1e-4);
+  return display(color);
+}
+`,
+      "./gi_probes.wesl": /* wgsl */ `
+import icicle_gi_debug_ddgi::{
+  DdgiUniforms,
+  ddgi_slot_to_grid,
+  ddgi_atlas_uv,
+};
+
+override decode_srgb: bool;
+
+struct ProbeViewParams {
+  clip_from_world: mat4x4f,
+  viewport: vec4f,
+  /** x: probe sphere radius in meters. */
+  radius: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> params: ProbeViewParams;
+@group(0) @binding(1) var<uniform> ddgi: DdgiUniforms;
+@group(0) @binding(2) var<storage, read> probes: array<vec4f>;
+@group(0) @binding(3) var ddgi_irradiance: texture_2d_array<f32>;
+@group(0) @binding(4) var ddgi_sampler: sampler;
+@group(0) @binding(5) var scene_depth: texture_depth_2d;
+
+// Unit octahedron (8 faces = 24 vertices) for low-cost instanced probe debug spheres.
+const oct_verts = array<vec3f, 24>(
+  vec3f( 0.0,  1.0,  0.0), vec3f( 0.0,  0.0,  1.0), vec3f( 1.0,  0.0,  0.0),
+  vec3f( 0.0,  1.0,  0.0), vec3f( 1.0,  0.0,  0.0), vec3f( 0.0,  0.0, -1.0),
+  vec3f( 0.0,  1.0,  0.0), vec3f( 0.0,  0.0, -1.0), vec3f(-1.0,  0.0,  0.0),
+  vec3f( 0.0,  1.0,  0.0), vec3f(-1.0,  0.0,  0.0), vec3f( 0.0,  0.0,  1.0),
+  vec3f( 0.0, -1.0,  0.0), vec3f( 1.0,  0.0,  0.0), vec3f( 0.0,  0.0,  1.0),
+  vec3f( 0.0, -1.0,  0.0), vec3f( 0.0,  0.0, -1.0), vec3f( 1.0,  0.0,  0.0),
+  vec3f( 0.0, -1.0,  0.0), vec3f(-1.0,  0.0,  0.0), vec3f( 0.0,  0.0, -1.0),
+  vec3f( 0.0, -1.0,  0.0), vec3f( 0.0,  0.0,  1.0), vec3f(-1.0,  0.0,  0.0),
+);
+
+struct ProbeOut {
+  @builtin(position) clip: vec4f,
+  @location(0) normal: vec3f,
+  @location(1) @interpolate(flat) meta: vec4u,
+}
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) inst: u32) -> ProbeOut {
+  let per_cascade = ddgi.grid_dims.w;
+  let cascade = inst / per_cascade;
+  let local_p = inst - cascade * per_cascade;
+  let dims = vec3i(ddgi.grid_dims.xyz);
+  let cols = u32(dims.x * dims.z);
+  let row = local_p / cols;
+  let col = local_p - row * cols;
+  let slot = vec3i(i32(col % u32(dims.x)), i32(row), i32(col / u32(dims.x)));
+  let origin_i = vec3i(round(ddgi.cascade_origins[cascade].xyz));
+  let spacing = ddgi.cascade_origins[cascade].w;
+  let grid_coord = ddgi_slot_to_grid(slot, origin_i - dims / 2, dims);
+  let p_state = probes[inst];
+  let center = vec3f(grid_coord) * spacing + p_state.xyz;
+
+  let local_n = normalize(oct_verts[v]);
+  let world_p = center + local_n * params.radius.x;
+  let inactive = select(0u, 1u, p_state.w > 0.5);
+  return ProbeOut(
+    params.clip_from_world * vec4f(world_p, 1.0),
+    local_n,
+    vec4u(col, row, cascade, inactive),
+  );
+}
+${displayFnWesl}
+@fragment fn fs(in: ProbeOut) -> @location(0) vec4f {
+  let at = vec2i(in.clip.xy - params.viewport.xy);
+  if (in.clip.z < textureLoad(scene_depth, at, 0)) { discard; }
+  if (in.meta.w != 0u) { return display(vec3f(1.0, 0.1, 0.1)); }
+  let dims = vec3u(ddgi.grid_dims.xyz);
+  let cols = dims.x * dims.z;
+  let rows = dims.y;
+  let uv = ddgi_atlas_uv(in.meta.x, in.meta.y, cols, rows, ${DDGI_IRRADIANCE_TILE}u, normalize(in.normal));
+  let enc = textureSampleLevel(ddgi_irradiance, ddgi_sampler, uv, in.meta.z, 0.0).rgb;
+  let irrad = pow(max(enc, vec3f(0.0)), vec3f(ddgi.tuning.x)) * ddgi.params.w;
+  return display(irrad);
+}
+`,
+    },
+  });
+  return libs;
+})();
+
+const giSamplers = new WeakMap<GPUDevice, GPUSampler>();
+function linearSamplerFor(device: GPUDevice): GPUSampler {
+  let s = giSamplers.get(device);
+  if (!s) {
+    s = device.createSampler({
+      label: "icicle.viewMode.linear",
+      magFilter: "linear",
+      minFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+      addressModeW: "clamp-to-edge",
+    });
+    giSamplers.set(device, s);
+  }
+  return s;
+}
+
 /**
  * `icicle.view_mode`: after `icicle.tonemap`, overwrites a View in the normals, depth, instances,
- * clusters, lod, or triangles View Mode with that debug image, read from what its Render Path
- * published. Adds no pass in any other mode, or when the path publishes nothing the mode reads.
+ * clusters, lod, triangles, globalSdf, or giProbes View Mode with that debug image, read from what
+ * its Render Path or frame features published. Adds no pass when required resources are absent.
  */
 export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
   id: "icicle.view_mode",
@@ -199,7 +377,172 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
         const views = world.resource(RenderViews);
         const view = views?.views.find((v) => v.id === context.id);
         const mode = view && views?.modeOf(view.id);
-        if (!(view && mode && mode in modes)) return;
+        if (!view || !mode) return;
+
+        if (mode === "globalSdf") {
+          let sdfTex: GraphTexture;
+          let surfTex: GraphTexture;
+          let sdfUniforms: GraphBuffer;
+          try {
+            sdfTex = graph.published("icicle.globalSdf") as GraphTexture;
+            surfTex = graph.published("icicle.globalSurface") as GraphTexture;
+            sdfUniforms = graph.published("icicle.globalSdfUniforms") as GraphBuffer;
+          } catch {
+            return;
+          }
+          const { format } = view.target;
+          const cached = session.pipelines.render(`icicle.view_mode/globalSdf/${format}`, {
+            shader: () =>
+              giDebugLibs.link({
+                root: "icicle_gi_debug::global_sdf",
+                tier: session.tier,
+                features: session.device.features,
+              }),
+            descriptor: {
+              layout: "auto",
+              vertex: { entryPoint: "vs" },
+              fragment: {
+                entryPoint: "fs",
+                targets: [{ format }],
+                constants: { decode_srgb: Number(format.endsWith("-srgb")) },
+              },
+            },
+          });
+          const viewFromClip = invert(view.projection);
+          const t = view.transform;
+          const data = new Float32Array([
+            ...view.viewport,
+            ...[0, 4, 8].flatMap((r) => [t[r], t[r + 1], t[r + 2], 0] as number[]),
+            ...viewFromClip,
+            t[3] as number,
+            t[7] as number,
+            t[11] as number,
+            1,
+          ]);
+          const buffer = graph.createBuffer("viewModeGlobalSdfParams", { size: data.byteLength });
+          graph.copyPass("viewModeGlobalSdfParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
+            r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
+          });
+          const reads: Access[] = [
+            [buffer, "uniform"],
+            [sdfUniforms, "uniform"],
+            [sdfTex, "sampled"],
+            [surfTex, "sampled"],
+          ];
+          graph.rasterPass("viewMode", { color: [context.target], reads }, (pass, r) => {
+            const { pipeline } = cached;
+            if (!pipeline) return;
+            pass.setViewport(...view.viewport, 0, 1);
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(
+              0,
+              r.device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries: [
+                  { binding: 0, resource: { buffer: r.buffer(buffer) } },
+                  { binding: 1, resource: { buffer: r.buffer(sdfUniforms) } },
+                  { binding: 2, resource: r.texture(sdfTex).createView() },
+                  { binding: 3, resource: r.texture(surfTex).createView() },
+                  { binding: 4, resource: linearSamplerFor(r.device) },
+                ],
+              }),
+            );
+            pass.draw(3);
+          });
+          return;
+        }
+
+        if (mode === "giProbes") {
+          let ddgiUniforms: GraphBuffer;
+          let ddgiIrrad: GraphTexture;
+          let ddgiProbes: GraphBuffer;
+          let depthTex: GraphTexture;
+          try {
+            ddgiUniforms = graph.published("icicle.ddgiUniforms") as GraphBuffer;
+            ddgiIrrad = graph.published("icicle.ddgiIrradiance") as GraphTexture;
+            ddgiProbes = graph.published("icicle.ddgiProbes") as GraphBuffer;
+            depthTex = graph.published("icicle.sceneDepth") as GraphTexture;
+          } catch {
+            return;
+          }
+          const runtime = world.resource(GiRuntime);
+          const totalProbes = runtime?.ddgi?.stats().totalProbes ?? 0;
+          if (totalProbes <= 0) return;
+          const radius = world.resource(GlobalIllumination)?.debugProbeRadius ?? 0.15;
+          const { format } = view.target;
+          const cached = session.pipelines.render(`icicle.view_mode/giProbes/${format}`, {
+            shader: () =>
+              giDebugLibs.link({
+                root: "icicle_gi_debug::gi_probes",
+                tier: session.tier,
+                features: session.device.features,
+              }),
+            descriptor: {
+              layout: "auto",
+              vertex: { entryPoint: "vs" },
+              fragment: {
+                entryPoint: "fs",
+                targets: [{ format }],
+                constants: { decode_srgb: Number(format.endsWith("-srgb")) },
+              },
+              primitive: { cullMode: "back" },
+              depthStencil: {
+                format: "depth24plus",
+                depthWriteEnabled: true,
+                depthCompare: "greater",
+              },
+            },
+          });
+          const clipFromWorld = multiply(view.projection, invert(fromAffine(view.transform)));
+          const data = new Float32Array([...clipFromWorld, ...view.viewport, radius, 0, 0, 0]);
+          const buffer = graph.createBuffer("viewModeGiProbesParams", { size: data.byteLength });
+          const probeDepth = graph.createTexture("viewModeGiProbesDepth", {
+            format: "depth24plus",
+            size: [view.viewport[2], view.viewport[3]],
+            clear: 0,
+          });
+          graph.copyPass("viewModeGiProbesParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
+            r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
+          });
+          const reads: Access[] = [
+            [buffer, "uniform"],
+            [ddgiUniforms, "uniform"],
+            [ddgiProbes, "storage"],
+            [ddgiIrrad, "sampled"],
+            [depthTex, "sampled"],
+          ];
+          graph.rasterPass(
+            "viewMode",
+            { color: [context.target], depth: probeDepth, reads },
+            (pass, r) => {
+              const { pipeline } = cached;
+              if (!pipeline) return;
+              pass.setViewport(...view.viewport, 0, 1);
+              pass.setPipeline(pipeline);
+              pass.setBindGroup(
+                0,
+                r.device.createBindGroup({
+                  layout: pipeline.getBindGroupLayout(0),
+                  entries: [
+                    { binding: 0, resource: { buffer: r.buffer(buffer) } },
+                    { binding: 1, resource: { buffer: r.buffer(ddgiUniforms) } },
+                    { binding: 2, resource: { buffer: r.buffer(ddgiProbes) } },
+                    {
+                      binding: 3,
+                      resource: r.texture(ddgiIrrad).createView({ dimension: "2d-array" }),
+                    },
+                    { binding: 4, resource: linearSamplerFor(r.device) },
+                    { binding: 5, resource: r.texture(depthTex).createView() },
+                  ],
+                }),
+              );
+              pass.draw(24, totalProbes);
+            },
+          );
+          return;
+        }
+
+        if (!(mode in modes)) return;
         const spec = modes[mode as keyof typeof modes];
         let textures: GraphTexture[];
         let buffers: GraphBuffer[];
