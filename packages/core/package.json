@@ -8,6 +8,7 @@
     "./protocol-client": "./src/protocol-client.ts"
   },
   "dependencies": {
+    "@icicle-engine/types": "workspace:^",
     "smol-toml": "catalog:"
   },
   "devDependencies": {

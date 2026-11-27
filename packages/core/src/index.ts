@@ -1,3 +1,4 @@
+export type { Nullable, Optional } from "@icicle-engine/types";
 export {
   type AnimationClip,
   type AnimationClipData,
