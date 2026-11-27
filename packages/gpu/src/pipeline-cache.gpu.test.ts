@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { createGpuSession } from "./gpu-session.ts";
 import type { RenderPipelineState, ShaderSource } from "./pipeline-cache.ts";
@@ -150,7 +151,7 @@ test("ready waits for pipelines requested while it waits", async () => {
     shader: () => compute(1),
     descriptor: { layout: "auto" },
   });
-  let second: { status: string } | undefined;
+  let second: Optional<{ status: string }>;
   void Promise.resolve().then(() => {
     second = session.pipelines.compute("second", {
       shader: () => compute(2),

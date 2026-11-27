@@ -1,4 +1,4 @@
-import { type Entity, IcicleError } from "@icicle-engine/core";
+import { type Entity, IcicleError, type Nullable, type Optional } from "@icicle-engine/core";
 import type {
   PhysicsQueries,
   Pose,
@@ -61,7 +61,7 @@ export function shape2dOf(
     readonly vertexCount?: number;
   },
   v: Jolt.Vec3,
-): Jolt.ConvexShape | undefined {
+): Optional<Jolt.ConvexShape> {
   const { radius = 0, halfHeight = 0 } = c;
   if (c.shape === "circle") return shapeOf(J, { shape: "sphere", radius }, v);
   if (c.shape === "capsule") return shapeOf(J, { shape: "capsule", radius, halfHeight }, v);
@@ -100,7 +100,7 @@ export const aboutZ = (angle: number): [number, number, number, number] => [
 export interface QueryWorld {
   readonly jolt: JoltModule;
   readonly physicsSystem: Jolt.PhysicsSystem;
-  entityOf(handle: number): Entity | undefined;
+  entityOf(handle: number): Optional<Entity>;
   /** The Collision Layers of the Collider of a body. */
   layersOf(id: Jolt.BodyID): number;
   /** Whether a body is a 2D Rigid Body. */
@@ -140,7 +140,7 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
   const one = new J.Vec3(1, 1, 1);
 
   /** The Entity of a body of the query's dimension that the filter lets through. */
-  const pass = (id: Jolt.BodyID, planar: boolean, filter?: QueryFilter): Entity | undefined => {
+  const pass = (id: Jolt.BodyID, planar: boolean, filter?: QueryFilter): Optional<Entity> => {
     const e = world.entityOf(id.GetIndexAndSequenceNumber());
     if (e === undefined || world.planar(id) !== planar) return undefined;
     if (!filter) return e;
@@ -155,7 +155,7 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
   const ascending = (found: Set<Entity>) => [...found].sort((a, b) => a - b);
   /** Runs `use` with a held Jolt shape and the transform of a pose, then releases the shape. */
   const posed = <T>(
-    s: Jolt.Shape | undefined,
+    s: Optional<Jolt.Shape>,
     pose: Pose,
     use: (s: Jolt.Shape, m: Jolt.RMat44) => T,
   ): T => {
@@ -181,7 +181,7 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
     origin: readonly number[],
     dir: readonly number[],
     maxDistance: number,
-    filter: QueryFilter | undefined,
+    filter: Optional<QueryFilter>,
     planar: boolean,
   ): QueryHit[] => {
     const d = unit(dir);
@@ -210,13 +210,13 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
     }
   };
   const shapeCast = (
-    shape: Jolt.Shape | undefined,
+    shape: Optional<Jolt.Shape>,
     pose: Pose,
     dir: readonly number[],
     maxDistance: number,
-    filter: QueryFilter | undefined,
+    filter: Optional<QueryFilter>,
     planar: boolean,
-  ): QueryHit | null =>
+  ): Nullable<QueryHit> =>
     posed(shape, pose, (s, m) => {
       const d = unit(dir);
       v.Set(d[0] * maxDistance, d[1] * maxDistance, d[2] * maxDistance);
@@ -250,9 +250,9 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
       }
     });
   const overlap = (
-    shape: Jolt.Shape | undefined,
+    shape: Optional<Jolt.Shape>,
     pose: Pose,
-    filter: QueryFilter | undefined,
+    filter: Optional<QueryFilter>,
     planar: boolean,
   ): Entity[] =>
     posed(shape, pose, (s, m) => {
@@ -273,7 +273,7 @@ export function joltQueries(world: QueryWorld): PhysicsQueries {
     });
   const pointQuery = (
     point: readonly number[],
-    filter: QueryFilter | undefined,
+    filter: Optional<QueryFilter>,
     planar: boolean,
   ): Entity[] => {
     const collector = new J.CollidePointAllHitCollisionCollector();

@@ -27,6 +27,8 @@ import {
   type JsonObject,
   type MaterialMapContext,
   multiplyRotations,
+  type Nullable,
+  type Optional,
   type SceneEntity,
   type Schema,
   schema,
@@ -40,9 +42,9 @@ import { bakeWrappedTexture } from "./image-importer.ts";
 /** Import Settings of a glTF, GLB or VRM file. */
 export interface GltfSettings {
   /** Bake Outline Normals; defaults to on for VRM files, off otherwise. */
-  readonly outlineNormals?: boolean | undefined;
+  readonly outlineNormals?: Optional<boolean>;
   /** Material references by the name after `material/`, drawn in place of those Materials; `""` keeps one. */
-  readonly materials?: Readonly<Record<string, string>> | undefined;
+  readonly materials?: Optional<Readonly<Record<string, string>>>;
 }
 
 const materialRef = /^(icicle\.material:|$)/;
@@ -152,7 +154,7 @@ function animationTargets(ids: ReadonlyMap<Node, string>): Map<Node, number> {
 }
 
 /** Compose the local rest rotations along the node's path from the glTF Scene. */
-function modelRotation(node: Node | null): ReturnType<Node["getRotation"]> {
+function modelRotation(node: Nullable<Node>): ReturnType<Node["getRotation"]> {
   return node
     ? multiplyRotations(modelRotation(node.getParentNode()), node.getRotation())
     : [0, 0, 0, 1];
@@ -313,7 +315,7 @@ function triangleList(mode: number, indices: ArrayLike<number>): number[] {
   return out;
 }
 
-const element = (a: Accessor | null, i: number, size: number, fallback: number[]): number[] =>
+const element = (a: Nullable<Accessor>, i: number, size: number, fallback: number[]): number[] =>
   a ? a.getElement(i, new Array(size)) : fallback;
 const unorm8 = (c: number) => Math.round(Math.min(Math.max(c, 0), 1) * 255);
 
@@ -414,7 +416,7 @@ function appendPrimitive(
   const normalOf = (v: number, k: number) => (normal ? element(normal, v, 3, []) : flatNormal(k));
   const texCoord = p.getMaterial()?.getNormalTextureInfo()?.getTexCoord() ?? 0;
   const tangentUvs = p.getAttribute(`TEXCOORD_${texCoord}`);
-  let tangents: Float32Array | undefined;
+  let tangents: Optional<Float32Array>;
   if (generateTangents && tangentUvs && needsTangents(p)) {
     const corners = (at: (v: number, k: number) => number[]) =>
       Float32Array.from(list.flatMap((v, k) => at(v, k)));
@@ -575,7 +577,7 @@ export const gltfImporter: Importer<GltfSettings> = {
       const mapCtx: MaterialMapContext = {
         warn: where,
         texture(source, colorSpace) {
-          const info = source as Raw | undefined;
+          const info = source as Optional<Raw>;
           if (typeof info?.index !== "number") return undefined;
           if ((info.texCoord ?? 0) > 1)
             where(`a texture reads texCoord ${info.texCoord}; only texCoord 0 and 1 are read.`);
@@ -595,7 +597,7 @@ export const gltfImporter: Importer<GltfSettings> = {
       assets[name] = utf8(mapper.map(m as JsonObject, mapCtx));
     };
     for (const [i, m] of materialRaws.entries()) mapMaterial(m, materialNames[i]!);
-    let defaultMaterial: string | undefined;
+    let defaultMaterial: Optional<string>;
     const materialOf = (p: Primitive): string => {
       const m = p.getMaterial();
       if (m) return material(materialNames[root.listMaterials().indexOf(m)]!);

@@ -1,3 +1,5 @@
+import type { Optional } from "@icicle-engine/types";
+
 /** WGSL linked from shader source, such as a linked Shader Variant. */
 export interface ShaderSource {
   readonly code: string;
@@ -23,7 +25,7 @@ export type PipelineStatus = "pending" | "ready" | "failed";
 export interface CachedPipeline<P> {
   readonly status: PipelineStatus;
   /** Set once ready, or once failed when the request had a fallback shader. */
-  readonly pipeline: P | undefined;
+  readonly pipeline: Optional<P>;
   readonly diagnostics: readonly ShaderDiagnostic[];
 }
 
@@ -157,7 +159,7 @@ export function createPipelineCache(device: GPUDevice): PipelineCache {
       const existing = renders.get(key);
       if (existing) return existing;
       let linked: () => ShaderSource;
-      let identity: string | undefined;
+      let identity: Optional<string>;
       try {
         const source = shader();
         linked = () => source;

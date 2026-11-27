@@ -12,6 +12,7 @@ import {
   logger,
   type MessageWriter,
   type ObjectResource,
+  type Optional,
   objectResource,
   opt,
   type Plugin,
@@ -80,7 +81,7 @@ export interface JoltPhysics {
   /** The most Jolt worker threads a Physics Step uses besides the App Thread. */
   readonly workerThreads: number;
   /** The Entity whose body has this PhysicsHandle; undefined for any other handle. */
-  entityOf(handle: number): Entity | undefined;
+  entityOf(handle: number): Optional<Entity>;
 }
 
 export type JoltConfig = {
@@ -116,11 +117,11 @@ interface Touch {
 interface State extends JoltPhysics {
   readonly joltInterface: Jolt.JoltInterface;
   /** By body index. */
-  readonly ids: (Jolt.BodyID | undefined)[];
+  readonly ids: Optional<Jolt.BodyID>[];
   /** By body index. */
-  readonly entities: (Entity | undefined)[];
+  readonly entities: Optional<Entity>[];
   /** By body index: the RigidBody and Collider it was built from. */
-  readonly built: (string | undefined)[];
+  readonly built: Optional<string>[];
   /** By body index: whether it is a 2D Rigid Body. */
   readonly planar: boolean[];
   readonly handles: Map<Entity, number>;
@@ -186,7 +187,7 @@ function objectLayer(
   moving: boolean,
   layers: number,
   mask: number,
-): number | undefined {
+): Optional<number> {
   const key = `${layers} ${mask}`;
   let c = s.combos.get(key);
   if (c === undefined) {
@@ -313,7 +314,7 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     const tuning = physicsSystem.GetPhysicsSettings();
     tuning.mPenetrationSlop = 0.005;
     physicsSystem.SetPhysicsSettings(tuning);
-    const entities: (Entity | undefined)[] = [];
+    const entities: Optional<Entity>[] = [];
     const state: State = {
       jolt: J,
       physicsSystem,
