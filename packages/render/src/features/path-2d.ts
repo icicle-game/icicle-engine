@@ -20,7 +20,7 @@ import type { ShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
-import { samplerKinds, type TextureTable } from "../textures/texture-table.ts";
+import type { TextureTable } from "../textures/texture-table.ts";
 
 declare module "@icicle-engine/gpu" {
   interface PublishedResources {
@@ -432,22 +432,6 @@ export function createPath2d({
       })),
     ],
   });
-  const pagesLayout = device.createBindGroupLayout({
-    label: "icicle.transparent2d.texturePages",
-    entries: [
-      storage(0, fragmentStage),
-      ...samplerKinds.map((_, i) => ({
-        binding: 1 + i,
-        visibility: fragmentStage,
-        sampler: { type: "filtering" as const },
-      })),
-      ...pages.groups.map((_, i) => ({
-        binding: 1 + samplerKinds.length + i,
-        visibility: fragmentStage,
-        texture: { sampleType: "float" as const, viewDimension: "2d-array" as const },
-      })),
-    ],
-  });
   const spritesLayout = device.createBindGroupLayout({
     label: "icicle.transparent2d.sprites",
     entries: [
@@ -462,7 +446,7 @@ export function createPath2d({
     entries: [{ binding: 0, visibility: vertexStage, buffer: { type: "uniform" } }],
   });
   const drawLayout = device.createPipelineLayout({
-    bindGroupLayouts: [spritesLayout, pagesLayout, ...(tier === "T0" ? [baseLayout] : [])],
+    bindGroupLayouts: [spritesLayout, pages.layout, ...(tier === "T0" ? [baseLayout] : [])],
   });
 
   const culling = ["mark", "scan_blocks", "pack", "write_draws"].map((entryPoint) =>
@@ -479,22 +463,20 @@ export function createPath2d({
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
   /** The pipeline of a Draw Bucket number, requested on first use; nothing for no Draw Bucket. */
   function pipelineOf(bucket: number): Optional<CachedPipeline<GPURenderPipeline>> {
-    const key = materials.drawBuckets[bucket];
-    if (key === undefined) return undefined;
-    let cached = pipelines.get(key);
+    const spec = materials.drawBucketSpecs[bucket];
+    if (!spec) return undefined;
+    let cached = pipelines.get(spec.key);
     if (cached) return cached;
-    const [, program = "", state = ""] = key.split("/");
-    const [modelId = "", ...on] = program.split("+");
-    const model = byId.get(modelId) as ShadingModel;
-    const conditions: Record<string, boolean> = { icicle_alpha_mask: state.startsWith("mask") };
+    const model = byId.get(spec.modelId) as ShadingModel;
+    const conditions: Record<string, boolean> = { icicle_alpha_mask: spec.alphaMode === "mask" };
     for (const name of model.switches) {
-      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = on.includes(name);
+      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = spec.switches.includes(name);
     }
     // Sprites draw both faces whatever the Material says, so a mirrored Sprite stays visible.
-    cached = session.pipelines.render(`${key}/${tier}`, {
+    cached = session.pipelines.render(`${spec.key}/${tier}`, {
       shader: () => link(`icicle_sprite::${passName}::${snakeCase(model.id)}`, conditions),
       descriptor: {
-        label: key,
+        label: spec.key,
         layout: drawLayout,
         vertex: { entryPoint: "vs" },
         fragment: {
@@ -506,7 +488,7 @@ export function createPath2d({
         },
       },
     });
-    pipelines.set(key, cached);
+    pipelines.set(spec.key, cached);
     return cached;
   }
 
@@ -665,7 +647,7 @@ export function createPath2d({
           },
           (pass, resources) => {
             if (culling.some((c) => !c.pipeline)) return;
-            pass.setBindGroup(1, pages.bindGroup(pagesLayout, table));
+            pass.setBindGroup(1, pages.bindGroup(table));
             pass.setBindGroup(
               0,
               bind(

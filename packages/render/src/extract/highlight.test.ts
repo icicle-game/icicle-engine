@@ -7,7 +7,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { highlight } from "./highlight.ts";
-import { RenderViews, RenderViewsPlugin } from "./views.ts";
+import { createRenderViews, RenderViews, RenderViewsPlugin } from "./views.ts";
 
 const texture = (width: number, height: number) => ({ width, height }) as GPUTexture;
 
@@ -20,16 +20,16 @@ async function start() {
   });
   const app = createApp({ plugins: [InspectionPlugin, Highlight] });
   await app.start();
-  app.world.insertResource(RenderViews, {
-    targets: {
+  app.world.insertResource(
+    RenderViews,
+    createRenderViews({
       windows: new Map([
         ["main", texture(4, 2)],
         ["w2", texture(2, 2)],
       ]),
       paths: [{ id: "icicle.forwardPlus", features: [] }],
-    },
-    views: [],
-  });
+    }),
+  );
   return { app, client: createInspectionClient(serveInspection(app)) };
 }
 

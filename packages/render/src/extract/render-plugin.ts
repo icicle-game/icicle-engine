@@ -63,9 +63,10 @@ import type {
 } from "../protocol.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
+import { boundsMethod } from "./bounds.ts";
 import { Camera, type CameraView } from "./camera.ts";
 import { debugDraw } from "./debug-draw.ts";
-import { gridFeature, setGrid } from "./grid.ts";
+import { gridFeature } from "./grid.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
@@ -81,10 +82,15 @@ import {
 } from "./render-feature.ts";
 import { SpritePool } from "./sprites.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
-import { forgetWindowMode, ViewModePlugin } from "./view-mode.ts";
 import { viewModeFeature } from "./view-mode-feature.ts";
-import { ViewOverridePlugin, viewOverrides } from "./view-override.ts";
-import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf, windowParam } from "./views.ts";
+import {
+  createRenderViews,
+  knownWindow,
+  RenderViews,
+  RenderViewsPlugin,
+  viewsOf,
+  windowParam,
+} from "./views.ts";
 
 export {
   type DefinedRenderFeature,
@@ -372,10 +378,9 @@ const extractTargets = defineSystem({
       return;
     }
     views.enabled = true;
-    const overrides = viewOverrides(world);
     const windows = new Map<string, GPUTexture>();
     for (const w of renderer.windows.values()) {
-      if (w.enabled && (w.id === "main" || overrides.has(w.id))) {
+      if (w.enabled && (w.id === "main" || views.hasOverride(w.id))) {
         windows.set(w.id, renderer.texture(w));
       }
     }
@@ -979,11 +984,7 @@ const removeWindow = defineMethod({
     window.presented?.unconfigure();
     window.own?.destroy();
     renderer.windows.delete(id);
-    viewOverrides(app.world).delete(id);
-    forgetWindowMode(app.world, id);
-    const views = viewsOf(app);
-    views.grids?.delete(id);
-    views.views = views.views.filter((v) => v.window !== id);
+    viewsOf(app).removeWindow(id);
     return {};
   },
 });
@@ -1160,7 +1161,7 @@ export type RenderConfig = { readonly width: number; readonly height: number };
  */
 export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   name: "icicle.render",
-  requires: [RenderViewsPlugin, ViewOverridePlugin, ViewModePlugin],
+  requires: [RenderViewsPlugin],
   defaults: { width: 1280, height: 720 },
   register() {
     const debug = debugDraw(rendererOf);
@@ -1173,7 +1174,7 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
       outline.method,
       viewModeFeature,
       gridFeature,
-      setGrid,
+      boundsMethod,
       screenshot,
       pick,
       ready,
@@ -1392,11 +1393,10 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
     };
     let rebuilt = Promise.resolve();
     renderer = open(await createGpuSession(gpu));
-    world.insertResource(RenderViews, {
-      targets: { windows: new Map(), paths: [] },
-      views: [],
-      windows,
-    });
+    world.insertResource(
+      RenderViews,
+      createRenderViews({ windows: new Map(), paths: [] }, windows),
+    );
     world.insertResource(Renderer, renderer);
     // A Renderer that submits no frames never holds the Driver back.
     world.insertResource(FramePacing, {
