@@ -11,6 +11,7 @@ import {
   addressedInspectionPlugin,
   createApp,
   createInspectionClient,
+  createScriptRunner,
   type Difference,
   diffWorlds,
   type ExecutorAddress,
@@ -32,15 +33,14 @@ import {
   projectManifestOf,
   type RunScript,
   readRunScript,
-  runScript,
   type Scene,
   SceneError,
+  type ScriptRunner,
   type StepOutcome,
   saveScene,
   sceneText,
   serveInspection,
   startScenePath,
-  Time,
   type WorldDifference,
   worldDetail,
   worldHash,
@@ -374,6 +374,8 @@ export async function startApp(
   }
 }
 
+const emptyScript: RunScript = { format: "icicle.run@1", steps: [] };
+
 /**
  * A Headless run: builds the Game's App on the Node Host, loads the Scene, runs the Run Script,
  * shots and Steps, and reports everything as a Run Result. It never throws.
@@ -385,7 +387,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   const shots: (Record<string, unknown> & { golden?: GoldenResult })[] = [];
   const expects: { index: number; ok: boolean; diff?: readonly Difference[] }[] = [];
   let app: Optional<App>;
-  let frame = 0;
+  let runner: Optional<ScriptRunner>;
   let cursor = 0;
   const flushLog = () => {
     const { records, cursor: next } = (app as App).log.read({ since: cursor });
@@ -398,7 +400,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   let end: Optional<{ hash: string; uncovered: readonly string[] }>;
   const hashes: { frame: number; hash: string }[] = [];
   const every = options.hashEvery;
-  const record = () => {
+  const record = (frame: number) => {
     if (every && frame % every === 0)
       hashes.push({ frame, hash: worldHash((app as App).world).hash });
   };
@@ -406,7 +408,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   try {
     const script = options.script
       ? await readJson(options.script, "Run Script", readRunScript)
-      : { format: "icicle.run@1" as const, steps: [] };
+      : emptyScript;
     // The Host writes shots under the root of its IO, the Project directory of a Project run.
     const { root = "." } = await projectInputs(options);
     app = await startApp(options);
@@ -416,28 +418,22 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
       call: "render.screenshot",
       params: { name, path: join(out, `${name}.png`) },
     }));
-    const steps = [...(script.steps ?? []), ...shotSteps];
-    const frames =
-      options.frames ?? (steps.length > 0 ? Math.max(...steps.map((s) => s.frame)) : 1);
+    const combined: RunScript = {
+      ...script,
+      steps: Array.isArray(script.steps) ? [...script.steps, ...shotSteps] : script.steps,
+    };
+    runner = createScriptRunner(app, combined, { dt });
+    const lastStep =
+      combined.steps.length > 0 ? Math.max(...combined.steps.map((s) => s.frame)) : 0;
+    const frames = Math.max(options.frames ?? (combined.steps.length > 0 ? lastStep : 1), lastStep);
     if (shotSteps.length > 0) await mkdir(out, { recursive: true });
-    // Counted here, not read from Time: in Edit Mode Time stands still.
-    frame = app.world.resource(Time).frame;
     // Copies the log out after every Step, so it streams and never overflows.
-    const stepping: App = Object.assign(Object.create(app), {
-      step(dt: number) {
-        record();
-        (app as App).step(dt);
-        frame++;
-        flushLog();
-      },
+    const report = await runner.runTo(frames, {
+      beforeStep: record,
+      afterStep: flushLog,
     });
-    const report = await runScript(stepping, { ...script, steps }, { dt });
-    while (frame < frames) {
-      await app.assets.settled();
-      stepping.step(dt);
-    }
 
-    const first = script.steps?.length ?? 0;
+    const first = script.steps.length;
     for (const step of report.steps) {
       if (step.error) errors.push(step.error);
       if (step.expect) expects.push({ index: step.index, ...step.expect });
@@ -453,12 +449,12 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
         ));
       shots.push(golden ? { ...result, golden } : result);
     }
-    record();
+    record(runner.frame);
     end = worldHash(app.world);
     if (options.expectHash !== undefined) {
       const ok = end.hash === options.expectHash;
       const diff = [{ path: "hash", expected: options.expectHash, actual: end.hash }];
-      expects.push({ index: steps.length, ok, ...(!ok && { diff }) });
+      expects.push({ index: combined.steps.length, ok, ...(!ok && { diff }) });
     }
     if (options.save) {
       const text = sceneText(saveScene(app.world).scene, app.registry);
@@ -485,7 +481,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
     game: typeof options.game === "string" ? options.game : options.game.name,
     seed,
     dt,
-    frames: frame,
+    frames: runner?.frame ?? 0,
     worldHash: end?.hash ?? null,
     ...(every !== undefined && { hashes, inputs: inputsOf(options) }),
     uncovered: end?.uncovered ?? [],
@@ -542,27 +538,18 @@ export async function diffRuns(
   const apps: App[] = [];
   try {
     for (const run of runs) apps.push(await startApp(run.inputs as RunInputs));
-    const sides = await Promise.all(
+    const runners = await Promise.all(
       runs.map(async (run, i) => {
         const { script } = run.inputs as RunInputs;
-        return {
-          app: apps[i] as App,
-          dt: run.dt,
-          send: serveInspection(apps[i] as App),
-          steps: script ? (await readJson(script, "Run Script", readRunScript)).steps : [],
-        };
+        const loaded = script ? await readJson(script, "Run Script", readRunScript) : emptyScript;
+        return createScriptRunner(apps[i] as App, loaded, { dt: run.dt });
       }),
     );
-    const start = (apps[0] as App).world.resource(Time).frame;
+    const start = (runners[0] as ScriptRunner).frame;
     for (let frame = start; frame <= parted; frame++) {
-      for (const { app, dt, send, steps } of sides) {
-        if (frame > start) {
-          await app.assets.settled();
-          app.step(dt);
-        }
-        for (const { frame: at, call, params } of steps)
-          if (at === frame)
-            await send(JSON.stringify({ jsonrpc: "2.0", id: 0, method: call, params }));
+      for (const runner of runners) {
+        if (frame === start) await runner.runTo(start);
+        else await runner.stepFrame();
       }
       const [x, y] = apps.map((app) => app.world) as [App["world"], App["world"]];
       if (frame > matched && worldHash(x).hash !== worldHash(y).hash)

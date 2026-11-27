@@ -13,8 +13,8 @@ import { namedLayouts } from "./named-layouts.ts";
 import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
+import { createUserSettings } from "./user-settings.ts";
 import type { ViewMode } from "./viewport.ts";
-import { viewportSettings } from "./viewport-settings.ts";
 
 afterEach(async () => {
   cleanup();
@@ -65,8 +65,7 @@ function setUp(more: Partial<CommandContext> = {}) {
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
-    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
-    viewportSettings: viewportSettings(
+    settings: createUserSettings(
       userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
     ),
     clipboard: {} as never,
@@ -411,13 +410,16 @@ test("in the pseudo locale the menus, buttons and palette take every text from t
 
 test("Language: 简体中文 in the View menu turns the menus Chinese in place, the page kept", async () => {
   const save = vi.fn(async () => {});
-  const { ui } = setUp({ language: { preference: "system", system: ["en-US"], save } });
+  const settings = createUserSettings(userFiles({ load: async () => undefined, save }, vi.fn()), {
+    systemLocales: ["en-US"],
+  });
+  const { ui } = setUp({ settings });
   const { container } = render(() => <MenuBar ui={ui} />);
   const bar = screen.getByRole("menubar");
   fireEvent.click(screen.getByRole("menuitem", { name: "View" }));
   flush();
   fireEvent.click(screen.getByRole("menuitemradio", { name: /^Language: 简体中文/ }));
-  await vi.waitFor(() => expect(save).toHaveBeenCalledWith("zh-CN"));
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith("settings.toml", 'locale = "zh-CN"\n'));
   flush();
   expect(within(bar).getByRole("menuitem", { name: "文件" })).toBeDefined();
   expect(container.contains(bar)).toBe(true);

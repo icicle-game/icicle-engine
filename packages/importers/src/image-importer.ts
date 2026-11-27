@@ -205,26 +205,50 @@ function decodeImage(bytes: Uint8Array): Image {
   return { width, height, data };
 }
 
+interface BakeTextureOptions {
+  readonly colorSpace: "srgb" | "linear";
+  readonly usage: TextureUsage;
+  readonly sampler: SamplerKind;
+  readonly pixelsPerUnit?: Optional<number>;
+  readonly anchor?: Optional<readonly [number, number]>;
+  readonly nineSlice?: Optional<readonly [number, number, number, number]>;
+}
+
+function bakeTexture(image: Image, options: BakeTextureOptions): Uint8Array {
+  const {
+    colorSpace,
+    usage,
+    sampler,
+    pixelsPerUnit = 100,
+    anchor = [0.5, 0.5] as const,
+    nineSlice,
+  } = options;
+  const levels =
+    usage === "wrap"
+      ? wrapLevels(image, sampler.startsWith("nearest"), colorSpace === "srgb")
+      : [image.data];
+  const size = usage === "wrap" ? Math.sqrt((levels[0] as Uint8Array).length / 4) : 0;
+  return encodeBakedTexture({
+    colorSpace,
+    usage,
+    sampler,
+    sourceSize: [image.width, image.height],
+    pixelsPerUnit,
+    anchor,
+    ...(nineSlice && { nineSlice }),
+    width: size || image.width,
+    height: size || image.height,
+    levels,
+  });
+}
+
 /** A PNG or JPEG as a Texture placed as a whole Texture Page, with mips, as 3D Materials sample it. */
 export function bakeWrappedTexture(
   bytes: Uint8Array,
   colorSpace: "srgb" | "linear",
   sampler: SamplerKind,
 ): Uint8Array {
-  const image = decodeImage(bytes);
-  const levels = wrapLevels(image, sampler.startsWith("nearest"), colorSpace === "srgb");
-  const size = Math.sqrt((levels[0] as Uint8Array).length / 4);
-  return encodeBakedTexture({
-    colorSpace,
-    usage: "wrap",
-    sampler,
-    sourceSize: [image.width, image.height],
-    pixelsPerUnit: 100,
-    anchor: [0.5, 0.5],
-    width: size,
-    height: size,
-    levels,
-  });
+  return bakeTexture(decodeImage(bytes), { colorSpace, usage: "wrap", sampler });
 }
 
 /** PNG and JPEG images, decoded in pure JS so every Host imports the same pixels. */
@@ -243,37 +267,18 @@ export const imageImporter: DefinedImporter<ImageSettings> = defineImporter({
     const image = decodeImage(await ctx.read(ctx.path));
     const { width, height } = image;
 
-    const bake = (
-      image: Image,
-      usage: TextureUsage,
-      sampler: SamplerKind,
-      anchor: number[],
-      nineSlice: Optional<number[]>,
-    ): Uint8Array => {
-      const levels =
-        usage === "wrap"
-          ? wrapLevels(image, sampler.startsWith("nearest"), s.colorSpace === "srgb")
-          : [image.data];
-      const size = usage === "wrap" ? Math.sqrt((levels[0] as Uint8Array).length / 4) : 0;
-      return encodeBakedTexture({
-        colorSpace: s.colorSpace,
-        usage,
-        sampler,
-        sourceSize: [image.width, image.height],
-        pixelsPerUnit: s.pixelsPerUnit,
-        anchor: anchor as [number, number],
-        ...(nineSlice && { nineSlice: nineSlice as [number, number, number, number] }),
-        width: size || image.width,
-        height: size || image.height,
-        levels,
-      });
-    };
-
     const square = width === height && (width & (width - 1)) === 0;
     const usage = s.usage ?? (square ? "wrap" : "atlas");
     const sampler = s.sampler ?? (usage === "wrap" ? "linear-repeat" : "linear-clamp");
     const assets: Record<string, Uint8Array> = {
-      "": bake(image, usage, sampler, s.anchor, s.nineSlice),
+      "": bakeTexture(image, {
+        colorSpace: s.colorSpace,
+        usage,
+        sampler,
+        pixelsPerUnit: s.pixelsPerUnit,
+        anchor: s.anchor as [number, number],
+        nineSlice: s.nineSlice as Optional<[number, number, number, number]>,
+      }),
     };
     for (const [i, slice] of (s.slices ?? []).entries()) {
       const at = `slices[${i}]`;
@@ -293,14 +298,14 @@ export const imageImporter: DefinedImporter<ImageSettings> = defineImporter({
         data.set(image.data.subarray(from, from + w * 4), row * w * 4);
       }
       const frame = { width: w, height: h, data };
-      const frameSampler = s.sampler ?? "linear-clamp";
-      assets[name] = bake(
-        frame,
-        "atlas",
-        frameSampler,
-        slice.anchor ?? [0.5, 0.5],
-        slice.nineSlice,
-      );
+      assets[name] = bakeTexture(frame, {
+        colorSpace: s.colorSpace,
+        usage: "atlas",
+        sampler: s.sampler ?? "linear-clamp",
+        pixelsPerUnit: s.pixelsPerUnit,
+        anchor: slice.anchor as Optional<[number, number]>,
+        nineSlice: slice.nineSlice as Optional<[number, number, number, number]>,
+      });
     }
     return assets;
   },

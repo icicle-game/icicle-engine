@@ -1,14 +1,13 @@
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-  AssetKindKind,
+  authorAssetBytes,
   createApp,
-  ImporterKind,
+  type GameMention,
+  gameCodeMentions,
   importSettingsSuffix,
-  type JsonObject,
   type JsonValue,
-  longestClaim,
   type Optional,
   type ProjectManifest,
   parseDocument,
@@ -21,8 +20,8 @@ import {
   readRunScript,
   rewriteStrings,
   runScriptText,
-  tomlText,
 } from "@icicle-engine/core";
+import { nodeFiles } from "./file-asset-source.ts";
 import { loadGame } from "./headless.ts";
 
 /** The Project Manifest's file name when it was JSON. */
@@ -39,13 +38,7 @@ const oldNames = /icicle\.json|\.(scene|material|import|run)\.json/;
 const oldRunScript = /\.run\.json$/;
 
 /** A line of Game code that mentions an old file name. */
-export interface Mention {
-  /** Relative to the Project root, with `/` separators. */
-  readonly file: string;
-  /** 1-based. */
-  readonly line: number;
-  readonly text: string;
-}
+export type Mention = GameMention;
 
 export interface Migration {
   /**
@@ -89,14 +82,14 @@ export async function migrateProject(dir: string): Promise<Migration> {
     const from = relative(dir, path).split(sep).join("/");
     const to = renamed(from);
     registry ??= await gameRegistry(join(dir, manifest.game));
-    await convertAsset(dir, from, to, registry);
+    await convertDocument(dir, from, to, registry, parseDocument, parseDocument);
     moved.push([from, to]);
   }
   for await (const path of projectFiles(dir, /\.import\.json$/)) {
     const from = relative(dir, path).split(sep).join("/");
     const to = from.slice(0, -oldImportSuffix.length) + importSettingsSuffix;
     registry ??= await gameRegistry(join(dir, manifest.game));
-    await convertImportSettings(dir, from, to, registry);
+    await convertDocument(dir, from, to, registry, JSON.parse, parseToml);
     moved.push([from, to]);
   }
   for await (const path of projectFiles(dir, oldRunScript)) {
@@ -105,7 +98,10 @@ export async function migrateProject(dir: string): Promise<Migration> {
     await convertRunScript(dir, from, to);
     moved.push([from, to]);
   }
-  return { moved, mentions: await mentions(dir, dirname(join(dir, manifest.game))) };
+  return {
+    moved,
+    mentions: await gameCodeMentions(nodeFiles(dir), (line) => oldNames.test(line), manifest.game),
+  };
 }
 
 /** The Game's Registry, from an App built and never started. */
@@ -168,42 +164,25 @@ function upgradeManifest(
   });
 }
 
-/** Converts a Scene or Material file, written as the Asset Kind that claims its new name writes. */
-async function convertAsset(dir: string, from: string, to: string, registry: Registry) {
+/** Converts an authored Asset or Import Settings file into its canonical TOML form. */
+async function convertDocument(
+  dir: string,
+  from: string,
+  to: string,
+  registry: Registry,
+  parse: (text: string) => JsonValue,
+  readBack: (text: string) => unknown,
+): Promise<void> {
   let json: JsonValue;
   let text: string;
   try {
     const old = await readFile(join(dir, from), "utf8");
-    json = parseDocument(rewriteStrings(old, renamed) ?? old);
-    const kind = registry
-      .entries(AssetKindKind)
-      .find((e) => e.enabled && e.value.extensions?.some((x) => to.endsWith(x)))?.value;
-    text = kind?.author
-      ? new TextDecoder().decode(kind.author(json, registry))
-      : tomlText(json as never);
+    json = parse(rewriteStrings(old, renamed) ?? old);
+    text = new TextDecoder().decode(authorAssetBytes(registry, to, json, { fallback: "toml" }));
   } catch (e) {
     throw new Error(`Cannot convert ${from}: ${(e as Error).message}`);
   }
-  await replace(dir, from, to, text, json, parseDocument);
-}
-
-/** Converts an Import Settings file, ordered and typed by the settings schema of the Importer claiming its file. */
-async function convertImportSettings(dir: string, from: string, to: string, registry: Registry) {
-  let json: JsonObject;
-  let text: string;
-  try {
-    const old = await readFile(join(dir, from), "utf8");
-    json = JSON.parse(rewriteStrings(old, renamed) ?? old);
-    const importers = registry
-      .entries(ImporterKind)
-      .filter((e) => e.enabled)
-      .map((e) => e.value);
-    const importer = longestClaim(importers, to.slice(0, -importSettingsSuffix.length));
-    text = tomlText(json, importer?.settings.json);
-  } catch (e) {
-    throw new Error(`Cannot convert ${from}: ${(e as Error).message}`);
-  }
-  await replace(dir, from, to, text, json, parseToml);
+  await replace(dir, from, to, text, json, readBack);
 }
 
 async function convertRunScript(dir: string, from: string, to: string) {
@@ -252,23 +231,6 @@ const plain = (value: unknown): unknown =>
   JSON.parse(JSON.stringify(value) ?? "null", function (_, v) {
     return v !== null ? v : Array.isArray(this) ? "" : undefined;
   });
-
-/** The lines of the code files under `code` that mention an old file name, by paths relative to `root`. */
-async function mentions(root: string, code: string): Promise<Mention[]> {
-  const found: Mention[] = [];
-  for await (const path of projectFiles(code, /\.(ts|tsx|js|mjs)$/)) {
-    const lines = (await readFile(path, "utf8")).split("\n");
-    lines.forEach((text, i) => {
-      if (oldNames.test(text))
-        found.push({
-          file: relative(root, path).split(sep).join("/"),
-          line: i + 1,
-          text: text.trim(),
-        });
-    });
-  }
-  return found;
-}
 
 /** The files under `dir` whose names match `name`, outside dot directories, node_modules and dist. */
 async function* projectFiles(dir: string, name: RegExp): AsyncGenerator<string> {

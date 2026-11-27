@@ -415,6 +415,12 @@ export interface Assets {
   dependsOn(handle: AssetHandle): readonly AssetHandle[];
 }
 
+/** A requested Asset's Handle paired with its canonical reference string. */
+export interface AssetEntry {
+  readonly handle: AssetHandle;
+  readonly ref: string;
+}
+
 /** The Assets as the engine sees them. */
 export interface AssetStore extends Assets {
   /** Validates a reference against the registered Asset Kinds and returns its canonical form. */
@@ -423,14 +429,20 @@ export interface AssetStore extends Assets {
   lookup(ref: string): Optional<AssetHandle>;
   /** Requests an inline Asset, sharing its existing request or data when already held. */
   loadInline(asset: InlineAsset): AssetHandle;
-  /** The reference of each Handle, at index Handle - 1. */
-  refs(): readonly string[];
+  /** Every requested Asset as `{ handle, ref }`, in allocation order. */
+  entries(): readonly AssetEntry[];
+  /** The canonical reference of `handle`; undefined when no Asset has it. */
+  refOf(handle: AssetHandle): Optional<string>;
+  /**
+   * Decodes `json` as the data of an authored Asset and gives the Asset it in place of its file's,
+   * requesting it if it was not; takes effect at the start of a Step under the same Handle, and
+   * any later reload reads the file again.
+   */
+  previewJson(ref: string, json: JsonValue): Promise<AssetHandle>;
   /** The Asset Paths of the source files under `prefix`, sorted. */
   list(prefix: string): Promise<string[]>;
   /** Reads a file through the Asset Source that mounts it. */
   read(path: string): Promise<Uint8Array>;
-  /** The Asset Source that mounts the file: the one of the longest matching prefix. */
-  mount(file: string): Optional<AssetSource>;
   /**
    * Moves a source file through the Asset Source that mounts both paths, a RangeError when none
    * can; then gives each Asset of the file `from`, its `#` names included, the reference of the
@@ -452,15 +464,6 @@ export interface AssetStore extends Assets {
    * one; when a delete fails, the files deleted before it count as changed all the same.
    */
   remove(paths: readonly string[]): Promise<AssetHandle[]>;
-  /** The enabled Importers. */
-  importers(): readonly Importer[];
-  /** The Asset Kind claiming the file's longest ending; undefined when none does. */
-  authoredKind(file: string): Optional<AssetKind>;
-  /**
-   * The Importer of the file's longest claimed ending, and the file's Import Settings with its
-   * defaults for those left out; undefined when no Importer claims it. Throws when their file is not JSON.
-   */
-  settings(file: string): Promise<Optional<{ importer: Importer; settings: unknown }>>;
   /**
    * Imports a source file with the Importer of its longest claimed file ending, through the Import
    * Cache as loading its Assets would; undefined when no Importer claims it. `settings` is absent
@@ -558,6 +561,29 @@ export function longestClaim<T extends { readonly extensions?: Optional<readonly
     .sort(([a], [b]) => b.length - a.length)[0]?.[1];
 }
 
+/** Enabled entries of `kind` in `registry`, unwrapped. */
+export function enabledOf<T extends { id: string }>(registry: Registry, kind: Kind<T>): T[] {
+  return registry
+    .entries(kind)
+    .filter((e) => e.enabled)
+    .map((e) => e.value);
+}
+
+/** Enabled Asset Sources in `registry`, sorted longest prefix first. */
+export function assetSources(registry: Registry): AssetSource[] {
+  return enabledOf(registry, AssetSourceKind).sort((a, b) => b.prefix.length - a.prefix.length);
+}
+
+/** The Asset Source in `sources` (sorted longest-prefix-first) mounting `file`. */
+export function mountIn(sources: readonly AssetSource[], file: string): Optional<AssetSource> {
+  return sources.find((s) => file.startsWith(s.prefix));
+}
+
+/** The enabled Asset Kind claiming `file`'s longest ending; undefined when none does. */
+export function authoredKindOf(registry: Registry, file: string): Optional<AssetKind> {
+  return longestClaim(enabledOf(registry, AssetKindKind), file);
+}
+
 export function createAssets(
   registry: Registry,
   host: {
@@ -566,16 +592,11 @@ export function createAssets(
     readonly warn?: (message: string) => void;
   } = {},
 ): AssetStore {
-  const enabled = <T>(kind: Kind<T & { id: string }>) =>
-    registry
-      .entries(kind)
-      .filter((e) => e.enabled)
-      .map((e) => e.value);
   const claimed = claimedExtensions(registry);
   const kinds = new Map(claimed.kinds.map((k) => [k.id, k]));
   const importers = claimed.importers;
-  const sources = enabled(AssetSourceKind).sort((a, b) => b.prefix.length - a.prefix.length);
-  const materialMappers = enabled(MaterialMapperKind);
+  const sources = assetSources(registry);
+  const materialMappers = enabledOf(registry, MaterialMapperKind);
   const entries: Entry[] = [];
   const byRef = new Map<string, Entry>();
   const requests: Request[] = [];
@@ -592,8 +613,7 @@ export function createAssets(
     if (!k) throw new RangeError(`"${ref}" names no registered Asset Kind "${kind}".`);
     return { kind: k, path, ref: `${kind}:${path}` };
   };
-  const mount = (file: string): Optional<AssetSource> =>
-    sources.find((s) => file.startsWith(s.prefix));
+  const mount = (file: string): Optional<AssetSource> => mountIn(sources, file);
   const read = async (path: string): Promise<Uint8Array> => {
     const file = path.split("#", 1)[0] as string;
     const source = mount(file);
@@ -665,10 +685,33 @@ export function createAssets(
       },
     ];
   };
+  const makeContext = (
+    path: string,
+    onLoad?: (handle: AssetHandle) => void,
+    onWarn?: (message: string) => void,
+  ): AssetContext => ({
+    path,
+    load: (ref) => {
+      const handle = store.load(ref);
+      onLoad?.(handle);
+      return handle;
+    },
+    loadInline: (kind, json) => {
+      const handle = store.loadInline(decodeInlineAsset(registry, store.canonical, kind, json));
+      onLoad?.(handle);
+      return handle;
+    },
+    warn: onWarn ?? (() => {}),
+    registry,
+  });
   const request = (
     entry: Entry,
     reload: boolean,
-    held?: { data: unknown; loads: readonly string[] },
+    held?: {
+      readonly data: unknown;
+      readonly loads?: readonly string[];
+      readonly handles?: ReadonlySet<AssetHandle>;
+    },
     preview?: true,
   ): void => {
     entry.generation++;
@@ -680,30 +723,22 @@ export function createAssets(
       generation: entry.generation,
       reload,
       ...(preview && { preview }),
-      loads: new Set(),
+      loads: new Set(held?.handles),
     };
     requests.push(r);
+    for (const ref of held?.loads ?? []) r.loads.add(store.load(ref));
     const warnings: string[] = [];
-    const ctx: AssetContext = {
-      path: entry.path,
-      load: (ref) => {
-        const handle = store.load(ref);
-        r.loads.add(handle);
-        return handle;
-      },
-      loadInline: (kind, json) => {
-        const handle = store.loadInline(decodeInlineAsset(registry, store.canonical, kind, json));
-        r.loads.add(handle);
-        return handle;
-      },
-      warn: (message) => void warnings.push(message),
-      registry,
-    };
-    for (const ref of held?.loads ?? []) ctx.load(ref);
+    const ctx = held
+      ? undefined
+      : makeContext(
+          entry.path,
+          (handle) => void r.loads.add(handle),
+          (message) => void warnings.push(message),
+        );
     const done: Promise<void> = (async () => {
       try {
         const [bytes, imported] = held ? [undefined, {}] : await baked(entry);
-        const data = bytes ? await entry.kind.decode(bytes, ctx) : held?.data;
+        const data = bytes ? await entry.kind.decode(bytes, ctx as AssetContext) : held?.data;
         warnings.unshift(...(imported.warnings ?? []));
         r.outcome = { data, imported: { ...imported, ...(warnings.length > 0 && { warnings }) } };
       } catch (e) {
@@ -868,6 +903,23 @@ export function createAssets(
       request(entry, reload, { data, loads }, true);
       return entry.handle;
     },
+    async previewJson(ref, json) {
+      const { kind, path, ref: canonical } = parse(ref);
+      if (path.includes("#") || authoredKind(path) !== kind || !kind.author) {
+        throw new RangeError(
+          `"${ref}" names no authored Asset: a file its Asset Kind claims and writes.`,
+        );
+      }
+      const loads = new Set<AssetHandle>();
+      const data = await kind.decode(
+        utf8.encode(JSON.stringify(json)),
+        makeContext(path, (handle) => void loads.add(handle)),
+      );
+      const [entry] = bind(canonical);
+      const reload = entry.state === "ready" || entry.state === "failed";
+      request(entry, reload, { data, handles: loads }, true);
+      return entry.handle;
+    },
     release(ref) {
       const entry = byRef.get(parse(ref).ref);
       if (!entry || entry.releasing || (entry.state === "released" && !entry.pending)) return;
@@ -918,23 +970,12 @@ export function createAssets(
       if (entry.path.startsWith("#")) return entry.data;
       // shortcut: a previewed Asset rereads its file, not the preview; hold the preview's data if a lost device must keep it.
       const [bytes] = await baked(entry);
-      return entry.kind.decode(bytes, {
-        path: entry.path,
-        load: (ref) => store.load(ref),
-        loadInline: (kind, json) =>
-          store.loadInline(decodeInlineAsset(registry, store.canonical, kind, json)),
-        warn: () => {},
-        registry,
-      });
+      return entry.kind.decode(bytes, makeContext(entry.path));
     },
     canonical: (ref) => parse(ref).ref,
     lookup: (ref) => byRef.get(parse(ref).ref)?.handle,
-    importers: () => importers,
-    authoredKind,
-    async settings(file) {
-      const importer = claimant(file);
-      return importer && { importer, settings: await importSettings(importer, file, readFile) };
-    },
+    entries: () => entries.map(({ handle, ref }) => ({ handle, ref })),
+    refOf: (handle) => entries[handle - 1]?.ref,
     async importFile(file) {
       const importer = claimant(file);
       if (!importer) return undefined;
@@ -946,7 +987,6 @@ export function createAssets(
         return { importer, settings, error: e instanceof Error ? e.message : String(e) };
       }
     },
-    refs: () => entries.map((e) => e.ref),
     async list(prefix) {
       const lists = await Promise.all(
         sources.map(async (s) => (await s.list?.())?.map((path) => s.prefix + path) ?? []),
@@ -957,7 +997,6 @@ export function createAssets(
         .sort();
     },
     read: readFile,
-    mount,
     async move(from, to) {
       const source = mount(from);
       if (!source?.move || mount(to) !== source) {

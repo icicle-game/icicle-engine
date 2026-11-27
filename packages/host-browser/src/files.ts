@@ -10,6 +10,16 @@ import {
   type Plugin,
 } from "@icicle-engine/core";
 import { fetchFile } from "./fetch-asset-source.ts";
+import type { FileReply, FileRequest, PageToWorker, WorkerToPage } from "./worker-protocol.ts";
+
+export type { FileReply, FileRequest };
+
+/** The message-passing subset of a Worker global scope or MessagePort. */
+export interface WorkerMessageScope {
+  postMessage(message: unknown, transfer?: unknown[]): void;
+  addEventListener(type: "message", listener: (event: MessageEvent) => void): void;
+  removeEventListener(type: "message", listener: (event: MessageEvent) => void): void;
+}
 
 export function toBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -20,46 +30,44 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** What an App Worker asks the page for: a write, a move, a delete, or a listing of a directory, under the Project root. */
-export type FileRequest =
-  | { readonly op: "write"; readonly path: string; readonly base64: string }
-  | { readonly op: "move"; readonly path: string; readonly to: string }
-  | { readonly op: "remove"; readonly path: string }
-  | { readonly op: "list"; readonly path: string };
-
-/** The page's answer to one FileRequest. */
-interface FileReply {
-  readonly id: number;
-  readonly paths?: readonly string[];
-  readonly error?: string;
-  /** "NotFoundError" when the file is missing. */
-  readonly name?: string;
+interface ScopeChannel {
+  nextAsk: number;
+  readonly asked: Map<number, (reply: FileReply) => void>;
 }
 
-const asked = new Map<number, (reply: FileReply) => void>();
-let nextAsk = 0;
-let listening = false;
+/** Per-scope request state so multiple callers on one Worker scope share ids without globals. */
+const channels = new WeakMap<WorkerMessageScope, ScopeChannel>();
 
-/** Asks the page, from the App Worker, to do one FileRequest. */
-function askPage(request: FileRequest): Promise<Optional<readonly string[]>> {
-  // A dedicated worker's global scope talks to the page like a MessagePort.
-  const scope = globalThis as unknown as MessagePort;
-  if (!listening) {
-    listening = true;
-    scope.addEventListener("message", ({ data }: MessageEvent<{ fileReply?: FileReply }>) => {
-      if (!data?.fileReply) return;
-      asked.get(data.fileReply.id)?.(data.fileReply);
-      asked.delete(data.fileReply.id);
+function channelOf(scope: WorkerMessageScope): ScopeChannel {
+  let channel = channels.get(scope);
+  if (!channel) {
+    channel = { nextAsk: 0, asked: new Map() };
+    channels.set(scope, channel);
+    const { asked } = channel;
+    scope.addEventListener("message", ({ data }: MessageEvent<PageToWorker>) => {
+      if (data?.kind !== "file-reply") return;
+      asked.get(data.id)?.(data);
+      asked.delete(data.id);
     });
   }
+  return channel;
+}
+
+/** Asks the page, through `scope`, to do one FileRequest. */
+function askPage(
+  scope: WorkerMessageScope,
+  request: FileRequest,
+): Promise<Optional<readonly string[]>> {
+  const channel = channelOf(scope);
   return new Promise((resolve, reject) => {
-    const id = ++nextAsk;
-    asked.set(id, ({ paths, error, name }) =>
+    const id = ++channel.nextAsk;
+    channel.asked.set(id, ({ paths, error, name }) =>
       error === undefined
         ? resolve(paths)
         : reject(name === "NotFoundError" ? new NotFoundError(error) : new Error(error)),
     );
-    scope.postMessage({ fileRequest: { id, ...request } });
+    const message: WorkerToPage = { kind: "file-request", id, request };
+    scope.postMessage(message);
   });
 }
 
@@ -72,9 +80,12 @@ const inside = (path: string): string => {
 
 /**
  * The App Worker's files under the Project root that the dev server serves at `root`: reads fetch
- * them, while writes, moves, deletes and listings go through the page on to the dev server.
+ * them, while writes, moves, deletes and listings go through `scope` to the page and dev server.
  */
-export function workerFiles(root: string): HostFiles & {
+export function workerFiles(
+  root: string,
+  scope: WorkerMessageScope = globalThis as unknown as WorkerMessageScope,
+): HostFiles & {
   /** Moves a file as an Asset Source's `move` does. */
   move(from: string, to: string): Promise<void>;
   /** Deletes a file as an Asset Source's `remove` does. */
@@ -85,10 +96,10 @@ export function workerFiles(root: string): HostFiles & {
     // same size keeps its ETag, so revalidating would read the old bytes.
     read: (path) => fetchFile(new URL(inside(path), root), path, { cache: "no-store" }),
     write: async (path, bytes) =>
-      void (await askPage({ op: "write", path, base64: toBase64(bytes) })),
-    list: async (path) => [...((await askPage({ op: "list", path })) ?? [])],
-    move: async (from, to) => void (await askPage({ op: "move", path: from, to })),
-    remove: async (path) => void (await askPage({ op: "remove", path })),
+      void (await askPage(scope, { op: "write", path, base64: toBase64(bytes) })),
+    list: async (path) => [...((await askPage(scope, { op: "list", path })) ?? [])],
+    move: async (from, to) => void (await askPage(scope, { op: "move", path: from, to })),
+    remove: async (path) => void (await askPage(scope, { op: "remove", path })),
   };
 }
 
@@ -97,7 +108,8 @@ export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = define
   name: "icicle.project",
   defaults: { root: "/", dir: "assets" },
   register({ root, dir }) {
-    const files = workerFiles(root);
+    const scope = globalThis as unknown as WorkerMessageScope;
+    const files = workerFiles(root, scope);
     const under = (path: string) => `${dir}/${path}`;
     return [
       defineAssetSource({
@@ -109,16 +121,16 @@ export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = define
         move: (from, to) => files.move(under(from), under(to)),
         watch(onChange) {
           // The page passes on the dev server's file changes, relative to the Project root.
-          const scope = globalThis as unknown as MessagePort;
           const prefix = `${dir
             .split("/")
             .filter((s) => s !== "" && s !== ".")
             .join("/")}/`;
-          const listener = ({ data }: MessageEvent<{ filesChanged?: readonly string[] }>) => {
-            const paths = data?.filesChanged
-              ?.filter((p) => p.startsWith(prefix))
+          const listener = ({ data }: MessageEvent<PageToWorker>) => {
+            if (data?.kind !== "files-changed") return;
+            const paths = data.paths
+              .filter((p) => p.startsWith(prefix))
               .map((p) => p.slice(prefix.length));
-            if (paths?.length) onChange(paths);
+            if (paths.length) onChange(paths);
           };
           scope.addEventListener("message", listener);
           return () => scope.removeEventListener("message", listener);

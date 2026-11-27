@@ -1,6 +1,7 @@
 import { fireEvent, screen } from "@solidjs/testing-library";
 import { afterEach, expect, test, vi } from "vitest";
-import type { UserFileStore } from "../user-files.ts";
+import { type UserFileStore, userFiles } from "../user-files.ts";
+import { createUserSettings } from "../user-settings.ts";
 import {
   type RecentProject,
   type StartProjects,
@@ -9,6 +10,7 @@ import {
 } from "./start-screen.tsx";
 
 const noFiles: UserFileStore = { load: async () => undefined, save: async () => {} };
+const defaultSettings = () => createUserSettings(userFiles(noFiles, vi.fn()));
 
 function makeShell(overrides: Partial<StartShell> = {}): StartShell {
   return {
@@ -39,7 +41,7 @@ afterEach(() => {
 
 test("Open Project… picks a Project Manifest in the Shell's dialog and opens its directory", async () => {
   const shell = makeShell();
-  showStartScreen(document.body, { shell, projects: makeProjects(), userFiles: noFiles });
+  showStartScreen(document.body, { shell, projects: makeProjects(), settings: defaultSettings() });
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("icicle editor");
   screen.getByRole("button", { name: "Open Project…" }).click();
   await vi.waitFor(() => expect(shell.openProject).toHaveBeenCalledWith("/games/space-race"));
@@ -51,7 +53,7 @@ test("Open Project… picks a Project Manifest in the Shell's dialog and opens i
 
 test("a dialog the user cancels opens nothing", async () => {
   const shell = makeShell({ pickProject: vi.fn(async () => undefined) });
-  showStartScreen(document.body, { shell, projects: makeProjects(), userFiles: noFiles });
+  showStartScreen(document.body, { shell, projects: makeProjects(), settings: defaultSettings() });
   screen.getByRole("button", { name: "Open Project…" }).click();
   await vi.waitFor(() => expect(shell.pickProject).toHaveBeenCalled());
   await Promise.resolve();
@@ -59,7 +61,7 @@ test("a dialog the user cancels opens nothing", async () => {
 });
 
 test("without a Shell there are no New Project…, Open Project… or Browse… buttons", async () => {
-  showStartScreen(document.body, { projects: makeProjects(), userFiles: noFiles });
+  showStartScreen(document.body, { projects: makeProjects(), settings: defaultSettings() });
   expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("icicle editor");
   await vi.waitFor(() => expect(screen.getByText("No recent Projects yet.")).toBeTruthy());
   expect(screen.queryByRole("button", { name: "New Project…" })).toBeNull();
@@ -71,7 +73,7 @@ test("without a Shell there are no New Project…, Open Project… or Browse… 
 test("the start screen says why it shows in place of a Project", () => {
   showStartScreen(document.body, {
     projects: makeProjects(),
-    userFiles: noFiles,
+    settings: defaultSettings(),
     error: { error: "not-a-project", path: "/home/me/notes" },
   });
   expect(screen.getByRole("alert").textContent).toBe(
@@ -81,7 +83,7 @@ test("the start screen says why it shows in place of a Project", () => {
 
   showStartScreen(document.body, {
     projects: makeProjects(),
-    userFiles: noFiles,
+    settings: defaultSettings(),
     error: { error: "server-exited", code: 1 },
   });
   expect(screen.getByRole("alert").textContent).toBe(
@@ -91,7 +93,7 @@ test("the start screen says why it shows in place of a Project", () => {
 
   showStartScreen(document.body, {
     projects: makeProjects(),
-    userFiles: noFiles,
+    settings: defaultSettings(),
     error: { error: "old-project", path: "/home/me/old-demo" },
   });
   expect(screen.getByRole("alert").textContent).toBe(
@@ -99,12 +101,17 @@ test("the start screen says why it shows in place of a Project", () => {
   );
 });
 
-test("the start screen shows the theme the user chose, and tells the Shell", async () => {
+test("the start screen shows the loaded theme without reading settings.toml again", async () => {
   const setTheme = vi.fn();
-  const userFiles: UserFileStore = { load: async () => 'theme = "light"\n', save: async () => {} };
-  showStartScreen(document.body, { projects: makeProjects(), userFiles, setTheme });
-  await vi.waitFor(() => expect(document.documentElement.dataset.theme).toBe("light"));
+  const load = vi.fn(async () => 'theme = "light"\n');
+  const prefs = userFiles({ load, save: async () => {} });
+  const settings = createUserSettings(prefs, { doc: document, setTheme });
+  await settings.load();
+  showStartScreen(document.body, { projects: makeProjects(), settings, userFiles: prefs });
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(setTheme).toHaveBeenCalledTimes(1);
   expect(setTheme).toHaveBeenCalledWith("light");
+  expect(load).toHaveBeenCalledTimes(1);
 });
 
 test("recent Projects show project, old and none states, open only valid ones, and can be forgotten", async () => {
@@ -114,7 +121,7 @@ test("recent Projects show project, old and none states, open only valid ones, a
     { path: "/games/space-race", name: "space-race", state: "project" },
     { path: "/games/gone", name: "gone", state: "none" },
   ]);
-  showStartScreen(document.body, { shell, projects, userFiles: noFiles });
+  showStartScreen(document.body, { shell, projects, settings: defaultSettings() });
 
   const openable = await screen.findByRole("button", { name: /^space-race/ });
   // Initial focus lands on the first openable recent Project.
@@ -143,7 +150,7 @@ test("recent Projects show project, old and none states, open only valid ones, a
 test("when there is no openable recent Project, initial focus lands on New Project…", async () => {
   const shell = makeShell();
   const projects = makeProjects([{ path: "/games/gone", name: "gone", state: "none" }]);
-  showStartScreen(document.body, { shell, projects, userFiles: noFiles });
+  showStartScreen(document.body, { shell, projects, settings: defaultSettings() });
 
   const newBtn = screen.getByRole("button", { name: "New Project…" });
   await vi.waitFor(() => expect(document.activeElement).toBe(newBtn));
@@ -152,7 +159,7 @@ test("when there is no openable recent Project, initial focus lands on New Proje
 test("new Project form defaults, template selection, live preview, folder browse, Esc and focus", async () => {
   const shell = makeShell({ pickFolder: vi.fn(async () => "/other/dir") });
   const projects = makeProjects([], "/home/me/games");
-  showStartScreen(document.body, { shell, projects, userFiles: noFiles });
+  showStartScreen(document.body, { shell, projects, settings: defaultSettings() });
 
   const newBtn = screen.getByRole("button", { name: "New Project…" });
   await vi.waitFor(() => expect(projects.recent).toHaveBeenCalled());
@@ -219,7 +226,7 @@ test("new Project form shows server errors on the matching field with aria-descr
   );
   const shell = makeShell();
   const projects = makeProjects([], "/home/me/games", { create });
-  showStartScreen(document.body, { shell, projects, userFiles: noFiles });
+  showStartScreen(document.body, { shell, projects, settings: defaultSettings() });
   await vi.waitFor(() => expect(projects.recent).toHaveBeenCalled());
 
   screen.getByRole("button", { name: "New Project…" }).click();
@@ -288,7 +295,7 @@ test("while creating, New Project is disabled, and a rejected create unlocks the
   );
   const shell = makeShell();
   const projects = makeProjects([], "/home/me/games", { create });
-  showStartScreen(document.body, { shell, projects, userFiles: noFiles });
+  showStartScreen(document.body, { shell, projects, settings: defaultSettings() });
   await vi.waitFor(() => expect(projects.recent).toHaveBeenCalled());
 
   const newBtn = screen.getByRole("button", { name: "New Project…" }) as HTMLButtonElement;

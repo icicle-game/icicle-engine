@@ -128,6 +128,17 @@ const zero = (): Record<Counter, number> => ({
   triangleWords: 0,
   deformWords: 0,
 });
+const needOf = (mesh: MeshData): Record<Counter, number> => {
+  const vertices = mesh.positions.length / 3;
+  return {
+    vertices,
+    staticVertices: vertices,
+    clusters: mesh.clusters.length / 4,
+    slots: mesh.clusterVertices.length,
+    triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
+    deformWords: mesh.deform?.length ?? 0,
+  };
+};
 const firstCapacity: Record<Counter, number> = {
   vertices: 4096,
   staticVertices: 4096,
@@ -319,15 +330,20 @@ export class GeometryPool {
   }
 
   /**
-   * Ensures room for `extra` additional elements on top of what is currently used, growing once up
-   * front instead of doubling per Mesh. Does nothing if the target would exceed device limits or
-   * the Residency Budget so individual `add` calls still enforce per-Mesh limits.
+   * Ensures room for `meshes` on top of what is currently used, growing once up front instead of
+   * doubling per Mesh. Does nothing if the target would exceed device limits or the Residency
+   * Budget so individual `add` calls still enforce per-Mesh limits.
    */
-  reserve(extra: Partial<Record<Counter, number>>): void {
+  reserveFor(meshes: Iterable<MeshData>): void {
+    const extra = zero();
+    for (const mesh of meshes) {
+      const need = needOf(mesh);
+      for (const c of counters) extra[c] += need[c];
+    }
     const capacity = { ...this.#capacity };
     let grow = false;
     for (const c of counters) {
-      const top = this.#used[c] + (extra[c] ?? 0);
+      const top = this.#used[c] + extra[c];
       if (top > capacity[c]) {
         capacity[c] = Math.max(2 * capacity[c], top);
         grow = true;
@@ -336,7 +352,7 @@ export class GeometryPool {
     if (!grow) return;
     if (this.#budget !== undefined && 4 * wordsFor(capacity) > this.#budget) {
       for (const c of counters) {
-        capacity[c] = Math.max(this.#capacity[c], this.#used[c] + (extra[c] ?? 0));
+        capacity[c] = Math.max(this.#capacity[c], this.#used[c] + extra[c]);
       }
     }
     const bytes = 4 * wordsFor(capacity);
@@ -347,9 +363,11 @@ export class GeometryPool {
 
   /**
    * Runs `fn` while buffering stream writes so contiguous Meshes upload in one `writeBuffer` per
-   * stream when the outermost batch ends.
+   * stream when the outermost batch ends. When `options.reserve` is given, reserves room for those
+   * Meshes up front so the batch grows at most once.
    */
-  batch<T>(fn: () => T): T {
+  batch<T>(fn: () => T, options?: { readonly reserve?: Optional<Iterable<MeshData>> }): T {
+    if (options?.reserve) this.reserveFor(options.reserve);
     this.#batchDepth++;
     try {
       return fn();
@@ -360,7 +378,8 @@ export class GeometryPool {
 
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
   add(mesh: MeshData): GeometryMesh {
-    const vertexCount = mesh.positions.length / 3;
+    const need = needOf(mesh);
+    const vertexCount = need.vertices;
     const perVertex = { normals: 7, outlineNormals: 1, attributes: 3, uv1: 2 } as const;
     for (const [name, words] of Object.entries(perVertex)) {
       const stream = mesh[name as keyof typeof perVertex];
@@ -370,14 +389,6 @@ export class GeometryPool {
         );
       }
     }
-    const need: Record<Counter, number> = {
-      vertices: vertexCount,
-      staticVertices: vertexCount,
-      clusters: mesh.clusters.length / 4,
-      slots: mesh.clusterVertices.length,
-      triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
-      deformWords: mesh.deform?.length ?? 0,
-    };
     const { at, reusedStaticVertices } = this.#take(need);
 
     const clusters = mesh.clusters.slice();

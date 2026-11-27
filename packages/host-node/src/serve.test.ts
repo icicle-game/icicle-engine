@@ -14,7 +14,7 @@ import {
   schema,
 } from "@icicle-engine/core";
 import { afterEach, expect, onTestFinished, test } from "vitest";
-import { type Serving, serve } from "./serve.ts";
+import { type Serving, serve, serveInProcess } from "./serve.ts";
 
 let pokes = 0;
 const game = definePlugin({
@@ -327,5 +327,44 @@ test("closing a server whose Endpoint File was corrupted completes without throw
   serving = await serve({ game: root, http: { port: 0 } });
   await writeFile(join(root, ".icicle", "endpoint.json"), "{corrupt", "utf8");
   await expect(serving.close()).resolves.toBeUndefined();
+  serving = undefined;
+});
+
+test("serveInProcess dispatches Inspection and Host Methods directly without stdio or HTTP", async () => {
+  const root = await project();
+  const inProcess = await serveInProcess({ game: root });
+  serving = inProcess;
+  expect(inProcess.url).toBeUndefined();
+  const client = createInspectionClient(inProcess.send);
+  const { instance } = await client.call("app.info");
+  expect(await client.call("host.apps")).toMatchObject([
+    { appId: "main", mode: "play", game: "game.js", instance, status: "paused" },
+  ]);
+  expect(await client.call("host.project")).toMatchObject({ game: "game.js", assets: "assets" });
+  expect(await client.call("app.step", { frames: 2, dt: 0.25 })).toEqual({ frame: 2, time: 0.5 });
+});
+
+test("serveInProcess enforces readOnly and closes cleanly, rejecting further sends", async () => {
+  const inProcess = await serveInProcess({ game, readOnly: true });
+  serving = inProcess;
+  const client = createInspectionClient(inProcess.send);
+  await expect(client.call("game.poke", {})).rejects.toMatchObject({ kind: "icicle.forbidden" });
+  expect(await client.call("app.info")).toMatchObject({ paused: true });
+
+  await inProcess.close();
+  await expect(inProcess.closed).resolves.toBeUndefined();
+  await expect(inProcess.close()).resolves.toBeUndefined();
+  await expect(client.call("app.info")).rejects.toMatchObject({ kind: "icicle.disconnected" });
+  serving = undefined;
+});
+
+test("serveInProcess close stops a resumed Driver before resolving closed", async () => {
+  const inProcess = await serveInProcess({ game });
+  serving = inProcess;
+  const client = createInspectionClient(inProcess.send);
+  await client.call("app.resume");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  await inProcess.close();
+  await expect(inProcess.closed).resolves.toBeUndefined();
   serving = undefined;
 });
