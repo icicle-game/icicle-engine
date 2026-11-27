@@ -1,0 +1,413 @@
+import {
+  createApp,
+  createInspectionClient,
+  definePlugin,
+  InspectionPlugin,
+  memoryAssetSource,
+  serveInspection,
+  Transform,
+} from "@icicle-engine/core";
+import { createGpuSession, createRenderGraph } from "@icicle-engine/gpu";
+import { expect, test } from "vitest";
+import { type CameraView, camera3d, projectionMatrix } from "../extract/camera.ts";
+import { MeshRenderer } from "../extract/mesh-renderer.ts";
+import { RenderPlugins } from "../extract/render-plugins.ts";
+import { compositeFeature } from "../features/composite.ts";
+import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
+import {
+  pbrShadingModel,
+  toonShadingModel,
+  unlitShadingModel,
+} from "../forward-plus/shading-models.ts";
+import { readMaterial } from "../materials/material.ts";
+import { encodeBakedMesh } from "../pools/baked-mesh.ts";
+import { GeometryPool, type MeshData } from "../pools/geometry-pool.ts";
+import { InstancePool } from "../pools/instance-pool.ts";
+import { decode } from "../test/decode.ts";
+import { TexturePages } from "../textures/texture-pages.ts";
+import { TextureTable } from "../textures/texture-table.ts";
+import { barycentricsLibrary } from "./barycentrics.wesl.ts";
+import { createVisibilityBuffer, visibilityBufferPath } from "./visibility-buffer.ts";
+
+function quadMesh(size = 1, z = 0, lodLevel = 0): MeshData {
+  const s = size;
+  const positions = new Float32Array([-s, -s, z, s, -s, z, s, s, z, -s, s, z]);
+  const normals = new Float32Array(Array.from({ length: 4 }, () => [0, 0, 1, 1, 0, 0, 1]).flat());
+  const attributes = new Uint32Array(12);
+  const uv = new Float32Array(attributes.buffer);
+  const uvs = [0, 1, 1, 1, 1, 0, 0, 0];
+  for (let i = 0; i < 4; i++) {
+    uv[i * 3] = uvs[i * 2] as number;
+    uv[i * 3 + 1] = uvs[i * 2 + 1] as number;
+    attributes[i * 3 + 2] = 0xffffffff;
+  }
+  const clusterLod = new Uint32Array(12);
+  const lodF = new Float32Array(clusterLod.buffer);
+  lodF.set([0, 0, z, s * 1.5, 0, 0, z, s * 1.5, 0, -1], 0);
+  clusterLod[10] = (lodLevel & 0xff) | 0x300;
+  return {
+    bounds: new Float32Array([-s, -s, z - 0.01, s, s, z + 0.01]),
+    sections: [{ firstCluster: 0, clusterCount: 1, leafClusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 4, 2]),
+    clusterBounds: new Float32Array([0, 0, z, s * 1.5, 0, 0, 1, 0.1]),
+    clusterLod,
+    clusterVertices: new Uint32Array([0, 1, 2, 3]),
+    clusterTriangles: new Uint8Array([0, 1, 2, 0, 2, 3]),
+    positions,
+    normals,
+    attributes,
+  };
+}
+
+function makeCamera(
+  target: GPUTexture,
+  path: typeof forwardPlusPath,
+  size: number,
+  z = 4,
+): CameraView {
+  return {
+    id: "main",
+    camera: 1,
+    window: "main",
+    order: 0,
+    path,
+    target,
+    viewport: [0, 0, size, size],
+    clearColor: [0.05, 0.05, 0.08, 1],
+    layers: 1,
+    projection: projectionMatrix(
+      {
+        kind: "perspective",
+        fovY: Math.PI / 3,
+        near: 0.1,
+        far: 100,
+        scaling: "fixedHeight",
+        pixelsPerUnit: 100,
+        height: 10,
+        matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+      size,
+      size,
+    ),
+    transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, z],
+  };
+}
+
+async function readRgba(device: GPUDevice, texture: GPUTexture): Promise<Uint8Array> {
+  const bytesPerRow = Math.ceil((texture.width * 4) / 256) * 256;
+  const buf = device.createBuffer({
+    size: bytesPerRow * texture.height,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const enc = device.createCommandEncoder();
+  enc.copyTextureToBuffer({ texture }, { buffer: buf, bytesPerRow }, [
+    texture.width,
+    texture.height,
+  ]);
+  device.queue.submit([enc.finish()]);
+  await buf.mapAsync(GPUMapMode.READ);
+  const mapped = new Uint8Array(buf.getMappedRange());
+  const out = new Uint8Array(texture.width * texture.height * 4);
+  for (let y = 0; y < texture.height; y++) {
+    out.set(
+      mapped.subarray(y * bytesPerRow, y * bytesPerRow + texture.width * 4),
+      y * texture.width * 4,
+    );
+  }
+  buf.unmap();
+  buf.destroy();
+  return out;
+}
+
+test("homogeneous analytic barycentrics match perspective-correct finite differences even when a vertex is behind the near plane", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  // Two triangles: (0) tilted perspective triangle; (1) near-plane-crossing triangle (p0.w < 0).
+  const out = await decode(
+    session,
+    [barycentricsLibrary],
+    /* wgsl */ `
+import icicle_barycentrics::calc_bary_deriv;
+
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
+  let vp = vec2f(100.0, 100.0);
+  let ndc = vec2f(0.1, -0.2);
+  let eps_x = vec2f(1e-3, 0.0);
+  let eps_y = vec2f(0.0, 1e-3);
+  var p0: vec4f;
+  var p1: vec4f;
+  var p2: vec4f;
+  if (id.x == 0u) {
+    p0 = vec4f(-1.2, -0.8, 0.5, 1.0);
+    p1 = vec4f( 2.4, -1.6, 0.3, 2.0);
+    p2 = vec4f(-1.5,  3.6, 0.2, 3.0);
+  } else {
+    // Vertex 0 has w = -0.5 (behind the camera!), yet pixel ndc = (0.1, -0.2) lies in front.
+    p0 = vec4f( 0.5,  0.5, 1.5, -0.5);
+    p1 = vec4f( 2.0, -2.0, 0.4,  2.0);
+    p2 = vec4f(-2.0,  2.0, 0.4,  2.0);
+  }
+  let b = calc_bary_deriv(p0, p1, p2, ndc, vp);
+  let bx_p = calc_bary_deriv(p0, p1, p2, ndc + eps_x, vp).lambda;
+  let bx_m = calc_bary_deriv(p0, p1, p2, ndc - eps_x, vp).lambda;
+  let by_p = calc_bary_deriv(p0, p1, p2, ndc + eps_y, vp).lambda;
+  let by_m = calc_bary_deriv(p0, p1, p2, ndc - eps_y, vp).lambda;
+  // Convert d/d(ndc) to d/d(pixel): dndc.x/dpx = 2/W, dndc.y/dpy = -2/H.
+  let fd_x = (bx_p - bx_m) / (2.0 * eps_x.x) * (2.0 / vp.x);
+  let fd_y = (by_p - by_m) / (2.0 * eps_y.y) * (-2.0 / vp.y);
+  let o = id.x * 10u;
+  out[o + 0u] = b.lambda.x + b.lambda.y + b.lambda.z;
+  out[o + 1u] = select(0.0, 1.0, b.front_facing);
+  out[o + 2u] = max(abs(b.ddx.x - fd_x.x), max(abs(b.ddx.y - fd_x.y), abs(b.ddx.z - fd_x.z)));
+  out[o + 3u] = max(abs(b.ddy.x - fd_y.x), max(abs(b.ddy.y - fd_y.y), abs(b.ddy.z - fd_y.z)));
+  // Check exact NDC reconstruction from homogeneous interpolation.
+  let interp = p0 * b.lambda.x + p1 * b.lambda.y + p2 * b.lambda.z;
+  let recon = interp.xy / interp.w;
+  out[o + 4u] = length(recon - ndc);
+}
+`,
+    [],
+    2,
+    20,
+  );
+  session.device.destroy();
+
+  for (const t of [0, 1]) {
+    const o = t * 10;
+    expect(Math.abs((out[o] as number) - 1)).toBeLessThan(1e-5);
+    expect(out[o + 2]).toBeLessThan(1e-4);
+    expect(out[o + 3]).toBeLessThan(1e-4);
+    expect(out[o + 4]).toBeLessThan(1e-5);
+  }
+  expect(out[1]).toBe(1); // CCW triangle 0 is front-facing.
+});
+
+test.each(["T1", "T0"] as const)(
+  "icicle.visibilityBuffer matches icicle.forwardPlus across PBR, Toon+Outline, and Unlit at %s",
+  async (tier) => {
+    const session = await createGpuSession(navigator.gpu, { tier });
+    const { device } = session;
+    const size = 64;
+    const fpTarget = device.createTexture({
+      size: [size, size],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const vbTarget = device.createTexture({
+      size: [size, size],
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+
+    const geometry = new GeometryPool(session);
+    const instances = new InstancePool();
+    const textures = new TextureTable();
+    const pages = new TexturePages(session, {
+      renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+      bindGroup: 1,
+    });
+    const models = [pbrShadingModel, toonShadingModel, unlitShadingModel];
+    const viewsObj = { views: [] as CameraView[] };
+
+    const fp = createForwardPlus({
+      session,
+      models,
+      geometry,
+      instances,
+      textures,
+      pages,
+      views: viewsObj,
+    });
+    const vb = createVisibilityBuffer({
+      session,
+      models,
+      geometry,
+      instances,
+      textures,
+      pages,
+      materials: fp.materials,
+      views: viewsObj,
+    });
+
+    const pbrMat = fp.materials.add(
+      readMaterial(
+        {
+          shadingModel: "icicle.pbr@1",
+          params: { baseColorFactor: [0.85, 0.25, 0.2, 1], roughnessFactor: 0.4 },
+        },
+        models,
+      ),
+    );
+    const toonMat = fp.materials.add(
+      readMaterial(
+        {
+          shadingModel: "icicle.toon@1",
+          params: {
+            baseColorFactor: [0.2, 0.7, 0.9, 1],
+            shadeColorFactor: [0.08, 0.2, 0.4],
+            outlineWidthMode: "worldCoordinates",
+            outlineWidthFactor: 0.08,
+            outlineColorFactor: [0.05, 0.05, 0.05],
+          },
+        },
+        models,
+      ),
+    );
+    const unlitMat = fp.materials.add(
+      readMaterial(
+        {
+          shadingModel: "icicle.unlit@1",
+          params: { baseColorFactor: [0.9, 0.85, 0.15, 1] },
+        },
+        models,
+      ),
+    );
+
+    const mesh = geometry.add(quadMesh(0.7, 0));
+    const place = (entity: number, x: number, y: number, z: number, material: number) => {
+      const slot = instances.allocate(entity, 1);
+      instances.write(slot, {
+        world: [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z],
+        bounds: mesh.bounds,
+        firstCluster: mesh.sections[0]?.firstCluster ?? 0,
+        clusterCount: 1,
+        leafClusterCount: 1,
+        material,
+        flags: 0,
+        deformVertexBase: mesh.vertexBase,
+        staticVertexBase: mesh.staticVertexBase,
+        instanceData: 0,
+      });
+    };
+    place(1, -1.1, 0.75, 0.0, pbrMat);
+    place(2, 1.1, 0.75, 0.05, toonMat);
+    place(3, 0, -0.85, 0.1, unlitMat);
+
+    const stubs = [
+      compositeFeature(session, viewsObj),
+      { id: "icicle.view_mode", setup() {} },
+      { id: "icicle.grid", setup() {} },
+      { id: "icicle.highlight", setup() {} },
+      { id: "icicle.debug_draw", setup() {} },
+    ];
+    const fpGraph = createRenderGraph(session, { features: [...fp.features, ...stubs] });
+    const vbGraph = createRenderGraph(session, { features: [...vb.features, ...stubs] });
+
+    const fpView = makeCamera(fpTarget, forwardPlusPath, size, 4.5);
+    const vbView = makeCamera(vbTarget, visibilityBufferPath, size, 4.5);
+
+    viewsObj.views = [fpView];
+    fpGraph.render([fpView]);
+    await fp.ready();
+    device.pushErrorScope("validation");
+    fpGraph.render([fpView]);
+    expect(await device.popErrorScope()).toBeNull();
+
+    viewsObj.views = [vbView];
+    vbGraph.render([vbView]);
+    await vb.ready();
+    device.pushErrorScope("validation");
+    vbGraph.render([vbView]);
+    expect(await device.popErrorScope()).toBeNull();
+
+    const fpPixels = await readRgba(device, fpTarget);
+    const vbPixels = await readRgba(device, vbTarget);
+    let maxDiff = 0;
+    let nonBgCount = 0;
+    for (let i = 0; i < fpPixels.length; i += 4) {
+      if (
+        (fpPixels[i] as number) > 40 ||
+        (fpPixels[i + 1] as number) > 40 ||
+        (fpPixels[i + 2] as number) > 40
+      ) {
+        nonBgCount++;
+      }
+      for (let c = 0; c < 4; c++) {
+        const d = Math.abs((fpPixels[i + c] as number) - (vbPixels[i + c] as number));
+        if (d > maxDiff) maxDiff = d;
+      }
+    }
+    expect(nonBgCount).toBeGreaterThan(200);
+    expect(maxDiff).toBeLessThanOrEqual(4);
+    device.destroy();
+  },
+);
+
+test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clusters/lod/triangles View Modes", async () => {
+  const meshBytes = encodeBakedMesh({
+    ...quadMesh(1.5, 0, 2),
+    sections: [
+      {
+        material: "icicle.material:mat.imaterial",
+        firstCluster: 0,
+        clusterCount: 1,
+        leafClusterCount: 1,
+      },
+    ],
+  });
+  const matBytes = new TextEncoder().encode(
+    JSON.stringify({
+      shadingModel: "icicle.pbr@1",
+      params: { baseColorFactor: [0.8, 0.3, 0.2, 1] },
+    }),
+  );
+  const Scene = definePlugin({
+    name: "vis.test",
+    register: [
+      memoryAssetSource("vis.files", {
+        "quad.mesh": meshBytes,
+        "mat.imaterial": matBytes,
+      }),
+    ],
+  });
+
+  const app = createApp({
+    plugins: [InspectionPlugin, RenderPlugins, Scene],
+    host: {
+      sharedMemory: false,
+      threads: false,
+      canBlock: false,
+      coreBudget: 1,
+      gpu: navigator.gpu,
+      writeImage: async () => {},
+    },
+    configure: { "icicle.render": { width: 64, height: 64 } },
+  });
+  await app.start();
+  const client = createInspectionClient(serveInspection(app));
+  const cam = app.world.spawn(...camera3d({ path: "icicle.visibilityBuffer" }), [
+    Transform,
+    { translation: [0, 0, 4] },
+  ]);
+  expect(cam).toBeGreaterThanOrEqual(0);
+  const meshHandle = app.assets.load("icicle.mesh:quad.mesh");
+  const box = app.world.spawn([MeshRenderer, { mesh: meshHandle }], [Transform]);
+
+  // Step until mesh & material are resident and pipelines are ready.
+  await app.assets.settled();
+  app.step(1 / 60);
+  await client.call("render.ready", {});
+  app.step(1 / 60);
+
+  // Pick at center hits the box Entity.
+  const picked = await client.call("render.pick", { x: 32, y: 32 });
+  expect(picked).toMatchObject({ entity: box });
+
+  // Verify clusters, lod, and triangles View Modes all render distinct non-blank frames.
+  const hashes = new Map<string, string>();
+  for (const mode of ["lit", "clusters", "lod", "triangles"] as const) {
+    await client.call("render.set_view_mode", { mode });
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    app.step(1 / 60);
+    const shot = await client.call("render.screenshot", { inline: "preview" });
+    expect(shot.likelyBlank).toBe(false);
+    hashes.set(mode, shot.pixelHash);
+  }
+  // Triangles mode colors the 2 triangles differently from single-cluster clusters mode and LOD 2 yellow lod mode.
+  expect(hashes.get("clusters")).not.toBe(hashes.get("triangles"));
+  expect(hashes.get("lod")).not.toBe(hashes.get("lit"));
+
+  await app.dispose();
+});

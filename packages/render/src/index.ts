@@ -1,5 +1,7 @@
 import "./protocol.ts";
 
+export type { ClusterStats, VirtualGeometryOptions } from "./cull/cluster-cull.ts";
+export { type HzbDimensions, hzbDimensions } from "./cull/hzb.ts";
 export {
   createDeformer,
   type DeformerOptions,
@@ -102,6 +104,10 @@ export {
   Visibility,
   VisibilityPlugin,
 } from "./extract/visibility.ts";
+export {
+  VisibilityBuffer,
+  VisibilityBufferPlugin,
+} from "./extract/visibility-buffer-plugin.ts";
 export { VrmMaterialsPlugin } from "./extract/vrm-materials.ts";
 export { compositeFeature } from "./features/composite.ts";
 export {
@@ -157,6 +163,7 @@ export {
   MaterialTable,
   type MaterialTableOptions,
   materialTableLibrary,
+  type ShadingBinSpec,
 } from "./materials/material-table.ts";
 export {
   type DefinedShadingModel,
@@ -215,3 +222,10 @@ export {
   type TextureTableEntry,
   type UvRect,
 } from "./textures/texture-table.ts";
+export { barycentricsLibrary } from "./visibility-buffer/barycentrics.wesl.ts";
+export {
+  createVisibilityBuffer,
+  type VisibilityBufferInstance,
+  type VisibilityBufferOptions,
+  visibilityBufferPath,
+} from "./visibility-buffer/visibility-buffer.ts";

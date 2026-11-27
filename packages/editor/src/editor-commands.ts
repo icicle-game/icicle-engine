@@ -429,6 +429,10 @@ export const viewModeMenu: readonly MenuItemId[] = [
   "view.mode.normals",
   "view.mode.depth",
   "view.mode.instances",
+  "-",
+  "view.mode.clusters",
+  "view.mode.lod",
+  "view.mode.triangles",
 ];
 
 /** The commands moving the Selection in the tree, keyed as VS Code moves lines and Godot nodes. */
