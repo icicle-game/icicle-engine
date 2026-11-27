@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
 import { GeometryPool, geometryLibrary } from "../pools/geometry-pool.ts";
 import { InstancePool, type InstanceRecord } from "../pools/instance-pool.ts";
+import { decodeOctahedral, encodeOctahedral } from "../pools/octahedral.ts";
 import { decode, readInstances } from "../test/decode.ts";
 import { createDeformer, deformData } from "./deformer.ts";
 
@@ -19,14 +20,14 @@ const mul = (a: Affine, b: Affine): Affine =>
         (c === 3 ? (a[4 * r + 3] as number) : 0),
     ),
   );
-const apply = (m: Affine, v: number[], w: number): number[] =>
+const apply = (m: Affine, v: readonly number[], w: number): [number, number, number] =>
   [0, 1, 2].map(
     (r) =>
       (m[4 * r] as number) * (v[0] as number) +
       (m[4 * r + 1] as number) * (v[1] as number) +
       (m[4 * r + 2] as number) * (v[2] as number) +
       (m[4 * r + 3] as number) * w,
-  );
+  ) as [number, number, number];
 const normalize = (v: number[]): number[] => {
   const l = Math.hypot(...v);
   return v.map((x) => x / l);
@@ -51,25 +52,6 @@ const rotateY = (deg: number, t = [0, 0, 0]): Affine => {
 const columnMajor = (m: Affine): number[] =>
   [0, 1, 2, 3].flatMap((c) => [m[c], m[4 + c], m[8 + c], c === 3 ? 1 : 0] as number[]);
 
-/** Octahedral snorm16x2, x in the low half, as Outline Normals are stored. */
-const encodeOct = (d: number[]): number => {
-  const [x, y, z] = normalize(d) as [number, number, number];
-  const l = Math.abs(x) + Math.abs(y) + Math.abs(z);
-  let [u, v] = [x / l, y / l];
-  if (z < 0)
-    [u, v] = [(1 - Math.abs(v)) * Math.sign(u || 1), (1 - Math.abs(u)) * Math.sign(v || 1)];
-  const q = (f: number) => Math.round(Math.min(1, Math.max(-1, f)) * 32767) & 0xffff;
-  return (q(u) | (q(v) << 16)) >>> 0;
-};
-const decodeOct = (packed: number): number[] => {
-  const s = (h: number) => Math.max(((h << 16) >> 16) / 32767, -1);
-  let [u, v] = [s(packed & 0xffff), s(packed >>> 16)];
-  const z = 1 - Math.abs(u) - Math.abs(v);
-  if (z < 0)
-    [u, v] = [(1 - Math.abs(v)) * Math.sign(u || 1), (1 - Math.abs(u)) * Math.sign(v || 1)];
-  return normalize([u, v, z]);
-};
-
 const normals = [
   [0, 0, 1],
   [0, 0.6, 0.8],
@@ -93,10 +75,10 @@ const quad: BakedMesh = {
     }),
   ),
   outlineNormals: new Uint32Array([
-    encodeOct([0, 0, 1]),
-    encodeOct([1, 0, 1]),
+    encodeOctahedral(0, 0, 1),
+    encodeOctahedral(1, 0, 1),
     0x80008000,
-    encodeOct([0, -1, 1]),
+    encodeOctahedral(0, -1, 1),
   ]),
   attributes: new Uint32Array(12),
   joints: new Uint16Array([0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]),
@@ -169,7 +151,9 @@ function reference(mesh: BakedMesh) {
     out.normals.push(normalize(apply(m, n, 0)));
     out.tangents.push([...normalize(apply(m, t3, 0)), t[3] as number]);
     out.outlines.push(
-      packed === 0x80008000 ? null : decodeOct(encodeOct(apply(m, decodeOct(packed), 0))),
+      packed === 0x80008000
+        ? null
+        : decodeOctahedral(encodeOctahedral(...apply(m, decodeOctahedral(packed), 0))),
     );
   }
   return out;

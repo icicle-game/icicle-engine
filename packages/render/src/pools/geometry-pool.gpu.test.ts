@@ -2,6 +2,7 @@ import { createGpuSession, type GpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { decode } from "../test/decode.ts";
 import { GeometryPool, geometryLibrary, type MeshData } from "./geometry-pool.ts";
+import { encodeOctahedral } from "./octahedral.ts";
 
 /** Every attribute of the vertex labelled `n` is derived from `n`. */
 const attributes = (n: number) => ({
@@ -218,13 +219,14 @@ test("stats count each stream's live, made and largest free room, freed ranges a
 test("the outline direction is a vertex's Outline Normal, or its normal where the Mesh has none", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pool = new GeometryPool(session);
-  // Octahedral +x and -z.
+  const posX = encodeOctahedral(1, 0, 0);
+  const negZ = encodeOctahedral(0, 0, -1);
   const outlined = pool.add({
     ...quad,
-    outlineNormals: new Uint32Array([0x00007fff, 0x7fff7fff, 0x00007fff, 0x00007fff]),
+    outlineNormals: new Uint32Array([posX, negZ, posX, posX]),
   });
   // The next Mesh takes this one's vertices and must not inherit its Outline Normals.
-  pool.release(pool.add({ ...quad, outlineNormals: new Uint32Array(4).fill(0x00007fff) }));
+  pool.release(pool.add({ ...quad, outlineNormals: new Uint32Array(4).fill(posX) }));
   const { outlineNormals: _, ...withoutOutlineNormals } = quad;
   const plain = pool.add({
     ...withoutOutlineNormals,
