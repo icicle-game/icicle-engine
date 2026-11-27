@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { giPresets } from "./ddgi.ts";
 import {
   deterministicRayRotation,
   octBorderSource,
@@ -104,6 +105,13 @@ describe("DDGI octahedral and toroidal math", () => {
       expect(dot(0, 1)).toBeCloseTo(0, 5);
       expect(dot(0, 2)).toBeCloseTo(0, 5);
       expect(dot(1, 2)).toBeCloseTo(0, 5);
+    }
+  });
+
+  test("all GI presets fit within Core WebGPU maxTextureDimension3D (256)", () => {
+    for (const spec of Object.values(giPresets)) {
+      expect(spec.sdfResolution % 4).toBe(0);
+      expect(spec.sdfResolution * spec.cascadeCount).toBeLessThanOrEqual(256);
     }
   });
 });

@@ -64,7 +64,7 @@ export const giPresets: Readonly<Record<GiPreset, GiPresetSpec>> = {
   },
   high: {
     cascadeCount: 3,
-    sdfResolution: 96,
+    sdfResolution: 80,
     probeDims: [16, 8, 16],
     baseSpacing: 1.0,
     cascadeRadii: [8, 24, 72],
@@ -75,6 +75,7 @@ export const giPresets: Readonly<Record<GiPreset, GiPresetSpec>> = {
 export interface DdgiOptions {
   readonly session: GpuSession;
   readonly preset?: Optional<GiPreset>;
+  readonly cascadeRadii?: Optional<readonly number[]>;
 }
 
 export interface DdgiFrameParams {
@@ -112,7 +113,8 @@ export interface Ddgi {
   readonly currentIrradiance: GPUTexture;
   readonly currentDistance: GPUTexture;
   stats(): DdgiStats;
-  reconfigure(preset: GiPreset): void;
+  reconfigure(preset: GiPreset, cascadeRadii?: readonly number[]): void;
+  reset(): void;
   update(params: DdgiFrameParams): void;
   /** Records `gi.ddgi_trace`, `gi.ddgi_update` and `gi.ddgi_relocate`, publishing DDGI resources. */
   record(
@@ -126,11 +128,32 @@ export interface Ddgi {
 
 const computeStage = 4;
 
+const ddgiRayDirWesl = /* wgsl */ `
+const two_pi = 6.28318530718;
+const golden_ratio = 1.61803398875;
+
+fn spherical_fibonacci(i: u32, n: u32) -> vec3f {
+  let phi = two_pi * fract(f32(i) / golden_ratio);
+  let cos_theta = 1.0 - (2.0 * f32(i) + 1.0) / f32(n);
+  let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
+  return vec3f(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
+}
+
+fn rotate_ray(d: vec3f) -> vec3f {
+  return normalize(vec3f(
+    dot(ddgi.ray_rot0.xyz, d),
+    dot(ddgi.ray_rot1.xyz, d),
+    dot(ddgi.ray_rot2.xyz, d),
+  ));
+}
+`;
+
 const traceShader = /* wgsl */ `
 import icicle_ddgi_common::{
   DdgiUniforms,
   ddgi_slot_to_grid,
-  ddgi_sample_cascade,
+  ddgi_select_cascade_ex,
+  ddgi_sample_cascade_ex,
 };
 import icicle_ddgi_sdf::{
   GlobalSdfUniforms,
@@ -152,24 +175,7 @@ import icicle_ddgi_sdf::{
 @group(0) @binding(9) var<storage, read_write> rays: array<vec4f>;
 
 const pi = 3.14159265359;
-const two_pi = 6.28318530718;
-const golden_ratio = 1.61803398875;
-
-fn spherical_fibonacci(i: u32, n: u32) -> vec3f {
-  let phi = two_pi * fract(f32(i) / golden_ratio);
-  let cos_theta = 1.0 - (2.0 * f32(i) + 1.0) / f32(n);
-  let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
-  return vec3f(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
-}
-
-fn rotate_ray(d: vec3f) -> vec3f {
-  return normalize(vec3f(
-    dot(ddgi.ray_rot0.xyz, d),
-    dot(ddgi.ray_rot1.xyz, d),
-    dot(ddgi.ray_rot2.xyz, d),
-  ));
-}
-
+${ddgiRayDirWesl}
 @compute @workgroup_size(64) fn trace(@builtin(global_invocation_id) id: vec3u) {
   let rays_per_probe = ddgi.info.y;
   let probes_per_cascade = ddgi.grid_dims.w;
@@ -201,12 +207,10 @@ fn rotate_ray(d: vec3f) -> vec3f {
 
   let p_state = probes[probe_global];
   let offset = select(p_state.xyz, vec3f(0.0), is_new);
-  let inactive = !is_new && p_state.w > 0.5;
-  // Inactive probes trace only the first 16 rays for wake-up detection.
-  if (inactive && ray_idx >= 16u) {
-    rays[idx] = vec4f(0.0, 0.0, 0.0, -0.01);
-    return;
-  }
+  let was_inactive = !is_new && p_state.w > 0.5;
+  let active_rays = select(rays_per_probe, min(rays_per_probe, 16u), was_inactive);
+  // Inactive probes trace only the first 16 rays for wake-up detection; update & relocate read the same range.
+  if (ray_idx >= active_rays) { return; }
 
   let probe_pos = vec3f(grid_coord) * spacing + offset;
   let ray_dir = rotate_ray(spherical_fibonacci(ray_idx, rays_per_probe));
@@ -246,23 +250,27 @@ fn rotate_ray(d: vec3f) -> vec3f {
   }
   let direct = (ddgi.sun_color.rgb * ndl * sun_vis) / pi;
 
-  // Multi-bounce feedback from previous-frame DDGI irradiance (0 on frame 0 / full reset).
+  // Multi-bounce feedback from previous-frame DDGI irradiance using previous cascade origins.
   var indirect = vec3f(0.0);
   if (ddgi.info.z > 0u && (ddgi.info.w & 2u) == 0u && ddgi.tuning.z > 0.0) {
-    let prev = ddgi_sample_cascade(
-      ddgi,
-      prev_irradiance,
-      prev_distance,
-      ddgi_sampler,
-      &probes,
-      cascade,
-      hit.position,
-      n_hit,
-      -ray_dir,
-      n_hit,
-    );
-    if (prev.w > 1e-5) {
-      indirect = prev.rgb * ddgi.tuning.z;
+    let prev_c = ddgi_select_cascade_ex(ddgi, hit.position, true);
+    if (prev_c < ddgi.info.x) {
+      let prev = ddgi_sample_cascade_ex(
+        ddgi,
+        prev_irradiance,
+        prev_distance,
+        ddgi_sampler,
+        &probes,
+        prev_c,
+        hit.position,
+        n_hit,
+        -ray_dir,
+        n_hit,
+        true,
+      );
+      if (prev.w > 1e-5) {
+        indirect = prev.rgb * ddgi.tuning.z;
+      }
     }
   }
 
@@ -271,7 +279,7 @@ fn rotate_ray(d: vec3f) -> vec3f {
 }
 `;
 
-const updateShader = /* wgsl */ `
+const makeUpdateShader = (distanceFormat: "rgba16float" | "rg16float") => /* wgsl */ `
 import icicle_ddgi_common::{
   DdgiUniforms,
   ddgi_oct_decode,
@@ -285,29 +293,11 @@ import icicle_ddgi_common::{
 @group(0) @binding(3) var prev_irradiance: texture_2d_array<f32>;
 @group(0) @binding(4) var prev_distance: texture_2d_array<f32>;
 @group(0) @binding(5) var curr_irradiance: texture_storage_2d_array<rgba16float, write>;
-@group(0) @binding(6) var curr_distance: texture_storage_2d_array<rgba16float, write>;
-
-const two_pi = 6.28318530718;
-const golden_ratio = 1.61803398875;
+@group(0) @binding(6) var curr_distance: texture_storage_2d_array<${distanceFormat}, write>;
 
 var<workgroup> irrad_tile: array<vec3f, 64>;
 var<workgroup> dist_tile: array<vec2f, 256>;
-
-fn spherical_fibonacci(i: u32, n: u32) -> vec3f {
-  let phi = two_pi * fract(f32(i) / golden_ratio);
-  let cos_theta = 1.0 - (2.0 * f32(i) + 1.0) / f32(n);
-  let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
-  return vec3f(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
-}
-
-fn rotate_ray(d: vec3f) -> vec3f {
-  return normalize(vec3f(
-    dot(ddgi.ray_rot0.xyz, d),
-    dot(ddgi.ray_rot1.xyz, d),
-    dot(ddgi.ray_rot2.xyz, d),
-  ));
-}
-
+${ddgiRayDirWesl}
 fn probe_is_new(cascade: u32, col: u32, row: u32) -> bool {
   if (ddgi.info.z == 0u || (ddgi.info.w & 2u) != 0u || ddgi.prev_origins[cascade].w > 0.5) {
     return true;
@@ -337,6 +327,8 @@ fn probe_is_new(cascade: u32, col: u32, row: u32) -> bool {
   let ray_base = probe_global * ddgi.info.y;
   let ray_count = ddgi.info.y;
   let is_new = probe_is_new(cascade, col, row);
+  let was_inactive = !is_new && probes[probe_global].w > 0.5;
+  let active_rays = select(ray_count, min(ray_count, 16u), was_inactive);
   let is_inner = lid.x >= 1u && lid.x <= 6u && lid.y >= 1u && lid.y <= 6u;
 
   if (is_inner) {
@@ -346,7 +338,7 @@ fn probe_is_new(cascade: u32, col: u32, row: u32) -> bool {
     var sum_rad = vec3f(0.0);
     var sum_w = 0.0;
     var backfaces = 0u;
-    for (var i = 0u; i < ray_count; i++) {
+    for (var i = 0u; i < active_rays; i++) {
       let r = rays[ray_base + i];
       if (r.w < 0.0) {
         backfaces += 1u;
@@ -365,7 +357,7 @@ fn probe_is_new(cascade: u32, col: u32, row: u32) -> bool {
     var out_enc = prev_enc;
 
     // Skip integration when too many rays hit backfaces (inside geometry), unless probe is brand new.
-    let too_many_backfaces = f32(backfaces) / f32(max(ray_count, 1u)) > 0.25;
+    let too_many_backfaces = f32(backfaces) / f32(max(active_rays, 1u)) > 0.25;
     if (sum_w > 1e-5 && (!too_many_backfaces || is_new)) {
       let linear = sum_rad / sum_w;
       let inv_gamma = 1.0 / ddgi.tuning.x;
@@ -416,6 +408,8 @@ fn probe_is_new(cascade: u32, col: u32, row: u32) -> bool {
   let max_d = 1.5 * spacing;
   let sharpness = ddgi.tuning.y;
   let is_new = probe_is_new(cascade, col, row);
+  let was_inactive = !is_new && probes[probe_global].w > 0.5;
+  let active_rays = select(ray_count, min(ray_count, 16u), was_inactive);
   let is_inner = lid.x >= 1u && lid.x <= 14u && lid.y >= 1u && lid.y <= 14u;
 
   if (is_inner) {
@@ -425,7 +419,7 @@ fn probe_is_new(cascade: u32, col: u32, row: u32) -> bool {
     var sum_d = 0.0;
     var sum_d2 = 0.0;
     var sum_w = 0.0;
-    for (var i = 0u; i < ray_count; i++) {
+    for (var i = 0u; i < active_rays; i++) {
       let r = rays[ray_base + i];
       let ray_dir = rotate_ray(spherical_fibonacci(i, ray_count));
       let ndr = max(dot(dir, ray_dir), 0.0);
@@ -475,25 +469,7 @@ import icicle_ddgi_sdf::{GlobalSdfUniforms, sample_global_sdf, sample_global_sdf
 @group(0) @binding(3) var sdf_sampler: sampler;
 @group(0) @binding(4) var<storage, read> rays: array<vec4f>;
 @group(0) @binding(5) var<storage, read_write> probes: array<vec4f>;
-
-const two_pi = 6.28318530718;
-const golden_ratio = 1.61803398875;
-
-fn spherical_fibonacci(i: u32, n: u32) -> vec3f {
-  let phi = two_pi * fract(f32(i) / golden_ratio);
-  let cos_theta = 1.0 - (2.0 * f32(i) + 1.0) / f32(n);
-  let sin_theta = sqrt(saturate(1.0 - cos_theta * cos_theta));
-  return vec3f(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
-}
-
-fn rotate_ray(d: vec3f) -> vec3f {
-  return normalize(vec3f(
-    dot(ddgi.ray_rot0.xyz, d),
-    dot(ddgi.ray_rot1.xyz, d),
-    dot(ddgi.ray_rot2.xyz, d),
-  ));
-}
-
+${ddgiRayDirWesl}
 @compute @workgroup_size(64) fn relocate(@builtin(global_invocation_id) id: vec3u) {
   let probes_per_cascade = ddgi.grid_dims.w;
   let total_probes = ddgi.info.x * probes_per_cascade;
@@ -516,9 +492,12 @@ fn rotate_ray(d: vec3f) -> vec3f {
   let prev_max = prev_min + dims - vec3i(1);
   let is_new = ddgi.prev_origins[cascade].w > 0.5 || any(grid_coord < prev_min) || any(grid_coord > prev_max);
 
-  var offset = select(probes[probe_global].xyz, vec3f(0.0), is_new);
+  let p_state = probes[probe_global];
+  var offset = select(p_state.xyz, vec3f(0.0), is_new);
+  let was_inactive = !is_new && p_state.w > 0.5;
+  let active_rays = select(ddgi.info.y, min(ddgi.info.y, 16u), was_inactive);
   let ray_base = probe_global * ddgi.info.y;
-  let check_count = min(ddgi.info.y, 32u);
+  let check_count = min(active_rays, 32u);
 
   var backfaces = 0u;
   var closest_back_d = 1e6;
@@ -582,8 +561,15 @@ fn rotate_ray(d: vec3f) -> vec3f {
 export function createDdgi(options: DdgiOptions): Ddgi {
   const { session } = options;
   const { device, tier } = session;
+  const distanceFormat: "rgba16float" | "rg16float" = device.features.has("texture-formats-tier1")
+    ? "rg16float"
+    : "rgba16float";
   let preset: GiPreset = options.preset ?? "test";
   let spec = giPresets[preset];
+  let cascadeRadii: number[] = spec.cascadeRadii.map((fallback, i) => {
+    const v = options.cascadeRadii?.[i];
+    return typeof v === "number" && v > 0 ? v : fallback;
+  });
   let ping = 0;
   let resetPending = true;
   let frameIndex = 0;
@@ -626,7 +612,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     edition: "2026_pre",
     modules: {
       "./trace.wesl": traceShader,
-      "./update.wesl": updateShader,
+      "./update.wesl": makeUpdateShader(distanceFormat),
       "./relocate.wesl": relocateShader,
     },
   });
@@ -687,7 +673,7 @@ export function createDdgi(options: DdgiOptions): Ddgi {
       {
         binding: 6,
         visibility: computeStage,
-        storageTexture: { access: "write-only", format: "rgba16float", viewDimension: "2d-array" },
+        storageTexture: { access: "write-only", format: distanceFormat, viewDimension: "2d-array" },
       },
     ],
   });
@@ -717,22 +703,28 @@ export function createDdgi(options: DdgiOptions): Ddgi {
       compute: { entryPoint: "trace" },
     },
   });
-  const updateIrradPipe = session.pipelines.compute(`icicle.gi.ddgi_update_irrad/${tier}`, {
-    shader: () => link("icicle_ddgi_passes::update"),
-    descriptor: {
-      label: "icicle.gi.ddgi_update_irradiance",
-      layout: device.createPipelineLayout({ bindGroupLayouts: [updateLayout] }),
-      compute: { entryPoint: "update_irradiance" },
+  const updateIrradPipe = session.pipelines.compute(
+    `icicle.gi.ddgi_update_irrad/${tier}/${distanceFormat}`,
+    {
+      shader: () => link("icicle_ddgi_passes::update"),
+      descriptor: {
+        label: "icicle.gi.ddgi_update_irradiance",
+        layout: device.createPipelineLayout({ bindGroupLayouts: [updateLayout] }),
+        compute: { entryPoint: "update_irradiance" },
+      },
     },
-  });
-  const updateDistPipe = session.pipelines.compute(`icicle.gi.ddgi_update_dist/${tier}`, {
-    shader: () => link("icicle_ddgi_passes::update"),
-    descriptor: {
-      label: "icicle.gi.ddgi_update_distance",
-      layout: device.createPipelineLayout({ bindGroupLayouts: [updateLayout] }),
-      compute: { entryPoint: "update_distance" },
+  );
+  const updateDistPipe = session.pipelines.compute(
+    `icicle.gi.ddgi_update_dist/${tier}/${distanceFormat}`,
+    {
+      shader: () => link("icicle_ddgi_passes::update"),
+      descriptor: {
+        label: "icicle.gi.ddgi_update_distance",
+        layout: device.createPipelineLayout({ bindGroupLayouts: [updateLayout] }),
+        compute: { entryPoint: "update_distance" },
+      },
     },
-  });
+  );
   const relocatePipe = session.pipelines.compute(`icicle.gi.ddgi_relocate/${tier}`, {
     shader: () => link("icicle_ddgi_passes::relocate"),
     descriptor: {
@@ -766,23 +758,27 @@ export function createDdgi(options: DdgiOptions): Ddgi {
     const totalProbes = probesPerCascade * s.cascadeCount;
     const usage =
       GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC;
-    const makePair = (name: string, tileSize: number): [GPUTexture, GPUTexture] => [
+    const makePair = (
+      name: string,
+      tileSize: number,
+      format: "rgba16float" | "rg16float",
+    ): [GPUTexture, GPUTexture] => [
       session.createTexture({
         label: `icicle.ddgi.${name}.0`,
-        format: "rgba16float",
+        format,
         size: [cols * tileSize, rows * tileSize, s.cascadeCount],
         usage,
       }),
       session.createTexture({
         label: `icicle.ddgi.${name}.1`,
-        format: "rgba16float",
+        format,
         size: [cols * tileSize, rows * tileSize, s.cascadeCount],
         usage,
       }),
     ];
     return {
-      irradiance: makePair("irradiance", DDGI_IRRADIANCE_TILE),
-      distance: makePair("distance", DDGI_DISTANCE_TILE),
+      irradiance: makePair("irradiance", DDGI_IRRADIANCE_TILE, "rgba16float"),
+      distance: makePair("distance", DDGI_DISTANCE_TILE, distanceFormat),
       probes: session.createBuffer({
         label: "icicle.ddgiProbes",
         size: Math.max(16, totalProbes * 16),
@@ -819,7 +815,9 @@ export function createDdgi(options: DdgiOptions): Ddgi {
 
     const nextOrigins: [number, number, number][] = [];
     for (let c = 0; c < 4; c++) {
-      const spacing = spec.baseSpacing * 3 ** c;
+      const defaultRadius = spec.cascadeRadii[c] ?? (spec.cascadeRadii[0] ?? 8) * 3 ** c;
+      const radius = cascadeRadii[c] ?? defaultRadius;
+      const spacing = spec.baseSpacing * 3 ** c * (radius / Math.max(defaultRadius, 1e-4));
       const ox = Math.floor(params.cameraPos[0] / spacing);
       const oy = Math.floor(params.cameraPos[1] / spacing);
       const oz = Math.floor(params.cameraPos[2] / spacing);
@@ -1048,13 +1046,27 @@ export function createDdgi(options: DdgiOptions): Ddgi {
         frameIndex,
       };
     },
-    reconfigure(nextPreset) {
-      if (nextPreset === preset) return;
-      preset = nextPreset;
-      spec = giPresets[preset];
-      destroyResources();
-      res = createResources(spec);
-      ping = 0;
+    reconfigure(nextPreset, nextRadii) {
+      const nextSpec = giPresets[nextPreset];
+      const resolvedRadii = nextSpec.cascadeRadii.map((fallback, i) => {
+        const v = nextRadii?.[i];
+        return typeof v === "number" && v > 0 ? v : fallback;
+      });
+      const radiiChanged =
+        resolvedRadii.length !== cascadeRadii.length ||
+        resolvedRadii.some((v, i) => v !== cascadeRadii[i]);
+      if (nextPreset === preset && !radiiChanged) return;
+      cascadeRadii = resolvedRadii;
+      if (nextPreset !== preset) {
+        preset = nextPreset;
+        spec = nextSpec;
+        destroyResources();
+        res = createResources(spec);
+        ping = 0;
+      }
+      resetPending = true;
+    },
+    reset() {
       resetPending = true;
     },
     update(next) {

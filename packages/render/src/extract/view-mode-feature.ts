@@ -187,6 +187,14 @@ function distanceAt(viewFromClip: readonly number[], d: number): number {
   return -(at(10) * d + at(14)) / (at(11) * d + at(15));
 }
 
+const displayFnWesl = /* wgsl */ `
+fn display(c: vec3f) -> vec4f {
+  let mapped = c / (vec3f(1.0) + c);
+  let linear = select(pow((mapped + 0.055) / 1.055, vec3f(2.4)), mapped / 12.92, mapped <= vec3f(0.04045));
+  return vec4f(select(mapped, linear, decode_srgb), 1.0);
+}
+`;
+
 const giDebugLibs = (() => {
   const libs = new ShaderLibraries();
   libs.register({
@@ -230,13 +238,7 @@ struct RayParams {
   let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
   return vec4f(p, 0.0, 1.0);
 }
-
-fn display(c: vec3f) -> vec4f {
-  let mapped = c / (vec3f(1.0) + c);
-  let linear = select(pow((mapped + 0.055) / 1.055, vec3f(2.4)), mapped / 12.92, mapped <= vec3f(0.04045));
-  return vec4f(select(mapped, linear, decode_srgb), 1.0);
-}
-
+${displayFnWesl}
 @fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let ndc = (position.xy - params.viewport.xy) / params.viewport.zw * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
   let vp = params.view_from_clip * vec4f(ndc, 0.5, 1.0);
@@ -323,13 +325,7 @@ struct ProbeOut {
     vec4u(col, row, cascade, inactive),
   );
 }
-
-fn display(c: vec3f) -> vec4f {
-  let mapped = c / (vec3f(1.0) + c);
-  let linear = select(pow((mapped + 0.055) / 1.055, vec3f(2.4)), mapped / 12.92, mapped <= vec3f(0.04045));
-  return vec4f(select(mapped, linear, decode_srgb), 1.0);
-}
-
+${displayFnWesl}
 @fragment fn fs(in: ProbeOut) -> @location(0) vec4f {
   let at = vec2i(in.clip.xy - params.viewport.xy);
   if (in.clip.z < textureLoad(scene_depth, at, 0)) { discard; }
@@ -490,11 +486,21 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
                 constants: { decode_srgb: Number(format.endsWith("-srgb")) },
               },
               primitive: { cullMode: "back" },
+              depthStencil: {
+                format: "depth24plus",
+                depthWriteEnabled: true,
+                depthCompare: "greater",
+              },
             },
           });
           const clipFromWorld = multiply(view.projection, invert(fromAffine(view.transform)));
           const data = new Float32Array([...clipFromWorld, ...view.viewport, radius, 0, 0, 0]);
           const buffer = graph.createBuffer("viewModeGiProbesParams", { size: data.byteLength });
+          const probeDepth = graph.createTexture("viewModeGiProbesDepth", {
+            format: "depth24plus",
+            size: [view.viewport[2], view.viewport[3]],
+            clear: 0,
+          });
           graph.copyPass("viewModeGiProbesParams", { writes: [[buffer, "copy-dst"]] }, (_, r) => {
             r.device.queue.writeBuffer(r.buffer(buffer), 0, data);
           });
@@ -505,30 +511,34 @@ export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
             [ddgiIrrad, "sampled"],
             [depthTex, "sampled"],
           ];
-          graph.rasterPass("viewMode", { color: [context.target], reads }, (pass, r) => {
-            const { pipeline } = cached;
-            if (!pipeline) return;
-            pass.setViewport(...view.viewport, 0, 1);
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(
-              0,
-              r.device.createBindGroup({
-                layout: pipeline.getBindGroupLayout(0),
-                entries: [
-                  { binding: 0, resource: { buffer: r.buffer(buffer) } },
-                  { binding: 1, resource: { buffer: r.buffer(ddgiUniforms) } },
-                  { binding: 2, resource: { buffer: r.buffer(ddgiProbes) } },
-                  {
-                    binding: 3,
-                    resource: r.texture(ddgiIrrad).createView({ dimension: "2d-array" }),
-                  },
-                  { binding: 4, resource: linearSamplerFor(r.device) },
-                  { binding: 5, resource: r.texture(depthTex).createView() },
-                ],
-              }),
-            );
-            pass.draw(24, totalProbes);
-          });
+          graph.rasterPass(
+            "viewMode",
+            { color: [context.target], depth: probeDepth, reads },
+            (pass, r) => {
+              const { pipeline } = cached;
+              if (!pipeline) return;
+              pass.setViewport(...view.viewport, 0, 1);
+              pass.setPipeline(pipeline);
+              pass.setBindGroup(
+                0,
+                r.device.createBindGroup({
+                  layout: pipeline.getBindGroupLayout(0),
+                  entries: [
+                    { binding: 0, resource: { buffer: r.buffer(buffer) } },
+                    { binding: 1, resource: { buffer: r.buffer(ddgiUniforms) } },
+                    { binding: 2, resource: { buffer: r.buffer(ddgiProbes) } },
+                    {
+                      binding: 3,
+                      resource: r.texture(ddgiIrrad).createView({ dimension: "2d-array" }),
+                    },
+                    { binding: 4, resource: linearSamplerFor(r.device) },
+                    { binding: 5, resource: r.texture(depthTex).createView() },
+                  ],
+                }),
+              );
+              pass.draw(24, totalProbes);
+            },
+          );
           return;
         }
 

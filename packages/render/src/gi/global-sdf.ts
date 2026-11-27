@@ -183,8 +183,10 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
   const { session, instances, meshSdf, materials, pages, textures } = options;
   const { device, tier } = session;
 
+  const maxResFor = (count: number) =>
+    Math.max(8, Math.floor(device.limits.maxTextureDimension3D / count / 4) * 4);
   let cascadeCount = Math.max(1, Math.min(4, options.cascadeCount ?? 1));
-  let resolution = Math.max(8, Math.min(128, options.resolution ?? 32));
+  let resolution = Math.max(8, Math.min(maxResFor(cascadeCount), options.resolution ?? 32));
   let cascadeRadii = normalizeRadii(cascadeCount, options.cascadeRadii);
   let cameraPos: readonly [number, number, number] = [0, 0, 0];
   let frameIndex = 0;
@@ -394,7 +396,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
     },
     reconfigure(config) {
       const nextCount = Math.max(1, Math.min(4, config.cascadeCount));
-      const nextRes = Math.max(8, Math.min(128, config.resolution));
+      const nextRes = Math.max(8, Math.min(maxResFor(nextCount), config.resolution));
       const nextRadii = normalizeRadii(nextCount, config.cascadeRadii);
       const dimsChanged = nextCount !== cascadeCount || nextRes !== resolution;
       cascadeCount = nextCount;
@@ -418,7 +420,7 @@ export function createGlobalSdf(options: GlobalSdfOptions): GlobalSdf {
   };
 }
 
-function normalizeRadii(count: number, input?: Optional<readonly number[]>): number[] {
+function normalizeRadii(count: number, input?: readonly number[]): number[] {
   const out: number[] = [];
   for (let i = 0; i < count; i++) {
     const v = input?.[i];

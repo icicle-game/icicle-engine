@@ -44,7 +44,7 @@ export interface ClusteredMesh {
   /** Per vertex: octahedral snorm16x2 Outline Normal; present when asked for. */
   readonly outlineNormals?: Uint32Array;
   /** Per-Section local 3D Mesh SDFs, aligned with `sections`. */
-  readonly sdfs?: readonly Nullable<BakedMeshSdf>[];
+  readonly sdfs?: Optional<readonly Nullable<BakedMeshSdf>[]>;
 }
 
 export interface MeshBakeOptions {

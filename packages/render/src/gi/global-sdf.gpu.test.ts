@@ -223,3 +223,199 @@ import icicle::global_sdf::{
     session.device.destroy();
   }
 });
+
+test("Global SDF samples textured albedo and emissive from TexturePages into the Surface Voxel Cache", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  try {
+    const pages = new TexturePages(session, {
+      renderTargets: { format: "rgba8unorm-srgb", size: 64, layers: 1 },
+      bindGroup: 1,
+    });
+    const textures = new TextureTable(pages.white);
+    // Solid bright cyan albedo texture (4x4 sRGB) + solid amber emissive texture.
+    const solid = (r: number, g: number, b: number, size: number) => {
+      const px = new Uint8Array(size * size * 4);
+      for (let i = 0; i < size * size; i++) {
+        px[i * 4] = r;
+        px[i * 4 + 1] = g;
+        px[i * 4 + 2] = b;
+        px[i * 4 + 3] = 255;
+      }
+      return px;
+    };
+    const cyanEntry = pages.add({
+      colorSpace: "srgb",
+      usage: "atlas",
+      sampler: "linear-clamp",
+      sourceSize: [4, 4],
+      pixelsPerUnit: 100,
+      anchor: [0.5, 0.5],
+      width: 4,
+      height: 4,
+      levels: [solid(10, 230, 240, 4)],
+    });
+    const amberEntry = pages.add({
+      colorSpace: "srgb",
+      usage: "atlas",
+      sampler: "linear-clamp",
+      sourceSize: [4, 4],
+      pixelsPerUnit: 100,
+      anchor: [0.5, 0.5],
+      width: 4,
+      height: 4,
+      levels: [solid(255, 160, 20, 4)],
+    });
+    textures.place("icicle.texture:cyan.png", cyanEntry);
+    textures.place("icicle.texture:amber.png", amberEntry);
+
+    const materials = new MaterialTable({
+      models: [pbrShadingModel, unlitShadingModel],
+      passes: materialPasses,
+      textures,
+    });
+    const texturedMat = materials.add(
+      readMaterial(
+        {
+          shadingModel: "icicle.pbr@2",
+          params: {
+            baseColorFactor: [1, 1, 1, 1],
+            baseColorTexture: "icicle.texture:cyan.png",
+            emissiveFactor: [2, 2, 2],
+            emissiveTexture: "icicle.texture:amber.png",
+            roughnessFactor: 0.4,
+          },
+        },
+        [pbrShadingModel, unlitShadingModel],
+      ),
+    );
+
+    const meshSdf = new MeshSdfPool(session);
+    const boxSdfId = meshSdf.add(null, [-1, -1, -1, 1, 1, 1]);
+    const instances = new InstancePool();
+    const slot = instances.allocate(1, 1);
+    instances.write(slot, {
+      world: translationMatrix(0, 0, 0),
+      bounds: [0, 0, 0, Math.sqrt(3)],
+      firstCluster: 0,
+      clusterCount: 1,
+      material: texturedMat,
+      flags: 0,
+      deformVertexBase: 0,
+      staticVertexBase: 0,
+      instanceData: 0,
+      sdfId: boxSdfId,
+    });
+
+    const globalSdf = createGlobalSdf({
+      session,
+      instances,
+      meshSdf,
+      materials,
+      pages,
+      textures,
+      cascadeCount: 1,
+      resolution: 32,
+      cascadeRadii: [4],
+    });
+    globalSdf.update({ cameraPos: [0, 0, 0], frameIndex: 0 });
+    await globalSdf.ready();
+
+    const libs = new ShaderLibraries();
+    libs.register(icicleLibrary);
+    libs.register({
+      name: "probe_tex",
+      edition: "2026_pre",
+      modules: {
+        "./main.wesl": /* wgsl */ `
+import icicle::global_sdf::{GlobalSdfUniforms, sample_global_surface};
+@group(0) @binding(0) var<uniform> cfg: GlobalSdfUniforms;
+@group(0) @binding(1) var sdf_tex: texture_3d<f32>;
+@group(0) @binding(2) var surf_tex: texture_3d<f32>;
+@group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var<storage, read_write> out: array<f32, 8>;
+
+@compute @workgroup_size(1) fn main() {
+  let s = sample_global_surface(surf_tex, sdf_tex, samp, cfg, vec3f(0.0, 0.0, 0.95));
+  out[0] = s.albedo.r;
+  out[1] = s.albedo.g;
+  out[2] = s.albedo.b;
+  out[3] = s.roughness;
+  out[4] = s.emissive.r;
+  out[5] = s.emissive.g;
+  out[6] = s.emissive.b;
+  out[7] = 1.0;
+}
+`,
+      },
+    });
+    const linked = libs.link({
+      root: "probe_tex::main",
+      tier: session.tier,
+      features: session.device.features,
+    });
+    const probePipe = await session.device.createComputePipelineAsync({
+      layout: "auto",
+      compute: {
+        module: session.device.createShaderModule({ code: linked.code }),
+        entryPoint: "main",
+      },
+    });
+    const outBuf = session.createBuffer({
+      label: "test.globalSdf.texOut",
+      size: 32,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const readBuf = session.createBuffer({
+      label: "test.globalSdf.texRead",
+      size: 32,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const sampler = session.device.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+      addressModeW: "clamp-to-edge",
+    });
+
+    const graph = createRenderGraph(session, { features: [globalSdf.feature] });
+    graph.render([]);
+    const enc = session.device.createCommandEncoder();
+    const pass = enc.beginComputePass();
+    pass.setPipeline(probePipe);
+    pass.setBindGroup(
+      0,
+      session.device.createBindGroup({
+        layout: probePipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: globalSdf.uniformBuffer } },
+          { binding: 1, resource: globalSdf.sdfTexture.createView() },
+          { binding: 2, resource: globalSdf.surfaceTexture.createView() },
+          { binding: 3, resource: sampler },
+          { binding: 4, resource: { buffer: outBuf } },
+        ],
+      }),
+    );
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, 32);
+    session.device.queue.submit([enc.finish()]);
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const data = new Float32Array(readBuf.getMappedRange().slice(0));
+    readBuf.unmap();
+
+    // Cyan albedo texture (low R, high G and B) + roughness 0.4 + warm amber HDR emissive (high R, medium G, low B).
+    expect(data[0]).toBeLessThan(0.1);
+    expect(data[1]).toBeGreaterThan(0.65);
+    expect(data[2]).toBeGreaterThan(0.75);
+    expect(data[3]).toBeCloseTo(0.4, 1);
+    expect(data[4]).toBeGreaterThan(1.5);
+    expect(data[5]).toBeGreaterThan(0.5);
+    expect(data[6]).toBeLessThan(0.2);
+
+    outBuf.destroy();
+    readBuf.destroy();
+  } finally {
+    session.device.destroy();
+  }
+});

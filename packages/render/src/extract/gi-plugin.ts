@@ -32,6 +32,37 @@ function resolveCascadeRadii(preset: GiPreset, override: readonly number[]): num
   });
 }
 
+function readMeshSdfStats(residency: Optional<AssetResidency>) {
+  const s = residency?.meshSdf?.stats();
+  return {
+    descriptorsUsed: s?.descriptors.used ?? 0,
+    voxelsUsed: s?.voxels.used ?? 0,
+    bytesUsed: s?.bytes.used ?? 0,
+    bytesCapacity: s?.bytes.capacity ?? 0,
+  };
+}
+
+function defaultGiStats(
+  cfg: GlobalIllumination,
+  enabled: boolean,
+  frameIndex: number,
+  meshSdf: GiStats["meshSdf"],
+): GiStats {
+  const spec = giPresets[cfg.preset];
+  return {
+    enabled,
+    preset: cfg.preset,
+    frameIndex,
+    cascadeCount: spec.cascadeCount,
+    sdfResolution: spec.sdfResolution,
+    cascadeRadii: resolveCascadeRadii(cfg.preset, cfg.cascadeRadii),
+    probeDims: [...spec.probeDims],
+    totalProbes: spec.probeDims[0] * spec.probeDims[1] * spec.probeDims[2] * spec.cascadeCount,
+    raysPerProbe: spec.raysPerProbe,
+    meshSdf,
+  };
+}
+
 const extractGi = defineSystem({
   id: "icicle.gi.extract",
   on: Extract,
@@ -43,7 +74,10 @@ const extractGi = defineSystem({
     const wasEnabled = runtime.enabled;
     runtime.enabled = cfg.enabled;
     if (!cfg.enabled) {
-      if (wasEnabled) runtime.giFrameIndex = 0;
+      if (wasEnabled) {
+        runtime.giFrameIndex = 0;
+        runtime.ddgi?.reset();
+      }
       return;
     }
 
@@ -52,14 +86,18 @@ const extractGi = defineSystem({
     const initialized = runtime.ensureInitialized(cfg.preset, radii);
     if (!initialized) return;
     const { globalSdf, ddgi } = initialized;
+    if (!wasEnabled) {
+      ddgi.reset();
+      runtime.giFrameIndex = 0;
+    }
     const presetChanged = ddgi.preset !== cfg.preset;
     globalSdf.reconfigure({
       cascadeCount: spec.cascadeCount,
       resolution: spec.sdfResolution,
       cascadeRadii: radii,
     });
+    ddgi.reconfigure(cfg.preset, radii);
     if (presetChanged) {
-      ddgi.reconfigure(cfg.preset);
       runtime.giFrameIndex = 0;
     }
 
@@ -122,28 +160,8 @@ const giStatsMethod = defineMethod({
     const runtime = app.world.resource(GiRuntime);
     const cfg = app.world.resource(GlobalIllumination);
     const residency = app.world.resource(AssetResidency);
-    const sdfStats = residency?.meshSdf?.stats();
-    const meshSdf = {
-      descriptorsUsed: sdfStats?.descriptors.used ?? 0,
-      voxelsUsed: sdfStats?.voxels.used ?? 0,
-      bytesUsed: sdfStats?.bytes.used ?? 0,
-      bytesCapacity: sdfStats?.bytes.capacity ?? 0,
-    };
-    if (!runtime) {
-      const spec = giPresets[cfg.preset];
-      return {
-        enabled: cfg.enabled,
-        preset: cfg.preset,
-        frameIndex: 0,
-        cascadeCount: spec.cascadeCount,
-        sdfResolution: spec.sdfResolution,
-        cascadeRadii: resolveCascadeRadii(cfg.preset, cfg.cascadeRadii),
-        probeDims: [...spec.probeDims],
-        totalProbes: spec.probeDims[0] * spec.probeDims[1] * spec.probeDims[2] * spec.cascadeCount,
-        raysPerProbe: spec.raysPerProbe,
-        meshSdf,
-      };
-    }
+    const meshSdf = readMeshSdfStats(residency);
+    if (!runtime) return defaultGiStats(cfg, cfg.enabled, 0, meshSdf);
     return { ...runtime.stats(), meshSdf };
   },
 });
@@ -192,7 +210,7 @@ export const GiPlugin: Plugin = definePlugin({
             resolution: spec.sdfResolution,
             cascadeRadii: radii,
           });
-          ddgi = createDdgi({ session, preset });
+          ddgi = createDdgi({ session, preset, cascadeRadii: radii });
         }
         return { globalSdf, ddgi };
       };
@@ -230,28 +248,9 @@ export const GiPlugin: Plugin = definePlugin({
         ensureInitialized,
         stats() {
           const cfg = world.resource(GlobalIllumination);
-          const sdfStats = residency?.meshSdf?.stats();
-          const meshSdf = {
-            descriptorsUsed: sdfStats?.descriptors.used ?? 0,
-            voxelsUsed: sdfStats?.voxels.used ?? 0,
-            bytesUsed: sdfStats?.bytes.used ?? 0,
-            bytesCapacity: sdfStats?.bytes.capacity ?? 0,
-          };
+          const meshSdf = readMeshSdfStats(residency);
           if (!globalSdf || !ddgi) {
-            const spec = giPresets[cfg.preset];
-            return {
-              enabled: runtime.enabled,
-              preset: cfg.preset,
-              frameIndex: runtime.giFrameIndex,
-              cascadeCount: spec.cascadeCount,
-              sdfResolution: spec.sdfResolution,
-              cascadeRadii: resolveCascadeRadii(cfg.preset, cfg.cascadeRadii),
-              probeDims: [...spec.probeDims],
-              totalProbes:
-                spec.probeDims[0] * spec.probeDims[1] * spec.probeDims[2] * spec.cascadeCount,
-              raysPerProbe: spec.raysPerProbe,
-              meshSdf,
-            };
+            return defaultGiStats(cfg, runtime.enabled, runtime.giFrameIndex, meshSdf);
           }
           const d = ddgi.stats();
           return {

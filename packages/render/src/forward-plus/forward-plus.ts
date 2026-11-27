@@ -21,7 +21,7 @@ import {
 } from "../cull/cluster-cull.ts";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
-import { ddgiBindResources } from "../gi/ddgi-binding.ts";
+import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
@@ -247,7 +247,7 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 const viewMode = /* wgsl */ `
 import icicle_forward_plus::draw::{view, sun_shadow};
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::set_gi_context;
+import icicle::gi::{set_hemisphere, set_gi_context};
 import icicle::pbr::{Surface, direct, indirect};
 
 ${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n")}
@@ -259,7 +259,8 @@ const wireframe_base = vec3f(0.05);
 fn neutral_lit(input: SurfaceInput, v: vec3f) -> vec3f {
   let n = normalize(input.normal);
   let s = Surface(vec3f(0.6), 1.0, n, 0.0, 0.8, vec3f(0.0), 1.0);
-  set_gi_context(input.position, n, v, view.sky.rgb, view.ground.rgb, true);
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, n, v);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -283,7 +284,8 @@ const alphaTest = /* wgsl */ `
 /** The model's lit color at a surface point: GI plus the sun with its shadow. */
 const shade = /* wgsl */ `
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_gi_context(input.position, normalize(input.normal), v, view.sky.rgb, view.ground.rgb, true);
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -384,7 +386,8 @@ ${shade}
   if (mode == mode_wireframe) { return vec4f(wireframe_base, 1.0); }
   if (mode == mode_gi_irradiance) {
     let n = normalize(input.normal);
-    set_gi_context(input.position, n, v, view.sky.rgb, view.ground.rgb, true);
+    set_hemisphere(view.sky.rgb, view.ground.rgb);
+    set_gi_context(input.position, n, v);
     return vec4f(irradiance(n), 1.0);
   }
   return vec4f(model::resolve(s, shade(s, input, v), v).rgb, 1.0);
@@ -394,7 +397,7 @@ ${shade}
 import icicle_forward_plus::draw::{view, materials, vertex, outward, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::set_gi_context;
+import icicle::gi::{set_hemisphere, set_gi_context};
 import icicle_forward_plus::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 ${alphaTest}
 ${shade}
@@ -973,35 +976,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       ],
     });
 
-  const ddgiBinding = (graph: GraphBuilder) => {
-    try {
-      const uniforms = graph.published("icicle.ddgiUniforms") as GraphBuffer;
-      const irrad = graph.published("icicle.ddgiIrradiance") as GraphTexture;
-      const dist = graph.published("icicle.ddgiDistance") as GraphTexture;
-      const probes = graph.published("icicle.ddgiProbes") as GraphBuffer;
-      const reads: Access[] = [
-        [uniforms, "uniform"],
-        [irrad, "sampled"],
-        [dist, "sampled"],
-        [probes, "storage"],
-      ];
-      const bindGroup = (r: PassResources) =>
-        device.createBindGroup({
-          label: "icicle.gi.ddgi",
-          layout: giRes.layout,
-          entries: [
-            { binding: 0, resource: { buffer: r.buffer(uniforms) } },
-            { binding: 1, resource: r.texture(irrad).createView({ dimension: "2d-array" }) },
-            { binding: 2, resource: r.texture(dist).createView({ dimension: "2d-array" }) },
-            { binding: 3, resource: giRes.sampler },
-            { binding: 4, resource: { buffer: r.buffer(probes) } },
-          ],
-        });
-      return { reads, bindGroup };
-    } catch {
-      return { reads: [] as Access[], bindGroup: () => giRes.dummyGroup };
-    }
-  };
+  const ddgiBinding = (graph: GraphBuilder) =>
+    ddgiGraphBinding(graph, device, giRes, "icicle.gi.ddgi");
 
   const opaqueFeature: ViewFeature = {
     id: "icicle.opaque",

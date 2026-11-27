@@ -432,7 +432,7 @@ function windingNumber(px: number, py: number, pz: number, tri: TriData): number
 export function bakeMeshSdf(
   positions: Float32Array,
   indices: Uint32Array,
-  uvs?: Optional<Float32Array>,
+  uvs?: Float32Array,
   options: MeshSdfBakeOptions = {},
 ): Nullable<BakedMeshSdf> {
   const resOpt = options.resolution ?? "auto";

@@ -66,7 +66,7 @@ function texHandle(value: unknown, textures: { handleOf(ref: string): number }):
 export function extractGiMaterial(
   material: Material,
   textures: { handleOf(ref: string): number },
-  custom?: Optional<(params: Readonly<Record<string, unknown>>) => Partial<GiSurfaceMaterial>>,
+  custom?: (params: Readonly<Record<string, unknown>>) => Partial<GiSurfaceMaterial>,
 ): GiSurfaceMaterial {
   const p = material.params;
   const uvScale = vec2Of(p.uvScale, [1, 1]);
@@ -178,7 +178,7 @@ export class GiMaterialTable {
   set(
     slot: number,
     material: Material,
-    custom?: Optional<(params: Readonly<Record<string, unknown>>) => Partial<GiSurfaceMaterial>>,
+    custom?: (params: Readonly<Record<string, unknown>>) => Partial<GiSurfaceMaterial>,
   ): void {
     this.#slots[slot] = extractGiMaterial(material, this.#textures, custom);
     this.#dirty = true;

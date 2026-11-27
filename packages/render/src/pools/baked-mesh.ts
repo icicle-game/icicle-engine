@@ -56,7 +56,7 @@ export interface BakedMesh extends MeshData {
     readonly leafClusterCount?: Optional<number>;
   }[];
   /** Per-Section local 3D Mesh SDF aligned with `sections`; null falls back to an analytic box. */
-  readonly sdfs?: readonly Nullable<BakedMeshSdf>[];
+  readonly sdfs?: Optional<readonly Nullable<BakedMeshSdf>[]>;
   /** Per vertex: four joint indices into the source skin's joint list. */
   readonly joints?: Uint16Array;
   /** Per vertex: four unorm16 joint weights. */

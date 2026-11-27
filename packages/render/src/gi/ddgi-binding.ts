@@ -1,4 +1,11 @@
-import type { GpuSession } from "@icicle-engine/gpu";
+import type {
+  Access,
+  GpuSession,
+  GraphBuffer,
+  GraphBuilder,
+  GraphTexture,
+  PassResources,
+} from "@icicle-engine/gpu";
 
 /** Size in bytes of the WGSL `DdgiUniforms` struct (19 vec4 slots). */
 export const DDGI_UNIFORM_BYTES = 304;
@@ -7,6 +14,42 @@ export const DDGI_DISTANCE_TILE = 16;
 
 const fragmentStage = 2;
 const computeStage = 4;
+
+/** Resolves published DDGI graph handles into render-pass reads + bind group, falling back to the dummy group when GI is disabled. */
+export function ddgiGraphBinding(
+  graph: GraphBuilder,
+  device: GPUDevice,
+  giRes: DdgiBindResources,
+  label: string,
+): { readonly reads: Access[]; readonly bindGroup: (r: PassResources) => GPUBindGroup } {
+  try {
+    const uniforms = graph.published("icicle.ddgiUniforms") as GraphBuffer;
+    const irrad = graph.published("icicle.ddgiIrradiance") as GraphTexture;
+    const dist = graph.published("icicle.ddgiDistance") as GraphTexture;
+    const probes = graph.published("icicle.ddgiProbes") as GraphBuffer;
+    const reads: Access[] = [
+      [uniforms, "uniform"],
+      [irrad, "sampled"],
+      [dist, "sampled"],
+      [probes, "storage"],
+    ];
+    const bindGroup = (r: PassResources) =>
+      device.createBindGroup({
+        label,
+        layout: giRes.layout,
+        entries: [
+          { binding: 0, resource: { buffer: r.buffer(uniforms) } },
+          { binding: 1, resource: r.texture(irrad).createView({ dimension: "2d-array" }) },
+          { binding: 2, resource: r.texture(dist).createView({ dimension: "2d-array" }) },
+          { binding: 3, resource: giRes.sampler },
+          { binding: 4, resource: { buffer: r.buffer(probes) } },
+        ],
+      });
+    return { reads, bindGroup };
+  } catch {
+    return { reads: [], bindGroup: () => giRes.dummyGroup };
+  }
+}
 
 /** Encodes a unit 3D direction to octahedral coordinates in [-1, 1]^2. */
 export function octEncode(nx: number, ny: number, nz: number): [number, number] {
@@ -299,12 +342,17 @@ fn ddgi_atlas_uv(
   return px / vec2f(f32(cols * tile_size), f32(rows * tile_size));
 }
 
-fn ddgi_select_cascade(cfg: DdgiUniforms, world_pos: vec3f) -> u32 {
+fn ddgi_cascade_origin(cfg: DdgiUniforms, cascade: u32, use_prev: bool) -> vec3i {
+  let raw = select(cfg.cascade_origins[cascade].xyz, cfg.prev_origins[cascade].xyz, use_prev);
+  return vec3i(round(raw));
+}
+
+fn ddgi_select_cascade_ex(cfg: DdgiUniforms, world_pos: vec3f, use_prev: bool) -> u32 {
   let count = cfg.info.x;
   let dims = vec3i(cfg.grid_dims.xyz);
   let half_dims = dims / 2;
   for (var c = 0u; c < count; c++) {
-    let origin_i = vec3i(round(cfg.cascade_origins[c].xyz));
+    let origin_i = ddgi_cascade_origin(cfg, c, use_prev);
     let spacing = cfg.cascade_origins[c].w;
     let min_w = vec3f(origin_i - half_dims) * spacing;
     let max_w = vec3f(origin_i - half_dims + dims - vec3i(1)) * spacing;
@@ -313,6 +361,10 @@ fn ddgi_select_cascade(cfg: DdgiUniforms, world_pos: vec3f) -> u32 {
     }
   }
   return count;
+}
+
+fn ddgi_select_cascade(cfg: DdgiUniforms, world_pos: vec3f) -> u32 {
+  return ddgi_select_cascade_ex(cfg, world_pos, false);
 }
 
 fn ddgi_cascade_edge_blend(cfg: DdgiUniforms, cascade: u32, world_pos: vec3f) -> f32 {
@@ -330,7 +382,7 @@ fn ddgi_cascade_edge_blend(cfg: DdgiUniforms, cascade: u32, world_pos: vec3f) ->
 }
 
 /** Direct single-cascade Chebyshev-weighted DDGI evaluation (used by both shading and multi-bounce trace). */
-fn ddgi_sample_cascade(
+fn ddgi_sample_cascade_ex(
   cfg: DdgiUniforms,
   irrad_tex: texture_2d_array<f32>,
   dist_tex: texture_2d_array<f32>,
@@ -341,12 +393,13 @@ fn ddgi_sample_cascade(
   normal: vec3f,
   view_dir: vec3f,
   sample_dir: vec3f,
+  use_prev: bool,
 ) -> vec4f {
   let dims = vec3i(cfg.grid_dims.xyz);
   let cols = u32(dims.x * dims.z);
   let rows = u32(dims.y);
   let half_dims = dims / 2;
-  let origin_i = vec3i(round(cfg.cascade_origins[cascade].xyz));
+  let origin_i = ddgi_cascade_origin(cfg, cascade, use_prev);
   let spacing = cfg.cascade_origins[cascade].w;
   let min_grid = origin_i - half_dims;
 
@@ -410,6 +463,23 @@ fn ddgi_sample_cascade(
   let decoded = pow(max(avg, vec3f(0.0)), vec3f(cfg.tuning.x)) * cfg.params.w;
   return vec4f(decoded, sum_w);
 }
+
+fn ddgi_sample_cascade(
+  cfg: DdgiUniforms,
+  irrad_tex: texture_2d_array<f32>,
+  dist_tex: texture_2d_array<f32>,
+  samp: sampler,
+  probes: ptr<storage, array<vec4f>, read>,
+  cascade: u32,
+  world_pos: vec3f,
+  normal: vec3f,
+  view_dir: vec3f,
+  sample_dir: vec3f,
+) -> vec4f {
+  return ddgi_sample_cascade_ex(
+    cfg, irrad_tex, dist_tex, samp, probes, cascade, world_pos, normal, view_dir, sample_dir, false,
+  );
+}
 `;
 
 /**
@@ -452,20 +522,11 @@ fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
 }
 
 /** Sets world-space GI shading context for the current pixel; falls back to hemisphere when DDGI is disabled. */
-fn set_gi_context(
-  world_pos: vec3f,
-  normal: vec3f,
-  view_dir: vec3f,
-  sky_color: vec3f,
-  ground_color: vec3f,
-  use_ddgi: bool,
-) {
+fn set_gi_context(world_pos: vec3f, normal: vec3f, view_dir: vec3f) {
   gi_world_pos = world_pos;
   gi_normal = normal;
   gi_view = view_dir;
-  gi_sky = sky_color;
-  gi_ground = ground_color;
-  gi_force_hemisphere = !use_ddgi || (ddgi.info.x == 0u);
+  gi_force_hemisphere = (ddgi.info.x == 0u);
   gi_cage_ready = false;
 }
 

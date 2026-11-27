@@ -35,7 +35,7 @@ import {
   invert,
   multiply,
 } from "../forward-plus/view-math.ts";
-import { ddgiBindResources } from "../gi/ddgi-binding.ts";
+import { ddgiBindResources, ddgiGraphBinding } from "../gi/ddgi-binding.ts";
 import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import {
@@ -195,7 +195,7 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 
 const visViewMode = /* wgsl */ `
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::set_gi_context;
+import icicle::gi::{set_hemisphere, set_gi_context};
 import icicle::pbr::{Surface, direct, indirect};
 
 ${viewModes.map((mode, i) => `const mode_${snakeCase(mode)} = ${i}u;`).join("\n")}
@@ -212,7 +212,8 @@ fn neutral_lit(
 ) -> vec3f {
   let n = normalize(input.normal);
   let s = Surface(vec3f(0.6), 1.0, n, 0.0, 0.8, vec3f(0.0), 1.0);
-  set_gi_context(input.position, n, v, sky, ground, true);
+  set_hemisphere(sky, ground);
+  set_gi_context(input.position, n, v);
   let sun = LightSample(normalize(sun_dir), sun_col, shadow_factor, light_directional);
   return indirect(s, v) + direct(s, sun, v);
 }
@@ -261,12 +262,13 @@ const visOutlineEntry = /* wgsl */ `
 import icicle_vis::draw::{view, materials, vertex, outward, surface_input, sun_shadow, Varyings};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::set_gi_context;
+import icicle::gi::{set_hemisphere, set_gi_context};
 import icicle_vis::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 ${alphaTest}
 
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_gi_context(input.position, normalize(input.normal), v, view.sky.rgb, view.ground.rgb, true);
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -456,7 +458,8 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 }
 
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_gi_context(input.position, normalize(input.normal), v, view.sky.rgb, view.ground.rgb, true);
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
   let sun = LightSample(
     normalize(view.sun_direction.xyz),
     view.sun_color.rgb,
@@ -573,7 +576,8 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
     rgb = mix(wireframe_base, vec3f(0.8), a);
   } else if (mode == mode_gi_irradiance) {
     let n_unit = normalize(input.normal);
-    set_gi_context(input.position, n_unit, v, view.sky.rgb, view.ground.rgb, true);
+    set_hemisphere(view.sky.rgb, view.ground.rgb);
+    set_gi_context(input.position, n_unit, v);
     rgb = irradiance(n_unit);
   } else {
     rgb = model::resolve(s, shade(s, input, v), v).rgb;
@@ -1075,35 +1079,8 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       ],
     });
 
-  const ddgiBinding = (graph: GraphBuilder) => {
-    try {
-      const uniforms = graph.published("icicle.ddgiUniforms") as GraphBuffer;
-      const irrad = graph.published("icicle.ddgiIrradiance") as GraphTexture;
-      const dist = graph.published("icicle.ddgiDistance") as GraphTexture;
-      const probes = graph.published("icicle.ddgiProbes") as GraphBuffer;
-      const reads: Access[] = [
-        [uniforms, "uniform"],
-        [irrad, "sampled"],
-        [dist, "sampled"],
-        [probes, "storage"],
-      ];
-      const bindGroup = (r: PassResources) =>
-        device.createBindGroup({
-          label: "icicle.vis.ddgi",
-          layout: giRes.layout,
-          entries: [
-            { binding: 0, resource: { buffer: r.buffer(uniforms) } },
-            { binding: 1, resource: r.texture(irrad).createView({ dimension: "2d-array" }) },
-            { binding: 2, resource: r.texture(dist).createView({ dimension: "2d-array" }) },
-            { binding: 3, resource: giRes.sampler },
-            { binding: 4, resource: { buffer: r.buffer(probes) } },
-          ],
-        });
-      return { reads, bindGroup };
-    } catch {
-      return { reads: [] as Access[], bindGroup: () => giRes.dummyGroup };
-    }
-  };
+  const ddgiBinding = (graph: GraphBuilder) =>
+    ddgiGraphBinding(graph, device, giRes, "icicle.vis.ddgi");
 
   const visCullFeature: ViewFeature = {
     id: "icicle.visCull",
