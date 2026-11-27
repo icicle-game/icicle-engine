@@ -39,7 +39,7 @@ test("timed frames read back a GPU time and completions, and leave the Graph Sna
   });
 
   device.pushErrorScope("validation");
-  for (let i = 0; i < 3; i++) graph.render(views, stats.frame(i));
+  for (let i = 0; i < 3; i++) graph.render(views, { stats, step: i });
   expect(await device.popErrorScope()).toBeNull();
 
   expect(graph.snapshot()).toEqual(untimed);
@@ -91,7 +91,7 @@ test("pass timing times every raster and compute pass that runs, in Graph Snapsh
   });
 
   device.pushErrorScope("validation");
-  for (let step = 0; step < 3; step++) graph.render(views, stats.frame(step));
+  for (let step = 0; step < 3; step++) graph.render(views, { stats, step });
   expect(await device.popErrorScope()).toBeNull();
 
   expect(graph.snapshot().hash).toBe(untimed.hash);
@@ -145,7 +145,7 @@ test("a frame with more passes than 4096 timestamps hold times the first ones an
   // frames at most are timed at once.
   await vi.waitFor(
     async () => {
-      graph.render(views, stats.frame(0));
+      graph.render(views, { stats, step: 0 });
       await device.queue.onSubmittedWorkDone();
       // Its timestamps are read back right after its work is done.
       await vi.waitFor(() => expect(kept.length).toBeGreaterThan(0), { timeout: 1_000 });
