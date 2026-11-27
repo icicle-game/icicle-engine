@@ -18,10 +18,11 @@ import { array, ComponentKind, defineComponent, jsonSchema } from "./component.t
 import { type Importer, ImporterKind } from "./importer.ts";
 import { definePlugin } from "./plugin.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
-import { loadScene, SceneError, saveScene, worldHash } from "./scene.ts";
+import { loadScene, saveScene, worldHash } from "./scene.ts";
 import { First } from "./schedule.ts";
 import { schema } from "./schema.ts";
 import { defineSystem, readMessages } from "./system.ts";
+import { SceneError } from "./value-codec.ts";
 
 const text: AssetKind<string> = {
   id: "game.text",

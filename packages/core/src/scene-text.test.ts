@@ -24,9 +24,9 @@ import {
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin, type HostFiles } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
-import { NO_ENTITY, SceneId } from "./scene.ts";
 import { Rng } from "./time.ts";
 import { parseToml } from "./toml.ts";
+import { NO_ENTITY, SceneId } from "./value-codec.ts";
 
 /** Notes are JSON; a Scene holds an anonymous one inline as that JSON. */
 const note: AssetKind<{ text: string }> = {

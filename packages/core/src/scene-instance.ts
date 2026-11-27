@@ -18,10 +18,11 @@ import {
   u32,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { isObject, loadScene, type Scene, sceneText } from "./scene.ts";
+import { loadScene, type Scene, sceneText } from "./scene.ts";
 import { First } from "./schedule.ts";
 import { defineSystem, logger, type PlacedSystem, readMessages, world } from "./system.ts";
 import { parseDocument } from "./toml.ts";
+import { isObject } from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
 
 const inlineAssets = new WeakMap<JsonObject, AssetHandle>();

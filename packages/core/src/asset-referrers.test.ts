@@ -13,8 +13,8 @@ import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-refe
 import { array, ComponentKind, defineComponent, f32 } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
 import { defineResource, ResourceKind } from "./resource.ts";
-import { SceneId } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
+import { SceneId } from "./value-codec.ts";
 
 const text: AssetKind<string> = {
   id: "game.text",
