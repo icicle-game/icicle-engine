@@ -1,5 +1,6 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { Nullable, Optional } from "@icicle-engine/core";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
 import type { ElectronApplication, Locator, Page } from "playwright";
@@ -58,7 +59,7 @@ afterAll(async () => {
 });
 
 interface View {
-  window: string | null;
+  window: Nullable<string>;
   override: boolean;
   view: number[];
   projection: number[];
@@ -68,7 +69,7 @@ interface Window {
   id: string;
   enabled: boolean;
   presented: boolean;
-  grid: { plane: string } | null;
+  grid: Nullable<{ plane: string }>;
 }
 const viewInfo = async () =>
   (await editCall("render.view_info")) as { views: View[]; windows: Window[] };
@@ -233,9 +234,9 @@ async function triangleIn(
     const pixel = land(view, [...point, 0]).map(Math.floor);
     const [x = -1, y = -1] = pixel;
     if (x < 0 || y < 0 || x >= w || y >= h) continue;
-    const hit = (await rpc("render.pick", { window, x: pixel[0], y: pixel[1] })) as {
+    const hit = (await rpc("render.pick", { window, x: pixel[0], y: pixel[1] })) as Nullable<{
       entity: number;
-    } | null;
+    }>;
     if (hit) return { pixel, entity: hit.entity };
   }
   throw new Error(`The Window ${window} does not show the triangle.`);
@@ -413,7 +414,7 @@ test("Run brings the Game view forward with the Play App's main Window; the view
   await expect.poll(async () => (await playView("viewport")).view).not.toEqual(unframed);
   const view = await playView("viewport");
   // Once the Play App has loaded the triangle's Assets.
-  let found: { pixel: number[]; entity: number } | undefined;
+  let found: Optional<{ pixel: number[]; entity: number }>;
   await expect
     .poll(async () => {
       found = await triangleIn(playCall, "viewport", view).catch(() => undefined);
@@ -548,7 +549,7 @@ test("while Play is paused, the viewport picks and outlines what it shows, and a
   await page.keyboard.press("f");
   await expect.poll(async () => (await playView()).view).not.toEqual(unframed);
   const view = await playView();
-  let found: { pixel: number[]; entity: number } | undefined;
+  let found: Optional<{ pixel: number[]; entity: number }>;
   await expect
     .poll(async () => {
       found = await triangleIn(playCall, "viewport", view).catch(() => undefined);

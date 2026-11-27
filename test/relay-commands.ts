@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Nullable, Optional } from "@icicle-engine/core";
 import { type IcicleOptions, icicle } from "@icicle-engine/vite";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -37,7 +38,7 @@ export const openRelayPage: BrowserCommand<
   open.set(root, { server, page });
   // The page mounts its Apps one after another, each compiled cold: seconds of CPU time apiece,
   // so it waits for them however long that takes, unless a mount fails.
-  let failed: Error | undefined;
+  let failed: Optional<Error>;
   page.on("pageerror", (e) => {
     failed ??= e;
   });
@@ -116,7 +117,7 @@ export const relayPageWrite: BrowserCommand<[path: string, text: string]> = asyn
  * encoding given (UTF-8 by default); `null` removes it.
  */
 export const relayWriteFile: BrowserCommand<
-  [root: RelayRoot, path: string, text: string | null, encoding?: "base64"]
+  [root: RelayRoot, path: string, text: Nullable<string>, encoding?: "base64"]
 > = (_, root, path, text, encoding) =>
   text === null
     ? rm(join(dirOf(root), path), { recursive: true, force: true })

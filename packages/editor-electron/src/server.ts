@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { projectManifestFile } from "@icicle-engine/core";
+import { type Optional, projectManifestFile } from "@icicle-engine/core";
 import { icicle } from "@icicle-engine/vite";
 import solid from "@solidjs/vite-plugin";
 import {
@@ -57,7 +57,7 @@ const solidOfEditor: Alias = {
 async function resolveSolid(
   this: Rollup.PluginContext,
   source: string,
-  importer: string | undefined,
+  importer: Optional<string>,
   options: Rollup.ResolveIdExtraOptions,
 ) {
   const next = { ...options, skipSelf: true };
@@ -69,7 +69,7 @@ export interface EditorPageOptions {
    * The directory of the user's own Editor files (`settings.toml`, `keymap.toml`, `layouts.toml`
    * and the dev server's own `recent.toml`): `editor/` in the user's config directory by default.
    */
-  readonly userDir?: string | undefined;
+  readonly userDir?: Optional<string>;
 }
 
 /**
@@ -139,7 +139,7 @@ export function editorPage({
 type EditorEndpoint = (dir: string, req: IncomingMessage, res: ServerResponse) => Promise<void>;
 
 /** The Editor page's endpoint a request is for, if any. */
-function endpoint(url: string | undefined): EditorEndpoint | undefined {
+function endpoint(url: Optional<string>): Optional<EditorEndpoint> {
   const path = url?.split("?")[0];
   if (path?.startsWith(userPath)) return userFile;
   if (path === recentUrl) return recent;
@@ -167,7 +167,7 @@ function json(res: ServerResponse, status: number, value: unknown): void {
 }
 
 /** The request's body, or undefined once it is over 1 MiB, which is answered 413. */
-async function body(req: IncomingMessage, res: ServerResponse): Promise<Buffer | undefined> {
+async function body(req: IncomingMessage, res: ServerResponse): Promise<Optional<Buffer>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {

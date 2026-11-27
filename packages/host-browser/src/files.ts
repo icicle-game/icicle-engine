@@ -6,6 +6,7 @@ import {
   definePlugin,
   type HostFiles,
   NotFoundError,
+  type Optional,
   type Plugin,
 } from "@icicle-engine/core";
 import { fetchFile } from "./fetch-asset-source.ts";
@@ -40,7 +41,7 @@ let nextAsk = 0;
 let listening = false;
 
 /** Asks the page, from the App Worker, to do one FileRequest. */
-function askPage(request: FileRequest): Promise<readonly string[] | undefined> {
+function askPage(request: FileRequest): Promise<Optional<readonly string[]>> {
   // A dedicated worker's global scope talks to the page like a MessagePort.
   const scope = globalThis as unknown as MessagePort;
   if (!listening) {

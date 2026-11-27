@@ -1,5 +1,6 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { Nullable, Optional } from "@icicle-engine/core";
 import { enUS } from "@icicle-engine/editor/messages";
 import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -49,7 +50,7 @@ afterAll(async () => {
 });
 
 interface View {
-  window: string | null;
+  window: Nullable<string>;
   override: boolean;
   view: number[];
   projection: number[];
@@ -80,7 +81,7 @@ async function dropAt(path: string, view: View, [x = 0, y = 0]: number[]): Promi
 const componentsOf = async (entity: string | number) =>
   (
     (await editCall("world.get_components", { entity })) as {
-      components: Record<string, Record<string, unknown> | undefined>;
+      components: Record<string, Optional<Record<string, unknown>>>;
     }
   ).components;
 const translation = async (entity: string | number) =>

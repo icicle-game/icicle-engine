@@ -1,4 +1,8 @@
-import { createInspectionClient, startScenePath } from "@icicle-engine/core/protocol-client";
+import {
+  createInspectionClient,
+  type Optional,
+  startScenePath,
+} from "@icicle-engine/core/protocol-client";
 import { connect, openProject } from "@icicle-engine/host-browser";
 
 /** What the page's Apps report: the Play App's after its Steps, the Edit App's log. */
@@ -32,7 +36,7 @@ try {
   });
   const run: ProjectRun = {
     worldHash,
-    x: (drifter as { translation: number[] } | undefined)?.translation[0] ?? Number.NaN,
+    x: (drifter as Optional<{ translation: number[] }>)?.translation[0] ?? Number.NaN,
     warnings: records.map((r) => r.msg),
   };
   Object.assign(globalThis, { projectRun: run });

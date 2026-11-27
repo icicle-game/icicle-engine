@@ -1,6 +1,7 @@
 import { cp, mkdir, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Optional } from "@icicle-engine/core";
 import { engineRoot } from "./engine-resolve.ts";
 
 const isDirectory = async (path: string): Promise<boolean> =>
@@ -19,7 +20,7 @@ const templateFile = (within: string): boolean =>
  * The directory of the Project Template `name` under `templates`, which `name` names directly:
  * undefined for any other, such as one that would lead out of the templates.
  */
-async function templateDir(templates: URL, name: string): Promise<string | undefined> {
+async function templateDir(templates: URL, name: string): Promise<Optional<string>> {
   if (name === "" || name === "." || name === ".." || /[\\/]/.test(name)) return undefined;
   const path = join(fileURLToPath(templates), name);
   return (await isDirectory(path)) ? path : undefined;

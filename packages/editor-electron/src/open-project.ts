@@ -1,6 +1,7 @@
-// What the Editor window opens: node builtins only, as the main process imports no engine module.
+// What the Editor window opens: node builtins only at runtime, as the main process imports no engine module.
 import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import type { Optional } from "@icicle-engine/core";
 import { editorPath } from "./editor-paths.ts";
 
 /**
@@ -10,9 +11,9 @@ import { editorPath } from "./editor-paths.ts";
  */
 export function projectArg(
   argv: readonly string[],
-  defaultApp: boolean | undefined,
+  defaultApp: Optional<boolean>,
   cwd: string,
-): string | undefined {
+): Optional<string> {
   const args = argv.slice(1).filter((arg) => !arg.startsWith("-"));
   const arg = args[defaultApp ? 1 : 0];
   if (arg === undefined) return undefined;
@@ -30,11 +31,7 @@ export type StartReason =
  * The Editor page on the dev server at `origin`: the Project's, or with `start`, the start screen
  * and why. `pageQuery` is added for tests, such as `record&locale=en-US`.
  */
-export function editorUrl(
-  origin: string,
-  start: StartReason | undefined,
-  pageQuery: string,
-): string {
+export function editorUrl(origin: string, start: Optional<StartReason>, pageQuery: string): string {
   const query = [
     ...(start ? ["start"] : []),
     ...Object.entries(start ?? {}).map(([key, value]) => `${key}=${encodeURIComponent(value)}`),

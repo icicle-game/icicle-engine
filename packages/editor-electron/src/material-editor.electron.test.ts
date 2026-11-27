@@ -1,6 +1,6 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { parseToml } from "@icicle-engine/core";
+import { type Nullable, parseToml } from "@icicle-engine/core";
 import { decode } from "fast-png";
 import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -88,7 +88,7 @@ const fileColor = async () =>
     .params.baseColorFactor;
 
 /** Opens the Material in the asset panel and its base color's picker; resolves to the preview shown. */
-async function openPicker(): Promise<string | null> {
+async function openPicker(): Promise<Nullable<string>> {
   await ui.assetRow("m.imaterial").click();
   await preview().waitFor();
   await page.getByRole("button", { name: "baseColorFactor color" }).click();

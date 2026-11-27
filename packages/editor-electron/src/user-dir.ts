@@ -1,11 +1,12 @@
 import { posix, win32 } from "node:path";
+import type { Optional } from "@icicle-engine/core";
 
 /**
  * The user's icicle config directory, for files that follow the user rather than a Project:
  * `ICICLE_CONFIG_DIR` when set, else where the platform keeps an application's settings.
  */
 export function userConfigDir(
-  env: Readonly<Record<string, string | undefined>>,
+  env: Readonly<Record<string, Optional<string>>>,
   platform: NodeJS.Platform,
   home: string,
 ): string {

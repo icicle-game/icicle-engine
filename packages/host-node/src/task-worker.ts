@@ -1,5 +1,5 @@
 import { MessagePort, workerData } from "node:worker_threads";
-import { serveTaskWorker } from "@icicle-engine/core";
+import { type Optional, serveTaskWorker } from "@icicle-engine/core";
 
 // The entry module of every Task Pool Worker the Node Host starts; it talks to the App Thread over
 // the port it is started with.
@@ -15,7 +15,7 @@ const died = serveTaskWorker(
   performance,
 );
 
-let uncaught: string | undefined;
+let uncaught: Optional<string>;
 // Node ends a worker thread on an error nothing catches; the App Thread logs it.
 process.on("uncaughtExceptionMonitor", (e, origin) => {
   const at = e instanceof Error && /file:\/\/\S+?:\d+:\d+/.exec(e.stack ?? "")?.[0];

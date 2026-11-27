@@ -7,6 +7,7 @@ import {
   type InspectionClient,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   serveInspection,
   Transform,
 } from "@icicle-engine/core";
@@ -108,12 +109,7 @@ const turned: [number, number, number, number] = [sx * cy, cx * sy, sx * sy, cx 
 export async function modeScene(gpu: GPU): Promise<ModeScene> {
   return open(gpu, 96, 64, ({ world, assets }) => {
     type Vec3 = [number, number, number];
-    const cube = (
-      material: string | undefined,
-      translation: Vec3,
-      scale: Vec3,
-      rotation = turned,
-    ) =>
+    const cube = (material: Optional<string>, translation: Vec3, scale: Vec3, rotation = turned) =>
       world.spawn(
         [
           MeshRenderer,
