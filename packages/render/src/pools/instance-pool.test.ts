@@ -48,4 +48,80 @@ test("clustersByMaterial sums the Clusters of every record per Material, freed o
 
   pool.free(200);
   expect(pool.clustersByMaterial()).toEqual(new Map([[0, 3]]));
+
+  // Overwriting a slot's material or clusterCount updates totals incrementally.
+  pool.write(0, record(5, 4));
+  expect(pool.clustersByMaterial()).toEqual(new Map([[4, 5]]));
+  pool.write(0, record(0, 4));
+  expect(pool.clustersByMaterial()).toEqual(new Map());
+});
+
+test("writeWorld updates only the world matrix across an Entity's slots while keeping other fields", () => {
+  const pool = new InstancePool();
+  const first = pool.allocate(100, 2);
+  pool.write(first, {
+    world: [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3],
+    bounds: [0, 0, 0, 5],
+    firstCluster: 10,
+    clusterCount: 4,
+    material: 7,
+    flags: 1,
+    deformVertexBase: 11,
+    staticVertexBase: 12,
+    instanceData: 13,
+  });
+  pool.write(first + 1, {
+    world: [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3],
+    bounds: [0, 0, 0, 5],
+    firstCluster: 14,
+    clusterCount: 6,
+    material: 8,
+    flags: 1,
+    deformVertexBase: 11,
+    staticVertexBase: 12,
+    instanceData: 13,
+  });
+  const next = new Float32Array([0, 0, 0, 0, 1, 0, 0, 9, 0, 1, 0, 8, 0, 0, 1, 7]);
+  pool.writeWorld(first, 2, next, 4);
+  // Material cluster counts and slot ownership remain intact.
+  expect(pool.clustersByMaterial()).toEqual(
+    new Map([
+      [7, 4],
+      [8, 6],
+    ]),
+  );
+  expect(pool.slotsOf(100)).toEqual({ first, count: 2 });
+});
+
+test("clustersVersion increments only when a Material's Cluster total changes", () => {
+  const pool = new InstancePool();
+  const record = (clusterCount: number, material: number) => ({
+    world: Array(12).fill(0),
+    bounds: [0, 0, 0, 1],
+    firstCluster: 0,
+    clusterCount,
+    material,
+    flags: 0,
+    deformVertexBase: 0,
+    staticVertexBase: 0,
+    instanceData: 0,
+  });
+  const v0 = pool.clustersVersion;
+  const slot = pool.allocate(1, 1);
+  pool.write(slot, record(3, 0));
+  const v1 = pool.clustersVersion;
+  expect(v1).toBeGreaterThan(v0);
+
+  // Moving the instance or rewriting the same material/clusterCount does not bump clustersVersion.
+  pool.writeWorld(slot, 1, [1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3]);
+  pool.write(slot, record(3, 0));
+  expect(pool.clustersVersion).toBe(v1);
+
+  // Changing material, clusterCount, or freeing bumps clustersVersion.
+  pool.write(slot, record(3, 1));
+  const v2 = pool.clustersVersion;
+  expect(v2).toBeGreaterThan(v1);
+
+  pool.free(1);
+  expect(pool.clustersVersion).toBeGreaterThan(v2);
 });

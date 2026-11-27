@@ -394,7 +394,12 @@ export function bindParams(
         };
       }
     } else if (p.type === "log") logParams.push(name);
-    else if (p.type === "hierarchy") values[name] = { children: w.children };
+    else if (p.type === "hierarchy")
+      values[name] = {
+        children: w.children,
+        hasChildren: w.hasChildren,
+        forEachChild: w.forEachChild,
+      };
     else if (p.type === "assetData") values[name] = assetDataOf(w, p.kind);
     else if (p.resource.object) objects.push([name, p.resource]);
     else values[name] = resourceCursor(w, p.resource, p.write);

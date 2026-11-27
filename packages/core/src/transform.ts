@@ -10,9 +10,19 @@ import {
 } from "./component.ts";
 import { ChildOf, type Hierarchy } from "./hierarchy.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
-import { opt, parallelQuery, query, read, write } from "./query.ts";
+import {
+  opt,
+  parallelQuery,
+  type Query,
+  type QueryData,
+  query,
+  read,
+  type Term,
+  write,
+} from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
 import { defineSystem, defineSystemSet, hierarchy } from "./system.ts";
+import type { ChunkData, Column } from "./world.ts";
 
 export interface GlobalTransform {
   matrix: Tuple<number, 12>;
@@ -225,6 +235,121 @@ export const POSE = "icicle.pose";
 const TransformSet = defineSystemSet("icicle.transform");
 const PoseSet = defineSystemSet(POSE);
 
+/** Writes a Transform's row-major 3x4 local matrix into `out` at `at`; exact same operations as `local`. */
+function writeLocal(
+  tx: number,
+  ty: number,
+  tz: number,
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+  sx: number,
+  sy: number,
+  sz: number,
+  out: Float32Array | Float64Array,
+  at: number,
+): void {
+  out[at] = (1 - 2 * (y * y + z * z)) * sx;
+  out[at + 1] = 2 * (x * y - w * z) * sy;
+  out[at + 2] = 2 * (x * z + w * y) * sz;
+  out[at + 3] = tx;
+  out[at + 4] = 2 * (x * y + w * z) * sx;
+  out[at + 5] = (1 - 2 * (x * x + z * z)) * sy;
+  out[at + 6] = 2 * (y * z - w * x) * sz;
+  out[at + 7] = ty;
+  out[at + 8] = 2 * (x * z - w * y) * sx;
+  out[at + 9] = 2 * (y * z + w * x) * sy;
+  out[at + 10] = (1 - 2 * (x * x + y * y)) * sz;
+  out[at + 11] = tz;
+}
+
+/** Composes row-major 3x4 `a[aAt..]` with `b[0..12]` directly into `out[outAt..]`. */
+function composeInto(
+  a: ArrayLike<number>,
+  aAt: number,
+  b: ArrayLike<number>,
+  out: Float32Array,
+  outAt: number,
+): void {
+  const b0 = b[0] as number;
+  const b1 = b[1] as number;
+  const b2 = b[2] as number;
+  const b3 = b[3] as number;
+  const b4 = b[4] as number;
+  const b5 = b[5] as number;
+  const b6 = b[6] as number;
+  const b7 = b[7] as number;
+  const b8 = b[8] as number;
+  const b9 = b[9] as number;
+  const b10 = b[10] as number;
+  const b11 = b[11] as number;
+  for (let r = 0; r < 12; r += 4) {
+    const a0 = a[aAt + r] as number;
+    const a1 = a[aAt + r + 1] as number;
+    const a2 = a[aAt + r + 2] as number;
+    const a3 = a[aAt + r + 3] as number;
+    out[outAt + r] = a0 * b0 + a1 * b4 + a2 * b8;
+    out[outAt + r + 1] = a0 * b1 + a1 * b5 + a2 * b9;
+    out[outAt + r + 2] = a0 * b2 + a1 * b6 + a2 * b10;
+    out[outAt + r + 3] = a0 * b3 + a1 * b7 + a2 * b11 + a3;
+  }
+}
+
+// Reused across Steps to avoid per-node allocations when propagating hierarchies.
+const ONE_BITS = 0x3f800000; // f32 bits of 1.0, XOR-masked by rotation.w and scale defaults.
+const decodeBuf = new ArrayBuffer(16);
+const decodeU32 = new Uint32Array(decodeBuf);
+const decodeF32 = new Float32Array(decodeBuf);
+const scratchLocal = new Float64Array(12);
+const rowLoc: { chunk: Optional<ChunkData>; row: number } = { chunk: undefined, row: 0 };
+const stackEntities: Entity[] = [];
+const stackDirty: boolean[] = [];
+const stackParents: number[] = [];
+let parentMatrices = new Float32Array(12 * 64);
+
+function ensureParentSlots(slots: number): void {
+  if (parentMatrices.length >= slots * 12) return;
+  const grown = new Float32Array(Math.max(slots * 2, 64) * 12);
+  grown.set(parentMatrices);
+  parentMatrices = grown;
+}
+
+/** Reads row `row` of `tc` and writes its local matrix into `out[outAt..]`. */
+function writeRowLocal(
+  tc: Column,
+  row: number,
+  out: Float32Array | Float64Array,
+  outAt: number,
+): void {
+  const tf = tc.f32;
+  const tu = tc.u32;
+  const tb = row * tc.stride;
+  const tAt = tc.at.translation as number;
+  const rAt = tc.at.rotation as number;
+  const sAt = tc.at.scale as number;
+  decodeU32[0] = (tu[tb + rAt + 3] as number) ^ ONE_BITS;
+  decodeU32[1] = (tu[tb + sAt] as number) ^ ONE_BITS;
+  decodeU32[2] = (tu[tb + sAt + 1] as number) ^ ONE_BITS;
+  decodeU32[3] = (tu[tb + sAt + 2] as number) ^ ONE_BITS;
+  writeLocal(
+    tf[tb + tAt] as number,
+    tf[tb + tAt + 1] as number,
+    tf[tb + tAt + 2] as number,
+    tf[tb + rAt] as number,
+    tf[tb + rAt + 1] as number,
+    tf[tb + rAt + 2] as number,
+    decodeF32[0] as number,
+    decodeF32[1] as number,
+    decodeF32[2] as number,
+    decodeF32[3] as number,
+    out,
+    outAt,
+  );
+}
+
+const rawQuery = <T extends readonly Term[]>(q: Query<T>): QueryData<T> => q as QueryData<T>;
+
 const propagate = defineSystem({
   id: "icicle.transform.propagate",
   on: PostUpdate,
@@ -235,50 +360,158 @@ const propagate = defineSystem({
       with: [Transform, GlobalTransform],
       slicePartitions: 8,
     }),
-    // Only `get` reaches this write Query, so only the Chunks of placed Entities count as changed.
+    // Only `locateRow`/`has` reaches this write Query, so only placed Entities' Chunks count as changed.
     transforms: query([read(Transform), write(GlobalTransform)]),
     nodes: query([read(GlobalTransform)], { with: [Transform] }),
-    moved: query([], { changed: [Transform] }),
+    movedRoots: query([], { without: [ChildOf], changed: [Transform] }),
+    movedChildren: query([], { with: [ChildOf], changed: [Transform] }),
     reparented: query([], { changed: [ChildOf] }),
     // An Entity that lost its Transform keeps its GlobalTransform, freshly copied on the move.
     orphaning: query([], { without: [Transform], changed: [GlobalTransform] }),
     hierarchy: hierarchy(),
   },
-  run({ candidates, transforms, nodes, moved, reparented, orphaning, hierarchy }) {
-    if ([moved, reparented, orphaning].every((q) => q.chunks()[Symbol.iterator]().next().done))
-      return;
+  run({
+    candidates,
+    transforms,
+    nodes,
+    movedRoots,
+    movedChildren,
+    reparented,
+    orphaning,
+    hierarchy,
+  }) {
+    const anyChildDirty = movedChildren.any() || reparented.any() || orphaning.any();
+    if (!anyChildDirty && !movedRoots.any()) return;
+
+    const transformsData = rawQuery(transforms);
+    const nodesData = rawQuery(nodes);
+    let top = 0;
+    let parentCount = 0;
+
+    const pushChild = (child: Entity, parentSlot: number, dirty: boolean): void => {
+      stackEntities[top] = child;
+      stackParents[top] = parentSlot;
+      stackDirty[top] = dirty;
+      top++;
+    };
+
+    const pushChildrenOf = (
+      entity: Entity,
+      src: ArrayLike<number>,
+      srcAt: number,
+      dirty: boolean,
+    ): void => {
+      const slot = parentCount++;
+      ensureParentSlots(parentCount);
+      const dst = slot * 12;
+      for (let k = 0; k < 12; k++) parentMatrices[dst + k] = src[srcAt + k] as number;
+      hierarchy.forEachChild(entity, (child) => pushChild(child, slot, dirty));
+    };
 
     // Each Slice owns the disjoint subtrees rooted in its Chunk. Rows written outside it can share
     // a GlobalTransform column, but all Slices stamp that column with the same tick.
-    const stack: { entity: Entity; parent?: readonly number[]; dirty: boolean }[] = [];
-    candidates.forEach((childOf, root) => {
-      const parent = childOf?.parent;
-      if (parent !== undefined && nodes.get(parent)) return;
-      stack.push({ entity: root, dirty: parent !== undefined && !!orphaning.get(parent) });
-      while (stack.length > 0) {
-        const next = stack.pop() as (typeof stack)[number];
-        const dirty =
-          next.dirty ||
-          moved.get(next.entity) !== undefined ||
-          reparented.get(next.entity) !== undefined;
-        const children = hierarchy.children(next.entity);
-        let matrix: readonly number[];
-        if (dirty) {
-          const row = transforms.get(next.entity);
-          if (!row) continue;
-          const [t, g] = row;
-          g.matrix = globalMatrix(t, next.parent);
-          // Compose children with stored f32 values, just as when only the children are dirty.
-          matrix = g.matrix;
+    rawQuery(candidates).forEachSlice((chunk, from, to) => {
+      if (to <= from) return;
+      const entities = chunk.entities;
+      const childCol = chunk.column(ChildOf);
+
+      if (!childCol) {
+        const rootDirty = movedRoots.has(entities[from] as Entity);
+        if (!rootDirty && !anyChildDirty) return;
+
+        const gc = chunk.column(GlobalTransform) as Column;
+        const gf = gc.f32;
+        const gStride = gc.stride;
+        const gAt = gc.at.matrix as number;
+
+        if (rootDirty) {
+          // Stamp this Chunk's GlobalTransform column once, then write every row directly in f32.
+          transforms.has(entities[from] as Entity);
+          const tc = chunk.column(Transform) as Column;
+          const tf = tc.f32;
+          const tu = tc.u32;
+          const tStride = tc.stride;
+          const tAt = tc.at.translation as number;
+          const rAt = tc.at.rotation as number;
+          const sAt = tc.at.scale as number;
+          for (let i = from; i < to; i++) {
+            const tb = i * tStride;
+            const gb = i * gStride + gAt;
+            decodeU32[0] = (tu[tb + rAt + 3] as number) ^ ONE_BITS;
+            decodeU32[1] = (tu[tb + sAt] as number) ^ ONE_BITS;
+            decodeU32[2] = (tu[tb + sAt + 1] as number) ^ ONE_BITS;
+            decodeU32[3] = (tu[tb + sAt + 2] as number) ^ ONE_BITS;
+            writeLocal(
+              tf[tb + tAt] as number,
+              tf[tb + tAt + 1] as number,
+              tf[tb + tAt + 2] as number,
+              tf[tb + rAt] as number,
+              tf[tb + rAt + 1] as number,
+              tf[tb + rAt + 2] as number,
+              decodeF32[0] as number,
+              decodeF32[1] as number,
+              decodeF32[2] as number,
+              decodeF32[3] as number,
+              gf,
+              gb,
+            );
+            const entity = entities[i] as Entity;
+            if (hierarchy.hasChildren(entity)) pushChildrenOf(entity, gf, gb, true);
+          }
         } else {
-          if (children.length === 0) continue;
-          const row = nodes.get(next.entity);
-          if (!row) continue;
-          matrix = row[0].matrix;
+          for (let i = from; i < to; i++) {
+            const entity = entities[i] as Entity;
+            if (!hierarchy.hasChildren(entity)) continue;
+            pushChildrenOf(entity, gf, i * gStride + gAt, false);
+          }
         }
-        for (const entity of children) stack.push({ entity, parent: matrix, dirty });
+      } else {
+        if (!anyChildDirty) return;
+        const parentAt = childCol.at.parent as number;
+        const cStride = childCol.stride;
+        for (let i = from; i < to; i++) {
+          const parent = ChildOf.fields.parent.read(childCol, i * cStride + parentAt);
+          if (nodes.has(parent)) continue;
+          pushChild(entities[i] as Entity, -1, orphaning.has(parent));
+        }
       }
     });
+
+    while (top > 0) {
+      top--;
+      const entity = stackEntities[top] as Entity;
+      const parentSlot = stackParents[top] as number;
+      const dirty =
+        (stackDirty[top] as boolean) || movedChildren.has(entity) || reparented.has(entity);
+      const hasKids = hierarchy.hasChildren(entity);
+      if (dirty) {
+        if (!transformsData.locateRow(entity, rowLoc)) continue;
+        const chunk = rowLoc.chunk as ChunkData;
+        const row = rowLoc.row;
+        const tc = chunk.column(Transform) as Column;
+        const gc = chunk.column(GlobalTransform) as Column;
+        const gf = gc.f32;
+        const gb = row * gc.stride + (gc.at.matrix as number);
+        if (parentSlot >= 0) {
+          writeRowLocal(tc, row, scratchLocal, 0);
+          composeInto(parentMatrices, parentSlot * 12, scratchLocal, gf, gb);
+        } else {
+          writeRowLocal(tc, row, gf, gb);
+        }
+        // Compose children with stored f32 values, just as when only the children are dirty.
+        if (hasKids) pushChildrenOf(entity, gf, gb, true);
+      } else if (hasKids) {
+        if (!nodesData.locateRow(entity, rowLoc)) continue;
+        const chunk = rowLoc.chunk as ChunkData;
+        const gc = chunk.column(GlobalTransform) as Column;
+        pushChildrenOf(entity, gc.f32, rowLoc.row * gc.stride + (gc.at.matrix as number), false);
+      }
+    }
+    rowLoc.chunk = undefined;
+    stackEntities.length = 0;
+    stackDirty.length = 0;
+    stackParents.length = 0;
+    if (parentMatrices.length > 12 * 1024) parentMatrices = new Float32Array(12 * 64);
   },
 });
 

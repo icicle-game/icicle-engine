@@ -132,7 +132,7 @@
       "linter": { "rules": { "style": { "noDefaultExport": "off" } } }
     },
     {
-      "includes": ["templates/**"],
+      "includes": ["templates/**", "benchmarks/**"],
       "linter": { "rules": { "correctness": { "noUndeclaredDependencies": "off" } } }
     },
     {

@@ -104,6 +104,27 @@ function isType(type: unknown, value: unknown): boolean {
   return typeof value === type;
 }
 
+const schemaCache = new WeakMap<ShadingModel, JsonObject>();
+const patternCache = new Map<string, RegExp>();
+
+function cachedSchema(model: ShadingModel): JsonObject {
+  let cached = schemaCache.get(model);
+  if (!cached) {
+    cached = materialJsonSchema(model);
+    schemaCache.set(model, cached);
+  }
+  return cached;
+}
+
+function cachedPattern(pattern: string): RegExp {
+  let re = patternCache.get(pattern);
+  if (!re) {
+    re = new RegExp(pattern);
+    patternCache.set(pattern, re);
+  }
+  return re;
+}
+
 // Covers the JSON Schema keywords that Material JSON Schemas use.
 function validate(value: unknown, schema: JsonRecord, path: string, issues: MaterialIssue[]): void {
   const fail = (message: string): void => {
@@ -127,7 +148,7 @@ function validate(value: unknown, schema: JsonRecord, path: string, issues: Mate
     }
   }
   if (typeof value === "string" && typeof schema.pattern === "string") {
-    if (!new RegExp(schema.pattern).test(value)) fail(`must match ${schema.pattern}`);
+    if (!cachedPattern(schema.pattern).test(value)) fail(`must match ${schema.pattern}`);
   }
   if (Array.isArray(value)) {
     if (value.length !== schema.minItems) {
@@ -177,7 +198,7 @@ export function readMaterial(json: unknown, models: Iterable<ShadingModel>): Mat
   // Older Material JSON is checked as the current version its migrations made of it.
   const current: Record<string, unknown> = { ...json, shadingModel: `${id}@${model.version}` };
   if (params !== undefined) current.params = params;
-  const schema = materialJsonSchema(model);
+  const schema = cachedSchema(model);
   const issues: MaterialIssue[] = [];
   validate(current, schema, "", issues);
   if (issues.length > 0) throw new MaterialError(issues);
@@ -185,12 +206,11 @@ export function readMaterial(json: unknown, models: Iterable<ShadingModel>): Mat
   const filled = (part: string): JsonRecord => {
     const given = isRecord(current[part]) ? current[part] : {};
     const { properties } = (schema.properties as Record<string, JsonRecord>)[part] ?? {};
-    return Object.fromEntries(
-      Object.entries(properties as Record<string, JsonRecord>).map(([key, property]) => [
-        key,
-        key in given ? given[key] : property.default,
-      ]),
-    );
+    const out: Record<string, unknown> = {};
+    for (const [key, property] of Object.entries(properties as Record<string, JsonRecord>)) {
+      out[key] = key in given ? given[key] : property.default;
+    }
+    return out;
   };
   return {
     shadingModel: model.id,
@@ -207,7 +227,7 @@ export function readMaterial(json: unknown, models: Iterable<ShadingModel>): Mat
 export function writeMaterial(material: Material, models: Iterable<ShadingModel>): JsonObject {
   const model = Array.from(models).find((m) => m.id === material.shadingModel);
   if (!model) throw new Error(`No Shading Model "${material.shadingModel}" is registered.`);
-  const { properties } = materialJsonSchema(model) as { properties: Record<string, JsonObject> };
+  const { properties } = cachedSchema(model) as { properties: Record<string, JsonObject> };
   const json: Record<string, JsonValue> = { shadingModel: `${model.id}@${model.version}` };
   for (const part of ["params", "renderState", "switches"] as const) {
     const { properties: defaults } = properties[part] as { properties: Record<string, JsonObject> };

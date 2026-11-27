@@ -58,12 +58,14 @@ interface StreamRef {
 }
 
 const pad4 = (n: number): number => Math.ceil(n / 4) * 4;
+const utf8Encode = new TextEncoder();
+const utf8Decode = new TextDecoder();
 
 // Layout: u32 header length, the header as JSON with each typed array replaced by a stream
 // reference, zero padding to 4 bytes, then every stream in header order, each padded to 4 bytes.
 export function encodeBakedMesh(mesh: BakedMesh): Uint8Array {
   const streams: ArrayBufferView[] = [];
-  const header = new TextEncoder().encode(
+  const header = utf8Encode.encode(
     JSON.stringify(mesh, (_, value: unknown) => {
       if (!ArrayBuffer.isView(value)) return value;
       streams.push(value);
@@ -87,7 +89,7 @@ export function decodeBakedMesh(bytes: Uint8Array): BakedMesh {
   const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
   let at = pad4(4 + length);
   // JSON.parse revives leaves before their parents, so streams come back in header order.
-  return JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length)), (_, value) => {
+  return JSON.parse(utf8Decode.decode(bytes.subarray(4, 4 + length)), (_, value) => {
     if (typeof value !== "object" || value === null || !("$stream" in value)) return value;
     const { $stream, length } = value as StreamRef;
     const ctor = arrays[$stream];

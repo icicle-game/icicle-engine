@@ -8,3 +8,4 @@ dist/
 .icicle/
 test/golden/*.actual.png
 test/golden/*.diff.png
+benchmarks/output/

@@ -93,6 +93,12 @@ interface Range {
   at: number;
   count: number;
 }
+interface PendingWrite {
+  readonly offsetWords: number;
+  readonly words: number;
+  readonly data?: ArrayBufferView;
+  readonly fill?: number;
+}
 
 /** In buffer order; the header holds each stream's base word in this order. */
 const streams: readonly { readonly counter: Counter; readonly words: number }[] = [
@@ -255,6 +261,9 @@ export class GeometryPool {
   #bases: number[] = [];
   #buffer!: GPUBuffer;
   #budget: Optional<number>;
+  #batchDepth = 0;
+  readonly #pending: PendingWrite[][] = streams.map(() => []);
+  #scratchU32 = new Uint32Array(0);
 
   /**
    * `budget` is the pool's Residency Budget in bytes: it never grows past it, and a Mesh that would
@@ -302,11 +311,51 @@ export class GeometryPool {
   /** Takes an exclusive region of `vertexCount` vertices in the streams a Deformer rewrites. */
   addRegion(vertexCount: number): GeometryRegion {
     const need = { ...zero(), vertices: vertexCount };
-    const at = this.#take(need);
+    const { at } = this.#take(need);
     const region: GeometryRegion = { vertexBase: at.vertices };
     this.#ranges.set(region, { at, need });
     this.#regions.set(region, vertexCount);
     return region;
+  }
+
+  /**
+   * Ensures room for `extra` additional elements on top of what is currently used, growing once up
+   * front instead of doubling per Mesh. Does nothing if the target would exceed device limits or
+   * the Residency Budget so individual `add` calls still enforce per-Mesh limits.
+   */
+  reserve(extra: Partial<Record<Counter, number>>): void {
+    const capacity = { ...this.#capacity };
+    let grow = false;
+    for (const c of counters) {
+      const top = this.#used[c] + (extra[c] ?? 0);
+      if (top > capacity[c]) {
+        capacity[c] = Math.max(2 * capacity[c], top);
+        grow = true;
+      }
+    }
+    if (!grow) return;
+    if (this.#budget !== undefined && 4 * wordsFor(capacity) > this.#budget) {
+      for (const c of counters) {
+        capacity[c] = Math.max(this.#capacity[c], this.#used[c] + (extra[c] ?? 0));
+      }
+    }
+    const bytes = 4 * wordsFor(capacity);
+    if (bytes > this.#session.device.limits.maxStorageBufferBindingSize) return;
+    if (this.#budget !== undefined && bytes > this.#budget) return;
+    this.#grow(capacity);
+  }
+
+  /**
+   * Runs `fn` while buffering stream writes so contiguous Meshes upload in one `writeBuffer` per
+   * stream when the outermost batch ends.
+   */
+  batch<T>(fn: () => T): T {
+    this.#batchDepth++;
+    try {
+      return fn();
+    } finally {
+      if (--this.#batchDepth === 0) this.#flush();
+    }
   }
 
   /** Writes a Mesh's streams into the first free ranges that fit them, growing the pool if none do. */
@@ -329,7 +378,7 @@ export class GeometryPool {
       triangleWords: Math.ceil(mesh.clusterTriangles.length / 4),
       deformWords: mesh.deform?.length ?? 0,
     };
-    const at = this.#take(need);
+    const { at, reusedStaticVertices } = this.#take(need);
 
     const clusters = mesh.clusters.slice();
     for (let i = 0; i < clusters.length; i += 4) {
@@ -337,25 +386,34 @@ export class GeometryPool {
       clusters[i + 1] = (clusters[i + 1] as number) + 4 * at.triangleWords;
     }
     // writeBuffer takes whole words.
-    const triangles = new Uint8Array(4 * need.triangleWords);
-    triangles.set(mesh.clusterTriangles);
-    const data = [
-      mesh.positions,
-      mesh.normals,
-      mesh.outlineNormals ?? new Uint32Array(vertexCount).fill(noOutlineNormal),
-      mesh.attributes,
-      clusters,
-      mesh.clusterBounds,
-      mesh.clusterVertices,
-      triangles,
-      mesh.deform,
-      mesh.uv1 ?? new Float32Array(2 * vertexCount),
-    ];
-    data.forEach((stream, i) => {
-      const { counter, words } = streams[i] as (typeof streams)[number];
-      const offset = 4 * ((this.#bases[i] as number) + words * at[counter]);
-      if (stream) this.#session.device.queue.writeBuffer(this.#buffer, offset, stream);
-    });
+    let triangles: Uint8Array;
+    if (mesh.clusterTriangles.byteLength === 4 * need.triangleWords) {
+      triangles = mesh.clusterTriangles;
+    } else {
+      triangles = new Uint8Array(4 * need.triangleWords);
+      triangles.set(mesh.clusterTriangles);
+    }
+    this.#writeStream(0, 3 * at.vertices, 3 * vertexCount, mesh.positions);
+    this.#writeStream(1, 7 * at.vertices, 7 * vertexCount, mesh.normals);
+    if (mesh.outlineNormals) {
+      this.#writeStream(2, at.vertices, vertexCount, mesh.outlineNormals);
+    } else {
+      this.#fillStream(2, at.vertices, vertexCount, noOutlineNormal);
+    }
+    this.#writeStream(3, 3 * at.staticVertices, 3 * vertexCount, mesh.attributes);
+    this.#writeStream(4, 4 * at.clusters, clusters.length, clusters);
+    this.#writeStream(5, 8 * at.clusters, mesh.clusterBounds.length, mesh.clusterBounds);
+    this.#writeStream(6, at.slots, mesh.clusterVertices.length, mesh.clusterVertices);
+    this.#writeStream(7, at.triangleWords, need.triangleWords, triangles);
+    if (mesh.deform && need.deformWords > 0) {
+      this.#writeStream(8, at.deformWords, need.deformWords, mesh.deform);
+    }
+    if (mesh.uv1) {
+      this.#writeStream(9, 2 * at.staticVertices, 2 * vertexCount, mesh.uv1);
+    } else if (reusedStaticVertices) {
+      // Fresh WebGPU tail bytes are already zero; only a reused freed range may hold old UV1 data.
+      this.#fillStream(9, 2 * at.staticVertices, 2 * vertexCount, 0);
+    }
     const b = Array.from(mesh.bounds);
     const min = b.slice(0, 3);
     const max = b.slice(3, 6);
@@ -378,10 +436,87 @@ export class GeometryPool {
     return resident;
   }
 
+  #writeStream(stream: number, offsetWords: number, words: number, data: ArrayBufferView): void {
+    if (words === 0) return;
+    if (this.#batchDepth > 0) {
+      (this.#pending[stream] as PendingWrite[]).push({ offsetWords, words, data });
+      return;
+    }
+    const byteOffset = 4 * ((this.#bases[stream] as number) + offsetWords);
+    this.#session.device.queue.writeBuffer(this.#buffer, byteOffset, data);
+  }
+
+  #fillStream(stream: number, offsetWords: number, words: number, value: number): void {
+    if (words === 0) return;
+    if (this.#batchDepth > 0) {
+      (this.#pending[stream] as PendingWrite[]).push({ offsetWords, words, fill: value });
+      return;
+    }
+    if (this.#scratchU32.length < words) this.#scratchU32 = new Uint32Array(words);
+    const slice = this.#scratchU32.subarray(0, words);
+    slice.fill(value);
+    const byteOffset = 4 * ((this.#bases[stream] as number) + offsetWords);
+    this.#session.device.queue.writeBuffer(this.#buffer, byteOffset, slice);
+  }
+
+  #flush(): void {
+    const queue = this.#session.device.queue;
+    let staging = new Uint32Array(0);
+    let stagingBytes = new Uint8Array(staging.buffer);
+    for (let s = 0; s < this.#pending.length; s++) {
+      const list = this.#pending[s] as PendingWrite[];
+      if (list.length === 0) continue;
+      let sorted = true;
+      for (let i = 1; i < list.length; i++) {
+        if ((list[i] as PendingWrite).offsetWords < (list[i - 1] as PendingWrite).offsetWords) {
+          sorted = false;
+          break;
+        }
+      }
+      if (!sorted) list.sort((a, b) => a.offsetWords - b.offsetWords);
+      const base = this.#bases[s] as number;
+      for (let i = 0; i < list.length; ) {
+        const first = list[i] as PendingWrite;
+        const runStart = first.offsetWords;
+        let runEnd = runStart + first.words;
+        let j = i + 1;
+        while (j < list.length && (list[j] as PendingWrite).offsetWords === runEnd) {
+          runEnd += (list[j] as PendingWrite).words;
+          j++;
+        }
+        if (j === i + 1 && first.data) {
+          queue.writeBuffer(this.#buffer, 4 * (base + runStart), first.data);
+        } else {
+          const totalWords = runEnd - runStart;
+          if (staging.length < totalWords) {
+            staging = new Uint32Array(totalWords);
+            stagingBytes = new Uint8Array(staging.buffer);
+          }
+          for (let k = i; k < j; k++) {
+            const w = list[k] as PendingWrite;
+            const rel = w.offsetWords - runStart;
+            if (w.data) {
+              stagingBytes.set(
+                new Uint8Array(w.data.buffer, w.data.byteOffset, w.data.byteLength),
+                4 * rel,
+              );
+            } else if (w.fill !== undefined) {
+              staging.fill(w.fill, rel, rel + w.words);
+            }
+          }
+          queue.writeBuffer(this.#buffer, 4 * (base + runStart), staging.subarray(0, totalWords));
+        }
+        i = j;
+      }
+      list.length = 0;
+    }
+  }
+
   /** Frees a Mesh's or exclusive region's ranges for later ones; it must no longer be drawn. */
   release(mesh: GeometryMesh | GeometryRegion): void {
     const ranges = this.#ranges.get(mesh);
     if (!ranges) return;
+    if (this.#batchDepth > 0) this.#flush();
     this.#ranges.delete(mesh);
     this.#regions.delete(mesh);
     for (const c of counters) {
@@ -401,7 +536,10 @@ export class GeometryPool {
   }
 
   /** Takes each counter's first free range that fits `need`, or the end of what is used, growing the pool if needed. */
-  #take(need: Record<Counter, number>): Record<Counter, number> {
+  #take(need: Record<Counter, number>): {
+    readonly at: Record<Counter, number>;
+    readonly reusedStaticVertices: boolean;
+  } {
     // Each stream takes its first free range that fits, or the end of what is used.
     const fit = {} as Record<Counter, number>;
     const top = { ...this.#used };
@@ -436,7 +574,7 @@ export class GeometryPool {
       }
     }
     this.#used = top;
-    return at;
+    return { at, reusedStaticVertices: fit.staticVertices >= 0 };
   }
 
   /** Lays the streams out for `capacity` in a new buffer and moves what is already there. */
@@ -467,6 +605,8 @@ export class GeometryPool {
     device.queue.writeBuffer(buffer, 0, new Uint32Array(bases));
     const old = this.#buffer as Optional<GPUBuffer>;
     if (old) {
+      // Flush any batched writes into the old buffer before copying it to the new one.
+      if (this.#batchDepth > 0) this.#flush();
       const encoder = device.createCommandEncoder();
       streams.forEach((s, i) => {
         const bytes = 4 * s.words * this.#used[s.counter];

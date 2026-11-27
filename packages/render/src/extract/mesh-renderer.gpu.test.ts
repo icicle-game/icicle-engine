@@ -184,3 +184,39 @@ test("a MeshRenderer under a hidden parent gives up its slots and Deformer regio
   expect(instances.slotsOf(deformed)?.count).toBe(2);
   session.device.destroy();
 });
+
+test("moving a placed MeshRenderer updates every Section's world matrix without re-resolving it", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const geometry = new GeometryPool(session);
+  const resident = geometry.add(mesh(2));
+  const instances = new InstancePool();
+  const resolve = vi.fn(() => ({ mesh: resident, materials: [3, 4] }));
+  const app = createApp({ plugins: [TestPlugin] });
+  await app.start();
+  const { world } = app;
+  world.insertResource(MeshExtract, { session, instances, resolve });
+
+  const multi = world.spawn([MeshRenderer, { mesh: 1 }], [Transform, { translation: [1, 2, 3] }]);
+  app.step(0);
+  expect(resolve).toHaveBeenCalled();
+  resolve.mockClear();
+
+  moving = multi;
+  app.step(0);
+  moving = undefined;
+
+  expect(resolve).not.toHaveBeenCalled();
+  expect(await readInstances(session, instances.upload(session), 2)).toEqual([
+    {
+      ...record([1, 0, 0, 9, 0, 1, 0, 9, 0, 0, 1, 9], 0, 3),
+      deformVertexBase: 0,
+      staticVertexBase: 0,
+    },
+    {
+      ...record([1, 0, 0, 9, 0, 1, 0, 9, 0, 0, 1, 9], 1, 4),
+      deformVertexBase: 0,
+      staticVertexBase: 0,
+    },
+  ]);
+  session.device.destroy();
+});

@@ -49,6 +49,42 @@ const shadingModels = (registry: Registry): ShadingModel[] =>
     .filter((e) => e.enabled)
     .map((e) => e.value);
 
+const utf8Decode = new TextDecoder();
+const utf8Encode = new TextEncoder();
+
+interface ModelFieldInfo {
+  readonly textures: readonly string[];
+  readonly unevaluated: readonly (readonly [string, unknown])[];
+}
+
+const modelFieldCache = new WeakMap<ShadingModel, ModelFieldInfo>();
+
+function fieldInfoOf(model: ShadingModel): ModelFieldInfo {
+  let info = modelFieldCache.get(model);
+  if (info) return info;
+  const textures: string[] = [];
+  const unevaluated: [string, unknown][] = [];
+  for (const [name, field] of Object.entries(model.schema)) {
+    if (baseOf(field) === texture) textures.push(name);
+    if ((field.json["x-icicle"] as Optional<JsonObject>)?.evaluated === false) {
+      unevaluated.push([name, defaultOf(field)]);
+    }
+  }
+  info = { textures, unevaluated };
+  modelFieldCache.set(model, info);
+  return info;
+}
+
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameJsonValue(a[i], b[i])) return false;
+    return true;
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /**
  * The Asset Kind `icicle.material`: a Material as TOML or JSON text, checked against its Shading Model's Material
  * Schema; it loads the texture Assets it refers to with it. Scenes hold an anonymous Material
@@ -63,28 +99,23 @@ export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Mat
     const id = typeof name === "string" ? name.split("@")[0] : undefined;
     const model = shadingModels(registry).find((m) => m.id === id);
     const schema = model && materialJsonSchema(model);
-    return new TextEncoder().encode(tomlText(json as JsonObject, schema));
+    return utf8Encode.encode(tomlText(json as JsonObject, schema));
   },
   decode(bytes, ctx) {
     const models = shadingModels(ctx.registry);
-    const material = readMaterial(parseDocument(new TextDecoder().decode(bytes)), models);
+    const material = readMaterial(parseDocument(utf8Decode.decode(bytes)), models);
     const model = models.find((m) => m.id === material.shadingModel);
-    const unevaluated: string[] = [];
-    for (const [name, field] of Object.entries(model?.schema ?? {})) {
+    if (!model) return material;
+    const { textures, unevaluated: unevaluatedFields } = fieldInfoOf(model);
+    for (const name of textures) {
       const ref = material.params[name];
-      if (
-        baseOf(field) === texture &&
-        typeof ref === "string" &&
-        ref.startsWith("icicle.texture:")
-      ) {
-        ctx.load(ref);
-      }
-      const evaluated = (field.json["x-icicle"] as Optional<JsonObject>)?.evaluated !== false;
-      if (!evaluated && JSON.stringify(ref) !== JSON.stringify(defaultOf(field))) {
-        unevaluated.push(`params.${name}`);
-      }
+      if (typeof ref === "string" && ref.startsWith("icicle.texture:")) ctx.load(ref);
     }
-    if (model && unevaluated.length > 0) {
+    const unevaluated: string[] = [];
+    for (const [name, def] of unevaluatedFields) {
+      if (!sameJsonValue(material.params[name], def)) unevaluated.push(`params.${name}`);
+    }
+    if (unevaluated.length > 0) {
       ctx.warn(
         `${model.id}@${model.version} does not evaluate ${unevaluated.join(", ")} yet; they are kept but change nothing.`,
       );

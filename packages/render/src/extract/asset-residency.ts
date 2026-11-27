@@ -172,109 +172,147 @@ class Residency implements AssetResidency {
     log?: Logger,
   ): void {
     const { assets, pages, textures } = this.#options;
+    // Pre-reserve GeometryPool capacity for batch loads so it grows once instead of doubling per Mesh.
+    let vertices = 0;
+    let clusters = 0;
+    let slots = 0;
+    let triangleWords = 0;
+    let meshCount = 0;
     for (const { asset, event } of events) {
-      const { ref } = assets.info(asset);
-      // A released Asset gives its GPU storage back and, like one that failed, is drawn as not loaded.
-      const released = event === "released";
-      const failed = released || event === "failed";
-      const data = assets.get(asset);
-      switch (ref.slice(0, ref.indexOf(":"))) {
-        case "icicle.texture": {
-          const old = this.#textures.get(asset);
-          if (old) pages.remove(old);
-          this.#textures.delete(asset);
-          if (failed) {
-            textures.place(ref, released ? pages.white : pages.magenta);
-            this.#placements.set(asset, { ref, placement: "placeholder" });
+      if (event === "released" || event === "failed") continue;
+      if (!assets.info(asset).ref.startsWith("icicle.mesh:")) continue;
+      const baked = assets.get(asset) as Optional<BakedMesh>;
+      if (!baked?.positions) continue;
+      meshCount++;
+      vertices += baked.positions.length / 3;
+      clusters += baked.clusters.length / 4;
+      slots += baked.clusterVertices.length;
+      triangleWords += Math.ceil(baked.clusterTriangles.length / 4);
+    }
+    if (meshCount > 1) {
+      this.geometry.reserve({
+        vertices,
+        staticVertices: vertices,
+        clusters,
+        slots,
+        triangleWords,
+      });
+    }
+    this.geometry.batch(() => {
+      for (const { asset, event } of events) {
+        const { ref } = assets.info(asset);
+        // A released Asset gives its GPU storage back and, like one that failed, is drawn as not loaded.
+        const released = event === "released";
+        const failed = released || event === "failed";
+        const data = assets.get(asset);
+        switch (ref.slice(0, ref.indexOf(":"))) {
+          case "icicle.texture": {
+            const old = this.#textures.get(asset);
+            if (old) pages.remove(old);
+            this.#textures.delete(asset);
+            if (failed) {
+              textures.place(ref, released ? pages.white : pages.magenta);
+              this.#placements.set(asset, { ref, placement: "placeholder" });
+              break;
+            }
+            const baked = data as BakedTexture;
+            let placed = baked;
+            let entry: Optional<TextureTableEntry>;
+            let reason = "";
+            // A whole-page Texture that does not fit drops its first mip level, one Size Tier down, until it fits.
+            for (;;) {
+              try {
+                entry = pages.add(placed);
+                break;
+              } catch (error) {
+                if (!(error instanceof RangeError)) throw error;
+                reason ||= error.message;
+                if (placed.usage !== "wrap" || placed.levels.length < 2) break;
+                const [width, height] = [placed.width >> 1, placed.height >> 1];
+                placed = { ...placed, width, height, levels: placed.levels.slice(1) };
+              }
+            }
+            if (!entry) {
+              // The Asset stays ready; only the GPU has no room for it.
+              textures.place(ref, pages.magenta);
+              log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+              this.#placements.set(asset, { ref, placement: "refused", reason });
+              break;
+            }
+            if (placed !== baked) {
+              const [size, from] = [placed.width, baked.width];
+              log?.warn(
+                `${ref} is resident at ${size}×${size} instead of ${from}×${from}: ${reason}`,
+                { ref, size, from, reason },
+              );
+              this.#placements.set(asset, { ref, placement: "downgraded", size, from, reason });
+            } else this.#placements.set(asset, { ref, placement: "resident" });
+            textures.place(ref, entry);
+            this.#textures.set(asset, entry);
+            assets.replace(asset, entry);
             break;
           }
-          const baked = data as BakedTexture;
-          let placed = baked;
-          let entry: Optional<TextureTableEntry>;
-          let reason = "";
-          // A whole-page Texture that does not fit drops its first mip level, one Size Tier down, until it fits.
-          for (;;) {
-            try {
-              entry = pages.add(placed);
+          case "icicle.mesh": {
+            const old = this.#meshes.get(asset);
+            if (old) this.geometry.release(old.mesh);
+            this.#meshes.delete(asset);
+            if (failed) {
+              this.#placements.set(asset, { ref, placement: "placeholder" });
               break;
+            }
+            const baked = data as BakedMesh;
+            let mesh: GeometryMesh;
+            try {
+              const deform =
+                baked.skin || baked.morphTargets || baked.morphDeltas
+                  ? deformData(baked)
+                  : undefined;
+              mesh = this.geometry.add(deform ? { ...baked, deform } : baked);
             } catch (error) {
               if (!(error instanceof RangeError)) throw error;
-              reason ||= error.message;
-              if (placed.usage !== "wrap" || placed.levels.length < 2) break;
-              const [width, height] = [placed.width >> 1, placed.height >> 1];
-              placed = { ...placed, width, height, levels: placed.levels.slice(1) };
+              // The Asset stays ready; only the GPU has no room for it, so its Entities draw nothing.
+              const reason = error.message;
+              log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
+              this.#placements.set(asset, { ref, placement: "refused", reason });
+              break;
             }
-          }
-          if (!entry) {
-            // The Asset stays ready; only the GPU has no room for it.
-            textures.place(ref, pages.magenta);
-            log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
-            this.#placements.set(asset, { ref, placement: "refused", reason });
+            this.#placements.set(asset, { ref, placement: "resident" });
+            // Already requested by the Mesh's decode, so these only look the Handles up.
+            const defaults = baked.sections.map((s) => assets.load(s.material));
+            this.#meshes.set(asset, { mesh, materials: defaults });
+            assets.replace(asset, mesh);
             break;
           }
-          if (placed !== baked) {
-            const [size, from] = [placed.width, baked.width];
-            log?.warn(
-              `${ref} is resident at ${size}×${size} instead of ${from}×${from}: ${reason}`,
-              { ref, size, from, reason },
-            );
-            this.#placements.set(asset, { ref, placement: "downgraded", size, from, reason });
-          } else this.#placements.set(asset, { ref, placement: "resident" });
-          textures.place(ref, entry);
-          this.#textures.set(asset, entry);
-          assets.replace(asset, entry);
-          break;
-        }
-        case "icicle.mesh": {
-          const old = this.#meshes.get(asset);
-          if (old) this.geometry.release(old.mesh);
-          this.#meshes.delete(asset);
-          if (failed) {
-            this.#placements.set(asset, { ref, placement: "placeholder" });
+          case "icicle.material": {
+            let resident: Optional<Material>;
+            this.#placements.set(asset, { ref, placement: failed ? "placeholder" : "resident" });
+            if (failed) this.#materials.delete(asset);
+            else {
+              // Texture params refer to Textures by their canonical reference, as they are placed.
+              const material = data as Material;
+              let params = material.params;
+              let changed = false;
+              for (const [name, value] of Object.entries(material.params)) {
+                if (typeof value === "string" && value.startsWith("icicle.texture:")) {
+                  const canonical = assets.canonical(value);
+                  if (canonical !== value) {
+                    if (!changed) {
+                      params = { ...material.params };
+                      changed = true;
+                    }
+                    (params as Record<string, unknown>)[name] = canonical;
+                  }
+                }
+              }
+              resident = changed ? { ...material, params } : material;
+              this.#materials.set(asset, resident);
+            }
+            for (const [table, slots] of this.#tables) this.#write(table, slots, asset, resident);
             break;
           }
-          const baked = data as BakedMesh;
-          let mesh: GeometryMesh;
-          try {
-            mesh = this.geometry.add({ ...baked, deform: deformData(baked) });
-          } catch (error) {
-            if (!(error instanceof RangeError)) throw error;
-            // The Asset stays ready; only the GPU has no room for it, so its Entities draw nothing.
-            const reason = error.message;
-            log?.warn(`${ref} is not resident: ${reason}`, { ref, reason });
-            this.#placements.set(asset, { ref, placement: "refused", reason });
-            break;
-          }
-          this.#placements.set(asset, { ref, placement: "resident" });
-          // Already requested by the Mesh's decode, so these only look the Handles up.
-          const defaults = baked.sections.map((s) => assets.load(s.material));
-          this.#meshes.set(asset, { mesh, materials: defaults });
-          assets.replace(asset, mesh);
-          break;
-        }
-        case "icicle.material": {
-          let resident: Optional<Material>;
-          this.#placements.set(asset, { ref, placement: failed ? "placeholder" : "resident" });
-          if (failed) this.#materials.delete(asset);
-          else {
-            // Texture params refer to Textures by their canonical reference, as they are placed.
-            const material = data as Material;
-            const params = Object.fromEntries(
-              Object.entries(material.params).map(([name, value]) => [
-                name,
-                typeof value === "string" && value.startsWith("icicle.texture:")
-                  ? assets.canonical(value)
-                  : value,
-              ]),
-            );
-            resident = { ...material, params };
-            this.#materials.set(asset, resident);
-          }
-          for (const [table, slots] of this.#tables) this.#write(table, slots, asset, resident);
-          break;
         }
       }
-    }
+    });
   }
 
   /** Puts the Material in the table if it takes part there, else takes it out. */
