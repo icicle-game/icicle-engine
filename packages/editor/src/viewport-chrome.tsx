@@ -41,7 +41,7 @@ import {
 import { Banner } from "./ui/banner.tsx";
 import { Button, IconButton } from "./ui/button.tsx";
 import { viewModes, viewModeTitles } from "./viewport.ts";
-import type { ViewportState } from "./viewport-state.ts";
+import type { ViewportState } from "./viewport-host.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
 
 /** Lines of an error shown before it must be expanded. */
