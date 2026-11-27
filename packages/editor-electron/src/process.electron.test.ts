@@ -37,9 +37,11 @@ test("a new Project from a Project Template opens in the Editor with the tsconfi
   onTestFinished(() => first.editor.close());
   // Written before the page loads: its dev server refuses a Game whose tsconfig extends a missing file.
   const written = await stat(file);
-  expect(JSON.parse(await readFile(file, "utf8")).extends).toBe(
-    join(repository, "tsconfig.base.json"),
-  );
+  const generated = JSON.parse(await readFile(file, "utf8"));
+  expect(generated.extends).toBeUndefined();
+  expect(generated.compilerOptions.paths["@icicle-engine/core"]).toEqual([
+    join(repository, "packages", "core", "src", "index.ts").replaceAll("\\", "/"),
+  ]);
   await expect.poll(() => editorUi(first.page).appShown(), { timeout: 60_000 }).toEqual(shown);
   await first.editor.close();
 

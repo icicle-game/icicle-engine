@@ -85,21 +85,24 @@ test("in the repository, the Bundled Engine is the workspace's own packages", ()
   );
 });
 
-test("the engine tsconfig extends the engine's own options and maps every export of every package to its file", () => {
+test("the engine tsconfig inlines the engine's own compiler options and maps every export of every package to its file", () => {
   const read = (file: URL) =>
-    JSON.stringify({
-      exports: {
-        a: { ".": "./src/index.ts", "./client": "./src/client.ts" },
-        b: { ".": "./src/main.ts" },
-      }[/packages\/([^/]+)\/package\.json$/.exec(file.href)?.[1] ?? ""],
-    });
+    file.href.endsWith("/tsconfig.base.json")
+      ? JSON.stringify({ compilerOptions: { target: "es2024", strict: true, composite: true } })
+      : JSON.stringify({
+          exports: {
+            a: { ".": "./src/index.ts", "./client": "./src/client.ts" },
+            b: { ".": "./src/main.ts" },
+          }[/packages\/([^/]+)\/package\.json$/.exec(file.href)?.[1] ?? ""],
+        });
   const text = engineTsconfig(new URL("file:///opt/icicle%20editor/resources/app/"), read, [
     "a",
     "b",
   ]);
   expect(text).toBe(`{
-  "extends": "/opt/icicle editor/resources/app/tsconfig.base.json",
   "compilerOptions": {
+    "target": "es2024",
+    "strict": true,
     "composite": false,
     "emitDeclarationOnly": false,
     "isolatedDeclarations": false,
@@ -123,23 +126,29 @@ test("the engine tsconfig extends the engine's own options and maps every export
 `);
 });
 
-test("the engine tsconfig names the engine's files under a Windows install directory by drive letter, with forward slashes", () => {
-  const read = () => JSON.stringify({ exports: { ".": "./src/index.ts" } });
+test("the engine tsconfig names the engine's files under a Windows install directory by drive letter, with forward slashes, and has no extends", () => {
+  const read = (file: URL) =>
+    file.href.endsWith("/tsconfig.base.json")
+      ? JSON.stringify({ compilerOptions: { target: "es2024" } })
+      : JSON.stringify({ exports: { ".": "./src/index.ts" } });
   const root = new URL("file:///C:/Program%20Files/icicle%20editor/resources/app/");
   const { extends: base, compilerOptions } = JSON.parse(engineTsconfig(root, read, ["core"]));
   const files = "C:/Program Files/icicle editor/resources/app";
-  expect([base, compilerOptions.types, compilerOptions.paths]).toEqual([
-    `${files}/tsconfig.base.json`,
+  expect([base, compilerOptions.target, compilerOptions.types, compilerOptions.paths]).toEqual([
+    undefined,
+    "es2024",
     [`${files}/node_modules/@webgpu/types`],
     { "@icicle-engine/core": [`${files}/packages/core/src/index.ts`] },
   ]);
 });
 
 test("an export that names no plain file, which the engine loads none for, is left out of the paths", () => {
-  const read = () =>
-    JSON.stringify({
-      exports: { ".": "./src/index.ts", "./browser": { browser: "./src/browser.ts" } },
-    });
+  const read = (file: URL) =>
+    file.href.endsWith("/tsconfig.base.json")
+      ? JSON.stringify({ compilerOptions: {} })
+      : JSON.stringify({
+          exports: { ".": "./src/index.ts", "./browser": { browser: "./src/browser.ts" } },
+        });
   const { compilerOptions } = JSON.parse(
     engineTsconfig(new URL("file:///opt/icicle/"), read, ["render"]),
   );
