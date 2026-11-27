@@ -10,6 +10,7 @@ import {
   InspectionPlugin,
   importAsset,
   memoryAssetSource,
+  type Optional,
   serveInspection,
   targetId,
 } from "@icicle-engine/core";
@@ -29,8 +30,8 @@ import { gltfPbrMapper, gltfUnlitMapper, vrmMToonMapper } from "./material-mappe
 
 const mappers = [gltfPbrMapper, gltfUnlitMapper, vrmMToonMapper];
 const utf8 = (s: string) => new TextEncoder().encode(s);
-const text = (bytes: Uint8Array | undefined) => new TextDecoder().decode(bytes);
-const json = (bytes: Uint8Array | undefined) => JSON.parse(text(bytes));
+const text = (bytes: Optional<Uint8Array>) => new TextDecoder().decode(bytes);
+const json = (bytes: Optional<Uint8Array>) => JSON.parse(text(bytes));
 const png = (gray: number) =>
   encodePng({ width: 2, height: 2, data: new Uint8Array(16).fill(gray), channels: 4 });
 

@@ -1,4 +1,9 @@
-import { type Entity, type ObjectResource, objectResource } from "@icicle-engine/core";
+import {
+  type Entity,
+  type Nullable,
+  type ObjectResource,
+  objectResource,
+} from "@icicle-engine/core";
 
 type XY = readonly [number, number];
 type XYZ = readonly [number, number, number];
@@ -54,7 +59,7 @@ export interface Pose2D {
  * Entity, lists of hits sort by (distance, entity), and lists of Entities ascend.
  */
 export interface PhysicsQueries {
-  raycast(origin: XYZ, dir: XYZ, maxDistance: number, filter?: QueryFilter): QueryHit | null;
+  raycast(origin: XYZ, dir: XYZ, maxDistance: number, filter?: QueryFilter): Nullable<QueryHit>;
   raycastAll(origin: XYZ, dir: XYZ, maxDistance: number, filter?: QueryFilter): QueryHit[];
   shapeCast(
     shape: QueryShape,
@@ -62,10 +67,10 @@ export interface PhysicsQueries {
     dir: XYZ,
     maxDistance: number,
     filter?: QueryFilter,
-  ): QueryHit | null;
+  ): Nullable<QueryHit>;
   overlap(shape: QueryShape, pose: Pose, filter?: QueryFilter): Entity[];
   pointQuery(point: XYZ, filter?: QueryFilter): Entity[];
-  raycast2d(origin: XY, dir: XY, maxDistance: number, filter?: QueryFilter): QueryHit2D | null;
+  raycast2d(origin: XY, dir: XY, maxDistance: number, filter?: QueryFilter): Nullable<QueryHit2D>;
   raycastAll2d(origin: XY, dir: XY, maxDistance: number, filter?: QueryFilter): QueryHit2D[];
   shapeCast2d(
     shape: QueryShape2D,
@@ -73,7 +78,7 @@ export interface PhysicsQueries {
     dir: XY,
     maxDistance: number,
     filter?: QueryFilter,
-  ): QueryHit2D | null;
+  ): Nullable<QueryHit2D>;
   overlap2d(shape: QueryShape2D, pose: Pose2D, filter?: QueryFilter): Entity[];
   pointQuery2d(point: XY, filter?: QueryFilter): Entity[];
 }

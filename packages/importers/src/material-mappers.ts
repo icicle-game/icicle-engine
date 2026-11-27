@@ -3,13 +3,14 @@ import type {
   JsonValue,
   MaterialMapContext,
   MaterialMapper,
+  Optional,
 } from "@icicle-engine/core";
 
 const objectOf = (v: unknown): JsonObject =>
   typeof v === "object" && v !== null && !Array.isArray(v) ? (v as JsonObject) : {};
 
 /** Drops the fields the source left out, so the Material takes the Shading Model's defaults. */
-const present = (params: Record<string, JsonValue | undefined>): JsonObject =>
+const present = (params: Record<string, Optional<JsonValue>>): JsonObject =>
   Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined)) as JsonObject;
 
 /** 1 when a glTF texture reference reads the second UV set; Shading Models take it as `<texture>TexCoord`. */
@@ -33,7 +34,7 @@ function baseParams(m: JsonObject, ctx: MaterialMapContext): JsonObject {
   const strength = objectOf(
     objectOf(m.extensions).KHR_materials_emissive_strength,
   ).emissiveStrength;
-  const emissive = m.emissiveFactor as number[] | undefined;
+  const emissive = m.emissiveFactor as Optional<number[]>;
   return present({
     baseColorFactor: pbr.baseColorFactor,
     baseColorTexture: ctx.texture(pbr.baseColorTexture, "srgb"),
@@ -120,7 +121,7 @@ export const vrmMToonMapper: MaterialMapper = {
   extension: "VRMC_materials_mtoon",
   map(m, ctx) {
     const mtoon = objectOf(objectOf(m.extensions).VRMC_materials_mtoon);
-    const params: Record<string, JsonValue | undefined> = { ...baseParams(m, ctx) };
+    const params: Record<string, Optional<JsonValue>> = { ...baseParams(m, ctx) };
     for (const name of mtoonValues) params[name] = mtoon[name];
     for (const [name, colorSpace] of Object.entries(mtoonTextures)) {
       params[name] = ctx.texture(mtoon[name], colorSpace);

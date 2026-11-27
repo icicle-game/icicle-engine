@@ -1,4 +1,4 @@
-import { type Importer, type Schema, schema } from "@icicle-engine/core";
+import { type Importer, type Optional, type Schema, schema } from "@icicle-engine/core";
 import {
   encodeBakedTexture,
   type SamplerKind,
@@ -26,16 +26,16 @@ const numbers = (n: number): Schema<number[]> =>
 export interface ImageSettings {
   readonly colorSpace: "srgb" | "linear";
   /** Defaults to `wrap` for square power-of-two images, `atlas` otherwise. */
-  readonly usage?: TextureUsage | undefined;
+  readonly usage?: Optional<TextureUsage>;
   /** Defaults to `linear-repeat` for `wrap`, `linear-clamp` otherwise. */
-  readonly sampler?: SamplerKind | undefined;
+  readonly sampler?: Optional<SamplerKind>;
   readonly pixelsPerUnit: number;
   /** Fractions of the image; `[0.5, 0.5]` is its center. */
   readonly anchor: number[];
   /** Margins in pixels: left, top, right, bottom. */
-  readonly nineSlice?: number[] | undefined;
+  readonly nineSlice?: Optional<number[]>;
   /** Sprite sheet frames, each imported as the Texture `#frame/<name>`. */
-  readonly slices?: ImageSlice[] | undefined;
+  readonly slices?: Optional<ImageSlice[]>;
 }
 
 export interface ImageSlice {
@@ -43,8 +43,8 @@ export interface ImageSlice {
   /** x, y, width, height in pixels. */
   readonly rect: number[];
   /** Defaults to the center. */
-  readonly anchor?: number[] | undefined;
-  readonly nineSlice?: number[] | undefined;
+  readonly anchor?: Optional<number[]>;
+  readonly nineSlice?: Optional<number[]>;
 }
 
 const imageSettings: Schema<ImageSettings> = schema.object({
@@ -242,7 +242,7 @@ export const imageImporter: Importer<ImageSettings> = {
       usage: TextureUsage,
       sampler: SamplerKind,
       anchor: number[],
-      nineSlice: number[] | undefined,
+      nineSlice: Optional<number[]>,
     ): Uint8Array => {
       const levels =
         usage === "wrap"
