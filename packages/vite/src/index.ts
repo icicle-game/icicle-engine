@@ -264,38 +264,26 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
       });
       const files = rootFs(root, { label: "Project root", pruneStop: () => assetRoot(root) });
 
-      server.ws.on("icicle:write", async ({ id, path, base64 }: WriteRequest, page: PageClient) => {
+      server.ws.on("icicle:file", async (request: FileRequest, page: PageClient) => {
         try {
-          await files.write(path, Buffer.from(base64, "base64"));
-          page.send("icicle:write", { id });
+          if (request.op === "list") {
+            page.send("icicle:file", { id: request.id, paths: await files.list(request.path) });
+            return;
+          }
+          if (request.op === "write") {
+            await files.write(request.path, Buffer.from(request.base64, "base64"));
+          } else if (request.op === "move") {
+            await files.move(request.path, request.to);
+          } else if (request.op === "remove") {
+            await files.remove(request.path);
+          } else {
+            throw new Error(
+              `Unknown file operation "${String((request as { op?: unknown }).op)}".`,
+            );
+          }
+          page.send("icicle:file", { id: request.id });
         } catch (e) {
-          page.send("icicle:write", { id, error: (e as Error).message });
-        }
-      });
-
-      server.ws.on("icicle:move", async ({ id, from, to }: MoveRequest, page: PageClient) => {
-        try {
-          await files.move(from, to);
-          page.send("icicle:move", { id });
-        } catch (e) {
-          page.send("icicle:move", { id, ...failure(e) });
-        }
-      });
-
-      server.ws.on("icicle:remove", async ({ id, path }: RemoveRequest, page: PageClient) => {
-        try {
-          await files.remove(path);
-          page.send("icicle:remove", { id });
-        } catch (e) {
-          page.send("icicle:remove", { id, ...failure(e) });
-        }
-      });
-
-      server.ws.on("icicle:list", async ({ id, dir }: ListRequest, page: PageClient) => {
-        try {
-          page.send("icicle:list", { id, paths: await files.list(dir) });
-        } catch (e) {
-          page.send("icicle:list", { id, error: (e as Error).message });
+          page.send("icicle:file", { id: request.id, ...failure(e) });
         }
       });
 
@@ -472,31 +460,12 @@ interface RpcReply {
   readonly error?: string;
 }
 
-interface WriteRequest {
-  readonly id: number;
-  /** Relative to the Project root. */
-  readonly path: string;
-  readonly base64: string;
-}
-
-interface MoveRequest {
-  readonly id: number;
-  /** Both relative to the Project root. */
-  readonly from: string;
-  readonly to: string;
-}
-
-interface RemoveRequest {
-  readonly id: number;
-  /** Relative to the Project root. */
-  readonly path: string;
-}
-
-interface ListRequest {
-  readonly id: number;
-  /** Relative to the Project root; `""` is the root itself. */
-  readonly dir: string;
-}
+type FileRequest = { readonly id: number } & (
+  | { readonly op: "write"; readonly path: string; readonly base64: string }
+  | { readonly op: "move"; readonly path: string; readonly to: string }
+  | { readonly op: "remove"; readonly path: string }
+  | { readonly op: "list"; readonly path: string }
+);
 
 /** A failed file request's answer: its message, named NotFoundError when the file is missing. */
 const failure = (e: unknown) => ({
