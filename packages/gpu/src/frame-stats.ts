@@ -40,24 +40,7 @@ export interface GpuPassTime {
   ms: number;
 }
 
-/** What a frame's command encoder does around its passes, so a frame can be timed. */
-export interface FrameTiming {
-  /**
-   * Right after the encoder is made, with how many raster and compute passes will run: an empty
-   * pass stamps the frame's start when a slot is free.
-   */
-  begin(encoder: GPUCommandEncoder, passes: number): void;
-  /** Per raster or compute pass, in order: where it writes its timestamps, or undefined when it is not timed. */
-  pass(info: { id: string; feature: string; view: string }): Optional<GPURenderPassTimestampWrites>;
-  /** Right before the encoder finishes: an empty pass stamps the end, copied out for reading. */
-  end(encoder: GPUCommandEncoder): void;
-  /** Right after the submit: reads the timestamps back and waits for the frame's GPU work. */
-  submitted(): void;
-}
-
 export interface FrameStatsCollector {
-  /** The timing of the frame the Step numbered `step` renders. */
-  frame(step: number): FrameTiming;
   /** A real-time Driver frame asks: counts it, and answers whether fewer than 2 frames are in flight. */
   ready(): boolean;
   read(): FrameStats;
@@ -69,30 +52,19 @@ const maxQueries = 4096;
 // resolveQuerySet writes only at multiples of 256 bytes.
 const bytes = (queries: number) => Math.ceil((8 * queries) / 256) * 256;
 
-/** Where one frame in flight writes and reads its timestamps: 0 and 1 the frame, 2 + 2k and 3 + 2k its pass k. */
-interface Slot {
-  readonly index: number;
-  count: number;
-  querySet: GPUQuerySet;
-  resolve: GPUBuffer;
-  readback: GPUBuffer;
-  busy: boolean;
-  step: number;
-  /** The passes timed in the frame, while pass timing is on. */
-  passes: Optional<{ id: string; feature: string; view: string }[]>;
+/** Pure in-memory 1-second sliding window for Frame Stats and Frame Pacing, with no WebGPU dependency. */
+export interface FrameWindow {
+  /** Records a submitted frame; call the returned callback once its GPU work finishes. */
+  submitted(): (completed: boolean) => void;
+  /** Records a measured GPU frame time in ms; returns whether it was kept (0 <= ms <= 1000). */
+  recordGpuTime(ms: number): boolean;
+  /** A real-time Driver frame asks: counts it, and answers whether fewer than 2 frames are in flight. */
+  ready(): boolean;
+  read(): FrameStats;
 }
 
-/**
- * Collects Frame Stats for the frames of one GPU Session, on the Host clock `now` in ms; `profiles`
- * keeps each timed frame's GpuFrameProfile and says whether to time passes.
- */
-export function createFrameStats(
-  session: GpuSession,
-  now: () => number,
-  profiles: { passTiming(): boolean; keep(profile: GpuFrameProfile): void },
-): FrameStatsCollector {
-  const { device } = session;
-  const supported = device.features.has("timestamp-query");
+/** Package-internal pure sliding window for Frame Stats and Frame Pacing on the clock `now` in ms. */
+export function createFrameWindow(now: () => number, timestampsSupported = true): FrameWindow {
   const started = now();
   /** When each frame's GPU work completed. */
   let completions: number[] = [];
@@ -101,25 +73,6 @@ export function createFrameStats(
   let samples: { at: number; ms: number }[] = [];
   /** When each frame still on the GPU was submitted. */
   const pending = new Set<{ at: number }>();
-  let slots: Optional<Slot[]>;
-  let current: Optional<Slot>;
-  let step = -1;
-
-  /** Makes the slot's query set and buffers hold `count` timestamps. */
-  const allocate = (index: number, count: number) => ({
-    count,
-    querySet: device.createQuerySet({ label: `frame timing ${index}`, type: "timestamp", count }),
-    resolve: session.createBuffer({
-      label: `frame timing resolve ${index}`,
-      size: bytes(count),
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-    }),
-    readback: session.createBuffer({
-      label: `frame timing readback ${index}`,
-      size: bytes(count),
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    }),
-  });
 
   const prune = (at: number) => {
     completions = completions.filter((t) => t > at - sampleMs);
@@ -129,115 +82,23 @@ export function createFrameStats(
   // A frame stuck past the sample stops counting, so a lost frame is not in flight for good.
   const inFlight = (at: number) => [...pending].filter((f) => at - f.at <= sampleMs).length;
 
-  const timing: FrameTiming = {
-    begin(encoder, passes) {
-      // A frame that failed before its submit never reads its slot.
-      if (current) current.busy = false;
-      current = undefined;
-      if (!supported) return;
-      slots ??= Array.from({ length: slotCount }, (_, index) => ({
-        index,
-        busy: false,
-        step: -1,
-        passes: undefined,
-        ...allocate(index, 2),
-      }));
-      current = slots.find((s) => !s.busy);
-      if (!current) return;
-      current.busy = true;
-      current.step = step;
-      current.passes = profiles.passTiming() ? [] : undefined;
-      const needed = Math.min(maxQueries, 2 + 2 * passes);
-      if (current.passes && current.count < needed) {
-        current.querySet.destroy();
-        current.resolve.destroy();
-        current.readback.destroy();
-        Object.assign(current, allocate(current.index, 2 ** Math.ceil(Math.log2(needed))));
-      }
-      encoder
-        .beginComputePass({
-          label: "frame timing begin",
-          timestampWrites: { querySet: current.querySet, beginningOfPassWriteIndex: 0 },
-        })
-        .end();
-    },
-    pass(info) {
-      const k = current?.passes?.length;
-      if (!current || k === undefined || 4 + 2 * k > current.count) return undefined;
-      current.passes?.push(info);
-      return {
-        querySet: current.querySet,
-        beginningOfPassWriteIndex: 2 + 2 * k,
-        endOfPassWriteIndex: 3 + 2 * k,
-      };
-    },
-    end(encoder) {
-      if (!current) return;
-      const { querySet, resolve, readback } = current;
-      const used = 2 + 2 * (current.passes?.length ?? 0);
-      encoder
-        .beginComputePass({
-          label: "frame timing end",
-          timestampWrites: { querySet, endOfPassWriteIndex: 1 },
-        })
-        .end();
-      encoder.resolveQuerySet(querySet, 0, used, resolve, 0);
-      encoder.copyBufferToBuffer(resolve, 0, readback, 0, 8 * used);
-    },
+  return {
     submitted() {
       const frame = { at: now() };
       pending.add(frame);
-      const settled = () => pending.delete(frame);
-      device.queue.onSubmittedWorkDone().then(() => {
-        settled();
+      return (completed: boolean) => {
+        if (!pending.delete(frame) || !completed) return;
         const at = now();
         completions.push(at);
         prune(at);
-      }, settled);
-      const slot = current;
-      current = undefined;
-      if (!slot) return;
-      const { readback, step, passes } = slot;
-      const used = 2 + 2 * (passes?.length ?? 0);
-      readback.mapAsync(GPUMapMode.READ, 0, 8 * used).then(
-        () => {
-          const stamps = [...new BigUint64Array(readback.getMappedRange(0, 8 * used))];
-          readback.unmap();
-          slot.busy = false;
-          const [begin = 0n, end = 0n] = stamps;
-          const ms = Number(end - begin) / 1e6;
-          // Timestamps may reset or jump; a quantized short frame reads 0, which stays.
-          if (end < begin || ms > sampleMs) return;
-          const at = now();
-          samples.push({ at, ms });
-          prune(at);
-          const profile: GpuFrameProfile = { step, ms };
-          const stamped = stamps.filter((t) => t !== 0n);
-          // A device that does not round has all low 16 bits zero once in 65536 timestamps.
-          if (stamped.length > 0 && stamped.every((t) => (t & 0xffffn) === 0n)) {
-            profile.quantized = true;
-          }
-          if (passes) {
-            profile.passes = passes.flatMap((p, k) => {
-              const from = stamps[2 + 2 * k] ?? 0n;
-              const to = stamps[3 + 2 * k] ?? 0n;
-              if (to < from) return [];
-              return [{ ...p, startMs: Number(from - begin) / 1e6, ms: Number(to - from) / 1e6 }];
-            });
-          }
-          profiles.keep(profile);
-        },
-        () => {
-          slot.busy = false;
-        },
-      );
+      };
     },
-  };
-
-  return {
-    frame(next) {
-      step = next;
-      return timing;
+    recordGpuTime(ms: number) {
+      if (!(ms >= 0 && ms <= sampleMs)) return false;
+      const at = now();
+      samples.push({ at, ms });
+      prune(at);
+      return true;
     },
     ready() {
       const at = now();
@@ -260,9 +121,204 @@ export function createFrameStats(
       if (samples.length > 0) {
         stats.gpuFrameMs = samples.reduce((sum, s) => sum + s.ms, 0) / samples.length;
       } else {
-        stats.gpuUnavailable = supported ? "no_samples" : "unsupported";
+        stats.gpuUnavailable = timestampsSupported ? "no_samples" : "unsupported";
       }
       return stats;
     },
   };
+}
+
+/** Pass identity recorded for GPU pass timing inside the gpu package. */
+export interface TimedPassInfo {
+  readonly id: string;
+  readonly feature: string;
+  readonly view: string;
+}
+
+type FrameRecorder = (
+  encoder: GPUCommandEncoder,
+  passes: number,
+  step: Optional<number>,
+  encode: (
+    timestampWrites: (info: TimedPassInfo) => Optional<GPURenderPassTimestampWrites>,
+  ) => void,
+  submit: () => void,
+) => void;
+
+const recorders = new WeakMap<FrameStatsCollector, FrameRecorder>();
+
+/**
+ * Package-internal seam used by `RenderGraph.render` to bracket one frame's command encoding with
+ * GPU timestamps, submit it, and release its timestamp slot on error.
+ */
+export function recordFrame(
+  stats: FrameStatsCollector,
+  encoder: GPUCommandEncoder,
+  passes: number,
+  step: Optional<number>,
+  encode: (
+    timestampWrites: (info: TimedPassInfo) => Optional<GPURenderPassTimestampWrites>,
+  ) => void,
+  submit: () => void,
+): void {
+  const record = recorders.get(stats);
+  if (!record) {
+    throw new Error("FrameStatsCollector must be created by createFrameStats");
+  }
+  record(encoder, passes, step, encode, submit);
+}
+
+/** Where one frame in flight writes and reads its timestamps: 0 and 1 the frame, 2 + 2k and 3 + 2k its pass k. */
+interface Slot {
+  readonly index: number;
+  count: number;
+  querySet: GPUQuerySet;
+  resolve: GPUBuffer;
+  readback: GPUBuffer;
+  busy: boolean;
+}
+
+/**
+ * Collects Frame Stats for the frames of one GPU Session, on the Host clock `now` in ms; `profiles`
+ * keeps each timed frame's GpuFrameProfile and says whether to time passes.
+ */
+export function createFrameStats(
+  session: GpuSession,
+  now: () => number,
+  profiles: { passTiming(): boolean; keep(profile: GpuFrameProfile): void },
+): FrameStatsCollector {
+  const { device } = session;
+  const supported = device.features.has("timestamp-query");
+  const window = createFrameWindow(now, supported);
+  let slots: Optional<Slot[]>;
+
+  /** Makes the slot's query set and buffers hold `count` timestamps. */
+  const allocate = (index: number, count: number) => ({
+    count,
+    querySet: device.createQuerySet({ label: `frame timing ${index}`, type: "timestamp", count }),
+    resolve: session.createBuffer({
+      label: `frame timing resolve ${index}`,
+      size: bytes(count),
+      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+    }),
+    readback: session.createBuffer({
+      label: `frame timing readback ${index}`,
+      size: bytes(count),
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    }),
+  });
+
+  const acquireSlot = (passes: number, wantPasses: boolean): Optional<Slot> => {
+    if (!supported) return undefined;
+    slots ??= Array.from({ length: slotCount }, (_, index) => ({
+      index,
+      busy: false,
+      ...allocate(index, 2),
+    }));
+    const slot = slots.find((s) => !s.busy);
+    if (!slot) return undefined;
+    const needed = Math.min(maxQueries, 2 + 2 * passes);
+    if (wantPasses && slot.count < needed) {
+      slot.querySet.destroy();
+      slot.resolve.destroy();
+      slot.readback.destroy();
+      Object.assign(slot, allocate(slot.index, 2 ** Math.ceil(Math.log2(needed))));
+    }
+    slot.busy = true;
+    return slot;
+  };
+
+  const record: FrameRecorder = (encoder, passes, step, encode, submit) => {
+    const wantPasses = step !== undefined && profiles.passTiming();
+    const slot = acquireSlot(passes, wantPasses);
+    const timedPasses: Optional<TimedPassInfo[]> = slot && wantPasses ? [] : undefined;
+    let readbackStarted = false;
+    try {
+      if (slot) {
+        encoder
+          .beginComputePass({
+            label: "frame timing begin",
+            timestampWrites: { querySet: slot.querySet, beginningOfPassWriteIndex: 0 },
+          })
+          .end();
+      }
+      encode((info) => {
+        if (!slot || !timedPasses) return undefined;
+        const k = timedPasses.length;
+        if (4 + 2 * k > slot.count) return undefined;
+        timedPasses.push(info);
+        return {
+          querySet: slot.querySet,
+          beginningOfPassWriteIndex: 2 + 2 * k,
+          endOfPassWriteIndex: 3 + 2 * k,
+        };
+      });
+      if (slot) {
+        const used = 2 + 2 * (timedPasses?.length ?? 0);
+        encoder
+          .beginComputePass({
+            label: "frame timing end",
+            timestampWrites: { querySet: slot.querySet, endOfPassWriteIndex: 1 },
+          })
+          .end();
+        encoder.resolveQuerySet(slot.querySet, 0, used, slot.resolve, 0);
+        encoder.copyBufferToBuffer(slot.resolve, 0, slot.readback, 0, 8 * used);
+      }
+      submit();
+      const settle = window.submitted();
+      device.queue.onSubmittedWorkDone().then(
+        () => settle(true),
+        () => settle(false),
+      );
+      if (slot) {
+        const { readback } = slot;
+        const used = 2 + 2 * (timedPasses?.length ?? 0);
+        const mapped = readback.mapAsync(GPUMapMode.READ, 0, 8 * used);
+        readbackStarted = true;
+        mapped.then(
+          () => {
+            let stamps: bigint[];
+            try {
+              stamps = [...new BigUint64Array(readback.getMappedRange(0, 8 * used))];
+            } finally {
+              readback.unmap();
+              slot.busy = false;
+            }
+            const [begin = 0n, end = 0n] = stamps;
+            const ms = Number(end - begin) / 1e6;
+            // Timestamps may reset or jump; a quantized short frame reads 0, which stays.
+            if (end < begin || !window.recordGpuTime(ms)) return;
+            if (step === undefined) return;
+            const profile: GpuFrameProfile = { step, ms };
+            const stamped = stamps.filter((t) => t !== 0n);
+            // A device that does not round has all low 16 bits zero once in 65536 timestamps.
+            if (stamped.length > 0 && stamped.every((t) => (t & 0xffffn) === 0n)) {
+              profile.quantized = true;
+            }
+            if (timedPasses) {
+              profile.passes = timedPasses.flatMap((p, k) => {
+                const from = stamps[2 + 2 * k] ?? 0n;
+                const to = stamps[3 + 2 * k] ?? 0n;
+                if (to < from) return [];
+                return [{ ...p, startMs: Number(from - begin) / 1e6, ms: Number(to - from) / 1e6 }];
+              });
+            }
+            profiles.keep(profile);
+          },
+          () => {
+            slot.busy = false;
+          },
+        );
+      }
+    } finally {
+      if (slot && !readbackStarted) slot.busy = false;
+    }
+  };
+
+  const collector: FrameStatsCollector = {
+    ready: () => window.ready(),
+    read: () => window.read(),
+  };
+  recorders.set(collector, record);
+  return collector;
 }
