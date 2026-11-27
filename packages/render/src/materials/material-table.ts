@@ -3,9 +3,9 @@ import type { GpuSession } from "@icicle-engine/gpu";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { uploadWords } from "../storage-words.ts";
 import type { Material } from "./material.ts";
-import { drawBucket, type MaterialPass } from "./material-pass.ts";
+import { type DrawBucketSpec, drawBucketSpec, type MaterialPass } from "./material-pass.ts";
 import { baseOf, texture } from "./material-schema.ts";
-import type { OutlineReach, ShadingModel } from "./shading-model.ts";
+import { checkBindings, type OutlineReach, type ShadingModel } from "./shading-model.ts";
 
 export interface MaterialTableOptions {
   readonly models: Iterable<ShadingModel>;
@@ -72,6 +72,7 @@ export class MaterialTable {
   readonly #free: number[] = [];
   readonly #bucketNumbers = new Map<string, number>();
   readonly #drawBuckets: string[] = [];
+  readonly #drawBucketSpecs: DrawBucketSpec[] = [];
   #bucketsVersion = 0;
   #dirty = true;
   #buffer: Optional<GPUBuffer>;
@@ -82,7 +83,10 @@ export class MaterialTable {
         `${passes.length} Material Passes are given, but a Material Table header has room for at most ${maxPasses}.`,
       );
     }
-    for (const model of models) this.#models.set(model.id, model);
+    for (const model of models) {
+      checkBindings(model);
+      this.#models.set(model.id, model);
+    }
     this.#passes = passes;
     this.#textures = textures;
   }
@@ -95,6 +99,11 @@ export class MaterialTable {
   /** Text keys of the Draw Buckets; a header refers to one by its index here. */
   get drawBuckets(): readonly string[] {
     return this.#drawBuckets;
+  }
+
+  /** Structured specs of the Draw Buckets, aligned by index with `drawBuckets`. */
+  get drawBucketSpecs(): readonly DrawBucketSpec[] {
+    return this.#drawBucketSpecs;
   }
 
   /** Monotonic version incremented whenever a slot's Draw Buckets may have changed. */
@@ -111,7 +120,9 @@ export class MaterialTable {
   /** Whether the Material's Shading Model is in the table and takes part in one of its Material Passes. */
   takesPart(material: Material): boolean {
     const model = this.#models.get(material.shadingModel);
-    return !!model && this.#passes.some((pass) => drawBucket(pass, model, material) !== undefined);
+    return (
+      !!model && this.#passes.some((pass) => drawBucketSpec(pass, model, material) !== undefined)
+    );
   }
 
   /**
@@ -169,13 +180,14 @@ export class MaterialTable {
     const model = this.#models.get(material.shadingModel);
     if (!model) throw new Error(`Shading Model ${material.shadingModel} is not registered.`);
     const buckets = this.#passes.map((pass) => {
-      const key = drawBucket(pass, model, material);
-      if (key === undefined) return noDrawBucket;
-      let number = this.#bucketNumbers.get(key);
+      const spec = drawBucketSpec(pass, model, material);
+      if (!spec) return noDrawBucket;
+      let number = this.#bucketNumbers.get(spec.key);
       if (number === undefined) {
         number = this.#bucketNumbers.size;
-        this.#bucketNumbers.set(key, number);
-        this.#drawBuckets.push(key);
+        this.#bucketNumbers.set(spec.key, number);
+        this.#drawBuckets.push(spec.key);
+        this.#drawBucketSpecs.push(spec);
       }
       return number;
     });

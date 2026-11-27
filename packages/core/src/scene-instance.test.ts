@@ -11,7 +11,7 @@ import { array, ComponentKind, defineComponent, type Entity, f32 } from "./compo
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { loadScene, saveScene, worldHash } from "./scene.ts";
-import { SceneInstance } from "./scene-instance.ts";
+import { instanceState, readyInstance, SceneInstance } from "./scene-instance.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import { SceneId } from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
@@ -272,4 +272,48 @@ test("a Scene loads the Assets its Entities' fields and array items refer to, be
     { ref: "game.text:a.txt", state: "ready" },
     { ref: "game.text:b.txt", state: "ready" },
   ]);
+});
+
+test("instanceState and readyInstance report readiness across own and nested Scene Instances", async () => {
+  const outer = JSON.stringify({
+    format: "icicle.scene@1",
+    components: { "icicle.SceneInstance": 1 },
+    entities: [
+      {
+        id: "Inner",
+        components: { "icicle.SceneInstance": { scene: "icicle.scene:crate.iscene" } },
+      },
+    ],
+  });
+  const app = await crateApp(
+    memoryAssetSource("game.files", { "crate.iscene": crate, "outer.iscene": outer }),
+  );
+  const plain = app.world.spawn();
+  const empty = app.world.spawn([SceneInstance, { scene: 0 }]);
+  const nested = app.world.spawn([
+    SceneInstance,
+    { scene: app.assets.load("icicle.scene:outer.iscene") },
+  ]);
+
+  expect(instanceState(app.world, plain)).toBeNull();
+  expect(() => readyInstance(app.world, plain)).toThrow(/not a Scene Instance/);
+  expect(instanceState(app.world, empty)).toEqual({
+    entity: empty,
+    state: "unavailable",
+    reason: expect.stringContaining("has no Scene"),
+  });
+  expect(() => readyInstance(app.world, empty)).toThrow(/has no Scene/);
+
+  expect(instanceState(app.world, nested)).toEqual({ entity: nested, state: "loading" });
+  expect(() => readyInstance(app.world, nested)).toThrow(/has not spawned its Scene/);
+
+  await app.assets.settled();
+  app.step(0);
+  // Outer has spawned, but its nested Scene Instance has not yet spawned.
+  expect(instanceState(app.world, nested)).toEqual({ entity: nested, state: "loading" });
+  expect(() => readyInstance(app.world, nested)).toThrow(/has not spawned its Scene/);
+
+  app.step(0);
+  expect(instanceState(app.world, nested)).toEqual({ entity: nested, state: "ready" });
+  expect(() => readyInstance(app.world, nested)).not.toThrow();
 });
