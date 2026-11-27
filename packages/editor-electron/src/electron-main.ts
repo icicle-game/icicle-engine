@@ -9,6 +9,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Optional } from "@icicle-engine/core";
 import {
   app,
   BrowserWindow,
@@ -50,13 +51,13 @@ if (process.env.ICICLE_EDITOR_UNSAFE_WEBGPU !== "0") {
   app.commandLine.appendSwitch("enable-unsafe-webgpu");
 }
 
-let window: BrowserWindow | undefined;
+let window: Optional<BrowserWindow>;
 /** The dev server's utility process, while the main process has not asked it to close. */
-let server: UtilityProcess | undefined;
+let server: Optional<UtilityProcess>;
 /** The open Project's directory; undefined on the start screen. */
-let project: string | undefined;
+let project: Optional<string>;
 /** The origin of the dev server the window shows. */
-let origin: string | undefined;
+let origin: Optional<string>;
 /**
  * Start screen servers in a row that exited unasked once they had answered. One the Editor closed
  * as it asked, as when a Project opens, starts the count over.
@@ -67,7 +68,7 @@ let startCrashes = 0;
  * Closes the current dev server, which removes the Project's Endpoint File, then serves `dir` and
  * shows its Editor page; without `dir`, or when it is no Project, the start screen (and why).
  */
-async function openProject(dir: string | undefined, start: StartReason = {}): Promise<void> {
+async function openProject(dir: Optional<string>, start: StartReason = {}): Promise<void> {
   await closeServer();
   if (!dir) mkdirSync(startRoot, { recursive: true });
   const child = utilityProcess.fork(serverProcess, dir ? [dir] : [startRoot, "--start"], {

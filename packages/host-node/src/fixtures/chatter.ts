@@ -5,6 +5,7 @@ import {
   definePlugin,
   type Field,
   logger,
+  type Optional,
   type Plugin,
   query,
   read,
@@ -31,7 +32,7 @@ const voices = system(
   "chatter.voices",
   { q: query([read(Voice)]), log: logger() },
   ({ q, log }) => {
-    let first: number | undefined;
+    let first: Optional<number>;
     let count = 0;
     q.forEach((v) => {
       if (v.n === FAIL) {

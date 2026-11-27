@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Nullable } from "@icicle-engine/core";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
 import type { ElectronApplication } from "playwright";
@@ -283,7 +284,7 @@ test("the start screen renders non-blank in both light and dark themes, and Tab 
   const visited: string[] = [];
   for (let i = 0; i < 6; i++) {
     const active = await dark.page.evaluate(() => {
-      const el = document.activeElement as HTMLElement | null;
+      const el = document.activeElement as Nullable<HTMLElement>;
       return el?.id || el?.textContent?.trim() || "";
     });
     visited.push(active);

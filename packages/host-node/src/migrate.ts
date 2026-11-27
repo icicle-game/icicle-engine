@@ -9,6 +9,7 @@ import {
   type JsonObject,
   type JsonValue,
   longestClaim,
+  type Optional,
   type ProjectManifest,
   parseDocument,
   parseProjectManifest,
@@ -83,7 +84,7 @@ export async function migrateProject(dir: string): Promise<Migration> {
     manifest = await convertManifest(dir, old);
     moved.push([oldManifestFile, projectManifestFile]);
   }
-  let registry: Registry | undefined;
+  let registry: Optional<Registry>;
   for await (const path of projectFiles(dir, oldSuffix)) {
     const from = relative(dir, path).split(sep).join("/");
     const to = renamed(from);
@@ -135,7 +136,7 @@ async function convertManifest(dir: string, old: string): Promise<ProjectManifes
 function upgradeManifest(
   text: string,
   parse: (text: string) => unknown,
-): ProjectManifest | undefined {
+): Optional<ProjectManifest> {
   let json: { format?: unknown; assets?: unknown; startScene?: unknown };
   try {
     json = parse(text) as typeof json;

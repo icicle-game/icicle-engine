@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Nullable } from "@icicle-engine/core";
 import { bake } from "@icicle-engine/host-node";
 import { decode } from "fast-png";
 import { build, createServer, preview } from "vite";
@@ -18,7 +19,7 @@ async function rpc(url: string, method: string, params: object = {}) {
   const child = spawn(process.execPath, [bin, "rpc", "--url", url, method, JSON.stringify(params)]);
   let stdout = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  const code = await new Promise<Nullable<number>>((resolve) => child.on("close", resolve));
   return { code, out: JSON.parse(stdout) as Record<string, unknown> };
 }
 

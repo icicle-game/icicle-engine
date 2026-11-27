@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/core";
 import type { IcicleOptions } from "@icicle-engine/vite";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { commands } from "vitest/browser";
@@ -20,7 +21,7 @@ declare module "vitest/browser" {
     relayWriteFile(
       root: RelayRoot,
       path: string,
-      text: string | null,
+      text: Nullable<string>,
       encoding?: "base64",
     ): Promise<void>;
     closeRelayPage(root?: RelayRoot): Promise<void>;
@@ -130,7 +131,7 @@ test("an MCP client of icicle-mcp --url writes and reads an App in the page thro
     call("world.get_components", { entity: "mcp-probe" }),
     { name: "icicle_screenshot", arguments: { name: "mcp" } },
   ]);
-  const textOf = (result: McpResult | undefined) =>
+  const textOf = (result: Optional<McpResult>) =>
     JSON.parse(result?.content.find((c) => c.type === "text")?.text ?? "null");
   expect(spawned?.isError).toBeFalsy();
   expect(textOf(read)).toMatchObject({ sceneId: "mcp-probe", components: {} });

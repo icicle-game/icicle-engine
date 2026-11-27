@@ -7,6 +7,7 @@ import {
   type Host,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   type PluginRef,
   SceneInstance,
   serveInspection,
@@ -303,7 +304,7 @@ async function cubes(model?: ShadingModel) {
   await app.start();
   const { world, assets } = app;
   type Vec3 = [number, number, number];
-  const cube = (material: string | undefined, translation: Vec3, scale: Vec3) =>
+  const cube = (material: Optional<string>, translation: Vec3, scale: Vec3) =>
     world.spawn(
       [
         MeshRenderer,

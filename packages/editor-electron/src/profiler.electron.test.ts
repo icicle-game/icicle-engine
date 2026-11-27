@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { Optional } from "@icicle-engine/core";
 import { enUS } from "@icicle-engine/editor/messages";
 import type { ElectronApplication, Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -8,7 +9,7 @@ import { launchEditor } from "./test/launch-editor.ts";
 
 const project = fileURLToPath(new URL("../../../test/editor-project", import.meta.url));
 
-let editor: ElectronApplication | undefined;
+let editor: Optional<ElectronApplication>;
 let page: Page;
 let ui: EditorUi;
 

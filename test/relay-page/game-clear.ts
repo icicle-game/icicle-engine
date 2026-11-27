@@ -2,13 +2,14 @@ import {
   definePlugin,
   InspectionMethodKind,
   inspectionMethod,
+  type Optional,
   type Plugin,
   type PresentationTarget,
   schema,
 } from "@icicle-engine/core";
 
-let device: GPUDevice | undefined;
-let target: PresentationTarget | undefined;
+let device: Optional<GPUDevice>;
+let target: Optional<PresentationTarget>;
 
 /** A Game that clears its Host's presentation target to a color and reads the first pixel back. */
 const game: Plugin = definePlugin({

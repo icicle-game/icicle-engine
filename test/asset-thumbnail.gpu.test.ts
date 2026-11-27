@@ -12,6 +12,7 @@ import {
   InspectionMethodKind,
   InspectionPlugin,
   memoryAssetSource,
+  type Optional,
   type Plugin,
   type Scene,
   SceneAssetKind,
@@ -310,7 +311,7 @@ async function start({
   path2dOnly?: boolean;
   plugins?: readonly Plugin[];
 } = {}) {
-  const written = new Map<string | undefined, RgbaImage>();
+  const written = new Map<Optional<string>, RgbaImage>();
   const host: Host = {
     sharedMemory: false,
     threads: false,

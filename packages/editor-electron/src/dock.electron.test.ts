@@ -1,5 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import type { Nullable } from "@icicle-engine/core";
 import { enUS } from "@icicle-engine/editor/messages";
 import { decode } from "fast-png";
 import type { ElectronApplication, Page } from "playwright";
@@ -156,9 +157,9 @@ test("a Scene with no Camera shows through a default editor camera, which the wh
     (
       (await editCall("render.view_info").catch(() => ({ views: [] }))) as {
         views: {
-          window: string | null;
+          window: Nullable<string>;
           override: boolean;
-          camera: number | null;
+          camera: Nullable<number>;
           view: number[];
         }[];
       }

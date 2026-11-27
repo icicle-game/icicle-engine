@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Optional } from "@icicle-engine/core";
 import { createServer, type ViteDevServer } from "vite";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { type IcicleOptions, icicle } from "./index.ts";
 
 let dir: string;
 let root: string;
-let server: ViteDevServer | undefined;
+let server: Optional<ViteDevServer>;
 let base: string;
 
 beforeEach(async () => {
@@ -207,7 +208,7 @@ test("requests from a non-local Origin or Host are refused", async () => {
 });
 
 /** fetch cannot set Host, so this goes through node:http. */
-function statusWithHost(host: string): Promise<number | undefined> {
+function statusWithHost(host: string): Promise<Optional<number>> {
   return new Promise((resolve, reject) => {
     const req = request(`${base}/__icicle/rpc`, { method: "POST", headers: { host } }, (res) => {
       res.resume();

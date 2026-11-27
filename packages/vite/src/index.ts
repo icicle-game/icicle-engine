@@ -18,6 +18,7 @@ import {
   type EndpointFile,
   endpointFile,
   noProjectManifestHint,
+  type Optional,
   type ProjectManifest,
   projectManifestFile,
   projectManifestOf,
@@ -51,7 +52,7 @@ export interface IcicleOptions {
  * The Project Manifest of the Project at `root`, or nothing when `root` is no Project; throws, saying
  * how to migrate, for one that is not valid or an old Project's `icicle.json`.
  */
-function manifestOf(root: string): ProjectManifest | undefined {
+function manifestOf(root: string): Optional<ProjectManifest> {
   const file = join(root, projectManifestFile);
   if (!existsSync(file)) {
     if (!existsSync(join(root, "icicle.json"))) return undefined;
@@ -68,7 +69,7 @@ function manifestOf(root: string): ProjectManifest | undefined {
 const warned = new Set<string>();
 
 /** manifestOf for the dev server: one that is not valid is warned of, once, and counts as none. */
-function servedManifestOf(root: string): ProjectManifest | undefined {
+function servedManifestOf(root: string): Optional<ProjectManifest> {
   try {
     return manifestOf(root);
   } catch (e) {
@@ -83,7 +84,7 @@ function servedManifestOf(root: string): ProjectManifest | undefined {
  * Why the tsconfig.json at `root` cannot load: an `extends` naming a file that is not there;
  * undefined when it can, as far as its own relative `extends` tell.
  */
-function tsconfigProblem(root: string): string | undefined {
+function tsconfigProblem(root: string): Optional<string> {
   let text: string;
   try {
     text = readFileSync(join(root, "tsconfig.json"), "utf8");
@@ -113,7 +114,7 @@ function tsconfigProblem(root: string): string | undefined {
 const assetRoot = (root: string): string => resolve(root, servedManifestOf(root)?.assets ?? "");
 
 /** The Game module of the Project at `root`, or nothing without a valid Project Manifest. */
-function gameOf(root: string, building = false): string | undefined {
+function gameOf(root: string, building = false): Optional<string> {
   const manifest = building ? manifestOf(root) : servedManifestOf(root);
   return manifest && normalizePath(resolve(root, manifest.game));
 }
@@ -145,9 +146,9 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
   let building = false;
   let root = "";
   /** The Project being built, and the reference to its Game's chunk. */
-  let project: { manifest: ProjectManifest; game: string } | undefined;
+  let project: Optional<{ manifest: ProjectManifest; game: string }>;
   /** The Endpoint File of the Project the dev server serves. */
-  let endpoint: ReturnType<typeof endpointRecord> | undefined;
+  let endpoint: Optional<ReturnType<typeof endpointRecord>>;
   return {
     name: "icicle",
     closeServer: () => endpoint?.close(),
@@ -332,7 +333,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         }
         const message = await body(req);
         const id = ++next;
-        const answer = await new Promise<RpcReply | undefined>((done) => {
+        const answer = await new Promise<Optional<RpcReply>>((done) => {
           const timer = setTimeout(() => {
             pending.delete(id);
             done(undefined);
@@ -371,7 +372,7 @@ const writeTemp = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 function tellFilesChanged(server: ViteDevServer): void {
   const root = server.config.root;
   let changed = new Set<string>();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: Optional<ReturnType<typeof setTimeout>>;
   const flush = () => {
     const manifest = servedManifestOf(root);
     const assets = manifest && normalizePath(relative(root, resolve(root, manifest.assets)));
@@ -395,7 +396,7 @@ function tellFilesChanged(server: ViteDevServer): void {
  */
 function endpointRecord(server: ViteDevServer, apps: () => string[]) {
   const root = server.config.root;
-  let url: string | undefined;
+  let url: Optional<string>;
   let writes = Promise.resolve();
   const write = () => {
     if (url === undefined) return;
@@ -465,13 +466,13 @@ function oneModuleGraph(
   ctx: { emitFile(file: Rolldown.EmittedChunk): string },
   code: string,
   id: string,
-): string | undefined {
+): Optional<string> {
   if (id.startsWith("\0") || id.includes("?") || !code.includes("import.meta.url")) return;
   const chunkUrl = (module: string) => {
     const ref = ctx.emitFile({ type: "chunk", id: module, preserveSignature: "allow-extension" });
     return `new URL(import.meta.ROLLUP_FILE_URL_${ref}, import.meta.url)`;
   };
-  let own: string | undefined;
+  let own: Optional<string>;
   return code.replace(urlPattern, (match, _quote, path?: string) => {
     // The module's own URL: its chunk exports its names, even when its code lands in a shared chunk.
     if (path === undefined) {

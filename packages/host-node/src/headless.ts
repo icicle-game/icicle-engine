@@ -20,7 +20,9 @@ import {
   type JsonObject,
   type LogLevel,
   loadScene,
+  type Nullable,
   noProjectManifestHint,
+  type Optional,
   type PluginRef,
   type ProjectManifest,
   parseAssetManifest,
@@ -117,7 +119,7 @@ export interface RunResult {
   /** Steps run. */
   readonly frames: number;
   /** Null when the run stopped on an error before its end. */
-  readonly worldHash: string | null;
+  readonly worldHash: Nullable<string>;
   /** With `hashEvery`: the World Hash of each N-th frame, after that frame's Run Script calls. */
   readonly hashes?: readonly { frame: number; hash: string }[];
   /** With `hashEvery`: what replays the run, paths made absolute, for `diffRuns`. */
@@ -130,11 +132,11 @@ export interface RunResult {
   readonly errors: readonly RunError[];
   readonly logCounts: Readonly<Record<LogLevel, number>>;
   /** `perf.read` at the end; null when the App never started. */
-  readonly perf: InspectionMethods["perf.read"]["result"] | null;
+  readonly perf: Nullable<InspectionMethods["perf.read"]["result"]>;
   /** The Executor the App ran on, as `app.info` names it; null when the App never started. */
-  readonly executor: string | null;
+  readonly executor: Nullable<string>;
   /** The threads that Executor ran Systems on; null when the App never started. */
-  readonly threads: number | null;
+  readonly threads: Nullable<number>;
 }
 
 /** The options that decide a run's World, and so replay it. */
@@ -229,7 +231,7 @@ export async function loadGame(game: AnyPlugin | string): Promise<AnyPlugin> {
 /** The Project whose root is `dir`, or nothing when `dir` is not a directory. */
 export async function openProject(
   dir: string,
-): Promise<{ readonly root: string; readonly manifest: ProjectManifest } | undefined> {
+): Promise<Optional<{ readonly root: string; readonly manifest: ProjectManifest }>> {
   if (!(await stat(dir).catch(() => undefined))?.isDirectory()) return undefined;
   const file = join(dir, projectManifestFile);
   const text = await readFile(file, "utf8").catch((e: Error) => {
@@ -243,7 +245,7 @@ export async function openProject(
 }
 
 /** The Asset Manifest at `file`, or undefined when there is none: the Project is not baked. */
-async function readAssetManifest(file: string): Promise<AssetManifest["assets"] | undefined> {
+async function readAssetManifest(file: string): Promise<Optional<AssetManifest["assets"]>> {
   const text = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
     if (e.code === "ENOENT") return undefined;
     throw e;
@@ -381,7 +383,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
   const logCounts = { debug: 0, info: 0, warn: 0, error: 0 };
   const shots: (Record<string, unknown> & { golden?: GoldenResult })[] = [];
   const expects: { index: number; ok: boolean; diff?: readonly Difference[] }[] = [];
-  let app: App | undefined;
+  let app: Optional<App>;
   let frame = 0;
   let cursor = 0;
   const flushLog = () => {
@@ -392,7 +394,7 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
       log.write(`${JSON.stringify(r)}\n`);
     }
   };
-  let end: { hash: string; uncovered: readonly string[] } | undefined;
+  let end: Optional<{ hash: string; uncovered: readonly string[] }>;
   const hashes: { frame: number; hash: string }[] = [];
   const every = options.hashEvery;
   const record = () => {
@@ -500,9 +502,9 @@ export async function runHeadless(options: RunOptions): Promise<RunResult> {
 /** Where two runs first part. */
 export interface RunDivergence {
   /** The first frame whose World Hash differs between the runs; null when none does. */
-  readonly frame: number | null;
+  readonly frame: Nullable<number>;
   /** What differs at that frame; null when replaying both runs here does not diverge. */
-  readonly differences: readonly WorldDifference[] | null;
+  readonly differences: Nullable<readonly WorldDifference[]>;
 }
 
 /**
@@ -527,7 +529,7 @@ export async function diffRuns(
     return new Map([...run.hashes, ...end].map((h) => [h.frame, h.hash]));
   }) as [Map<number, string>, Map<number, string>];
   let matched = -1;
-  let parted: number | undefined;
+  let parted: Optional<number>;
   for (const frame of [...ha.keys()].filter((f) => hb.has(f)).sort((x, y) => x - y)) {
     if (ha.get(frame) !== hb.get(frame)) {
       parted = frame;

@@ -1,4 +1,4 @@
-import type { HostApp } from "@icicle-engine/core/protocol-client";
+import type { HostApp, Optional } from "@icicle-engine/core/protocol-client";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
@@ -22,7 +22,7 @@ afterAll(async () => {
 let id = 0;
 /** Calls `method` at `/__icicle/rpc/<appId>`, or at `/__icicle/rpc` without one; resolves to its result. */
 // biome-ignore lint/suspicious/noExplicitAny: each test knows the result it asked for.
-async function call(appId: string | undefined, method: string, params?: object): Promise<any> {
+async function call(appId: Optional<string>, method: string, params?: object): Promise<any> {
   const path = appId === undefined ? "/__icicle/rpc" : `/__icicle/rpc/${appId}`;
   const { body } = await commands.relayCall(`${base}${path}`, {
     jsonrpc: "2.0",

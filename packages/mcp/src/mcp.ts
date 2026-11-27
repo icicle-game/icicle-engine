@@ -8,6 +8,7 @@ import {
   type InspectionClient,
   type InspectionClientOptions,
   type JsonObject,
+  type Optional,
   type Send,
 } from "@icicle-engine/core/protocol-client";
 import {
@@ -50,7 +51,7 @@ export interface McpOptions {
 }
 
 type Effect = "read" | "write" | "control";
-type RunScript = Exclude<RunOptions["script"], string | undefined>;
+type RunScript = Exclude<RunOptions["script"], Optional<string>>;
 
 /** The MCP tool annotations of the widest effect a tool can reach. */
 const hints = (effect: Effect) => ({
@@ -122,7 +123,7 @@ const hint =
 const lost = (url: string, e: Error) =>
   new IcicleError(
     "icicle.disconnected",
-    `Lost the App at ${url}: ${(e.cause as Error | undefined)?.message ?? e.message}`,
+    `Lost the App at ${url}: ${(e.cause as Optional<Error>)?.message ?? e.message}`,
     { hint },
   );
 
@@ -160,8 +161,8 @@ function overHttp(target: () => Promise<string>): Send {
  * by the new build.
  */
 function pinned(target: () => Promise<string>): Send {
-  let pin: Promise<{ url: string; appId?: string }> | undefined;
-  let instance: string | undefined;
+  let pin: Optional<Promise<{ url: string; appId?: string }>>;
+  let instance: Optional<string>;
   const find = async () => {
     const url = await target();
     if (!url.endsWith("/__icicle/rpc")) return { url };
@@ -191,7 +192,7 @@ function pinned(target: () => Promise<string>): Send {
     // The Relay answers its own errors, like an App that is gone, for the batch as a whole.
     if (!Array.isArray(response)) return JSON.stringify(response);
     type Answer = { id?: unknown; result?: { instance?: string } };
-    const info = response.find((r: Answer) => r.id === "icicle.pin") as Answer | undefined;
+    const info = response.find((r: Answer) => r.id === "icicle.pin") as Optional<Answer>;
     instance ??= info?.result?.instance;
     if (info?.result?.instance !== instance) {
       throw new IcicleError(
@@ -251,7 +252,7 @@ function tools(
     readOnly,
     app,
   }: {
-    project: string | undefined;
+    project: Optional<string>;
     root: string;
     readOnly: boolean;
     app: Omit<AppInputs, "game">;

@@ -8,6 +8,7 @@ import {
   hostMethods,
   IcicleError,
   noProjectManifestHint,
+  type Optional,
   type ProjectManifest,
   parseAssetManifest,
   parseDocument,
@@ -55,7 +56,7 @@ export interface MountedApp {
 interface Mounted {
   /** Replaced by each rebuild. */
   worker: Worker;
-  canvas: HTMLCanvasElement | undefined;
+  canvas: Optional<HTMLCanvasElement>;
   readonly inspect: boolean;
   readonly mode: AppMode;
   /** The URL the App Worker imports the Game from. */
@@ -63,10 +64,10 @@ interface Mounted {
   /** The Game as `host.apps` names it. */
   readonly game: string;
   /** The Project's asset root, for an App the Host created. */
-  readonly assets: string | undefined;
-  readonly workers: number | undefined;
+  readonly assets: Optional<string>;
+  readonly workers: Optional<number>;
   /** As asked for, an address's module absolute; a rebuild may change it. */
-  executor: Executor | undefined;
+  executor: Optional<Executor>;
   /** The kind of the Executor the App runs. */
   kind: string;
   generation: number;
@@ -75,7 +76,7 @@ interface Mounted {
   paused: boolean;
   lastError?: string;
   /** The Windows host.add_window gave the App besides `main`, in order, with their canvases. */
-  readonly windows: Map<string, HTMLCanvasElement | undefined>;
+  readonly windows: Map<string, Optional<HTMLCanvasElement>>;
   /** The host.add_window calls still under way, by Window id. */
   readonly adding: Map<string, Promise<null>>;
   /** The host.remove_window calls still under way. */
@@ -92,16 +93,14 @@ const onStop = new WeakMap<Worker, Set<() => void>>();
 /** Every client that can take notifications, to tell of changes to the Apps. */
 const listeners = new Set<(message: string) => void>();
 /** Each canvas an App Worker has taken over, and the copy that later took its place on the page. */
-const replacedBy = new WeakMap<HTMLCanvasElement, HTMLCanvasElement | undefined>();
-let project:
-  | {
-      readonly root: URL;
-      readonly manifest: ProjectManifest;
-      readonly options: ProjectOptions;
-      /** The Asset Manifest's files by Asset Path, when `icicle bake` baked the Project. */
-      readonly baked: AssetManifest["assets"] | undefined;
-    }
-  | undefined;
+const replacedBy = new WeakMap<HTMLCanvasElement, Optional<HTMLCanvasElement>>();
+let project: Optional<{
+  readonly root: URL;
+  readonly manifest: ProjectManifest;
+  readonly options: ProjectOptions;
+  /** The Asset Manifest's files by Asset Path, when `icicle bake` baked the Project. */
+  readonly baked: Optional<AssetManifest["assets"]>;
+}>;
 
 /** Vite's HMR channel to the dev server, where the Relay is; absent in production builds. */
 const hot = (
@@ -151,7 +150,7 @@ async function answerRelay({ id, appId, message, readOnly = false }: RelayReques
 // Not awaited: Vite runs HMR listeners one at a time, and the App's answer may need a later event.
 hot?.on("icicle:rpc", (request: RelayRequest) => void answerRelay(request));
 
-let rebuildTimer: ReturnType<typeof setTimeout> | undefined;
+let rebuildTimer: Optional<ReturnType<typeof setTimeout>>;
 // The dev server saw the Project's Game code change: rebuild its Edit Apps once the edits settle.
 hot?.on("icicle:game-changed", () => {
   clearTimeout(rebuildTimer);
@@ -235,7 +234,7 @@ export interface ProjectOptions {
    * The canvas each App that `host.create_app` creates presents to as its `main` Window, and that
    * `host.add_window` gives it as another; none by default.
    */
-  readonly canvas?: (appId: string, window: string) => HTMLCanvasElement | undefined;
+  readonly canvas?: (appId: string, window: string) => Optional<HTMLCanvasElement>;
 }
 
 /**
@@ -259,7 +258,7 @@ export async function openProject(options: ProjectOptions = {}): Promise<Project
     if (e.name === "NotFoundError") return undefined;
     throw e;
   });
-  let baked: AssetManifest["assets"] | undefined;
+  let baked: Optional<AssetManifest["assets"]>;
   try {
     baked = bytes && parseAssetManifest(new TextDecoder().decode(bytes));
   } catch (e) {
@@ -443,7 +442,7 @@ async function mountAs(
     scene,
     assets,
     createCanvas,
-  }: { scene?: unknown; assets?: string; createCanvas?: () => HTMLCanvasElement | undefined } = {},
+  }: { scene?: unknown; assets?: string; createCanvas?: () => Optional<HTMLCanvasElement> } = {},
 ): Promise<MountedApp> {
   if (apps.has(appId) || starting.has(appId)) {
     throw new IcicleError("icicle.bad_state", `An App with appId "${appId}" is already mounted.`, {
@@ -451,7 +450,7 @@ async function mountAs(
     });
   }
   starting.add(appId);
-  let canvas: HTMLCanvasElement | undefined;
+  let canvas: Optional<HTMLCanvasElement>;
   let worker: Worker;
   let kind: string;
   let instance: string;
@@ -629,14 +628,13 @@ async function rebuild(appId: string, executor?: Executor): Promise<HostApp> {
 async function rebuildWindowed(
   appId: string,
   app: Mounted,
-  executor: Executor | undefined,
+  executor: Optional<Executor>,
 ): Promise<HostApp> {
   await Promise.allSettled([...app.adding.values(), ...app.removing]);
   const old = app.worker;
   const isCurrent = () => apps.get(appId) === app && app.worker === old;
   // The old App Worker owns the canvases, so the new one draws to copies that replace them.
-  const copy = (c: HTMLCanvasElement | undefined) =>
-    c?.cloneNode() as HTMLCanvasElement | undefined;
+  const copy = (c: Optional<HTMLCanvasElement>) => c?.cloneNode() as Optional<HTMLCanvasElement>;
   const canvas = copy(app.canvas);
   const windows = [...app.windows].map(([id, c]) => [id, c, copy(c)] as const);
   try {
@@ -670,7 +668,7 @@ async function rebuildWindowed(
     delete app.lastError;
     watch(app);
     stopWorker(old);
-    const swap = (from: HTMLCanvasElement | undefined, to: HTMLCanvasElement | undefined) => {
+    const swap = (from: Optional<HTMLCanvasElement>, to: Optional<HTMLCanvasElement>) => {
       if (!(from && to)) return;
       from.replaceWith(to);
       replacedBy.set(from, to);
@@ -773,7 +771,7 @@ export interface ConnectOptions {
    * Receives JSON-RPC notifications: the App's, and the Host's `host.apps_changed`; without it,
    * the client cannot `rpc.subscribe`.
    */
-  readonly notify?: ((message: string) => void) | undefined;
+  readonly notify?: Optional<(message: string) => void>;
 }
 
 /**
@@ -781,7 +779,7 @@ export interface ConnectOptions {
  * one. Either way it can call the Host Methods; an App's client follows it through rebuilds.
  */
 export function connect(appId?: string, { readOnly = false, notify }: ConnectOptions = {}): Send {
-  let send: Send | undefined;
+  let send: Optional<Send>;
   if (appId !== undefined) {
     const app = apps.get(appId);
     if (!app) throw unknownApp(appId);
@@ -790,8 +788,8 @@ export function connect(appId?: string, { readOnly = false, notify }: ConnectOpt
         hint: "Mount it with { inspect: true } to open the Inspection Protocol.",
       });
     }
-    let worker: Worker | undefined;
-    let port: Send | undefined;
+    let worker: Optional<Worker>;
+    let port: Optional<Send>;
     send = (message) => {
       const current = apps.get(appId);
       if (!current) return Promise.reject(unknownApp(appId));

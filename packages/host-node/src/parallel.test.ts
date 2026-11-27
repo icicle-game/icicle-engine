@@ -14,6 +14,7 @@ import {
   GlobalTransform,
   type Host,
   importPlugin,
+  type Optional,
   PostUpdate,
   query,
   read,
@@ -138,7 +139,7 @@ async function runKin(options: Omit<AppOptions, "plugins">) {
     const { world } = app;
     const parents = Array.from({ length: 6 * 256 }, () => world.spawn([Brood], [Counted]));
     const last = parents.map((parent, i) => {
-      let child: Entity | undefined;
+      let child: Optional<Entity>;
       for (let k = 1; k <= i % 4; k++)
         child = world.spawn([Age, { years: k }], [ChildOf, { parent }]);
       return child;
@@ -266,7 +267,7 @@ async function redrawnDancers(options: Omit<AppOptions, "plugins">, redraws: boo
       app.step(1 / 60);
       hashes.push(worldHash(app.world).hash);
     }
-    let hips: Entity | undefined;
+    let hips: Optional<Entity>;
     app.world.query(query([read(AnimationTarget)], { with: [Transform] })).forEach((_, e) => {
       hips ??= e;
     });
@@ -1069,7 +1070,7 @@ async function chatterLog(options: Omit<AppOptions, "plugins">, spawn = voices) 
   await app.start();
   try {
     for (const n of spawn) app.world.spawn([Voice, { n }]);
-    let error: string | undefined;
+    let error: Optional<string>;
     try {
       for (let i = 0; i < 4; i++) app.step(1 / 60);
     } catch (e) {

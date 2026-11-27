@@ -1,6 +1,7 @@
-// Node builtins only: the engine's own resolve hooks load this before any engine module.
+// Node builtins only at runtime: the engine's own resolve hooks load this before any engine module.
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { Optional } from "@icicle-engine/core";
 
 /** The engine the Editor ships: the directory that holds `packages/<name>/`. */
 export const engineRoot: URL = new URL("../../../", import.meta.url);
@@ -14,12 +15,12 @@ export function engineModule(
   specifier: string,
   root: URL = engineRoot,
   read: (file: URL) => string = (file) => readFileSync(file, "utf8"),
-): URL | undefined {
+): Optional<URL> {
   const match = /^@icicle-engine\/([^/]+)(\/.*)?$/.exec(specifier);
   if (!match) return undefined;
   const [, name, subpath = ""] = match;
   const dir = new URL(`packages/${name}/`, root);
-  let exports: Record<string, unknown> | undefined;
+  let exports: Optional<Record<string, unknown>>;
   try {
     ({ exports } = JSON.parse(read(new URL("package.json", dir))));
   } catch (cause) {
