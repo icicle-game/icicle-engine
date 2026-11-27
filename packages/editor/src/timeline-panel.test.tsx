@@ -4,13 +4,14 @@ import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { attachKeymap } from "./keymap.ts";
 import type { CommandUi } from "./menu.tsx";
 import { state } from "./state.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 import { type Timeline, timelineSettings } from "./timeline.ts";
 import { TimelinePanel } from "./timeline-panel.tsx";
 
@@ -70,20 +71,20 @@ function posed() {
 
 /** The panel in the Dock's `data-panel` element, beside a button outside it, with keys attached. */
 function show(session: Session, shown: "edit" | "play" = "edit", timeline = session.timeline) {
-  const commands = createEditorCommands({
-    apps: {
-      session: () => session,
-      edit: () => (shown === "edit" ? session : { timeline }),
-      shown: () => shown,
-      apps: () => [],
-    },
-    dock: {},
-    mac: false,
-    keyOverrides: state({}),
-    report: (e: Error) => {
-      throw e;
-    },
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: {
+        session: () => session,
+        edit: () => (shown === "edit" ? session : ({ timeline } as unknown as Session)),
+        shown: () => shown,
+      },
+      ui: {
+        report: (e: Error) => {
+          throw e;
+        },
+      },
+    }),
+  );
   const ui: CommandUi = { commands, mac: false };
   detach = attachKeymap(document, commands, false);
   return render(() => (

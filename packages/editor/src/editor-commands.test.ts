@@ -16,7 +16,7 @@ import {
 import { parse } from "smol-toml";
 import { createRoot, flush } from "solid-js";
 import { expect, onTestFinished, test, vi } from "vitest";
-import type { AppSessions, Session } from "./app-sessions.ts";
+import type { Session } from "./app-sessions.ts";
 import { assetBrowser } from "./asset-browser.ts";
 import { type LoggedCall, logCalls } from "./call-log.ts";
 import { componentClipboard, focusedComponent } from "./component-clipboard.ts";
@@ -31,22 +31,24 @@ import {
   treeRowMenu,
 } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
-import type { GizmoMode } from "./gizmo.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { type LanguagePreference, locale, setLocale } from "./i18n/i18n.ts";
 import { inspector } from "./inspector.ts";
 import { attachKeymap, conflicts, type KeyOverrides, normalize } from "./keymap.ts";
-import { defaultViewportLayout, layoutPresets } from "./layout.ts";
+import { layoutPresets } from "./layout.ts";
 import { namedLayouts } from "./named-layouts.ts";
 import { profiler } from "./profiler.ts";
-import { renderHidingOf } from "./render-hiding.ts";
+import { type RenderHiding, renderHiding } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
+import {
+  createTestCommandContext,
+  type TestCommandContextOptions,
+} from "./test/command-context.ts";
 import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { undoStack } from "./undo-stack.ts";
 import { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
 import { createUserSettings, snapPresets } from "./user-settings.ts";
-import type { ViewMode } from "./viewport.ts";
 
 /** Stands in for the Plugin that owns Materials and the Components that take them. */
 const Materials = definePlugin({
@@ -62,7 +64,7 @@ const Materials = definePlugin({
 });
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */
-async function setUp(more: Partial<CommandContext> = {}) {
+async function setUp(more: TestCommandContextOptions = {}) {
   const files = new Map<string, Uint8Array>();
   const host: Host = {
     sharedMemory: false,
@@ -79,7 +81,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
   await app.start();
   const calls: LoggedCall[] = [];
   const client = createInspectionClient(logCalls(() => serveInspection(app), calls)());
-  const report = vi.fn();
+  const report = more.ui?.report ?? vi.fn();
   /** Stands in for the system clipboard. */
   const system = {
     text: "",
@@ -91,6 +93,8 @@ async function setUp(more: Partial<CommandContext> = {}) {
   const warn = vi.fn();
   /** The listener of each subscription the Session holds, by method. */
   const listeners = new Map<string, (result: unknown) => void>();
+  const undo = undoStack(client);
+  const hiding = renderHiding();
   const session: Session = {
     client,
     subscribe: (async (method: string, listener: (result: unknown) => void) => {
@@ -101,23 +105,18 @@ async function setUp(more: Partial<CommandContext> = {}) {
     inspect: inspector(client),
     assets: assetBrowser(client),
     schemas: (await client.call("registry.schema")).components,
-    undo: undoStack(client),
+    undo,
     scene: await sceneFile(client, undefined),
+    hiding,
+    async replaceScene(load) {
+      await session.timeline?.clear();
+      await load();
+      undo.clear();
+      hiding.showAll();
+    },
     report,
   };
   const play = state<Optional<HostApp>>(undefined);
-  const apps: AppSessions = {
-    apps: () => [play.get()].flatMap((a) => a ?? []),
-    shown: () => (play.get() ? "play" : "edit"),
-    session: () => session,
-    edit: () => session,
-    playOutdated: () => false,
-    open: vi.fn(),
-    play: vi.fn(),
-    stop: vi.fn(),
-    control: vi.fn(),
-    addWindow: vi.fn(),
-  };
   /** layouts.toml's text, none while there is no file. */
   const layouts: { text?: Optional<string> } = {};
   const layoutsFile: UserFileStore = {
@@ -126,46 +125,29 @@ async function setUp(more: Partial<CommandContext> = {}) {
       layouts.text = text;
     },
   };
-  const ctx: CommandContext = {
-    apps,
-    dock: {
-      showPanel: vi.fn(),
-      applyPreset: vi.fn(),
-      layout: () => undefined,
-      restore: vi.fn(() => true),
-      toggleMaximize: vi.fn(),
-      maximized: () => false,
-      hasActiveGroup: () => true,
-      togglePopout: vi.fn(),
-      popped: () => false,
-      canPopOut: () => true,
-    },
-    axes: state<"world" | "local">("world"),
-    gizmo: state<GizmoMode>("translate"),
-    stats: state(false),
-    viewMode: state<ViewMode>("lit"),
-    viewportLayout: state(defaultViewportLayout),
-    viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
-    palette: { open: vi.fn() },
-    quickPick: { open: vi.fn() },
-    layouts: namedLayouts(userFiles(layoutsFile, report)),
-    notify: vi.fn(),
-    menuBar: { focus: vi.fn() },
-    mac: false,
-    keyOverrides: state<KeyOverrides>({}),
-    settings: createUserSettings(userFiles({ load: async () => undefined, save: vi.fn() }, report)),
-    clipboard: componentClipboard(system, warn),
-    focusedComponent: () => focusedComponent(document),
-    focusedMaterial: () => undefined,
-    profiler: createRoot((dispose) => {
-      onTestFinished(dispose);
-      return profiler(apps.session);
-    }),
-    saveFile: vi.fn(),
-    report,
+  const ctx = createTestCommandContext({
     ...more,
-  };
+    apps: {
+      apps: () => [play.get()].flatMap((a) => a ?? []),
+      shown: () => (play.get() ? "play" : "edit"),
+      session: () => session,
+      edit: () => session,
+      ...more.apps,
+    },
+    layouts: more.layouts ?? namedLayouts(userFiles(layoutsFile, report)),
+    clipboard: more.clipboard ?? componentClipboard(system, warn),
+    profiler:
+      more.profiler ??
+      createRoot((dispose) => {
+        onTestFinished(dispose);
+        return profiler(() => session);
+      }),
+    ui: {
+      focusedComponent: () => focusedComponent(document),
+      report,
+      ...more.ui,
+    },
+  });
   const commands = createEditorCommands(ctx);
   /** Runs the command and waits for what it calls. */
   const run = async (id: CommandId) => {
@@ -250,7 +232,7 @@ const textEditing = (mac: boolean) =>
 const profilerKeys = ["ArrowLeft", "ArrowRight", "End"];
 
 test.each([false, true])("the default chords leave text editing alone (macOS: %s)", async (mac) => {
-  const { commands } = await setUp({ mac });
+  const { commands } = await setUp({ keymap: { mac } });
   expect(conflicts(commands.list, mac)).toEqual([]);
   for (const c of commands.list) {
     for (const chord of commands.chords(c.id)) {
@@ -270,13 +252,13 @@ test.each([false, true])("the default chords leave text editing alone (macOS: %s
 
 test("a command's chords are the user's where they set them, else its defaults on the platform, following each change", async () => {
   const keyOverrides = state<KeyOverrides>({ "scene.save": ["Mod+Alt+S"] });
-  const { commands } = await setUp({ keyOverrides });
+  const { commands } = await setUp({ keymap: { overrides: keyOverrides } });
   expect(commands.chords("scene.save")).toEqual(["Mod+Alt+S"]);
   expect(commands.chords("edit.redo")).toEqual(["Mod+Shift+Z", "Mod+Y"]);
   keyOverrides.set({ "edit.redo": [] });
   expect(commands.chords("scene.save")).toEqual(["Mod+S"]);
   expect(commands.chords("edit.redo")).toEqual([]);
-  const mac = await setUp({ mac: true });
+  const mac = await setUp({ keymap: { mac: true } });
   expect(mac.commands.chords("edit.redo")).toEqual(["Mod+Shift+Z"]);
 });
 
@@ -358,7 +340,7 @@ test("Mod+1… show the panels in order, the profiler on Mod+7; Keyboard Shortcu
 });
 
 test("the palette finds commands by every word of the query in their menu, title or id", async () => {
-  const { commands } = await setUp({ pickScene: async () => undefined });
+  const { commands } = await setUp({ shell: { pickScene: async () => undefined } });
   const found = (query: string) =>
     filterCommands(commands.list, query, enUS, "en-US").map((f) => f.label);
   expect(found("view ENT")).toEqual(["View: Entities"]);
@@ -385,7 +367,7 @@ test("the palette lists neither hidden commands nor a Shell's commands without o
 test("a command runs only while it is enabled, and what goes wrong is reported", async () => {
   const { commands, ctx, report } = await setUp();
   commands.execute("view.maximizePanel");
-  expect(ctx.dock.toggleMaximize).toHaveBeenCalledOnce();
+  expect(ctx.dock()?.toggleMaximize).toHaveBeenCalledOnce();
   commands.execute("edit.undo");
   await vi.waitFor(() => expect(report).not.toHaveBeenCalled());
 
@@ -393,7 +375,7 @@ test("a command runs only while it is enabled, and what goes wrong is reported",
     throw new Error("no layout");
   });
   const { commands: broken, report: reported } = await setUp({
-    dock: { ...ctx.dock, applyPreset: failing },
+    dock: { applyPreset: failing },
   });
   broken.execute("view.resetLayout");
   await vi.waitFor(() => expect(reported).toHaveBeenCalledWith(new Error("no layout")));
@@ -401,27 +383,16 @@ test("a command runs only while it is enabled, and what goes wrong is reported",
 
 test("a disabled command does not run", async () => {
   const { commands, ctx } = await setUp({
-    dock: {
-      showPanel: vi.fn(),
-      applyPreset: vi.fn(),
-      layout: () => undefined,
-      restore: vi.fn(() => true),
-      toggleMaximize: vi.fn(),
-      maximized: () => false,
-      hasActiveGroup: () => false,
-      togglePopout: vi.fn(),
-      popped: () => false,
-      canPopOut: () => false,
-    },
+    dock: { hasActiveGroup: () => false, canPopOut: () => false },
   });
   expect(commands.get("view.maximizePanel").enabled?.()).toBe(false);
   commands.execute("view.maximizePanel");
-  expect(ctx.dock.toggleMaximize).not.toHaveBeenCalled();
+  expect(ctx.dock()?.toggleMaximize).not.toHaveBeenCalled();
 });
 
 test("commands reach the World through Inspection Methods alone", async () => {
   const { commands, run, session } = await setUp({
-    pickScene: async () => ({ path: "scenes/a.iscene" }),
+    shell: { pickScene: async () => ({ path: "scenes/a.iscene" }) },
   });
   expect(await run("entity.spawn")).toEqual(["world.apply", "world.get_components"]);
   expect(session.inspect.selected()?.sceneId).toBe("Transform-1");
@@ -444,7 +415,7 @@ test("Save with no Scene file and no way to pick one is disabled", async () => {
 
 test("a Scene file picked outside the Project is reported, not saved to", async () => {
   const { commands, report, calls } = await setUp({
-    pickScene: async () => ({ outside: "/tmp/a.iscene" }),
+    shell: { pickScene: async () => ({ outside: "/tmp/a.iscene" }) },
   });
   calls.length = 0;
   commands.execute("scene.saveAs");
@@ -582,31 +553,45 @@ test("Delete despawns only the selected Entities no selected ancestor takes with
 
 test("the panel and layout commands work the Dock, the Gizmo axes and the Console", async () => {
   const { commands, ctx } = await setUp({
-    console: { entries: () => ["a"], clear: vi.fn(), clearOnPlay: state(true) },
+    console: { entries: () => ["a"] },
   });
   commands.execute("view.showPanel.inspector");
-  expect(ctx.dock.showPanel).toHaveBeenCalledWith("inspector");
+  expect(ctx.dock()?.showPanel).toHaveBeenCalledWith("inspector");
   expect(commands.get("view.localAxes").checked?.()).toBe(false);
   commands.execute("view.localAxes");
-  expect(ctx.axes.get()).toBe("local");
+  expect(ctx.viewport.axes.get()).toBe("local");
   expect(commands.get("view.localAxes").checked?.()).toBe(true);
   commands.execute("console.clear");
   expect(ctx.console.clear).toHaveBeenCalledOnce();
   commands.execute("palette.open");
-  expect(ctx.palette.open).toHaveBeenCalledOnce();
+  expect(ctx.ui.openQuickPick).toHaveBeenCalledOnce();
+  expect(ctx.ui.openQuickPick).toHaveBeenCalledWith();
+});
+
+test("before the Dock is laid out, dock commands are safely disabled and running layout commands does not throw", async () => {
+  const { commands, report } = await setUp({ dock: () => undefined });
+  expect(commands.get("view.maximizePanel").enabled?.()).toBe(false);
+  expect(commands.get("view.maximizePanel").checked?.()).toBe(false);
+  expect(commands.get("view.popOut").enabled?.()).toBe(false);
+  expect(commands.get("view.popOut").title(enUS)).toBe("Pop Out to New Window");
+  expect(commands.get("view.popOut").disabledReason?.(enUS)).toBeUndefined();
+  commands.execute("view.showPanel.tree");
+  commands.execute("view.resetLayout");
+  expect(report).not.toHaveBeenCalled();
 });
 
 test("Pop Out pops the active group out or returns it, and says why a group with a viewport stays", async () => {
   const popped = state(false);
   const canvas = state(false);
-  const { commands, ctx } = await setUp();
+  const togglePopout = vi.fn();
+  const { commands } = await setUp();
   const { commands: popout } = await setUp({
-    dock: { ...ctx.dock, popped: popped.get, canPopOut: () => !canvas.get() },
+    dock: { togglePopout, popped: popped.get, canPopOut: () => !canvas.get() },
   });
   const command = popout.get("view.popOut");
   expect(command.title(enUS)).toBe("Pop Out to New Window");
   popout.execute("view.popOut");
-  expect(ctx.dock.togglePopout).toHaveBeenCalledOnce();
+  expect(togglePopout).toHaveBeenCalledOnce();
   popped.set(true);
   expect(command.title(enUS)).toBe("Return to Main Window");
 
@@ -614,7 +599,7 @@ test("Pop Out pops the active group out or returns it, and says why a group with
   expect(command.enabled?.()).toBe(false);
   expect(command.disabledReason?.(enUS)).toBe("Panels showing a viewport stay in the main window.");
   popout.execute("view.popOut");
-  expect(ctx.dock.togglePopout).toHaveBeenCalledOnce();
+  expect(togglePopout).toHaveBeenCalledOnce();
   expect(commands.get("view.popOut").enabled?.()).toBe(true);
 });
 
@@ -657,7 +642,7 @@ async function withLanguage(
   };
   const settings = createUserSettings(userFiles(store, report), { systemLocales: system });
   await settings.load();
-  return { ...(await setUp({ settings, report })), settingsText, report };
+  return { ...(await setUp({ settings, ui: { report } })), settingsText, report };
 }
 
 test("the language commands are radio items at the end of the View menu, checked by the preference", async () => {
@@ -758,11 +743,11 @@ test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in E
     }
     press("name", "e");
     await Promise.resolve();
-    expect(ctx.gizmo.get()).toBe("translate");
+    expect(ctx.viewport.gizmo.get()).toBe("translate");
     playing("paused");
     expect(ids.map((id) => commands.get(id).enabled?.() ?? true)).toEqual([true, true, true, true]);
     commands.execute("gizmo.scale");
-    await vi.waitFor(() => expect(ctx.gizmo.get()).toBe("scale"));
+    await vi.waitFor(() => expect(ctx.viewport.gizmo.get()).toBe("scale"));
   } finally {
     detach();
   }
@@ -911,12 +896,12 @@ test("Statistics toggles the viewport's statistics, in Edit and in Play alike", 
   const stats = commands.get("view.stats");
   expect(stats.checked?.()).toBe(false);
   commands.execute("view.stats");
-  expect(ctx.stats.get()).toBe(true);
+  expect(ctx.viewport.stats.get()).toBe(true);
   expect(stats.checked?.()).toBe(true);
   playing("running");
   expect(stats.enabled?.() ?? true).toBe(true);
   commands.execute("view.stats");
-  expect(ctx.stats.get()).toBe(false);
+  expect(ctx.viewport.stats.get()).toBe(false);
 });
 
 test("H hides the Selection and shows it again, Shift+H isolates it until pressed again, Alt+H shows all; none touch the World", async () => {
@@ -927,7 +912,7 @@ test("H hides the Selection and shows it again, Shift+H isolates it until presse
       { op: "spawn", components: {}, sceneId: "barrel" },
     ],
   });
-  const hiding = renderHidingOf(session.undo);
+  const hiding = session.hiding as RenderHiding;
   const ids = ["view.toggleHidden", "view.toggleIsolate", "view.showAll"] as const;
   const [hide, isolate] = ids.map((id) => commands.get(id));
   const enabled = () => ids.map((id) => commands.get(id).enabled?.() ?? true);
@@ -978,7 +963,7 @@ test("H hides every selected Entity, or shows them all once all are hidden; Shif
       sceneId,
     })),
   });
-  const hiding = renderHidingOf(session.undo);
+  const hiding = session.hiding as RenderHiding;
   hiding.toggle("barrel");
   await session.inspect.select(["crate", "barrel"]);
   expect(commands.get("view.toggleHidden").title(enUS)).toBe("Hide Selection");
@@ -995,7 +980,7 @@ test("H hides every selected Entity, or shows them all once all are hidden; Shif
 
 test("a new Scene shows every Entity again", async () => {
   const { session, run } = await setUp();
-  const hiding = renderHidingOf(session.undo);
+  const hiding = session.hiding as RenderHiding;
   hiding.toggle("crate");
   hiding.isolate(["barrel"]);
   await run("scene.new");
@@ -1139,9 +1124,9 @@ async function picked(
   commands: { get(id: CommandId): { run(): unknown } },
   id: CommandId,
 ) {
-  vi.mocked(ctx.quickPick.open).mockClear();
+  vi.mocked(ctx.ui.openQuickPick).mockClear();
   await commands.get(id).run();
-  const spec = vi.mocked(ctx.quickPick.open).mock.lastCall?.[0] as QuickPickSpec;
+  const spec = vi.mocked(ctx.ui.openQuickPick).mock.lastCall?.[0] as QuickPickSpec;
   const shown = (query: string) => spec.items(query).map((i) => [i.label, i.detail]);
   const pick = (query: string, label: string) => {
     const item = spec.items(query).find((i) => i.label === label) as QuickPickItem;
@@ -1151,8 +1136,9 @@ async function picked(
 }
 
 test("Save Layout As saves the Dock's Layout under the name typed, trimmed, or replaces the one of that name; an empty name can't be saved, nor a too long one, which says why", async () => {
-  const { commands, ctx, layouts } = await setUp();
-  Object.assign(ctx.dock, { layout: () => 'version = 2\npanels = ["viewport"]\n' });
+  const { commands, ctx, layouts } = await setUp({
+    dock: { layout: () => 'version = 2\npanels = ["viewport"]\n' },
+  });
   const save = await picked(ctx, commands, "layout.save");
   expect(save.spec.placeholder).toBe("Name this layout");
   expect(save.shown("")).toEqual([]);
@@ -1172,7 +1158,8 @@ test("Save Layout As saves the Dock's Layout under the name typed, trimmed, or r
 });
 
 test("Apply Layout lists the built-in presets, so marked, then the user's Layouts as layouts.toml has them now, and applies the one picked", async () => {
-  const { commands, ctx, layouts, report } = await setUp();
+  const restore = vi.fn<(text: string) => boolean>(() => true);
+  const { commands, ctx, layouts, report } = await setUp({ dock: { restore } });
   layouts.text = 'layouts = [{ name = "动画", version = 2 }, { name = "Old", version = 1 }]\n';
   const apply = await picked(ctx, commands, "layout.apply");
   expect(apply.spec.placeholder).toBe("Pick a layout to apply");
@@ -1185,15 +1172,15 @@ test("Apply Layout lists the built-in presets, so marked, then the user's Layout
   ]);
   expect(apply.shown("def")).toEqual([["Default", "Built-in"]]);
   apply.pick("", "Default");
-  expect(ctx.dock.applyPreset).toHaveBeenCalledWith(layoutPresets[0]);
+  expect(ctx.dock()?.applyPreset).toHaveBeenCalledWith(layoutPresets[0]);
   apply.pick("", "动画");
-  expect(parse(vi.mocked(ctx.dock.restore).mock.lastCall?.[0] ?? "")).toEqual({
+  expect(parse(restore.mock.lastCall?.[0] ?? "")).toEqual({
     name: "动画",
     version: 2,
   });
   expect(report).not.toHaveBeenCalled();
 
-  vi.mocked(ctx.dock.restore).mockReturnValue(false);
+  restore.mockReturnValue(false);
   apply.pick("", "Old");
   expect(report).toHaveBeenCalledWith(
     new Error("Layout “Old” can't be applied: it was saved by another version of the Editor."),
@@ -1210,7 +1197,7 @@ test("Delete Layout lists the user's Layouts alone and deletes the one picked, s
   ]);
   expect(commands.get("layout.delete").enabled?.()).toBe(true);
   remove.pick("", "A");
-  await vi.waitFor(() => expect(ctx.notify).toHaveBeenCalledWith("Layout “A” deleted"));
+  await vi.waitFor(() => expect(ctx.ui.notify).toHaveBeenCalledWith("Layout “A” deleted"));
   expect(parse(layouts.text ?? "")).toEqual({ layouts: [{ name: "B" }] });
   remove.pick("", "B");
   await vi.waitFor(() => expect(commands.get("layout.delete").enabled?.()).toBe(false));
@@ -1267,7 +1254,7 @@ test("Apply to Selection with no selected Entity that takes the Asset says so", 
 test("Place in Scene drops the selected file at the middle of the focused cell of the viewport", async () => {
   const place = vi.fn(async () => {});
   const { session, run, files, commands } = await setUp({
-    viewport: () => ({ focusSelection: vi.fn(), place }),
+    viewport: { ready: () => true, place },
   });
   expect(commands.get("asset.place").enabled?.()).toBe(false);
   files.set("scenes/level.iscene", new TextEncoder().encode(""));
@@ -1430,7 +1417,7 @@ test("the Profiler's commands record, follow the latest frame, step through fram
 
 test("Export Chrome Trace saves the recorded frames as Chrome Trace JSON named by the shown App, once there are frames", async () => {
   const saveFile = vi.fn<(name: string, data: Blob) => void>();
-  const { commands, ctx, listeners, playing } = await setUp({ saveFile });
+  const { commands, ctx, listeners, playing } = await setUp({ shell: { saveFile } });
   const exporting = commands.get("profiler.export");
   expect(exporting.title(enUS)).toBe("Export Chrome Trace…");
   expect(exporting.enabled?.()).toBe(false);

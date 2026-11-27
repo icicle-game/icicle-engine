@@ -1,9 +1,7 @@
-import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import type { AppSessions, Session } from "./app-sessions.ts";
 import { m } from "./i18n/i18n.ts";
-import { renderHidingOf } from "./render-hiding.ts";
 import type { State } from "./state.ts";
 import { Banner } from "./ui/banner.tsx";
 import { Button } from "./ui/button.tsx";
@@ -11,29 +9,9 @@ import type { UndoConflict } from "./undo-stack.ts";
 
 const conflictText = (c: UndoConflict) => ("error" in c ? c.error : m().shell.undoConflict(c));
 
-/**
- * Asks the user for a Scene file's Project path, to open or to save to, in a native dialog with
- * the given title and file filter name: none if cancelled, or the file picked outside the Project.
- */
-export type PickScene = (
-  purpose: "open" | "save",
-  text: { title: string; filter: string },
-) => Promise<Optional<{ path: string } | { outside: string }>>;
-
 /** Runs `action` on a click, showing what went wrong. */
 const runOn = (session: Session, action: () => Promise<void>) => () =>
   action().catch(session.report);
-
-/** Replaces the World, which leaves nothing to undo or hidden, and ends the Pose Preview. */
-export async function replace(
-  { timeline, undo }: Session,
-  load: () => Promise<void>,
-): Promise<void> {
-  await timeline?.clear();
-  await load();
-  undo.clear();
-  renderHidingOf(undo).showAll();
-}
 
 /** The Edit App's Scene file by name, and whether it has changes not saved yet. */
 export function SceneName(props: { session: Session }): JSX.Element {
@@ -100,7 +78,7 @@ export function ScenePrompts(props: {
                     recovering.set(false);
                     const { scene } = session;
                     const path = scene.path();
-                    return replace(session, () =>
+                    return session.replaceScene(() =>
                       path === undefined ? scene.create() : scene.open(path),
                     );
                   })}

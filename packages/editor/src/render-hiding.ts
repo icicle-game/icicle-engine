@@ -1,7 +1,6 @@
 import type { EntityRef, Optional } from "@icicle-engine/core/protocol-client";
 import { entityRef, selfAndAncestors, type TreeEntity } from "./entity-tree.ts";
-import { keptWith, state } from "./state.ts";
-import type { UndoStack } from "./undo-stack.ts";
+import { state } from "./state.ts";
 
 type Entities = ReadonlyMap<number, TreeEntity>;
 
@@ -65,8 +64,3 @@ export function renderHiding(): RenderHiding {
     },
   };
 }
-
-/** The Edit App's hiding, kept with its Undo stack, which lasts through its rebuilds and Play. */
-export const renderHidingOf: (undo: UndoStack) => RenderHiding = keptWith<UndoStack, RenderHiding>(
-  renderHiding,
-);

@@ -2,9 +2,9 @@
 import { cleanup, render, screen } from "@solidjs/testing-library";
 import { afterEach, expect, test } from "vitest";
 import type { Session } from "./app-sessions.ts";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { enUS } from "./i18n/en-US/index.ts";
-import { state } from "./state.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { type Timeline, type TimelineKeys, timelineSettings } from "./timeline.ts";
 import { rowY, TimelinePanel, timeX } from "./timeline-panel.tsx";
@@ -33,20 +33,16 @@ function show(keys: TimelineKeys) {
     pause: () => {},
   } as unknown as Timeline;
   const session = { timeline, report: (e: Error) => Promise.reject(e) } as unknown as Session;
-  const commands = createEditorCommands({
-    apps: {
-      session: () => session,
-      edit: () => session,
-      shown: () => "edit",
-      apps: () => [],
-    },
-    dock: {},
-    mac: false,
-    keyOverrides: state({}),
-    report: (e: Error) => {
-      throw e;
-    },
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: { session: () => session, edit: () => session },
+      ui: {
+        report: (e: Error) => {
+          throw e;
+        },
+      },
+    }),
+  );
   render(() => (
     <div style={{ width: "600px", height: "240px" }}>
       <TimelinePanel session={session} timeline={timeline} ui={{ commands, mac: false }} />

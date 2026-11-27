@@ -17,15 +17,15 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
 import { droppedAsset } from "./asset-drop.ts";
 import { dragged } from "./drag.ts";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
 import { enUS } from "./i18n/en-US/index.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import { inspector } from "./inspector.ts";
 import type { CommandUi } from "./menu.tsx";
-import { renderHidingOf } from "./render-hiding.ts";
-import { state } from "./state.ts";
+import { renderHiding } from "./render-hiding.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 import { TreePanel } from "./tree-panel.tsx";
 import { undoStack } from "./undo-stack.ts";
 
@@ -81,6 +81,7 @@ async function showTree(
       { op: "spawn", components: kinds ? { "icicle.MeshRenderer": {} } : {}, sceneId: "barrel" },
     ],
   });
+  const hiding = renderHiding();
   const session = {
     client,
     schemas: (await client.call("registry.schema")).components,
@@ -88,19 +89,18 @@ async function showTree(
     tree: entityTree(client, { visibility: true }),
     inspect: inspector(client),
     undo: undoStack(client),
+    hiding,
     report,
   } as unknown as Session;
   await session.tree.load();
   await client.call("rpc.subscribe", { method: "world.changes" });
-  const commands = createEditorCommands({
-    apps: { session: () => session, edit: () => session, shown: () => "edit", apps: () => [] },
-    dock: {},
-    mac: false,
-    keyOverrides: state({}),
-    report: session.report,
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: { session: () => session, edit: () => session },
+      ui: { report: session.report },
+    }),
+  );
   const ui: CommandUi = { commands, mac: false };
-  const hiding = renderHidingOf(session.undo);
   const { container, unmount } = render(() => (
     <TreePanel session={session} ui={ui} hiding={hiding} />
   ));

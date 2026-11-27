@@ -721,3 +721,64 @@ test("adding a Window while the render side rebuilds after a GPU device loss wai
   await sessions.addWindow("play", "viewport");
   expect(host.windows).toEqual(["edit/viewport-2", "play/viewport"]);
 });
+
+test("Edit Session owns Render Hiding across rebuilds, while Play Session has none", async () => {
+  const host = await fakeHost();
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.edit()).toBeDefined();
+  const first = sessions.edit() as Session;
+  expect(first.hiding).toBeDefined();
+  first.hiding?.toggle("crate");
+  first.hiding?.isolate(["crate"]);
+
+  await host.agent().call("host.rebuild_app", { appId: "edit" });
+  await expect.poll(() => sessions.edit()).not.toBe(first);
+  const rebuilt = sessions.edit() as Session;
+  expect(rebuilt.hiding).toBe(first.hiding);
+  expect([...(rebuilt.hiding?.hidden() ?? [])]).toEqual(["crate"]);
+  expect([...(rebuilt.hiding?.isolated() ?? [])]).toEqual(["crate"]);
+
+  await sessions.play();
+  await expect.poll(() => sessions.session() && sessions.session() !== rebuilt).toBe(true);
+  expect(sessions.session()?.hiding).toBeUndefined();
+});
+
+test("replaceScene clears Pose Preview, runs the loader, clears Undo, and resets Render Hiding", async () => {
+  const { game, scene, clip } = rigFixture();
+  const host = await fakeHost([AnimationPlugin, game]);
+  const sessions = appSessions(host.connect, (e) => expect.unreachable(e.message));
+  await sessions.open();
+  await expect.poll(() => sessions.edit()).toBeDefined();
+  const edit = sessions.edit() as Session;
+  const agent = host.agent("edit");
+
+  const { results } = await edit.undo.apply([
+    { op: "spawn", sceneId: "dancer", components: { "icicle.SceneInstance": { scene } } },
+  ]);
+  const entity = results[0]?.entity as number;
+  await agent.call("asset.load", { ref: clip });
+  await host.settle("edit");
+  await edit.timeline?.target(entity, scene);
+  await agent.call("animation.preview", { entity, clip, time: 0.75 });
+  expect(edit.timeline?.time()).toBe(0.75);
+  expect(edit.undo.undoable()).toBe(true);
+  edit.hiding?.toggle("crate");
+  edit.hiding?.isolate(["dancer"]);
+
+  const steps: string[] = [];
+  await edit.replaceScene(async () => {
+    steps.push(
+      (await agent.call("animation.preview_state")).updates[0]?.preview === null
+        ? "preview-cleared"
+        : "preview-active",
+    );
+    await edit.scene.create();
+    steps.push("loaded");
+  });
+
+  expect(steps).toEqual(["preview-cleared", "loaded"]);
+  expect(edit.undo.undoable()).toBe(false);
+  expect(edit.hiding?.hidden().size).toBe(0);
+  expect(edit.hiding?.isolated()).toBeUndefined();
+});

@@ -6,7 +6,7 @@ import type { ComponentClipboard } from "./component-clipboard.ts";
 import type { DroppedAsset } from "./drag.ts";
 import { type Preset, presets } from "./editor-camera.ts";
 import { entityRef, topmost } from "./entity-tree.ts";
-import type { GizmoAxes, GizmoMode } from "./gizmo.ts";
+import type { GizmoMode } from "./gizmo.ts";
 import type { Messages } from "./i18n/en-US/index.ts";
 import { fmt, type LanguagePreference, languagePreferences, m } from "./i18n/i18n.ts";
 import { chordsOf, type KeyOverrides, type KeyScope } from "./keymap.ts";
@@ -19,13 +19,10 @@ import {
   type Split,
   splits,
   splitTo,
-  type ViewportLayout,
 } from "./layout.ts";
 import type { MaterialEditor } from "./material-editor.ts";
 import { layoutName, type NamedLayouts } from "./named-layouts.ts";
 import { chromeTrace, type Profiler, traceFileName } from "./profiler.ts";
-import { renderHidingOf } from "./render-hiding.ts";
-import { type PickScene, replace } from "./scene-bar.tsx";
 import { type State, state } from "./state.ts";
 import type { Timeline } from "./timeline.ts";
 import { derived, type Move, moveOps } from "./tree-drop.ts";
@@ -38,6 +35,7 @@ import {
   type UserSettings,
 } from "./user-settings.ts";
 import { type ViewMode, viewModes, viewModeTitles } from "./viewport.ts";
+import type { ViewportHost } from "./viewport-host.ts";
 
 /** An action of the Editor that menus, buttons, the Command Palette and key chords all run. */
 export interface EditorCommand {
@@ -165,6 +163,15 @@ export type CommandId =
   | "language.enUS"
   | "language.zhCN";
 
+/**
+ * Asks the user for a Scene file's Project path, to open or to save to, in a native dialog with
+ * the given title and file filter name: none if cancelled, or the file picked outside the Project.
+ */
+export type PickScene = (
+  purpose: "open" | "save",
+  text: { title: string; filter: string },
+) => Promise<Optional<{ path: string } | { outside: string }>>;
+
 /** The Dock as commands work it. */
 export interface DockControl {
   /** Opens the panel where it goes by default, or activates it, and focuses it. */
@@ -190,24 +197,20 @@ export interface DockControl {
   readonly canPopOut: () => boolean;
 }
 
+/** The ViewportHost slice that Editor Commands read and invoke. */
+export type ViewportCommands = Pick<
+  ViewportHost,
+  "axes" | "gizmo" | "viewMode" | "layout" | "stats" | "ready" | "focusSelection" | "place"
+>;
+
 /** What the commands act on: Sessions and the Host through the Apps, the Shell, and UI state. */
 export interface CommandContext {
   readonly apps: AppSessions;
-  readonly dock: DockControl;
-  readonly axes: State<GizmoAxes>;
-  /** What the Gizmo does: a session's choice, never saved. */
-  readonly gizmo: State<GizmoMode>;
-  /** What the focused cell of the Edit App's viewport renders, and the Play App's viewport. */
-  readonly viewMode: State<ViewMode>;
-  /** How many cells the viewport panel shows, which has the focus, and each one's camera preset. */
-  readonly viewportLayout: State<ViewportLayout>;
-  /** Whether the viewport shows the statistics of the App it shows. */
-  readonly stats: State<boolean>;
-  /** The Viewport the viewport commands act on, once set up. */
-  readonly viewport: () => Optional<{
-    focusSelection(): Promise<void>;
-    place(asset: DroppedAsset): Promise<void>;
-  }>;
+  /** The Dock, once laid out. */
+  readonly dock: () => Optional<DockControl>;
+  readonly viewport: ViewportCommands;
+  /** The user's settings kept in `settings.toml`: language, theme, and viewport grid/snap. */
+  readonly settings: UserSettings;
   readonly console: {
     readonly entries: () => readonly unknown[];
     clear(): void;
@@ -216,37 +219,38 @@ export interface CommandContext {
   };
   /** The shown App's frames, which the Profiler panel shows. */
   readonly profiler: Profiler;
-  /** Hands `data` to the browser as a download named `name`: see `download`. */
-  readonly saveFile: (name: string, data: Blob) => void;
-  readonly palette: { open(): void };
-  /** Opens a Quick Pick where the Command Palette opens. */
-  readonly quickPick: { open(pick: QuickPickSpec): void };
   /** The user's named Layouts. */
   readonly layouts: NamedLayouts;
-  /** Tells the user what a command did, where it does not show. */
-  readonly notify: (message: string) => void;
-  readonly menuBar: { focus(): void };
-  /** The user's settings kept in `settings.toml`: language, theme, and viewport grid/snap. */
-  readonly settings: UserSettings;
-  /** Without it, there is no opening another file or saving to a new one. */
-  readonly pickScene?: Optional<PickScene>;
-  readonly shell?: Optional<{
+  readonly clipboard: ComponentClipboard;
+  readonly keymap: {
+    /** Whether chords are macOS's. */
+    readonly mac: boolean;
+    /** The user's chords of the commands they rebound. */
+    readonly overrides: State<KeyOverrides>;
+  };
+  readonly ui: {
+    /** Opens the Command Palette, or with `pick`, a Quick Pick in its place. */
+    openQuickPick(pick?: QuickPickSpec): void;
+    /** Tells the user what a command did, where it does not show. */
+    notify(message: string): void;
+    focusMenuBar(): void;
+    /** The Component whose inspector section holds the focus, if one does. */
+    focusedComponent(): Optional<string>;
+    /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
+    focusedMaterial(): Optional<MaterialEditor>;
+    report(error: Error): void;
+  };
+  readonly shell: {
+    /** Hands `data` to the browser as a download named `name`: see `download`. */
+    saveFile(name: string, data: Blob): void;
+    /** Without it, there is no opening another file or saving to a new one. */
+    readonly pickScene?: Optional<PickScene>;
     readonly toggleDevTools?: Optional<() => void>;
     readonly pickProject?: Optional<
       (text: { title: string; filterName: string }) => Promise<Optional<string>>
     >;
     readonly openProject?: Optional<(dir: Optional<string>) => Promise<void>>;
-  }>;
-  /** Whether chords are macOS's. */
-  readonly mac: boolean;
-  /** The user's chords of the commands they rebound. */
-  readonly keyOverrides: State<KeyOverrides>;
-  readonly clipboard: ComponentClipboard;
-  /** The Component whose inspector section holds the focus, if one does. */
-  readonly focusedComponent: () => Optional<string>;
-  /** The Material editor that holds the focus, if one does: Undo and Redo act on its file's history. */
-  readonly focusedMaterial: () => Optional<MaterialEditor>;
-  readonly report: (error: Error) => void;
+  };
 }
 
 /** Saves `data` as `name` by the browser's own download, which in Electron asks where to save it. */
@@ -536,8 +540,8 @@ const panelDigits: Readonly<Partial<Record<PanelId, number>>> = {
 };
 
 export function createEditorCommands(ctx: CommandContext): EditorCommands {
-  const { apps, dock, axes, gizmo, stats, viewMode, viewportLayout, pickScene, shell, layouts } =
-    ctx;
+  const { apps, dock, viewport, settings, profiler, layouts, clipboard, keymap, ui, shell } = ctx;
+  const { axes, gizmo, stats, viewMode, layout: viewportLayout } = viewport;
   /** The items whose label holds what is typed, whatever its case. */
   const matching = (query: string, items: readonly QuickPickItem[]) => {
     const typed = query.trim().toLocaleLowerCase();
@@ -550,10 +554,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const starting = state(false);
   const selected = () => apps.session()?.inspect.selected();
   /** The Edit App's viewport hiding, while the Edit App is shown: Play shows the Game as it is. */
-  const hiding = () => {
-    const s = apps.edit();
-    return apps.shown() === "edit" && s ? renderHidingOf(s.undo) : undefined;
-  };
+  const hiding = () => (apps.shown() === "edit" ? apps.edit()?.hiding : undefined);
   const selectedRefs = () => apps.session()?.inspect.selection().map(entityRef) ?? [];
   const assetWorkspace = () => {
     const s = apps.session();
@@ -578,7 +579,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   /** Asks the Shell for a Scene file in the Project; none if cancelled. */
   const pick = async (purpose: "open" | "save"): Promise<Optional<string>> => {
     const title = purpose === "open" ? m().shell.openSceneTitle : m().shell.saveSceneTitle;
-    const picked = await pickScene?.(purpose, { title, filter: m().shell.sceneFilter });
+    const picked = await shell.pickScene?.(purpose, { title, filter: m().shell.sceneFilter });
     // Host IO stays within the Project; a path outside it would only fail there.
     if (picked && "outside" in picked)
       throw new Error(m().shell.outsideProjectError({ path: picked.outside }));
@@ -593,7 +594,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     title: panelShowTitles[id],
     keys: panelDigits[id] === undefined ? [] : [`Mod+${panelDigits[id]}`],
     scope: "global",
-    run: () => dock.showPanel(id),
+    run: () => dock()?.showPanel(id),
   });
   const setViewMode = (mode: ViewMode, i: number): EditorCommand => ({
     id: `view.mode.${mode}`,
@@ -642,9 +643,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const setSnapStep = (kind: SnapKind, step: number): EditorCommand => ({
     id: snapStepId(kind, step),
     title: (msg) => snapStepTitles[kind](msg)({ step: fmt().number(step) }),
-    checked: () => ctx.settings.viewport.steps()[kind] === step,
+    checked: () => settings.viewport.steps()[kind] === step,
     radio: true,
-    run: () => ctx.settings.viewport.set({ steps: { [kind]: step } }),
+    run: () => settings.viewport.set({ steps: { [kind]: step } }),
   });
   /** The Edit App's timeline, while the Edit App is shown: Play's is read only. */
   const timeline = () => (apps.shown() === "edit" ? apps.edit()?.timeline : undefined);
@@ -680,7 +681,6 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const stopPlay = (msg: Messages) =>
     apps.shown() === "edit" ? undefined : msg.assets.stopPlayToChange;
 
-  const { profiler } = ctx;
   /** Where the selected frame is among the Profiler's frames; -1 with none selected. */
   const selectedFrame = () => profiler.frames().findIndex((f) => f.step === profiler.selected());
   const hasFrames = () => profiler.frames().length > 0;
@@ -691,9 +691,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const setTheme = (theme: Theme): EditorCommand => ({
     id: themeId(theme),
     title: themeTitles[theme],
-    checked: () => ctx.settings.theme() === theme,
+    checked: () => settings.theme() === theme,
     radio: true,
-    run: () => ctx.settings.setTheme(theme),
+    run: () => settings.setTheme(theme),
   });
   /** The ops moving the Selection of the Session shown by `how`; none when nothing moves. */
   const moveOpsOf = (how: Move) => {
@@ -715,33 +715,33 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   const setLanguage = (choice: LanguagePreference): EditorCommand => ({
     id: languageIds[choice],
     title: languageTitles[choice],
-    checked: () => ctx.settings.language() === choice,
+    checked: () => settings.language() === choice,
     radio: true,
-    run: () => ctx.settings.setLanguage(choice),
+    run: () => settings.setLanguage(choice),
   });
 
   const list: EditorCommand[] = [
     {
       id: "project.open",
       title: (msg) => msg.commands.projectOpen,
-      visible: () => shell?.pickProject !== undefined && shell?.openProject !== undefined,
+      visible: () => shell.pickProject !== undefined && shell.openProject !== undefined,
       async run() {
-        const dir = await shell?.pickProject?.({
+        const dir = await shell.pickProject?.({
           title: m().start.pickProjectTitle,
           filterName: m().start.projectFilter,
         });
         if (dir === undefined) return;
         await apps.edit()?.scene.flush();
-        await shell?.openProject?.(dir);
+        await shell.openProject?.(dir);
       },
     },
     {
       id: "project.close",
       title: (msg) => msg.commands.projectClose,
-      visible: () => shell?.openProject !== undefined,
+      visible: () => shell.openProject !== undefined,
       async run() {
         await apps.edit()?.scene.flush();
-        await shell?.openProject?.(undefined);
+        await shell.openProject?.(undefined);
       },
     },
     {
@@ -750,7 +750,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+N"],
       scope: "global",
       enabled: () => apps.edit() !== undefined,
-      run: edit((s) => replace(s, s.scene.create)),
+      run: edit((s) => s.replaceScene(s.scene.create)),
     },
     {
       id: "scene.open",
@@ -758,10 +758,10 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+O"],
       scope: "global",
       enabled: () => apps.edit() !== undefined,
-      visible: () => pickScene !== undefined,
+      visible: () => shell.pickScene !== undefined,
       run: edit(async (s) => {
         const path = await pick("open");
-        if (path !== undefined) await replace(s, () => s.scene.open(path));
+        if (path !== undefined) await s.replaceScene(() => s.scene.open(path));
       }),
     },
     {
@@ -771,7 +771,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       scope: "global",
       enabled: () => {
         const s = apps.edit();
-        return s !== undefined && (s.scene.path() !== undefined || pickScene !== undefined);
+        return s !== undefined && (s.scene.path() !== undefined || shell.pickScene !== undefined);
       },
       run: edit((s) => (s.scene.path() === undefined ? saveAs(s) : s.scene.save())),
     },
@@ -781,7 +781,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+Shift+S"],
       scope: "global",
       enabled: () => apps.edit() !== undefined,
-      visible: () => pickScene !== undefined,
+      visible: () => shell.pickScene !== undefined,
       run: edit(saveAs),
     },
     {
@@ -789,11 +789,11 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.editUndo,
       keys: ["Mod+Z"],
       enabled: () => {
-        const material = ctx.focusedMaterial();
+        const material = ui.focusedMaterial();
         return material ? material.undoable() : (apps.session()?.undo.undoable() ?? false);
       },
       run: async () => {
-        const material = ctx.focusedMaterial();
+        const material = ui.focusedMaterial();
         await (material ? material.undo() : (apps.session() as Session).undo.undo());
       },
     },
@@ -803,11 +803,11 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+Shift+Z", "Ctrl+Y"],
       mac: ["Mod+Shift+Z"],
       enabled: () => {
-        const material = ctx.focusedMaterial();
+        const material = ui.focusedMaterial();
         return material ? material.redoable() : (apps.session()?.undo.redoable() ?? false);
       },
       run: async () => {
-        const material = ctx.focusedMaterial();
+        const material = ui.focusedMaterial();
         await (material ? material.redo() : (apps.session() as Session).undo.redo());
       },
     },
@@ -867,8 +867,8 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       scope: ["inspector"],
       enabled: () => selected() !== undefined,
       run: shown((s) => {
-        const focused = ctx.focusedComponent();
-        return ctx.clipboard.copy(s, focused === undefined ? undefined : [focused]);
+        const focused = ui.focusedComponent();
+        return clipboard.copy(s, focused === undefined ? undefined : [focused]);
       }),
     },
     {
@@ -877,14 +877,14 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Mod+V"],
       scope: ["inspector"],
       enabled: () => selected() !== undefined,
-      run: shown((s) => ctx.clipboard.paste(s)),
+      run: shown((s) => clipboard.paste(s)),
     },
     {
       id: "palette.open",
       title: (msg) => msg.commands.paletteOpen,
       keys: ["Mod+Shift+P", "F1"],
       scope: "global",
-      run: () => ctx.palette.open(),
+      run: () => ui.openQuickPick(),
     },
     ...panelIds.map(showPanel),
     {
@@ -893,7 +893,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["F"],
       scope: ["viewport", "tree"],
       enabled: () => selected() !== undefined,
-      run: () => ctx.viewport()?.focusSelection(),
+      run: () => viewport.focusSelection(),
     },
     {
       id: "view.localAxes",
@@ -907,15 +907,15 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     {
       id: "view.snap",
       title: (msg) => msg.commands.viewSnap,
-      checked: () => ctx.settings.viewport.snap(),
-      run: () => ctx.settings.viewport.set({ snap: !ctx.settings.viewport.snap() }),
+      checked: () => settings.viewport.snap(),
+      run: () => settings.viewport.set({ snap: !settings.viewport.snap() }),
     },
     ...snapKinds.flatMap((kind) => snapPresets[kind].map((step) => setSnapStep(kind, step))),
     {
       id: "view.grid",
       title: (msg) => msg.commands.viewGrid,
-      checked: () => ctx.settings.viewport.grid(),
-      run: () => ctx.settings.viewport.set({ grid: !ctx.settings.viewport.grid() }),
+      checked: () => settings.viewport.grid(),
+      run: () => settings.viewport.set({ grid: !settings.viewport.grid() }),
     },
     ...viewModes.map(setViewMode),
     ...splits.map(setSplit),
@@ -970,21 +970,21 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
     {
       id: "view.maximizePanel",
       title: (msg) => msg.commands.viewMaximizePanel,
-      enabled: dock.hasActiveGroup,
-      checked: dock.maximized,
-      run: () => dock.toggleMaximize(),
+      enabled: () => dock()?.hasActiveGroup() ?? false,
+      checked: () => dock()?.maximized() ?? false,
+      run: () => dock()?.toggleMaximize(),
     },
     {
       id: "view.popOut",
-      title: (msg) => msg.commands.viewPopOut({ popped: dock.popped() }),
-      enabled: dock.canPopOut,
-      disabledReason: (msg) => (dock.hasActiveGroup() ? msg.dock.popOutCanvas : undefined),
-      run: () => dock.togglePopout(),
+      title: (msg) => msg.commands.viewPopOut({ popped: dock()?.popped() ?? false }),
+      enabled: () => dock()?.canPopOut() ?? false,
+      disabledReason: (msg) => (dock()?.hasActiveGroup() ? msg.dock.popOutCanvas : undefined),
+      run: () => dock()?.togglePopout(),
     },
     {
       id: "view.resetLayout",
       title: (msg) => msg.commands.viewResetLayout,
-      run: () => dock.applyPreset(layoutPresets[0] as LayoutPreset),
+      run: () => dock()?.applyPreset(layoutPresets[0] as LayoutPreset),
     },
     {
       id: "layout.apply",
@@ -992,7 +992,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       run: async () => {
         // Another Editor may have saved one since.
         await layouts.load();
-        ctx.quickPick.open({
+        ui.openQuickPick({
           label: m().commands.layoutApply,
           placeholder: m().dock.layoutApplyPlaceholder,
           items: (query) =>
@@ -1006,9 +1006,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
             ]),
           onPick: ({ id, label }) => {
             const preset = layoutPresets.find((p) => `preset:${p.id}` === id);
-            if (preset) dock.applyPreset(preset);
-            else if (!dock.restore(layouts.get(label) ?? "")) {
-              ctx.report(new Error(m().dock.layoutNotRestorable({ name: label })));
+            if (preset) dock()?.applyPreset(preset);
+            else if (!(dock()?.restore(layouts.get(label) ?? "") ?? false)) {
+              ui.report(new Error(m().dock.layoutNotRestorable({ name: label })));
             }
           },
         });
@@ -1019,7 +1019,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       title: (msg) => msg.commands.layoutSave,
       run: async () => {
         await layouts.load();
-        ctx.quickPick.open({
+        ui.openQuickPick({
           label: m().commands.layoutSave,
           placeholder: m().dock.layoutSavePlaceholder,
           items: (query) => {
@@ -1037,7 +1037,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
           },
           onPick: (_, query) => {
             const name = layoutName(query);
-            const text = dock.layout();
+            const text = dock()?.layout();
             if (name !== undefined && text !== undefined) void layouts.save(name, text);
           },
         });
@@ -1049,12 +1049,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       enabled: () => layouts.names().length > 0,
       run: async () => {
         await layouts.load();
-        ctx.quickPick.open({
+        ui.openQuickPick({
           label: m().commands.layoutDelete,
           placeholder: m().dock.layoutDeletePlaceholder,
           items: (query) => matching(query, userLayouts()),
           onPick: ({ label: name }) => {
-            void layouts.remove(name).then(() => ctx.notify(m().dock.layoutDeleted({ name })));
+            void layouts.remove(name).then(() => ui.notify(m().dock.layoutDeleted({ name })));
           },
         });
       },
@@ -1175,7 +1175,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       scope: ["assets"],
       enabled: () => filesChangeable() && assetWorkspace()?.canPaste() === true,
       disabledReason: stopPlay,
-      run: shown((s) => assetWorkspaceOf(s).paste(ctx.notify)),
+      run: shown((s) => assetWorkspaceOf(s).paste(ui.notify)),
     },
     {
       id: "assets.extract",
@@ -1201,10 +1201,9 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       id: "asset.place",
       title: (msg) => msg.commands.assetPlace,
       // Only the Edit App has a viewport to place in.
-      enabled: () =>
-        apps.shown() === "edit" && ctx.viewport() !== undefined && selectedAsset() !== undefined,
+      enabled: () => apps.shown() === "edit" && viewport.ready() && selectedAsset() !== undefined,
       disabledReason: editOnly,
-      run: () => ctx.viewport()?.place(selectedAsset() as DroppedAsset),
+      run: () => viewport.place(selectedAsset() as DroppedAsset),
     },
     {
       id: "asset.applyToSelection",
@@ -1293,7 +1292,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
         const json = JSON.stringify(chromeTrace(profiler.frames(), app));
         // biome-ignore lint/style/noRestrictedGlobals: the file is named by when the user saved it.
         const name = traceFileName(app, new Date());
-        ctx.saveFile(name, new Blob([json], { type: "application/json" }));
+        shell.saveFile(name, new Blob([json], { type: "application/json" }));
       },
     },
     {
@@ -1365,8 +1364,8 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["Ctrl+Shift+I"],
       mac: ["Mod+Alt+I"],
       scope: "global",
-      visible: () => shell?.toggleDevTools !== undefined,
-      run: () => shell?.toggleDevTools?.(),
+      visible: () => shell.toggleDevTools !== undefined,
+      run: () => shell.toggleDevTools?.(),
     },
     {
       id: "shell.focusMenuBar",
@@ -1374,7 +1373,7 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
       keys: ["F10"],
       mac: [],
       scope: "global",
-      run: () => ctx.menuBar.focus(),
+      run: () => ui.focusMenuBar(),
     },
   ];
 
@@ -1387,12 +1386,12 @@ export function createEditorCommands(ctx: CommandContext): EditorCommands {
   return {
     list,
     get,
-    chords: (id) => chordsOf(get(id), ctx.mac, ctx.keyOverrides.get()),
+    chords: (id) => chordsOf(get(id), keymap.mac, keymap.overrides.get()),
     execute(id) {
       const c = get(id);
       if (!(c.visible?.() ?? true) || !(c.enabled?.() ?? true)) return;
       // A throw in `run` rejects the promise too.
-      new Promise<void>((resolve) => resolve(c.run())).catch(ctx.report);
+      new Promise<void>((resolve) => resolve(c.run())).catch(ui.report);
     },
   };
 }

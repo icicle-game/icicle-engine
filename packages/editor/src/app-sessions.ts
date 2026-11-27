@@ -16,6 +16,7 @@ import type { ConsoleLog } from "./console-log.ts";
 import { type EntityTree, entityTree } from "./entity-tree.ts";
 import { m } from "./i18n/i18n.ts";
 import { type Inspector, inspector } from "./inspector.ts";
+import { type RenderHiding, renderHiding } from "./render-hiding.ts";
 import { recoveryPath, type SceneFile, sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
 import { clearPosePreview, type Timeline, timeline, timelineSettings } from "./timeline.ts";
@@ -38,8 +39,12 @@ export interface Session {
   /** Scene edits go through it so they can be undone. */
   readonly undo: UndoStack;
   readonly scene: SceneFile;
+  /** Only the Edit App's Session has one; kept across its rebuilds. */
+  readonly hiding?: Optional<RenderHiding>;
   /** Only the Edit App's Session has one. */
   readonly timeline?: Optional<Timeline>;
+  /** Replaces the World, which leaves nothing to undo or hidden, and ends the Pose Preview. */
+  replaceScene(load: () => Promise<void>): Promise<void>;
   /** Shows what went wrong with a call. */
   readonly report: (error: Error) => void;
 }
@@ -294,6 +299,15 @@ export function appSessions(
       if (feeds.get(appId) !== feed) return;
       // A Play App's own Undo stack goes with it; the Edit App's lasts through its rebuilds.
       const undo = earlier?.undo ?? undoStack(client);
+      const hiding = appId === "edit" ? (earlier?.hiding ?? renderHiding()) : undefined;
+      const editTimeline =
+        appId === "edit"
+          ? timeline(
+              client,
+              (entity, receive) => subscribe("animation.preview_state", receive, { entity }),
+              { instance, settings },
+            )
+          : undefined;
       // Files change through the Edit App; a Play App imports them again as the watch reports them.
       const assets =
         earlier?.assets ??
@@ -311,14 +325,14 @@ export function appSessions(
           schemas,
           undo,
           scene,
-          timeline:
-            appId === "edit"
-              ? timeline(
-                  client,
-                  (entity, receive) => subscribe("animation.preview_state", receive, { entity }),
-                  { instance, settings },
-                )
-              : undefined,
+          hiding,
+          timeline: editTimeline,
+          async replaceScene(load) {
+            await editTimeline?.clear();
+            await load();
+            undo.clear();
+            hiding?.showAll();
+          },
           report,
         }),
       );

@@ -1,20 +1,19 @@
 import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
-import { createRoot, createSignal, flush, Show } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
-import type { AppSessions } from "./app-sessions.ts";
 import { CommandPalette } from "./command-palette.tsx";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { setLocale } from "./i18n/i18n.ts";
 import { untranslated } from "./i18n/untranslated.ts";
 import type { KeyOverrides } from "./keymap.ts";
-import { defaultViewportLayout } from "./layout.ts";
 import { CommandButton, type CommandUi, ContextMenu, type MenuAt, MenuBar } from "./menu.tsx";
-import { namedLayouts } from "./named-layouts.ts";
-import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
+import {
+  createTestCommandContext,
+  type TestCommandContextOptions,
+} from "./test/command-context.ts";
 import { userFiles } from "./user-files.ts";
 import { createUserSettings } from "./user-settings.ts";
-import type { ViewMode } from "./viewport.ts";
 
 afterEach(async () => {
   cleanup();
@@ -22,58 +21,11 @@ afterEach(async () => {
 });
 
 /** The Editor's commands with no App open: those that need a Session are disabled. */
-function setUp(more: Partial<CommandContext> = {}) {
-  const apps: AppSessions = {
-    apps: () => [],
-    shown: () => "edit",
-    session: () => undefined,
-    edit: () => undefined,
-    playOutdated: () => false,
-    open: vi.fn(),
-    play: vi.fn(),
-    stop: vi.fn(),
-    control: vi.fn(),
-    addWindow: vi.fn(),
-  };
-  const ctx: CommandContext = {
-    apps,
-    dock: {
-      showPanel: vi.fn(),
-      applyPreset: vi.fn(),
-      layout: () => undefined,
-      restore: vi.fn(() => true),
-      toggleMaximize: vi.fn(),
-      maximized: () => false,
-      hasActiveGroup: () => true,
-      togglePopout: vi.fn(),
-      popped: () => false,
-      canPopOut: () => true,
-    },
-    axes: state<"world" | "local">("local"),
-    gizmo: state<"none" | "translate" | "rotate" | "scale">("translate"),
-    stats: state(false),
-    viewMode: state<ViewMode>("lit"),
-    viewportLayout: state(defaultViewportLayout),
-    viewport: () => undefined,
-    console: { entries: () => [], clear: vi.fn(), clearOnPlay: state(true) },
-    profiler: createRoot(() => profiler(() => undefined)),
-    saveFile: vi.fn(),
-    palette: { open: vi.fn() },
-    quickPick: { open: vi.fn() },
-    layouts: namedLayouts(userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn())),
-    notify: vi.fn(),
-    menuBar: { focus: vi.fn() },
-    mac: false,
-    keyOverrides: state<KeyOverrides>({}),
-    settings: createUserSettings(
-      userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
-    ),
-    clipboard: {} as never,
-    focusedComponent: () => undefined,
-    focusedMaterial: () => undefined,
-    report: vi.fn(),
+function setUp(more: TestCommandContextOptions = {}) {
+  const ctx = createTestCommandContext({
     ...more,
-  };
+    viewport: { axes: state<"world" | "local">("local"), ...more.viewport },
+  });
   const commands = createEditorCommands(ctx);
   const ran: string[] = [];
   const execute = commands.execute;
@@ -108,7 +60,7 @@ const item = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`
 
 test("a menu item, a button and the palette show the chord the user bound, following each change", () => {
   const keyOverrides = state<KeyOverrides>({ "scene.save": ["Mod+Alt+S"] });
-  const { ui } = setUp({ keyOverrides, pickScene: vi.fn() });
+  const { ui } = setUp({ keymap: { overrides: keyOverrides }, shell: { pickScene: vi.fn() } });
   render(() => (
     <>
       <MenuBar ui={ui} />
@@ -184,7 +136,7 @@ test("the menu bar works by keys: → to the next menu, ↓ into it, Enter runs,
   expect(document.activeElement).toBe(item("Entities"));
   key(document.activeElement as Element, "Enter");
   expect(ran).toEqual(["view.showPanel.tree"]);
-  expect(ctx.dock.showPanel).toHaveBeenCalledWith("tree");
+  expect(ctx.dock()?.showPanel).toHaveBeenCalledWith("tree");
   expect(screen.queryByRole("menu")).toBeNull();
   expect(document.activeElement).toBe(before);
 });
@@ -251,9 +203,7 @@ test("a command button is named by its command's title, shows its shortcut, and 
 });
 
 test("the button of a command that works in Edit mode only says so in its tooltip during Play", () => {
-  const { ui } = setUp({
-    apps: { ...setUp().ctx.apps, shown: () => "play" },
-  });
+  const { ui } = setUp({ apps: { shown: () => "play" } });
   render(() => (
     <CommandButton ui={ui} id="view.split.2">
       <svg />
@@ -354,7 +304,7 @@ test("the Command Palette lists the commands matching what is typed, and Enter r
   expect(options()).toEqual(["View: Reset Layout"]);
   key(input, "Enter");
   expect(ran).toEqual(["view.resetLayout"]);
-  expect(ctx.dock.applyPreset).toHaveBeenCalledOnce();
+  expect(ctx.dock()?.applyPreset).toHaveBeenCalledOnce();
   expect(open()).toBe(false);
   expect(document.activeElement).toBe(before);
 });
