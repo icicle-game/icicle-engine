@@ -5,8 +5,9 @@ import { expect, test } from "vitest";
 
 // The only internal runtime edges a package may have. A new package needs a row here first.
 const allowedEdges: Record<string, readonly string[]> = {
-  core: [],
-  gpu: [],
+  types: [],
+  core: ["types"],
+  gpu: ["types"],
   render: ["core", "gpu"],
   physics: ["core"],
   "physics-jolt": ["core", "physics"],
@@ -105,6 +106,11 @@ test("tsconfig references match internal dependencies", () => {
     ];
   });
   expect(problems).toEqual([]);
+});
+
+test("types has no runtime dependencies", () => {
+  const types = packages.find((p) => p.dir === "types");
+  expect(types?.runtime).toEqual([]);
 });
 
 test("core's only third-party runtime dependency is its TOML parser", () => {

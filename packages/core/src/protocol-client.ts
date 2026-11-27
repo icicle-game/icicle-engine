@@ -1,4 +1,6 @@
-/** The client side of the Inspection Protocol; it imports nothing else from the engine. */
+/** The client side of the Inspection Protocol; it imports nothing else from the engine at runtime. */
+
+export type { Nullable, Optional } from "@icicle-engine/types";
 
 /**
  * Params and result of each Inspection Method, by name. Packages that register methods add theirs:

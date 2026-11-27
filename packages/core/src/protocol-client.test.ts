@@ -1,5 +1,12 @@
-import { afterEach, expect, test, vi } from "vitest";
-import { createInspectionClient, IcicleError } from "./protocol-client.ts";
+import type { Nullable as TypesNullable, Optional as TypesOptional } from "@icicle-engine/types";
+import { afterEach, expect, expectTypeOf, test, vi } from "vitest";
+import type { Nullable as CoreNullable, Optional as CoreOptional } from "./index.ts";
+import {
+  createInspectionClient,
+  IcicleError,
+  type Nullable,
+  type Optional,
+} from "./protocol-client.ts";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -55,4 +62,11 @@ test("a timeout given by method name lets a long call wait longer than the other
   await vi.advanceTimersByTimeAsync(90_000);
   expect(await ready).toEqual({});
   expect(await info).toBe("icicle.timeout");
+});
+
+test("re-exports Optional and Nullable from @icicle-engine/types", () => {
+  expectTypeOf<Optional<number>>().toEqualTypeOf<TypesOptional<number>>();
+  expectTypeOf<Nullable<string>>().toEqualTypeOf<TypesNullable<string>>();
+  expectTypeOf<CoreOptional<number>>().toEqualTypeOf<TypesOptional<number>>();
+  expectTypeOf<CoreNullable<string>>().toEqualTypeOf<TypesNullable<string>>();
 });

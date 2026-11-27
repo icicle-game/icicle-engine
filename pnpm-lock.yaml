@@ -316,6 +316,9 @@ importers:
       '@icicle-engine/render':
         specifier: workspace:^
         version: link:packages/render
+      '@icicle-engine/types':
+        specifier: workspace:^
+        version: link:packages/types
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:packages/vite
@@ -420,6 +423,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@icicle-engine/types':
+        specifier: workspace:^
+        version: link:../types
       smol-toml:
         specifier: 'catalog:'
         version: 1.9.1
@@ -516,6 +522,9 @@ importers:
 
   packages/gpu:
     dependencies:
+      '@icicle-engine/types':
+        specifier: workspace:^
+        version: link:../types
       '@webgpu/types':
         specifier: 'catalog:'
         version: 0.1.74
@@ -646,6 +655,12 @@ importers:
       wesl:
         specifier: 'catalog:'
         version: 0.7.31
+    devDependencies:
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
+
+  packages/types:
     devDependencies:
       vitest:
         specifier: 'catalog:'
