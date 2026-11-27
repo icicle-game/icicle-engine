@@ -213,24 +213,21 @@ const extractMeshRenderers = defineSystem({
       }
     }
     const done = new Set<Chunk>();
-    const full = reload
-      ? all.chunks()
-      : [...edited.chunks(), ...swapped.chunks(), ...toggled.chunks()];
-    for (const chunk of full) {
-      if (done.has(chunk)) continue;
+    const placeChunk = (chunk: Chunk, from: number, to: number): void => {
+      if (done.has(chunk) || to <= from) return;
       done.add(chunk);
       const g = chunk.column(GlobalTransform);
       const m = chunk.column(MeshRenderer);
       const v = chunk.column(InheritedVisibility);
-      if (!g || !m || !v || chunk.length === 0) continue;
-      const e0 = chunk.entities[0] as number;
+      if (!g || !m || !v) return;
+      const e0 = chunk.entities[from] as number;
       const checkOverrides = chunk.column(MaterialOverrides) !== undefined;
       const checkDeforming = deforming.some((c) => world.get(e0, c) !== undefined);
       const gAt = g.at.matrix as number;
       const mMeshAt = m.at.mesh as number;
       const mMatAt = m.at.material as number;
       const vAt = v.at.state as number;
-      for (let row = 0; row < chunk.length; row++) {
+      for (let row = from; row < to; row++) {
         const at = row * g.stride + gAt;
         const mesh = m.u32[row * m.stride + mMeshAt] as number;
         const material = m.u32[row * m.stride + mMatAt] as number;
@@ -248,25 +245,32 @@ const extractMeshRenderers = defineSystem({
           checkDeforming,
         );
       }
+    };
+    if (reload) {
+      all.forEachChunk(placeChunk);
+    } else {
+      edited.forEachChunk(placeChunk);
+      swapped.forEachChunk(placeChunk);
+      toggled.forEachChunk(placeChunk);
     }
     // Chunks where only GlobalTransform changed copy world matrices directly into existing slots.
-    for (const chunk of moved.chunks()) {
-      if (done.has(chunk)) continue;
+    moved.forEachChunk((chunk, from, to) => {
+      if (done.has(chunk)) return;
       done.add(chunk);
       const g = chunk.column(GlobalTransform);
-      if (!g) continue;
+      if (!g) return;
       const gf = g.f32;
       const gStride = g.stride;
       const gAt = g.at.matrix as number;
       const entities = chunk.entities;
       const { instances } = target;
-      for (let row = 0; row < chunk.length; row++) {
+      for (let row = from; row < to; row++) {
         const slots = instances.slotsOf(entities[row] as number);
         if (slots !== undefined) {
           instances.writeWorld(slots.first, slots.count, gf, row * gStride + gAt);
         }
       }
-    }
+    });
     target.instances.upload(target.session);
   },
 });

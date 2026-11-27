@@ -314,7 +314,7 @@ test("a Mesh whose vertex streams disagree on the vertex count is rejected", asy
   session.device.destroy();
 });
 
-test("reserve and batch coalesce writes across many Meshes into one writeBuffer per stream, including mid-batch grow", async () => {
+test("reserveFor and batch coalesce writes across many Meshes into one writeBuffer per stream, including mid-batch grow", async () => {
   const session = await createGpuSession(navigator.gpu);
   const pool = new GeometryPool(session);
   let writeCalls = 0;
@@ -324,22 +324,13 @@ test("reserve and batch coalesce writes across many Meshes into one writeBuffer 
     return origWrite(...args);
   }) as typeof origWrite;
 
-  // Reserve enough room up front so 100 meshes fit with a single grow (if needed) and coalesced uploads.
+  // Reserve enough room up front so 40 meshes fit without mid-batch grows and upload in coalesced writes.
   const count = 40;
-  pool.reserve({
-    vertices: count * 4,
-    staticVertices: count * 4,
-    clusters: count,
-    slots: count * 4,
-    triangleWords: count * 2,
-  });
+  const batchMeshes = Array.from({ length: count }, () => quad);
+  pool.reserveFor(batchMeshes);
   writeCalls = 0;
 
-  const added = pool.batch(() => {
-    const out = [];
-    for (let i = 0; i < count; i++) out.push(pool.add(quad));
-    return out;
-  });
+  const added = pool.batch(() => batchMeshes.map((m) => pool.add(m)));
 
   // 8 active streams (positions, normals, outlineNormals, attributes, clusters, clusterBounds, clusterVertices, triangles);
   // uv1 is skipped on fresh virgin tail memory and deform is absent.
@@ -380,5 +371,108 @@ test("reserve and batch coalesce writes across many Meshes into one writeBuffer 
   ]);
 
   session.device.queue.writeBuffer = origWrite;
+  session.device.destroy();
+});
+
+test("batch with reserve pre-allocates deformWords in one grow and coalesces deform stream writes", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pool = new GeometryPool(session);
+  let grows = 0;
+  let writeCalls = 0;
+  const origCreateBuffer = session.createBuffer.bind(session);
+  const origWrite = session.device.queue.writeBuffer.bind(session.device.queue);
+  session.createBuffer = ((...args: Parameters<typeof origCreateBuffer>) => {
+    grows++;
+    return origCreateBuffer(...args);
+  }) as typeof origCreateBuffer;
+  session.device.queue.writeBuffer = ((...args: Parameters<typeof origWrite>) => {
+    writeCalls++;
+    return origWrite(...args);
+  }) as typeof origWrite;
+
+  const wordsPerMesh = 32;
+  const count = 16;
+  const deformedMeshes: MeshData[] = Array.from({ length: count }, (_, i) => ({
+    ...quad,
+    deform: Uint32Array.from({ length: wordsPerMesh }, (_, w) => 1000 * (i + 1) + w),
+  }));
+
+  const added = pool.batch(() => deformedMeshes.map((m) => pool.add(m)), {
+    reserve: deformedMeshes,
+  });
+
+  // One grow up front for all 512 deformWords, plus 1 header write + 9 active streams coalesced.
+  expect(grows).toBe(1);
+  expect(writeCalls).toBeLessThanOrEqual(10);
+  expect(pool.stats().streams.deformWords).toEqual({
+    used: count * wordsPerMesh,
+    capacity: count * wordsPerMesh,
+    largestFree: 0,
+  });
+  expect(added.map((m) => m.deform)).toEqual(
+    Array.from({ length: count }, (_, i) => i * wordsPerMesh),
+  );
+
+  // Read back deform stream words from the first and last Mesh on the GPU.
+  const firstDeform = added[0]?.deform ?? -1;
+  const lastDeform = added[count - 1]?.deform ?? -1;
+  const main = /* wgsl */ `
+import icicle_geometry::word;
+
+@group(0) @binding(0) var<storage, read> geometry: array<u32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+
+const offsets = array(${firstDeform}u, ${firstDeform + wordsPerMesh - 1}u, ${lastDeform}u, ${lastDeform + wordsPerMesh - 1}u);
+
+@compute @workgroup_size(1) fn main(@builtin(workgroup_id) id: vec3u) {
+  out[id.x] = f32(word(&geometry, 8u, offsets[id.x]));
+}
+`;
+  expect(await decode(session, [geometryLibrary], main, [pool.buffer], 4, 4)).toEqual([
+    1000,
+    1000 + wordsPerMesh - 1,
+    1000 * count,
+    1000 * count + wordsPerMesh - 1,
+  ]);
+
+  session.createBuffer = origCreateBuffer;
+  session.device.queue.writeBuffer = origWrite;
+  session.device.destroy();
+});
+
+test("batch with reserve skips growing when the combined reservation exceeds the Residency Budget, so add enforces per-Mesh limits", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  // Room for the initial 4096 vertices (307240 bytes) plus a small deform stream, but not a 5000-vertex Mesh.
+  const pool = new GeometryPool(session, { budget: 320_000 });
+  const bigVerts = Array.from({ length: 5000 }, (_, i) => i);
+  const oversized = mesh(bigVerts, {
+    bounds: new Float32Array(6),
+    sections: [{ firstCluster: 0, clusterCount: 1 }],
+    clusters: new Uint32Array([0, 0, 3, 1]),
+    clusterBounds: new Float32Array(8),
+    clusterVertices: new Uint32Array([0, 1, 2]),
+    clusterTriangles: new Uint8Array([0, 1, 2]),
+  });
+
+  const beforeBuffer = pool.buffer;
+  let refused = false;
+  const kept = pool.batch(
+    () => {
+      const ok = pool.add(quad);
+      try {
+        pool.add(oversized);
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        refused = true;
+      }
+      return ok;
+    },
+    { reserve: [quad, oversized] },
+  );
+
+  expect(pool.buffer).toBe(beforeBuffer);
+  expect(refused).toBe(true);
+  expect(kept.vertexBase).toBe(0);
+  expect(pool.stats().streams.vertices.used).toBe(4);
   session.device.destroy();
 });
