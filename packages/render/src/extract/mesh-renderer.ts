@@ -194,6 +194,7 @@ const extractMeshRenderers = defineSystem({
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
+    target.instances.advancePrevWorlds();
     const hidden = world.resource(RenderHidden);
     // Assets that took effect may resolve differently, a new target is empty, and a change of Render Hiding may
     // touch any Entity, so every Entity is placed again.

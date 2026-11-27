@@ -125,3 +125,50 @@ test("clustersVersion increments only when a Material's Cluster total changes", 
   pool.free(1);
   expect(pool.clustersVersion).toBeGreaterThan(v2);
 });
+
+test("prevWorlds tracks each slot's previous-frame world matrix across birth, motion, stillness, and free", () => {
+  const pool = new InstancePool();
+  const worldAt = (x: number) => [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0];
+  const rec = (x: number) => ({
+    world: worldAt(x),
+    bounds: [0, 0, 0, 1],
+    firstCluster: 0,
+    clusterCount: 3,
+    leafClusterCount: 2,
+    sdfId: 5,
+    material: 0,
+    flags: 0,
+    deformVertexBase: 0,
+    staticVertexBase: 0,
+    instanceData: 0,
+  });
+
+  // Birth frame: prevWorld initializes to the birth world.
+  pool.advancePrevWorlds();
+  const s = pool.allocate(1, 1);
+  pool.write(s, rec(1));
+  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(1));
+
+  // Frame 1: entity moves from x=1 to x=2; prevWorld stays x=1 for reprojection.
+  pool.advancePrevWorlds();
+  pool.writeWorld(s, 1, worldAt(2));
+  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(1));
+
+  // Frame 2: entity moves again from x=2 to x=5; prevWorld advances to x=2.
+  pool.advancePrevWorlds();
+  pool.writeWorld(s, 1, worldAt(5));
+  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(2));
+
+  // Frame 3: entity stays still at x=5; prevWorld catches up to x=5.
+  pool.advancePrevWorlds();
+  expect(Array.from(pool.prevWorldOf(s))).toEqual(worldAt(5));
+
+  // Freeing zeroes prevWorld; reallocating the slot treats it as fresh again.
+  pool.free(1);
+  expect(Array.from(pool.prevWorldOf(s))).toEqual(Array(12).fill(0));
+  pool.advancePrevWorlds();
+  const s2 = pool.allocate(2, 1);
+  expect(s2).toBe(s);
+  pool.write(s2, rec(9));
+  expect(Array.from(pool.prevWorldOf(s2))).toEqual(worldAt(9));
+});

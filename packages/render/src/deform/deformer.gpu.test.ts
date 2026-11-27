@@ -172,6 +172,8 @@ const other: InstanceRecord = {
   deformVertexBase: 3,
   staticVertexBase: 3,
   instanceData: 0,
+  leafClusterCount: 1,
+  sdfId: 0,
 };
 
 test("icicle.deform adds Morph Targets then skins into the exclusive region, and icicle.deform.bounds writes the posed bounds back", async () => {

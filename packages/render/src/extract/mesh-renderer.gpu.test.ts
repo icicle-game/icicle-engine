@@ -62,6 +62,8 @@ const record = (world: number[], firstCluster: number, material: number): Instan
   deformVertexBase: 3,
   staticVertexBase: 3,
   instanceData: 0,
+  leafClusterCount: 1,
+  sdfId: 0,
 });
 
 test("Extract keeps each Entity's slots, reuses freed ones, and uploads only changed Chunks", async () => {
@@ -116,7 +118,7 @@ test("Extract keeps each Entity's slots, reuses freed ones, and uploads only cha
   moving = a;
   app.step(0);
   moving = undefined;
-  expect(uploaded()).toBe(2 * 96);
+  expect(uploaded()).toBe(2 * 112);
 
   world.despawn(b);
   const e = spawn(1, 5, 5, Blue);
@@ -127,6 +129,7 @@ test("Extract keeps each Entity's slots, reuses freed ones, and uploads only cha
     ...record(Array(12).fill(0), 0, 0),
     bounds: [0, 0, 0, 0],
     clusterCount: 0,
+    leafClusterCount: 0,
     deformVertexBase: 0,
     staticVertexBase: 0,
   };
