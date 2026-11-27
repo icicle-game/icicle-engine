@@ -29,7 +29,7 @@ import { AssetResidency, meshMaterialSlot } from "./asset-residency.ts";
 import { type CameraView, type Projection, projectionMatrix } from "./camera.ts";
 import type { MeshExtractTarget } from "./mesh-renderer.ts";
 import type { Rgba } from "./preview.ts";
-import { liveRenderer, Renderer, readPixels } from "./render-plugin.ts";
+import { type Renderer, readPixels, renderingRenderer, renderSettled } from "./render-plugin.ts";
 import {
   Pool,
   type Sorting,
@@ -232,16 +232,10 @@ function distanceToFit(aabb: readonly number[]): number {
 
 /** The Renderer and residency of an App rendering now; throws why it is not. */
 function live(app: App): { renderer: Renderer; residency: AssetResidency } {
-  const renderer = app.world.resource(Renderer);
+  const renderer = renderingRenderer(app);
   const residency = app.world.resource(AssetResidency);
-  if (!renderer || !residency) {
+  if (!residency) {
     throw new IcicleError("icicle.bad_state", "The App renders nothing: its Host has no GPU.");
-  }
-  liveRenderer(app);
-  if (!renderer.enabled) {
-    throw new IcicleError("icicle.bad_state", "Rendering is disabled.", {
-      hint: 'Call render.set_enabled {"enabled": true}.',
-    });
   }
   return { renderer, residency };
 }
@@ -285,12 +279,7 @@ async function shoot(
     },
   ];
   try {
-    for (let attempt = 0; ; attempt++) {
-      studio.graph.render(studio.view.views);
-      const pending = session.pipelines.entries().some(([, p]) => p.status === "pending");
-      if (!pending || attempt === 2) break;
-      await session.pipelines.ready();
-    }
+    await renderSettled(session, () => studio.graph.render(studio.view.views));
     return {
       width: size,
       height: size,
