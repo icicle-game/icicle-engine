@@ -1,4 +1,5 @@
 // biome-ignore-all lint/style/noNonNullAssertion: typed arrays are indexed within their lengths.
+import type { Nullable } from "@icicle-engine/core";
 import { type Bounds, MeshoptClusterizer } from "meshoptimizer/clusterizer";
 import { MeshoptSimplifier, type SimplifierFlags } from "meshoptimizer/simplifier";
 import type { MeshSource, MeshSourceSection } from "./bake-mesh.ts";
@@ -308,7 +309,7 @@ function buildSectionClusters(
   positions: Float32Array,
   lodLevel: number,
   isLeaf: boolean,
-  lodSphere: [number, number, number, number] | null,
+  lodSphere: Nullable<[number, number, number, number]>,
   lodError: number,
   groupId: number,
 ): DagCluster[] {

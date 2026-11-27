@@ -955,7 +955,7 @@ function depthAttachment(
   node: ResourceNode,
   texture: GPUTexture,
   op: Optional<readonly [GPULoadOp, GPUStoreOp]>,
-  readOnly?: Optional<boolean>,
+  readOnly?: boolean,
 ): GPURenderPassDepthStencilAttachment {
   const format = node.format as GPUTextureFormat;
   const view =

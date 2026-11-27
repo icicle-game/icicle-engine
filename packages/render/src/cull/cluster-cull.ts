@@ -79,6 +79,7 @@ export interface ViewCullState {
   readonly cullDispatch: GraphBuffer;
   readonly cullWork: GraphBuffer;
   readonly bases: GraphBuffer;
+  readonly prevWorlds: GraphBuffer;
   readonly prevHzb: GraphTexture;
   readonly currentHzb: GraphTexture;
   readonly hzbWidth: number;
@@ -159,16 +160,20 @@ const flag_enable_occlusion = ${FLAG_ENABLE_OCCLUSION}u;
 const flag_enable_cone = ${FLAG_ENABLE_CONE}u;
 const flag_enable_lod = ${FLAG_ENABLE_LOD}u;
 
+const stat_candidate = 0u;
+const stat_pass1 = 1u;
+const stat_pass2 = 2u;
+const stat_frustum = 3u;
+const stat_cone = 4u;
+const stat_hzb = 5u;
+const stat_lod_base = 6u;
+const work_occluded_count = 16u;
+const mask_view = 1u;
+const mask_shadow = 2u;
+const mask_inst_hzb_occluded = 4u;
+
 // Work buffer layout (array<atomic<u32>> / array<u32>):
-// [0..15]: stats:
-//   0: candidateClusters
-//   1: visiblePass1
-//   2: visiblePass2
-//   3: culledFrustum
-//   4: culledCone
-//   5: culledHzb
-//   6..13: lodDistribution[0..7]
-// [16]: occludedCount
+// [0..15]: stats (stat_candidate..stat_lod_base+7), [16]: work_occluded_count
 // [work_layout.x ..]: candidateChunks (4 words each: slot, firstCluster, count, mask)
 // [work_layout.y ..]: occludedClusters (2 words each: slot, clusterIndex)
 
@@ -348,6 +353,8 @@ fn hzb_occluded(
 @group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> work: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> dispatch_args: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read> prev_worlds: array<mat3x4f>;
+@group(0) @binding(7) var prev_hzb: texture_2d<f32>;
 
 @compute @workgroup_size(64) fn reset(@builtin(global_invocation_id) id: vec3u) {
   let idx = id.x;
@@ -386,10 +393,29 @@ fn hzb_occluded(
   let in_cascade = has_shadow && sphere_inside(cull.shadow_planes, sphere);
   if (!in_view && !in_cascade) { return; }
 
+  let flags = bitcast<u32>(cull.sun_flags.w);
+  let enable_lod = (flags & flag_enable_lod) != 0u;
+  let enable_occ = (flags & flag_enable_occlusion) != 0u && (flags & flag_hzb_valid) != 0u;
   let is_deformed = (inst.flags & instance_deformed) != 0u;
   let leaf_count = select(inst.leaf_cluster_count, inst.cluster_count, inst.leaf_cluster_count == 0u);
-  let count = select(inst.cluster_count, leaf_count, is_deformed);
-  let mask = select(0u, 1u, in_view) | select(0u, 2u, in_cascade);
+  let count = select(inst.cluster_count, leaf_count, is_deformed || !enable_lod);
+
+  var inst_hzb_occ = false;
+  if (in_view && enable_occ && inst.bounds.w > 0.0) {
+    let pw = prev_worlds[slot];
+    let p_scale = max_world_scale(pw);
+    let p_sphere = vec4f(vec4f(inst.bounds.xyz, 1.0) * pw, inst.bounds.w * p_scale);
+    let prev_ortho = (flags & flag_prev_is_ortho) != 0u;
+    inst_hzb_occ = hzb_occluded(
+      prev_hzb, cull.counts.zw, cull.limits.x, p_sphere,
+      cull.prev_view_from_world, cull.prev_proj, cull.prev_camera_pos.w, prev_ortho,
+    );
+  }
+
+  let mask =
+    select(0u, mask_view, in_view) |
+    select(0u, mask_shadow, in_cascade) |
+    select(0u, mask_inst_hzb_occluded, inst_hzb_occ);
   let num_chunks = (count + chunk_size - 1u) / chunk_size;
   let first_chunk = atomicAdd(&dispatch_args[0], num_chunks);
   let max_chunks = cull.limits.y;
@@ -408,7 +434,7 @@ fn hzb_occluded(
 }
 
 @compute @workgroup_size(1) fn prepare_pass2() {
-  let occ = min(atomicLoad(&work[16]), cull.limits.z);
+  let occ = min(atomicLoad(&work[work_occluded_count]), cull.limits.z);
   atomicStore(&dispatch_args[4], (occ + 63u) / 64u);
   atomicStore(&dispatch_args[5], 1u);
   atomicStore(&dispatch_args[6], 1u);
@@ -423,6 +449,8 @@ import icicle_cluster_cull::{
   CullUniforms, base_of, draw_word_of, sphere_inside, max_world_scale, cluster_on_cut,
   cone_backfacing, hzb_occluded, flag_is_ortho, flag_prev_is_ortho, flag_hzb_valid,
   flag_enable_occlusion, flag_enable_cone, flag_enable_lod,
+  stat_candidate, stat_pass1, stat_frustum, stat_cone, stat_lod_base, work_occluded_count,
+  mask_view, mask_shadow, mask_inst_hzb_occluded,
 };
 
 @group(0) @binding(0) var<uniform> cull: CullUniforms;
@@ -469,13 +497,13 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
   let mat_h = header(&materials, inst.material);
 
   // Main camera view culling.
-  if ((mask & 1u) != 0u) {
+  if ((mask & mask_view) != 0u) {
     let on_cut = is_deformed || !enable_lod || cluster_on_cut(
       lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
       w, scale, cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y,
     );
     if (on_cut) {
-      atomicAdd(&work[0], 1u);
+      atomicAdd(&work[stat_candidate], 1u);
       let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
       let ws = select(
         vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale),
@@ -483,7 +511,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         has_cluster_sphere,
       );
       if (has_cluster_sphere && !sphere_inside(cull.camera_planes, ws)) {
-        atomicAdd(&work[3], 1u);
+        atomicAdd(&work[stat_frustum], 1u);
       } else {
         // Hull Outline renders back faces, so enqueue outline before backface cone culling.
         if (cull.passes.w != 0xffffffffu) {
@@ -494,10 +522,10 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         let cone_culled = has_cluster_sphere && enable_cone && !mat_h.double_sided &&
           cone_backfacing(cb.cone, cb.sphere, w, cull.camera_pos.xyz, view_fwd, is_ortho);
         if (cone_culled) {
-          atomicAdd(&work[4], 1u);
+          atomicAdd(&work[stat_cone], 1u);
         } else {
-          var occluded = false;
-          if (enable_occ) {
+          var occluded = (mask & mask_inst_hzb_occluded) != 0u;
+          if (!occluded && enable_occ) {
             let pw = prev_worlds[slot];
             let p_scale = max_world_scale(pw);
             let p_sphere = select(
@@ -512,16 +540,16 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             );
           }
           if (occluded) {
-            let oi = atomicAdd(&work[16], 1u);
+            let oi = atomicAdd(&work[work_occluded_count], 1u);
             if (oi < cull.limits.z) {
               let o = cull.work_layout.y + oi * 2u;
               atomicStore(&work[o], slot);
               atomicStore(&work[o + 1u], c);
             }
           } else {
-            atomicAdd(&work[1], 1u);
+            atomicAdd(&work[stat_pass1], 1u);
             let lvl = min(lod.packed_meta & 0xffu, 7u);
-            atomicAdd(&work[6u + lvl], 1u);
+            atomicAdd(&work[stat_lod_base + lvl], 1u);
             let pb = draw_bucket(&materials, inst.material, cull.passes.x);
             if (pb != no_draw_bucket) { append_bucket(pb, slot, c); }
             for (var p = 0u; p < cull.limits.w; p++) {
@@ -537,7 +565,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
   }
 
   // Shadow cascade culling (orthographic error projection with coarser texel threshold).
-  if ((mask & 2u) != 0u && cull.passes.y != 0xffffffffu) {
+  if ((mask & mask_shadow) != 0u && cull.passes.y != 0xffffffffu) {
     let shb = draw_bucket(&materials, inst.material, cull.passes.y);
     if (shb != no_draw_bucket) {
       let sh_cut = is_deformed || !enable_lod || cluster_on_cut(
@@ -562,6 +590,7 @@ import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{draw_bucket, no_draw_bucket};
 import icicle_cluster_cull::{
   CullUniforms, base_of, draw_word_of, max_world_scale, hzb_occluded, flag_is_ortho,
+  stat_pass2, stat_hzb, stat_lod_base, work_occluded_count,
 };
 
 @group(0) @binding(0) var<uniform> cull: CullUniforms;
@@ -580,7 +609,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
 }
 
 @compute @workgroup_size(64) fn cull_clusters_pass2(@builtin(global_invocation_id) id: vec3u) {
-  let occ_count = min(atomicLoad(&work[16]), cull.limits.z);
+  let occ_count = min(atomicLoad(&work[work_occluded_count]), cull.limits.z);
   if (id.x >= occ_count) { return; }
   let o = cull.work_layout.y + id.x * 2u;
   let slot = atomicLoad(&work[o]);
@@ -603,18 +632,21 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     mid_hzb, cull.counts.zw, cull.limits.x, ws,
     cull.view_from_world, cull.proj, cull.camera_pos.w, is_ortho,
   )) {
-    atomicAdd(&work[5], 1u);
+    atomicAdd(&work[stat_hzb], 1u);
     return;
   }
 
-  atomicAdd(&work[2], 1u);
+  atomicAdd(&work[stat_pass2], 1u);
   let lod = cluster_lod(&geometry, c);
   let lvl = min(lod.packed_meta & 0xffu, 7u);
-  atomicAdd(&work[6u + lvl], 1u);
+  atomicAdd(&work[stat_lod_base + lvl], 1u);
 
-  // Write disoccluded cluster to Pass 2 primary bucket (offset by bucketCount) and Pass 1 secondary buckets.
+  // Write disoccluded cluster to Pass 2 primary bucket, secondary buckets, and (for wireframe) Pass 1 primary bucket.
   let pb = draw_bucket(&materials, inst.material, cull.passes.x);
-  if (pb != no_draw_bucket) { append_bucket(cull.counts.y + pb, slot, c); }
+  if (pb != no_draw_bucket) {
+    append_bucket(cull.counts.y + pb, slot, c);
+    if (cull.passes.z != 0u) { append_bucket(pb, slot, c); }
+  }
   for (var p = 0u; p < cull.limits.w; p++) {
     if (((cull.passes.z >> p) & 1u) != 0u) {
       let sb = draw_bucket(&materials, inst.material, p);
@@ -701,6 +733,8 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       rwBuf(3),
       rwBuf(4),
       rwBuf(5),
+      roBuf(6),
+      { binding: 7, visibility: computeStage, texture: { sampleType: "unfilterable-float" } },
     ],
   });
   const pass1Layout = device.createBindGroupLayout({
@@ -906,6 +940,49 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
       });
 
       graph.computePass(
+        "cull_instances",
+        {
+          reads: [
+            [cullUniforms, "uniform"],
+            [frame.instanceBuffer, "storage"],
+            [bases, "storage"],
+            [prevWorlds, "storage"],
+            [prevHzb, "sampled"],
+          ],
+          writes: [
+            [draws, "storage"],
+            [cullWork, "storage"],
+            [cullDispatch, "storage"],
+          ],
+        },
+        (pass, r) => {
+          if (!resetPipe.pipeline || !instPipe.pipeline) return;
+          const stageAGroup = device.createBindGroup({
+            layout: stageALayout,
+            entries: [
+              ...[
+                cullUniforms,
+                frame.instanceBuffer,
+                bases,
+                draws,
+                cullWork,
+                cullDispatch,
+                prevWorlds,
+              ].map((h, binding) => ({ binding, resource: { buffer: r.buffer(h) } })),
+              { binding: 7, resource: r.texture(prevHzb).createView() },
+            ],
+          });
+          pass.setBindGroup(0, stageAGroup);
+          pass.setPipeline(resetPipe.pipeline);
+          pass.dispatchWorkgroups(Math.max(1, Math.ceil((bucketCount * 2) / 64)));
+
+          if (instances.length === 0 || bucketCount === 0) return;
+          pass.setPipeline(instPipe.pipeline);
+          pass.dispatchWorkgroups(Math.ceil(instances.length / 64));
+        },
+      );
+
+      graph.computePass(
         "cull_pass1",
         {
           reads: [
@@ -922,25 +999,10 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
             [draws, "storage"],
             [visible, "storage"],
             [cullWork, "storage"],
-            [cullDispatch, "storage"],
           ],
         },
         (pass, r) => {
-          if (!resetPipe.pipeline || !instPipe.pipeline || !pass1Pipe.pipeline) return;
-          const stageAGroup = device.createBindGroup({
-            layout: stageALayout,
-            entries: [cullUniforms, frame.instanceBuffer, bases, draws, cullWork, cullDispatch].map(
-              (h, binding) => ({ binding, resource: { buffer: r.buffer(h) } }),
-            ),
-          });
-          pass.setBindGroup(0, stageAGroup);
-          pass.setPipeline(resetPipe.pipeline);
-          pass.dispatchWorkgroups(Math.max(1, Math.ceil((bucketCount * 2) / 64)));
-
-          if (instances.length === 0 || bucketCount === 0) return;
-          pass.setPipeline(instPipe.pipeline);
-          pass.dispatchWorkgroups(Math.ceil(instances.length / 64));
-
+          if (!pass1Pipe.pipeline || instances.length === 0 || bucketCount === 0) return;
           pass.setPipeline(pass1Pipe.pipeline);
           pass.setBindGroup(
             0,
@@ -973,6 +1035,7 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
         cullDispatch,
         cullWork,
         bases,
+        prevWorlds,
         prevHzb,
         currentHzb,
         hzbWidth: hzbDims.width,
@@ -1001,6 +1064,47 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
         },
       );
       graph.computePass(
+        "cull_prep2",
+        {
+          reads: [
+            [state.cullUniforms, "uniform"],
+            [frame.instanceBuffer, "storage"],
+            [state.bases, "storage"],
+            [state.prevWorlds, "storage"],
+            [midHzb, "sampled"],
+          ],
+          writes: [
+            [state.draws, "storage"],
+            [state.cullWork, "storage"],
+            [state.cullDispatch, "storage"],
+          ],
+        },
+        (pass, r) => {
+          if (!prep2Pipe.pipeline || instances.length === 0 || frame.bucketCount === 0) return;
+          pass.setPipeline(prep2Pipe.pipeline);
+          pass.setBindGroup(
+            0,
+            device.createBindGroup({
+              layout: stageALayout,
+              entries: [
+                ...[
+                  state.cullUniforms,
+                  frame.instanceBuffer,
+                  state.bases,
+                  state.draws,
+                  state.cullWork,
+                  state.cullDispatch,
+                  state.prevWorlds,
+                ].map((h, binding) => ({ binding, resource: { buffer: r.buffer(h) } })),
+                { binding: 7, resource: r.texture(midHzb).createView() },
+              ],
+            }),
+          );
+          pass.dispatchWorkgroups(1);
+        },
+      );
+
+      graph.computePass(
         "cull_pass2",
         {
           reads: [
@@ -1016,29 +1120,10 @@ export function createClusterCuller(options: ClusterCullerOptions): ClusterCulle
             [state.draws, "storage"],
             [state.visible, "storage"],
             [state.cullWork, "storage"],
-            [state.cullDispatch, "storage"],
           ],
         },
         (pass, r) => {
-          if (!prep2Pipe.pipeline || !pass2Pipe.pipeline) return;
-          if (instances.length === 0 || frame.bucketCount === 0) return;
-          pass.setPipeline(prep2Pipe.pipeline);
-          pass.setBindGroup(
-            0,
-            device.createBindGroup({
-              layout: stageALayout,
-              entries: [
-                state.cullUniforms,
-                frame.instanceBuffer,
-                state.bases,
-                state.draws,
-                state.cullWork,
-                state.cullDispatch,
-              ].map((h, binding) => ({ binding, resource: { buffer: r.buffer(h) } })),
-            }),
-          );
-          pass.dispatchWorkgroups(1);
-
+          if (!pass2Pipe.pipeline || instances.length === 0 || frame.bucketCount === 0) return;
           pass.setPipeline(pass2Pipe.pipeline);
           pass.setBindGroup(
             0,

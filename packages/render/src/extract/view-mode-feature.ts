@@ -96,12 +96,16 @@ fn hash_color(id: u32) -> vec3f {
   return display(hash_color(cluster_id + 1u));
 }
 
+const cluster_lod_stream = 10u;
+const cluster_lod_stride = 12u;
+const cluster_lod_meta_word = 10u;
+
 @fragment fn lods(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let vis = textureLoad(vis_buffer, texel(position), 0).r;
   if (vis == 0u) { return display(vec3f(0.0)); }
   let cluster_id = visible[(vis - 1u) >> 7u].y;
-  let lod_base = geometry[10u];
-  let level = geometry[lod_base + 12u * cluster_id + 10u] & 0xffu;
+  let lod_base = geometry[cluster_lod_stream];
+  let level = geometry[lod_base + cluster_lod_stride * cluster_id + cluster_lod_meta_word] & 0xffu;
   let palette = array<vec3f, 6>(
     vec3f(0.18, 0.78, 0.28),
     vec3f(0.15, 0.78, 0.85),

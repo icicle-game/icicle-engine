@@ -1024,8 +1024,13 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       if (mode !== "wireframe" && mode !== "litWireframe") return;
       const color = graph.published("icicle.sceneColor") as GraphTexture;
       const depth = graph.published("icicle.sceneDepth") as GraphTexture;
-      // The opaque Draw Buckets combine Pass 1 and Pass 2 visible Clusters, excluding the hull.
-      const { reads, encode } = drawing(graph, context.id, opaqueMaterialPass, wireframePipeline());
+      // Draws every visible opaque triangle's edges (Pass 1 + Pass 2 combined in primary buckets).
+      const { reads, encode } = drawing(
+        graph,
+        context.id,
+        prepassMaterialPass,
+        wireframePipeline(),
+      );
       graph.rasterPass("wireframe", { color: [color], depth, reads }, encode);
     },
   };

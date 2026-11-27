@@ -411,3 +411,157 @@ test("VisibilityBufferPlugin integrates with RenderPlugins, render.pick, and clu
 
   await app.dispose();
 });
+
+test("icicle.visibilityBuffer supports alpha-masked cutouts and Two-Pass HZB occlusion/disocclusion", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const { device } = session;
+  const size = 64;
+  const target = device.createTexture({
+    size: [size, size],
+    format: "rgba8unorm",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+  });
+
+  const geometry = new GeometryPool(session);
+  const instances = new InstancePool();
+  const textures = new TextureTable();
+  const pages = new TexturePages(session, {
+    renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+    bindGroup: 1,
+  });
+  const models = [pbrShadingModel, unlitShadingModel];
+  const viewsObj = { views: [] as CameraView[] };
+
+  const vb = createVisibilityBuffer({
+    session,
+    models,
+    geometry,
+    instances,
+    textures,
+    pages,
+    views: viewsObj,
+  });
+
+  // Alpha-masked material with alpha < alphaCutoff is discarded by visRaster, leaving background.
+  const transparentCutout = vb.materials.add(
+    readMaterial(
+      {
+        shadingModel: "icicle.pbr@1",
+        renderState: { alphaMode: "mask", alphaCutoff: 0.5 },
+        params: { baseColorFactor: [1, 0, 0, 0.2] },
+      },
+      models,
+    ),
+  );
+  const opaqueWallMat = vb.materials.add(
+    readMaterial(
+      {
+        shadingModel: "icicle.unlit@1",
+        params: { baseColorFactor: [0.1, 0.8, 0.2, 1] },
+      },
+      models,
+    ),
+  );
+  const hiddenMat = vb.materials.add(
+    readMaterial(
+      {
+        shadingModel: "icicle.unlit@1",
+        params: { baseColorFactor: [0.1, 0.2, 0.95, 1] },
+      },
+      models,
+    ),
+  );
+
+  const wallMesh = geometry.add(quadMesh(2.0, 0));
+  const targetMesh = geometry.add(quadMesh(0.5, 0));
+  const cutoutSlot = instances.allocate(1, 1);
+  instances.write(cutoutSlot, {
+    world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 2.0],
+    bounds: targetMesh.bounds,
+    firstCluster: targetMesh.sections[0]?.firstCluster ?? 0,
+    clusterCount: 1,
+    leafClusterCount: 1,
+    material: transparentCutout,
+    flags: 0,
+    deformVertexBase: targetMesh.vertexBase,
+    staticVertexBase: targetMesh.staticVertexBase,
+    instanceData: 0,
+  });
+  const wallSlot = instances.allocate(2, 1);
+  instances.write(wallSlot, {
+    world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1.0],
+    bounds: wallMesh.bounds,
+    firstCluster: wallMesh.sections[0]?.firstCluster ?? 0,
+    clusterCount: 1,
+    leafClusterCount: 1,
+    material: opaqueWallMat,
+    flags: 0,
+    deformVertexBase: wallMesh.vertexBase,
+    staticVertexBase: wallMesh.staticVertexBase,
+    instanceData: 0,
+  });
+  const behindSlot = instances.allocate(3, 1);
+  instances.write(behindSlot, {
+    world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1.0],
+    bounds: targetMesh.bounds,
+    firstCluster: targetMesh.sections[0]?.firstCluster ?? 0,
+    clusterCount: 1,
+    leafClusterCount: 1,
+    material: hiddenMat,
+    flags: 0,
+    deformVertexBase: targetMesh.vertexBase,
+    staticVertexBase: targetMesh.staticVertexBase,
+    instanceData: 0,
+  });
+
+  const graph = createRenderGraph(session, {
+    features: [
+      ...vb.features,
+      compositeFeature(session, viewsObj),
+      { id: "icicle.view_mode", setup() {} },
+      { id: "icicle.grid", setup() {} },
+      { id: "icicle.highlight", setup() {} },
+      { id: "icicle.debug_draw", setup() {} },
+    ],
+  });
+  const view = makeCamera(target, visibilityBufferPath, size, 4.5);
+  viewsObj.views = [view];
+
+  // Frame 1: warm up pipelines + seed HZB with the green opaque wall (cutout in front is discarded!).
+  graph.render([view]);
+  await vb.ready();
+  instances.advancePrevWorlds();
+  graph.render([view]);
+
+  // Frame 2: behindSlot is occluded by wallSlot in prevHzb and midHzb.
+  instances.advancePrevWorlds();
+  graph.render([view]);
+  const occludedStats = await vb.readClusterStats(view.id);
+  expect(occludedStats.culledHzb).toBeGreaterThanOrEqual(1);
+  // Center pixel is green wall (NOT red cutout, proving alpha_test discarded it).
+  const pxWall = await readRgba(device, target);
+  const mid = (32 * size + 32) * 4;
+  expect(pxWall[mid + 1]).toBeGreaterThan((pxWall[mid] as number) + 80);
+
+  // Frame 3: move wall out of view; behindSlot is occluded in prevHzb, rescued by Pass 2 visRaster!
+  instances.advancePrevWorlds();
+  instances.write(wallSlot, {
+    world: [1, 0, 0, 20, 0, 1, 0, 0, 0, 0, 1, 1.0],
+    bounds: wallMesh.bounds,
+    firstCluster: wallMesh.sections[0]?.firstCluster ?? 0,
+    clusterCount: 1,
+    leafClusterCount: 1,
+    material: opaqueWallMat,
+    flags: 0,
+    deformVertexBase: wallMesh.vertexBase,
+    staticVertexBase: wallMesh.staticVertexBase,
+    instanceData: 0,
+  });
+  graph.render([view]);
+  const rescuedStats = await vb.readClusterStats(view.id);
+  expect(rescuedStats.visiblePass2).toBeGreaterThanOrEqual(1);
+  const pxBehind = await readRgba(device, target);
+  expect(pxBehind[mid + 2]).toBeGreaterThan((pxBehind[mid + 1] as number) + 80);
+
+  device.destroy();
+});

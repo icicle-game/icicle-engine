@@ -22,6 +22,7 @@ import { imageReads } from "../extract/image-targets.ts";
 import {
   type Lighting,
   materialPasses,
+  opaqueMaterialPass,
   outlineMaterialPass,
   prepassMaterialPass,
   shadowMaterialPass,
@@ -63,11 +64,11 @@ export interface VisibilityBufferOptions {
   readonly materials?: Optional<MaterialTable>;
   readonly views: {
     readonly views: readonly CameraView[];
-    readonly targets?: { readonly images?: ReadonlyMap<number, GPUTexture> };
+    readonly targets?: Optional<{ readonly images?: Optional<ReadonlyMap<number, GPUTexture>> }>;
     readonly modes?: Optional<ReadonlyMap<string, ViewMode>>;
   };
-  readonly shadowMapSize?: number;
-  readonly shadowDistance?: number;
+  readonly shadowMapSize?: Optional<number>;
+  readonly shadowDistance?: Optional<number>;
   readonly virtualGeometry?: Optional<VirtualGeometryOptions>;
 }
 
@@ -875,8 +876,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
 
   const viewBuffers = new Map<string, GPUBuffer>();
   const classifyBuffers = new Map<string, GPUBuffer>();
-  let binUniformBuffer: Optional<GPUBuffer>;
-  let binUniformKey = "";
+  const binUniformBuffers = new Map<string, { buffer: GPUBuffer; key: string }>();
 
   let bases: Optional<GPUBuffer>;
   let drawOrder: number[] = [];
@@ -1244,11 +1244,13 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
 
       const nextBinKey = `${binCount}:${maxTiles}:${width}:${height}`;
       const binBufSize = offsetAlignment * Math.max(1, binCount);
-      if (!binUniformBuffer || binUniformBuffer.size < binBufSize || binUniformKey !== nextBinKey) {
-        if (!binUniformBuffer || binUniformBuffer.size < binBufSize) {
-          binUniformBuffer?.destroy();
-          binUniformBuffer = session.createBuffer({
-            label: "icicle.vis.resolveBins",
+      let binEntry = binUniformBuffers.get(view.id);
+      if (!binEntry || binEntry.buffer.size < binBufSize || binEntry.key !== nextBinKey) {
+        let buffer = binEntry?.buffer;
+        if (!buffer || buffer.size < binBufSize) {
+          buffer?.destroy();
+          buffer = session.createBuffer({
+            label: `icicle.vis.resolveBins.${view.id}`,
             size: binBufSize,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
           });
@@ -1261,12 +1263,13 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
           binData[o + 2] = width;
           binData[o + 3] = height;
         }
-        device.queue.writeBuffer(binUniformBuffer, 0, binData);
-        binUniformKey = nextBinKey;
+        device.queue.writeBuffer(buffer, 0, binData);
+        binEntry = { buffer, key: nextBinKey };
+        binUniformBuffers.set(view.id, binEntry);
       }
 
       const classifyUniforms = graph.importBuffer("icicle.visClassifyUniforms", classifyBuf);
-      const binUniforms = graph.importBuffer("icicle.visResolveBins", binUniformBuffer);
+      const binUniforms = graph.importBuffer("icicle.visResolveBins", binEntry.buffer);
       const tileLists = graph.createBuffer("icicle.visTileLists", {
         size: Math.max(16, 4 * maxTiles * Math.max(1, binCount)),
       });
@@ -1277,7 +1280,7 @@ export function createVisibilityBuffer(options: VisibilityBufferOptions): Visibi
       const resolveImageReads = imageReads(
         graph,
         context.id,
-        sampledImages(context.id, materialPasses[2] as MaterialPass),
+        sampledImages(context.id, opaqueMaterialPass),
         views,
         (ref) => textures.handleOf(ref),
       );

@@ -303,8 +303,11 @@ test("the viewport header's View Mode menu, before the statistics, shows the mod
     ["Normals", "false"],
     ["Depth", "false"],
     ["Instances", "false"],
+    ["Clusters", "false"],
+    ["LOD Levels", "false"],
+    ["Triangles", "false"],
   ]);
-  expect(menu.querySelectorAll("hr")).toHaveLength(2);
+  expect(menu.querySelectorAll("hr")).toHaveLength(3);
   expect(items[0]?.getAttribute("aria-keyshortcuts")).toBe("Alt+1");
   const normals = screen.getByRole("menuitemradio", { name: "Normals" });
   expect(normals.title).toBe("Vertex normals, without normal maps");

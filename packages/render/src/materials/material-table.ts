@@ -219,7 +219,7 @@ export class MaterialTable {
       }
       return number;
     });
-    const activeSwitches = model.switches.filter((name) => Boolean(material.params[name]));
+    const activeSwitches = model.switches.filter((name) => Boolean(material.switches[name]));
     const binKey = `${model.id}/${activeSwitches.join(",")}`;
     let shadingBin = this.#shadingBinNumbers.get(binKey);
     if (shadingBin === undefined) {
