@@ -1,5 +1,4 @@
 import {
-  IcicleError,
   importSettingsSuffix,
   type JsonObject,
   type Optional,
@@ -18,21 +17,15 @@ import {
   useContext,
 } from "solid-js";
 import type { Session } from "./app-sessions.ts";
-import {
-  type AssetBrowser,
-  type AssetTarget,
-  assetPathType,
-  assetView,
-  type BrokenRef,
-  type DeleteResult,
-  type Folder,
-  folderTree,
-  forbiddenChars,
-  nameProblem,
-  namesIn,
-} from "./asset-browser.ts";
+import { type AssetBrowser, assetPathType, type BrokenRef, type Folder } from "./asset-browser.ts";
 import { droppedAsset, fileAsset } from "./asset-drop.ts";
 import { assetRef, baseName, nameOf, parentOf, splitExt } from "./asset-path.ts";
+import {
+  type AssetTarget,
+  assetWorkspaceOf,
+  type NamedAssetTarget,
+  type PendingAssetDelete,
+} from "./asset-workspace.ts";
 import { PanelWindow } from "./dock.tsx";
 import { type Dragged, dragged } from "./drag.ts";
 import {
@@ -40,7 +33,6 @@ import {
   assetFileMenu,
   assetFolderMenu,
   assetSubAssetMenu,
-  moveAsset,
 } from "./editor-commands.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { fieldEditor, fieldPatch, mergePatch } from "./field-editor.ts";
@@ -225,7 +217,7 @@ function RenameBox(props: {
 
 /** Asks to confirm a deletion its dry run listed, with the references it breaks; Esc cancels. */
 function DeleteBanner(props: {
-  deleting: AssetTarget & DeleteResult;
+  deleting: PendingAssetDelete;
   confirm: () => void;
   cancel: () => void;
 }): JSX.Element {
@@ -302,7 +294,7 @@ export function AssetsPanel(props: {
   filesChangeable: () => boolean;
 }): JSX.Element {
   const { client, assets: browser, subscribe, report } = props.session;
-  const view = assetView(browser);
+  const workspace = assetWorkspaceOf(props.session);
   const [arrange, setArrange] = createSignal<"beside" | "stacked">("beside");
   /** The panel's size and its rows in view, watched from the window it is in. */
   const watch = (win: Window & typeof globalThis) => ({
@@ -335,7 +327,7 @@ export function AssetsPanel(props: {
   });
   let files!: HTMLDivElement;
   onSettled(() => {
-    files.scrollTop = view.scroll;
+    files.scrollTop = workspace.scroll();
     browser.load().catch(report);
     subscribe("asset.changes", ({ events }) => browser.changed(events)).catch(report);
     subscribe("asset.file_changes", ({ paths }) => {
@@ -343,12 +335,11 @@ export function AssetsPanel(props: {
     }).catch(report);
   });
 
-  const tree = createMemo(() => folderTree(browser.paths(), view.folders.get()));
-  /** The open folder; the root once the open one is gone. */
-  const folder = () => (folderAt(tree(), view.folder.get()) ? view.folder.get() : "");
+  const tree = createMemo(() => workspace.tree());
+  const folder = () => workspace.folder();
   const here = () => folderAt(tree(), folder()) ?? tree();
   const prefix = () => (folder() === "" ? "" : `${folder()}/`);
-  const query = () => view.query.get().toLowerCase();
+  const query = () => workspace.query().toLowerCase();
   /** The files the panel lists. */
   const listed = createMemo(() => {
     if (query() !== "") {
@@ -356,7 +347,7 @@ export function AssetsPanel(props: {
         p.slice(prefix().length).toLowerCase().includes(query()),
       );
     }
-    return view.display.get() === "grid" ? here().files : filesIn(here());
+    return workspace.display() === "grid" ? here().files : filesIn(here());
   });
   // A file no longer listed is out of view, though no row of it left the viewport.
   let before = new Set<string>();
@@ -368,7 +359,7 @@ export function AssetsPanel(props: {
     error: (e) => report(e as Error),
   });
   const open = (path: string) => {
-    view.folder.set(path);
+    workspace.openFolder(path);
     files.scrollTop = 0;
   };
 
@@ -381,12 +372,12 @@ export function AssetsPanel(props: {
   };
   /** Opens the context menu of the row, which the commands then act on. */
   const openMenu = (target: AssetTarget, x: number, y: number, back?: HTMLElement) => {
-    view.target.set(target);
+    workspace.setTarget(target);
     setMenu({ items: menus[target.kind], x, y, back });
   };
   /** What a row does with the keys that open its context menu, and with a context click. */
   const rowMenu = (target: () => AssetTarget) => ({
-    onFocus: () => view.target.set(target()),
+    onFocus: () => workspace.setTarget(target()),
     onContextMenu: (event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
@@ -400,21 +391,8 @@ export function AssetsPanel(props: {
       openMenu(target(), box.left, box.bottom, row);
     },
   });
-  const isCut = (kind: AssetTarget["kind"], path: string) => {
-    const c = view.cut.get();
-    return c?.kind === kind && c.path === path;
-  };
-  const isRenaming = (kind: AssetTarget["kind"], path: string) => {
-    const r = view.renaming.get();
-    return r?.kind === kind && r.path === path;
-  };
-  /** Ends editing a name, giving the focus back to the row. */
-  const endRename = (target: AssetTarget) => {
-    view.renaming.set(undefined);
-    focusRow(target);
-  };
   const focusRow = (target: AssetTarget) => {
-    view.target.set(target);
+    workspace.setTarget(target);
     const selector =
       target.kind === "file" ? `li[data-path="${target.path}"]` : `li[data-dir="${target.path}"]`;
     // Once the row is in the page again.
@@ -422,23 +400,15 @@ export function AssetsPanel(props: {
       files.querySelector<HTMLElement>(`${selector} > button`)?.focus(),
     );
   };
+  const cancelRename = (target: AssetTarget) => {
+    workspace.cancelRename();
+    focusRow(target);
+  };
   /** Renames the file or folder; resolves to why the name was refused, if it was. */
-  const rename = async (target: AssetTarget, typed: string): Promise<Optional<string>> => {
-    const name = typed.trim();
-    const at = parentOf(target.path);
-    if (name === baseName(target.path)) return void endRename(target);
-    const problem = nameProblem(name, namesIn([...browser.paths(), ...view.folders.get()], at));
-    if (problem === "empty") return m().assets.nameEmpty;
-    if (problem === "invalid") return m().assets.nameInvalid({ chars: forbiddenChars });
-    if (problem === "taken") return m().assets.nameTaken;
-    const to = at === "" ? name : `${at}/${name}`;
-    try {
-      await moveAsset(props.session, target, to, props.notify);
-    } catch (error) {
-      if (error instanceof IcicleError) return error.message;
-      throw error;
-    }
-    endRename({ kind: target.kind, path: to });
+  const rename = async (target: NamedAssetTarget, typed: string): Promise<Optional<string>> => {
+    const refused = await workspace.rename(target, typed, props.notify);
+    if (refused === undefined) focusRow(workspace.target() ?? target);
+    return refused;
   };
 
   /** The folder a drag shows as taking the drop. */
@@ -450,29 +420,16 @@ export function AssetsPanel(props: {
     opening = undefined;
   };
   onCleanup(stopOpening);
-  /** Where a drop into `folder` moves what is dragged; none where the folder does not take it. */
-  const dropTo = (folder: string): Optional<string> => {
-    const d = dragged.get();
-    // A sub-Asset is no file of its own.
-    if (
-      !d ||
-      d.kind === "entities" ||
-      !props.filesChangeable() ||
-      (d.kind === "asset" && d.path.includes("#")) ||
-      parentOf(d.path) === folder
-    )
-      return;
-    if (d.kind === "folder" && (folder === d.path || folder.startsWith(`${d.path}/`))) return;
-    return folder === "" ? baseName(d.path) : `${folder}/${baseName(d.path)}`;
-  };
+  const canDropHere = (folder: string) =>
+    props.filesChangeable() && workspace.canDrop(dragged.get(), folder);
   /** What a folder row, `tile`, or a segment of the path does with a drag over it. */
   const dropTarget = (folder: () => string, tile = false) => ({
     onDragOver: (event: DragEvent) => {
-      if (dropTo(folder()) === undefined) return;
+      if (!canDropHere(folder())) return;
       event.preventDefault();
       setOver(folder());
       // The list shows what is in every folder already.
-      if (!tile || view.display.get() !== "grid" || opening?.path === folder()) return;
+      if (!tile || workspace.display() !== "grid" || opening?.path === folder()) return;
       stopOpening();
       const path = folder();
       opening = { path, timer: setTimeout(() => open(path), 600) };
@@ -483,14 +440,12 @@ export function AssetsPanel(props: {
     },
     onDrop: (event: DragEvent) => {
       const d = dragged.get();
-      const to = dropTo(folder());
       setOver(undefined);
       stopOpening();
-      if (!d || d.kind === "entities" || to === undefined) return;
+      if (!canDropHere(folder())) return;
       event.preventDefault();
       dragged.set(undefined);
-      const target: AssetTarget = { kind: d.kind === "folder" ? "folder" : "file", path: d.path };
-      moveAsset(props.session, target, to, props.notify).catch(report);
+      workspace.drop(d, folder(), props.notify).catch(report);
     },
   });
   /** What a row does as the drag of `what` starts and ends. */
@@ -506,19 +461,11 @@ export function AssetsPanel(props: {
       stopOpening();
     },
   });
-  const confirmDelete = async (deleting: AssetTarget) => {
-    view.deleting.set(undefined);
-    await browser.remove(deleting.path);
-    const under = `${deleting.path}/`;
-    view.folders.set(
-      new Set([...view.folders.get()].filter((f) => f !== deleting.path && !f.startsWith(under))),
-    );
-  };
 
   function FileRow(row: { path: string; label: string }): JSX.Element {
     let li!: HTMLLIElement;
     onCleanup(() => watching.rows.unobserve(li));
-    const target = (): AssetTarget => ({ kind: "file", path: row.path });
+    const target = (): NamedAssetTarget => ({ kind: "file", path: row.path });
     const icon = () => (
       <Show
         when={browser.thumbnails().get(row.path)}
@@ -542,7 +489,7 @@ export function AssetsPanel(props: {
         }}
       >
         <Show
-          when={isRenaming("file", row.path)}
+          when={workspace.isRenaming("file", row.path)}
           fallback={
             <button
               type="button"
@@ -550,7 +497,7 @@ export function AssetsPanel(props: {
               translate="no"
               title={row.path}
               aria-current={row.path === browser.selected() ? "true" : "false"}
-              data-cut={isCut("file", row.path) ? "" : undefined}
+              data-cut={workspace.isCut("file", row.path) ? "" : undefined}
               onClick={() => browser.select(row.path).catch(report)}
               {...dragFrom(() => ({
                 kind: "asset",
@@ -582,7 +529,7 @@ export function AssetsPanel(props: {
             <RenameBox
               target={target()}
               commit={(name) => rename(target(), name)}
-              cancel={() => endRename(target())}
+              cancel={() => cancelRename(target())}
             />
           </div>
         </Show>
@@ -595,7 +542,7 @@ export function AssetsPanel(props: {
     <ul>
       <For each={[...f().folders.keys()]}>
         {(name) => {
-          const target = (): AssetTarget => ({ kind: "folder", path: `${at()}${name}` });
+          const target = (): NamedAssetTarget => ({ kind: "folder", path: `${at()}${name}` });
           const icon = (
             <span data-thumbnail>
               <FolderIcon />
@@ -604,13 +551,13 @@ export function AssetsPanel(props: {
           return (
             <li data-folder={name} data-dir={target().path}>
               <Show
-                when={isRenaming("folder", target().path)}
+                when={workspace.isRenaming("folder", target().path)}
                 fallback={
                   <button
                     type="button"
                     draggable="true"
                     translate="no"
-                    data-cut={isCut("folder", target().path) ? "" : undefined}
+                    data-cut={workspace.isCut("folder", target().path) ? "" : undefined}
                     data-drop-target={over() === target().path ? "" : undefined}
                     onClick={() => open(target().path)}
                     {...dragFrom(() => ({ kind: "folder", path: target().path }))}
@@ -627,11 +574,11 @@ export function AssetsPanel(props: {
                   <RenameBox
                     target={target()}
                     commit={(typed) => rename(target(), typed)}
-                    cancel={() => endRename(target())}
+                    cancel={() => cancelRename(target())}
                   />
                 </div>
               </Show>
-              <Show when={view.display.get() === "list"}>
+              <Show when={workspace.display() === "list"}>
                 {folderList(
                   () => f().folders.get(name) ?? noFolder,
                   () => `${at()}${name}/`,
@@ -696,8 +643,8 @@ export function AssetsPanel(props: {
             <span data-broken-refs>
               <IconButton
                 label={m().assets.brokenRefs({ count: browser.brokenRefs().length })}
-                pressed={view.showingBroken.get()}
-                onClick={() => view.showingBroken.set(!view.showingBroken.get())}
+                pressed={workspace.showingBroken()}
+                onClick={() => workspace.toggleBroken()}
               >
                 <TriangleAlert />
               </IconButton>
@@ -707,21 +654,21 @@ export function AssetsPanel(props: {
             label={m().assets.filterLabel}
             clearLabel={m().assets.clearFilter}
             placeholder={m().assets.filterPlaceholder}
-            value={view.query.get()}
-            onInput={(q) => view.query.set(q)}
+            value={workspace.query()}
+            onInput={(q) => workspace.setQuery(q)}
             onLeave={() => files.focus()}
           />
           <IconButton
             label={m().assets.listView}
-            pressed={view.display.get() === "list"}
-            onClick={() => view.display.set("list")}
+            pressed={workspace.display() === "list"}
+            onClick={() => workspace.setDisplay("list")}
           >
             <List />
           </IconButton>
           <IconButton
             label={m().assets.gridView}
-            pressed={view.display.get() === "grid"}
-            onClick={() => view.display.set("grid")}
+            pressed={workspace.display() === "grid"}
+            onClick={() => workspace.setDisplay("grid")}
           >
             <LayoutGrid />
           </IconButton>
@@ -729,11 +676,11 @@ export function AssetsPanel(props: {
         {/* biome-ignore lint/a11y/noStaticElementInteractions: a context click past the rows; keys act on the rows */}
         <div
           data-files
-          data-display={view.display.get()}
+          data-display={workspace.display()}
           tabindex="-1"
           ref={files}
           onScroll={() => {
-            view.scroll = files.scrollTop;
+            workspace.setScroll(files.scrollTop);
           }}
           onContextMenu={(event) => {
             event.preventDefault();
@@ -760,25 +707,25 @@ export function AssetsPanel(props: {
         </div>
       </div>
       <div class="icicle-assets-details">
-        <Show when={view.deleting.get()} keyed>
+        <Show when={workspace.deleting()} keyed>
           {(deleting) => (
             <DeleteBanner
               deleting={deleting}
-              confirm={() => confirmDelete(deleting).catch(report)}
+              confirm={() => workspace.confirmDelete().catch(report)}
               cancel={() => {
-                view.deleting.set(undefined);
+                workspace.cancelDelete();
                 focusRow(deleting);
               }}
             />
           )}
         </Show>
         <Show
-          when={!view.showingBroken.get()}
+          when={!workspace.showingBroken()}
           fallback={
             <BrokenRefs
               broken={browser.brokenRefs()}
               select={(file) => {
-                view.showingBroken.set(false);
+                workspace.showBroken(false);
                 if (!browser.paths().includes(file)) return;
                 open(parentOf(file));
                 browser.select(file).catch(report);
