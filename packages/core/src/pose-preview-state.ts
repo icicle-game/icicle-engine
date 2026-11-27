@@ -79,8 +79,8 @@ export function restore(world: World): void {
 
 /**
  * Makes `pose` and `expressions` the preview of `entity`: puts back what the World's preview
- * wrote, then applies the pose layer and the Expression layer in that order. The caller ends a
- * layer it drops; with neither, there is no preview.
+ * wrote, ends any previous layer that is replaced or dropped, then applies the pose layer and the
+ * Expression layer in that order. With neither, there is no preview.
  */
 export function repose(
   world: World,
@@ -88,8 +88,13 @@ export function repose(
   pose: Optional<PoseLayer>,
   expressions: Optional<ExpressionLayer>,
 ): void {
-  putBack(world, previews.get(world)?.written ?? []);
-  previews.delete(world);
+  const old = previews.get(world);
+  if (old) {
+    putBack(world, old.written);
+    if (old.pose !== pose) old.pose?.end?.(world);
+    if (old.expressions !== expressions) old.expressions?.end?.(world);
+    previews.delete(world);
+  }
   if (!pose && !expressions) return;
   const written: Written[] = [];
   const targets = new Set<Entity>();

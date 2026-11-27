@@ -9,7 +9,7 @@ import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, memoryAssetSource } from "./asset.ts";
 import { InspectionMethodKind, InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
-import { previews } from "./pose-preview-state.ts";
+import { type ExpressionLayer, type PoseLayer, previews, repose } from "./pose-preview-state.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { SpawnedScene } from "./scene-instance.ts";
 
@@ -746,4 +746,53 @@ test("the v1 SpawnedScene migrates as an unverified spawn and stays out of Scene
   const { scene } = await client.call("scene.save");
   expect(scene?.components["icicle.SceneInstance"]).toBe(1);
   expect(scene?.components["icicle.SpawnedScene"]).toBeUndefined();
+});
+
+test("repose ends replaced or cleared layers with end hooks while keeping unchanged layers", async () => {
+  const { app, client } = await puppets();
+  const root = await idOf(client, "a");
+  const events: string[] = [];
+  const makePose = (label: string): PoseLayer => ({
+    clip: CLIP,
+    time: 0,
+    duration: 2,
+    apply: () => void events.push(`apply:${label}`),
+    end: (w) => {
+      expect(w).toBe(app.world);
+      events.push(`end:${label}`);
+    },
+  });
+  const makeExpr = (label: string): ExpressionLayer => ({
+    weights: [],
+    apply: () => void events.push(`apply:${label}`),
+    end: (w) => {
+      expect(w).toBe(app.world);
+      events.push(`end:${label}`);
+    },
+  });
+
+  const pose1 = makePose("pose1");
+  const pose2 = makePose("pose2");
+  const expr1 = makeExpr("expr1");
+  const expr2 = makeExpr("expr2");
+
+  repose(app.world, root, pose1, expr1);
+  expect(events).toEqual(["apply:pose1", "apply:expr1"]);
+
+  events.length = 0;
+  repose(app.world, root, pose2, expr1);
+  expect(events).toEqual(["end:pose1", "apply:pose2", "apply:expr1"]);
+
+  events.length = 0;
+  repose(app.world, root, pose2, expr2);
+  expect(events).toEqual(["end:expr1", "apply:pose2", "apply:expr2"]);
+
+  events.length = 0;
+  repose(app.world, root, pose2, undefined);
+  expect(events).toEqual(["end:expr2", "apply:pose2"]);
+
+  events.length = 0;
+  repose(app.world, root, undefined, undefined);
+  expect(events).toEqual(["end:pose2"]);
+  expect(previews.has(app.world)).toBe(false);
 });
