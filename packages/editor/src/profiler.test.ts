@@ -1,5 +1,6 @@
 import {
   IcicleError,
+  type Optional,
   type ScheduleProfile,
   type StepProfileEntry,
   type StepProfileSpan,
@@ -79,8 +80,8 @@ async function settle(): Promise<void> {
 }
 
 /** A profiler that follows whichever Session `target` holds, until the test ends. */
-function profilerOn(initial: Session | undefined) {
-  const target = state<Session | undefined>(initial);
+function profilerOn(initial: Optional<Session>) {
+  const target = state<Optional<Session>>(initial);
   const p = createRoot((dispose) => {
     onTestFinished(dispose);
     return profiler(target.get);
@@ -511,8 +512,8 @@ test("timelineLayout gives a track per thread of the frame and one for the GPU, 
     x: number,
     width: number,
     group: string,
-    name: string | undefined,
-    detail: string | undefined,
+    name: Optional<string>,
+    detail: Optional<string>,
     thread: "app" | number | "gpu",
   ) => ({ row, x, width, group, name, detail, thread, ms: width / 100, label: width >= 40 });
   const close = (b: { x: number; width: number; ms: number }) => ({

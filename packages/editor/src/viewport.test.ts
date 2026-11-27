@@ -1,4 +1,4 @@
-import type { WorldOp } from "@icicle-engine/core/protocol-client";
+import type { Optional, WorldOp } from "@icicle-engine/core/protocol-client";
 import { createRoot, flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Session } from "./app-sessions.ts";
@@ -144,7 +144,7 @@ test("an Asset placed on a Viewport whose Window got its View since the last loo
       scene: { path: () => "scenes/main.iscene" },
       report: (e: Error) => expect.unreachable(e.message),
     } as unknown as Session;
-    let control: ViewportControl | undefined;
+    let control: Optional<ViewportControl>;
     dispose = createRoot((d) => {
       control = controlViewport(session, document.createElement("canvas"), {
         window: "viewport",

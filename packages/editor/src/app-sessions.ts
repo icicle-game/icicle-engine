@@ -7,6 +7,7 @@ import {
   type InspectionMethods,
   type JsonObject,
   type JsonValue,
+  type Optional,
   type Send,
   startScenePath,
 } from "@icicle-engine/core/protocol-client";
@@ -38,7 +39,7 @@ export interface Session {
   readonly undo: UndoStack;
   readonly scene: SceneFile;
   /** Only the Edit App's Session has one. */
-  readonly timeline?: Timeline | undefined;
+  readonly timeline?: Optional<Timeline>;
   /** Shows what went wrong with a call. */
   readonly report: (error: Error) => void;
 }
@@ -58,9 +59,9 @@ export interface AppSessions {
   /** The App the Editor shows: the Play App while there is one, else the Edit App. */
   readonly shown: () => string;
   /** The Session of the App shown, once it has loaded. */
-  readonly session: () => Session | undefined;
+  readonly session: () => Optional<Session>;
   /** The Edit App's Session, once it has loaded. */
-  readonly edit: () => Session | undefined;
+  readonly edit: () => Optional<Session>;
   /**
    * Whether the Edit App was rebuilt, or created again, on new Game code since the Play App was
    * created: the Play App runs the earlier code until it stops.
@@ -71,7 +72,7 @@ export interface AppSessions {
    * `recover`, on its recovery Scene where there is one. Resolves to whether it recovered.
    */
   open(options?: {
-    path?: string | undefined;
+    path?: Optional<string>;
     recover?: boolean | ((recoveryPath: string) => Promise<boolean>);
   }): Promise<boolean>;
   /** Plays the Edit World as it is now in a new Play App. */
@@ -144,16 +145,16 @@ export function appSessions(
   >();
   const clients = new Map<string, InspectionClient>();
   /** The Scene file the Edit App was created on, and whether from its recovery Scene. */
-  let opened: { path: string | undefined; recovered: boolean } = {
+  let opened: { path: Optional<string>; recovered: boolean } = {
     path: undefined,
     recovered: false,
   };
   /** The Edit App's Instance Id when the Play App was created from it. */
-  const playedFrom = state<string | undefined>(undefined);
+  const playedFrom = state<Optional<string>>(undefined);
   /** The timeline's loop, speed and unit, kept through the Edit App's rebuilds. */
   const settings = timelineSettings();
   /** The Instance Id of the Edit App told to stop rendering, while it is hidden. */
-  let hidden: string | undefined;
+  let hidden: Optional<string>;
 
   const host = createInspectionClient(
     connect(undefined, {
@@ -338,7 +339,7 @@ export function appSessions(
       apps.get().find((a) => a.appId === "edit")?.instance !== playedFrom.get(),
     async open({ path: reopen, recover = false } = {}) {
       const path = reopen ?? startScenePath(await host.call("host.project"));
-      const create = (scene: string | undefined) =>
+      const create = (scene: Optional<string>) =>
         host.call("host.create_app", { appId: "edit", mode: "edit", scene });
       // A new App, not a load into this one: that keeps the World Hash it had before the crash.
       const recovery = recoveryPath(path);

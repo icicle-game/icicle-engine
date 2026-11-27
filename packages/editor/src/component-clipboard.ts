@@ -2,6 +2,7 @@
  * Copy and paste of Components as Component Snippets on the system clipboard: the engine writes
  * and reads the text, so a snippet copied in one App pastes into another.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { Session } from "./app-sessions.ts";
 import { entityRef } from "./entity-tree.ts";
 import { m } from "./i18n/i18n.ts";
@@ -9,7 +10,7 @@ import { state } from "./state.ts";
 
 export interface ComponentClipboard {
   /** Reactive; the Component ids of the snippet last copied, none before the first copy. */
-  readonly copied: () => readonly string[] | undefined;
+  readonly copied: () => Optional<readonly string[]>;
   /** Copies the Active Entity's `components`, else every Component of it a Scene saves. */
   copy(session: Session, components?: readonly string[]): Promise<void>;
   /**
@@ -23,7 +24,7 @@ export function componentClipboard(
   system: Pick<Clipboard, "readText" | "writeText">,
   warn: (message: string) => void,
 ): ComponentClipboard {
-  const copied = state<readonly string[] | undefined>(undefined);
+  const copied = state<Optional<readonly string[]>>(undefined);
   return {
     copied: copied.get,
     async copy({ client, inspect }, components) {
@@ -49,5 +50,5 @@ export function componentClipboard(
 }
 
 /** The Component whose inspector section holds the focus, if one does. */
-export const focusedComponent = (doc: Document): string | undefined =>
+export const focusedComponent = (doc: Document): Optional<string> =>
   doc.activeElement?.closest<HTMLElement>("[data-component]")?.dataset.component;

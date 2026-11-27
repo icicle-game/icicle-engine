@@ -4,6 +4,7 @@ import {
   createApp,
   createInspectionClient,
   InspectionPlugin,
+  type Optional,
   serveInspection,
   TransformPlugin,
 } from "@icicle-engine/core";
@@ -102,7 +103,7 @@ async function showTree() {
     return Promise.all(
       order.map(async (entity) => {
         const { sceneId, components } = await client.call("world.get_components", { entity });
-        const parent = (components["icicle.ChildOf"] as { parent: number } | undefined)?.parent;
+        const parent = (components["icicle.ChildOf"] as Optional<{ parent: number }>)?.parent;
         const up = parent && (await client.call("world.get_components", { entity: parent }));
         return [sceneId, up ? up.sceneId : null];
       }),

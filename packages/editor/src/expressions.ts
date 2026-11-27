@@ -1,4 +1,10 @@
-import type { EntityRef, ExpressionState, JsonObject } from "@icicle-engine/core/protocol-client";
+import type {
+  EntityRef,
+  ExpressionState,
+  JsonObject,
+  Nullable,
+  Optional,
+} from "@icicle-engine/core/protocol-client";
 import type { Session } from "./app-sessions.ts";
 import { state } from "./state.ts";
 
@@ -15,11 +21,11 @@ export interface Expressions {
    * As last read: null where the Entity is no VRM root or its VRM is not ready, undefined before
    * the first read.
    */
-  readonly state: () => ExpressionState | null | undefined;
+  readonly state: () => Optional<Nullable<ExpressionState>>;
   /** An Expression's input weight to show: Edit Mode input not yet answered, else as read. */
   readonly input: (name: string) => number;
   /** The type of the VRM's Look At, once read, in Play Mode only. */
-  readonly lookAtType: () => string | undefined;
+  readonly lookAtType: () => Optional<string>;
   /** Edit Mode previews every Expression above 0, one call in flight, the latest sent after it. */
   set(name: string, weight: number, gesture?: object): Promise<void>;
   /** Sets every Expression to 0. */
@@ -33,23 +39,23 @@ export function expressions(
   { play }: { play: boolean },
 ): Expressions {
   const { client, undo, report } = session;
-  const read = state<ExpressionState | null | undefined>(undefined);
+  const read = state<Optional<Nullable<ExpressionState>>>(undefined);
   /** Edit Mode input by name, set here and not yet answered. */
   const mine = state<ReadonlyMap<string, number>>(new Map());
-  const lookAtType = state<string | undefined>(undefined);
+  const lookAtType = state<Optional<string>>(undefined);
   let disposed = false;
-  let stop: (() => void) | undefined;
+  let stop: Optional<() => void>;
   let sending = false;
   let queued = false;
-  let vrm: string | undefined;
+  let vrm: Optional<string>;
 
-  function receive(next: ExpressionState | null): void {
+  function receive(next: Nullable<ExpressionState>): void {
     read.set(next);
     if (!play || !next || next.vrm === vrm) return;
     vrm = next.vrm;
     client.call("asset.info", { ref: vrm }).then((info) => {
-      const lookAt = (info.details as JsonObject | undefined)?.lookAt as JsonObject | undefined;
-      if (next.vrm === vrm) lookAtType.set(lookAt?.type as string | undefined);
+      const lookAt = (info.details as Optional<JsonObject>)?.lookAt as Optional<JsonObject>;
+      if (next.vrm === vrm) lookAtType.set(lookAt?.type as Optional<string>);
     }, report);
   }
 

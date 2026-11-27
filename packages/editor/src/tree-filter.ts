@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 /**
  * The tree's filter: `t:<text>` keeps the Entities with a Component whose registered name has
  * `text` at the start of one of its segments, `-t:<text>` those without one, and the other words,
@@ -10,7 +11,7 @@ export interface TreeFilter {
 }
 
 /** The filter `query` writes, or undefined for none. */
-export function parseFilter(query: string): TreeFilter | undefined {
+export function parseFilter(query: string): Optional<TreeFilter> {
   const name: string[] = [];
   const has: string[] = [];
   const lacks: string[] = [];

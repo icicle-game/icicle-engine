@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { CircleCheck, CircleX, TriangleAlert } from "../theme/icons.ts";
@@ -13,7 +14,7 @@ export function Banner(props: {
   tone: "error" | "warning" | "success";
   children: JSX.Element;
   actions?: JSX.Element;
-  role?: "alert" | "alertdialog" | "status" | undefined;
+  role?: Optional<"alert" | "alertdialog" | "status">;
 }): JSX.Element {
   const Icon = icons[props.tone];
   return (

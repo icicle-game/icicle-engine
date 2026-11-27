@@ -21,6 +21,7 @@ import {
   type JsonValue,
   type LogLevel,
   memoryAssetSource,
+  type Optional,
   type Send,
   schema,
   serveHost,
@@ -171,8 +172,8 @@ async function fakeHost(additions: readonly ReturnType<typeof definePlugin>[] = 
   /** Like the Page Bridge's: an App's client follows it to each new build. */
   const connect = (appId?: string, { notify }: { notify?: (message: string) => void } = {}) => {
     if (notify) listeners.add(notify);
-    let served: { app: App; send: Send } | undefined;
-    const send: Send | undefined =
+    let served: Optional<{ app: App; send: Send }>;
+    const send: Optional<Send> =
       appId === undefined
         ? undefined
         : async (message) => {
@@ -453,7 +454,7 @@ test("in Play the asset browser changes Import Settings through the Edit App", a
         }),
   });
   const host = await fakeHost([game]);
-  const configured: (string | undefined)[] = [];
+  const configured: Optional<string>[] = [];
   const connect: typeof host.connect = (appId, options) => {
     const send = host.connect(appId, options);
     return (message) => {

@@ -23,6 +23,7 @@ import {
   InspectionPlugin,
   inspectionMethod,
   memoryAssetSource,
+  type Optional,
   schema,
   serveInspection,
   stopDriver,
@@ -154,7 +155,7 @@ async function browse(
     stops.push(() => stopDriver(app));
   }
   /** The asset.changes notifications held back, as if still on their way; none while undefined. */
-  let late: string[] | undefined;
+  let late: Optional<string[]>;
   // The Editor's one connection: asset.changes notifications reach the browser, as in the panel.
   const notify = (message: string) =>
     late ? late.push(message) : browser.changed(JSON.parse(message).params.result.events);

@@ -3,6 +3,7 @@
  * and gone messages, the shown App's last error and statistics, and the actions in the viewport's
  * header.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import "./viewport-chrome.css";
 import type { JSX } from "@solidjs/web";
 import { createSignal, Match, Show, Switch } from "solid-js";
@@ -95,7 +96,7 @@ const ms = (value: number) =>
   fmt().unit(value, "millisecond", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 /** A statistic's value, formatted by Intl for the locale: data, not a message. */
-function Stat(props: { value: number | undefined; format: (value: number) => string }) {
+function Stat(props: { value: Optional<number>; format: (value: number) => string }) {
   return (
     <dd>
       <Show when={props.value !== undefined} fallback={m().viewport.stats.unavailable}>
@@ -154,9 +155,9 @@ function StatsView(props: { stats: ViewportStats }): JSX.Element {
 /** Lies over the canvas and takes no pointer events but its buttons', so the canvas gets them. */
 export function ViewportOverlay(props: {
   state: ViewportState;
-  error: { readonly appId: string; readonly message: string } | undefined;
+  error: Optional<{ readonly appId: string; readonly message: string }>;
   /** The shown App's statistics while they are on; none hides them. */
-  stats?: ViewportStats | undefined;
+  stats?: Optional<ViewportStats>;
   onShowConsole: () => void;
 }): JSX.Element {
   const [dismissed, setDismissed] = createSignal<string>();

@@ -3,6 +3,7 @@
  * on dockview-core. Each panel's view is a Solid root under the Editor's owner, made when the panel
  * opens and disposed when it closes; moving the panel moves its element and leaves the root alone.
  */
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import "./dock.css";
 import { insert, type JSX, registerDelegatedRoot, unregisterDelegatedRoot } from "@solidjs/web";
 import {
@@ -56,12 +57,12 @@ export interface DockOptions {
   readonly game: State<GameSettings>;
   readonly report: (error: Error) => void;
   /** Where a popped-out group's window opens: an empty page of the Editor page's origin. */
-  readonly popoutUrl?: string | undefined;
+  readonly popoutUrl?: Optional<string>;
   /**
    * Readies the document of a popout window as it opens, for what the Dock does not do itself;
    * the result undoes it as the window closes.
    */
-  readonly popout?: ((doc: Document) => () => void) | undefined;
+  readonly popout?: Optional<(doc: Document) => () => void>;
 }
 
 /** The window a panel's view is in, which changes as its group pops out or returns. */
@@ -86,7 +87,7 @@ const SAVE_DELAY_MS = 500;
 
 /** Renders `view` into `element` as a root of its own under `owner`; the result disposes it once. */
 function mount(owner: Owner, element: HTMLElement, view: () => JSX.Element): () => void {
-  let dispose: (() => void) | undefined = runWithOwner(owner, () =>
+  let dispose: Optional<() => void> = runWithOwner(owner, () =>
     createRoot((d) => {
       insert(element, view);
       return d;
@@ -110,7 +111,7 @@ const sides = {
  * Where `panel` goes beside `reference`: among the viewport's tabs only for a panel whose `near`
  * names the viewport, below it instead for one that falls back to it.
  */
-const homeSide = (panel: PanelDef, reference: string | undefined) =>
+const homeSide = (panel: PanelDef, reference: Optional<string>) =>
   reference === "viewport" &&
   panel.home.direction === "within" &&
   !panel.home.near.includes("viewport")
@@ -140,7 +141,7 @@ export async function createDock(
   const hasActiveGroup = state(false);
 
   const inGrid = (group: DockviewGroupPanel) => group.api.location.type === "grid";
-  const toggleMaximize = (group: DockviewGroupPanel | undefined) => {
+  const toggleMaximize = (group: Optional<DockviewGroupPanel>) => {
     if (!group || !inGrid(group)) return;
     if (group.api.isMaximized()) group.api.exitMaximized();
     else group.api.maximize();
@@ -189,7 +190,7 @@ export async function createDock(
       content.className = "icicle-panel";
       content.dataset.panel = id;
       content.tabIndex = -1;
-      let unmount: (() => void) | undefined;
+      let unmount: Optional<() => void>;
       const win = () => content.ownerDocument.defaultView as Window & typeof globalThis;
       const [where, setWhere] = createSignal(win());
       return {
@@ -210,7 +211,7 @@ export async function createDock(
       const tab = element.ownerDocument.createElement("div");
       tab.className = "icicle-tab";
       tab.dataset.tab = id;
-      let unmount: (() => void) | undefined;
+      let unmount: Optional<() => void>;
       return {
         element: tab,
         init(params) {
@@ -241,7 +242,7 @@ export async function createDock(
     createRightHeaderActionComponent(group) {
       const actions = element.ownerDocument.createElement("div");
       actions.className = "icicle-group-actions";
-      let unmount: (() => void) | undefined;
+      let unmount: Optional<() => void>;
       return {
         element: actions,
         init(params) {
@@ -330,7 +331,7 @@ export async function createDock(
   const canvasIn = (ids: readonly string[]) => ids.some((id) => def(id).renderer === "always");
   const holdsCanvas = (group: DockviewGroupPanel) => canvasIn(group.panels.map((p) => p.id));
   /** Pops the group out into a window of its own, or closes its window to return it where it was. */
-  const togglePopout = (group: DockviewGroupPanel | undefined) => {
+  const togglePopout = (group: Optional<DockviewGroupPanel>) => {
     if (!group) return;
     if (group.api.location.type === "popout") group.api.getWindow().close();
     else if (!holdsCanvas(group)) void api.addPopoutGroup(group);
@@ -441,7 +442,7 @@ export async function createDock(
   // Unloading, dockview closes the popout windows, a change not to save: this runs before its own
   // listener, added as each window opens.
   let closing = false;
-  let saving: ReturnType<typeof setTimeout> | undefined;
+  let saving: Optional<ReturnType<typeof setTimeout>>;
   const unloading = () => {
     closing = true;
     clearTimeout(saving);
@@ -517,7 +518,7 @@ export async function createDock(
       );
       // Compared as text, as loaded first: the Console's settings are made anew on each read and
       // change with what is not kept.
-      let kept: string | undefined;
+      let kept: Optional<string>;
       createEffect(
         () => JSON.stringify([viewport.get(), console.get(), game.get()]),
         (text) => {
@@ -560,7 +561,7 @@ export async function createDock(
       if (!api.getPanel(id)) add(known);
       const panel = api.getPanel(id);
       panel?.api.setActive();
-      (panel?.view.content.element as HTMLElement | undefined)?.focus();
+      (panel?.view.content.element as Optional<HTMLElement>)?.focus();
     },
     applyPreset(preset) {
       applyPreset(preset);

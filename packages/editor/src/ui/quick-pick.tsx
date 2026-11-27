@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/core/protocol-client";
 import "../menu.css";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
@@ -6,11 +7,11 @@ export interface QuickPickItem {
   readonly id: string;
   readonly label: string;
   /** Shown after the label, such as "Built-in". */
-  readonly detail?: string | undefined;
+  readonly detail?: Optional<string>;
   /** A shortcut shown after the label, as data not to translate. */
-  readonly keys?: string | undefined;
+  readonly keys?: Optional<string>;
   /** Shown greyed out; picking it does nothing. */
-  readonly disabled?: boolean | undefined;
+  readonly disabled?: Optional<boolean>;
 }
 
 /** What a Quick Pick lists and does with the item picked. */
@@ -22,7 +23,7 @@ export interface QuickPickSpec {
   readonly items: (query: string) => readonly QuickPickItem[];
   readonly onPick: (item: QuickPickItem, query: string) => void;
   /** Said when no item matches; nothing is said without it. */
-  readonly empty?: string | undefined;
+  readonly empty?: Optional<string>;
 }
 
 const optionId = (i: number) => `icicle-palette-${i}`;
@@ -34,7 +35,7 @@ const optionId = (i: number) => `icicle-palette-${i}`;
 export function QuickPick(props: QuickPickSpec & { onClose: () => void }): JSX.Element {
   let dialog!: HTMLDivElement;
   let input!: HTMLInputElement;
-  let before: HTMLElement | undefined;
+  let before: Optional<HTMLElement>;
   const [query, setQuery] = createSignal("");
   const [active, setActive] = createSignal(0);
   const found = createMemo(() => props.items(query()));
@@ -53,7 +54,7 @@ export function QuickPick(props: QuickPickSpec & { onClose: () => void }): JSX.E
     dialog.querySelector(`#${optionId(i)}`)?.scrollIntoView?.({ block: "nearest" });
   });
   onSettled(() => {
-    before = (input.ownerDocument.activeElement as HTMLElement | null) ?? undefined;
+    before = (input.ownerDocument.activeElement as Nullable<HTMLElement>) ?? undefined;
     input.focus();
   });
   return (
@@ -64,7 +65,7 @@ export function QuickPick(props: QuickPickSpec & { onClose: () => void }): JSX.E
       aria-label={props.label}
       class="icicle-palette"
       onFocusOut={(e) => {
-        if (!dialog.contains(e.relatedTarget as Node | null)) close(false);
+        if (!dialog.contains(e.relatedTarget as Nullable<Node>)) close(false);
       }}
     >
       <input

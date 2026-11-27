@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import type { AppSessions, Session } from "./app-sessions.ts";
@@ -17,7 +18,7 @@ const conflictText = (c: UndoConflict) => ("error" in c ? c.error : m().shell.un
 export type PickScene = (
   purpose: "open" | "save",
   text: { title: string; filter: string },
-) => Promise<{ path: string } | { outside: string } | undefined>;
+) => Promise<Optional<{ path: string } | { outside: string }>>;
 
 /** Runs `action` on a click, showing what went wrong. */
 const runOn = (session: Session, action: () => Promise<void>) => () =>

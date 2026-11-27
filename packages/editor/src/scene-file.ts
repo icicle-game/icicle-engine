@@ -1,11 +1,11 @@
-import type { InspectionClient, Scene } from "@icicle-engine/core/protocol-client";
+import type { InspectionClient, Optional, Scene } from "@icicle-engine/core/protocol-client";
 import { m } from "./i18n/i18n.ts";
 import { state } from "./state.ts";
 
 /** The Scene file the Edit App's World was opened from and is saved to. */
 export interface SceneFile {
   /** The Project path of the Scene; none for a new Scene not saved yet. */
-  readonly path: () => string | undefined;
+  readonly path: () => Optional<string>;
   /** Whether the World Hash differs from what it was when the Scene was last opened or saved. */
   readonly unsaved: () => boolean;
   /** Replaces the World with the Scene file at `path`. */
@@ -30,7 +30,7 @@ export interface SceneFile {
 }
 
 /** Where the World of the Scene file at `path` is saved to recover it after a crash. */
-export const recoveryPath = (path: string | undefined): string =>
+export const recoveryPath = (path: Optional<string>): string =>
   `.icicle/editor/recovery/${path?.split("/").pop() ?? "untitled.iscene"}`;
 
 /**
@@ -39,7 +39,7 @@ export const recoveryPath = (path: string | undefined): string =>
  */
 export async function sceneFile(
   client: InspectionClient,
-  path: string | undefined,
+  path: Optional<string>,
   {
     report = console.error,
     recoveryDelay = 2000,
@@ -51,8 +51,8 @@ export async function sceneFile(
   const current = state(await hash());
   // What the file holds is not known after a recovery, only that it is not this.
   const saved = state(recovered ? "" : current.get());
-  let pending: ReturnType<typeof setTimeout> | undefined;
-  let writing: Promise<void> | undefined;
+  let pending: Optional<ReturnType<typeof setTimeout>>;
+  let writing: Optional<Promise<void>>;
   const saveRecovery = (): Promise<void> => {
     const target = recoveryPath(at.get());
     const next = (writing ?? Promise.resolve())

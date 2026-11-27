@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 /** Snapping of Gizmo drags: how far each step goes, and when a drag takes steps. */
 
 /** A drag's steps: meters for a move, degrees for a turn, and a factor for a scale. */
@@ -18,7 +19,7 @@ export function activeSnap(
   steps: SnapSteps,
   e: { readonly ctrlKey: boolean; readonly metaKey: boolean; readonly shiftKey: boolean },
   mac: boolean,
-): SnapSteps | undefined {
+): Optional<SnapSteps> {
   if (enabled === (mac ? e.metaKey : e.ctrlKey)) return undefined;
   // Godot's fine steps.
   return e.shiftKey

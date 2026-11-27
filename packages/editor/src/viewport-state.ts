@@ -1,5 +1,5 @@
 /** What the viewport shows, from how far the Project got opening and the Host's Apps. */
-import type { HostApp } from "@icicle-engine/core/protocol-client";
+import type { HostApp, Optional } from "@icicle-engine/core/protocol-client";
 
 /** Whether the Edit App has been listed yet, or why the Project did not open. */
 export type Opening = "opening" | "opened" | { readonly failed: string };
@@ -27,7 +27,7 @@ export function viewportState(
 export function shownError(
   apps: readonly HostApp[],
   shown: string,
-): { readonly appId: string; readonly message: string } | undefined {
+): Optional<{ readonly appId: string; readonly message: string }> {
   const message = apps.find((a) => a.appId === shown)?.lastError;
   return message === undefined ? undefined : { appId: shown, message };
 }

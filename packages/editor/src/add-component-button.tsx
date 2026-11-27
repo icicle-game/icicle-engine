@@ -1,4 +1,4 @@
-import type { JsonObject } from "@icicle-engine/core/protocol-client";
+import type { JsonObject, Nullable } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import {
   createEffect,
@@ -115,7 +115,7 @@ function ChoiceList(props: {
       aria-label={m().inspector.addComponentLabel}
       class="icicle-add-component-list"
       onFocusOut={(e) => {
-        const to = e.relatedTarget as Node | null;
+        const to = e.relatedTarget as Nullable<Node>;
         // The button toggles the list itself.
         if (!popup.contains(to) && to !== props.button) props.onClose(false);
       }}

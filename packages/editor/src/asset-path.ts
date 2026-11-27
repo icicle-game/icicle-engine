@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 /** Asset Refs, `"<Asset Kind>:<Asset Path>"`, and Asset Paths, `"<file>[#<name>]"`, taken apart. */
 
 export const assetRef = (kind: string, path: string): string => `${kind}:${path}`;
@@ -9,7 +10,7 @@ export const refPath = (ref: string): string => ref.slice(ref.indexOf(":") + 1);
 export const fileOf = (path: string): string => path.split("#", 1)[0] as string;
 
 /** The name after an Asset Path's `#`; none for a file's own Asset. */
-export const nameOf = (path: string): string | undefined => {
+export const nameOf = (path: string): Optional<string> => {
   const hash = path.indexOf("#");
   return hash < 0 ? undefined : path.slice(hash + 1);
 };

@@ -5,6 +5,8 @@ import {
   IcicleError,
   type InspectionClient,
   type InspectionMethods,
+  type Nullable,
+  type Optional,
   type PosePreviewState,
 } from "@icicle-engine/core/protocol-client";
 import { assetRef, fileOf, refPath } from "./asset-path.ts";
@@ -68,22 +70,22 @@ export interface Timeline {
   /** Whether a Scene Instance is targeted. */
   readonly targeted: () => boolean;
   readonly clips: () => readonly string[];
-  readonly clip: () => string | undefined;
-  readonly duration: () => number | undefined;
-  readonly time: () => number | undefined;
+  readonly clip: () => Optional<string>;
+  readonly duration: () => Optional<number>;
+  readonly time: () => Optional<number>;
   /** The playhead: it follows the latest input, and playing, until the App replies. */
-  readonly sliderTime: () => number | undefined;
+  readonly sliderTime: () => Optional<number>;
   readonly ready: () => boolean;
   readonly supported: () => boolean;
   readonly playing: () => boolean;
   /** Whether there is a posed Clip to play and move along. */
   readonly playable: () => boolean;
   /** What the preview waits for, or what went wrong. */
-  readonly status: () => PoseStatus | undefined;
+  readonly status: () => Optional<PoseStatus>;
   /** The posed Clip's key times, once the App has given them. */
-  readonly keys: () => TimelineKeys | undefined;
+  readonly keys: () => Optional<TimelineKeys>;
   /** Without `scene`, reads the instance's own. The same instance and Scene again changes nothing. */
-  target(entity: EntityRef | undefined, scene?: string): Promise<void>;
+  target(entity: Optional<EntityRef>, scene?: string): Promise<void>;
   pick(clip: string): Promise<void>;
   /** Pauses, then poses `time`. */
   scrub(time: number): Promise<void>;
@@ -132,12 +134,12 @@ export async function clearPosePreview(client: InspectionClient): Promise<void> 
  * `components`, else its nearest Scene Instance ancestor in the tree.
  */
 export function timelineTarget(
-  selected: EntityInfo | undefined,
+  selected: Optional<EntityInfo>,
   components: ComponentValues,
   entities: ReadonlyMap<number, TreeEntity>,
-): { entity: number; scene?: string } | undefined {
+): Optional<{ entity: number; scene?: string }> {
   if (!selected) return undefined;
-  const scene = (components[SCENE_INSTANCE] as { scene?: string | null } | undefined)?.scene;
+  const scene = (components[SCENE_INSTANCE] as Optional<{ scene?: Nullable<string> }>)?.scene;
   if (components[SCENE_INSTANCE]) return { entity: selected.entity, ...(scene && { scene }) };
   const self = entities.get(selected.entity);
   for (const e of self ? selfAndAncestors(self, entities) : []) {
@@ -146,17 +148,17 @@ export function timelineTarget(
 }
 
 /** The slot of an `icicle.AnimationPlayer` value that weighs most of those with a Clip. */
-export function followedSlot(player: unknown): { clip: string; time: number } | undefined {
+export function followedSlot(player: unknown): Optional<{ clip: string; time: number }> {
   const {
     clip = [],
     time = [],
     weight = [],
   } = (player ?? {}) as {
-    clip?: readonly (string | null)[];
+    clip?: readonly Nullable<string>[];
     time?: readonly number[];
     weight?: readonly number[];
   };
-  let best: number | undefined;
+  let best: Optional<number>;
   for (const [i, ref] of clip.entries()) {
     if (ref && (best === undefined || (weight[i] ?? 0) > (weight[best] ?? 0))) best = i;
   }
@@ -173,16 +175,16 @@ export function timeline(
   }: { instance?: string; settings?: TimelineSettings; frame?: FrameRequest } = {},
 ): Timeline {
   const availableClips = state<readonly string[]>([]);
-  const snapshot = state<PosePreviewState | undefined>(undefined);
-  const problem = state<PoseStatus | undefined>(undefined);
-  const subscriptionError = state<PoseStatus | undefined>(undefined);
-  const picking = state<string | undefined>(undefined);
-  const sliding = state<number | undefined>(undefined);
+  const snapshot = state<Optional<PosePreviewState>>(undefined);
+  const problem = state<Optional<PoseStatus>>(undefined);
+  const subscriptionError = state<Optional<PoseStatus>>(undefined);
+  const picking = state<Optional<string>>(undefined);
+  const sliding = state<Optional<number>>(undefined);
   const playing = state(false);
   const playTime = state(0);
-  const keys = state<TimelineKeys | undefined>(undefined);
+  const keys = state<Optional<TimelineKeys>>(undefined);
   /** The Clip whose keys are asked for or shown: a reply for another is dropped. */
-  let keyed: string | undefined;
+  let keyed: Optional<string>;
   const pose = () => {
     const state = snapshot.get();
     if (state?.preview?.entity === state?.instance?.entity) return state?.preview ?? undefined;
@@ -193,17 +195,17 @@ export function timeline(
   const duration = () => (picking.get() === undefined ? pose()?.duration : undefined);
   const sliderTime = () => (playing.get() ? playTime.get() : (sliding.get() ?? time()));
   const playable = () => ready() && duration() !== undefined && !disposed;
-  const targetedEntity = state<EntityRef | undefined>(undefined);
-  let entity: EntityRef | undefined;
-  let scene: string | undefined;
-  let stop: (() => void) | undefined;
+  const targetedEntity = state<Optional<EntityRef>>(undefined);
+  let entity: Optional<EntityRef>;
+  let scene: Optional<string>;
+  let stop: Optional<() => void>;
   let selection = 0;
   let asked = 0;
   let request = 0;
   let disposed = false;
-  let stopFrames: (() => void) | undefined;
+  let stopFrames: Optional<() => void>;
   /** The sample asked for while one is in flight: only the latest is sent after it. */
-  let queued: { ref: string; at: number; mine: number } | undefined;
+  let queued: Optional<{ ref: string; at: number; mine: number }>;
   let sending = false;
 
   function pause(): void {
@@ -238,17 +240,17 @@ export function timeline(
     await clearPosePreview(client);
   }
 
-  async function readScene(target: EntityRef): Promise<string | undefined> {
+  async function readScene(target: EntityRef): Promise<Optional<string>> {
     const read = await client
       .call("world.get_components", { entity: target, components: [SCENE_INSTANCE] })
       .catch(() => undefined);
     return (
-      (read?.components[SCENE_INSTANCE] as { scene?: string | null } | undefined)?.scene ??
+      (read?.components[SCENE_INSTANCE] as Optional<{ scene?: Nullable<string> }>)?.scene ??
       undefined
     );
   }
 
-  async function target(target: EntityRef | undefined, given?: string): Promise<void> {
+  async function target(target: Optional<EntityRef>, given?: string): Promise<void> {
     if (disposed) return;
     const mine = ++asked;
     const read = given ?? (target === undefined ? undefined : await readScene(target));
@@ -303,7 +305,7 @@ export function timeline(
     await listening;
   }
 
-  function readKeys(ref: string | undefined): void {
+  function readKeys(ref: Optional<string>): void {
     if (ref === keyed) return;
     keyed = ref;
     keys.set(undefined);
@@ -375,7 +377,7 @@ export function timeline(
     playing.set(true);
     problem.set(undefined);
     const mine = ++request;
-    let last: number | undefined;
+    let last: Optional<number>;
     const tick = (now: number) => {
       const dt = last === undefined ? 0 : (now - last) / 1000;
       last = now;

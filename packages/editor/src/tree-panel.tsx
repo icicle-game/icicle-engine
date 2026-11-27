@@ -1,4 +1,4 @@
-import type { EntityRef } from "@icicle-engine/core/protocol-client";
+import type { EntityRef, Nullable, Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import {
   type Accessor,
@@ -97,13 +97,13 @@ const viewOf = keptWith<UndoStack, View>(() => ({
 export function TreePanel(props: {
   session: Session;
   ui: CommandUi;
-  hiding?: RenderHiding | undefined;
+  hiding?: Optional<RenderHiding>;
 }): JSX.Element {
   const { undo, tree, inspect, report } = props.session;
   const view = viewOf(undo);
   const children = createMemo(() => {
     const entities = tree.entities();
-    const children = new Map<number | undefined, TreeEntity[]>();
+    const children = new Map<Optional<number>, TreeEntity[]>();
     for (const e of entities.values()) {
       const parent = e.parent !== undefined && entities.has(e.parent) ? e.parent : undefined;
       const siblings = children.get(parent) ?? [];
@@ -131,7 +131,7 @@ export function TreePanel(props: {
     return kept;
   });
   /** The children of `entity`, or the roots, that the filter keeps; none for an empty list. */
-  const kidsOf = (entity: number | undefined) => {
+  const kidsOf = (entity: Optional<number>) => {
     const list = children()
       .get(entity)
       ?.filter((e) => kept()?.has(e.entity) ?? true);
@@ -162,7 +162,7 @@ export function TreePanel(props: {
   const [active, setActive] = createSignal<number>();
   const tabStop = createMemo(() => {
     const rows = shown();
-    const at = (entity: number | undefined) => rows.find((e) => e.entity === entity);
+    const at = (entity: Optional<number>) => rows.find((e) => e.entity === entity);
     return (at(active()) ?? at(inspect.selected()?.entity) ?? rows[0])?.entity;
   });
   let scroller!: HTMLDivElement;
@@ -192,11 +192,11 @@ export function TreePanel(props: {
     },
     error: (e) => report(e as Error),
   });
-  const focus = (e: TreeEntity | undefined) =>
+  const focus = (e: Optional<TreeEntity>) =>
     e &&
     scroller.querySelector<HTMLElement>(`[data-entity="${e.entity}"] > [role=treeitem]`)?.focus();
   /** The row with the focus: taken out of the page, as a move to another parent makes it again, its new row takes the focus back. */
-  let focused: { e: TreeEntity; row: HTMLElement } | undefined;
+  let focused: Optional<{ e: TreeEntity; row: HTMLElement }>;
   createEffect(shown, {
     effect: () => {
       const doc = scroller.ownerDocument;
@@ -219,7 +219,7 @@ export function TreePanel(props: {
   });
   const selectedSet = createMemo(() => new Set(inspect.selection().map((s) => s.entity)));
   /** The Selection the last range made; while it stands, the next range starts where that one did. */
-  let ranged: { selection: unknown; anchor: number } | undefined;
+  let ranged: Optional<{ selection: unknown; anchor: number }>;
   /**
    * Selects `e` alone, toggles it in the Selection, or selects the rows shown from the anchor to
    * it: the Active Entity before the first of the ranges made in a row.
@@ -253,7 +253,7 @@ export function TreePanel(props: {
     setMenu({ items: treeRowMenu, x, y, back });
   };
   /** Where a drop on `row`, or on none past the rows, lands. */
-  const landing = (row: TreeEntity | undefined, event: DragEvent): DropAt => {
+  const landing = (row: Optional<TreeEntity>, event: DragEvent): DropAt => {
     if (!row) return { parent: undefined, before: undefined };
     const entities = tree.entities();
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -293,8 +293,8 @@ export function TreePanel(props: {
     return at && "top" in at ? at : undefined;
   };
   /** The row a drag rests on the middle of, which opens if it is still there after 600 ms. */
-  let opening: { entity: number; timer: ReturnType<typeof setTimeout> } | undefined;
-  const openLater = (row: TreeEntity | undefined) => {
+  let opening: Optional<{ entity: number; timer: ReturnType<typeof setTimeout> }>;
+  const openLater = (row: Optional<TreeEntity>) => {
     if (opening?.entity === row?.entity) return;
     clearTimeout(opening?.timer);
     opening = row && {
@@ -552,7 +552,7 @@ export function TreePanel(props: {
         onDragOver={dragOver()}
         onDrop={drop()}
         onDragLeave={(event) => {
-          if (!scroller.contains(event.relatedTarget as Node | null)) unmark();
+          if (!scroller.contains(event.relatedTarget as Nullable<Node>)) unmark();
         }}
         onContextMenu={(event) => {
           event.preventDefault();

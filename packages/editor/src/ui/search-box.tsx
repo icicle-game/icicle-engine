@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import { createEffect, Show } from "solid-js";
 import { Search, X } from "../theme/icons.ts";
@@ -10,11 +11,11 @@ export function SearchBox(props: {
   clearLabel: string;
   value: string;
   onInput: (query: string) => void;
-  placeholder?: string | undefined;
+  placeholder?: Optional<string>;
   /** Esc on an empty box: give focus back to what the box filters. */
-  onLeave?: (() => void) | undefined;
+  onLeave?: Optional<() => void>;
   /** The box picks from this listbox, its option `active` the one picked. */
-  listbox?: { readonly id: string; readonly active: string | undefined } | undefined;
+  listbox?: Optional<{ readonly id: string; readonly active: Optional<string> }>;
 }): JSX.Element {
   let input!: HTMLInputElement;
   // Written only when the query changes, never over what is being typed.

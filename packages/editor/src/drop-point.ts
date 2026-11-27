@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { gridPlane, ViewInfo } from "./editor-camera.ts";
 import { ray } from "./gizmo.ts";
 
@@ -12,7 +13,7 @@ const dot = (a: Vec3, b: Vec3) => a.reduce((s, v, i) => s + v * (b[i] as number)
 export function dropPoint(
   view: ViewInfo,
   pixel: readonly number[],
-  hit: Vec3 | undefined,
+  hit: Optional<Vec3>,
   plane: DropPlane,
   distance: number,
 ): number[] {

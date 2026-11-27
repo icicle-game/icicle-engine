@@ -1,18 +1,19 @@
+import type { Optional } from "@icicle-engine/core/protocol-client";
 import type { JSX } from "@solidjs/web";
 import "./button.css";
 
 interface Common {
   /** Still focusable, so a tooltip can say why; a click does nothing. */
-  disabled?: boolean | undefined;
+  disabled?: Optional<boolean>;
   /** `lg` only in the toolbar. */
-  size?: "lg" | undefined;
-  onClick?: (() => void) | undefined;
+  size?: Optional<"lg">;
+  onClick?: Optional<() => void>;
 }
 
 export function Button(
   props: Common & {
-    variant?: "default" | "primary" | "ghost" | "danger" | undefined;
-    title?: string | undefined;
+    variant?: Optional<"default" | "primary" | "ghost" | "danger">;
+    title?: Optional<string>;
     children: JSX.Element;
   },
 ): JSX.Element {
@@ -38,7 +39,7 @@ export function IconButton(
   props: Common & {
     label: string;
     /** For a toggle: whether it is on. */
-    pressed?: boolean | undefined;
+    pressed?: Optional<boolean>;
     children: JSX.Element;
   },
 ): JSX.Element {
