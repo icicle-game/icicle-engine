@@ -6,12 +6,12 @@ import "./start-screen.css";
 import { render } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { locale, m } from "../i18n/i18n.ts";
-import { editorTheme, type Theme } from "../theme/choice.ts";
 import { X } from "../theme/icons.ts";
 import { themeCss } from "../theme/tokens.ts";
 import { Banner } from "../ui/banner.tsx";
 import { Button } from "../ui/button.tsx";
-import { type UserFileStore, userFiles } from "../user-files.ts";
+import type { UserFiles } from "../user-files.ts";
+import { applyTheme, type UserSettings } from "../user-settings.ts";
 import { type ProjectTemplate, projectTemplates } from "./templates.ts";
 
 export { type ProjectTemplate, projectTemplates } from "./templates.ts";
@@ -85,15 +85,17 @@ export function showStartScreen(
     projects: StartProjects;
     shell?: Optional<StartShell>;
     error?: Optional<StartError>;
-    userFiles: UserFileStore;
-    /** Tells the Shell the theme, as the Editor does. */
-    setTheme?: Optional<(theme: Theme) => void>;
+    /** Loaded user settings, whose theme is shown on the start screen. */
+    settings: Pick<UserSettings, "theme">;
+    /** User files; any buffered boot error is reported to `console.warn`. */
+    userFiles?: Optional<UserFiles>;
   },
 ): void {
   const { projects, shell, error } = options;
   const doc = root.ownerDocument;
   doc.documentElement.lang = locale();
-  void editorTheme(doc, userFiles(options.userFiles, console.warn), options.setTheme).load();
+  applyTheme(doc, options.settings.theme());
+  options.userFiles?.reportTo(console.warn);
 
   const [recent, setRecent] = createSignal<readonly RecentProject[]>([]);
   const [defaultParent, setDefaultParent] = createSignal("");

@@ -42,12 +42,11 @@ import { profiler } from "./profiler.ts";
 import { renderHidingOf } from "./render-hiding.ts";
 import { sceneFile } from "./scene-file.ts";
 import { state } from "./state.ts";
-import type { Theme } from "./theme/choice.ts";
 import type { QuickPickItem, QuickPickSpec } from "./ui/quick-pick.tsx";
 import { undoStack } from "./undo-stack.ts";
 import { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
+import { createUserSettings, snapPresets } from "./user-settings.ts";
 import type { ViewMode } from "./viewport.ts";
-import { snapPresets, viewportSettings } from "./viewport-settings.ts";
 
 /** Stands in for the Plugin that owns Materials and the Components that take them. */
 const Materials = definePlugin({
@@ -119,7 +118,6 @@ async function setUp(more: Partial<CommandContext> = {}) {
     control: vi.fn(),
     addWindow: vi.fn(),
   };
-  const theme = state<Theme>("dark");
   /** layouts.toml's text, none while there is no file. */
   const layouts: { text?: Optional<string> } = {};
   const layoutsFile: UserFileStore = {
@@ -156,7 +154,7 @@ async function setUp(more: Partial<CommandContext> = {}) {
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state<KeyOverrides>({}),
-    theme: { get: theme.get, choose: vi.fn(async (t: Theme) => theme.set(t)), load: vi.fn() },
+    settings: createUserSettings(userFiles({ load: async () => undefined, save: vi.fn() }, report)),
     clipboard: componentClipboard(system, warn),
     focusedComponent: () => focusedComponent(document),
     focusedMaterial: () => undefined,
@@ -165,9 +163,6 @@ async function setUp(more: Partial<CommandContext> = {}) {
       return profiler(apps.session);
     }),
     saveFile: vi.fn(),
-    viewportSettings: viewportSettings(
-      userFiles({ load: async () => undefined, save: vi.fn() }, report),
-    ),
     report,
     ...more,
   };
@@ -624,47 +619,71 @@ test("Pop Out pops the active group out or returns it, and says why a group with
 });
 
 test("the theme commands choose the theme, one checked at a time, from the View menu", async () => {
-  const { commands, ctx } = await setUp();
+  const { files, settings } = settingsFiles();
+  const { commands } = await setUp({ settings });
   const ids = ["theme.system", "theme.dark", "theme.light"] as const;
   const checked = () => ids.filter((id) => commands.get(id).checked?.());
   expect(ids.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
   expect(ids.map((id) => commands.get(id).keys)).toEqual([undefined, undefined, undefined]);
   expect(menus.find((m) => m.id === "view")?.items.slice(-8, -4)).toEqual(["-", ...ids]);
   expect(checked()).toEqual(["theme.dark"]);
-  commands.execute("theme.light");
-  expect(ctx.theme.choose).toHaveBeenLastCalledWith("light");
+  await commands.get("theme.light").run();
   expect(checked()).toEqual(["theme.light"]);
-  commands.execute("theme.system");
+  expect(parse(files["settings.toml"] ?? "")).toEqual({ theme: "light" });
+  await commands.get("theme.system").run();
   expect(checked()).toEqual(["theme.system"]);
+  expect(parse(files["settings.toml"] ?? "")).toEqual({ theme: "system" });
 });
 
 const languageIds = ["language.system", "language.enUS", "language.zhCN"] as const;
 
-/** The language commands over a stand-in for where the preference is kept. */
-async function withLanguage(preference: LanguagePreference, system: readonly string[]) {
-  const save = vi.fn(async (_: LanguagePreference) => {});
-  return { save, ...(await setUp({ language: { preference, system, save } })) };
+/** The language commands over user settings backed by an in-memory settings.toml. */
+async function withLanguage(
+  preference: LanguagePreference,
+  system: readonly string[],
+  save?: UserFileStore["save"],
+) {
+  const settingsText: Partial<Record<UserFileName, string>> = {
+    "settings.toml": `locale = "${preference}"\n`,
+  };
+  const report = vi.fn();
+  const store: UserFileStore = {
+    load: async (name) => settingsText[name],
+    save:
+      save ??
+      (async (name, text) => {
+        settingsText[name] = text;
+      }),
+  };
+  const settings = createUserSettings(userFiles(store, report), { systemLocales: system });
+  await settings.load();
+  return { ...(await setUp({ settings, report })), settingsText, report };
 }
 
-test("the language commands are radio items at the end of the View menu, checked by the preference, shown only where it is kept", async () => {
-  const { commands } = await withLanguage("zh-CN", []);
-  const checked = () => languageIds.filter((id) => commands.get(id).checked?.());
-  expect(languageIds.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
-  expect(languageIds.map((id) => commands.get(id).visible?.() ?? true)).toEqual([true, true, true]);
-  expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...languageIds]);
-  expect(checked()).toEqual(["language.zhCN"]);
-  expect(commands.get("language.zhCN").title(enUS)).toBe("Language: 简体中文");
-
-  const none = await setUp();
-  expect(languageIds.map((id) => none.commands.get(id).visible?.())).toEqual([false, false, false]);
+test("the language commands are radio items at the end of the View menu, checked by the preference", async () => {
+  try {
+    const { commands } = await withLanguage("zh-CN", []);
+    const checked = () => languageIds.filter((id) => commands.get(id).checked?.());
+    expect(languageIds.map((id) => commands.get(id).radio)).toEqual([true, true, true]);
+    expect(languageIds.map((id) => commands.get(id).visible?.() ?? true)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect(menus.find((m) => m.id === "view")?.items.slice(-4)).toEqual(["-", ...languageIds]);
+    expect(checked()).toEqual(["language.zhCN"]);
+    expect(commands.get("language.zhCN").title(enUS)).toBe("Language: 简体中文");
+  } finally {
+    await setLocale("en-US");
+  }
 });
 
 test("a language command switches the UI's locale, checks itself and keeps the preference", async () => {
   try {
-    const { commands, save } = await withLanguage("system", ["en-US"]);
+    const { commands, settingsText } = await withLanguage("system", ["en-US"]);
     await commands.get("language.zhCN").run();
     expect(locale()).toBe("zh-CN");
-    expect(save).toHaveBeenLastCalledWith("zh-CN");
+    expect(parse(settingsText["settings.toml"] ?? "")).toEqual({ locale: "zh-CN" });
     expect(commands.get("language.zhCN").checked?.()).toBe(true);
     expect(commands.get("language.system").checked?.()).toBe(false);
   } finally {
@@ -675,10 +694,10 @@ test("a language command switches the UI's locale, checks itself and keeps the p
 test("Language: System Default shows the system's first language shipped, en-US where Traditional Chinese is first", async () => {
   try {
     await setLocale("zh-CN");
-    const { commands, save } = await withLanguage("zh-CN", ["zh-TW", "en-US"]);
+    const { commands, settingsText } = await withLanguage("zh-CN", ["zh-TW", "en-US"]);
     await commands.get("language.system").run();
     expect(locale()).toBe("en-US");
-    expect(save).toHaveBeenLastCalledWith("system");
+    expect(parse(settingsText["settings.toml"] ?? "")).toEqual({ locale: "system" });
   } finally {
     await setLocale("en-US");
   }
@@ -686,10 +705,14 @@ test("Language: System Default shows the system's first language shipped, en-US 
 
 test("a preference that can't be kept is reported, and the UI stays in the language picked", async () => {
   try {
-    const { commands, save, report } = await withLanguage("en-US", []);
-    save.mockRejectedValueOnce(new Error("disk full"));
+    const save = vi.fn(async () => {
+      throw new Error("disk full");
+    });
+    const { commands, report } = await withLanguage("en-US", [], save);
     commands.execute("language.zhCN");
-    await vi.waitFor(() => expect(report).toHaveBeenCalledWith(new Error("disk full")));
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenCalledWith(new Error("保存 settings.toml 失败：disk full")),
+    );
     expect(locale()).toBe("zh-CN");
     expect(commands.get("language.zhCN").checked?.()).toBe(true);
   } finally {
@@ -745,7 +768,7 @@ test("Q, W, E and R pick one Gizmo mode of four with focus in the viewport, in E
   }
 });
 
-/** User files in memory, beside the viewport's settings over them, not yet read. */
+/** User files in memory, beside the user settings over them, not yet read. */
 function settingsFiles(files: Partial<Record<UserFileName, string>> = {}) {
   const store: UserFileStore = {
     load: async (name) => files[name],
@@ -753,12 +776,12 @@ function settingsFiles(files: Partial<Record<UserFileName, string>> = {}) {
       files[name] = text;
     },
   };
-  return { files, settings: viewportSettings(userFiles(store, vi.fn())) };
+  return { files, settings: createUserSettings(userFiles(store, vi.fn())) };
 }
 
 test("Snap and Ground Grid start off and on, and each toggle is kept in settings.toml's [viewport]", async () => {
   const { files, settings } = settingsFiles();
-  const { commands } = await setUp({ viewportSettings: settings });
+  const { commands } = await setUp({ settings });
   await settings.load();
   const [snap, grid] = [commands.get("view.snap"), commands.get("view.grid")];
   expect([snap.title(enUS), grid.title(enUS)]).toEqual(["Snap", "Ground Grid"]);
@@ -784,14 +807,14 @@ test("a snap step picked from its menu is the one checked and is kept in setting
       'later = "kept"',
     ].join("\n"),
   });
-  const { commands } = await setUp({ viewportSettings: settings });
+  const { commands } = await setUp({ settings });
   await settings.load();
   const checked = (kind: keyof typeof snapPresets) =>
     snapPresets[kind].filter((v) =>
       commands.get(`view.snapStep.${kind}.${v}` as CommandId).checked?.(),
     );
   // A step that is no step at all is the default's.
-  expect(settings.steps()).toEqual({ translate: 0.5, rotate: 7, scale: 0.1 });
+  expect(settings.viewport.steps()).toEqual({ translate: 0.5, rotate: 7, scale: 0.1 });
   expect([checked("translate"), checked("rotate"), checked("scale")]).toEqual([[0.5], [], [0.1]]);
   const thirty = commands.get("view.snapStep.rotate.30");
   expect(thirty.radio).toBe(true);
@@ -801,7 +824,7 @@ test("a snap step picked from its menu is the one checked and is kept in setting
 
   await thirty.run();
   expect(checked("rotate")).toEqual([30]);
-  expect(settings.steps().rotate).toBe(30);
+  expect(settings.viewport.steps().rotate).toBe(30);
   expect(parse(files["settings.toml"] ?? "")).toEqual({
     theme: "light",
     viewport: { snap: { enabled: true, translate: 0.5, rotate: 30, scale: -1, later: "kept" } },

@@ -14,6 +14,7 @@ import { m } from "./i18n/i18n.ts";
 import { defaultViewportLayout, shownCells, type ViewportLayout } from "./layout.ts";
 import { activeSnap } from "./snap.ts";
 import { type State, state } from "./state.ts";
+import type { ViewportSettings } from "./user-settings.ts";
 import {
   controlViewport,
   fitWindow,
@@ -22,7 +23,6 @@ import {
   type ViewportControl,
   viewModeTitles,
 } from "./viewport.ts";
-import type { ViewportSettings } from "./viewport-settings.ts";
 import { pollStats, type ViewportStats } from "./viewport-stats.ts";
 
 /** The Edit App's Window that cell `i` shows. */
