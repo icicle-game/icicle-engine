@@ -1,8 +1,8 @@
 // Run Script files are read where the Host reads files; the MCP server reaches core only through the protocol.
 export { readRunScript } from "@icicle-engine/core";
+export { endpointUrl } from "@icicle-engine/node-io";
 export { type BakeResult, bake } from "./bake.ts";
-export { endpointUrl } from "./endpoint.ts";
-export { fileAssetSource, writeWhole } from "./file-asset-source.ts";
+export { fileAssetSource } from "./file-asset-source.ts";
 export {
   type Comparison,
   compareImages,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotFoundError } from "@icicle-engine/core";
@@ -49,12 +49,13 @@ test("writes of one file at once leave one of them whole, never a mix, and no ot
   expect(await source.list?.()).toEqual(["a.bin"]);
 });
 
-test("lists every file under its root by forward-slash path", async () => {
+test("lists every file under its root sorted by forward-slash path", async () => {
   const root = await tempRoot();
   const source = fileAssetSource("game.files", root);
+  await source.write?.("z.txt", new Uint8Array());
   await source.write?.("a.txt", new Uint8Array());
   await source.write?.("dir/sub/b.png", new Uint8Array());
-  expect((await source.list?.())?.sort()).toEqual(["a.txt", "dir/sub/b.png"]);
+  expect(await source.list?.()).toEqual(["a.txt", "dir/sub/b.png", "z.txt"]);
 });
 
 test("moves a file into new directories, removes the directories it leaves empty, and never replaces a file", async () => {
@@ -100,6 +101,22 @@ test.each(["../outside.txt", "dir/../../outside.txt", "/etc/passwd"])(
     await expect(source.remove?.(path)).rejects.toThrow("outside");
   },
 );
+
+test("refuses a symlink inside its root that leads outside", async () => {
+  const base = await tempRoot();
+  const root = join(base, "root");
+  const outside = join(base, "outside");
+  await mkdir(root);
+  await mkdir(outside);
+  await writeFile(join(outside, "secret.txt"), "keep");
+  await symlink(outside, join(root, "link"));
+
+  const source = fileAssetSource("game.files", root);
+  await expect(source.read("link/secret.txt")).rejects.toThrow("outside the Asset Source root");
+  await expect(source.write?.("link/new.txt", new Uint8Array([1]))).rejects.toThrow("outside");
+  await expect(source.remove?.("link/secret.txt")).rejects.toThrow("outside");
+  expect(await readFile(join(outside, "secret.txt"), "utf8")).toBe("keep");
+});
 
 test("the Node Host's files are those under its root, which they cannot leave", async () => {
   const root = await tempRoot();

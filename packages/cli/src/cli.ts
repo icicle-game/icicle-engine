@@ -1,6 +1,5 @@
 import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
-import { cp, readdir } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -19,7 +18,6 @@ import {
   type AppInputs,
   bake,
   diffRuns,
-  endpointUrl,
   exitCodeOf,
   loadGame,
   type Migration,
@@ -31,8 +29,8 @@ import {
   serve,
   type Tolerance,
   toRunError,
-  writeWhole,
 } from "@icicle-engine/host-node";
+import { copyProjectTemplate, endpointUrl, writeWhole } from "@icicle-engine/node-io";
 
 export interface Io {
   readonly stdout: { write(text: string): unknown };
@@ -237,7 +235,6 @@ async function run(args: string[], io: Io): Promise<number> {
   log?.close();
   const json = `${JSON.stringify(result)}\n`;
   if (values.report !== undefined) {
-    mkdirSync(dirname(values.report), { recursive: true });
     await writeWhole(values.report, new TextEncoder().encode(json));
   }
   io.stdout.write(json);
@@ -438,9 +435,6 @@ async function schema(args: string[], io: Io): Promise<number> {
 }
 
 const templates = fileURLToPath(new URL("../../../templates/", import.meta.url));
-/** A template's own file: not what the Editor or a release build left in the template. */
-const templateFile = (path: string) =>
-  !path.split(sep).some((part) => part === ".icicle" || part === "dist" || part === "node_modules");
 
 /**
  * Creates a Project at `<dir>` by copying a Project Template there, `3d` unless `--template` names
@@ -461,27 +455,15 @@ export async function newProject(
     throw usage("Name the new Project's directory, as in `icicle new my-game`.");
   if (extra.length > 0) throw usage(`Unexpected arguments after the Project: ${extra.join(" ")}.`);
   const { template } = values;
-  const ids = (await readdir(from, { withFileTypes: true }))
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name)
-    .sort();
-  if (!ids.includes(template)) {
-    const near = closest(template, ids);
+  const copied = await copyProjectTemplate(from, template, given);
+  if (!copied.ok) {
+    if (copied.reason === "not-empty") throw usage(`"${given}" is not empty.`);
+    const near = closest(template, [...copied.available]);
     throw usage(
-      `Unknown template "${template}"; use ${(near.length > 0 ? near : ids).join(" or ")}.`,
+      `Unknown template "${template}"; use ${(near.length > 0 ? near : copied.available).join(" or ")}.`,
     );
   }
-  const dir = resolve(given);
-  const there = await readdir(dir).catch(() => []);
-  if (there.length > 0) throw usage(`"${given}" is not empty.`);
-  // Never overwrites: the directory was empty a moment ago.
-  const templateDir = join(from, template);
-  await cp(templateDir, dir, {
-    recursive: true,
-    force: false,
-    filter: (src) => templateFile(relative(templateDir, src)),
-  });
   const next = "Open it in the Editor, which also writes .icicle/tsconfig.json for IDE typing.";
-  io.stdout.write(`${JSON.stringify({ ok: true, dir, template, next })}\n`);
+  io.stdout.write(`${JSON.stringify({ ok: true, dir: copied.dir, template, next })}\n`);
   return 0;
 }

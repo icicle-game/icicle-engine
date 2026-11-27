@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@icicle-engine/core": "workspace:^",
+    "@icicle-engine/node-io": "workspace:^",
     "webgpu": "catalog:"
   },
   "devDependencies": {
