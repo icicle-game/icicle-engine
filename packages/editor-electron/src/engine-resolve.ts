@@ -54,9 +54,13 @@ export function engineTsconfig(
       paths[`@icicle-engine/${name}${subpath.slice(1)}`] = [path(new URL(target, dir))];
     }
   }
+  const { compilerOptions: base = {} } = JSON.parse(read(new URL("tsconfig.base.json", root))) as {
+    compilerOptions?: Record<string, unknown>;
+  };
+  // Inlined rather than `extends`: an absolute drive-letter `extends` fails Vite's OXC resolver on Windows.
   const tsconfig = {
-    extends: path(new URL("tsconfig.base.json", root)),
     compilerOptions: {
+      ...base,
       // The engine's options are for its own build, which writes files; a Project only checks its
       // Game, and `tsc -p` there must leave nothing next to the engine's sources.
       composite: false,
