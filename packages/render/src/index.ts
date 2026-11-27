@@ -14,6 +14,7 @@ export {
   MeshAssetKind,
   RenderAssetsPlugin,
   TextureAssetKind,
+  VfxAssetKind,
 } from "./extract/asset-kinds.ts";
 export {
   type AssetPlacement,
@@ -54,6 +55,27 @@ export {
   MeshRendererPlugin,
   type ResolvedMesh,
 } from "./extract/mesh-renderer.ts";
+export {
+  ParticlePlugin,
+  ParticleRuntime,
+  type VfxPreviewState,
+} from "./extract/particles.ts";
+export {
+  countIntervalSpawns,
+  createParticleStepBuffer,
+  cumulativeEmitterSpawns,
+  type IntervalSpawnResult,
+  ParticleEcsPlugin,
+  ParticleForceField,
+  type ParticleForceKind,
+  type ParticleForceShape,
+  type ParticleLoopMode,
+  type ParticleStepBuffer,
+  type ParticleStepCommand,
+  ParticleStepState,
+  ParticleSystem,
+  type PendingParticleBurst,
+} from "./extract/particles-ecs.ts";
 export { Path2d, Path2dPlugin } from "./extract/path-2d-plugin.ts";
 export {
   type DefinedRenderFeature,
@@ -216,6 +238,74 @@ export {
   type ShadingModelOptions,
 } from "./materials/shading-model.ts";
 export {
+  createParticleRenderer,
+  type ParticleDrawEntry,
+  type ParticleMeshBinding,
+  type ParticleRenderer,
+  type ParticleRendererOptions,
+} from "./particles/render.ts";
+export {
+  createParticleSimulator,
+  EMITTER_CONFIG_BYTES,
+  EMITTER_COUNTER_BYTES,
+  EMITTER_INDIRECT_BYTES,
+  EVENTS_PER_EMITTER,
+  FORCE_FIELD_BYTES,
+  MAX_FORCE_FIELDS,
+  PARTICLE_BYTES,
+  type ParticleCounterSnapshot,
+  type ParticleEmitterFrameParams,
+  type ParticleEmitterHandle,
+  type ParticleForceFieldInput,
+  type ParticleSimulator,
+  type ParticleSimulatorOptions,
+  type ParticleSubEmitterLink,
+  particleCommonWesl,
+  particleSimLibrary,
+  RENDER_MODE_INDEX,
+  type ReadbackParticle,
+  SUB_EMITTER_EVENT_BYTES,
+} from "./particles/sim.ts";
+export {
+  type BakedColorCurve,
+  type BakedSizeCurve,
+  bakeColorCurve,
+  bakeSizeCurve,
+  MAX_VFX_CAPACITY,
+  MAX_VFX_CURVE_STOPS,
+  MAX_VFX_EMITTERS,
+  readVfxEffect,
+  VFX_FORMAT_V1,
+  type VfxBlendMode,
+  type VfxBurst,
+  type VfxCollisionConfig,
+  type VfxCollisionMode,
+  type VfxColorKey,
+  type VfxEffect,
+  type VfxEmitter,
+  VfxError,
+  type VfxInitConfig,
+  type VfxIssue,
+  type VfxLocalForceConfig,
+  type VfxLocalForceKind,
+  type VfxRenderConfig,
+  type VfxRenderMode,
+  type VfxRibbonConfig,
+  type VfxRibbonUvMode,
+  type VfxShapeConfig,
+  type VfxShapeKind,
+  type VfxSimulationSpace,
+  type VfxSizeKey,
+  type VfxSortMode,
+  type VfxSpawnConfig,
+  type VfxSubEmitter,
+  type VfxSubEmitterTrigger,
+  type VfxTurbulenceConfig,
+  type VfxUpdateConfig,
+  vfxJsonSchema,
+  writeVfxEffect,
+} from "./particles/vfx-asset.ts";
+export {
   type BakedMesh,
   type BakedMeshSdf,
   type BakedMorphDeltas,
@@ -240,7 +330,12 @@ export {
   meshSdfLibrary,
 } from "./pools/mesh-sdf-pool.ts";
 export { decodeOctahedral, encodeOctahedral } from "./pools/octahedral.ts";
-export type { GiStats } from "./protocol.ts";
+export type {
+  GiStats,
+  ParticleEmitterStats,
+  ParticleSystemStats,
+  ParticlesStats,
+} from "./protocol.ts";
 export type {
   LinkedShader,
   ShaderLibrary,
