@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createApp } from "./app.ts";
 import {
   AssetEvent,
@@ -639,4 +639,95 @@ test("the Assets keep the newest 1000 to 2000 changes; a cursor before them read
   expect(events.length).toBe(1000);
   expect(events[0]?.ref).toBe("game.text:1000.txt");
   expect(assets.changes(1999).events.map((e) => e.ref)).toEqual(["game.text:1999.txt"]);
+});
+
+test("AssetStore entries and refOf map Handles to canonical references across allocation and moves", async () => {
+  const { app } = await appWith(
+    memoryAssetSource("game.files", { "a.txt": "alpha", "b.txt": "beta" }),
+  );
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  expect(store.entries()).toEqual([]);
+  expect(store.refOf(0)).toBeUndefined();
+  expect(store.refOf(1)).toBeUndefined();
+
+  const a = store.load("game.text:./a.txt");
+  const b = store.load("game.text:b.txt");
+  expect(store.entries()).toEqual([
+    { handle: a, ref: "game.text:a.txt" },
+    { handle: b, ref: "game.text:b.txt" },
+  ]);
+  expect(store.refOf(a)).toBe("game.text:a.txt");
+  expect(store.refOf(b)).toBe("game.text:b.txt");
+  expect(store.refOf(b + 1)).toBeUndefined();
+
+  await store.move("a.txt", "renamed.txt");
+  expect(store.entries()).toEqual([
+    { handle: a, ref: "game.text:renamed.txt" },
+    { handle: b, ref: "game.text:b.txt" },
+  ]);
+  expect(store.refOf(a)).toBe("game.text:renamed.txt");
+});
+
+test("AssetStore previewJson decodes authored JSON with one AssetContext and loads each dependency once", async () => {
+  const inlineNote: AssetKind<{ text: string }> = {
+    id: "game.note",
+    decode: (bytes) => JSON.parse(new TextDecoder().decode(bytes)) as { text: string },
+    inline: (data) => ({ text: data.text }),
+  };
+  const material: AssetKind<{ tex: number; note?: number; rough: number }> = {
+    id: "game.surface",
+    extensions: [".imaterial"],
+    author: (json) => new TextEncoder().encode(JSON.stringify(json)),
+    decode: (bytes, ctx) => {
+      const doc = JSON.parse(new TextDecoder().decode(bytes)) as {
+        rough: unknown;
+        tex?: string;
+        note?: { text: string };
+      };
+      if (typeof doc.rough !== "number") throw new Error("rough must be a number");
+      const tex = doc.tex ? ctx.load(doc.tex) : 0;
+      const note = doc.note && ctx.loadInline ? ctx.loadInline("game.note", doc.note) : undefined;
+      return { rough: doc.rough, tex, ...(note !== undefined && { note }) };
+    },
+  };
+  const { app } = await appWith(
+    memoryAssetSource("game.files", { "m.imaterial": '{"rough":0.5}', "a.txt": "hi" }),
+    inlineNote,
+    material,
+  );
+  const store = app.world.resource(AssetsResource) as AssetStore;
+  const m = store.load("game.surface:m.imaterial");
+  await store.settled();
+  app.step(0);
+
+  const loadSpy = vi.spyOn(store, "load");
+  const loadInlineSpy = vi.spyOn(store, "loadInline");
+  const handle = await store.previewJson("game.surface:./m.imaterial", {
+    rough: 0.9,
+    tex: "game.text:a.txt",
+    note: { text: "inline" },
+  });
+  expect(handle).toBe(m);
+  expect(loadSpy).toHaveBeenCalledTimes(1);
+  expect(loadSpy).toHaveBeenCalledWith("game.text:a.txt");
+  expect(loadInlineSpy).toHaveBeenCalledTimes(1);
+
+  await store.settled();
+  app.step(0);
+  const dep = store.lookup("game.text:a.txt");
+  const inlineRef = store.entries().find((e) => e.ref.startsWith("game.note:#inline/"));
+  expect(dep).toBeDefined();
+  expect(inlineRef).toBeDefined();
+  expect(store.info(m)).toMatchObject({ state: "ready", generation: 2, previewed: true });
+  expect(store.dependsOn(m)).toEqual([dep, inlineRef?.handle]);
+
+  // Invalid ref or failing decode leaves existing and unrequested entries untouched.
+  const countBefore = store.entries().length;
+  await expect(store.previewJson("game.surface:m.imaterial#part", {})).rejects.toThrow(RangeError);
+  await expect(store.previewJson("game.text:a.txt", {})).rejects.toThrow(RangeError);
+  await expect(store.previewJson("game.surface:new.imaterial", { rough: "bad" })).rejects.toThrow(
+    "rough must be a number",
+  );
+  expect(store.entries().length).toBe(countBefore);
+  expect(store.info(m).generation).toBe(2);
 });

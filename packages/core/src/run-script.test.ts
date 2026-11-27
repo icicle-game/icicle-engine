@@ -1,10 +1,21 @@
 import { expect, test } from "vitest";
 import { type AppMode, createApp } from "./app.ts";
-import type { JsonObject, JsonValue } from "./component.ts";
+import { defineComponent, type JsonObject, type JsonValue, u32 } from "./component.ts";
 import { defineMethod, InspectionMethodKind, InspectionPlugin } from "./inspection.ts";
+import { StepNumber } from "./perf.ts";
 import { definePlugin } from "./plugin.ts";
-import { type RunScript, readRunScript, runScript, runScriptText } from "./run-script.ts";
+import { query, write } from "./query.ts";
+import {
+  createScriptRunner,
+  type RunScript,
+  readRunScript,
+  runScript,
+  runScriptText,
+} from "./run-script.ts";
+import { worldHash } from "./scene.ts";
+import { Update } from "./schedule.ts";
 import { schema } from "./schema.ts";
+import { defineSystem, res } from "./system.ts";
 import { Time } from "./time.ts";
 
 async function started(mode: AppMode = "play") {
@@ -30,19 +41,12 @@ async function started(mode: AppMode = "play") {
 
 test("in Edit Mode, where time stands still, a step's frame counts the Steps run", async () => {
   const app = await started("edit");
-  let steps = 0;
-  const counting = Object.assign(Object.create(app), {
-    step(dt: number) {
-      app.step(dt);
-      steps++;
-    },
-  });
-  const report = await runScript(counting, {
+  const report = await runScript(app, {
     format: "icicle.run@1",
     steps: [{ frame: 2, call: "game.frame" }],
   });
   expect(report).toMatchObject({ ok: true, steps: [{ result: { frame: 0 } }] });
-  expect(steps).toBe(2);
+  expect(app.world.resource(StepNumber)?.value).toBe(1);
 });
 
 test("a Run Script calls each method after its frame's Steps, frames in order and same frame in file order", async () => {
@@ -281,4 +285,221 @@ test("a null read from a Run Script file reaches the method as null, and an expe
     ok: false,
     diff: [{ path: "target", expected: null, actual: 0 }],
   });
+});
+
+test("createScriptRunner steps one frame at a time and reports executed steps in file order", async () => {
+  const app = await started();
+  const runner = createScriptRunner(app, {
+    format: "icicle.run@1",
+    steps: [
+      { frame: 2, call: "game.frame", expect: { frame: 2 } },
+      { frame: 0, call: "game.frame", expect: { frame: 0 } },
+      { frame: 1, call: "game.frame", expect: { frame: 1 } },
+    ],
+  });
+  expect(runner.frame).toBe(0);
+  expect(runner.report()).toEqual({ ok: true, steps: [] });
+
+  expect(await runner.stepFrame()).toBe(1);
+  expect(runner.frame).toBe(1);
+  expect(runner.report()).toEqual({
+    ok: true,
+    steps: [
+      {
+        index: 1,
+        frame: 0,
+        call: "game.frame",
+        result: { frame: 0, call: 0 },
+        expect: { ok: true },
+      },
+      {
+        index: 2,
+        frame: 1,
+        call: "game.frame",
+        result: { frame: 1, call: 1 },
+        expect: { ok: true },
+      },
+    ],
+  });
+
+  expect(await runner.stepFrame()).toBe(2);
+  expect(runner.frame).toBe(2);
+  expect(runner.report()).toEqual({
+    ok: true,
+    steps: [
+      {
+        index: 0,
+        frame: 2,
+        call: "game.frame",
+        result: { frame: 2, call: 2 },
+        expect: { ok: true },
+      },
+      {
+        index: 1,
+        frame: 0,
+        call: "game.frame",
+        result: { frame: 0, call: 0 },
+        expect: { ok: true },
+      },
+      {
+        index: 2,
+        frame: 1,
+        call: "game.frame",
+        result: { frame: 1, call: 1 },
+        expect: { ok: true },
+      },
+    ],
+  });
+});
+
+test("runTo runs beforeStep after the current frame's calls and afterStep before the next frame's calls", async () => {
+  const events: string[] = [];
+  const Counter = defineComponent("game.Counter", { n: u32 });
+  const app = createApp({
+    plugins: [
+      InspectionPlugin,
+      definePlugin({
+        name: "game",
+        register: [
+          Counter,
+          defineSystem({
+            id: "game.tick",
+            on: Update,
+            params: { q: query([write(Counter)]) },
+            run({ q }) {
+              q.forEach((c) => {
+                c.n += 1;
+                events.push(`step:${c.n}`);
+              });
+            },
+          }),
+          defineMethod({
+            id: "game.add",
+            summary: "Adds delta to the counter.",
+            effect: "write",
+            params: schema.object({ delta: schema.number() }),
+            result: schema.object({ n: schema.number() }),
+            handle({ delta }, a) {
+              const e = a.world.roots()[0];
+              const current = e !== undefined ? (a.world.get(e, Counter)?.n ?? 0) : 0;
+              const next = current + delta;
+              if (e !== undefined) a.world.insert(e, Counter, { n: next });
+              events.push(`call:${next}`);
+              return { n: next };
+            },
+          }),
+        ],
+      }),
+    ],
+  });
+  await app.start();
+  const entity = app.world.spawn([Counter, { n: 0 }]);
+
+  const runner = createScriptRunner(app, {
+    format: "icicle.run@1",
+    steps: [
+      { frame: 0, call: "game.add", params: { delta: 10 } },
+      { frame: 1, call: "game.add", params: { delta: 100 } },
+      { frame: 2, call: "game.add", params: { delta: 1000 } },
+    ],
+  });
+  const hooks = {
+    beforeStep(frame: number) {
+      events.push(`before:${frame}:${app.world.get(entity, Counter)?.n}`);
+    },
+    afterStep(frame: number) {
+      events.push(`after:${frame}:${app.world.get(entity, Counter)?.n}`);
+    },
+  };
+
+  // runTo(0) flushes frame 0 calls without stepping or invoking step hooks.
+  const atZero = await runner.runTo(0, hooks);
+  expect(atZero).toMatchObject({ ok: true, steps: [{ index: 0, result: { n: 10 } }] });
+  expect(events).toEqual(["call:10"]);
+
+  const final = await runner.runTo(2, hooks);
+  expect(final.ok).toBe(true);
+  expect(final.steps.map((s) => s.result)).toEqual([{ n: 10 }, { n: 111 }, { n: 1112 }]);
+  expect(events).toEqual([
+    "call:10",
+    "before:0:10",
+    "step:11",
+    "after:1:11",
+    "call:111",
+    "before:1:111",
+    "step:112",
+    "after:2:112",
+    "call:1112",
+  ]);
+});
+
+test("two ScriptRunners drive two Apps in lockstep to pinpoint the first diverging frame", async () => {
+  const Counter = defineComponent("game.Counter", { n: u32 });
+  const build = async (divergeAt: number) => {
+    const app = createApp({
+      plugins: [
+        InspectionPlugin,
+        definePlugin({
+          name: "game",
+          register: [
+            Counter,
+            defineSystem({
+              id: "game.inc",
+              on: Update,
+              params: { q: query([write(Counter)]), time: res(Time) },
+              run({ q, time }) {
+                q.forEach((c) => {
+                  c.n += time.frame === divergeAt ? 2 : 1;
+                });
+              },
+            }),
+            defineMethod({
+              id: "game.bump",
+              summary: "Adds 10 to the counter.",
+              effect: "write",
+              params: schema.object({}),
+              result: schema.object({}),
+              handle(_, a) {
+                const e = a.world.roots()[0];
+                if (e !== undefined) {
+                  a.world.insert(e, Counter, { n: (a.world.get(e, Counter)?.n ?? 0) + 10 });
+                }
+                return {};
+              },
+            }),
+          ],
+        }),
+      ],
+    });
+    await app.start();
+    app.world.spawn([Counter, { n: 0 }]);
+    return app;
+  };
+
+  const script: RunScript = {
+    format: "icicle.run@1",
+    steps: [
+      { frame: 0, call: "game.bump" },
+      { frame: 2, call: "game.bump" },
+    ],
+  };
+  const [appA, appB] = [await build(-1), await build(2)];
+  const [runnerA, runnerB] = [createScriptRunner(appA, script), createScriptRunner(appB, script)];
+
+  let divergedAt = -1;
+  await runnerA.runTo(0);
+  await runnerB.runTo(0);
+  if (worldHash(appA.world).hash !== worldHash(appB.world).hash) divergedAt = 0;
+  for (let frame = 1; divergedAt === -1 && frame <= 5; frame++) {
+    await runnerA.stepFrame();
+    await runnerB.stepFrame();
+    if (worldHash(appA.world).hash !== worldHash(appB.world).hash) divergedAt = frame;
+  }
+
+  // Step 3 runs while Time.frame === 2, so the Worlds diverge at frame 3.
+  expect(divergedAt).toBe(3);
+  expect(runnerA.frame).toBe(3);
+  expect(runnerB.frame).toBe(3);
+  expect(runnerA.report().steps).toHaveLength(2);
+  expect(runnerB.report().steps).toHaveLength(2);
 });

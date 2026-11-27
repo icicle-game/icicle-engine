@@ -794,7 +794,7 @@ test.each(["section", "whole-mesh", "section with an inline replacement"])(
       expect((await thumbnail(nested)).pixelHash).toBe((await thumbnail(toScene)).pixelHash);
       const fallback = await thumbnail(fromScene);
       const release = inline
-        ? store.refs().find((ref) => ref.startsWith("icicle.material:#inline/"))
+        ? store.entries().find((e) => e.ref.startsWith("icicle.material:#inline/"))?.ref
         : to;
       expect(release).toBeDefined();
       await client.call("asset.release", { ref: release as string });

@@ -21,7 +21,13 @@ import { expect, test, vi } from "vitest";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { Camera, camera3d } from "./camera.ts";
 import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
-import { defineRenderFeature, Renderer, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import {
+  defineRenderFeature,
+  Renderer,
+  RenderPathKind,
+  RenderPlugin,
+  renderingRenderer,
+} from "./render-plugin.ts";
 import { SpritePool } from "./sprites.ts";
 
 const shader = /* wgsl */ `
@@ -728,5 +734,35 @@ test("disabling rendering before the first Step lets Steps run with window and i
   expect(await client.call("render.screenshot", { view: `camera-${onImage}` })).toMatchObject({
     likelyBlank: false,
   });
+  await app.dispose();
+});
+
+test("Renderer exposes only its public read-only contract and renderingRenderer tracks enabled state", async () => {
+  const { app, client } = await start();
+  const renderer = app.world.resource(Renderer) as Renderer;
+  expect(Object.keys(renderer).sort()).toEqual([
+    "enabled",
+    "frames",
+    "onSession",
+    "pages",
+    "paths",
+    "rebuilding",
+    "session",
+    "textures",
+  ]);
+  expect(renderingRenderer(app)).toBe(renderer);
+
+  await client.call("render.set_enabled", { enabled: false });
+  expect(renderer.enabled).toBe(false);
+  expect(() => renderingRenderer(app)).toThrow(
+    expect.objectContaining({
+      kind: "icicle.bad_state",
+      message: "Rendering is disabled.",
+    }),
+  );
+
+  await client.call("render.set_enabled", { enabled: true });
+  expect(renderer.enabled).toBe(true);
+  expect(renderingRenderer(app)).toBe(renderer);
   await app.dispose();
 });

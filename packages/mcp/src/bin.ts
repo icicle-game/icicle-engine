@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { serveAppFlags, serveAppInputs } from "@icicle-engine/cli";
+import { parseAppInputs, serveAppFlags } from "@icicle-engine/host-node";
 import { type McpOptions, serveMcp } from "./mcp.ts";
 
 const usage = `Usage: icicle-mcp <projectDir | game.ts> [--read-only] [--timeout ms] [app flags]
@@ -33,7 +33,7 @@ function options(): McpOptions {
       if (Object.keys(flags).length > 0) throw new Error("App flags need the Project.");
       return { url, readOnly, ...timeout };
     }
-    const { game: _, ...app } = serveAppInputs(flags, project);
+    const { game: _, ...app } = parseAppInputs(flags, project);
     return { project, ...(url !== undefined && { url }), readOnly, ...timeout, app };
   } catch (e) {
     process.stderr.write(`${(e as Error).message}\n${usage}`);
