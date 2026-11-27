@@ -56,6 +56,11 @@ export {
   type ResolvedMesh,
 } from "./extract/mesh-renderer.ts";
 export {
+  ParticlePlugin,
+  ParticleRuntime,
+  type VfxPreviewState,
+} from "./extract/particles.ts";
+export {
   countIntervalSpawns,
   createParticleStepBuffer,
   cumulativeEmitterSpawns,
@@ -233,6 +238,13 @@ export {
   type ShadingModelOptions,
 } from "./materials/shading-model.ts";
 export {
+  createParticleRenderer,
+  type ParticleDrawEntry,
+  type ParticleMeshBinding,
+  type ParticleRenderer,
+  type ParticleRendererOptions,
+} from "./particles/render.ts";
+export {
   createParticleSimulator,
   EMITTER_CONFIG_BYTES,
   EMITTER_COUNTER_BYTES,
@@ -318,7 +330,12 @@ export {
   meshSdfLibrary,
 } from "./pools/mesh-sdf-pool.ts";
 export { decodeOctahedral, encodeOctahedral } from "./pools/octahedral.ts";
-export type { GiStats } from "./protocol.ts";
+export type {
+  GiStats,
+  ParticleEmitterStats,
+  ParticleSystemStats,
+  ParticlesStats,
+} from "./protocol.ts";
 export type {
   LinkedShader,
   ShaderLibrary,

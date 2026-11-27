@@ -276,9 +276,72 @@ export interface GiStats {
   };
 }
 
+/** Per-emitter metrics reported by `particles.stats`. */
+export interface ParticleEmitterStats {
+  readonly name: string;
+  readonly capacity: number;
+  readonly spawnedLastStep: number;
+  /** Exact GPU live count, included only when `readback: true`. */
+  readonly alive?: Optional<number>;
+  readonly renderMode:
+    | "billboard"
+    | "stretchedBillboard"
+    | "horizontalBillboard"
+    | "ribbon"
+    | "mesh";
+  readonly collisionMode: "none" | "plane" | "depthBuffer" | "globalSdf";
+}
+
+/** Per-Entity `ParticleSystem` metrics reported by `particles.stats`. */
+export interface ParticleSystemStats {
+  readonly entity: number;
+  readonly sceneId?: Optional<string>;
+  readonly effect: string;
+  readonly playing: boolean;
+  readonly time: number;
+  readonly emitters: readonly ParticleEmitterStats[];
+}
+
+/** Summary and per-system particle telemetry returned by `particles.stats`. */
+export interface ParticlesStats {
+  readonly systems: number;
+  readonly emitters: number;
+  readonly totalCapacity: number;
+  readonly spawnedLastStep: number;
+  readonly gpuBytes: number;
+  readonly forceFields: number;
+  readonly details: readonly ParticleSystemStats[];
+}
+
 declare module "@icicle-engine/core/protocol-client" {
   interface InspectionMethods {
     "gi.stats": { params: Record<never, never>; result: GiStats };
+    "particles.stats": {
+      params: { entity?: Optional<EntityRef>; readback?: Optional<boolean> };
+      result: ParticlesStats;
+    };
+    "particles.preview": {
+      params: {
+        entity?: Optional<EntityRef>;
+        time?: Optional<number>;
+        playing?: Optional<boolean>;
+        reset?: Optional<boolean>;
+      };
+      result: {
+        readonly active: boolean;
+        readonly entity: Nullable<number>;
+        readonly time: number;
+        readonly playing: boolean;
+      };
+    };
+    "particles.burst": {
+      params: {
+        entity: EntityRef;
+        emitter?: Optional<string | number>;
+        count: number;
+      };
+      result: { readonly queued: number };
+    };
     "render.screenshot": {
       params: {
         name?: Optional<string>;

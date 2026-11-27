@@ -179,6 +179,20 @@ function stateOf(renderer: Renderer): RendererState {
   return state;
 }
 
+/** Appends `featureId` to each registered Render Path named in `pathIds` when absent. */
+export function enableFeatureOnPaths(
+  renderer: Renderer,
+  pathIds: readonly string[],
+  featureId: string,
+): void {
+  const state = stateOf(renderer);
+  for (const id of pathIds) {
+    const existing = state.paths.get(id);
+    if (!existing || existing.features.includes(featureId)) continue;
+    state.paths.set(id, { ...existing, features: [...existing.features, featureId] });
+  }
+}
+
 /** One Window of the App: a canvas the Host presents, or a texture of its own. */
 interface RenderWindow {
   readonly id: string;
