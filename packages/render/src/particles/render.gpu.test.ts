@@ -1,6 +1,7 @@
+import type { Optional } from "@icicle-engine/core";
 import { createGpuSession, createRenderGraph, type RenderPath } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
-import { type CameraView, camera3d, projectionMatrix } from "../extract/camera.ts";
+import { type CameraView, projectionMatrix } from "../extract/camera.ts";
 import { compositeFeature } from "../features/composite.ts";
 import { createForwardPlus, forwardPlusPath } from "../forward-plus/forward-plus.ts";
 import { pbrShadingModel } from "../forward-plus/shading-models.ts";
@@ -9,7 +10,7 @@ import { GeometryPool, type MeshData } from "../pools/geometry-pool.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable } from "../textures/texture-table.ts";
-import { createParticleRenderer } from "./render.ts";
+import { createParticleRenderer, type ParticleMeshBinding } from "./render.ts";
 import { createParticleSimulator } from "./sim.ts";
 import { readVfxEffect, type VfxEmitter } from "./vfx-asset.ts";
 
@@ -41,7 +42,6 @@ function makeQuadMesh(half = 0.5): MeshData {
 }
 
 function makeCamera(target: GPUTexture, path: RenderPath, z = 4): CameraView {
-  void camera3d;
   return {
     id: "main",
     camera: 1,
@@ -102,17 +102,17 @@ async function readCenterRgba(
 }
 
 async function renderSingleParticleMode(options: {
-  tier?: "T0" | "T1";
+  tier?: Optional<"T0" | "T1">;
   emitter: VfxEmitter;
-  wallZ?: number;
-  steps?: number;
-  meshData?: MeshData;
-  lighting?: {
+  wallZ?: Optional<number>;
+  steps?: Optional<number>;
+  meshData?: Optional<MeshData>;
+  lighting?: Optional<{
     sunDirection: [number, number, number];
     sunColor: [number, number, number];
     sky: [number, number, number];
     ground: [number, number, number];
-  };
+  }>;
 }) {
   const session = await createGpuSession(navigator.gpu, {
     ...(options.tier ? { tier: options.tier } : {}),
@@ -183,9 +183,7 @@ async function renderSingleParticleMode(options: {
     });
   }
 
-  let meshBinding:
-    | { vertexBase: number; staticVertexBase: number; firstCluster: number; clusterCount: number }
-    | undefined;
+  let meshBinding: Optional<ParticleMeshBinding>;
   if (options.meshData) {
     const gm = geometry.add(options.meshData);
     const sec = gm.sections[0];

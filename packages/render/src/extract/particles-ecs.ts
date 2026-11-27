@@ -115,7 +115,7 @@ export interface PendingParticleBurst {
   readonly count: number;
 }
 
-/** Reusable per-step deterministic command buffer shared between `Update` and `Extract`. */
+/** Reusable per-step deterministic step buffer shared between `Update` and `Extract`. */
 export interface ParticleStepBuffer {
   count: number;
   readonly commands: ParticleStepCommand[];

@@ -185,6 +185,9 @@ function buildSubEmitterLinks(
   return bySource;
 }
 
+/** Upper bound of vertices per GeometryPool Cluster (128 triangles * 3 vertices). */
+const MAX_CLUSTER_VERTICES = 384;
+
 function resolveMeshBinding(
   world: World,
   residency: Optional<AssetResidency>,
@@ -198,13 +201,13 @@ function resolveMeshBinding(
   if (!resident || resident.mesh.sections.length === 0) return undefined;
   const firstSec = resident.mesh.sections[0];
   if (!firstSec) return undefined;
-  let totalClusters = 0;
-  for (const s of resident.mesh.sections) totalClusters += s.clusterCount;
+  // Draw only the finest-LOD leaf clusters of the section (not coarser DAG parents).
+  const leafCount = firstSec.leafClusterCount ?? firstSec.clusterCount;
   return {
     vertexBase: resident.mesh.vertexBase,
     staticVertexBase: resident.mesh.staticVertexBase,
     firstCluster: firstSec.firstCluster,
-    clusterCount: Math.max(1, totalClusters),
+    clusterCount: Math.max(1, leafCount),
   };
 }
 
@@ -258,13 +261,14 @@ const extractParticles = defineSystem({
       }
     }
 
-    // Index deterministic Update step commands by entity.
+    // Consume deterministic Update step commands so Redraws (which skip Update) never replay them.
     const cmdByEntity = new Map<Entity, ParticleStepCommand>();
     if (stepState) {
       for (let i = 0; i < stepState.count; i++) {
         const cmd = stepState.commands[i];
         if (cmd) cmdByEntity.set(cmd.entity, cmd);
       }
+      stepState.reset();
     }
 
     // Collect queued runtime bursts by entity.
@@ -419,7 +423,7 @@ const extractParticles = defineSystem({
           dt,
           elapsed: isPreviewTarget ? nextTime : time.elapsed,
           textureHandle: texHandle,
-          drawVertexCount: em.render.mode === "mesh" ? 384 : 6,
+          drawVertexCount: em.render.mode === "mesh" ? MAX_CLUSTER_VERTICES : 6,
           clusterCount: em.render.mode === "mesh" ? (meshBinding?.clusterCount ?? 0) : 1,
           children: subLinks[i],
           reset: forceReset,

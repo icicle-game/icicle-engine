@@ -112,8 +112,10 @@ test("ParticlePlugin renders on forwardPlus, visibilityBuffer, and 2D paths, exp
   app.step(1 / 60);
 
   const shotFp = await client.call("render.screenshot", { name: "fp" });
+  const shotFpAgain = await client.call("render.screenshot", { name: "fp2" });
   expect(shotFp.meanColor[0] as number).toBeGreaterThan((shotFp.meanColor[1] as number) + 10);
   expect(shotFp.likelyBlank).toBe(false);
+  expect(shotFpAgain.pixelHash).toBe(shotFp.pixelHash);
 
   // particles.stats: zero readback by default, exact GPU live count with readback: true.
   const statsNoRead = await client.call("particles.stats", {});

@@ -57,7 +57,6 @@ const FLAG_KILL_ON_HIT = 1 << 2;
 const FLAG_INHERIT_COLOR = 1 << 3;
 const FLAG_IS_RIBBON = 1 << 4;
 const FLAG_HAS_COLOR_B = 1 << 5;
-const FLAG_IS_SUB_EMITTER = 1 << 6;
 
 const SHAPE_INDEX: Record<VfxShapeKind, number> = {
   point: 0,
@@ -118,7 +117,6 @@ const PARTICLE_FLAG_KILL_ON_HIT = ${FLAG_KILL_ON_HIT}u;
 const PARTICLE_FLAG_INHERIT_COLOR = ${FLAG_INHERIT_COLOR}u;
 const PARTICLE_FLAG_IS_RIBBON = ${FLAG_IS_RIBBON}u;
 const PARTICLE_FLAG_HAS_COLOR_B = ${FLAG_HAS_COLOR_B}u;
-const PARTICLE_FLAG_IS_SUB_EMITTER = ${FLAG_IS_SUB_EMITTER}u;
 
 struct Particle {
   pos_age: vec4f,
@@ -311,6 +309,23 @@ fn transform_vector(cfg: EmitterGpuConfig, v: vec3f) -> vec3f {
   return vec3f(dot(cfg.world0.xyz, v), dot(cfg.world1.xyz, v), dot(cfg.world2.xyz, v));
 }
 
+fn inv_transform_vector(cfg: EmitterGpuConfig, v: vec3f) -> vec3f {
+  let r0 = cfg.world0.xyz;
+  let r1 = cfg.world1.xyz;
+  let r2 = cfg.world2.xyz;
+  let c0 = cross(r1, r2);
+  let c1 = cross(r2, r0);
+  let c2 = cross(r0, r1);
+  let det = dot(r0, c0);
+  if (abs(det) < 1e-8) { return v; }
+  return (c0 * v.x + c1 * v.y + c2 * v.z) / det;
+}
+
+fn inv_transform_point(cfg: EmitterGpuConfig, p: vec3f) -> vec3f {
+  let q = p - vec3f(cfg.world0.w, cfg.world1.w, cfg.world2.w);
+  return inv_transform_vector(cfg, q);
+}
+
 fn hash3(p: vec3i) -> f32 {
   let h = pcg_hash(u32(p.x) * 374761393u + u32(p.y) * 668265263u + u32(p.z) * 2147483647u);
   return f32(h >> 8u) * (1.0 / 16777216.0) * 2.0 - 1.0;
@@ -479,7 +494,7 @@ import icicle_particles_common::{
   Particle, EmitterCounters, SubEmitterEvent, ForceFieldGpu, EmitterGpuConfig,
   PARTICLE_FLAG_LOCAL_SPACE, PARTICLE_FLAG_KILL_ON_HIT, PARTICLE_FLAG_INHERIT_COLOR,
   PARTICLE_FLAG_IS_RIBBON, PARTICLE_FLAG_HAS_COLOR_B,
-  pcg_hash, rand_f32, transform_point, transform_vector, curl_noise_3d
+  pcg_hash, rand_f32, transform_point, transform_vector, inv_transform_point, inv_transform_vector, curl_noise_3d
 };
 import icicle_global_sdf::{GlobalSdfUniforms, sample_global_sdf, sample_global_sdf_gradient};
 
@@ -645,7 +660,8 @@ fn sample_shape(
     ev_vel = ev.vel_type.xyz;
     ev_color = ev.color;
     let parent_seed = bitcast<u32>(ev.pos_seed.w);
-    seq = pcg_hash(parent_seed ^ (cfg.spawn_u.z * 0x9e3779b9u) ^ ev_idx);
+    // Derive child sequence solely from deterministic parent seed + stepCount, independent of atomic append index.
+    seq = pcg_hash(parent_seed ^ (cfg.spawn_u.z * 0x9e3779b9u));
     ribbon_id = parent_seed & 0xfffu;
   }
 
@@ -708,8 +724,9 @@ fn emit_sub_events(
     for (var k = 0u; k < count; k++) {
       let idx = atomicAdd(&counters[child_slot].event_count, 1u);
       if (idx < ev_cap) {
+        let child_seed = pcg_hash(parent_seed ^ (k * 0x85ebca6bu) ^ (trigger_type * 0x9e3779b9u));
         events[ev_base + idx] = SubEmitterEvent(
-          vec4f(world_pos, bitcast<f32>(parent_seed + k)),
+          vec4f(world_pos, bitcast<f32>(child_seed)),
           vec4f(world_vel, f32(trigger_type)),
           color,
         );
@@ -798,6 +815,14 @@ fn eval_force_fields(world_pos: vec3f, elapsed: f32) -> vec3f {
 
   var p = particles[slot];
   let dt = cfg.shape_extents.w;
+  if (dt <= 0.0) {
+    if (!is_ribbon) {
+      let alive_out_base = select(3u * base + 2u * cap, 3u * base + cap, counters[e].ping_pong != 0u);
+      let out_idx = atomicAdd(&counters[e].alive_out, 1u);
+      lists[alive_out_base + out_idx] = slot;
+    }
+    return;
+  }
   p.pos_age.w += dt;
 
   let world_pos0 = select(p.pos_age.xyz, transform_point(cfg, p.pos_age.xyz), local_space);
@@ -849,10 +874,11 @@ fn eval_force_fields(world_pos: vec3f, elapsed: f32) -> vec3f {
     acc += curl_noise_3d(pos * freq + vec3f(0.0, scroll, 0.0)) * turb_strength;
   }
 
-  // Scene force fields
+  // Scene force fields (world space; converted to local space when emitter simulates in local space)
   if (sim_frame.force_field_count > 0u) {
     let wp = select(pos, transform_point(cfg, pos), local_space);
-    acc += eval_force_fields(wp, elapsed);
+    let ff_acc = eval_force_fields(wp, elapsed);
+    acc += select(ff_acc, inv_transform_vector(cfg, ff_acc), local_space);
   }
 
   vel += acc * dt;
@@ -863,48 +889,51 @@ fn eval_force_fields(world_pos: vec3f, elapsed: f32) -> vec3f {
   pos += vel * dt;
   p.rotation += p.angular_vel * dt;
 
-  // Collision
+  // Collision (evaluated in world space, mapped back to local space when needed)
+  // shortcut: depthBuffer collision mode (2u) is a no-op until a previous-frame depth history pass is wired.
   let col_mode = cfg.shape_meta.z;
   let bounce = cfg.collision_params.x;
   let friction = cfg.collision_params.y;
   let thickness = cfg.collision_params.z;
   var hit = false;
   var hit_normal = vec3f(0.0, 1.0, 0.0);
+  var w_pos = select(pos, transform_point(cfg, pos), local_space);
+  var w_vel = select(vel, transform_vector(cfg, vel), local_space);
 
   if (col_mode == 1u) {
-    // Analytical world plane: dot(pos, n) >= d
+    // Analytical world plane: dot(w_pos, n) >= d
     let n = normalize(cfg.collision_plane.xyz);
-    let d = dot(pos, n) - cfg.collision_plane.w;
+    let d = dot(w_pos, n) - cfg.collision_plane.w;
     if (d < 0.0) {
-      pos -= n * d;
+      w_pos -= n * d;
       hit = true;
       hit_normal = n;
     }
   } else if (col_mode == 3u && sdf_cfg.info.x > 0u) {
     // Global SDF 3D collision
-    let d = sample_global_sdf(global_sdf_tex, global_sdf_sampler, sdf_cfg, pos);
+    let d = sample_global_sdf(global_sdf_tex, global_sdf_sampler, sdf_cfg, w_pos);
     if (d < thickness) {
       let eps = max(sdf_cfg.cascades[0].w * 0.5, 0.02);
-      let n = sample_global_sdf_gradient(global_sdf_tex, global_sdf_sampler, sdf_cfg, pos, eps);
-      pos += n * (thickness - d);
+      let n = sample_global_sdf_gradient(global_sdf_tex, global_sdf_sampler, sdf_cfg, w_pos, eps);
+      w_pos += n * (thickness - d);
       hit = true;
       hit_normal = n;
     }
   }
 
   if (hit) {
-    let vn = dot(vel, hit_normal);
+    let vn = dot(w_vel, hit_normal);
     if (vn < 0.0) {
       let v_norm = hit_normal * vn;
-      let v_tang = vel - v_norm;
-      vel = v_tang * (1.0 - friction) - v_norm * bounce;
+      let v_tang = w_vel - v_norm;
+      w_vel = v_tang * (1.0 - friction) - v_norm * bounce;
     }
-    let wp_hit = select(pos, transform_point(cfg, pos), local_space);
-    let wv_hit = select(vel, transform_vector(cfg, vel), local_space);
-    emit_sub_events(cfg, 1u, wp_hit, wv_hit, p.color, p.seed_ribbon);
+    pos = select(w_pos, inv_transform_point(cfg, w_pos), local_space);
+    vel = select(w_vel, inv_transform_vector(cfg, w_vel), local_space);
+    emit_sub_events(cfg, 1u, w_pos, w_vel, p.color, p.seed_ribbon);
 
     if ((flags & PARTICLE_FLAG_KILL_ON_HIT) != 0u) {
-      emit_sub_events(cfg, 0u, wp_hit, wv_hit, p.color, p.seed_ribbon);
+      emit_sub_events(cfg, 0u, w_pos, w_vel, p.color, p.seed_ribbon);
       p.pos_age = vec4f(pos, p.vel_life.w);
       p.vel_life = vec4f(vel, p.vel_life.w);
       particles[slot] = p;
@@ -1083,7 +1112,6 @@ function packEmitterConfig(
   if (emitter.spawn.subEmitter?.inheritColor) flags |= FLAG_INHERIT_COLOR;
   if (isRibbon) flags |= FLAG_IS_RIBBON;
   if (emitter.init.colorB !== undefined) flags |= FLAG_HAS_COLOR_B;
-  if (emitter.spawn.subEmitter !== undefined) flags |= FLAG_IS_SUB_EMITTER;
 
   // vec4[3] pool
   outU32[o + 12] = handle.particleBase >>> 0;
@@ -1268,10 +1296,23 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
   let configF32 = new Float32Array(configCpu);
   let configU32 = new Uint32Array(configCpu);
   let configsDirty = false;
+  let pendingSim = false;
 
   const forceFieldsCpu = new Float32Array((MAX_FORCE_FIELDS * FORCE_FIELD_BYTES) / 4);
   let forceFieldCount = 0;
   let forceFieldsDirty = false;
+
+  const createDispatchUniforms = (eCap: number): GPUBuffer => {
+    const buf = session.createBuffer({
+      label: "icicle.particles.dispatchUniforms",
+      size: eCap * EMITTER_DISPATCH_STRIDE,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const init = new Uint32Array((eCap * EMITTER_DISPATCH_STRIDE) / 4);
+    for (let i = 0; i < eCap; i++) init[(i * EMITTER_DISPATCH_STRIDE) / 4] = i;
+    device.queue.writeBuffer(buf, 0, init);
+    return buf;
+  };
 
   const makeArenaBuffers = (pCap: number, eCap: number) => ({
     particles: session.createBuffer({
@@ -1308,17 +1349,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       size: eCap * EVENTS_PER_EMITTER * SUB_EMITTER_EVENT_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     }),
-    dispatchUniforms: (() => {
-      const buf = session.createBuffer({
-        label: "icicle.particles.dispatchUniforms",
-        size: eCap * EMITTER_DISPATCH_STRIDE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      const init = new Uint32Array((eCap * EMITTER_DISPATCH_STRIDE) / 4);
-      for (let i = 0; i < eCap; i++) init[(i * EMITTER_DISPATCH_STRIDE) / 4] = i;
-      device.queue.writeBuffer(buf, 0, init);
-      return buf;
-    })(),
+    dispatchUniforms: createDispatchUniforms(eCap),
   });
 
   let arena = makeArenaBuffers(particleCapacity, emitterCapacity);
@@ -1529,14 +1560,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       size: nextCap * EVENTS_PER_EMITTER * SUB_EMITTER_EVENT_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
-    const nextDispatch = session.createBuffer({
-      label: "icicle.particles.dispatchUniforms",
-      size: nextCap * EMITTER_DISPATCH_STRIDE,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const init = new Uint32Array((nextCap * EMITTER_DISPATCH_STRIDE) / 4);
-    for (let i = 0; i < nextCap; i++) init[(i * EMITTER_DISPATCH_STRIDE) / 4] = i;
-    device.queue.writeBuffer(nextDispatch, 0, init);
+    const nextDispatch = createDispatchUniforms(nextCap);
 
     const enc = device.createCommandEncoder({ label: "icicle.particles.growEmitters" });
     enc.copyBufferToBuffer(oldCounters, 0, nextCounters, 0, oldCap * EMITTER_COUNTER_BYTES);
@@ -1638,11 +1662,15 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       params,
     );
     configsDirty = true;
+    pendingSim = true;
   }
 
   function markReset(handle: ParticleEmitterHandle): void {
     const slot = activeEmitters.get(handle.emitterSlot);
-    if (slot) slot.needsInit = true;
+    if (slot) {
+      slot.needsInit = true;
+      pendingSim = true;
+    }
   }
 
   function setForceFields(fields: readonly ParticleForceFieldInput[]): void {
@@ -1695,6 +1723,16 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
       const indirectH = graph.importBuffer("particleIndirect", arena.indirect);
       const configsH = graph.importBuffer("particleConfigs", arena.configs);
       const eventsH = graph.importBuffer("particleEvents", arena.events);
+
+      // Re-renders without a new Extract (e.g. render.screenshot / pick) republish buffers without re-simulating.
+      if (!pendingSim) {
+        graph.publish("icicle.particlePool", particlesH);
+        graph.publish("icicle.particleLists", listsH);
+        graph.publish("icicle.particleCounters", countersH);
+        graph.publish("icicle.particleIndirect", indirectH);
+        graph.publish("icicle.particleConfigs", configsH);
+        return;
+      }
 
       // Optional Global SDF collision handles published by `icicle.gi`.
       let sdfTexH: Optional<GraphTexture>;
@@ -1892,6 +1930,7 @@ export function createParticleSimulator(options: ParticleSimulatorOptions): Part
           pass.setPipeline(pFinalize);
           pass.setBindGroup(0, controlGroup, [0]);
           pass.dispatchWorkgroups(ctrlWg);
+          pendingSim = false;
         },
       );
 

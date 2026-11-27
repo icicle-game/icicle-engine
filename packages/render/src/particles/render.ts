@@ -689,26 +689,6 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     usage: GPUBufferUsage.STORAGE,
   });
 
-  let drawUniformCap = 64;
-  let drawUniformBuf = session.createBuffer({
-    label: "icicle.particles.drawUniforms",
-    size: drawUniformCap * DRAW_UNIFORM_STRIDE,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  let drawUniformCpu = new Uint32Array((drawUniformCap * DRAW_UNIFORM_STRIDE) / 4);
-
-  function ensureDrawUniformCapacity(count: number): void {
-    if (count <= drawUniformCap) return;
-    while (drawUniformCap < count) drawUniformCap *= 2;
-    drawUniformBuf.destroy();
-    drawUniformBuf = session.createBuffer({
-      label: "icicle.particles.drawUniforms",
-      size: drawUniformCap * DRAW_UNIFORM_STRIDE,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    drawUniformCpu = new Uint32Array((drawUniformCap * DRAW_UNIFORM_STRIDE) / 4);
-  }
-
   const premulBlend: GPUBlendState = {
     color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
     alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
@@ -830,6 +810,9 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
     const viewBuf = graph.createBuffer(is3d ? "particleView" : "particleView2d", {
       size: VIEW_UNIFORM_BYTES,
     });
+    const drawBuf = graph.createBuffer(is3d ? "particleDraws" : "particleDraws2d", {
+      size: activeDraws.length * DRAW_UNIFORM_STRIDE,
+    });
     const viewData = new Float32Array(VIEW_UNIFORM_BYTES / 4);
     writeViewUniform(
       viewData,
@@ -840,34 +823,32 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       shadowDistance,
       shadowMapSize,
     );
-    graph.copyPass(
-      is3d ? "particles.view" : "particles.view2d",
-      { writes: [[viewBuf, "copy-dst"]] },
-      (_, resources) => {
-        device.queue.writeBuffer(resources.buffer(viewBuf), 0, viewData);
-      },
-    );
-
-    ensureDrawUniformCapacity(activeDraws.length);
+    const drawData = new Uint32Array((activeDraws.length * DRAW_UNIFORM_STRIDE) / 4);
     const unlitOverride = viewMode === "unlit" ? 1 : 0;
     for (let i = 0; i < activeDraws.length; i++) {
       const d = activeDraws[i] as ParticleDrawEntry;
       const o = (i * DRAW_UNIFORM_STRIDE) / 4;
-      drawUniformCpu[o + 0] = d.handle.emitterSlot >>> 0;
-      drawUniformCpu[o + 1] = (d.mesh?.vertexBase ?? 0) >>> 0;
-      drawUniformCpu[o + 2] = (d.mesh?.staticVertexBase ?? 0) >>> 0;
-      drawUniformCpu[o + 3] = (d.mesh?.firstCluster ?? 0) >>> 0;
-      drawUniformCpu[o + 4] = Math.max(1, d.mesh?.clusterCount ?? 1) >>> 0;
-      drawUniformCpu[o + 5] = unlitOverride;
-      drawUniformCpu[o + 6] = 0;
-      drawUniformCpu[o + 7] = 0;
+      drawData[o + 0] = d.handle.emitterSlot >>> 0;
+      drawData[o + 1] = (d.mesh?.vertexBase ?? 0) >>> 0;
+      drawData[o + 2] = (d.mesh?.staticVertexBase ?? 0) >>> 0;
+      drawData[o + 3] = (d.mesh?.firstCluster ?? 0) >>> 0;
+      drawData[o + 4] = Math.max(1, d.mesh?.clusterCount ?? 1) >>> 0;
+      drawData[o + 5] = unlitOverride;
+      drawData[o + 6] = 0;
+      drawData[o + 7] = 0;
     }
-    device.queue.writeBuffer(
-      drawUniformBuf,
-      0,
-      drawUniformCpu.buffer,
-      0,
-      activeDraws.length * DRAW_UNIFORM_STRIDE,
+    graph.copyPass(
+      is3d ? "particles.view" : "particles.view2d",
+      {
+        writes: [
+          [viewBuf, "copy-dst"],
+          [drawBuf, "copy-dst"],
+        ],
+      },
+      (_, resources) => {
+        device.queue.writeBuffer(resources.buffer(viewBuf), 0, viewData);
+        device.queue.writeBuffer(resources.buffer(drawBuf), 0, drawData);
+      },
     );
 
     const giBinding = is3d
@@ -877,6 +858,7 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
 
     const reads: Access[] = [
       [viewBuf, "uniform"],
+      [drawBuf, "uniform"],
       [poolH, "storage"],
       [listsH, "storage"],
       [configsH, "storage"],
@@ -922,7 +904,9 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
         const drawGroup2 = device.createBindGroup({
           label: "icicle.particles.draw.bg2",
           layout: drawGroup2Layout,
-          entries: [{ binding: 0, resource: { buffer: drawUniformBuf, offset: 0, size: 32 } }],
+          entries: [
+            { binding: 0, resource: { buffer: resources.buffer(drawBuf), offset: 0, size: 32 } },
+          ],
         });
 
         pass.setBindGroup(0, group0);
@@ -993,7 +977,6 @@ export function createParticleRenderer(options: ParticleRendererOptions): Partic
       dummyDepth.destroy();
       dummyShadow.destroy();
       dummyGeom.destroy();
-      drawUniformBuf.destroy();
     },
   };
 }
