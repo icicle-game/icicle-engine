@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { AssetKindKind, AssetSourceKind, asset, memoryAssetSource } from "./asset.ts";
@@ -234,7 +235,7 @@ async function placed() {
   return { app, client, get };
 }
 
-const expectNear = (actual: number[] | undefined, expected: readonly number[]) => {
+const expectNear = (actual: Optional<number[]>, expected: readonly number[]) => {
   expect(actual).toHaveLength(expected.length);
   actual?.forEach((v, i) => {
     expect(Math.abs(v - (expected[i] as number))).toBeLessThan(1e-5);

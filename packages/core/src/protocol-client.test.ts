@@ -14,10 +14,10 @@ afterEach(() => {
 
 /** An App that never answers; it records the abort signal of each request. */
 function stuck() {
-  const signals: (AbortSignal | undefined)[] = [];
+  const signals: Optional<AbortSignal>[] = [];
   const send = (_: string, signal?: AbortSignal) => {
     signals.push(signal);
-    return new Promise<string | undefined>(() => {});
+    return new Promise<Optional<string>>(() => {});
   };
   return { send, signals };
 }

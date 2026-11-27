@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import {
   type AnyComponent,
   type Component,
@@ -49,9 +50,9 @@ export interface Chunk {
   /** The Entity in each row. */
   readonly entities: Float64Array;
   /** Undefined when the Archetype lacks the Component or it is a Tag. */
-  column(c: Component): Column | undefined;
+  column(c: Component): Optional<Column>;
   /** The App Thread array of an Object Component; undefined when the Archetype lacks it. */
-  objects<T>(c: ObjectComponent<T>): T[] | undefined;
+  objects<T>(c: ObjectComponent<T>): Optional<T[]>;
 }
 
 export interface Archetype {
@@ -94,8 +95,8 @@ export interface World {
    * or to the end without it. Throws unless `before` is another Entity of the same list.
    */
   reorder(e: Entity, before?: Entity): void;
-  get<C extends Component>(e: Entity, c: C): ComponentValue<C> | undefined;
-  get<T>(e: Entity, c: ObjectComponent<T>): T | undefined;
+  get<C extends Component>(e: Entity, c: C): Optional<ComponentValue<C>>;
+  get<T>(e: Entity, c: ObjectComponent<T>): Optional<T>;
   /** Iteration order: Archetype creation, then Chunk allocation, then row. */
   readonly archetypes: readonly Archetype[];
   query<const T extends readonly Term[]>(spec: QuerySpec<T>): Query<T>;
@@ -107,7 +108,7 @@ export interface World {
   /** A copy of the value; every registered Resource has one, zeroed until inserted. */
   resource<R extends Resource>(r: R): ResourceValue<R>;
   /** Undefined until inserted. */
-  resource<T>(r: ObjectResource<T>): T | undefined;
+  resource<T>(r: ObjectResource<T>): Optional<T>;
 }
 
 interface Info {
@@ -135,8 +136,8 @@ export interface ChunkData extends Chunk {
   readonly page: Page;
   readonly offset: number;
   /** By Archetype slot. */
-  readonly columns: readonly (Column | undefined)[];
-  readonly held: readonly (unknown[] | undefined)[];
+  readonly columns: readonly Optional<Column>[];
+  readonly held: readonly Optional<unknown[]>[];
   /** By Archetype slot: the change tick of the last write access to that column. */
   readonly ticks: Uint32Array;
 }
@@ -171,9 +172,9 @@ export interface WorldData extends World {
   /** Registered Messages and the Lifecycle Messages of tracked Components. */
   readonly messages: MessageStore;
   /** Called on every structural change while set; the Change Feed records through it. */
-  observe:
-    | ((kind: StructuralChange, e: Entity, components: readonly AnyComponent[]) => void)
-    | undefined;
+  observe: Optional<
+    (kind: StructuralChange, e: Entity, components: readonly AnyComponent[]) => void
+  >;
   /** Where everything a Task Pool Worker reads lives in the Pages. */
   layout(): WorldLayout;
   /** The memory of the Pages from index `from` on, in allocation order. */
@@ -192,7 +193,7 @@ export interface AssetDataStore {
    * The Asset's data as `decode` makes it from a copy of the bytes, decoded once per thread for
    * each `set`; undefined when it has none of `kind`.
    */
-  get<T>(handle: number, kind: string, decode: (bytes: Uint8Array) => T): T | undefined;
+  get<T>(handle: number, kind: string, decode: (bytes: Uint8Array) => T): Optional<T>;
 }
 
 /** The structure of a World over its Pages, as structured-cloneable data. */
@@ -411,7 +412,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const base = row * column.stride;
     column.u32.fill(0, base, base + column.stride);
     for (const [name, field] of Object.entries(c.fields)) {
-      const v = (value as Record<string, unknown> | undefined)?.[name];
+      const v = (value as Optional<Record<string, unknown>>)?.[name];
       if (v !== undefined) field.write(column, base + (column.at[name] as number), v);
     }
   };
@@ -591,7 +592,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
     const [words, at] = loc(link - 1);
     words[at + word] = to;
   };
-  const parentOf = (e: Entity): Entity | undefined => {
+  const parentOf = (e: Entity): Optional<Entity> => {
     const row = locate(e);
     return row[0].slots.has(ChildOf)
       ? (read(row, ChildOf) as { parent: Entity }).parent
@@ -606,7 +607,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
   let firstRoot = 0;
   let lastRoot = 0;
   /** The sibling list `e` is on: its parent's link, 0 for the roots, undefined when its parent is gone. */
-  const listOf = (e: Entity): number | undefined => {
+  const listOf = (e: Entity): Optional<number> => {
     const parent = parentOf(e);
     if (parent === undefined) return 0;
     return alive(parent) ? (parent % INDEX) + 1 : undefined;
@@ -683,7 +684,7 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const words = held as Words;
       words.u32.fill(0);
       for (const [name, field] of Object.entries(r.fields)) {
-        const v = (value as Record<string, unknown> | undefined)?.[name];
+        const v = (value as Optional<Record<string, unknown>>)?.[name];
         if (v !== undefined) field.write(words, (r.layout.offsets[name] as number) / 4, v);
       }
     },
@@ -725,12 +726,12 @@ export function createWorld(registry: Registry, options: WorldOptions = {}): Wor
       const moves =
         c === ChildOf &&
         !(
-          parentOf(e) === (value as { parent?: Entity } | undefined)?.parent &&
+          parentOf(e) === (value as Optional<{ parent?: Entity }>)?.parent &&
           listOf(e) !== undefined
         );
       if (moves) {
-        const parent = (value as { parent?: Entity } | undefined)?.parent ?? 0;
-        for (let a: Entity | undefined = parent; a !== undefined && alive(a); a = parentOf(a)) {
+        const parent = (value as Optional<{ parent?: Entity }>)?.parent ?? 0;
+        for (let a: Optional<Entity> = parent; a !== undefined && alive(a); a = parentOf(a)) {
           if (a === e) {
             throw new Error(
               `Entity ${e} cannot be a child of ${parent}, which is itself or its descendant.`,

@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { parse, TomlError } from "smol-toml";
 import type { JsonObject, JsonValue } from "./protocol-client.ts";
 
@@ -39,11 +40,11 @@ export class TomlValueError extends RangeError {
   }
 }
 
-type Schema = JsonObject | undefined;
+type Schema = Optional<JsonObject>;
 
 const isTable = (v: unknown): v is JsonObject =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-const own = (o: JsonValue | undefined, k: string): Schema =>
+const own = (o: Optional<JsonValue>, k: string): Schema =>
   isTable(o) && Object.hasOwn(o, k) && isTable(o[k]) ? o[k] : undefined;
 const types = (s: Schema): readonly JsonValue[] =>
   s?.type === undefined ? [] : Array.isArray(s.type) ? s.type : [s.type];

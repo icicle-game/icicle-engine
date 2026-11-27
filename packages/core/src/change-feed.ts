@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { AnyComponent, Entity } from "./component.ts";
 import { type Changes, IcicleError } from "./protocol-client.ts";
 import { SceneId } from "./scene.ts";
@@ -8,7 +9,7 @@ export interface ChangeFeed {
   /** Where the next read continues: past every change so far. */
   cursor(): string;
   /** Changes since `since`, only of `components` when given; `path` is where `since` sits, for errors. */
-  read(since: string, components: readonly AnyComponent[] | undefined, path: string): Changes;
+  read(since: string, components: Optional<readonly AnyComponent[]>, path: string): Changes;
 }
 
 // shortcut: keeps only the newest 10k to 20k structural changes; a reader that falls further behind must read the World again.

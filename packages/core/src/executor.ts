@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { Log } from "./log.ts";
 import type { StepProfile, StepProfileSpan } from "./protocol-client.ts";
 import { MAX_TICK_AGE, type Slice } from "./query.ts";
@@ -133,7 +134,7 @@ export interface ScheduleRunOptions {
   /** Only Systems that run in Edit Mode run. */
   readonly edit: boolean;
   readonly log: Log;
-  readonly now: (() => number) | undefined;
+  readonly now: Optional<() => number>;
   /** Where System Runs add their milliseconds. */
   readonly ms: () => Record<string, number>;
   /** The App's Executor, which errors name. */
@@ -178,12 +179,12 @@ class Run implements SystemRun {
   firstSpan = Infinity;
   lastSpan = -Infinity;
   pathMs = 0;
-  predecessor: Run | undefined;
+  predecessor: Optional<Run>;
   state: "ready" | "started" | "finished" = "ready";
   /** Slices run so far; 1 once an unsliced System ran whole. */
   next = 0;
   /** Slice ranges given to the Task Pool; undefined until one is. */
-  given: [number, number][] | undefined;
+  given: Optional<[number, number][]>;
   /** Slices given to the Task Pool; 1 once an unsliced System went whole. */
   covered = 0;
   /** Tasks given and not yet completed. */
@@ -331,7 +332,7 @@ class Schedule implements ScheduleRun {
   readonly edit: Run[] = [];
   systems: Run[] = this.all;
   editOnly = false;
-  recording: ScheduleRecording | undefined;
+  recording: Optional<ScheduleRecording>;
   base = 0;
   began = false;
   ended = false;
@@ -418,11 +419,11 @@ class Schedule implements ScheduleRun {
     }
   }
   recordCriticalPath(recording: ScheduleRecording): void {
-    let last: Run | undefined;
+    let last: Optional<Run>;
     for (const run of this.systems) {
       // The after indices are already in topological order. A sliced Run's duration is the
       // elapsed time from its first task starting to its last task ending.
-      let predecessor: Run | undefined;
+      let predecessor: Optional<Run>;
       for (const before of run.after) {
         const candidate = this.systems[before] as Run;
         if (candidate.pathMs > (predecessor?.pathMs ?? 0)) predecessor = candidate;
@@ -434,7 +435,7 @@ class Schedule implements ScheduleRun {
     if (!last) return;
     recording.criticalPathMs += last.pathMs;
     const chain: string[] = [];
-    for (let run: Run | undefined = last; run; run = run.predecessor) chain.push(run.id);
+    for (let run: Optional<Run> = last; run; run = run.predecessor) chain.push(run.id);
     for (let i = chain.length - 1; i >= 0; i--) recording.criticalPath.push(chain[i] as string);
   }
 }
@@ -459,7 +460,7 @@ export function createScheduleRuns(
       return [s.id, run] as const;
     }),
   );
-  let active: Schedule | undefined;
+  let active: Optional<Schedule>;
   /** Waits out the Task Pool's tasks once a Schedule Run failed. */
   let settle = () => {};
   const named = (schedule: string): Schedule => {

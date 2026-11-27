@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
 import {
   AnimationPlugin,
   AnimationTarget,
@@ -181,14 +182,14 @@ interface EyeRest {
 
 interface LookAtRest {
   readonly head: Rotation;
-  readonly leftEye: EyeRest | undefined;
-  readonly rightEye: EyeRest | undefined;
+  readonly leftEye: Optional<EyeRest>;
+  readonly rightEye: Optional<EyeRest>;
 }
 
 const identityRotation: Rotation = [0, 0, 0, 1];
 const inverseRotation = ([x, y, z, w]: Rotation): Tuple<number, 4> => [-x, -y, -z, w];
 
-function readRotation(value: unknown): Rotation | undefined {
+function readRotation(value: unknown): Optional<Rotation> {
   if (!Array.isArray(value) || value.length !== 4 || !value.every(Number.isFinite)) return;
   const length = Math.hypot(...value);
   if (!length || !Number.isFinite(length)) return;
@@ -196,7 +197,7 @@ function readRotation(value: unknown): Rotation | undefined {
   return [x / length, y / length, z / length, w / length];
 }
 
-function readEyeRest(value: Raw): EyeRest | undefined {
+function readEyeRest(value: Raw): Optional<EyeRest> {
   const local = readRotation(value?.local);
   const parent = readRotation(value?.parent);
   return local && parent && { local, parent };
@@ -206,9 +207,9 @@ export const VrmKind: AssetKind<Vrm> = {
   id: "icicle.vrm",
   decode(bytes: Uint8Array, ctx: AssetContext): Vrm {
     const raw: Raw = JSON.parse(new TextDecoder().decode(bytes));
-    const nodes: (string | null)[] = raw.nodes ?? [];
-    const materials: (string | null)[] = raw.materials ?? [];
-    const target = (node: unknown): number | undefined => {
+    const nodes: Nullable<string>[] = raw.nodes ?? [];
+    const materials: Nullable<string>[] = raw.materials ?? [];
+    const target = (node: unknown): Optional<number> => {
       const id = typeof node === "number" ? nodes[node] : undefined;
       return typeof id === "string" ? targetId(id) : undefined;
     };
@@ -417,7 +418,7 @@ export function evaluateExpressions(model: Vrm, weights: readonly number[]): num
 function targetsUnder(
   root: Entity,
   children: (e: Entity) => readonly Entity[],
-  idOf: (e: Entity) => number | undefined,
+  idOf: (e: Entity) => Optional<number>,
 ): Map<number, Entity> {
   const found = new Map<number, Entity>();
   const visit = (e: Entity) => {
@@ -460,7 +461,7 @@ const expressionsSystem: System = system(
   },
   ({ roots, targets, morphs, hierarchy, assets }) => {
     roots.forEach((model, expressions, root) => {
-      const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Vrm | undefined);
+      const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Optional<Vrm>);
       if (!data) return;
       const nodes = targetsUnder(root, hierarchy.children, (e) => targets.get(e)?.[0].id);
       for (const [node, sum] of morphBinds(data, expressions.weights)) {
@@ -587,7 +588,7 @@ const lookAtSystem: System = system(
   },
   ({ roots, targets, globals, nodes, parents, hierarchy, assets }) => {
     roots.forEach((model, look, expressions, root) => {
-      const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Vrm | undefined);
+      const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Optional<Vrm>);
       if (!data || look.mode === "off") return;
       const at = targetsUnder(root, hierarchy.children, (e) => targets.get(e)?.[0].id);
       const head = at.get(data.humanoid.head ?? -1);
@@ -671,7 +672,7 @@ type Method<M extends keyof InspectionMethods> = InspectionMethod<
 const invalid = (path: string, message: string): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
 
-const clamp01 = (w: number | undefined) => Math.fround(Math.min(Math.max(w ?? 0, 0), 1));
+const clamp01 = (w: Optional<number>) => Math.fround(Math.min(Math.max(w ?? 0, 0), 1));
 
 /** The Expression layer of `root`'s preview: it sets the bound Morph weights as Expressions do. */
 function expressionLayer(root: Entity, model: Vrm, weights: readonly number[]): ExpressionLayer {
@@ -700,16 +701,16 @@ function expressionLayer(root: Entity, model: Vrm, weights: readonly number[]): 
 }
 
 /** The `icicle.vrm` Asset and its canonical reference of VRM root `root`, if it is one and the Asset is ready. */
-function vrmOf(world: World, root: Entity): [Vrm, string] | undefined {
+function vrmOf(world: World, root: Entity): Optional<[Vrm, string]> {
   const handle = world.get(root, VrmModel)?.vrm;
   if (!handle) return;
   const store = world.resource(AssetsResource) as AssetStore;
-  const data = store.get(handle) as Vrm | undefined;
+  const data = store.get(handle) as Optional<Vrm>;
   return data && [data, store.info(handle).ref];
 }
 
 /** What `vrm.expression_state` reads of `root`, or null when it is no VRM root with a ready Asset. */
-function expressionState(world: World, edit: boolean, root: Entity): ExpressionState | null {
+function expressionState(world: World, edit: boolean, root: Entity): Nullable<ExpressionState> {
   const [model, ref] = vrmOf(world, root) ?? [];
   if (!model || ref === undefined) return null;
   const p = previews.get(world);
@@ -812,7 +813,7 @@ const expressionStateMethod: Method<"vrm.expression_state"> = {
   }),
   handle({ entity, since }, app) {
     const { world } = app;
-    let state: ExpressionState | null = null;
+    let state: Nullable<ExpressionState> = null;
     try {
       state = expressionState(world, app.mode === "edit", resolveEntity(world, entity, "entity"));
     } catch {} // A gone Entity reads as null.

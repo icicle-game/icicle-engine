@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { afterEach, expect, test, vi } from "vitest";
 import { createApp } from "./app.ts";
 import {
@@ -219,7 +220,7 @@ test("a record that cannot be written leaves the load as it is and logs a warnin
 
 afterEach(() => void vi.unstubAllGlobals());
 
-test.each<[string, () => HostFiles | undefined]>([
+test.each<[string, () => Optional<HostFiles>]>([
   ["without the Host's files", () => undefined],
   [
     "without WebCrypto",

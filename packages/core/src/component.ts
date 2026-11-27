@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { JsonObject, JsonValue } from "./protocol-client.ts";
 import { defineKind, type Kind } from "./registry.ts";
 
@@ -74,7 +75,7 @@ export interface Serializer<T> {
 export interface ObjectComponent<T> extends ComponentTraits {
   readonly object: true;
   /** Without it, the World Hash and Scenes list this Component as uncovered. */
-  readonly serialize: Serializer<T> | undefined;
+  readonly serialize: Optional<Serializer<T>>;
 }
 
 export type AnyComponent = Component | ObjectComponent<unknown>;
@@ -211,7 +212,7 @@ export const entity: Field<Entity> = {
 
 /** Whether the field holds an Entity: `entity`, or a field made from it such as by `zeroReadsAs`. */
 export const isEntity = (f: Field<unknown>): boolean =>
-  (f.json["x-icicle"] as JsonObject | undefined)?.entity === true;
+  (f.json["x-icicle"] as Optional<JsonObject>)?.entity === true;
 
 /** A fixed-length array; each element is padded to its alignment. */
 export function array<V, const N extends number>(of: Field<V>, length: N): Field<Tuple<V, N>> {

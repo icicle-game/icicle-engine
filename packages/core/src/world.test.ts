@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, expectTypeOf, test } from "vitest";
 import {
   type AnyComponent,
@@ -259,8 +260,8 @@ test("a Required Component that is not registered fails the build", () => {
 test("World methods take and give values typed by the Component Schema", () => {
   const world = createWorld(registryOf(Velocity, Brain, Player));
   const e = world.spawn([Velocity, { v: [1, 2, 3] }], [Brain, { mood: "calm" }], [Player]);
-  expectTypeOf(world.get(e, Velocity)).toEqualTypeOf<{ v: [number, number, number] } | undefined>();
-  expectTypeOf(world.get(e, Brain)).toEqualTypeOf<{ mood: string } | undefined>();
+  expectTypeOf(world.get(e, Velocity)).toEqualTypeOf<Optional<{ v: [number, number, number] }>>();
+  expectTypeOf(world.get(e, Brain)).toEqualTypeOf<Optional<{ mood: string }>>();
   // @ts-expect-error a field Velocity lacks
   world.spawn([Velocity, { w: 1 }]);
   // @ts-expect-error a value that is not a Brain

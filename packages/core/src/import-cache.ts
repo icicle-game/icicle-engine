@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import {
   type Importer,
   type ImportResult,
@@ -99,7 +100,7 @@ async function fromRecord(
   bytes: Uint8Array,
   path: string,
   { importer, read, materialMappers, bakedVersion }: ImportCacheInputs,
-): Promise<ImportResult | undefined> {
+): Promise<Optional<ImportResult>> {
   try {
     const end = bytes.indexOf(10);
     if (end < 0) return undefined;

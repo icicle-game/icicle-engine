@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import {
   type Component,
   component,
@@ -150,8 +151,8 @@ function fromTo(a: Vec3, b: Vec3): Tuple<number, 4> {
 /** A chain's segments from `root`, with the intermediate Entities in parent-to-child order. */
 function segmentsOf(
   root: Entity,
-  joints: { get(e: Entity): readonly [{ readonly next: Entity }] | undefined },
-  parents: { get(e: Entity): readonly [{ readonly parent: Entity }] | undefined },
+  joints: { get(e: Entity): Optional<readonly [{ readonly next: Entity }]> },
+  parents: { get(e: Entity): Optional<readonly [{ readonly parent: Entity }]> },
 ) {
   const segments: { head: Entity; tail: Entity; between: Entity[] }[] = [];
   for (let head = root; ; ) {
@@ -280,7 +281,7 @@ const springBone: System = system(
         const target = nodes.get(tail)?.[0];
         if (!j || !t || !target) break;
         const intermediates: Readonly<Transform>[] = [];
-        let tailParent: Mat | undefined;
+        let tailParent: Optional<Mat>;
         for (const entity of between) {
           const transform = nodes.get(entity)?.[0];
           if (!transform) break;

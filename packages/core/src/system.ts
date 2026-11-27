@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { AssetHandle, AssetKind } from "./asset.ts";
 import { type CommandBuffer, type Commands, createCommandBuffer } from "./commands.ts";
 import type { JsonValue } from "./component.ts";
@@ -79,7 +80,7 @@ export interface AssetDataParam<T = unknown> {
 /** The data of one Asset Kind's ready Assets. */
 export interface AssetData<T> {
   /** Undefined unless the Asset is ready and of this Asset Kind. */
-  get(handle: AssetHandle): T | undefined;
+  get(handle: AssetHandle): Optional<T>;
 }
 
 export type Param =
@@ -274,11 +275,11 @@ export interface BoundParams {
    * reader's window, by parameter name.
    */
   resume(
-    lastRuns: Readonly<Record<string, number | undefined>>,
+    lastRuns: Readonly<Record<string, Optional<number>>>,
     windows: Readonly<Record<string, Window>>,
   ): Slice[];
   /** Each Query's previous run by parameter name, once the run has begun. */
-  lastRuns(): Record<string, number | undefined>;
+  lastRuns(): Record<string, Optional<number>>;
   /** Each Message reader's window by parameter name, fixed when the run began. */
   windows(): Record<string, Window>;
   /** The Message readers, by parameter name, iterated since `values` was last called. */

@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
 import { ComponentKind, component, type Entity, f32 } from "./component.ts";
@@ -624,7 +625,7 @@ test("running a Schedule without beginning and ending exactly one Schedule Run o
 });
 
 test("an Executor can only open the Schedule Run its App requested during the Step", async () => {
-  let ctx: ExecutorContext | undefined;
+  let ctx: Optional<ExecutorContext>;
   const app = await appRunningUpdate(
     (context) => {
       ctx = context;
