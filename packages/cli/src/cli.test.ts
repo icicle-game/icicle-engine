@@ -1105,11 +1105,41 @@ test("serve exits by the run's rules when the App cannot start", async () => {
   expect(JSON.parse(stdout)).toMatchObject({ errors: [{ kind: "icicle.invalid_input" }] });
 });
 
+test("rpc --url reports icicle.disconnected (exit 3) when the endpoint is unreachable", async () => {
+  const { code, stdout } = await icicle(
+    "rpc",
+    "--url",
+    "http://127.0.0.1:1/__icicle/rpc",
+    "app.info",
+  );
+  expect(code).toBe(3);
+  expect(JSON.parse(stdout)).toMatchObject({
+    ok: false,
+    exitCode: 3,
+    errors: [
+      {
+        kind: "icicle.disconnected",
+        message: expect.stringContaining("http://127.0.0.1:1/__icicle/rpc"),
+      },
+    ],
+  });
+});
+
+test("rpc --url preserves non-2xx Relay JSON-RPC errors such as 404 unknown_name with candidates", async () => {
+  const url = await served();
+  const { code, stdout } = await icicle("rpc", "--url", `${url}/missing`, "app.info");
+  expect(code).toBe(3);
+  expect(JSON.parse(stdout)).toMatchObject({
+    ok: false,
+    exitCode: 3,
+    errors: [{ kind: "icicle.unknown_name", candidates: ["main"] }],
+  });
+});
+
 test.each([
   [["schema"], /Game/],
   [["rpc"], /method/],
   [["rpc", "app.info", "{"], /params/],
-  [["rpc", "--url", "http://127.0.0.1:1/__icicle/rpc", "app.info"], /reach/],
   [["serve", game, "--http", "nowhere"], /nowhere/],
   [["serve", game, "--http=nowhere"], /--http/],
   [["serve", game, "--stdio", "--http"], /--stdio/],
