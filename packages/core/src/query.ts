@@ -98,16 +98,32 @@ export function parallelQuery<const T extends readonly Term[]>(
   };
 }
 
+/** A Query's matched row location, filled in place by `Query.locate`. */
+export interface RowLocation {
+  chunk: Optional<Chunk>;
+  row: number;
+}
+
 /** A Query bound to a World. */
 export interface Query<T extends readonly Term[] = readonly Term[]> {
   /** Calls `fn` once per matched row; the values it gets are only valid during that call. */
   forEach(fn: (...row: [...TermValues<T>, Entity]) => void): void;
   /** Matched Chunks or their sliced row ranges. Only columns of `write` terms count as changed. */
   chunks(): Iterable<Chunk>;
+  /**
+   * Calls `fn` once per matched Chunk with its active row range `[from, to)`, without allocating
+   * generators or sliced views. Only columns of `write` terms count as changed.
+   */
+  forEachChunk(fn: (chunk: Chunk, from: number, to: number) => void): void;
   /** One Entity's values, valid until the World's structure changes; undefined if the Query does not match it. */
   get(e: Entity): Optional<TermValues<T>>;
   /** Whether the Query matches `e`, including its `changed` filter and Slice limit. */
   has(e: Entity): boolean;
+  /**
+   * Locates a matched Entity into `out` and stamps `write` column change ticks without allocating.
+   * Leaves `out` untouched and returns false when the Query does not match `e`.
+   */
+  locate(e: Entity, out: RowLocation): boolean;
   /** Whether at least one live row matches the Query and its `changed` filter. */
   any(): boolean;
 }
@@ -178,12 +194,8 @@ export interface QueryData<T extends readonly Term[] = readonly Term[]> extends 
   resume(lastRun: Optional<number>): void;
   /** Every matched row range in iteration order, `changed` aside. */
   slices(partitions?: number): Slice[];
-  /** Limits `forEach`, `chunks` and `get` to one slice; undefined lifts the limit. */
+  /** Limits `forEach`, `chunks`, `forEachChunk`, `get`, `has`, `locate` and `any` to one slice; undefined lifts the limit. */
   only: Optional<Slice>;
-  /** Visits each matched Chunk slice directly without allocating generators or subarray views. */
-  forEachSlice(fn: (chunk: ChunkData, from: number, to: number) => void): void;
-  /** Locates `e` into `out` and stamps `write` ticks without allocating Cursors or arrays. */
-  locateRow(e: Entity, out: { chunk: Optional<ChunkData>; row: number }): boolean;
 }
 
 export function bindQuery<T extends readonly Term[]>(
@@ -260,20 +272,61 @@ export function bindQuery<T extends readonly Term[]>(
     return out;
   };
 
-  function* chunks(): Generator<[ChunkData, Match, from: number, to: number]> {
+  const sliceChunk = (chunk: ChunkData, from: number, to: number): Chunk =>
+    from === 0 && to === chunk.length
+      ? chunk
+      : {
+          length: to - from,
+          entities: chunk.entities.subarray(from, to),
+          column(c) {
+            const column = chunk.column(c);
+            if (!column) return undefined;
+            const start = from * column.stride;
+            const end = to * column.stride;
+            return {
+              ...column,
+              f32: column.f32.subarray(start, end),
+              u32: column.u32.subarray(start, end),
+              i32: column.i32.subarray(start, end),
+            };
+          },
+          objects: () => undefined,
+        };
+
+  const visitMatched = (
+    fn: (chunk: ChunkData, match: Match, from: number, to: number) => void,
+  ): void => {
     begin();
     if (q.only) {
       const [archetype, chunk, from, to] = q.only;
       const match = archetypes().get(archetype);
-      if (match && reach(chunk, match)) yield [chunk, match, from, to];
+      if (match && reach(chunk, match)) fn(chunk, match, from, to);
       return;
     }
     for (const [archetype, match] of archetypes()) {
       for (const chunk of archetype.chunks) {
-        if (reach(chunk, match)) yield [chunk, match, 0, chunk.length];
+        if (reach(chunk, match)) fn(chunk, match, 0, chunk.length);
       }
     }
-  }
+  };
+
+  let foundChunk: Optional<ChunkData>;
+  let foundMatch: Optional<Match>;
+  let foundRow = 0;
+
+  /** Locates a matched Entity without allocating; callers clear `foundChunk`/`foundMatch` after reading. */
+  const find = (e: Entity): boolean => {
+    if (!world.alive(e)) return false;
+    begin();
+    const [archetype, chunk, row] = world.locate(e);
+    if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return false;
+    const match = archetypes().get(archetype);
+    if (!match || !reach(chunk, match)) return false;
+    foundChunk = chunk;
+    foundMatch = match;
+    foundRow = row;
+    return true;
+  };
 
   const args: unknown[] = [];
   const q: QueryData<T> = {
@@ -311,54 +364,51 @@ export function bindQuery<T extends readonly Term[]>(
     },
     only: undefined,
     *chunks() {
-      for (const [chunk, , from, to] of chunks()) {
-        if (from === 0 && to === chunk.length) {
-          yield chunk;
-          continue;
+      begin();
+      if (q.only) {
+        const [archetype, chunk, from, to] = q.only;
+        const match = archetypes().get(archetype);
+        if (match && reach(chunk, match)) yield sliceChunk(chunk, from, to);
+        return;
+      }
+      for (const [archetype, match] of archetypes()) {
+        for (const chunk of archetype.chunks) {
+          if (reach(chunk, match)) yield chunk;
         }
-        yield {
-          length: to - from,
-          entities: chunk.entities.subarray(from, to),
-          column(c) {
-            const column = chunk.column(c);
-            if (!column) return undefined;
-            const start = from * column.stride;
-            const end = to * column.stride;
-            return {
-              ...column,
-              f32: column.f32.subarray(start, end),
-              u32: column.u32.subarray(start, end),
-              i32: column.i32.subarray(start, end),
-            };
-          },
-          objects: () => undefined,
-        };
       }
     },
+    forEachChunk(fn) {
+      visitMatched((chunk, _match, from, to) => fn(chunk, from, to));
+    },
     forEach(fn) {
-      for (const [chunk, match, from, to] of chunks()) {
+      visitMatched((chunk, match, from, to) => {
         for (let row = from; row < to; row++) {
           values(args, chunk, match, row, false)[terms.length] = chunk.entities[row];
           (fn as (...row: unknown[]) => void)(...args);
         }
-      }
+      });
     },
     get(e) {
-      if (!world.alive(e)) return undefined;
-      begin();
-      const [archetype, chunk, row] = world.locate(e);
-      if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return undefined;
-      const match = archetypes().get(archetype);
-      if (!match || !reach(chunk, match)) return undefined;
-      return values([], chunk, match, row, true) as TermValues<T>;
+      if (!find(e)) return undefined;
+      const chunk = foundChunk as ChunkData;
+      const match = foundMatch as Match;
+      foundChunk = undefined;
+      foundMatch = undefined;
+      return values([], chunk, match, foundRow, true) as TermValues<T>;
     },
     has(e) {
-      if (!world.alive(e)) return false;
-      begin();
-      const [archetype, chunk, row] = world.locate(e);
-      if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return false;
-      const match = archetypes().get(archetype);
-      return match !== undefined && reach(chunk, match);
+      if (!find(e)) return false;
+      foundChunk = undefined;
+      foundMatch = undefined;
+      return true;
+    },
+    locate(e, out) {
+      if (!find(e)) return false;
+      out.chunk = foundChunk;
+      out.row = foundRow;
+      foundChunk = undefined;
+      foundMatch = undefined;
+      return true;
     },
     any() {
       begin();
@@ -374,31 +424,6 @@ export function bindQuery<T extends readonly Term[]>(
         }
       }
       return false;
-    },
-    forEachSlice(fn) {
-      begin();
-      if (q.only) {
-        const [archetype, chunk, from, to] = q.only;
-        const match = archetypes().get(archetype);
-        if (match && reach(chunk, match)) fn(chunk, from, to);
-        return;
-      }
-      for (const [archetype, match] of archetypes()) {
-        for (const chunk of archetype.chunks) {
-          if (reach(chunk, match)) fn(chunk, 0, chunk.length);
-        }
-      }
-    },
-    locateRow(e, out) {
-      if (!world.alive(e)) return false;
-      begin();
-      const [archetype, chunk, row] = world.locate(e);
-      if (q.only && (q.only[1] !== chunk || row < q.only[2] || row >= q.only[3])) return false;
-      const match = archetypes().get(archetype);
-      if (!match || !reach(chunk, match)) return false;
-      out.chunk = chunk;
-      out.row = row;
-      return true;
     },
   };
   return q;

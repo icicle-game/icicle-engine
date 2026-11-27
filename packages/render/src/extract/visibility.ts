@@ -66,8 +66,6 @@ export function drawn(
   return inherited.state === "visible" && (!hidden || hidden.entities.has(e) === hidden.only);
 }
 
-const isEmpty = (chunks: Iterable<unknown>) => chunks[Symbol.iterator]().next().done;
-
 const propagate = defineSystem({
   id: "icicle.visibility.propagate",
   on: PostUpdate,
@@ -88,7 +86,7 @@ const propagate = defineSystem({
   },
   run({ states, inherited, modes, parents, toggled, reparented, moved, unset, orphaned }) {
     const removals = [...unset].length + [...orphaned].length;
-    if (removals === 0 && [toggled, reparented, moved].every((q) => isEmpty(q.chunks()))) return;
+    if (removals === 0 && !toggled.any() && !reparented.any() && !moved.any()) return;
 
     // shortcut: any change walks every Entity, O(n); walk only the changed subtrees once a profile shows this past ~0.5 ms.
     const hidden = new Map<Entity, boolean>();
