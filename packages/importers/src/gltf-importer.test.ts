@@ -835,7 +835,7 @@ test("Import Settings `materials` remap a Material by name: its Sections refer t
   ]);
   // The remapped Material is still imported, so what refers to it keeps working.
   expect(result.assets["material/Red"]).toBeDefined();
-  expect(gltfImporter.version).toBe(6);
+  expect(gltfImporter.version).toBe(7);
   expect(gltfImporter.remap?.("material/Red", "icicle.material:m.imaterial")).toEqual({
     materials: { Red: "icicle.material:m.imaterial" },
   });

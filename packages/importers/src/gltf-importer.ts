@@ -44,6 +44,8 @@ import { bakeWrappedTexture } from "./image-importer.ts";
 export interface GltfSettings {
   /** Bake Outline Normals; defaults to on for VRM files, off otherwise. */
   readonly outlineNormals?: Optional<boolean>;
+  /** Target max-axis Mesh SDF voxel resolution (`"auto"` -> 16, `0` disables SDF baking). */
+  readonly sdfResolution?: Optional<number | "auto">;
   /** Material references by the name after `material/`, drawn in place of those Materials; `""` keeps one. */
   readonly materials?: Optional<Readonly<Record<string, string>>>;
 }
@@ -52,6 +54,16 @@ const materialRef = /^(icicle\.material:|$)/;
 
 const settings: Schema<GltfSettings> = schema.object({
   outlineNormals: schema.optional(schema.boolean()),
+  sdfResolution: schema.optional(
+    schema.union(
+      schema.literal("auto"),
+      schema.raw<number>({ type: "integer", minimum: 0, maximum: 64 }, (value, path) =>
+        Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 64
+          ? undefined
+          : { path, message: 'must be "auto" or an integer between 0 and 64' },
+      ),
+    ),
+  ),
   materials: schema.optional(
     schema.raw<Record<string, string>>(
       {
@@ -507,7 +519,7 @@ function appendPrimitive(
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
 export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
-  version: 6,
+  version: 7,
   extensions: [".gltf", ".glb", ".vrm"],
   produces: [
     "icicle.mesh",
@@ -692,7 +704,10 @@ export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
       }
       const skinned = primitives.some((p) => p.getAttribute("JOINTS_0"));
       const baked: BakedMesh = {
-        ...(await bakeMesh({ positions, sections }, { outlineNormals })),
+        ...(await bakeMesh(
+          { positions, uvs: new Float32Array(streams.uvs), sections },
+          { outlineNormals, sdfResolution: ctx.settings.sdfResolution },
+        )),
         positions,
         normals: new Float32Array(streams.normals),
         attributes,

@@ -32,6 +32,7 @@ import type { MaterialTable } from "../materials/material-table.ts";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
 import { type GeometryMesh, GeometryPool, type MeshData } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
+import { MeshSdfPool } from "../pools/mesh-sdf-pool.ts";
 import type { AssetPlacement, ResidencyReport } from "../protocol.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
 import {
@@ -56,6 +57,8 @@ export type { AssetPlacement, ResidencyReport };
 export interface ResidentMesh {
   readonly mesh: GeometryMesh;
   readonly materials: readonly AssetHandle[];
+  /** Per-Section descriptor indices in `MeshSdfPool`. */
+  readonly sdfIds?: Optional<readonly number[]>;
 }
 
 /**
@@ -65,6 +68,8 @@ export interface ResidentMesh {
  */
 export interface AssetResidency {
   readonly geometry: GeometryPool;
+  /** Resident Mesh SDF pool; present on the engine's asset residency. */
+  readonly meshSdf?: Optional<MeshSdfPool>;
   /** Undefined while the Mesh is not resident. */
   mesh(mesh: AssetHandle): Optional<ResidentMesh>;
   /** The Texture Handle a Texture samples through, white until it is resident; 0 for none. */
@@ -114,6 +119,7 @@ export function createAssetResidency(options: AssetResidencyOptions): AssetResid
 
 class Residency implements AssetResidency {
   readonly geometry: GeometryPool;
+  readonly meshSdf: MeshSdfPool;
   readonly #options: AssetResidencyOptions;
   readonly #textures = new Map<AssetHandle, TextureTableEntry>();
   readonly #meshes = new Map<AssetHandle, ResidentMesh>();
@@ -126,6 +132,7 @@ class Residency implements AssetResidency {
   constructor(options: AssetResidencyOptions) {
     this.#options = options;
     this.geometry = new GeometryPool(options.session, { budget: options.budgets?.geometry });
+    this.meshSdf = new MeshSdfPool(options.session);
     if (options.budgets) options.pages.budgets = options.budgets;
     options.pages.onRepack = (moves) => {
       options.textures.move(moves);
@@ -239,7 +246,10 @@ class Residency implements AssetResidency {
             }
             case "icicle.mesh": {
               const old = this.#meshes.get(asset);
-              if (old) this.geometry.release(old.mesh);
+              if (old) {
+                this.geometry.release(old.mesh);
+                for (const sdfId of old.sdfIds ?? []) this.meshSdf.release(sdfId);
+              }
               this.#meshes.delete(asset);
               if (failed) {
                 this.#placements.set(asset, { ref, placement: "placeholder" });
@@ -257,10 +267,17 @@ class Residency implements AssetResidency {
                 this.#placements.set(asset, { ref, placement: "refused", reason });
                 break;
               }
+              const sdfIds = baked.sections.map((_, i) => {
+                try {
+                  return this.meshSdf.add(baked.sdfs?.[i] ?? null, mesh.aabb);
+                } catch {
+                  return 0;
+                }
+              });
               this.#placements.set(asset, { ref, placement: "resident" });
               // Already requested by the Mesh's decode, so these only look the Handles up.
               const defaults = baked.sections.map((s) => assets.load(s.material));
-              this.#meshes.set(asset, { mesh, materials: defaults });
+              this.#meshes.set(asset, { mesh, materials: defaults, sdfIds });
               assets.replace(asset, mesh);
               break;
             }
@@ -350,7 +367,7 @@ export function meshExtractTarget(
       const handles = material === 0 ? resident.materials : resident.materials.map(() => material);
       const slots = handles.map((h) => meshMaterialSlot(h, overrides, slotOf));
       if (slots.some((slot) => slot === undefined)) return undefined;
-      return { mesh: resident.mesh, materials: slots as number[] };
+      return { mesh: resident.mesh, materials: slots as number[], sdfIds: resident.sdfIds };
     },
     outlineReach: (slot) => table.outlineReach(slot),
   };

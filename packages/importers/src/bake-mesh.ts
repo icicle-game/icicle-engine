@@ -1,3 +1,6 @@
+import type { Nullable, Optional } from "@icicle-engine/core";
+import type { BakedMeshSdf } from "@icicle-engine/render";
+import { bakeMeshSdf } from "./bake-sdf.ts";
 import { buildClusterDag } from "./cluster-dag.ts";
 import { bakeOutlineNormals } from "./outline-normals.ts";
 
@@ -11,6 +14,8 @@ export interface MeshSourceSection {
 export interface MeshSource {
   /** xyz per vertex. */
   readonly positions: Float32Array;
+  /** Optional uv0 (two floats per vertex), used when baking closest-surface UVs into Mesh SDFs. */
+  readonly uvs?: Optional<Float32Array>;
   readonly sections: readonly MeshSourceSection[];
 }
 
@@ -38,10 +43,14 @@ export interface ClusteredMesh {
   readonly clusterTriangles: Uint8Array;
   /** Per vertex: octahedral snorm16x2 Outline Normal; present when asked for. */
   readonly outlineNormals?: Uint32Array;
+  /** Per-Section local 3D Mesh SDFs, aligned with `sections`. */
+  readonly sdfs?: readonly Nullable<BakedMeshSdf>[];
 }
 
 export interface MeshBakeOptions {
   readonly outlineNormals?: boolean;
+  /** Target max-axis Mesh SDF voxel resolution (`"auto"` -> 16, `0` disables SDF baking). */
+  readonly sdfResolution?: Optional<number | "auto">;
 }
 
 export async function bakeMesh(
@@ -63,7 +72,15 @@ export async function bakeMesh(
     ...axes.map((a) => a.reduce((min, x) => Math.min(min, x), Infinity)),
     ...axes.map((a) => a.reduce((max, x) => Math.max(max, x), -Infinity)),
   ]);
-  const mesh: ClusteredMesh = { bounds, ...dag };
+  const sdfs =
+    options.sdfResolution === 0
+      ? undefined
+      : source.sections.map((s) =>
+          bakeMeshSdf(source.positions, s.indices, source.uvs, {
+            resolution: options.sdfResolution,
+          }),
+        );
+  const mesh: ClusteredMesh = { bounds, ...dag, ...(sdfs && { sdfs }) };
   if (!options.outlineNormals) return mesh;
   const triangleLists = source.sections.map((s) => s.indices);
   return { ...mesh, outlineNormals: bakeOutlineNormals(source.positions, triangleLists) };

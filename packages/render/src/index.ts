@@ -175,6 +175,7 @@ export {
 } from "./materials/shading-model.ts";
 export {
   type BakedMesh,
+  type BakedMeshSdf,
   type BakedMorphDeltas,
   type BakedMorphTarget,
   decodeBakedMesh,
@@ -190,6 +191,12 @@ export {
   type MeshData,
 } from "./pools/geometry-pool.ts";
 export { InstancePool, type InstanceRecord, instancePoolLibrary } from "./pools/instance-pool.ts";
+export {
+  MeshSdfPool,
+  type MeshSdfPoolOptions,
+  type MeshSdfPoolStats,
+  meshSdfLibrary,
+} from "./pools/mesh-sdf-pool.ts";
 export { decodeOctahedral, encodeOctahedral } from "./pools/octahedral.ts";
 export type {
   LinkedShader,
