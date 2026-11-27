@@ -294,8 +294,9 @@ fn inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
   for (var p = 0u; p < pass_count; p++) {
     let b = draw_bucket(&materials, inst.material, p);
     if (b == no_draw_bucket || !select(in_view, in_cascade, p == shadow_pass)) { continue; }
-    let first = base(b) + atomicAdd(&draws[draw(b) + 1u], inst.cluster_count);
-    for (var k = 0u; k < inst.cluster_count; k++) {
+    let count = select(inst.leaf_cluster_count, inst.cluster_count, inst.leaf_cluster_count == 0u);
+    let first = base(b) + atomicAdd(&draws[draw(b) + 1u], count);
+    for (var k = 0u; k < count; k++) {
       visible[first + k] = vec2u(slot, inst.first_cluster + k);
     }
   }

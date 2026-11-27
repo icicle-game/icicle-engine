@@ -149,6 +149,7 @@ function place(
       bounds,
       firstCluster: section.firstCluster,
       clusterCount: section.clusterCount,
+      leafClusterCount: section.leafClusterCount,
       material: resolved.materials[i] ?? 0,
       flags: region === undefined ? 0 : instanceDeformed,
       deformVertexBase: region ?? vertexBase,

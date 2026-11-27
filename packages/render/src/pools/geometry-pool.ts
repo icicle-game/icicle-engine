@@ -6,11 +6,18 @@ import type { ShaderLibrary } from "../shaders/link-shader.ts";
 export interface MeshData {
   /** Axis-aligned bounding box: min xyz, max xyz. */
   readonly bounds: ArrayLike<number>;
-  readonly sections: readonly { readonly firstCluster: number; readonly clusterCount: number }[];
+  readonly sections: readonly {
+    readonly firstCluster: number;
+    readonly clusterCount: number;
+    /** Number of LOD 0 leaf Clusters stored contiguously at `[firstCluster, firstCluster + leafClusterCount)`. */
+    readonly leafClusterCount?: Optional<number>;
+  }[];
   /** Per Cluster: vertexOffset, triangleOffset (in bytes), vertexCount, triangleCount, all within this Mesh. */
   readonly clusters: Uint32Array;
   /** Per Cluster: bounding sphere center xyz and radius, normal cone axis xyz and cutoff. */
   readonly clusterBounds: Float32Array;
+  /** Per Cluster (12 words = 48 B): lodSphere(4f), parentSphere(4f), lodError(f), parentError(f), packedMeta(u32), reserved(u32). */
+  readonly clusterLod?: Optional<Uint32Array>;
   /** Cluster-local vertex slots, each a vertex index of this Mesh. */
   readonly clusterVertices: Uint32Array;
   /** Three Cluster-local vertex slots per triangle. */
@@ -43,7 +50,11 @@ export interface GeometryMesh {
   /** Local axis-aligned bounding box: min xyz, max xyz. */
   readonly aabb: readonly number[];
   /** Each Section's Clusters, as Cluster indices of the pool. */
-  readonly sections: readonly { readonly firstCluster: number; readonly clusterCount: number }[];
+  readonly sections: readonly {
+    readonly firstCluster: number;
+    readonly clusterCount: number;
+    readonly leafClusterCount: number;
+  }[];
 }
 
 /** An exclusive region: vertices of the streams a Deformer rewrites that one instance owns. */
@@ -112,6 +123,7 @@ const streams: readonly { readonly counter: Counter; readonly words: number }[] 
   { counter: "triangleWords", words: 1 }, // Cluster triangles, four bytes a word
   { counter: "deformWords", words: 1 }, // what Deformers read
   { counter: "staticVertices", words: 2 }, // the second UV set
+  { counter: "clusters", words: 12 }, // Cluster LOD hierarchy metadata
 ];
 /** Words a vertex of an exclusive region takes. */
 const regionWords = 11;
@@ -170,6 +182,18 @@ struct ClusterBounds {
   cone: vec4f,
 }
 
+struct ClusterLod {
+  lod_sphere: vec4f,
+  parent_sphere: vec4f,
+  lod_error: f32,
+  parent_error: f32,
+  packed_meta: u32,
+  reserved: u32,
+}
+
+const cluster_lod_is_leaf = 0x100u;
+const cluster_lod_is_root = 0x200u;
+
 fn word(g: ptr<storage, array<u32>, read>, stream: u32, i: u32) -> u32 {
   return (*g)[(*g)[stream] + i];
 }
@@ -188,6 +212,18 @@ fn cluster_bounds(g: ptr<storage, array<u32>, read>, c: u32) -> ClusterBounds {
   return ClusterBounds(
     vec4f(float(g, 5u, i), float(g, 5u, i + 1u), float(g, 5u, i + 2u), float(g, 5u, i + 3u)),
     vec4f(float(g, 5u, i + 4u), float(g, 5u, i + 5u), float(g, 5u, i + 6u), float(g, 5u, i + 7u)),
+  );
+}
+
+fn cluster_lod(g: ptr<storage, array<u32>, read>, c: u32) -> ClusterLod {
+  let i = 12u * c;
+  return ClusterLod(
+    vec4f(float(g, 10u, i), float(g, 10u, i + 1u), float(g, 10u, i + 2u), float(g, 10u, i + 3u)),
+    vec4f(float(g, 10u, i + 4u), float(g, 10u, i + 5u), float(g, 10u, i + 6u), float(g, 10u, i + 7u)),
+    float(g, 10u, i + 8u),
+    float(g, 10u, i + 9u),
+    word(g, 10u, i + 10u),
+    word(g, 10u, i + 11u),
   );
 }
 
@@ -389,6 +425,11 @@ export class GeometryPool {
         );
       }
     }
+    if (mesh.clusterLod && mesh.clusterLod.length !== 12 * need.clusters) {
+      throw new RangeError(
+        `clusterLod holds ${mesh.clusterLod.length / 12} clusters, but clusters holds ${need.clusters}.`,
+      );
+    }
     const { at, reusedStaticVertices } = this.#take(need);
 
     const clusters = mesh.clusters.slice();
@@ -403,6 +444,34 @@ export class GeometryPool {
     } else {
       triangles = new Uint8Array(4 * need.triangleWords);
       triangles.set(mesh.clusterTriangles);
+    }
+    let clusterLod: Uint32Array;
+    if (mesh.clusterLod) {
+      clusterLod = mesh.clusterLod;
+    } else {
+      // Meshes without a baked Cluster DAG act as single-level LOD 0 roots using their cull spheres.
+      clusterLod = new Uint32Array(12 * need.clusters);
+      const lodF32 = new Float32Array(clusterLod.buffer);
+      for (let c = 0; c < need.clusters; c++) {
+        const b = 8 * c;
+        const o = 12 * c;
+        const cx = mesh.clusterBounds[b] as number;
+        const cy = mesh.clusterBounds[b + 1] as number;
+        const cz = mesh.clusterBounds[b + 2] as number;
+        const r = mesh.clusterBounds[b + 3] as number;
+        lodF32[o] = cx;
+        lodF32[o + 1] = cy;
+        lodF32[o + 2] = cz;
+        lodF32[o + 3] = r;
+        lodF32[o + 4] = cx;
+        lodF32[o + 5] = cy;
+        lodF32[o + 6] = cz;
+        lodF32[o + 7] = r;
+        lodF32[o + 8] = 0;
+        lodF32[o + 9] = -1;
+        clusterLod[o + 10] = 0x300;
+        clusterLod[o + 11] = 0;
+      }
     }
     this.#writeStream(0, 3 * at.vertices, 3 * vertexCount, mesh.positions);
     this.#writeStream(1, 7 * at.vertices, 7 * vertexCount, mesh.normals);
@@ -425,6 +494,7 @@ export class GeometryPool {
       // Fresh WebGPU tail bytes are already zero; only a reused freed range may hold old UV1 data.
       this.#fillStream(9, 2 * at.staticVertices, 2 * vertexCount, 0);
     }
+    this.#writeStream(10, 12 * at.clusters, clusterLod.length, clusterLod);
     const b = Array.from(mesh.bounds);
     const min = b.slice(0, 3);
     const max = b.slice(3, 6);
@@ -441,6 +511,7 @@ export class GeometryPool {
       sections: mesh.sections.map((s) => ({
         firstCluster: s.firstCluster + at.clusters,
         clusterCount: s.clusterCount,
+        leafClusterCount: s.leafClusterCount ?? s.clusterCount,
       })),
     };
     this.#ranges.set(resident, { at, need });

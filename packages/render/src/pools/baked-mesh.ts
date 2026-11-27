@@ -1,4 +1,4 @@
-import type { Nullable } from "@icicle-engine/core";
+import type { Nullable, Optional } from "@icicle-engine/core";
 import type { MeshData } from "./geometry-pool.ts";
 
 /** A Morph Target's name and its default weight. */
@@ -33,6 +33,7 @@ export interface BakedMesh extends MeshData {
     readonly material: string;
     readonly firstCluster: number;
     readonly clusterCount: number;
+    readonly leafClusterCount?: Optional<number>;
   }[];
   /** Per vertex: four joint indices into the source skin's joint list. */
   readonly joints?: Uint16Array;

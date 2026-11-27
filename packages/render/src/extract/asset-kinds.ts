@@ -25,6 +25,7 @@ import { textureThumbnailer } from "./thumbnails.ts";
 /** The Asset Kind `icicle.mesh`: a Baked Mesh; it loads each Section's default Material with it. */
 export const MeshAssetKind: DefinedAssetKind<BakedMesh> = defineAssetKind<BakedMesh>({
   id: "icicle.mesh",
+  bakedVersion: 2,
   decode(bytes, ctx) {
     const mesh = decodeBakedMesh(bytes);
     for (const section of mesh.sections) ctx.load(section.material);

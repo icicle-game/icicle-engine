@@ -51,12 +51,15 @@ test("clusters hold exactly the source triangles, at most 128 triangles and 128 
   const mesh = await bakeMesh({ positions, sections: [{ material: "m", indices }] });
 
   const clusterCount = mesh.clusters.length / 4;
-  expect(clusterCount).toBeGreaterThan(1);
+  const leafCount = mesh.sections[0]!.leafClusterCount;
+  expect(leafCount).toBeGreaterThan(1);
+  expect(clusterCount).toBeGreaterThanOrEqual(leafCount);
+  expect(mesh.clusterLod.length).toBe(clusterCount * 12);
   for (let c = 0; c < clusterCount; c++) {
     expect(mesh.clusters[c * 4 + 2]).toBeLessThanOrEqual(128);
     expect(mesh.clusters[c * 4 + 3]).toBeLessThanOrEqual(128);
   }
-  expect(canonicalTriangles(clusterTriangles(mesh, 0, clusterCount))).toEqual(
+  expect(canonicalTriangles(clusterTriangles(mesh, 0, leafCount))).toEqual(
     canonicalTriangles(indices),
   );
 });
@@ -101,6 +104,7 @@ test("baking the same source twice gives byte-identical streams", async () => {
       mesh.bounds,
       mesh.clusters,
       mesh.clusterBounds,
+      mesh.clusterLod,
       mesh.clusterVertices,
       mesh.clusterTriangles,
       mesh.outlineNormals!,
@@ -146,10 +150,10 @@ test("each Section keeps its default Material and owns the Clusters cut from its
   expect(a!.firstCluster).toBe(0);
   expect(b!.firstCluster).toBe(a!.clusterCount);
   expect(b!.firstCluster + b!.clusterCount).toBe(mesh.clusters.length / 4);
-  expect(canonicalTriangles(clusterTriangles(mesh, a!.firstCluster, a!.clusterCount))).toEqual(
+  expect(canonicalTriangles(clusterTriangles(mesh, a!.firstCluster, a!.leafClusterCount))).toEqual(
     canonicalTriangles(skin),
   );
-  expect(canonicalTriangles(clusterTriangles(mesh, b!.firstCluster, b!.clusterCount))).toEqual(
+  expect(canonicalTriangles(clusterTriangles(mesh, b!.firstCluster, b!.leafClusterCount))).toEqual(
     canonicalTriangles(cloth),
   );
 });
