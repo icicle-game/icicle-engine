@@ -23,7 +23,7 @@ import {
   write,
 } from "@icicle-engine/core";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { type RunOptions, runHeadless } from "./headless.ts";
+import { diffRuns, type RunOptions, runHeadless } from "./headless.ts";
 import { encodePng } from "./png.ts";
 
 const Counter = defineComponent("game.Counter", { n: u32 });
@@ -385,5 +385,69 @@ test("a shot the Host writes under the run's root is compared from there", async
     exitCode: 1,
     errors: [],
     shots: [{ path: ".icicle/out/start.png", golden: { status: "missing" } }],
+  });
+});
+
+test("hashEvery records each N-th frame after that frame's Run Script calls, through trailing frames", async () => {
+  const bump = definePlugin({
+    name: "game.bump",
+    requires: [game],
+    register: [
+      defineMethod({
+        id: "game.bump",
+        summary: "Adds delta to the counter.",
+        effect: "write",
+        params: schema.object({ delta: schema.number() }),
+        result: schema.object({}),
+        handle({ delta }, app) {
+          const e = app.world.roots()[0];
+          if (e !== undefined) {
+            app.world.insert(e, Counter, { n: (app.world.get(e, Counter)?.n ?? 0) + delta });
+          }
+          return {};
+        },
+      }),
+    ],
+  });
+  const result = await run({
+    game: bump,
+    scene,
+    frames: 4,
+    hashEvery: 2,
+    script: {
+      format: "icicle.run@1",
+      steps: [
+        { frame: 0, call: "game.bump", params: { delta: 10 } },
+        { frame: 2, call: "game.bump", params: { delta: 100 } },
+      ],
+    },
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.frames).toBe(4);
+  expect(result.hashes?.map((h) => h.frame)).toEqual([0, 2, 4]);
+  // Frame 0 hash reflects the frame-0 script mutation (n = 5 + 10 = 15), not the unmutated scene.
+  const baseline = await run({
+    game: bump,
+    scene: { ...scene, entities: [{ id: "a", components: { "game.Counter": { n: 15 } } }] },
+    frames: 0,
+  });
+  expect(result.hashes?.[0]?.hash).toBe(baseline.worldHash);
+  expect(result.hashes?.[2]?.hash).toBe(result.worldHash);
+});
+
+test("diffRuns validates each run's Run Script before replaying", async () => {
+  const a = await run({ scene, frames: 2, hashEvery: 1 });
+  const b = await run({
+    scene: { ...scene, entities: [{ id: "a", components: { "game.Counter": { n: 9 } } }] },
+    frames: 2,
+    hashEvery: 1,
+  });
+  const badScript = join(dir, "bad.irun");
+  await writeFile(badScript, 'format = "icicle.run@2"\nsteps = []\n');
+  expect(a.inputs).toBeDefined();
+  const tampered = { ...a, inputs: { ...(a.inputs ?? { game }), script: badScript } };
+  await expect(diffRuns(tampered, b)).rejects.toMatchObject({
+    kind: "icicle.invalid_script",
+    path: "format",
   });
 });

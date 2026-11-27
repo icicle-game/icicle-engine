@@ -59,18 +59,44 @@ export interface RunScriptReport {
 
 export interface RunScriptOptions {
   /** Seconds each Step advances; 1/60 by default. */
-  readonly dt?: number;
+  readonly dt?: Optional<number>;
+}
+
+/** Callbacks around each Step driven by a ScriptRunner. */
+export interface ScriptRunnerHooks {
+  /** Runs immediately before `app.step(dt)` at `frame`, after `frame`'s Run Script calls. */
+  readonly beforeStep?: Optional<(frame: number) => void | Promise<void>>;
+  /** Runs immediately after `app.step(dt)` advances to `frame`, before `frame`'s Run Script calls. */
+  readonly afterStep?: Optional<(frame: number) => void | Promise<void>>;
+}
+
+/** Composable frame-by-frame runner for a validated Run Script against a started App. */
+export interface ScriptRunner {
+  /** Steps run so far, starting from `Time.frame` at creation (counts Steps even in Edit Mode). */
+  readonly frame: number;
+  /**
+   * Runs any pending calls at the current frame, settles Assets, advances one Step with hooks,
+   * and runs the new frame's calls. Returns the new `frame`.
+   */
+  stepFrame(hooks?: ScriptRunnerHooks): Promise<number>;
+  /**
+   * Runs any pending calls at the current frame and steps until `frame >= frames`, returning the
+   * report of all executed steps so far.
+   */
+  runTo(frames: number, hooks?: ScriptRunnerHooks): Promise<RunScriptReport>;
+  /** Snapshot of the outcomes executed so far, in file order. */
+  report(): RunScriptReport;
 }
 
 /**
- * Steps the started App by fixed `dt` and calls each step's method once its frame is reached.
+ * Validates `script` and returns a frame-by-frame runner for a started App.
  * Before each Step it waits for every loading Asset, so the same inputs give the same World Hash.
  */
-export async function runScript(
+export function createScriptRunner(
   app: App,
   script: RunScript,
   { dt = 1 / 60 }: RunScriptOptions = {},
-): Promise<RunScriptReport> {
+): ScriptRunner {
   const mismatch = runScriptSchema.check(script, "");
   if (mismatch) {
     const where = mismatch.path ? `"${mismatch.path}"` : "it";
@@ -87,24 +113,70 @@ export async function runScript(
     const message = `steps[${late.index}] runs at frame ${late.frame}, but the App has already run ${done} Steps.`;
     throw new IcicleError("icicle.bad_state", message);
   }
-  const steps: StepOutcome[] = [];
-  for (const { index, frame, call, params, expect } of order) {
-    for (; done < frame; done++) {
-      await app.assets.settled();
-      app.step(dt);
+  const outcomes: Optional<StepOutcome>[] = new Array(script.steps.length);
+  let next = 0;
+
+  const runCallsAt = async (target: number): Promise<void> => {
+    while (next < order.length && (order[next] as (typeof order)[number]).frame === target) {
+      const { index, frame, call, params, expect } = order[next] as (typeof order)[number];
+      next++;
+      const request = { jsonrpc: "2.0", id: index, method: call, params };
+      const { result, error } = JSON.parse((await send(JSON.stringify(request))) as string);
+      const outcome: Mutable<StepOutcome> = error
+        ? { index, frame, call, error: { code: error.code, message: error.message, ...error.data } }
+        : { index, frame, call, result };
+      if (expect !== undefined) {
+        const diff = error ? [] : differences(expect, result, "");
+        outcome.expect = diff.length > 0 ? { ok: false, diff } : { ok: !error };
+      }
+      outcomes[index] = outcome;
     }
-    const request = { jsonrpc: "2.0", id: index, method: call, params };
-    const { result, error } = JSON.parse((await send(JSON.stringify(request))) as string);
-    const outcome: Mutable<StepOutcome> = error
-      ? { index, frame, call, error: { code: error.code, message: error.message, ...error.data } }
-      : { index, frame, call, result };
-    if (expect !== undefined) {
-      const diff = error ? [] : differences(expect, result, "");
-      outcome.expect = diff.length > 0 ? { ok: false, diff } : { ok: !error };
-    }
-    steps[index] = outcome;
-  }
-  return { ok: steps.every((s) => !s.error && s.expect?.ok !== false), steps };
+  };
+
+  const report = (): RunScriptReport => {
+    const steps = outcomes.filter((s): s is StepOutcome => s !== undefined);
+    return { ok: steps.every((s) => !s.error && s.expect?.ok !== false), steps };
+  };
+
+  const stepFrame = async (hooks?: ScriptRunnerHooks): Promise<number> => {
+    await runCallsAt(done);
+    await app.assets.settled();
+    await hooks?.beforeStep?.(done);
+    app.step(dt);
+    done++;
+    await hooks?.afterStep?.(done);
+    await runCallsAt(done);
+    return done;
+  };
+
+  const runTo = async (frames: number, hooks?: ScriptRunnerHooks): Promise<RunScriptReport> => {
+    await runCallsAt(done);
+    while (done < frames) await stepFrame(hooks);
+    return report();
+  };
+
+  return {
+    get frame() {
+      return done;
+    },
+    stepFrame,
+    runTo,
+    report,
+  };
+}
+
+/**
+ * Steps the started App by fixed `dt` and calls each step's method once its frame is reached.
+ * Before each Step it waits for every loading Asset, so the same inputs give the same World Hash.
+ */
+export async function runScript(
+  app: App,
+  script: RunScript,
+  options?: RunScriptOptions,
+): Promise<RunScriptReport> {
+  const runner = createScriptRunner(app, script, options);
+  const last = script.steps.reduce((max, s) => Math.max(max, s.frame), runner.frame);
+  return runner.runTo(last);
 }
 
 const isNumber = (arg: unknown): boolean => typeof arg === "number";
