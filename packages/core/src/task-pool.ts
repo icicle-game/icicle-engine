@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { AssembleOptions, ExecutorChoice } from "./app.ts";
 import {
   type CommandBuffer,
@@ -46,7 +47,7 @@ export interface RunMessage {
   readonly schedule: string;
   readonly position: number;
   readonly tick: number;
-  readonly lastRuns: Readonly<Record<string, number | undefined>>;
+  readonly lastRuns: Readonly<Record<string, Optional<number>>>;
   /** Each Message reader's window by parameter name. */
   readonly windows: Readonly<Record<string, Window>>;
   readonly from: number;
@@ -228,11 +229,11 @@ export function createTaskPool(
   // An App that is never started never awaits this.
   ready.catch(() => {});
 
-  let world: WorldData | undefined;
-  let components: Map<string, AnyComponent> | undefined;
-  let layout: { structure: number; value: WorldLayout } | undefined;
+  let world: Optional<WorldData>;
+  let components: Optional<Map<string, AnyComponent>>;
+  let layout: Optional<{ structure: number; value: WorldLayout }>;
   const queue: Task[] = [];
-  let failure: Error | undefined;
+  let failure: Optional<Error>;
   const decoder = new TextDecoder();
 
   /** Gives queued tasks to Workers without one first, then a next one to each busy Worker. */

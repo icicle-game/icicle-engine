@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { JsonObject } from "./component.ts";
 import {
   type Anchors,
@@ -166,7 +167,7 @@ export async function importPlugin(address: PluginAddress): Promise<AddressedPlu
   const name = address.export ?? "default";
   const module: Record<string, unknown> = await import(/* @vite-ignore */ address.module);
   const plugin = module[name];
-  if (typeof (plugin as AnyPlugin | undefined)?.build !== "function") {
+  if (typeof (plugin as Optional<AnyPlugin>)?.build !== "function") {
     throw new Error(`Module "${address.module}" has no Plugin export "${name}".`);
   }
   return { ...address, plugin: plugin as AnyPlugin };
@@ -316,7 +317,7 @@ export function resolvePlugins(
   };
   const visitPlugin = (
     plugin: AnyPlugin,
-    config: JsonObject | undefined,
+    config: Optional<JsonObject>,
     referrer: string,
     inGroup: boolean,
   ): void => {
@@ -472,7 +473,7 @@ export function resolvePlugins(
 }
 
 /** Why a value is not JSON data, naming where in it; undefined when it is. */
-function notJson(value: unknown, path: string): string | undefined {
+function notJson(value: unknown, path: string): Optional<string> {
   const at = path ? `"${path}"` : "it";
   if (value === null || typeof value === "string" || typeof value === "boolean") return undefined;
   if (typeof value === "number") return Number.isFinite(value) ? undefined : `${at} is ${value}`;

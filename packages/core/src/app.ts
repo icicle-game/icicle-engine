@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import {
   AssetEvent,
   AssetKindKind,
@@ -276,8 +277,8 @@ export function createApp(options: AppOptions): App {
   if (!(Number.isInteger(workers) && workers >= 1)) {
     throw new RangeError(`workers must be a whole number >= 1, not ${workers}.`);
   }
-  let pool: TaskPool | undefined;
-  let poolRunner: TaskPoolRunner | undefined;
+  let pool: Optional<TaskPool>;
+  let poolRunner: Optional<TaskPoolRunner>;
   let built = false;
   const executorContext: ExecutorContext = {
     world,
@@ -344,8 +345,8 @@ export function createApp(options: AppOptions): App {
   let state: "created" | "starting" | "started" | "disposed" = "created";
   const started: ResolvedPlugin[] = [];
   const stopStarting = Promise.withResolvers<void>();
-  let starting: Promise<void> | undefined;
-  let disposing: Promise<void> | undefined;
+  let starting: Optional<Promise<void>>;
+  let disposing: Optional<Promise<void>>;
   let stepping = false;
   let ranStartup = false;
   const assertNotStepping = () => {
@@ -462,12 +463,10 @@ export function createApp(options: AppOptions): App {
       const previousSystemMs = systemMs;
       scheduleMs = {};
       systemMs = {};
-      const frame:
-        | {
-            spans: StepProfile["spans"][number][];
-            schedules: StepProfile["schedules"][number][];
-          }
-        | undefined = collectProfile ? { spans: [], schedules: [] } : undefined;
+      const frame: Optional<{
+        spans: StepProfile["spans"][number][];
+        schedules: StepProfile["schedules"][number][];
+      }> = collectProfile ? { spans: [], schedules: [] } : undefined;
       const startMs = frame && now ? now() : 0;
       try {
         // Time is World state, so Edit Mode never moves it.

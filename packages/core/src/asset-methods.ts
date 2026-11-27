@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import {
   type AssetContext,
@@ -68,7 +69,7 @@ const exists = (store: AssetStore, path: string): Promise<boolean> =>
   store.read(path).then(
     () => true,
     (e) => {
-      if ((e as Error | undefined)?.name === "NotFoundError") return false;
+      if ((e as Optional<Error>)?.name === "NotFoundError") return false;
       throw e;
     },
   );
@@ -76,10 +77,10 @@ const exists = (store: AssetStore, path: string): Promise<boolean> =>
 /** The holders `rewrite` changes, with their new text; icicle.bad_state when one cannot be rewritten. */
 function rewriteHolders(
   holders: readonly RefHolder[],
-  rewrite: (text: string) => string | undefined,
+  rewrite: (text: string) => Optional<string>,
 ): RefHolder[] {
   return holders.flatMap((h) => {
-    let text: string | undefined;
+    let text: Optional<string>;
     try {
       text = rewrite(h.text);
     } catch (e) {
@@ -135,7 +136,7 @@ async function move(app: App, params: Params<"asset.move">): Promise<Result<"ass
     : [from, ...(exists.has(sidecar) ? [sidecar] : [])];
   if (files.length === 0) throw invalid("from", "names no file, nor a directory with files");
   if (to === from || to.startsWith(`${from}/`)) throw invalid("to", "is where it is, or inside it");
-  const target = (file: string): string | undefined =>
+  const target = (file: string): Optional<string> =>
     isDir
       ? file.startsWith(`${from}/`)
         ? to + file.slice(from.length)
@@ -234,7 +235,7 @@ async function brokenRefs(app: App, prefix: string): Promise<Result<"asset.broke
   );
   const listed = new Set(await store.list(""));
   const there = new Map<string, Promise<boolean>>();
-  const made = new Map<string, Promise<string[] | undefined>>();
+  const made = new Map<string, Promise<Optional<string[]>>>();
   // A file that cannot be read is there, if broken in another way.
   const fileThere = (file: string) => listed.has(file) || exists(store, file).catch(() => true);
   const names = async (file: string) => {
@@ -469,7 +470,7 @@ async function extract(
   );
   await write(app, to, authored);
   const patch = importer.remap?.(name, target);
-  let settings: JsonValue | undefined;
+  let settings: Optional<JsonValue>;
   const remap = async () => {
     settings = patch && (await configure(app, file, patch)).settings;
   };

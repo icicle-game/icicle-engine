@@ -1,3 +1,5 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
+
 export type Verb = "add" | "replace" | "disable" | "order";
 
 interface Identified {
@@ -8,9 +10,9 @@ export interface KindOptions<T extends Identified> {
   /** What Plugins may do with entries of this kind. */
   readonly verbs: readonly Verb[];
   /** Returns why an added value is invalid, or nothing when it is valid. */
-  check?(value: T): string | undefined;
+  check?(value: T): Optional<string>;
   /** Returns why `next` cannot stand in for `old`, or nothing when it can. */
-  checkReplace?(old: T, next: T): string | undefined;
+  checkReplace?(old: T, next: T): Optional<string>;
   /** Other kinds whose ids this kind's anchors may name, besides its own. */
   readonly anchorKinds?: readonly Kind<never>[];
 }
@@ -33,7 +35,7 @@ export interface Entry<T> {
   readonly value: T;
   readonly enabled: boolean;
   /** The Plugin whose Override won, if any. */
-  readonly overriddenBy: string | null;
+  readonly overriddenBy: Nullable<string>;
   readonly before: readonly string[];
   readonly after: readonly string[];
 }
@@ -161,7 +163,7 @@ interface MutableEntry {
   plugin: string;
   value: Identified;
   enabled: boolean;
-  overriddenBy: string | null;
+  overriddenBy: Nullable<string>;
   before: string[];
   after: string[];
 }
@@ -218,7 +220,7 @@ function resolve(
   const byKind = new Map<AnyKind, Map<string, MutableEntry>>();
   const known = (kind: AnyKind) => byKind.get(kind) ?? new Map<string, MutableEntry>();
   const unknownId = (op: Op, what: string): void => {
-    let closest: string | undefined;
+    let closest: Optional<string>;
     for (const id of known(op.kind).keys()) {
       if (closest === undefined || editDistance(op.id, id) < editDistance(op.id, closest)) {
         closest = id;

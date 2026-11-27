@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { type AssetStore, parseAssetRef } from "./asset.ts";
 import { importSettingsSuffix } from "./importer.ts";
 import type { HostFiles } from "./plugin.ts";
@@ -12,7 +13,7 @@ const refStart = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+:/;
  * A reference string to a file's Asset as its kind, its file's canonical Asset Path, and its `#`
  * name (with the `#`, or `""`); undefined for any other string, anonymous references included.
  */
-export function refParts(s: string): { kind: string; file: string; name: string } | undefined {
+export function refParts(s: string): Optional<{ kind: string; file: string; name: string }> {
   if (!refStart.test(s)) return undefined;
   try {
     const { kind, path } = parseAssetRef(s);
@@ -61,8 +62,8 @@ function mapStrings(value: JsonValue, to: ReadonlyMap<string, string>): JsonValu
  */
 export function rewriteRefs(
   text: string,
-  moved: (file: string) => string | undefined,
-): string | undefined {
+  moved: (file: string) => Optional<string>,
+): Optional<string> {
   return rewriteStrings(text, (s) => {
     const ref = refParts(s);
     const file = ref && moved(ref.file);
@@ -76,8 +77,8 @@ export function rewriteRefs(
  */
 export function replaceRefs(
   text: string,
-  to: (ref: NonNullable<ReturnType<typeof refParts>>) => string | undefined,
-): string | undefined {
+  to: (ref: NonNullable<ReturnType<typeof refParts>>) => Optional<string>,
+): Optional<string> {
   return rewriteStrings(text, (s) => {
     const ref = refParts(s);
     return ref && to(ref);
@@ -90,8 +91,8 @@ export function replaceRefs(
  */
 export function rewriteStrings(
   text: string,
-  to: (s: string) => string | undefined,
-): string | undefined {
+  to: (s: string) => Optional<string>,
+): Optional<string> {
   const before = parseDocument(text);
   const found = new Set<string>();
   strings(before, found);
@@ -132,7 +133,7 @@ const decoder = new TextDecoder();
  */
 export async function refHolders(
   store: AssetStore,
-  files: HostFiles | undefined,
+  files: Optional<HostFiles>,
   prefix = "",
 ): Promise<RefHolder[]> {
   const holder = async (file: string, read: () => Promise<Uint8Array>, project?: true) => {
@@ -141,7 +142,7 @@ export async function refHolders(
       text = decoder.decode(await read());
     } catch (e) {
       // The Host's files promise no NotFoundError, so a Project Manifest that cannot be read is none.
-      if (project || (e as Error | undefined)?.name === "NotFoundError") return undefined;
+      if (project || (e as Optional<Error>)?.name === "NotFoundError") return undefined;
       throw e;
     }
     let refs: string[] = [];
@@ -187,7 +188,7 @@ const gameCode = /\.(ts|tsx|js|mjs)$/;
  * line. None without the Host's files or a Project Manifest naming the Game.
  */
 export async function gameMentions(
-  files: HostFiles | undefined,
+  files: Optional<HostFiles>,
   paths: readonly string[],
 ): Promise<{ file: string; line: number }[]> {
   if (!files || paths.length === 0) return [];

@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { assemble, makeRegistryReport } from "./app.ts";
 import { importPlugin, type TaskPort } from "./plugin.ts";
 import type { Slice } from "./query.ts";
@@ -41,7 +42,7 @@ export function serveTaskWorker(
   port: TaskPort,
   timer?: Pick<Performance, "now" | "timeOrigin">,
 ): (reason: string) => void {
-  let served: Served | undefined;
+  let served: Optional<Served>;
   port.onMessage((message) => {
     const m = message as InitMessage | RunMessage;
     if (m.type === "init") {
@@ -72,7 +73,7 @@ export function serveTaskWorker(
 
 async function rebuild(
   init: InitMessage,
-  timer: Pick<Performance, "now" | "timeOrigin"> | undefined,
+  timer: Optional<Pick<Performance, "now" | "timeOrigin">>,
 ): Promise<Served> {
   const roots = await Promise.all(
     init.roots.map((r) => (typeof r === "string" ? r : importPlugin(r))),

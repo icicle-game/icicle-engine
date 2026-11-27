@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import type { JsonObject, JsonValue } from "./component.ts";
 import { serveInspection } from "./inspection.ts";
@@ -128,7 +129,7 @@ const operators: Readonly<Record<string, Operator>> = {
 };
 
 /** The operator an expected object stands for, with its argument, if it is one. */
-function operatorOf(value: object): [string, unknown] | undefined {
+function operatorOf(value: object): Optional<[string, unknown]> {
   const entries = Object.entries(value);
   const [key] = entries[0] ?? [];
   return entries.length === 1 && key?.startsWith("$")
@@ -136,7 +137,7 @@ function operatorOf(value: object): [string, unknown] | undefined {
     : undefined;
 }
 
-function checkExpect(value: unknown, path: string): Mismatch | undefined {
+function checkExpect(value: unknown, path: string): Optional<Mismatch> {
   if (Array.isArray(value)) {
     for (const [i, item] of value.entries()) {
       const problem = checkExpect(item, `${path}[${i}]`);

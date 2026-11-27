@@ -1,3 +1,4 @@
+import type { Nullable } from "@icicle-engine/types";
 import { assetPath } from "./asset.ts";
 import type { JsonObject } from "./component.ts";
 import { IcicleError, type ProjectManifest } from "./protocol-client.ts";
@@ -50,7 +51,7 @@ const manifestSchema = schema.object({
 
 /** Checks a parsed Project Manifest; fails with `icicle.invalid_input` at the first bad field. */
 export function parseProjectManifest(json: unknown): ProjectManifest {
-  const format = (json as { format?: unknown } | null)?.format;
+  const format = (json as Nullable<{ format?: unknown }>)?.format;
   if (format === "icicle.project@1") {
     const message = `Project Manifest format "${format}" is older than this engine's; convert the Project with \`icicle migrate <dir>\`.`;
     throw new IcicleError("icicle.invalid_input", message, { path: "format" });

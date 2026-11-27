@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import {
@@ -28,7 +29,7 @@ const mat: AssetKind<unknown> = {
 const mesh: AssetKind<unknown> = { id: "game.mesh", decode: (bytes) => bytes };
 
 /** A `.glb` makes `material/Skin` and `mesh/Body`; its `materials` setting remaps Materials. */
-const model: Importer<{ materials?: Record<string, string> | undefined }> = {
+const model: Importer<{ materials?: Optional<Record<string, string>> }> = {
   id: "game.model",
   version: 1,
   extensions: [".glb"],

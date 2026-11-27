@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
 import { assetMethods } from "./asset-methods.ts";
 import { ComponentKind, fieldsSchema, type JsonObject, jsonSchema } from "./component.ts";
@@ -147,7 +148,7 @@ export interface ServeOptions {
   /** Refuses `write` and `control` methods with `icicle.forbidden`. */
   readonly readOnly?: boolean;
   /** Sends this client one JSON-RPC notification; without it, the client cannot `rpc.subscribe`. */
-  readonly notify?: ((message: string) => void) | undefined;
+  readonly notify?: Optional<(message: string) => void>;
 }
 
 const schemas = schema.raw<Record<string, JsonObject>>({
@@ -274,8 +275,8 @@ export async function runMethod(
 /** Answers JSON-RPC 2.0 messages, single or batched, by calling `call` for each request. */
 export function jsonRpc(call: (method: string, params: unknown) => Promise<unknown>): Send {
   /** The response to one request, or nothing for a notification. */
-  const answer = async (request: unknown): Promise<object | undefined> => {
-    const r = request as Record<string, unknown> | null;
+  const answer = async (request: unknown): Promise<Optional<object>> => {
+    const r = request as Nullable<Record<string, unknown>>;
     const id = r?.id;
     const valid =
       typeof r === "object" &&

@@ -1,3 +1,4 @@
+import type { Nullable } from "@icicle-engine/types";
 import { describeMethod, jsonRpc, runMethod } from "./inspection.ts";
 import type { Effect } from "./inspection-method.ts";
 import {
@@ -181,7 +182,7 @@ function forHost(message: string): boolean {
     return false;
   }
   return (Array.isArray(parsed) ? parsed : [parsed]).some((r) => {
-    const method = (r as { method?: unknown } | null)?.method;
+    const method = (r as Nullable<{ method?: unknown }>)?.method;
     return typeof method === "string" && (method === "rpc.discover" || method.startsWith("host."));
   });
 }

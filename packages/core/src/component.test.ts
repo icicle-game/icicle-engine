@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { expect, expectTypeOf, test } from "vitest";
 import {
   animatable,
@@ -284,9 +285,7 @@ test("an Object Component carries optional typed hooks that save its value as JS
   });
   const saved = Brain.serialize?.save(new Map([["fear", 3]]));
   expect(saved).toEqual({ fear: 3 });
-  expectTypeOf(Brain.serialize?.load(saved ?? null)).toEqualTypeOf<
-    Map<string, number> | undefined
-  >();
+  expectTypeOf(Brain.serialize?.load(saved ?? null)).toEqualTypeOf<Optional<Map<string, number>>>();
   expect(objectComponent("game.Opaque", 1).serialize).toBeUndefined();
   expect(jsonSchema(Brain)).toEqual({
     $schema: "https://json-schema.org/draft/2020-12/schema",

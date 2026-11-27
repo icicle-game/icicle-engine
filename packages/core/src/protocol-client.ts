@@ -1,6 +1,8 @@
 /** The client side of the Inspection Protocol; it imports nothing else from the engine at runtime. */
 
-export type { Nullable, Optional } from "@icicle-engine/types";
+import type { Nullable, Optional } from "@icicle-engine/types";
+
+export type { Nullable, Optional };
 
 /**
  * Params and result of each Inspection Method, by name. Packages that register methods add theirs:
@@ -13,7 +15,7 @@ export interface InspectionMethods {
    * and write; each read that returns a non-empty list comes as an `rpc.notify` notification.
    */
   "rpc.subscribe": {
-    params: { method: string; params?: JsonObject | undefined };
+    params: { method: string; params?: Optional<JsonObject> };
     /** `result` is the first read; the notifications continue from its cursor. */
     result: { subscription: number; result: unknown };
   };
@@ -39,9 +41,9 @@ export interface InspectionMethods {
     params: {
       appId: string;
       mode: "edit" | "play";
-      scene?: string | undefined;
-      paused?: boolean | undefined;
-      executor?: HostExecutor | undefined;
+      scene?: Optional<string>;
+      paused?: Optional<boolean>;
+      executor?: Optional<HostExecutor>;
     };
     result: HostApp;
   };
@@ -51,7 +53,7 @@ export interface InspectionMethods {
    * on failure the old App stays.
    */
   "host.rebuild_app": {
-    params: { appId: string; executor?: HostExecutor | undefined };
+    params: { appId: string; executor?: Optional<HostExecutor> };
     result: HostApp;
   };
   "host.project": { params: Record<never, never>; result: ProjectManifest };
@@ -64,25 +66,25 @@ export interface InspectionMethods {
   "app.resume": { params: Record<never, never>; result: { frame: number } };
   "app.step": {
     /** `frames` is 1 and `dt` 1/60 by default. */
-    params: { frames?: number | undefined; dt?: number | undefined; hash?: boolean | undefined };
+    params: { frames?: Optional<number>; dt?: Optional<number>; hash?: Optional<boolean> };
     /** `time` is the seconds elapsed over every Step; `worldHash` is there only with `hash`. */
     result: { frame: number; time: number; worldHash?: string };
   };
   "log.read": {
     params: {
       /** A cursor from an earlier read; 0 by default. */
-      since?: number | undefined;
+      since?: Optional<number>;
       /** The lowest level to return. */
-      level?: LogLevel | undefined;
-      source?: string | undefined;
-      limit?: number | undefined;
+      level?: Optional<LogLevel>;
+      source?: Optional<string>;
+      limit?: Optional<number>;
     };
     /** `cursor` is where the next read continues. */
     result: { records: LogRecord[]; cursor: number };
   };
   "perf.read": {
     /** Counters to read; all by default. */
-    params: { names?: string[] | undefined };
+    params: { names?: Optional<string[]> };
     result: {
       frame: number;
       /** Deterministic, so they can be asserted on. */
@@ -95,33 +97,33 @@ export interface InspectionMethods {
   "perf.profiles": {
     params: {
       /** The `cursor` of the previous read; the oldest kept by default. */
-      since?: number | undefined;
+      since?: Optional<number>;
       /** 300 by default. */
-      limit?: number | undefined;
+      limit?: Optional<number>;
       /** Also give each Step's spans; false by default. */
-      spans?: boolean | undefined;
+      spans?: Optional<boolean>;
     };
     /** Kept Step Profiles from `since` on, oldest first; `cursor` is the Step number after the last one given. */
     result: { cursor: number; profiles: StepProfileEntry[] };
   };
   "world.hash": {
     /** `detail` adds each Entity and Resource, so two Worlds can be compared item by item. */
-    params: { detail?: boolean | undefined };
+    params: { detail?: Optional<boolean> };
     result: { frame: number; hash: string; uncovered: readonly string[] } & Partial<WorldDetail>;
   };
   "world.query": {
     params: {
       /** Registered Component names every match has. */
       with: readonly string[];
-      without?: readonly string[] | undefined;
+      without?: Optional<readonly string[]>;
       /** Components to return values of; `with` by default. */
-      select?: readonly string[] | "all" | undefined;
+      select?: Optional<readonly string[] | "all">;
       /** 100 by default. */
-      limit?: number | undefined;
+      limit?: Optional<number>;
       /** The `next` of the previous page. */
-      cursor?: string | undefined;
+      cursor?: Optional<string>;
       /** Also give each match's Component names. */
-      names?: boolean | undefined;
+      names?: Optional<boolean>;
     };
     /** Matches in World iteration order; `next` is there when more remain. */
     result: {
@@ -136,12 +138,12 @@ export interface InspectionMethods {
   };
   "world.get_components": {
     /** All of the Entity's Components by default; ones it lacks are left out. */
-    params: { entity: EntityRef; components?: readonly string[] | undefined };
+    params: { entity: EntityRef; components?: Optional<readonly string[]> };
     result: EntityInfo & { components: ComponentValues };
   };
   "world.get_resources": {
     /** Every Resource by default. */
-    params: { resources?: readonly string[] | undefined };
+    params: { resources?: Optional<readonly string[]> };
     result: { resources: ComponentValues };
   };
   "world.apply": { params: { ops: readonly WorldOp[] }; result: Applied };
@@ -169,7 +171,7 @@ export interface InspectionMethods {
   };
   "world.changes": {
     /** Without `since`, returns no changes, only the cursor to read from next. */
-    params: { since?: string | undefined; components?: readonly string[] | undefined };
+    params: { since?: Optional<string>; components?: Optional<readonly string[]> };
     result: Changes;
   };
   "animation.preview": {
@@ -181,7 +183,7 @@ export interface InspectionMethods {
   "animation.clear_preview": { params: Record<never, never>; result: null };
   "animation.clear_preview_for": {
     /** Clears only this live Entity's preview. An Instance Id also guards against an App rebuild. */
-    params: { entity: number; instance?: string | undefined };
+    params: { entity: number; instance?: Optional<string> };
     result: null;
   };
   /**
@@ -189,7 +191,7 @@ export interface InspectionMethods {
    * with a cursor of another state, `updates` holds the current one; otherwise it is empty.
    */
   "animation.preview_state": {
-    params: { entity?: EntityRef | undefined; since?: string | undefined };
+    params: { entity?: Optional<EntityRef>; since?: Optional<string> };
     result: { cursor: string; updates: PosePreviewState[] };
   };
   "animation.clip_keys": {
@@ -204,7 +206,7 @@ export interface InspectionMethods {
       targets: readonly {
         target: number;
         /** The Animation Target's name path in the imported scene, when the clip records it. */
-        targetPath?: string | undefined;
+        targetPath?: Optional<string>;
         /** The Property Paths its Channels drive, sorted. */
         paths: readonly string[];
         /** Every key time of its Channels, ascending, without repeats, in seconds. */
@@ -226,8 +228,8 @@ export interface InspectionMethods {
    * VRM is not ready.
    */
   "vrm.expression_state": {
-    params: { entity: EntityRef; since?: string | undefined };
-    result: { cursor: string; updates: (ExpressionState | null)[] };
+    params: { entity: EntityRef; since?: Optional<string> };
+    result: { cursor: string; updates: Nullable<ExpressionState>[] };
   };
   "registry.schema": {
     params: Record<never, never>;
@@ -243,16 +245,16 @@ export interface InspectionMethods {
   "scene.schema": { params: Record<never, never>; result: JsonObject };
   "scene.save": {
     /** A Project path to write the Scene to instead of returning it. */
-    params: { path?: string | undefined };
+    params: { path?: Optional<string> };
     /** `scene` without `path`, `path` with it. */
-    result: { scene?: Scene | undefined; path?: string | undefined; uncovered: readonly string[] };
+    result: { scene?: Optional<Scene>; path?: Optional<string>; uncovered: readonly string[] };
   };
   "scene.load": {
     /**
      * The Scene itself or the Project path of its file, one of the two. `replace` despawns every
      * Entity first; `additive` fails on a Scene Id the World already has.
      */
-    params: { scene?: Scene | undefined; path?: string | undefined; mode: "replace" | "additive" };
+    params: { scene?: Optional<Scene>; path?: Optional<string>; mode: "replace" | "additive" };
     /** The spawned Entities in file order. */
     result: { entities: number[] };
   };
@@ -261,7 +263,7 @@ export interface InspectionMethods {
    * `components`, every Component a Scene saves except icicle.SceneId and icicle.ChildOf.
    */
   "scene.copy_components": {
-    params: { entity: EntityRef; components?: readonly string[] | undefined };
+    params: { entity: EntityRef; components?: Optional<readonly string[]> };
     result: {
       text: string;
       /** The Component ids in the snippet, sorted. */
@@ -279,7 +281,7 @@ export interface InspectionMethods {
     params: {
       entities: readonly EntityRef[];
       text: string;
-      components?: readonly string[] | undefined;
+      components?: Optional<readonly string[]>;
     };
     result: {
       inverse: readonly WorldOp[];
@@ -290,7 +292,7 @@ export interface InspectionMethods {
   };
   "asset.list": {
     /** Lists every file by default. */
-    params: { prefix?: string | undefined };
+    params: { prefix?: Optional<string> };
     result: { paths: string[] };
   };
   "asset.info": {
@@ -305,28 +307,28 @@ export interface InspectionMethods {
       generation: number;
       /** Whether the latest request has yet to take effect; until it does, `state` is the earlier result. */
       pending: boolean;
-      error?: string | undefined;
+      error?: Optional<string>;
       /** For an imported Asset, the `id@version` of the Importer. */
-      importer?: string | undefined;
+      importer?: Optional<string>;
       /** The Import Settings it was imported with. */
-      settings?: JsonValue | undefined;
+      settings?: Optional<JsonValue>;
       /** The Asset Paths the import read. */
-      dependencies?: string[] | undefined;
+      dependencies?: Optional<string[]>;
       /** The names after `#` of the other Assets its source file imports to. */
-      subAssets?: string[] | undefined;
+      subAssets?: Optional<string[]>;
       /** What the import lost or approximated. */
-      warnings?: string[] | undefined;
+      warnings?: Optional<string[]>;
       /** Whether its data came from the Import Cache instead of an import. */
-      cached?: true | undefined;
+      cached?: Optional<true>;
       /** Whether its data is from asset.preview, not from its file. */
-      previewed?: true | undefined;
+      previewed?: Optional<true>;
       /** What its Asset Kind shows of a ready Asset's data, such as an Animation Clip's duration and Channels. */
-      details?: JsonValue | undefined;
+      details?: Optional<JsonValue>;
     };
   };
   "asset.changes": {
     /** From the start by default. */
-    params: { since?: number | undefined };
+    params: { since?: Optional<number> };
     result: {
       /**
        * Each load or release that took effect, in order: `generation` is the request's. A rename by
@@ -337,15 +339,15 @@ export interface InspectionMethods {
         handle: number;
         generation: number;
         event: "loaded" | "failed" | "reloaded" | "released" | "renamed";
-        error?: string | undefined;
-        from?: string | undefined;
+        error?: Optional<string>;
+        from?: Optional<string>;
       }[];
       cursor: number;
     };
   };
   "asset.file_changes": {
     /** From the start by default. */
-    params: { since?: number | undefined };
+    params: { since?: Optional<number> };
     result: {
       /**
        * The Asset Paths of the files added, changed or removed, in order, as the Asset Sources told
@@ -362,16 +364,16 @@ export interface InspectionMethods {
     result: {
       path: string;
       /** The Asset Kind that claims it, whose Asset the file itself is. */
-      kind?: string | undefined;
+      kind?: Optional<string>;
       /** The `id@version` of the Importer that claims it. */
-      importer?: string | undefined;
+      importer?: Optional<string>;
       /** Its Import Settings: the Importer's defaults overlaid with `<file>.iimport`, even ones the Importer rejects. */
-      settings?: JsonValue | undefined;
+      settings?: Optional<JsonValue>;
       /** Why the import failed. */
-      error?: string | undefined;
+      error?: Optional<string>;
       /** The Asset Paths the import read. */
-      dependencies?: string[] | undefined;
-      warnings?: string[] | undefined;
+      dependencies?: Optional<string[]>;
+      warnings?: Optional<string[]>;
       /**
        * Every Asset the import makes, in its order, then those requested of the file that it does
        * not make; `state` only for those requested.
@@ -379,7 +381,7 @@ export interface InspectionMethods {
       assets: {
         path: string;
         kind: string;
-        state?: "loading" | "ready" | "failed" | "released" | undefined;
+        state?: Optional<"loading" | "ready" | "failed" | "released">;
       }[];
     };
   };
@@ -421,12 +423,12 @@ export interface InspectionMethods {
      * A requested Asset's reference string; with `cascade`, each dependency its data loaded,
      * transitively, that nothing but Assets of this release refers to is released too.
      */
-    params: { ref: string; cascade?: boolean | undefined };
+    params: { ref: string; cascade?: Optional<boolean> };
     /**
      * `generation` is the release's, which asset.changes reports once it takes effect. With
      * `cascade`, `released` lists the releases it queued: the Asset's first, then the rest by reference.
      */
-    result: { handle: number; generation: number; released?: string[] | undefined };
+    result: { handle: number; generation: number; released?: Optional<string[]> };
   };
   "asset.referrers": {
     /** A requested Asset's reference string. */
@@ -437,7 +439,7 @@ export interface InspectionMethods {
      */
     result: {
       referrers: (
-        | { entity: number; sceneId?: string | undefined; component: string; field: string }
+        | { entity: number; sceneId?: Optional<string>; component: string; field: string }
         | { resource: string; field: string }
         | { asset: string }
       )[];
@@ -445,7 +447,7 @@ export interface InspectionMethods {
   };
   "asset.unreferenced": {
     /** A registered Asset Kind, failing with icicle.unknown_name otherwise; every kind by default. */
-    params: { kind?: string | undefined };
+    params: { kind?: Optional<string> };
     /** The reference strings of the ready Assets nothing refers to, sorted. */
     result: { refs: string[] };
   };
@@ -459,9 +461,9 @@ export interface InspectionMethods {
      */
     params: {
       path: string;
-      json?: JsonValue | undefined;
-      base64?: string | undefined;
-      create?: true | undefined;
+      json?: Optional<JsonValue>;
+      base64?: Optional<string>;
+      create?: Optional<true>;
     };
     /** The reloads this queued: the requested Assets the file feeds, taking effect at the start of a Step. */
     result: { reloaded: { ref: string; generation: number }[] };
@@ -480,7 +482,7 @@ export interface InspectionMethods {
   };
   "asset.delete": {
     /** A file's Asset Path, or a directory's: every file under `<path>/`. */
-    params: { path: string; dryRun?: boolean | undefined };
+    params: { path: string; dryRun?: Optional<boolean> };
     result: {
       /** Every file deleted, or that would be with dryRun; Import Settings files included. */
       deleted: string[];
@@ -531,12 +533,12 @@ export interface InspectionMethods {
       /** Files whose references to `ref` now refer to `to`, as asset.move rewrites them: Asset Paths, and the Project Manifest's file name. */
       rewritten: string[];
       /** The source file's Import Settings after the remap, when one was set. */
-      settings?: JsonValue | undefined;
+      settings?: Optional<JsonValue>;
     };
   };
   "asset.broken_refs": {
     /** Only the files under this prefix, and then not the Project Manifest; every file by default. */
-    params: { prefix?: string | undefined };
+    params: { prefix?: Optional<string> };
     result: {
       broken: {
         /** The Asset Path of the file holding the reference, or the Project Manifest's file name. */
@@ -584,22 +586,22 @@ export interface PosePreviewState {
    * The last successful sample, while the subtree it posed has not been spawned again; seconds
    * clamped to the clip, and the clip's canonical reference.
    */
-  readonly preview: {
+  readonly preview: Nullable<{
     readonly entity: number;
     readonly clip: string;
     readonly time: number;
     readonly duration: number;
-  } | null;
+  }>;
   /**
    * The Scene Instance asked about, or null when none was or it names no live Scene Instance.
    * `ready` once it has spawned its current Scene; `loading` until then; `unavailable`, with why,
    * when it has no Scene, the Scene failed, or spawning it failed.
    */
-  readonly instance: {
+  readonly instance: Nullable<{
     readonly entity: number;
     readonly state: "loading" | "ready" | "unavailable";
-    readonly reason?: string | undefined;
-  } | null;
+    readonly reason?: Optional<string>;
+  }>;
 }
 
 /** An Entity in results: its number in this run and its Scene Id, if it has one. */
@@ -699,9 +701,9 @@ export type WorldOp =
       readonly op: "reparent";
       readonly entity: EntityRef;
       /** The new parent; null makes it a root. */
-      readonly parent: EntityRef | null;
+      readonly parent: Nullable<EntityRef>;
       /** The sibling it goes before; null or omitted puts it last. */
-      readonly before?: EntityRef | null;
+      readonly before?: Nullable<EntityRef>;
       /** Rewrites its Transform so its world placement stays as it was. */
       readonly keepWorldTransform?: boolean;
       readonly expect?: ComponentValues;
@@ -718,7 +720,7 @@ type OpParams<K extends WorldOp["op"]> = Omit<Extract<WorldOp, { op: K }>, "op">
 /** What `world.apply` did. */
 export interface Applied {
   /** By op: the Entity it wrote to, or null for a Resource. */
-  readonly results: readonly (EntityInfo | null)[];
+  readonly results: readonly Nullable<EntityInfo>[];
   /**
    * Ops that undo the batch, each expecting the values the batch left. An Entity they spawn again
    * is named by its `~k` in the ops after, so an inverse's own inverse undoes it again.
@@ -738,7 +740,7 @@ export interface Changes {
     readonly kind: "spawn" | "despawn" | "insert" | "remove" | "reorder";
     readonly entity: number;
     /** On a spawn or despawn, the Entity's Scene Id when it has one. */
-    readonly sceneId?: string | undefined;
+    readonly sceneId?: Optional<string>;
     readonly components: readonly string[];
   }[];
   /** Entities whose Components may hold new values; tracked per Chunk, so rows next to a write show up too. */
@@ -752,7 +754,7 @@ export interface RegistryReport {
     readonly config: JsonObject;
     readonly defaults: JsonObject;
     readonly requires: readonly string[];
-    readonly provides: string | null;
+    readonly provides: Nullable<string>;
     readonly addedBy: string;
   }[];
   readonly kinds: readonly { readonly id: string; readonly verbs: readonly string[] }[];
@@ -761,7 +763,7 @@ export interface RegistryReport {
     readonly id: string;
     readonly plugin: string;
     readonly enabled: boolean;
-    readonly overriddenBy: string | null;
+    readonly overriddenBy: Nullable<string>;
     /** The replacing value's own id, when it differs from the entry's. */
     readonly replacement?: string;
     readonly before: readonly string[];
@@ -801,7 +803,7 @@ export interface StepProfileEntry {
   readonly wallMs: number;
   readonly schedules: readonly ScheduleProfile[];
   /** Only with `spans: true`. */
-  readonly spans?: readonly StepProfileSpan[] | undefined;
+  readonly spans?: Optional<readonly StepProfileSpan[]>;
 }
 
 /** Executed work on one thread, such as a Task Pool task or a System Run on the App Thread. */
@@ -838,7 +840,7 @@ export interface ScheduleReport {
       readonly id: string;
       readonly plugin: string;
       /** The Plugin whose Override won, if any. */
-      readonly overriddenBy: string | null;
+      readonly overriddenBy: Nullable<string>;
       readonly enabled: boolean;
       readonly sets: readonly string[];
       readonly before: readonly string[];
@@ -985,7 +987,7 @@ export interface ProjectManifest {
 }
 
 /** The Project path of the manifest's start Scene, for `scene.load` and `host.create_app`. */
-export function startScenePath(manifest: ProjectManifest): string | undefined {
+export function startScenePath(manifest: ProjectManifest): Optional<string> {
   const ref = manifest.startScene;
   return ref && `${manifest.assets}/${ref.slice("icicle.scene:".length)}`;
 }
@@ -1009,7 +1011,7 @@ export interface EndpointFile {
  * Sends one JSON-RPC message and resolves to the response, or to nothing for notifications. A
  * transport that can cancel a request stops it once `signal` aborts.
  */
-export type Send = (message: string, signal?: AbortSignal) => Promise<string | undefined>;
+export type Send = (message: string, signal?: AbortSignal) => Promise<Optional<string>>;
 
 export interface InspectionClientOptions {
   /**
@@ -1037,7 +1039,7 @@ export function createInspectionClient(
       const id = ++next;
       const ms = typeof timeout === "number" ? timeout : timeout(method);
       const abort = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timer: Optional<ReturnType<typeof setTimeout>>;
       const late = new Promise<never>((_, reject) => {
         if (ms === Infinity) return;
         const fail = () => {

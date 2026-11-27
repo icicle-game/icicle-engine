@@ -1,3 +1,4 @@
+import type { Optional } from "@icicle-engine/types";
 import { hash64 } from "./hash.ts";
 import type { ScheduleReport } from "./protocol-client.ts";
 
@@ -223,7 +224,7 @@ export function buildSchedules(
 }
 
 /** Why a sliced System cannot be sliced; undefined when it can, or is not sliced. */
-function slicingProblem({ id, params, parallel, slicePartitions }: System): string | undefined {
+function slicingProblem({ id, params, parallel, slicePartitions }: System): Optional<string> {
   if (
     slicePartitions !== undefined &&
     (parallel === undefined || !Number.isSafeInteger(slicePartitions) || slicePartitions < 1)

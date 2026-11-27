@@ -1,3 +1,4 @@
+import type { Nullable, Optional } from "@icicle-engine/types";
 import { changeFeed } from "./change-feed.ts";
 import {
   type AnyComponent,
@@ -45,7 +46,7 @@ type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
 
 const join = (path: string, key: string): string => (path ? `${path}.${key}` : key);
 
-const sceneIdOf = (w: WorldData, e: Entity): string | undefined =>
+const sceneIdOf = (w: WorldData, e: Entity): Optional<string> =>
   w.alive(e) && w.locate(e)[0].has(SceneId) ? (w.get(e, SceneId) as string) : undefined;
 
 const describe = (w: WorldData, e: Entity): EntityInfo => {
@@ -202,7 +203,7 @@ function snapshot(w: WorldData, e: Entity): Map<AnyComponent, unknown> {
 }
 
 /** The sibling after `e`, among its parent's children or the roots. */
-function nextOf(w: World, e: Entity): Entity | undefined {
+function nextOf(w: World, e: Entity): Optional<Entity> {
   const parent = w.get(e, ChildOf)?.parent;
   const list = parent === undefined ? w.roots() : w.children(parent);
   return list[list.indexOf(e) + 1];
@@ -212,8 +213,8 @@ function nextOf(w: World, e: Entity): Entity | undefined {
 const backTo = (
   to: (e: Entity) => EntityRef,
   e: Entity,
-  parent: Entity | undefined,
-  next: Entity | undefined,
+  parent: Optional<Entity>,
+  next: Optional<Entity>,
 ): WorldOp => ({
   op: "reparent",
   entity: to(e),
@@ -225,14 +226,14 @@ const backTo = (
  * `e`'s world matrix from the Transforms up its ancestors, stopping at one without a Transform as
  * propagation does; read fresh, as GlobalTransforms lag behind writes until the next Step.
  */
-function worldMatrixOf(w: World, e: Entity | undefined): number[] | undefined {
+function worldMatrixOf(w: World, e: Optional<Entity>): Optional<number[]> {
   const chain: Transform[] = [];
   for (let a = e; a !== undefined; a = w.get(a, ChildOf)?.parent) {
     const t = w.get(a, Transform);
     if (!t) break;
     chain.push(t);
   }
-  return chain.reduceRight<number[] | undefined>((m, t) => globalMatrix(t, m), undefined);
+  return chain.reduceRight<Optional<number[]>>((m, t) => globalMatrix(t, m), undefined);
 }
 
 type Inverse = (base: number) => WorldOp[];
@@ -358,7 +359,7 @@ export function applyOps(
   };
 
   /** Applies op `i`; returns its result and its inverse as a function of where that inverse starts in a batch. */
-  const applyOne = (op: WorldOp, i: number): [EntityInfo | null, Inverse] => {
+  const applyOne = (op: WorldOp, i: number): [Nullable<EntityInfo>, Inverse] => {
     const path = pathOf(i);
     if ("entity" in op && op.expect) {
       expectValues(target(op.entity, join(path, "entity")), op.expect, join(path, "expect"));
@@ -596,7 +597,7 @@ export function applyOps(
 
   // Writes between Steps count as one System run, so change detection sees them.
   w.tick = (w.tick + 1) >>> 0;
-  const results: (EntityInfo | null)[] = [];
+  const results: Nullable<EntityInfo>[] = [];
   const inverses: Inverse[] = [];
   const undo = (): WorldOp[] => {
     const inverse: WorldOp[] = [];
@@ -819,7 +820,7 @@ const worldDuplicate: InspectionMethod<Params<"world.duplicate">, Result<"world.
 function readComponents(
   w: WorldData,
   e: Entity,
-  only: readonly AnyComponent[] | undefined,
+  only: Optional<readonly AnyComponent[]>,
 ): ComponentValues {
   const [archetype] = w.locate(e);
   const out: Record<string, JsonValue> = {};
