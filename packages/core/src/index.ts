@@ -237,6 +237,7 @@ export {
   type PosePreviewState,
   type ProjectManifest,
   type RpcNotify,
+  type SceneInstanceState,
   type ScheduleProfile,
   type Send,
   type StepProfile,
