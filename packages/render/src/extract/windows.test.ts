@@ -6,9 +6,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { camera3d } from "./camera.ts";
-import { ViewModePlugin } from "./view-mode.ts";
-import { type ViewOverride, ViewOverridePlugin } from "./view-override.ts";
-import { RenderViews } from "./views.ts";
+import { createRenderViews, RenderViews, RenderViewsPlugin, type ViewOverride } from "./views.ts";
 
 const texture = (width: number, height: number) => ({ width, height }) as GPUTexture;
 
@@ -17,20 +15,20 @@ const pose: ViewOverride = {
   projection: { kind: "perspective", near: 0.1, far: 100 },
 };
 
-/** An App with View Override and View Mode over stand-in targets: Windows `main` and `b`. */
+/** An App with RenderViewsPlugin over stand-in targets: Windows `main` and `b`. */
 async function start() {
-  const app = createApp({ plugins: [InspectionPlugin, ViewOverridePlugin, ViewModePlugin] });
+  const app = createApp({ plugins: [InspectionPlugin, RenderViewsPlugin] });
   await app.start();
-  app.world.insertResource(RenderViews, {
-    targets: {
+  app.world.insertResource(
+    RenderViews,
+    createRenderViews({
       windows: new Map([
         ["main", texture(4, 2)],
         ["b", texture(2, 2)],
       ]),
       paths: [{ id: "icicle.forwardPlus", features: [] }],
-    },
-    views: [],
-  });
+    }),
+  );
   const client = createInspectionClient(serveInspection(app));
   const main = app.world.spawn(...camera3d());
   app.step(0);
@@ -86,6 +84,18 @@ test("View Modes are kept by Window: one set on another Window reaches only its 
   expect(await views()).toEqual([
     [`camera-${main}`, "main", false, "normals"],
     ["view-override:b", "b", true, "lit"],
+  ]);
+  await app.dispose();
+});
+
+test("setting View Mode before View Override on another Window reflects the mode immediately", async () => {
+  const { app, client, main, views } = await start();
+  await client.call("render.set_view_mode", { window: "b", mode: "depth" });
+  await client.call("render.set_view_override", { window: "b", override: pose });
+  expect(app.world.resource(RenderViews)?.modes?.get("view-override:b")).toBe("depth");
+  expect(await views()).toEqual([
+    [`camera-${main}`, "main", false, "lit"],
+    ["view-override:b", "b", true, "depth"],
   ]);
   await app.dispose();
 });

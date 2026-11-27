@@ -580,6 +580,17 @@ export interface ExpressionState {
   }[];
 }
 
+/**
+ * The readiness of a Scene Instance (and any nested Scene Instances under it): `ready` once it has
+ * spawned its current Scene; `loading` until then; `unavailable`, with why, when it has no Scene,
+ * the Scene failed, or spawning it failed.
+ */
+export interface SceneInstanceState {
+  readonly entity: number;
+  readonly state: "loading" | "ready" | "unavailable";
+  readonly reason?: Optional<string>;
+}
+
 /** What `animation.preview_state` reads. */
 export interface PosePreviewState {
   /**
@@ -594,14 +605,8 @@ export interface PosePreviewState {
   }>;
   /**
    * The Scene Instance asked about, or null when none was or it names no live Scene Instance.
-   * `ready` once it has spawned its current Scene; `loading` until then; `unavailable`, with why,
-   * when it has no Scene, the Scene failed, or spawning it failed.
    */
-  readonly instance: Nullable<{
-    readonly entity: number;
-    readonly state: "loading" | "ready" | "unavailable";
-    readonly reason?: Optional<string>;
-  }>;
+  readonly instance: Nullable<SceneInstanceState>;
 }
 
 /** An Entity in results: its number in this run and its Scene Id, if it has one. */

@@ -1,11 +1,5 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
-import {
-  AnimationPlugin,
-  AnimationTarget,
-  MorphWeights,
-  readyInstance,
-  targetId,
-} from "./animation.ts";
+import { AnimationPlugin, AnimationTarget, MorphWeights, targetId } from "./animation.ts";
 import {
   type AssetContext,
   type AssetHandle,
@@ -39,7 +33,7 @@ import {
 } from "./pose-preview-state.ts";
 import { type ExpressionState, IcicleError, type JsonObject } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
-import { spawnSceneInstances } from "./scene-instance.ts";
+import { readyInstance, spawnSceneInstances } from "./scene-instance.ts";
 import { First, PostUpdate } from "./schedule.ts";
 import { schema } from "./schema.ts";
 import {
@@ -791,7 +785,6 @@ const previewExpressions = defineMethod({
       input[index] = clamp01(weight);
     });
     const kept = previewOf(world, root);
-    kept?.expressions?.end?.(world);
     const layer = params.weights.length > 0 ? expressionLayer(root, model, input) : undefined;
     repose(world, root, kept?.pose, layer);
     return expressionState(world, true, root) as ExpressionState;
