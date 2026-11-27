@@ -11,6 +11,7 @@
     { "path": "../core" },
     { "path": "../editor" },
     { "path": "../host-browser" },
+    { "path": "../node-io" },
     { "path": "../vite" }
   ]
 }

@@ -318,12 +318,12 @@ test("a page deletes a file under the Project root through the Relay, which remo
   expect(await readdir(root)).not.toContain("assets");
   expect(await remove("assets/models/b.png")).toEqual({
     id: 4,
-    error: expect.stringContaining("ENOENT"),
+    error: 'No file "assets/models/b.png".',
     name: "NotFoundError",
   });
   expect(await move("assets/models/b.png", "assets/c.png")).toEqual({
     id: 3,
-    error: expect.stringContaining("ENOENT"),
+    error: 'No file "assets/models/b.png".',
     name: "NotFoundError",
   });
 });
