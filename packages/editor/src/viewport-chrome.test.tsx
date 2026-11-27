@@ -14,10 +14,10 @@ import { namedLayouts } from "./named-layouts.ts";
 import { profiler } from "./profiler.ts";
 import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
+import { createUserSettings } from "./user-settings.ts";
 import type { ViewMode } from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import type { ViewportState } from "./viewport-host.ts";
-import { viewportSettings } from "./viewport-settings.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
 
 afterEach(async () => {
@@ -170,9 +170,10 @@ function header(listed: HostApp[]) {
   const stats = state(false);
   const viewMode = state<ViewMode>("lit");
   const layout = state<ViewportLayout>(defaultViewportLayout);
-  const settings = viewportSettings(
+  const userSettings = createUserSettings(
     userFiles({ load: async () => undefined, save: vi.fn() }, vi.fn()),
   );
+  const settings = userSettings.viewport;
   const commands = createEditorCommands({
     apps: { ...sessions, playOutdated: () => false } as AppSessions,
     dock: {
@@ -203,8 +204,7 @@ function header(listed: HostApp[]) {
     menuBar: { focus: vi.fn() },
     mac: false,
     keyOverrides: state({}),
-    theme: { get: () => "dark", choose: vi.fn(), load: vi.fn() },
-    viewportSettings: settings,
+    settings: userSettings,
     clipboard: {} as never,
     focusedComponent: () => undefined,
     focusedMaterial: () => undefined,

@@ -26,7 +26,7 @@ import { createDock, type Dock } from "./dock.tsx";
 import { createEditorCommands, download } from "./editor-commands.ts";
 import { GameActions } from "./game-panel.tsx";
 import { defaultGameSettings } from "./game-view.ts";
-import { type LanguagePreference, locale, m } from "./i18n/i18n.ts";
+import { locale, m } from "./i18n/i18n.ts";
 import { InspectorPanel } from "./inspector-panel.tsx";
 import { attachKeymap, followFocus, userKeymap } from "./keymap.ts";
 import { KeymapActions, KeymapPanel } from "./keymap-panel.tsx";
@@ -39,7 +39,6 @@ import { ProfilerActions, ProfilerPanel, type ProfilerTab } from "./profiler-pan
 import { renderHidingOf } from "./render-hiding.ts";
 import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
-import { editorTheme, type Theme } from "./theme/choice.ts";
 import {
   Gamepad2,
   Minus,
@@ -57,19 +56,12 @@ import { TimelinePanel } from "./timeline-panel.tsx";
 import { TreePanel } from "./tree-panel.tsx";
 import { EmptyState } from "./ui/empty-state.tsx";
 import { QuickPick, type QuickPickSpec } from "./ui/quick-pick.tsx";
-import { type UserFileStore, userFiles } from "./user-files.ts";
+import type { UserFiles } from "./user-files.ts";
+import { applyTheme, type UserSettings } from "./user-settings.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { createViewportHost } from "./viewport-host.ts";
-import { viewportSettings } from "./viewport-settings.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
-export {
-  type LanguagePreference,
-  type Locale,
-  matchLocale,
-  parseLanguagePreference,
-  setLocale,
-} from "./i18n/i18n.ts";
 export type { LayoutStore } from "./layout.ts";
 export type { PickScene } from "./scene-bar.tsx";
 export {
@@ -81,24 +73,22 @@ export {
   type StartShell,
   showStartScreen,
 } from "./start/start-screen.tsx";
-export type { Theme } from "./theme/choice.ts";
-export { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
+export { type UserFileName, type UserFileStore, type UserFiles, userFiles } from "./user-files.ts";
+export {
+  createUserSettings,
+  type Theme,
+  type UserSettings,
+  type UserSettingsOptions,
+} from "./user-settings.ts";
 
 export interface EditorOptions {
   readonly connect: Connect;
   /** Where the Dock's Layout is kept. */
   readonly layout: LayoutStore;
-  /** Where the user's own Editor files, kept for every Project, are. */
-  readonly userFiles: UserFileStore;
-  /**
-   * The user's language preference, kept as `locale` in `settings.toml`, and the system's
-   * languages in order, as `navigator.languages` gives them; without it the language commands are
-   * hidden.
-   */
-  readonly language?: Optional<{
-    readonly preference: LanguagePreference;
-    readonly system: readonly string[];
-  }>;
+  /** The user's own Editor files, shared across Projects. */
+  readonly userFiles: UserFiles;
+  /** Loaded user settings (`settings.toml`: language, theme, and viewport). */
+  readonly settings: UserSettings;
   /** Native file dialogs, where the Editor has them. */
   readonly pickScene?: Optional<PickScene>;
   /** Picks a Project by its Project Manifest in a native dialog: its directory, none if cancelled. */
@@ -107,8 +97,6 @@ export interface EditorOptions {
   >;
   /** Switches this window to `dir`'s Project, or to the start screen without one. */
   readonly openProject?: Optional<(dir: Optional<string>) => Promise<void>>;
-  /** Tells the Shell the theme, so that what it draws natively follows, where it does. */
-  readonly setTheme?: Optional<(theme: Theme) => void>;
   /** The Shell's developer tools, where the Editor has them. */
   readonly toggleDevTools?: Optional<() => void>;
   /** Which platform's key chords the Editor takes and shows: ⌘ on macOS, Ctrl elsewhere. */
@@ -256,9 +244,8 @@ export function startEditor(
   {
     connect,
     layout,
-    userFiles: userFileStore,
-    setTheme,
-    language,
+    userFiles: prefs,
+    settings,
     pickScene,
     pickProject,
     openProject,
@@ -278,12 +265,8 @@ export function startEditor(
     problem.set(e.message);
     log.push({ level: "error", source: "editor", message: e.message });
   };
-  const prefs = userFiles(userFileStore, report);
-  const theme = editorTheme(root.ownerDocument, prefs, setTheme);
-  // Read while the page renders, and shown before the Dock lays out.
-  const themeLoaded = theme.load();
-  const settings = viewportSettings(prefs);
-  void settings.load();
+  prefs.reportTo(report);
+  applyTheme(root.ownerDocument, settings.theme());
   const recovering = state(false);
   const apps = appSessions(connect, report, log);
   // It watches the shown App for as long as the page lasts.
@@ -297,7 +280,7 @@ export function startEditor(
   const mac = platform === "mac";
   const viewports = createViewportHost(root.ownerDocument, {
     apps,
-    settings,
+    settings: settings.viewport,
     gameSettings: gameSettings.get,
     panelShown: (id) => dock.get()?.shown(id) ?? true,
     openError: openError.get,
@@ -359,15 +342,7 @@ export function startEditor(
     menuBar: {
       focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
     },
-    theme,
-    viewportSettings: settings,
-    language: language && {
-      ...language,
-      save: (preference: LanguagePreference) =>
-        prefs.update("settings.toml", (doc) => {
-          doc.locale = preference;
-        }),
-    },
+    settings,
     pickScene,
     shell:
       toggleDevTools || pickProject || openProject
@@ -694,7 +669,6 @@ export function startEditor(
   // The Dock lays out in the page, so the first canvas is made at the viewport's size.
   flush();
   (async () => {
-    await themeLoaded;
     const created = await createDock(dockHost as HTMLDivElement, owner as Owner, {
       panels,
       store: layout,

@@ -1,5 +1,10 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
+import { setLocale } from "./i18n/i18n.ts";
 import { type UserFileName, type UserFileStore, userFiles } from "./user-files.ts";
+
+afterEach(async () => {
+  await setLocale("en-US");
+});
 
 /** Files in memory, whose loads and saves each take a turn of the event loop, as fetches do. */
 function memoryStore(files: Partial<Record<UserFileName, string>> = {}) {
@@ -90,4 +95,39 @@ test("a save that fails is reported", async () => {
     doc.layouts = [];
   });
   expect(messages).toEqual(["Saving layouts.toml failed: 403 Forbidden"]);
+});
+
+test("readDeferred holds a parse error until reportError runs in the active locale, reporting at most once", async () => {
+  const { store } = memoryStore({ "settings.toml": "broken = [\n" });
+  const { messages, report } = reports();
+  const prefs = userFiles(store, report);
+  const { doc, reportError } = await prefs.readDeferred("settings.toml");
+  expect(doc).toEqual({});
+  expect(messages).toEqual([]);
+  expect(reportError).toBeDefined();
+
+  await setLocale("zh-CN");
+  reportError?.();
+  reportError?.();
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatch(/^settings\.toml 无法读取（2:1 .+）。/);
+});
+
+test("errors reported before reportTo is attached are flushed once when a reporter connects", async () => {
+  const { store } = memoryStore({ "settings.toml": "broken = [\n" });
+  const prefs = userFiles(store);
+  await prefs.read("settings.toml");
+
+  const first = reports();
+  prefs.reportTo(first.report);
+  expect(first.messages).toHaveLength(1);
+  expect(first.messages[0]).toMatch(/^settings\.toml couldn't be read/);
+
+  const second = reports();
+  prefs.reportTo(second.report);
+  expect(second.messages).toEqual([]);
+
+  await prefs.read("settings.toml");
+  expect(first.messages).toHaveLength(1);
+  expect(second.messages).toHaveLength(1);
 });
