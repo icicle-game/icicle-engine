@@ -10,9 +10,10 @@ import {
 import { array, ComponentKind, defineComponent, type Entity, f32 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
-import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
+import { loadScene, saveScene, worldHash } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
+import { SceneId } from "./value-codec.ts";
 import type { WorldData } from "./world.ts";
 
 const Health = defineComponent("game.Health", { hp: f32 });

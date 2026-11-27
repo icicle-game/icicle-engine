@@ -19,10 +19,11 @@ import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin, type Host, type HostFiles } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
-import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
+import { loadScene, saveScene, worldHash } from "./scene.ts";
 import { Rng } from "./time.ts";
 import { parseToml } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
+import { SceneError, SceneId } from "./value-codec.ts";
 
 const Health = defineComponent("game.Health", { hp: f32, max: u32 });
 const Target = defineComponent("game.Target", { of: entity });
@@ -380,6 +381,31 @@ test("a Scene that does not fit the App fails with where it is wrong, before the
   );
   expect(worldHash(world).hash).toBe(taken);
   expect(before).not.toBe(taken);
+});
+
+test("SceneError carries its reason separately from path and converts to icicle.invalid_params with an optional prefix", () => {
+  const err = new SceneError("entities[0].components.game.Mood.mood", "must be one of calm,bold", {
+    candidates: ["calm"],
+    hint: "Its values are calm, bold.",
+  });
+  expect(err.path).toBe("entities[0].components.game.Mood.mood");
+  expect(err.reason).toBe("must be one of calm,bold");
+  expect(err.message).toBe("entities[0].components.game.Mood.mood must be one of calm,bold");
+  expect(err.toInvalidParams()).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "entities[0].components.game.Mood.mood",
+    message: 'Invalid params: "entities[0].components.game.Mood.mood" must be one of calm,bold.',
+    candidates: ["calm"],
+    hint: "Its values are calm, bold.",
+  });
+  expect(err.toInvalidParams("scene")).toMatchObject({
+    kind: "icicle.invalid_params",
+    path: "scene.entities[0].components.game.Mood.mood",
+    message:
+      'Invalid params: "scene.entities[0].components.game.Mood.mood" must be one of calm,bold.',
+    candidates: ["calm"],
+    hint: "Its values are calm, bold.",
+  });
 });
 
 function serve(...components: AnyComponent[]) {

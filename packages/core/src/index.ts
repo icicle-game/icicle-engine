@@ -314,13 +314,9 @@ export {
   loadScene,
   type Scene,
   type SceneEntity,
-  SceneError,
-  SceneId,
   saveScene,
   sceneSchema,
   sceneText,
-  sceneValueSchema,
-  shortestF32,
   type WorldHash,
   worldDetail,
   worldHash,
@@ -396,6 +392,7 @@ export {
   transform2d,
   transformUnder,
 } from "./transform.ts";
+export { SceneError, SceneId, sceneValueSchema, shortestF32 } from "./value-codec.ts";
 export {
   ExpressionPreview,
   Expressions,
