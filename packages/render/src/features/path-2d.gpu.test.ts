@@ -2,7 +2,7 @@ import { createApp, type Entity, Transform } from "@icicle-engine/core";
 import { createGpuSession, createRenderGraph, type ViewFeature } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { camera2d, Projection } from "../extract/camera.ts";
-import { Sprite, SpritePlugin, SpritePool } from "../extract/sprites.ts";
+import { Pool, Sprite, SpritePlugin, SpritePool } from "../extract/sprites.ts";
 import { RenderViews, RenderViewsPlugin } from "../extract/views.ts";
 import { unlitShadingModel } from "../forward-plus/shading-models.ts";
 import { readMaterial } from "../materials/material.ts";
@@ -119,3 +119,35 @@ test("culling 100000 Sprites packs exactly the visible ones in draw order, with 
   await app.dispose();
   device.destroy();
 }, 60_000);
+
+test("createPath2d rejects a Shading Model that declares its own binding", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pages = new TexturePages(session, {
+    renderTargets: { format: "rgba8unorm", size: 1, layers: 1 },
+    bindGroup: 1,
+  });
+  const boundLibrary = {
+    name: "acme_bound",
+    edition: "2026_pre" as const,
+    modules: { "./bound.wesl": "@group(3) @binding(0) var<uniform> extra: vec4f;" },
+  };
+  const withBinding = {
+    ...unlitShadingModel,
+    id: "acme.bound",
+    shader: { library: boundLibrary, module: "acme_bound::bound" },
+  };
+  try {
+    expect(() =>
+      createPath2d({
+        session,
+        pool: new Pool(),
+        views: { views: [] },
+        pages,
+        textures: new TextureTable(),
+        models: [withBinding],
+      }),
+    ).toThrow(/acme\.bound declares a binding in acme_bound::bound/);
+  } finally {
+    session.device.destroy();
+  }
+});

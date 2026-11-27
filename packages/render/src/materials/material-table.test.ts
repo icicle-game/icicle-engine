@@ -89,3 +89,66 @@ test("bucketsVersion increments when slots change and drawBuckets stays stable b
   materials.remove(slot);
   expect(materials.bucketsVersion).toBeGreaterThan(v2);
 });
+
+test("drawBucketSpecs exposes structured specs aligned with drawBuckets", () => {
+  const materials = table();
+  materials.add(material({}));
+  materials.add(
+    material({
+      renderState: { alphaMode: "mask", doubleSided: true },
+      switches: { anisotropic: true },
+    }),
+  );
+
+  expect(materials.drawBucketSpecs.map((spec) => spec.key)).toEqual(materials.drawBuckets);
+  expect(materials.drawBucketSpecs).toEqual([
+    {
+      key: "icicle.prepass/icicle.positionOnly/opaque",
+      passId: "icicle.prepass",
+      modelId: "icicle.positionOnly",
+      positionOnly: true,
+      switches: [],
+      alphaMode: "opaque",
+      doubleSided: false,
+    },
+    {
+      key: "icicle.opaque/acme.hair/opaque",
+      passId: "icicle.opaque",
+      modelId: "acme.hair",
+      positionOnly: false,
+      switches: [],
+      alphaMode: "opaque",
+      doubleSided: false,
+    },
+    {
+      key: "icicle.prepass/acme.hair+anisotropic/mask,doubleSided",
+      passId: "icicle.prepass",
+      modelId: "acme.hair",
+      positionOnly: false,
+      switches: ["anisotropic"],
+      alphaMode: "mask",
+      doubleSided: true,
+    },
+    {
+      key: "icicle.opaque/acme.hair+anisotropic/mask,doubleSided",
+      passId: "icicle.opaque",
+      modelId: "acme.hair",
+      positionOnly: false,
+      switches: ["anisotropic"],
+      alphaMode: "mask",
+      doubleSided: true,
+    },
+  ]);
+});
+
+test("a Material Table rejects a Shading Model whose shader module declares a binding", () => {
+  const boundLibrary = {
+    name: "acme_bound",
+    edition: "2026_pre" as const,
+    modules: { "./bound.wesl": "@group(3) @binding(0) var<uniform> extra: vec4f;" },
+  };
+  const withBinding = { ...hair, shader: { library: boundLibrary, module: "acme_bound::bound" } };
+  expect(
+    () => new MaterialTable({ models: [withBinding], passes, textures: new TextureTable() }),
+  ).toThrow(/acme\.hair declares a binding in acme_bound::bound/);
+});
