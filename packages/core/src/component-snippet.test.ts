@@ -10,13 +10,13 @@ import {
 import {
   array,
   ComponentKind,
-  component,
+  defineComponent,
+  defineObjectComponent,
+  defineTag,
   entity,
   enumOf,
   f32,
   type JsonValue,
-  objectComponent,
-  tag,
   u32,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
@@ -31,22 +31,21 @@ const note: AssetKind<{ text: string }> = {
   decode: (bytes) => ({ text: JSON.parse(new TextDecoder().decode(bytes)).text }),
   inline: (data) => ({ ...data }),
 };
-const Body = component("game.Body", 1, { mass: f32, count: u32, mode: enumOf("walk", "fly") });
-const Links = component("game.Links", 1, { target: entity, others: array(entity, 3) });
-const Note = component("game.Note", 1, { note: asset("game.note") });
-const Armor = component("game.Armor", 1, { level: u32 }, { requires: [Body] });
-const Player = tag("game.Player");
-const Bag = objectComponent<JsonValue>("game.Bag", 1, {
+const Body = defineComponent("game.Body", { mass: f32, count: u32, mode: enumOf("walk", "fly") });
+const Links = defineComponent("game.Links", { target: entity, others: array(entity, 3) });
+const Note = defineComponent("game.Note", { note: asset("game.note") });
+const Armor = defineComponent("game.Armor", { level: u32 }, { requires: [Body] });
+const Player = defineTag("game.Player");
+const Bag = defineObjectComponent<JsonValue>("game.Bag", {
   serialize: { save: (v) => v, load: (json) => json },
 });
-const Cache = objectComponent<number>("game.Cache", 1);
-const Speed = component("game.Speed", 1, { value: f32 }, { derived: true });
+const Cache = defineObjectComponent<number>("game.Cache");
+const Speed = defineComponent("game.Speed", { value: f32 }, { derived: true });
 /** Version 1 held `hp` only. */
-const Health = component(
+const Health = defineComponent(
   "game.Health",
-  2,
   { hp: u32, max: u32 },
-  { migrate: { 1: (old: { hp: number }) => ({ hp: old.hp, max: 100 }) } },
+  { version: 2, migrate: { 1: (old: { hp: number }) => ({ hp: old.hp, max: 100 }) } },
 );
 
 async function snippetApp() {

@@ -14,14 +14,14 @@ import {
   memoryAssetSource,
   NotFoundError,
 } from "./asset.ts";
-import { array, ComponentKind, component, jsonSchema } from "./component.ts";
+import { array, ComponentKind, defineComponent, jsonSchema } from "./component.ts";
 import { type Importer, ImporterKind } from "./importer.ts";
 import { definePlugin } from "./plugin.ts";
-import { ResourceKind, resource } from "./resource.ts";
+import { defineResource, ResourceKind } from "./resource.ts";
 import { loadScene, SceneError, saveScene, worldHash } from "./scene.ts";
 import { First } from "./schedule.ts";
 import { schema } from "./schema.ts";
-import { readMessages, system } from "./system.ts";
+import { defineSystem, readMessages } from "./system.ts";
 
 const text: AssetKind<string> = {
   id: "game.text",
@@ -36,8 +36,12 @@ async function appWith(source: AssetSource, ...kinds: AssetKind[]) {
       app.add(AssetSourceKind, source);
       for (const k of [text, ...kinds]) app.add(AssetKindKind, k);
       app.addSystems(First, [
-        system("game.events", { seen: readMessages(AssetEvent) }, ({ seen }) => {
-          for (const e of seen) events.push(`${e.event} ${e.asset}`);
+        defineSystem({
+          id: "game.events",
+          params: { seen: readMessages(AssetEvent) },
+          run: ({ seen }) => {
+            for (const e of seen) events.push(`${e.event} ${e.asset}`);
+          },
         }),
       ]);
     },
@@ -152,7 +156,7 @@ test("an Asset Source prefix must end with a slash", () => {
   expect(() => createApp({ plugins: [game] })).toThrow('its prefix "@game" must end with "/"');
 });
 
-const Label = component("game.Label", 1, {
+const Label = defineComponent("game.Label", {
   text: asset("game.text"),
   more: array(asset("game.text"), 2),
 });
@@ -164,8 +168,12 @@ async function labelApp(source: AssetSource, mode: "edit" | "play" = "play") {
     build(app) {
       app.add(AssetSourceKind, source).add(AssetKindKind, text).add(ComponentKind, Label);
       app.addSystems(First, [
-        system("game.events", { seen: readMessages(AssetEvent) }, ({ seen }) => {
-          for (const e of seen) events.push(`${e.event} ${e.asset}`);
+        defineSystem({
+          id: "game.events",
+          params: { seen: readMessages(AssetEvent) },
+          run: ({ seen }) => {
+            for (const e of seen) events.push(`${e.event} ${e.asset}`);
+          },
         }),
       ]);
     },
@@ -196,7 +204,7 @@ test("Scenes hold reference strings, which load back as Handles", async () => {
 });
 
 test("a Resource's asset field round-trips through a Scene", async () => {
-  const Theme = resource("game.Theme", 1, { font: asset("game.text") });
+  const Theme = defineResource("game.Theme", { font: asset("game.text") });
   const game = definePlugin({
     name: "game",
     build(app) {

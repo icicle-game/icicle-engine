@@ -1,6 +1,5 @@
 import {
   type App,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -20,8 +19,8 @@ import { ImportersPlugin } from "@icicle-engine/importers";
 import {
   camera2d,
   camera3d,
+  defineRenderFeature,
   Renderer,
-  RenderFeatureKind,
   RenderPlugins,
   Sorting,
   Sprite,
@@ -41,7 +40,7 @@ const badgeShader = /* wgsl */ `
  * makes from the GPU Session it is created with, recording each such session.
  */
 function badge(sessions: GpuSession[]) {
-  return {
+  return defineRenderFeature({
     id: "acme.badge",
     create({ session }: { session: GpuSession }): ViewFeature {
       sessions.push(session);
@@ -63,7 +62,7 @@ function badge(sessions: GpuSession[]) {
         },
       };
     },
-  };
+  });
 }
 
 interface Run {
@@ -109,10 +108,7 @@ async function start(gpu: GPU = navigator.gpu): Promise<Run> {
   const Game = definePlugin({
     name: "acme",
     requires: [RenderPlugins],
-    build: (app) =>
-      void app
-        .add(AssetSourceKind, memoryAssetSource("acme.files", files))
-        .add(RenderFeatureKind, badge(sessions)),
+    register: [memoryAssetSource("acme.files", files), badge(sessions)],
   });
   const app = createApp({
     plugins: [InspectionPlugin, RenderPlugins, ImportersPlugin, Game],

@@ -1,10 +1,4 @@
-import {
-  AssetKindKind,
-  AssetSourceKind,
-  createApp,
-  definePlugin,
-  NotFoundError,
-} from "@icicle-engine/core";
+import { createApp, defineAssetKind, definePlugin, NotFoundError } from "@icicle-engine/core";
 import { expect, test, vi } from "vitest";
 import { fetchAssetSource } from "./fetch-asset-source.ts";
 
@@ -14,10 +8,10 @@ const fixtures = new URL(".", new URL("./fixtures/pixel.png", import.meta.url));
 test("an App loads a PNG the dev server serves", async () => {
   const game = definePlugin({
     name: "game",
-    build(app) {
-      app.add(AssetSourceKind, fetchAssetSource("game.files", fixtures));
-      app.add(AssetKindKind, { id: "game.bytes", decode: (bytes: Uint8Array) => bytes });
-    },
+    register: [
+      fetchAssetSource("game.files", fixtures),
+      defineAssetKind({ id: "game.bytes", decode: (bytes) => bytes }),
+    ],
   });
   const app = createApp({ plugins: [game] });
   await app.start();

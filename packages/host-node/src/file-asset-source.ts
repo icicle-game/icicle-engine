@@ -3,9 +3,9 @@ import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "n
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type AddressedPlugin,
-  type AssetSource,
-  AssetSourceKind,
   bakedAssetSource,
+  type DefinedAssetSource,
+  defineAssetSource,
   definePlugin,
   type HostFiles,
   NotFoundError,
@@ -16,7 +16,7 @@ import {
 export const AssetDirectoryPlugin: Plugin<{ root: string }> = definePlugin({
   name: "icicle.files",
   defaults: { root: "." },
-  build: (app, { root }) => void app.add(AssetSourceKind, fileAssetSource("icicle.files", root)),
+  register: ({ root }) => [fileAssetSource("icicle.files", root)],
 });
 
 /** AssetDirectoryPlugin over `root`, by address, so Task Pool Workers can import it again. */
@@ -31,11 +31,9 @@ export const assetDirectory = (root: string): AddressedPlugin => ({
 export const BakedDirectoryPlugin: Plugin<{ root: string }> = definePlugin({
   name: "icicle.baked",
   defaults: { root: "." },
-  build: (app, { root }) =>
-    void app.add(
-      AssetSourceKind,
-      bakedAssetSource("icicle.baked", fileAssetSource("icicle.baked", root).read),
-    ),
+  register: ({ root }) => [
+    bakedAssetSource("icicle.baked", fileAssetSource("icicle.baked", root).read),
+  ],
 });
 
 /** BakedDirectoryPlugin over `root`, by address, so Task Pool Workers can import it again. */
@@ -62,7 +60,7 @@ export async function writeWhole(file: string, bytes: Uint8Array): Promise<void>
 }
 
 /** An Asset Source over a directory, mounted at the root; it reads and writes only inside `root`. */
-export function fileAssetSource(id: string, root: string): AssetSource {
+export function fileAssetSource(id: string, root: string): DefinedAssetSource {
   // shortcut: the check is on the path text, so a symlink inside the root can still lead out of it; resolve real paths if roots ever hold untrusted links.
   const inside = (path: string): string => {
     const file = resolve(root, path);
@@ -72,7 +70,7 @@ export function fileAssetSource(id: string, root: string): AssetSource {
     }
     return file;
   };
-  return {
+  return defineAssetSource({
     id,
     prefix: "",
     read: async (path) =>
@@ -107,7 +105,7 @@ export function fileAssetSource(id: string, root: string): AssetSource {
       });
       await pruneEmpty(resolve(root), dirname(file));
     },
-  };
+  });
 }
 
 /** Removes `dir` and each parent of it that is empty, up to and without `root`. */

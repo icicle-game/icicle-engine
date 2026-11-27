@@ -1,15 +1,15 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { ComponentKind, component, type Entity, f32 } from "./component.ts";
+import { ComponentKind, defineComponent, type Entity, f32 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { added, removed } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, write } from "./query.ts";
 import { Update } from "./schedule.ts";
-import { commands, hierarchy, readMessages, type System, system, world } from "./system.ts";
+import { commands, defineSystem, hierarchy, readMessages, type System, world } from "./system.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 
-const Health = component("game.Health", 1, { hp: f32 }, { track: true });
+const Health = defineComponent("game.Health", { hp: f32 }, { track: true });
 
 function worldWith(...systems: System[]) {
   const game = definePlugin({
@@ -87,11 +87,19 @@ test("despawning a parent despawns its descendants, with their Lifecycle Message
   const seen: Entity[] = [];
   let target: Entity = -1;
   const app = worldWith(
-    system("game.despawn", { cmd: commands() }, ({ cmd }) => {
-      cmd.despawn(target);
+    defineSystem({
+      id: "game.despawn",
+      params: { cmd: commands() },
+      run: ({ cmd }) => {
+        cmd.despawn(target);
+      },
     }),
-    system("game.log", { removed: readMessages(removed(Health)) }, ({ removed }) => {
-      for (const { entity } of removed) seen.push(entity);
+    defineSystem({
+      id: "game.log",
+      params: { removed: readMessages(removed(Health)) },
+      run: ({ removed }) => {
+        for (const { entity } of removed) seen.push(entity);
+      },
     }),
   );
   const { world } = app;
@@ -127,14 +135,14 @@ test("attaching to a parent that is gone despawns the child; attaching to a desc
 test("attaching, reparenting, despawning a middle child and despawning a subtree keep children in attach order and write Lifecycle Messages breadth first", async () => {
   const seen: string[] = [];
   const app = worldWith(
-    system(
-      "game.log",
-      { added: readMessages(added(Health)), removed: readMessages(removed(Health)) },
-      ({ added, removed }) => {
+    defineSystem({
+      id: "game.log",
+      params: { added: readMessages(added(Health)), removed: readMessages(removed(Health)) },
+      run: ({ added, removed }) => {
         for (const { entity } of added) seen.push(`+${entity}`);
         for (const { entity } of removed) seen.push(`-${entity}`);
       },
-    ),
+    }),
   );
   const { world } = app;
   const { children } = world;
@@ -186,11 +194,19 @@ test("a System reading the Hierarchy is not Pinned, reads icicle.Hierarchy, and 
         name: "game",
         build(app) {
           app.addSystems(Update, [
-            system("game.walk", { h: hierarchy() }, ({ h }) => {
-              found.push([...h.children(parent)]);
+            defineSystem({
+              id: "game.walk",
+              params: { h: hierarchy() },
+              run: ({ h }) => {
+                found.push([...h.children(parent)]);
+              },
             }),
-            system("game.move", { q: query([write(Transform)]) }, () => {}),
-            system("game.edit", { w: world() }, () => {}),
+            defineSystem({
+              id: "game.move",
+              params: { q: query([write(Transform)]) },
+              run: () => {},
+            }),
+            defineSystem({ id: "game.edit", params: { w: world() }, run: () => {} }),
           ]);
         },
       }),

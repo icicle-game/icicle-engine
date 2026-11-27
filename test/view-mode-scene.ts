@@ -1,6 +1,5 @@
 import {
   type App,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -67,7 +66,7 @@ async function open(gpu: GPU, width: number, height: number, scene: (app: App) =
   const Scene = definePlugin({
     name: "acme",
     requires: [RenderPlugins, ToonPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const app = createApp({
     plugins: [InspectionPlugin, ImportersPlugin, Scene],

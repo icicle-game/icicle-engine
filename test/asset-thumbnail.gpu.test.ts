@@ -1,24 +1,22 @@
 import { fileURLToPath } from "node:url";
 import {
-  AssetKindKind,
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
-  ComponentKind,
   createApp,
   createInspectionClient,
   definePlugin,
+  defineTag,
   type Host,
   InspectionMethodKind,
   InspectionPlugin,
   memoryAssetSource,
   type Optional,
   type Plugin,
+  replace,
   type Scene,
   SceneAssetKind,
   serveInspection,
   Transform,
-  tag,
   vec3f,
   worldHash,
 } from "@icicle-engine/core";
@@ -33,7 +31,6 @@ import {
   MeshRenderer,
   Path2dPlugin,
   RenderPlugins,
-  ShadingModelKind,
   Sprite,
   ThumbnailerKind,
 } from "@icicle-engine/render";
@@ -278,7 +275,6 @@ const files: Record<string, Uint8Array> = {
 /** Inks the Sprite's texel times its tint, fading from transparent on the left; only 2D draws it. */
 const ramp = defineShadingModel({
   id: "acme.ramp",
-  version: 1,
   shader: {
     library: {
       name: "acme",
@@ -324,10 +320,7 @@ async function start({
   };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) =>
-      void app
-        .add(AssetSourceKind, memoryAssetSource("acme.files", files))
-        .add(ShadingModelKind, ramp),
+    register: [memoryAssetSource("acme.files", files), ramp],
   });
   const app = createApp({
     plugins: [InspectionPlugin, path2dOnly ? Path2dPlugin : RenderPlugins, Files, ...plugins],
@@ -451,11 +444,11 @@ test("render.thumbnail places two levels of Sprite Scene Instances and follows a
 test.each(["Sprite", "MeshRenderer"])(
   "a nested %s Thumbnail propagates through Required Transforms and stops at Entities without one",
   async (kind) => {
-    const Pivot = tag("acme.Pivot", { requires: [Transform] });
-    const Joint = tag("acme.Joint", { requires: [Pivot] });
+    const Pivot = defineTag("acme.Pivot", { requires: [Transform] });
+    const Joint = defineTag("acme.Joint", { requires: [Pivot] });
     const Hierarchy = definePlugin({
       name: "acme.hierarchy",
-      build: (app) => void app.add(ComponentKind, Pivot).add(ComponentKind, Joint),
+      register: [Pivot, Joint],
     });
     const draw =
       kind === "Sprite"
@@ -706,14 +699,15 @@ test("render.thumbnail reports a pending Scene Instance dependency until its Sce
   const ready = Promise.withResolvers<void>();
   const DelayChild = definePlugin({
     name: "acme.delayChild",
-    build: (app) =>
-      void app.replace(AssetKindKind, SceneAssetKind.id, {
+    register: [
+      replace(SceneAssetKind, {
         ...SceneAssetKind,
         async decode(bytes, ctx) {
           if (ctx.path === "mesh-branch.iscene") await ready.promise;
           return SceneAssetKind.decode(bytes, ctx);
         },
       }),
+    ],
   });
   const { app, client, written } = await start({ plugins: [DelayChild] });
   try {
@@ -926,11 +920,9 @@ test("one Registry replacement per kind draws Material and Scene Thumbnails for 
   const green = { width: 1, height: 1, data: new Uint8Array([0, 255, 0, 255]) };
   const Flat = definePlugin({
     name: "acme.flat",
-    build(app) {
-      for (const id of ["icicle.material", "icicle.scene"]) {
-        app.replace(ThumbnailerKind, id, { id, draw: async () => green });
-      }
-    },
+    register: ["icicle.material", "icicle.scene"].map((id) =>
+      replace(ThumbnailerKind, id, { id, draw: async () => green }),
+    ),
   });
   const { app, client, written } = await start({ plugins: [Flat] });
   try {

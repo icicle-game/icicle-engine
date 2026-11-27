@@ -25,7 +25,6 @@ async function start(name: string, sunColor: Rgb) {
   const game = definePlugin({
     name: "tolerance",
     requires: [await loadGame(join(project, "src/game.ts"))],
-    build() {},
     start({ world }) {
       const forwardPlus = world.resource(ForwardPlus);
       if (forwardPlus) forwardPlus.lighting = { ...forwardPlus.lighting, sunColor };

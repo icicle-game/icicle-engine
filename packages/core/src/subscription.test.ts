@@ -1,21 +1,24 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { ComponentKind, component, f32 } from "./component.ts";
+import { ComponentKind, defineComponent, f32 } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { query, write } from "./query.ts";
 import { Update } from "./schedule.ts";
-import { system } from "./system.ts";
+import { defineSystem } from "./system.ts";
 import { TransformPlugin } from "./transform.ts";
 
-const Health = component("game.Health", 1, { hp: f32 });
-const Poison = component("game.Poison", 1, { dose: f32 });
-const poison = system("game.poison", { q: query([write(Poison)]) }, ({ q }) =>
-  q.forEach((p) => {
-    p.dose += 1;
-  }),
-);
+const Health = defineComponent("game.Health", { hp: f32 });
+const Poison = defineComponent("game.Poison", { dose: f32 });
+const poison = defineSystem({
+  id: "game.poison",
+  params: { q: query([write(Poison)]) },
+  run: ({ q }) =>
+    q.forEach((p) => {
+      p.dose += 1;
+    }),
+});
 const game = definePlugin({
   name: "game",
   build: (app) =>

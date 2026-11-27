@@ -9,11 +9,11 @@ import {
   asset,
   memoryAssetSource,
 } from "./asset.ts";
-import { array, ComponentKind, component, type JsonValue } from "./component.ts";
+import { array, ComponentKind, defineComponent, type JsonValue } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
-import { ResourceKind, resource } from "./resource.ts";
+import { defineResource, ResourceKind } from "./resource.ts";
 import { loadScene, SceneError, SceneId, saveScene, sceneIds, worldHash } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
 
@@ -42,12 +42,12 @@ const text: AssetKind<string> = {
   decode: (bytes) => new TextDecoder().decode(bytes),
 };
 
-const Note = component("game.Note", 1, {
+const Note = defineComponent("game.Note", {
   note: asset("game.note"),
   more: array(asset("game.note"), 2),
 });
-const Label = component("game.Label", 1, { lines: array(array(asset("game.text"), 2), 2) });
-const Theme = resource("game.Theme", 1, { note: asset("game.note"), font: asset("game.text") });
+const Label = defineComponent("game.Label", { lines: array(array(asset("game.text"), 2), 2) });
+const Theme = defineResource("game.Theme", { note: asset("game.note"), font: asset("game.text") });
 
 const crate = {
   format: "icicle.scene@1",

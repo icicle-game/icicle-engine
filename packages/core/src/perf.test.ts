@@ -1,17 +1,17 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { ComponentKind, component, f32 } from "./component.ts";
+import { ComponentKind, defineComponent, f32 } from "./component.ts";
 import { InspectionMethodKind, InspectionPlugin, serveInspection } from "./inspection.ts";
 import { PerfCounterKind, StepNumber } from "./perf.ts";
 import { definePlugin, type Host } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
-import { ResourceKind, resource } from "./resource.ts";
+import { defineResource, ResourceKind } from "./resource.ts";
 import { saveScene } from "./scene.ts";
 import { FixedUpdate, mainSchedules, Update } from "./schedule.ts";
-import { res, resMut, system } from "./system.ts";
+import { defineSystem, res, resMut } from "./system.ts";
 
-const Speed = component("game.Speed", 1, { value: f32 });
-const spin = system("game.spin", {}, () => {});
+const Speed = defineComponent("game.Speed", { value: f32 });
+const spin = defineSystem({ id: "game.spin", run: () => {} });
 let launches = 0;
 
 const game = definePlugin({
@@ -81,16 +81,24 @@ test("the Single-Thread Executor measures disjoint spans and the longest chain o
     coreBudget: 1,
     now: () => ms,
   };
-  const Left = resource("chain.Left", 1, { value: f32 });
-  const Right = resource("chain.Right", 1, { value: f32 });
-  const Tail = resource("chain.Tail", 1, { value: f32 });
+  const Left = defineResource("chain.Left", { value: f32 });
+  const Right = defineResource("chain.Right", { value: f32 });
+  const Tail = defineResource("chain.Tail", { value: f32 });
   const spend = (duration: number) => () => {
     ms += duration;
   };
-  const a = system("chain.a", { left: resMut(Left) }, spend(3));
-  const b = system("chain.b", { right: resMut(Right) }, spend(6));
-  const c = system("chain.c", { left: res(Left), tail: resMut(Tail) }, spend(4));
-  const d = system("chain.d", { right: res(Right), tail: res(Tail) }, spend(2));
+  const a = defineSystem({ id: "chain.a", params: { left: resMut(Left) }, run: spend(3) });
+  const b = defineSystem({ id: "chain.b", params: { right: resMut(Right) }, run: spend(6) });
+  const c = defineSystem({
+    id: "chain.c",
+    params: { left: res(Left), tail: resMut(Tail) },
+    run: spend(4),
+  });
+  const d = defineSystem({
+    id: "chain.d",
+    params: { right: res(Right), tail: res(Tail) },
+    run: spend(2),
+  });
   const chain = definePlugin({
     name: "chain",
     build(app) {
@@ -167,8 +175,11 @@ test("perf.profile reports iterations of a Schedule and leaves the World Hash in
     coreBudget: 1,
     now: () => ms,
   };
-  const fixed = system("game.fixed", {}, () => {
-    ms += 2;
+  const fixed = defineSystem({
+    id: "game.fixed",
+    run: () => {
+      ms += 2;
+    },
   });
   const app = createApp({
     plugins: [
@@ -298,8 +309,11 @@ test.each([
 
 test("a Step that throws keeps no Step Profile, and the next Step takes the number after it", async () => {
   let fail = false;
-  const faulty = system("game.faulty", {}, () => {
-    if (fail) throw new Error("boom");
+  const faulty = defineSystem({
+    id: "game.faulty",
+    run: () => {
+      if (fail) throw new Error("boom");
+    },
   });
   const app = createApp({
     plugins: [

@@ -10,15 +10,15 @@ import {
 import {
   array,
   ComponentKind,
-  component,
+  defineComponent,
+  defineObjectComponent,
+  defineTag,
   entity,
   enumOf,
   f32,
   fixedString,
   type JsonObject,
   type JsonValue,
-  objectComponent,
-  tag,
   u32,
 } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
@@ -39,20 +39,20 @@ const text: AssetKind<string> = {
   decode: (bytes) => new TextDecoder().decode(bytes),
 };
 
-const Body = component("game.Body", 1, {
+const Body = defineComponent("game.Body", {
   mass: f32,
   count: u32,
   mode: enumOf("walk", "fly"),
   name: fixedString(8),
 });
-const Links = component("game.Links", 1, { target: entity, others: array(entity, 3) });
-const Clips = component("game.Clips", 1, {
+const Links = defineComponent("game.Links", { target: entity, others: array(entity, 3) });
+const Clips = defineComponent("game.Clips", {
   clip: asset("game.text"),
   more: array(asset("game.text"), 3),
 });
-const Note = component("game.Note", 1, { note: asset("game.note") });
-const Player = tag("game.Player");
-const Bag = objectComponent<JsonValue>("game.Bag", 1, {
+const Note = defineComponent("game.Note", { note: asset("game.note") });
+const Player = defineTag("game.Player");
+const Bag = defineObjectComponent<JsonValue>("game.Bag", {
   serialize: { save: (v) => v, load: (json) => json },
 });
 

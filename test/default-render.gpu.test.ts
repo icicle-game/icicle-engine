@@ -1,17 +1,17 @@
 import { fileURLToPath } from "node:url";
 import {
   type App,
-  AssetKindKind,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
+  disable,
   type Entity,
   type Host,
   type InspectionClient,
   InspectionPlugin,
   memoryAssetSource,
   type PluginRef,
+  replace,
   SceneId,
   SceneInstance,
   serveInspection,
@@ -63,7 +63,7 @@ async function start(
   };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const app = createApp({
     plugins: [InspectionPlugin, ...plugins, ImportersPlugin, Files],
@@ -125,14 +125,15 @@ test("render.thumbnail reports the pending Material of a ready glTF Mesh and dra
   const loaded = Promise.withResolvers<void>();
   const DelayMaterial = definePlugin({
     name: "acme.delayMaterial",
-    build: (app) =>
-      void app.replace(AssetKindKind, MaterialAssetKind.id, {
+    register: [
+      replace(MaterialAssetKind, {
         ...MaterialAssetKind,
         async decode(bytes, ctx) {
           await loaded.promise;
           return MaterialAssetKind.decode(bytes, ctx);
         },
       }),
+    ],
   });
   const { app, client } = await start({ "cube.glb": await cubeGlb() }, [
     RenderPlugins,
@@ -171,14 +172,15 @@ test("render.thumbnail reports the pending Mesh of a ready glTF #scene, which lo
   const loaded = Promise.withResolvers<void>();
   const DelayMesh = definePlugin({
     name: "acme.delayMesh",
-    build: (app) =>
-      void app.replace(AssetKindKind, MeshAssetKind.id, {
+    register: [
+      replace(MeshAssetKind, {
         ...MeshAssetKind,
         async decode(bytes, ctx) {
           await loaded.promise;
           return MeshAssetKind.decode(bytes, ctx);
         },
       }),
+    ],
   });
   const { app, client } = await start({ "cube.glb": await cubeGlb() }, [RenderPlugins, DelayMesh]);
   try {
@@ -418,15 +420,14 @@ test("a third-party Plugin replaces and disables forward+ and 2D Render Features
   const Game = definePlugin({
     name: "acme",
     requires: [ForwardPlusPlugin, Path2dPlugin],
-    build(app) {
-      app
-        .replace(RenderFeatureKind, "icicle.opaque", flat("acme.opaque", [0.5, 0, 0, 1]))
-        // The outline reads the shadow map too.
-        .disable(RenderFeatureKind, "icicle.shadow")
-        .disable(RenderFeatureKind, "icicle.outline")
-        .replace(RenderFeatureKind, "icicle.transparent2d", flat("acme.sprites", [0, 0, 0.25, 0.5]))
-        .disable(RenderFeatureKind, "icicle.sprite.cull");
-    },
+    register: [
+      replace(RenderFeatureKind, "icicle.opaque", flat("acme.opaque", [0.5, 0, 0, 1])),
+      // The outline reads the shadow map too.
+      disable(RenderFeatureKind, "icicle.shadow"),
+      disable(RenderFeatureKind, "icicle.outline"),
+      replace(RenderFeatureKind, "icicle.transparent2d", flat("acme.sprites", [0, 0, 0.25, 0.5])),
+      disable(RenderFeatureKind, "icicle.sprite.cull"),
+    ],
   });
   const { app, client, shot } = await start({ "cube.glb": await cubeGlb() }, [Game]);
   cubeScene(app);

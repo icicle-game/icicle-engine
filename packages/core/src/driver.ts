@@ -1,9 +1,9 @@
 import type { Optional } from "@icicle-engine/types";
 import type { App } from "./app.ts";
-import { InspectionMethodKind, inspectionMethod } from "./inspection-method.ts";
+import { defineMethod } from "./inspection-method.ts";
 import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
 import { IcicleError } from "./protocol-client.ts";
-import { type ObjectResource, objectResource } from "./resource.ts";
+import { defineObjectResource, type ObjectResource } from "./resource.ts";
 import { worldHash } from "./scene.ts";
 import { schema } from "./schema.ts";
 import { Time } from "./time.ts";
@@ -17,9 +17,8 @@ import { Time } from "./time.ts";
 export interface FramePacing {
   ready(): boolean;
 }
-export const FramePacing: ObjectResource<FramePacing> = objectResource<FramePacing>(
+export const FramePacing: ObjectResource<FramePacing> = defineObjectResource<FramePacing>(
   "icicle.FramePacing",
-  1,
   { state: false },
 );
 
@@ -27,9 +26,8 @@ export const FramePacing: ObjectResource<FramePacing> = objectResource<FramePaci
 export interface RedrawRequest {
   request(): void;
 }
-export const RedrawRequest: ObjectResource<RedrawRequest> = objectResource<RedrawRequest>(
+export const RedrawRequest: ObjectResource<RedrawRequest> = defineObjectResource<RedrawRequest>(
   "icicle.RedrawRequest",
-  1,
   { state: false },
 );
 
@@ -128,77 +126,68 @@ const frameResult = schema.object({ frame: schema.integer() });
 /** Adds `app.pause`, `app.resume` and `app.step`, which control the real-time Driver of `drive`. */
 export const DriverPlugin: Plugin = definePlugin({
   name: "icicle.driver",
-  build: (b) =>
-    void b
-      .add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "app.pause",
-          summary: "Stops the Driver stepping the App; app.step then advances it by hand.",
-          effect: "control",
-          params: schema.object({}),
-          result: frameResult,
-          handle: (_, app) => {
-            setPaused(stateOf(app), true);
-            return frameOf(app);
-          },
-        }),
-      )
-      .add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "app.resume",
-          summary: "Lets the Driver step the App in real time again.",
-          effect: "control",
-          params: schema.object({}),
-          result: frameResult,
-          handle: (_, app) => {
-            const state = stateOf(app);
-            if (state.paused) {
-              setPaused(state, false);
-              // The first Step after resuming has dt 0, not the time spent paused.
-              state.last = undefined;
-              loop(app, state);
-            }
-            return frameOf(app);
-          },
-        }),
-      )
-      .add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "app.step",
-          summary:
-            "Advances a paused App by `frames` Steps of `dt` seconds each; with `hash`, also returns the World Hash.",
-          effect: "control",
-          params: schema.object({
-            frames: schema.optional(schema.integer()),
-            dt: schema.optional(schema.number()),
-            hash: schema.optional(schema.boolean()),
-          }),
-          result: schema.object({
-            frame: schema.integer(),
-            time: schema.number(),
-            worldHash: schema.optional(schema.string()),
-          }),
-          handle: ({ frames = 1, dt = 1 / 60, hash = false }, app) => {
-            if (!stateOf(app).paused) {
-              throw new IcicleError(
-                "icicle.bad_state",
-                "The App is running; only a paused App steps by hand.",
-                { hint: "Call app.pause first." },
-              );
-            }
-            for (let i = 0; i < frames; i++) app.step(dt);
-            const { frame, elapsed } = app.world.resource(Time);
-            return {
-              frame,
-              time: elapsed,
-              ...(hash && { worldHash: worldHash(app.world).hash }),
-            };
-          },
-        }),
-      ),
+  register: [
+    defineMethod({
+      id: "app.pause",
+      summary: "Stops the Driver stepping the App; app.step then advances it by hand.",
+      effect: "control",
+      params: schema.empty(),
+      result: frameResult,
+      handle: (_, app) => {
+        setPaused(stateOf(app), true);
+        return frameOf(app);
+      },
+    }),
+    defineMethod({
+      id: "app.resume",
+      summary: "Lets the Driver step the App in real time again.",
+      effect: "control",
+      params: schema.empty(),
+      result: frameResult,
+      handle: (_, app) => {
+        const state = stateOf(app);
+        if (state.paused) {
+          setPaused(state, false);
+          // The first Step after resuming has dt 0, not the time spent paused.
+          state.last = undefined;
+          loop(app, state);
+        }
+        return frameOf(app);
+      },
+    }),
+    defineMethod({
+      id: "app.step",
+      summary:
+        "Advances a paused App by `frames` Steps of `dt` seconds each; with `hash`, also returns the World Hash.",
+      effect: "control",
+      params: schema.object({
+        frames: schema.optional(schema.integer()),
+        dt: schema.optional(schema.number()),
+        hash: schema.optional(schema.boolean()),
+      }),
+      result: schema.object({
+        frame: schema.integer(),
+        time: schema.number(),
+        worldHash: schema.optional(schema.string()),
+      }),
+      handle: ({ frames = 1, dt = 1 / 60, hash = false }, app) => {
+        if (!stateOf(app).paused) {
+          throw new IcicleError(
+            "icicle.bad_state",
+            "The App is running; only a paused App steps by hand.",
+            { hint: "Call app.pause first." },
+          );
+        }
+        for (let i = 0; i < frames; i++) app.step(dt);
+        const { frame, elapsed } = app.world.resource(Time);
+        return {
+          frame,
+          time: elapsed,
+          ...(hash && { worldHash: worldHash(app.world).hash }),
+        };
+      },
+    }),
+  ],
 });
 
 /** DriverPlugin by address, so Task Pool Workers can import it again. */

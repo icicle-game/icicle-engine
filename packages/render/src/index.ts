@@ -1,3 +1,5 @@
+import "./protocol.ts";
+
 export {
   createDeformer,
   type DeformerOptions,
@@ -51,6 +53,9 @@ export {
 } from "./extract/mesh-renderer.ts";
 export { Path2d, Path2dPlugin } from "./extract/path-2d-plugin.ts";
 export {
+  type DefinedRenderFeature,
+  defineRenderFeature,
+  defineRenderFeaturesFrom,
   type RenderConfig,
   Renderer,
   type RenderFeatureContext,
@@ -144,6 +149,7 @@ export {
   materialTableLibrary,
 } from "./materials/material-table.ts";
 export {
+  type DefinedShadingModel,
   defineShadingModel,
   type OutlineReach,
   type ShadingModel,

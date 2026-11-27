@@ -1,16 +1,16 @@
 import type { Optional } from "@icicle-engine/types";
 import { expect, expectTypeOf, test } from "vitest";
 import {
-  animatable,
   array,
-  bounds,
   ComponentKind,
   type ComponentValue,
-  color,
-  component,
+  defineComponent,
+  defineObjectComponent,
+  defineTag,
   type Entity,
   entity,
   enumOf,
+  type Field,
   f32,
   fixedString,
   i32,
@@ -18,30 +18,27 @@ import {
   mat2x2f,
   mat3x4f,
   mat4x3f,
-  objectComponent,
-  slider,
-  tag,
+  type Tuple,
   u32,
   vec2f,
   vec3f,
   vec4f,
-  zeroReadsAs,
 } from "./component.ts";
 import { AppBuildError, createRegistryBuilder } from "./registry.ts";
 
 test("a vec3 field starts on a 16-byte boundary and rounds the element up to 16 bytes", () => {
-  const Light = component("game.Light", 1, { intensity: f32, color: vec3f });
+  const Light = defineComponent("game.Light", { intensity: f32, color: vec3f });
   expect(Light.layout).toEqual({ size: 32, align: 16, offsets: { intensity: 0, color: 16 } });
 });
 
 test("a matCxR field stores C columns, each padded like a vecR", () => {
   // mat3x4f: 3 × vec4 = 48 bytes; mat4x3f: 4 × vec3 padded to 16 = 64; mat2x2f: 2 × vec2 = 16.
-  const M = component("game.M", 1, { a: mat3x4f, b: mat4x3f, c: mat2x2f, d: f32 });
+  const M = defineComponent("game.M", { a: mat3x4f, b: mat4x3f, c: mat2x2f, d: f32 });
   expect(M.layout).toEqual({ size: 144, align: 16, offsets: { a: 0, b: 48, c: 112, d: 128 } });
 });
 
 test("arrays stride by their padded element; entity is two u32 like a vec2u; enum is one u32", () => {
-  const Path = component("game.Path", 1, {
+  const Path = defineComponent("game.Path", {
     ids: array(u32, 3), // 12 bytes
     points: array(vec3f, 2), // vec3 elements stride 16
     target: entity,
@@ -55,9 +52,8 @@ test("arrays stride by their padded element; entity is two u32 like a vec2u; enu
 });
 
 test("a Component's JSON Schema describes each field, marks Entity fields and carries its version in x-icicle", () => {
-  const Path = component(
+  const Path = defineComponent(
     "game.Path",
-    3,
     {
       speed: f32,
       offset: i32,
@@ -68,7 +64,7 @@ test("a Component's JSON Schema describes each field, marks Entity fields and ca
       target: entity,
       mode: enumOf("idle", "run"),
     },
-    { derived: true },
+    { version: 3, derived: true },
   );
   expect(jsonSchema(Path)).toMatchInlineSnapshot(`
     {
@@ -162,9 +158,9 @@ test("a Component's JSON Schema describes each field, marks Entity fields and ca
 });
 
 test("a field with a default reads all-zero words as that default and keeps every other value", () => {
-  const scale = zeroReadsAs(f32, 1);
-  const mask = zeroReadsAs(u32, 2 ** 32 - 1);
-  const size = zeroReadsAs(vec2f, [0.5, 0.5]);
+  const scale = f32.default(1);
+  const mask = u32.default(2 ** 32 - 1);
+  const size = vec2f.default([0.5, 0.5]);
   const bytes = new ArrayBuffer(16);
   const words = {
     f32: new Float32Array(bytes),
@@ -188,14 +184,14 @@ test("a field with a default reads all-zero words as that default and keeps ever
 });
 
 test("bounds and slider mark a scalar's JSON Schema, and each item's of a vector or fixed-length array", () => {
-  expect(bounds(f32, { min: 0, max: 1 }).json).toEqual({ type: "number", minimum: 0, maximum: 1 });
-  expect(bounds(f32, { min: 0 }).json).toEqual({ type: "number", minimum: 0 });
-  expect(slider(f32, { min: 0, max: 1, step: 0.5 }).json).toEqual({
+  expect(f32.bounds({ min: 0, max: 1 }).json).toEqual({ type: "number", minimum: 0, maximum: 1 });
+  expect(f32.bounds({ min: 0 }).json).toEqual({ type: "number", minimum: 0 });
+  expect(f32.slider({ min: 0, max: 1, step: 0.5 }).json).toEqual({
     type: "number",
     "x-icicle": { slider: { min: 0, max: 1, step: 0.5 } },
   });
 
-  const weights = animatable(slider(bounds(array(f32, 4), { min: 0, max: 1 }), { min: 0, max: 1 }));
+  const weights = array(f32, 4).bounds({ min: 0, max: 1 }).slider({ min: 0, max: 1 }).animatable();
   expect(weights.json).toEqual({
     type: "array",
     items: { type: "number", minimum: 0, maximum: 1, "x-icicle": { slider: { min: 0, max: 1 } } },
@@ -205,7 +201,7 @@ test("bounds and slider mark a scalar's JSON Schema, and each item's of a vector
   });
   expect(weights.of?.json).toEqual(weights.json.items);
 
-  const extents = bounds(zeroReadsAs(vec3f, [0.5, 0.5, 0.5]), { min: 0 });
+  const extents = vec3f.default([0.5, 0.5, 0.5]).bounds({ min: 0 });
   expect(extents.json).toMatchObject({ default: [0.5, 0.5, 0.5], items: { minimum: 0 } });
   expect(extents.json).not.toHaveProperty("minimum");
   // The hints change no storage: all-zero words still read as the default.
@@ -214,38 +210,36 @@ test("bounds and slider mark a scalar's JSON Schema, and each item's of a vector
   ).toEqual([0.5, 0.5, 0.5]);
 });
 
-test("Field Hints nest with zeroReadsAs and animatable in any order without losing x-icicle keys", () => {
-  const friction = animatable(
-    bounds(slider(zeroReadsAs(f32, 0.2), { min: 0, max: 1 }), { min: 0 }),
-  );
+test("Field Hints nest with default and animatable in any order without losing x-icicle keys", () => {
+  const friction = f32.default(0.2).slider({ min: 0, max: 1 }).bounds({ min: 0 }).animatable();
   expect(friction.json).toEqual({
     type: "number",
     default: 0.2,
     minimum: 0,
     "x-icicle": { slider: { min: 0, max: 1 }, animatable: true },
   });
-  const tint = color(animatable(zeroReadsAs(vec4f, [1, 1, 1, 1])), { premultiplied: true });
+  const tint = vec4f.default([1, 1, 1, 1]).animatable().color({ premultiplied: true });
   expect(tint.json["x-icicle"]).toEqual({
     animatable: true,
     color: { space: "linear", premultiplied: true },
   });
-  expect(tint.animatable).toBe("value");
+  expect(tint.animate).toBe("value");
 });
 
 test("color marks an RGB or RGBA field, linear and straight unless told otherwise; anything else is a RangeError", () => {
-  expect(color(vec3f).json["x-icicle"]).toEqual({
+  expect(vec3f.color().json["x-icicle"]).toEqual({
     color: { space: "linear", premultiplied: false },
   });
-  expect(color(vec4f, { space: "srgb" }).json["x-icicle"]).toEqual({
+  expect(vec4f.color({ space: "srgb" }).json["x-icicle"]).toEqual({
     color: { space: "srgb", premultiplied: false },
   });
-  expect(() => color(f32)).toThrow(RangeError);
-  expect(() => color(vec2f)).toThrow(RangeError);
-  expect(() => color(array(u32, 3))).toThrow(RangeError);
+  expect(() => (f32 as unknown as Field<Tuple<number, 3>>).color()).toThrow(RangeError);
+  expect(() => (vec2f as unknown as Field<Tuple<number, 3>>).color()).toThrow(RangeError);
+  expect(() => (array(u32, 3) as unknown as Field<Tuple<number, 3>>).color()).toThrow(RangeError);
 });
 
 test("a fixed-length string holds up to its byte count of UTF-8, zero-padded, and says so in its JSON Schema", () => {
-  const Label = component("game.Label", 1, { flag: u32, text: fixedString(8) });
+  const Label = defineComponent("game.Label", { flag: u32, text: fixedString(8) });
   expect(Label.layout).toEqual({ size: 12, align: 4, offsets: { flag: 0, text: 4 } });
   expectTypeOf<ComponentValue<typeof Label>["text"]>().toEqualTypeOf<string>();
   const bytes = new ArrayBuffer(8);
@@ -267,7 +261,7 @@ test("a fixed-length string holds up to its byte count of UTF-8, zero-padded, an
 });
 
 test("a Tag has no column and its JSON Schema is the empty object", () => {
-  const Player = tag("game.Player");
+  const Player = defineTag("game.Player");
   expect(Player.layout.size).toBe(0);
   expect(jsonSchema(Player)).toMatchObject({
     properties: {},
@@ -277,7 +271,8 @@ test("a Tag has no column and its JSON Schema is the empty object", () => {
 });
 
 test("an Object Component carries optional typed hooks that save its value as JSON and load it back", () => {
-  const Brain = objectComponent<Map<string, number>>("game.Brain", 2, {
+  const Brain = defineObjectComponent<Map<string, number>>("game.Brain", {
+    version: 2,
     serialize: {
       save: (brain) => Object.fromEntries(brain),
       load: (json) => new Map(Object.entries(json as Record<string, number>)),
@@ -286,7 +281,7 @@ test("an Object Component carries optional typed hooks that save its value as JS
   const saved = Brain.serialize?.save(new Map([["fear", 3]]));
   expect(saved).toEqual({ fear: 3 });
   expectTypeOf(Brain.serialize?.load(saved ?? null)).toEqualTypeOf<Optional<Map<string, number>>>();
-  expect(objectComponent("game.Opaque", 1).serialize).toBeUndefined();
+  expect(defineObjectComponent("game.Opaque").serialize).toBeUndefined();
   expect(jsonSchema(Brain)).toEqual({
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: "game.Brain",
@@ -294,13 +289,13 @@ test("an Object Component carries optional typed hooks that save its value as JS
   });
 });
 
-test("Components register through the Registry; a reused name or a missing version fails the build", () => {
+test("Components register through the Registry; a reused name or an invalid version fails the build", () => {
   const builder = createRegistryBuilder();
-  const Velocity = component("game.Velocity", 1, { x: f32 });
+  const Velocity = defineComponent("game.Velocity", { x: f32 });
   builder.add("game", ComponentKind, Velocity);
-  builder.add("game", ComponentKind, tag("game.Velocity"));
-  builder.add("game", ComponentKind, objectComponent("game.Brain", undefined as unknown as number));
-  builder.add("game", ComponentKind, component("game.Half", 1.5, {}));
+  builder.add("game", ComponentKind, defineTag("game.Velocity"));
+  builder.add("game", ComponentKind, defineObjectComponent("game.Brain", { version: 0 }));
+  builder.add("game", ComponentKind, defineComponent("game.Half", {}, { version: 1.5 }));
   expect(() => builder.build()).toThrow(
     expect.objectContaining({
       constructor: AppBuildError,
@@ -314,7 +309,7 @@ test("Components register through the Registry; a reused name or a missing versi
           code: "registry/invalid-entry",
           id: "game.Brain",
           message:
-            'icicle.component "game.Brain" (Plugin "game") is invalid: its version must be a positive integer, not undefined.',
+            'icicle.component "game.Brain" (Plugin "game") is invalid: its version must be a positive integer, not 0.',
         }),
         expect.objectContaining({ code: "registry/invalid-entry", id: "game.Half" }),
       ],
@@ -332,7 +327,7 @@ test("Components register through the Registry; a reused name or a missing versi
 });
 
 test("the value type of a Component is inferred from its schema", () => {
-  const Path = component("game.Path", 1, {
+  const Path = defineComponent("game.Path", {
     speed: f32,
     ids: array(u32, 2),
     points: array(vec3f, 2),
@@ -352,19 +347,23 @@ test("the value type of a Component is inferred from its schema", () => {
 });
 
 test("a Component declares its Required Components, Lifecycle tracking and Migrations; all default to none", () => {
-  const Max = component("game.Max", 1, { max: f32 });
-  const Health = component(
+  const Max = defineComponent("game.Max", { max: f32 });
+  const Health = defineComponent(
     "game.Health",
-    2,
     { hp: f32 },
-    { requires: [Max], track: true, migrate: { 1: (v1: { life: number }) => ({ hp: v1.life }) } },
+    {
+      version: 2,
+      requires: [Max],
+      track: true,
+      migrate: { 1: (v1: { life: number }) => ({ hp: v1.life }) },
+    },
   );
   expect([Health.requires, Health.track, Health.migrate[1]?.({ life: 3 } as never)]).toEqual([
     [Max],
     true,
     { hp: 3 },
   ]);
-  for (const c of [Max, tag("game.Player"), objectComponent("game.Brain", 1)]) {
+  for (const c of [Max, defineTag("game.Player"), defineObjectComponent("game.Brain")]) {
     expect([c.requires, c.track, c.migrate]).toEqual([[], false, {}]);
   }
 });

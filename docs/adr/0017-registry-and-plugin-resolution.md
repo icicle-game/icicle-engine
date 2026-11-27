@@ -29,3 +29,4 @@ Host 和 Driver 在 Plugin 体系之外：它们持有 App，而不是 App 的�
 - Registry Report 带结构 hash。Task Pool 的 Worker 重跑 `build` 和 `finish` 后，除了核对调度结构 hash（ADR-0012），也核对这个 hash。
 - 要用 Parallel Executor，App 的根 Plugin 必须以「模块说明符 + 导出名 + JSON 配置」给出；Worker 从根模块的 import 里拿到其余 Plugin，所以只有根需要可寻址。
 - 停用一个 System 时，它在线性顺序里留一个空位，经过它的先后约束仍然传递。停用一个 Render Feature 后，如果还有启用的 Render Feature 读它发布的 Published Resource，构建 Render Graph 时报错，点出双方。
+- Plugin 的声明式编写与 `register` 清单语法由 ADR-0051 补充；底层 `AppBuilder` 原语与两段构建/解析模型保持不变。

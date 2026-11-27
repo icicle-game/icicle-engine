@@ -4,6 +4,7 @@ import {
   type AssetStore,
   AssetsResource,
   ComponentKind,
+  type DefinedEntry,
   definePlugin,
   type Entity,
   globalMatrix,
@@ -502,7 +503,8 @@ function slotsOf(
 }
 
 /** A Mesh with its Sections' default Materials, filling the image. */
-export const meshThumbnailer: Thumbnailer = {
+export const meshThumbnailer: Thumbnailer &
+  DefinedEntry<Thumbnailer, "add" | "replace" | "disable"> = ThumbnailerKind.define({
   id: "icicle.mesh",
   draw: (app, asset, size) =>
     render(
@@ -514,13 +516,13 @@ export const meshThumbnailer: Thumbnailer = {
       },
       size,
     ),
-};
+});
 
 /**
  * A Material on a sphere filling the image if the App has forward+ and the Material participates in
  * it. Other Materials are drawn on a white Sprite filling the image.
  */
-const materialThumbnailer: Thumbnailer = {
+const materialThumbnailer = ThumbnailerKind.define({
   id: "icicle.material",
   draw(app, asset, size) {
     const { renderer, residency } = live(app);
@@ -554,14 +556,12 @@ const materialThumbnailer: Thumbnailer = {
       );
     });
   },
-};
+});
 
 /** The Thumbnailers both Render Path Plugins use. */
 export const StudioThumbnailersPlugin: Plugin = definePlugin({
   name: "icicle.studioThumbnailers",
-  build(app) {
-    app.add(ThumbnailerKind, materialThumbnailer).add(ThumbnailerKind, sceneThumbnailer);
-  },
+  register: () => [materialThumbnailer, sceneThumbnailer],
 });
 
 type SceneAssetValue = Nullable<string | JsonObject>;
@@ -689,7 +689,7 @@ function sceneDraws(
 }
 
 /** A Scene's MeshRenderers or Sprites where their Transforms and Hierarchy put them. */
-const sceneThumbnailer: Thumbnailer = {
+const sceneThumbnailer = ThumbnailerKind.define({
   id: "icicle.scene",
   async draw(app, asset, size) {
     const { renderer, residency } = live(app);
@@ -783,4 +783,4 @@ const sceneThumbnailer: Thumbnailer = {
     }
     return empty(size);
   },
-};
+});

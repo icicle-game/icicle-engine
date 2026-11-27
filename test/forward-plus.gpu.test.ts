@@ -1,6 +1,5 @@
 import { fileURLToPath } from "node:url";
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -434,7 +433,6 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(s.color, 1.
 /** Its one switch changes only the alpha-tested coverage, so its opaque Materials share one pipeline. */
 const cut = defineShadingModel({
   id: "acme.cut",
-  version: 1,
   shader: { library: cutLibrary, module: "acme::cut" },
   schema: { level: f32 },
   switches: ["dither"],
@@ -618,7 +616,7 @@ async function destinationApp(gpu: GPU) {
   const Scene = definePlugin({
     name: "acme",
     requires: [RenderPlugins, ToonPlugin],
-    build: (app) => app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const images = new Map<string, RgbaImage>();
   const app = createApp({

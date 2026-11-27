@@ -1,6 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import { importSettingsSuffix, type JsonObject } from "./protocol-client.ts";
-import { defineKind, type Kind } from "./registry.ts";
+import { type DefinedEntry, defineKind, type Kind } from "./registry.ts";
 import type { Schema } from "./schema.ts";
 import { parseToml } from "./toml.ts";
 
@@ -40,10 +40,10 @@ export interface MaterialMapper {
   map(material: JsonObject, ctx: MaterialMapContext): JsonObject;
 }
 
-export const MaterialMapperKind: Kind<MaterialMapper> = defineKind<MaterialMapper>(
-  "icicle.materialMapper",
-  { verbs: ["add", "replace", "disable"] },
-);
+export const MaterialMapperKind: Kind<MaterialMapper, "add" | "replace" | "disable"> = defineKind<
+  MaterialMapper,
+  "add" | "replace" | "disable"
+>("icicle.materialMapper", { verbs: ["add", "replace", "disable"] });
 
 /**
  * Turns a source file, its Import Settings and the files it reads into Baked Data. Must be
@@ -69,16 +69,24 @@ export interface Importer<S = unknown> {
   import(ctx: ImportContext<S>): Promise<Readonly<Record<string, Uint8Array>>>;
 }
 
-export const ImporterKind: Kind<Importer<unknown>> = defineKind<Importer<unknown>>(
-  "icicle.importer",
-  {
-    verbs: ["add", "replace", "disable"],
-    checkReplace: (old, next) =>
-      old.produces.join() === next.produces.join()
-        ? undefined
-        : `it must produce the same Asset Kinds (${old.produces.join(", ")})`,
-  },
-);
+export type DefinedImporter<S = unknown> = Importer<S> &
+  DefinedEntry<Importer<unknown>, "add" | "replace" | "disable">;
+
+export const ImporterKind: Kind<Importer<unknown>, "add" | "replace" | "disable"> = defineKind<
+  Importer<unknown>,
+  "add" | "replace" | "disable"
+>("icicle.importer", {
+  verbs: ["add", "replace", "disable"],
+  checkReplace: (old, next) =>
+    old.produces.join() === next.produces.join()
+      ? undefined
+      : `it must produce the same Asset Kinds (${old.produces.join(", ")})`,
+});
+
+/** Defines a self-registering Importer, inferring settings type `S` from its `settings` Schema. */
+export function defineImporter<S>(spec: Importer<S>): DefinedImporter<S> {
+  return ImporterKind.define(spec as Importer<unknown>) as DefinedImporter<S>;
+}
 
 export interface ImportResult {
   /**

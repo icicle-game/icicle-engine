@@ -3,34 +3,34 @@ import type { App } from "./app.ts";
 import {
   type AssetContext,
   type AssetHandle,
-  type AssetKind,
-  AssetKindKind,
   type AssetStore,
   AssetsResource,
   asset,
+  type DefinedAssetKind,
+  defineAssetKind,
   parseAssetRef,
 } from "./asset.ts";
 import {
-  animatable,
   array,
   type Component,
   ComponentKind,
+  type ComponentOf,
   type ComponentValue,
-  component,
+  defineComponent,
+  defineTag,
   type Entity,
   entity,
   enumOf,
   type Field,
   f32,
+  type Tag,
   type Tuple,
-  tag,
   u32,
-  zeroReadsAs,
 } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { type InspectionMethod, InspectionMethodKind } from "./inspection-method.ts";
-import { type Message, MessageKind, message } from "./message.ts";
+import { defineMethod } from "./inspection-method.ts";
+import { defineMessage, type MessageOf } from "./message.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import {
   livePreview,
@@ -41,8 +41,8 @@ import {
   restore,
   restoreInvalidPreview,
 } from "./pose-preview-state.ts";
-import { IcicleError, type InspectionMethods, type PosePreviewState } from "./protocol-client.ts";
-import { query, read, write } from "./query.ts";
+import { IcicleError, type PosePreviewState } from "./protocol-client.ts";
+import { parallelQuery, query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
 import { NO_ENTITY } from "./scene.ts";
 import { SceneInstance, SpawnedScene, spawnSceneInstances } from "./scene-instance.ts";
@@ -50,10 +50,10 @@ import { First, PostUpdate } from "./schedule.ts";
 import { schema } from "./schema.ts";
 import {
   assetData,
+  defineSystem,
+  defineSystemSet,
+  type PlacedSystem,
   res,
-  type System,
-  SystemSetKind,
-  system,
   world,
   writeMessages,
 } from "./system.ts";
@@ -180,12 +180,12 @@ function resolvePath(
   if (!c) throw fail(`names no registered Component "${id}"`);
   const f = c.object ? undefined : c.fields[field];
   if (!f) throw fail(`names no field "${field}" of "${id}"`);
-  if (!f.animatable) throw fail("names a field that is not animatable");
+  if (!f.animate) throw fail("names a field that is not animatable");
   const item = (f.of ?? f).json;
   const integer = item.type === "integer" || item.enum !== undefined;
   const start = Number(index ?? 0);
   const length = f.of ? (f.json.minItems as number) : 1;
-  if (f.animatable === "rotation" && width !== 4) {
+  if (f.animate === "rotation" && width !== 4) {
     throw fail(`drives a rotation, which takes 4 numbers per keyframe, not ${width}`);
   }
   if (!Number.isInteger(width) || width < 1 || start + width > length) {
@@ -199,12 +199,12 @@ function resolvePath(
     field,
     start,
     stride: width,
-    rotation: f.animatable === "rotation",
+    rotation: f.animate === "rotation",
     integer,
   };
 }
 
-export const AnimationClipKind: AssetKind<AnimationClip> = {
+export const AnimationClipKind: DefinedAssetKind<AnimationClip> = defineAssetKind<AnimationClip>({
   id: "icicle.animationClip",
   decode(bytes: Uint8Array, ctx: AssetContext): AnimationClip {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -269,68 +269,95 @@ export const AnimationClipKind: AssetKind<AnimationClip> = {
       };
     }),
   }),
-};
+});
 
 /** Gives a group of Joints their indices; their pose goes to the GPU as one. */
-export const Skeleton: Component<Record<never, never>> = tag("icicle.Skeleton");
+export const Skeleton: Tag = defineTag("icicle.Skeleton");
+
+export interface Joint {
+  skeleton: Entity;
+  index: number;
+}
 
 /** An Entity whose Transform poses a Skin: joint `index` of `skeleton`. */
-export const Joint: Component<{ readonly skeleton: Field<Entity>; readonly index: Field<number> }> =
-  component("icicle.Joint", 1, { skeleton: entity, index: u32 }, { requires: [Transform] });
+export const Joint: ComponentOf<Joint> = defineComponent(
+  "icicle.Joint",
+  { skeleton: entity, index: u32 },
+  { requires: [Transform] },
+);
+
+export interface SkinnedMesh {
+  skeleton: Entity;
+}
 
 /** A Mesh Instance posed by the Joints of a Skeleton. */
-export const SkinnedMesh: Component<{ readonly skeleton: Field<Entity> }> = component(
-  "icicle.SkinnedMesh",
-  1,
-  { skeleton: entity },
-);
+export const SkinnedMesh: ComponentOf<SkinnedMesh> = defineComponent("icicle.SkinnedMesh", {
+  skeleton: entity,
+});
+
+export interface AnimationTarget {
+  player: Entity;
+  id: number;
+}
 
 /**
  * An Entity Animation Clips drive: their Channels for Target Id `id`, played by `player`. With no
  * live Animation Player there, `icicle.animation.bind` sets the nearest one up the Hierarchy.
  */
-export const AnimationTarget: Component<{
-  readonly player: Field<Entity>;
-  readonly id: Field<number>;
-}> = component("icicle.AnimationTarget", 1, { player: zeroReadsAs(entity, NO_ENTITY), id: u32 });
-
-/** The weights of a Mesh's Morph Targets, shared by all its Sections. */
-export const MorphWeights: Component<{ readonly weights: Field<Tuple<number, 128>> }> = component(
-  "icicle.MorphWeights",
-  1,
-  { weights: animatable(array(f32, 128)) },
+export const AnimationTarget: ComponentOf<AnimationTarget> = defineComponent(
+  "icicle.AnimationTarget",
+  { player: entity.default(NO_ENTITY), id: u32 },
 );
 
+export interface MorphWeights {
+  weights: Tuple<number, 128>;
+}
+
+/** The weights of a Mesh's Morph Targets, shared by all its Sections. */
+export const MorphWeights: ComponentOf<MorphWeights> = defineComponent("icicle.MorphWeights", {
+  weights: array(f32, 128).animatable(),
+});
+
 const SLOTS = 4;
-type Slots<V> = Field<Tuple<V, 4>>;
+
+export interface AnimationPlayer {
+  clip: Tuple<AssetHandle, 4>;
+  time: Tuple<number, 4>;
+  speed: Tuple<number, 4>;
+  weight: Tuple<number, 4>;
+  weightRate: Tuple<number, 4>;
+  mode: Tuple<"loop" | "once", 4>;
+}
 
 /**
  * Plays up to 4 Animation Clips at once, one per slot. Each slot has a clip, its time in seconds,
  * a speed, a weight in [0, 1] and how fast the weight changes per second; `once` stops at the end.
  */
-export const AnimationPlayer: Component<{
-  readonly clip: Slots<AssetHandle>;
-  readonly time: Slots<number>;
-  readonly speed: Slots<number>;
-  readonly weight: Slots<number>;
-  readonly weightRate: Slots<number>;
-  readonly mode: Slots<"loop" | "once">;
-}> = component("icicle.AnimationPlayer", 1, {
-  clip: array(asset(AnimationClipKind.id), SLOTS),
-  time: array(f32, SLOTS),
-  speed: zeroReadsAs(array(f32, SLOTS), [1, 1, 1, 1]),
-  weight: array(f32, SLOTS),
-  weightRate: array(f32, SLOTS),
-  mode: array(enumOf("loop", "once"), SLOTS),
-});
+export const AnimationPlayer: ComponentOf<AnimationPlayer> = defineComponent(
+  "icicle.AnimationPlayer",
+  {
+    clip: array(asset(AnimationClipKind.id), SLOTS),
+    time: array(f32, SLOTS),
+    speed: array(f32, SLOTS).default([1, 1, 1, 1]),
+    weight: array(f32, SLOTS),
+    weightRate: array(f32, SLOTS),
+    mode: array(enumOf("loop", "once"), SLOTS),
+  },
+);
+
+export interface AnimationFinished {
+  player: Entity;
+  slot: number;
+}
 
 /** Written when a `once` slot reaches the end of its clip. */
-export const AnimationFinished: Message<{
-  readonly player: Field<Entity>;
-  readonly slot: Field<number>;
-}> = message("icicle.AnimationFinished", { player: entity, slot: u32 });
+export const AnimationFinished: MessageOf<AnimationFinished> = defineMessage(
+  "icicle.AnimationFinished",
+  { player: entity, slot: u32 },
+);
 
 const ANIMATION = "icicle.animation";
+const AnimationSet = defineSystemSet(ANIMATION, { before: ["icicle.transform"] });
 
 type PlayerValue = ComponentValue<typeof AnimationPlayer>;
 type Slot = {
@@ -413,14 +440,17 @@ export const animation: {
   readonly targetId: typeof targetId;
 } = { play, crossfade, targetId };
 
-const bind: System = system(
-  "icicle.animation.bind",
-  {
-    targets: query([write(AnimationTarget)]),
+const bind = defineSystem({
+  id: "icicle.animation.bind",
+  on: PostUpdate,
+  in: [AnimationSet],
+  edit: "skip",
+  params: {
+    targets: parallelQuery([write(AnimationTarget)]),
     parents: query([read(ChildOf)]),
     players: query([read(AnimationPlayer)]),
   },
-  ({ targets, parents, players }) => {
+  run({ targets, parents, players }) {
     targets.forEach((target, e) => {
       if (players.get(target.player)) return;
       for (let a: Optional<Entity> = e; a !== undefined; a = parents.get(a)?.[0].parent) {
@@ -431,18 +461,21 @@ const bind: System = system(
       }
     });
   },
-  { parallel: "targets", edit: "skip" },
-);
+});
 
-const advance: System = system(
-  "icicle.animation.advance",
-  {
+const advance = defineSystem({
+  id: "icicle.animation.advance",
+  on: PostUpdate,
+  in: [AnimationSet],
+  after: [bind],
+  edit: "skip",
+  params: {
     players: query([write(AnimationPlayer)]),
     time: res(Time),
     clips: assetData(AnimationClipKind),
     finished: writeMessages(AnimationFinished),
   },
-  ({ players, time: { dt }, clips, finished }) => {
+  run({ players, time: { dt }, clips, finished }) {
     players.forEach((p, player) => {
       const slots = copySlots(p);
       const { clip, time, speed, weight, weightRate, mode } = slots;
@@ -473,8 +506,7 @@ const advance: System = system(
       Object.assign(p, slots);
     });
   },
-  { edit: "skip" },
-);
+});
 
 /** Samples a Channel at `t` into `out`. */
 function sample(ch: Channel, t: number, out: number[]): void {
@@ -609,15 +641,19 @@ function blend(
 }
 
 /** The System that writes the sampled, blended Channels into one Component's fields. */
-function applySystem(c: Component): System {
-  return system(
-    `icicle.animation.apply.${c.id}`,
-    {
-      targets: query([read(AnimationTarget), write(c)]),
+function applySystem(c: Component): PlacedSystem {
+  return defineSystem({
+    id: `icicle.animation.apply.${c.id}`,
+    on: PostUpdate,
+    in: [AnimationSet],
+    after: [advance],
+    edit: "skip",
+    params: {
+      targets: parallelQuery([read(AnimationTarget), write(c)]),
       players: query([read(AnimationPlayer)]),
       data: assetData(AnimationClipKind),
     },
-    ({ targets, players, data }) => {
+    run({ targets, players, data }) {
       targets.forEach((target, value) => {
         const player = players.get(target.player)?.[0];
         if (!player) return;
@@ -629,14 +665,8 @@ function applySystem(c: Component): System {
         blend(c, target.id, clips, time, weight, value as unknown as Record<string, unknown>);
       });
     },
-    { parallel: "targets", edit: "skip" },
-  );
+  });
 }
-
-type Method<M extends keyof InspectionMethods> = InspectionMethod<
-  InspectionMethods[M]["params"],
-  InspectionMethods[M]["result"]
->;
 
 /** Each Entity under `root`, depth first. */
 function* descendants(world: World, root: Entity): Iterable<Entity> {
@@ -652,9 +682,15 @@ function* descendants(world: World, root: Entity): Iterable<Entity> {
   }
 }
 
-const endInvalidPreview = system("icicle.animation.endInvalidPreview", { w: world() }, ({ w }) =>
-  restoreInvalidPreview(w),
-);
+const endInvalidPreview = defineSystem({
+  id: "icicle.animation.endInvalidPreview",
+  on: First,
+  after: [spawnSceneInstances],
+  params: { w: world() },
+  run({ w }) {
+    restoreInvalidPreview(w);
+  },
+});
 
 function editOnly(app: App): void {
   if (app.mode !== "edit") {
@@ -692,7 +728,7 @@ function readyClip(world: World, ref: string): [string, AnimationClip] {
   return [canonical, store.get(handle) as AnimationClip];
 }
 
-const preview: Method<"animation.preview"> = {
+const preview = defineMethod({
   id: "animation.preview",
   summary:
     "In Edit Mode, poses a Scene Instance's subtree as an Animation Clip does at a time in seconds, clamped to the clip: the Transforms and MorphWeights of its Animation Targets.",
@@ -736,29 +772,29 @@ const preview: Method<"animation.preview"> = {
     repose(world, root, pose, previewOf(world, root)?.expressions);
     return { time, duration: clip.duration };
   },
-};
+});
 
-const clearPreview: Method<"animation.clear_preview"> = {
+const clearPreview = defineMethod({
   id: "animation.clear_preview",
   summary:
     "Ends the pose preview: puts back each field item it wrote that nothing has written since.",
   effect: "write",
-  params: schema.object({}),
-  result: schema.literal(null),
+  params: schema.empty(),
+  result: schema.null(),
   handle(_, app) {
     editOnly(app);
     restore(app.world);
     return null;
   },
-};
+});
 
-const clearPreviewFor: Method<"animation.clear_preview_for"> = {
+const clearPreviewFor = defineMethod({
   id: "animation.clear_preview_for",
   summary:
     "Clears the preview if it belongs to this live Entity in the given App Instance Id, or in the current App when no Instance Id is given.",
   effect: "write",
   params: schema.object({ entity: schema.integer(), instance: schema.optional(schema.string()) }),
-  result: schema.literal(null),
+  result: schema.null(),
   handle({ entity, instance }, app) {
     editOnly(app);
     const { world } = app;
@@ -771,7 +807,7 @@ const clearPreviewFor: Method<"animation.clear_preview_for"> = {
       restore(world);
     return null;
   },
-};
+});
 
 /** The state of the Scene Instance `e`, or null when it is not one. */
 function ownInstanceState(world: World, e: Entity): PosePreviewState["instance"] {
@@ -815,7 +851,7 @@ function instanceState(world: World, root: Entity): PosePreviewState["instance"]
   return state;
 }
 
-const previewState: Method<"animation.preview_state"> = {
+const previewState = defineMethod({
   id: "animation.preview_state",
   summary:
     "Reads the pose preview and the state of the Scene Instance `entity` names; with the cursor of an earlier read, only when either changed. Subscribe to follow them.",
@@ -835,7 +871,7 @@ const previewState: Method<"animation.preview_state"> = {
             time: schema.number(),
             duration: schema.number(),
           }),
-          schema.literal(null),
+          schema.null(),
         ),
         instance: schema.union(
           schema.object({
@@ -843,7 +879,7 @@ const previewState: Method<"animation.preview_state"> = {
             state: schema.enum("loading", "ready", "unavailable"),
             reason: schema.optional(schema.string()),
           }),
-          schema.literal(null),
+          schema.null(),
         ),
       }),
     ),
@@ -867,9 +903,9 @@ const previewState: Method<"animation.preview_state"> = {
     const cursor = hash64(JSON.stringify(state));
     return { cursor, updates: cursor === since ? [] : [state] };
   },
-};
+});
 
-const clipKeys: Method<"animation.clip_keys"> = {
+const clipKeys = defineMethod({
   id: "animation.clip_keys",
   summary:
     "Reads a ready Animation Clip's key times by Animation Target: the Property Paths its Channels drive and every key time of them, merged.",
@@ -908,39 +944,35 @@ const clipKeys: Method<"animation.clip_keys"> = {
     });
     return { clip: ref, duration: clip.duration, targets };
   },
-};
+});
 
 /** Animation Clips, the Components they drive, and the `icicle.animation` System Set in postUpdate. */
 export const AnimationPlugin: Plugin = definePlugin({
   name: "icicle.animation",
   requires: [TransformPlugin],
-  build(app) {
-    app
-      .add(ComponentKind, Skeleton)
-      .add(ComponentKind, Joint)
-      .add(ComponentKind, SkinnedMesh)
-      .add(ComponentKind, AnimationTarget)
-      .add(ComponentKind, AnimationPlayer)
-      .add(ComponentKind, MorphWeights)
-      .add(MessageKind, AnimationFinished)
-      .add(AssetKindKind, AnimationClipKind as AssetKind)
-      .add(InspectionMethodKind, preview)
-      .add(InspectionMethodKind, clearPreview)
-      .add(InspectionMethodKind, clearPreviewFor)
-      .add(InspectionMethodKind, previewState)
-      .add(InspectionMethodKind, clipKeys)
-      .add(SystemSetKind, { id: ANIMATION })
-      .order(SystemSetKind, ANIMATION, { before: ["icicle.transform"] })
-      .addSystems(First, [endInvalidPreview], { after: [spawnSceneInstances.id] })
-      .addSystems(PostUpdate, [bind], { in: [ANIMATION] })
-      .addSystems(PostUpdate, [advance], { in: [ANIMATION], after: [bind.id] });
-  },
+  register: [
+    Skeleton,
+    Joint,
+    SkinnedMesh,
+    AnimationTarget,
+    AnimationPlayer,
+    MorphWeights,
+    AnimationFinished,
+    AnimationClipKind,
+    preview,
+    clearPreview,
+    clearPreviewFor,
+    previewState,
+    clipKeys,
+    AnimationSet,
+    endInvalidPreview,
+    bind,
+    advance,
+  ],
   finish(app) {
     const animated = app
       .added(ComponentKind)
-      .filter(
-        (c): c is Component => !c.object && Object.values(c.fields).some((f) => f.animatable),
-      );
-    app.addSystems(PostUpdate, animated.map(applySystem), { in: [ANIMATION], after: [advance.id] });
+      .filter((c): c is Component => !c.object && Object.values(c.fields).some((f) => f.animate));
+    app.register(animated.map(applySystem));
   },
 });

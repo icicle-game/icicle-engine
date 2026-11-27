@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import { type AssetKind, AssetKindKind, AssetSourceKind, memoryAssetSource } from "./asset.ts";
-import { ComponentKind, component, f32 } from "./component.ts";
+import { ComponentKind, defineComponent, f32 } from "./component.ts";
 import {
   type DriveOptions,
   DriverPlugin,
@@ -15,7 +15,7 @@ import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { worldHash } from "./scene.ts";
 import { Render, Update } from "./schedule.ts";
-import { logger, system } from "./system.ts";
+import { defineSystem, logger } from "./system.ts";
 import { Time } from "./time.ts";
 
 /**
@@ -42,7 +42,7 @@ async function driven(options?: DriveOptions, extra = definePlugin({ name: "none
   };
 }
 
-const Mark = component("game.Mark", 1, { x: f32 });
+const Mark = defineComponent("game.Mark", { x: f32 });
 const marked = definePlugin({ name: "game", build: (b) => void b.add(ComponentKind, Mark) });
 
 /** A paused App on a Driver, after one Step and the Redraw that app.pause asked for, with an Entity to write. */
@@ -157,8 +157,11 @@ test("a Step that throws pauses the Driver, logs the error and gives onPausedCha
     name: "failing",
     build: (app) =>
       void app.addSystems(Update, [
-        system("failing.boom", {}, () => {
-          throw new Error("boom");
+        defineSystem({
+          id: "failing.boom",
+          run: () => {
+            throw new Error("boom");
+          },
         }),
       ]),
   });
@@ -182,12 +185,24 @@ test("records Systems wrote in the Schedule Run whose System threw still reach t
     name: "failing",
     build: (app) =>
       void app.addSystems(Update, [
-        system("failing.calm", { log: logger() }, ({ log }) => log.info("calm")),
-        system("failing.boom", { log: logger() }, ({ log }) => {
-          log.warn("about to throw");
-          throw new Error("boom");
+        defineSystem({
+          id: "failing.calm",
+          params: { log: logger() },
+          run: ({ log }) => log.info("calm"),
         }),
-        system("failing.after", { log: logger() }, ({ log }) => log.info("never")),
+        defineSystem({
+          id: "failing.boom",
+          params: { log: logger() },
+          run: ({ log }) => {
+            log.warn("about to throw");
+            throw new Error("boom");
+          },
+        }),
+        defineSystem({
+          id: "failing.after",
+          params: { log: logger() },
+          run: ({ log }) => log.info("never"),
+        }),
       ]),
   });
   const { app, frame } = await driven({}, failing);
@@ -299,8 +314,11 @@ test("a Redraw that throws logs the error and leaves the Driver paused; the next
     name: "game",
     build: (b) =>
       void b.add(ComponentKind, Mark).addSystems(Render, [
-        system("game.boom", {}, () => {
-          if (fail) throw new Error("boom");
+        defineSystem({
+          id: "game.boom",
+          run: () => {
+            if (fail) throw new Error("boom");
+          },
         }),
       ]),
   });

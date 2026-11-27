@@ -2,28 +2,28 @@ import {
   added,
   angle2d,
   ChildOf,
-  type ComponentValue,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
+  disable,
   type Entity,
   First,
   FixedTime,
   IcicleError,
-  InspectionMethodKind,
   logger,
   type MessageWriter,
   type ObjectResource,
   type Optional,
-  objectResource,
   opt,
   type Plugin,
   query,
-  ResourceKind,
   read,
   readMessages,
   removed,
+  replace,
+  replaceMethod,
   res,
   SystemKind,
-  system,
   Transform,
   world,
   write,
@@ -155,7 +155,7 @@ interface State extends JoltPhysics {
   dropped: number;
 }
 
-const Backend: ObjectResource<State> = objectResource<State>("icicle.jolt.Jolt", 1, {
+const Backend: ObjectResource<State> = defineObjectResource<State>("icicle.jolt.Jolt", {
   state: false,
 });
 /** The Physics World the Jolt Backend loaded at start. */
@@ -230,18 +230,19 @@ export const JoltPhysicsPlugin: Plugin<JoltConfig> = definePlugin<JoltConfig>({
     maxLayerCombos: 256,
     interpolate: true,
   },
-  build(app, config) {
-    app.add(ResourceKind, Backend);
-    app.addSystems(First, [collect]);
-    app.replace(SystemKind, "icicle.physics.prepare", prepare);
-    app.replace(SystemKind, "icicle.physics.step", step);
-    app.replace(SystemKind, "icicle.physics.writeback", writeback);
-    if (!config.interpolate)
-      for (const id of ["icicle.physics.record", "icicle.physics.interpolate"])
-        app.disable(SystemKind, id);
-    app.replace(InspectionMethodKind, physicsBody.id, { ...physicsBody, handle: describeBody });
-    app.replace(InspectionMethodKind, physicsStats.id, { ...physicsStats, handle: stats });
-  },
+  register: (config) => [
+    Backend,
+    collect,
+    replace(SystemKind, "icicle.physics.prepare", prepare),
+    replace(SystemKind, "icicle.physics.step", step),
+    replace(SystemKind, "icicle.physics.writeback", writeback),
+    !config.interpolate && [
+      disable(SystemKind, "icicle.physics.record"),
+      disable(SystemKind, "icicle.physics.interpolate"),
+    ],
+    replaceMethod(physicsBody, describeBody),
+    replaceMethod(physicsStats, stats),
+  ],
   async start({ world, host }, config) {
     const multithread =
       config.build === "multithread" ||
@@ -444,9 +445,10 @@ const bodies2d = query([
 ]);
 
 // Messages expire after two Steps, which can pass without a fixed update; this runs every Step.
-const collect = system(
-  "icicle.jolt.collect",
-  {
+const collect = defineSystem({
+  id: "icicle.jolt.collect",
+  on: First,
+  params: {
     s: res(Backend),
     addedBodies: readMessages(added(RigidBody)),
     addedColliders: readMessages(added(Collider)),
@@ -457,7 +459,7 @@ const collect = system(
     removedBodies2d: readMessages(removed(RigidBody2D)),
     removedColliders2d: readMessages(removed(Collider2D)),
   },
-  ({ s, ...messages }) => {
+  run({ s, ...messages }) {
     const { addedBodies, addedColliders, removedBodies, removedColliders } = messages;
     const { addedBodies2d, addedColliders2d, removedBodies2d, removedColliders2d } = messages;
     for (const { entity } of [
@@ -475,7 +477,7 @@ const collect = system(
     ])
       s.added.add(entity);
   },
-);
+});
 
 type XYZ = [number, number, number];
 type RigidBodyValue = { readonly kind: string };
@@ -493,9 +495,9 @@ const lift = (xy: readonly number[], about: number): [XYZ, XYZ] => [
   [0, 0, about],
 ];
 
-const prepare = system(
-  "icicle.jolt.prepare",
-  {
+const prepare = defineSystem({
+  id: "icicle.jolt.prepare",
+  params: {
     s: res(Backend),
     log: logger(),
     gravity: res(Gravity),
@@ -519,7 +521,7 @@ const prepare = system(
     }),
     fixed: res(FixedTime),
   },
-  ({ s, log, gravity, handles, poses, fixed, ...q }) => {
+  run({ s, log, gravity, handles, poses, fixed, ...q }) {
     const J = s.jolt;
     const bi = s.bodyInterface;
     const [gx, gy, gz] = gravity.value;
@@ -566,8 +568,8 @@ const prepare = system(
     const build = (
       entity: Entity,
       planar: boolean,
-      body: ComponentValue<typeof RigidBody>,
-      collider: ComponentValue<typeof Collider> | ComponentValue<typeof Collider2D>,
+      body: Readonly<RigidBody>,
+      collider: Readonly<Collider> | Readonly<Collider2D>,
       t: Readonly<Transform>,
       [linear, angular]: readonly [readonly number[], readonly number[]],
       handle: { handle: number },
@@ -752,11 +754,15 @@ const prepare = system(
       bi.MoveKinematic(ids[h & INDEX] as Jolt.BodyID, s.r, s.q, fixed.step);
     }
   },
-);
+});
 
-const step = system("icicle.jolt.step", { w: world() }, ({ w }) => {
-  const s = w.resource(Backend) as State;
-  s.joltInterface.Step(w.resource(FixedTime).step, w.resource(PhysicsSettings).collisionSteps);
+const step = defineSystem({
+  id: "icicle.jolt.step",
+  params: { w: world() },
+  run({ w }) {
+    const s = w.resource(Backend) as State;
+    s.joltInterface.Step(w.resource(FixedTime).step, w.resource(PhysicsSettings).collisionSteps);
+  },
 });
 
 /** Turns the step's contact records into sorted Collision Messages; gives the bodies that fell asleep. */
@@ -835,16 +841,16 @@ function collisions(
   return asleep;
 }
 
-const writeback = system(
-  "icicle.jolt.writeback",
-  {
+const writeback = defineSystem({
+  id: "icicle.jolt.writeback",
+  params: {
     s: res(Backend),
     bodies: query([read(RigidBody), write(Transform), write(Velocity)]),
     bodies2d: query([read(RigidBody2D), write(Transform), write(Velocity2D)]),
     started: writeMessages(CollisionStarted),
     ended: writeMessages(CollisionEnded),
   },
-  ({ s, bodies, bodies2d, started, ended }) => {
+  run({ s, bodies, bodies2d, started, ended }) {
     const asleep = collisions(s, started, ended);
     const { jolt: J, bodyInterface: bi, active, r, q, v, w, last } = s;
     const writeBack = (id: Jolt.BodyID) => {
@@ -891,4 +897,4 @@ const writeback = system(
     for (const h of asleep)
       if (s.entityOf(h) !== undefined) writeBack(s.ids[h & INDEX] as Jolt.BodyID);
   },
-);
+});

@@ -1,22 +1,22 @@
 import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type App, createApp } from "./app.ts";
-import { ComponentKind, component, enumOf, f32, u32, vec3f } from "./component.ts";
+import { ComponentKind, defineComponent, enumOf, f32, u32, vec3f } from "./component.ts";
 import {
+  defineMethod,
   InspectionMethodKind,
   InspectionPlugin,
-  inspectionMethod,
   serveInspection,
 } from "./inspection.ts";
-import { MessageKind, message } from "./message.ts";
+import { defineMessage, MessageKind } from "./message.ts";
 import { definePlugin, importPlugin, type PluginRef } from "./plugin.ts";
 import { createInspectionClient, IcicleError, type InspectionClient } from "./protocol-client.ts";
 import type { AppBuildError } from "./registry.ts";
 import { Update } from "./schedule.ts";
 import { schema } from "./schema.ts";
-import { system } from "./system.ts";
+import { defineSystem } from "./system.ts";
 
-const add = inspectionMethod({
+const add = defineMethod({
   id: "game.add",
   summary: "Adds two numbers.",
   effect: "read",
@@ -63,7 +63,7 @@ test("an unknown method fails with -32601 and the closest method names as candid
 });
 
 test("rpc.discover describes every method as OpenRPC, sorted by name whatever the Plugin order", async () => {
-  const reset = inspectionMethod({
+  const reset = defineMethod({
     id: "game.reset",
     summary: "Resets the game.",
     effect: "control",
@@ -306,7 +306,7 @@ test("malformed messages get the standard JSON-RPC errors with id null", async (
 
 test("a method that throws answers with its IcicleError, or icicle.method_failed for other errors", async () => {
   const fail = (id: string, error: Error) =>
-    inspectionMethod({
+    defineMethod({
       ...add,
       id,
       handle: () => {
@@ -341,9 +341,13 @@ test("a method that throws answers with its IcicleError, or icicle.method_failed
 });
 
 test("registry.schema gives the JSON Schema of each Component, Resource and Message with defaults, and the Plugin that registered each Component", async () => {
-  const Health = component("game.Health", 2, { hp: f32, mood: enumOf("calm", "angry") });
-  const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
-  const Hit = message("game.Hit", { damage: u32 });
+  const Health = defineComponent(
+    "game.Health",
+    { hp: f32, mood: enumOf("calm", "angry") },
+    { version: 2 },
+  );
+  const Body = defineComponent("game.Body", { at: vec3f }, { requires: [Health] });
+  const Hit = defineMessage("game.Hit", { damage: u32 });
   const kinds = definePlugin({
     name: "game.kinds",
     build: (app) =>
@@ -406,8 +410,11 @@ test("an App without the Inspection Protocol Plugin cannot be served", () => {
 test("a call made from a System while the App steps fails with icicle.busy", async () => {
   let client: Optional<InspectionClient>;
   let during: Optional<Promise<unknown>>;
-  const reenter = system("game.reenter", {}, () => {
-    during = client?.call("game.add", { a: 1 });
+  const reenter = defineSystem({
+    id: "game.reenter",
+    run: () => {
+      during = client?.call("game.add", { a: 1 });
+    },
   });
   const app = createApp({
     plugins: [
@@ -425,7 +432,7 @@ test("a call made from a System while the App steps fails with icicle.busy", asy
 
 test("a read-only connection refuses write and control methods with icicle.forbidden and answers reads", async () => {
   const method = (id: string, effect: "write" | "control") =>
-    inspectionMethod({ ...add, id, effect, handle: () => 0 });
+    defineMethod({ ...add, id, effect, handle: () => 0 });
   const effects = definePlugin({
     name: "game",
     build(app) {

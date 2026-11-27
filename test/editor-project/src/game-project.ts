@@ -1,31 +1,30 @@
 import {
-  AssetKindKind,
   asset,
-  ComponentKind,
-  component,
+  defineComponent,
+  defineMethod,
   definePlugin,
+  defineSystem,
+  defineTag,
   enumOf,
   f32,
   fixedString,
   type ImportContext,
   ImporterKind,
-  InspectionMethodKind,
-  inspectionMethod,
   type Plugin,
   query,
   read,
+  replace,
   schema,
-  system,
   Update,
   vec3f,
 } from "@icicle-engine/core";
 import { type GltfSettings, gltfImporter, ImportersPlugin } from "@icicle-engine/importers";
 import { JoltPhysicsPlugin } from "@icicle-engine/physics-jolt";
 import {
+  defineRenderFeature,
   ForwardPlusPlugin,
   MaterialAssetKind,
   Path2dPlugin,
-  RenderFeatureKind,
   RenderPathKind,
   RenderPlugin,
   ToonPlugin,
@@ -44,7 +43,7 @@ const shader = /* wgsl */ `
 `;
 
 /** A third-party Component: the Editor has no code of its own for it. */
-const Spin = component("fixture.Spin", 1, {
+const Spin = defineComponent("fixture.Spin", {
   speed: f32,
   axis: vec3f,
   mode: enumOf("loop", "once"),
@@ -52,17 +51,22 @@ const Spin = component("fixture.Spin", 1, {
 });
 
 /** Refers to a Mesh, as a model would; nothing draws it. */
-const Model = component("fixture.Model", 1, { mesh: asset("icicle.mesh") });
+const Model = defineComponent("fixture.Model", { mesh: asset("icicle.mesh") });
 
 /** While an Entity has it, every Step of a Play App runs forever. */
-const Hang = component("fixture.Hang", 1, {});
-const hang = system("fixture.hang", { q: query([read(Hang)]) }, ({ q }) =>
-  q.forEach(() => {
-    for (;;) {
-      // A Game stuck in a Step.
-    }
-  }),
-);
+const Hang = defineTag("fixture.Hang");
+const hang = defineSystem({
+  id: "fixture.hang",
+  on: Update,
+  params: { q: query([read(Hang)]) },
+  run({ q }) {
+    q.forEach(() => {
+      for (;;) {
+        // A Game stuck in a Step.
+      }
+    });
+  },
+});
 
 const thumbnailModel = "models/thumbnail.glb";
 const thumbnailMaterial = Promise.withResolvers<void>();
@@ -82,76 +86,69 @@ const game: Plugin = definePlugin({
     ImportersPlugin,
     JoltPhysicsPlugin,
   ],
-  build(app) {
-    app
-      .replace(ImporterKind, gltfImporter.id, {
-        ...gltfImporter,
-        async import(ctx: ImportContext<GltfSettings>) {
-          const assets = await gltfImporter.import(ctx);
-          // The asset browser draws the first Thumbnail it can. Put the Mesh first for this file.
-          if (ctx.path !== thumbnailModel) return assets;
-          const mesh = assets["mesh/Tri"];
-          return mesh ? { "mesh/Tri": mesh, ...assets } : assets;
-        },
-      })
-      .replace(AssetKindKind, MaterialAssetKind.id, {
-        ...MaterialAssetKind,
-        async decode(bytes, ctx) {
-          if (ctx.path.startsWith(`${thumbnailModel}#`)) await thumbnailMaterial.promise;
-          return MaterialAssetKind.decode(bytes, ctx);
-        },
-      })
-      .add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "fixture.finish_thumbnail_material",
-          summary: "Lets the new Mesh's Material finish loading.",
-          effect: "control",
-          params: schema.object({}),
-          result: schema.object({}),
-          handle() {
-            thumbnailMaterial.resolve();
-            return {};
-          },
-        }),
-      )
-      .add(ComponentKind, Spin)
-      .add(ComponentKind, Model)
-      .add(ComponentKind, Hang)
-      .add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "fixture.version",
-          summary: "Reports the Game code's version.",
-          effect: "read",
-          params: schema.object({}),
-          result: schema.number(),
-          handle: () => version,
-        }),
-      )
-      .addSystems(Update, [hang])
-      .add(RenderFeatureKind, {
-        id: "fixture.half",
-        setup(graph, view) {
-          graph.rasterPass("half", { color: [view.target] }, (pass, { device }) => {
-            const module = device.createShaderModule({ code: shader });
-            pass.setPipeline(
-              device.createRenderPipeline({
-                layout: "auto",
-                vertex: { module },
-                fragment: { module, targets: [{ format: "rgba8unorm" }] },
-              }),
-            );
-            pass.setScissorRect(0, 0, Math.ceil(view.width / 2), view.height);
-            pass.draw(3);
-          });
-        },
-      })
-      /**
-       * The Render Path of the start Scene's Camera draws that picture alone: no Mesh, no ground
-       * grid. A test that needs Entities drawn in the viewport gives its Camera `icicle.forwardPlus`.
-       */
-      .add(RenderPathKind, { id: "fixture.path", features: ["fixture.half"] });
-  },
+  register: [
+    replace(ImporterKind, gltfImporter.id, {
+      ...gltfImporter,
+      async import(ctx: ImportContext<GltfSettings>) {
+        const assets = await gltfImporter.import(ctx);
+        // The asset browser draws the first Thumbnail it can. Put the Mesh first for this file.
+        if (ctx.path !== thumbnailModel) return assets;
+        const mesh = assets["mesh/Tri"];
+        return mesh ? { "mesh/Tri": mesh, ...assets } : assets;
+      },
+    }),
+    replace(MaterialAssetKind, {
+      ...MaterialAssetKind,
+      async decode(bytes, ctx) {
+        if (ctx.path.startsWith(`${thumbnailModel}#`)) await thumbnailMaterial.promise;
+        return MaterialAssetKind.decode(bytes, ctx);
+      },
+    }),
+    defineMethod({
+      id: "fixture.finish_thumbnail_material",
+      summary: "Lets the new Mesh's Material finish loading.",
+      effect: "control",
+      params: schema.empty(),
+      result: schema.empty(),
+      handle() {
+        thumbnailMaterial.resolve();
+        return {};
+      },
+    }),
+    Spin,
+    Model,
+    Hang,
+    defineMethod({
+      id: "fixture.version",
+      summary: "Reports the Game code's version.",
+      effect: "read",
+      params: schema.empty(),
+      result: schema.number(),
+      handle: () => version,
+    }),
+    hang,
+    defineRenderFeature({
+      id: "fixture.half",
+      setup(graph, view) {
+        graph.rasterPass("half", { color: [view.target] }, (pass, { device }) => {
+          const module = device.createShaderModule({ code: shader });
+          pass.setPipeline(
+            device.createRenderPipeline({
+              layout: "auto",
+              vertex: { module },
+              fragment: { module, targets: [{ format: "rgba8unorm" }] },
+            }),
+          );
+          pass.setScissorRect(0, 0, Math.ceil(view.width / 2), view.height);
+          pass.draw(3);
+        });
+      },
+    }),
+    /**
+     * The Render Path of the start Scene's Camera draws that picture alone: no Mesh, no ground
+     * grid. A test that needs Entities drawn in the viewport gives its Camera `icicle.forwardPlus`.
+     */
+    RenderPathKind.define({ id: "fixture.path", features: ["fixture.half"] }),
+  ],
 });
 export default game;

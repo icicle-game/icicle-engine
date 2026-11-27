@@ -3,8 +3,10 @@ import { hash64 } from "./hash.ts";
 import type { ScheduleReport } from "./protocol-client.ts";
 
 import {
+  type Anchors,
   AppBuildError,
   type BuildIssue,
+  type DefinedEntry,
   defineKind,
   type Entry,
   type Kind,
@@ -23,16 +25,30 @@ import {
 export type { ScheduleReport } from "./protocol-client.ts";
 
 /** A named group of Systems that a Step runs as a whole, zero or more times. */
-export interface Schedule {
+export interface Schedule extends DefinedEntry<Schedule, "add" | "order"> {
   readonly id: string;
   /** Whether its Systems run in Edit Mode unless they say otherwise; `run` when unset. */
-  readonly edit?: EditPolicy;
+  readonly edit?: Optional<EditPolicy>;
+}
+
+export interface ScheduleOptions extends Anchors {
+  /** Whether its Systems run in Edit Mode unless they say otherwise; `run` when unset. */
+  readonly edit?: Optional<EditPolicy>;
 }
 
 /** Plugins add Schedules and anchor them into the Step's main sequence. */
-export const ScheduleKind: Kind<Schedule> = defineKind<Schedule>("icicle.schedule", {
-  verbs: ["add", "order"],
-});
+export const ScheduleKind: Kind<Schedule, "add" | "order"> = defineKind<Schedule, "add" | "order">(
+  "icicle.schedule",
+  {
+    verbs: ["add", "order"],
+  },
+);
+
+export function defineSchedule(id: string, options: ScheduleOptions = {}): Schedule {
+  const { edit, ...anchors } = options;
+  const value = (edit !== undefined ? { id, edit } : { id }) as Schedule;
+  return ScheduleKind.define(value, anchors.before || anchors.after ? anchors : undefined);
+}
 
 /** Runs in the first Step only. */
 export const Startup = "icicle.startup";

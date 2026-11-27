@@ -1,11 +1,11 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
   type Changes,
-  ComponentKind,
-  component,
   createApp,
   createInspectionClient,
+  defineComponent,
   definePlugin,
+  defineTag,
   enumOf,
   InspectionPlugin,
   serveInspection,
@@ -37,14 +37,11 @@ afterEach(async () => {
 /** Stands in for the Plugins that own Cameras, meshes and Visibility. */
 const Kinds = definePlugin({
   name: "icicle.kinds",
-  build(app) {
-    app.add(ComponentKind, component("icicle.Camera", 1, {}));
-    app.add(ComponentKind, component("icicle.MeshRenderer", 1, {}));
-    app.add(
-      ComponentKind,
-      component("icicle.Visibility", 1, { mode: enumOf("inherited", "hidden") }),
-    );
-  },
+  register: [
+    defineTag("icicle.Camera"),
+    defineTag("icicle.MeshRenderer"),
+    defineComponent("icicle.Visibility", { mode: enumOf("inherited", "hidden") }),
+  ],
 });
 
 /**

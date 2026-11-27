@@ -4,12 +4,17 @@ import {
   type Anchors,
   AppBuildError,
   type BuildIssue,
+  type Identified,
+  type IdRef,
   isOuter,
   type Kind,
+  type RegisterItem,
   type Registry,
   reservedNamespaces,
+  type Verb,
 } from "./registry.ts";
-import type { System } from "./system.ts";
+import type { Schedule } from "./schedule.ts";
+import type { System, SystemSet } from "./system.ts";
 import type { TaskWorkerLifeline } from "./task-pool.ts";
 import type { World } from "./world.ts";
 
@@ -98,19 +103,33 @@ export interface PluginContext {
 /** Where a System goes: its Schedule is given separately, plus System Sets and anchors. */
 export interface SystemPlacement extends Anchors {
   /** System Sets the Systems join. */
-  readonly in?: readonly string[];
+  readonly in?: Optional<readonly IdRef<SystemSet>[]>;
 }
 
 /** What a Plugin's `build` registers through; every call is recorded under that Plugin's name. */
 export interface AppBuilder {
-  add<T extends { readonly id: string }>(kind: Kind<T>, value: T): this;
-  replace<T extends { readonly id: string }>(kind: Kind<T>, id: string, value: T): this;
-  disable<T extends { readonly id: string }>(kind: Kind<T>, id: string): this;
-  order<T extends { readonly id: string }>(kind: Kind<T>, id: string, anchors: Anchors): this;
+  add<T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>, value: T): this;
+  replace<T extends Identified, V extends Verb = Verb>(
+    kind: Kind<T, V>,
+    id: IdRef<T>,
+    value: T,
+  ): this;
+  disable<T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>, id: IdRef<T>): this;
+  order<T extends Identified, V extends Verb = Verb>(
+    kind: Kind<T, V>,
+    id: IdRef<T>,
+    anchors: Anchors,
+  ): this;
   /** Adds Systems to a Schedule, each with the same System Sets and anchors. */
-  addSystems(schedule: string, systems: readonly System[], placement?: SystemPlacement): this;
+  addSystems(
+    schedule: IdRef<Schedule>,
+    systems: readonly System[],
+    placement?: SystemPlacement,
+  ): this;
+  /** Expands declarative Registry Entries, Overrides and nested arrays in order. */
+  register(...items: readonly RegisterItem[]): this;
   /** The values of `kind` every Plugin has added so far, in the order they were added. */
-  added<T extends { readonly id: string }>(kind: Kind<T>): readonly T[];
+  added<T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>): readonly T[];
 }
 
 export interface Plugin<C extends JsonObject = JsonObject> {
@@ -131,6 +150,20 @@ export interface Plugin<C extends JsonObject = JsonObject> {
   /** Runs once on the App Thread after the Registry freezes, in Plugin order. */
   start?(ctx: PluginContext, config: C): void | Promise<void>;
   /** Runs in reverse Plugin order. */
+  dispose?(ctx: PluginContext, config: C): void | Promise<void>;
+}
+
+/** Input to `definePlugin`: declarative `register` list/factory, optional imperative `build` escape hatch, or both. */
+export interface PluginSpec<C extends JsonObject = Record<never, never>> {
+  readonly name: string;
+  readonly defaults?: C;
+  readonly requires?: readonly PluginRef[];
+  readonly provides?: string;
+  /** Self-registering Registry Entries and Overrides, expanded before `build` when both are given. */
+  readonly register?: Optional<readonly RegisterItem[] | ((config: C) => readonly RegisterItem[])>;
+  build?(app: AppBuilder, config: C): void;
+  finish?(app: AppBuilder, config: C): void;
+  start?(ctx: PluginContext, config: C): void | Promise<void>;
   dispose?(ctx: PluginContext, config: C): void | Promise<void>;
 }
 
@@ -173,10 +206,21 @@ export async function importPlugin(address: PluginAddress): Promise<AddressedPlu
   return { ...address, plugin: plugin as AnyPlugin };
 }
 
+const noopBuild = (): void => {};
+
 export function definePlugin<C extends JsonObject = Record<never, never>>(
-  plugin: Plugin<C>,
+  spec: PluginSpec<C>,
 ): Plugin<C> {
-  return plugin;
+  const { register, build: customBuild, ...rest } = spec;
+  const build: Plugin<C>["build"] =
+    register === undefined
+      ? (customBuild ?? noopBuild)
+      : (app, config) => {
+          const items = typeof register === "function" ? register(config) : register;
+          app.register(...items);
+          customBuild?.(app, config);
+        };
+  return { ...rest, build };
 }
 
 interface Member {
@@ -197,7 +241,7 @@ export interface PluginGroup {
   add(plugin: AnyPlugin, at?: { readonly before?: string; readonly after?: string }): PluginGroup;
 }
 
-export function pluginGroup(
+export function definePluginGroup(
   name: string,
   members: readonly (AnyPlugin | readonly [AnyPlugin, JsonObject])[],
 ): PluginGroup {

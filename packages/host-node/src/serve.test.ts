@@ -7,9 +7,8 @@ import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import {
   createInspectionClient,
+  defineMethod,
   definePlugin,
-  InspectionMethodKind,
-  inspectionMethod,
   type Optional,
   type Send,
   schema,
@@ -20,18 +19,16 @@ import { type Serving, serve } from "./serve.ts";
 let pokes = 0;
 const game = definePlugin({
   name: "game",
-  build: (app) =>
-    void app.add(
-      InspectionMethodKind,
-      inspectionMethod({
-        id: "game.poke",
-        summary: "Counts pokes.",
-        effect: "write",
-        params: schema.object({}),
-        result: schema.number(),
-        handle: () => ++pokes,
-      }),
-    ),
+  register: [
+    defineMethod({
+      id: "game.poke",
+      summary: "Counts pokes.",
+      effect: "write",
+      params: schema.empty(),
+      result: schema.number(),
+      handle: () => ++pokes,
+    }),
+  ],
 });
 
 let serving: Optional<Serving>;

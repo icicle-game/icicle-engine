@@ -1,20 +1,23 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { ComponentKind, component, enumOf, f32 } from "./component.ts";
+import { ComponentKind, defineComponent, enumOf, f32 } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { query, write } from "./query.ts";
 import { Update } from "./schedule.ts";
-import { system } from "./system.ts";
+import { defineSystem } from "./system.ts";
 
-const Health = component("game.Health", 1, { hp: f32 });
-const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
-const heal = system("game.heal", { q: query([write(Health)]) }, ({ q }) =>
-  q.forEach((h) => {
-    h.hp += 1;
-  }),
-);
+const Health = defineComponent("game.Health", { hp: f32 });
+const Mood = defineComponent("game.Mood", { mood: enumOf("calm", "angry") });
+const heal = defineSystem({
+  id: "game.heal",
+  params: { q: query([write(Health)]) },
+  run: ({ q }) =>
+    q.forEach((h) => {
+      h.hp += 1;
+    }),
+});
 
 async function connect() {
   const game = definePlugin({

@@ -3,27 +3,24 @@
 import {
   type AnyPlugin,
   type App,
-  type AssetKind,
-  AssetKindKind,
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
   asset,
-  ComponentKind,
-  component,
   createApp,
   createInspectionClient,
+  defineAssetKind,
+  defineComponent,
+  defineImporter,
   defineKind,
+  defineMethod,
   definePlugin,
   drive,
   IcicleError,
-  type Importer,
-  ImporterKind,
-  InspectionMethodKind,
   InspectionPlugin,
-  inspectionMethod,
   memoryAssetSource,
   type Optional,
+  type Registrable,
+  replace,
   schema,
   serveInspection,
   stopDriver,
@@ -47,13 +44,13 @@ test("Asset Paths make a tree of folders, each with its folders and then its fil
   });
 });
 
-const text: AssetKind<string> = {
+const text = defineAssetKind<string>({
   id: "game.text",
   decode: (bytes) => new TextDecoder().decode(bytes),
-};
+});
 
 /** Upper-cases a text file and appends its `suffix`. */
-const upper: Importer<{ suffix: string; loud: boolean }> = {
+const upper = defineImporter({
   id: "game.upper",
   version: 1,
   extensions: [".txt"],
@@ -64,7 +61,7 @@ const upper: Importer<{ suffix: string; loud: boolean }> = {
     const source = new TextDecoder().decode(await ctx.read(ctx.path));
     return { "": new TextEncoder().encode(source.toUpperCase() + ctx.settings.suffix) };
   },
-};
+});
 
 const stops: (() => void)[] = [];
 afterEach(() => {
@@ -80,7 +77,7 @@ const writtenThumbnails: string[] = [];
  * Thumbnail is its text, as `preview.base64`, and a `game.list` Asset's that of the Assets it
  * names, joined by spaces, with `_` for each not ready; other Asset Kinds have no Thumbnailer.
  */
-const thumbnail = inspectionMethod({
+const thumbnail = defineMethod({
   id: "render.thumbnail",
   summary: "Draws a ready Asset as a Thumbnail.",
   effect: "read",
@@ -116,7 +113,7 @@ const thumbnail = inspectionMethod({
 
 const Thumbnails = definePlugin({
   name: "icicle.test_thumbnails",
-  build: (app) => void app.add(InspectionMethodKind, thumbnail),
+  register: [thumbnail],
 });
 
 /** Stands in for render's Thumbnailer kind, which the Editor cannot import; one object, as one engine has. */
@@ -125,28 +122,19 @@ const ThumbnailerKind = defineKind<{ id: string }>("icicle.thumbnailer", { verbs
 /** A Thumbnailer of `game.text` Assets, as the Registry Report lists it. */
 const TextThumbnailer = definePlugin({
   name: "game.thumbnailer",
-  build: (app) =>
-    void app.add(ThumbnailerKind, {
-      id: "game.text",
-    }),
+  register: [ThumbnailerKind.define({ id: "game.text" })],
 });
 
 /** Serves the App with its Steps run by the test (`driven` false) or in real time. */
 async function browse(
   files: Record<string, string>,
-  importers: (typeof upper)[] = [],
+  importers: readonly Registrable[] = [],
   plugins: AnyPlugin[] = [],
   driven = true,
 ) {
   const game = definePlugin({
     name: "game",
-    build(app) {
-      app
-        .add(AssetKindKind, text)
-        .add(AssetSourceKind, memoryAssetSource("game.files", files))
-        .add(ImporterKind, upper);
-      for (const i of importers) app.add(ImporterKind, i);
-    },
+    register: [text, memoryAssetSource("game.files", files), upper, ...importers],
   });
   const app = createApp({ plugins: [InspectionPlugin, game, ...plugins] });
   await app.start();
@@ -288,13 +276,14 @@ test("an Import Setting changed before the last change's import finished keeps t
 });
 
 /** Appends its `marks` to a text file. */
-const marked = {
+const marked = defineImporter({
   ...upper,
   id: "game.marked",
   extensions: [".marked"],
   settings: schema.object({ marks: schema.array(schema.string()) }),
   defaults: { marks: ["a", "b", "c"] },
-} as unknown as typeof upper;
+  import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
+});
 
 test("changes to items of an array setting keep the other items, even those an agent changed unseen", async () => {
   const { client, browser } = await browse({ "x.marked": "x" }, [marked]);
@@ -328,14 +317,14 @@ test("an Import Setting the Importer rejects shows as the import error until a v
 });
 
 test("a file that imports to several kinds lists each of its Assets with its kind; a file no Importer claims has no import", async () => {
-  const both = {
+  const both = defineImporter({
     ...upper,
     id: "game.both",
     extensions: [".both"],
     produces: ["game.text", "game.count"],
-    kindOf: (name: string) => (name === "count" ? "game.count" : "game.text"),
+    kindOf: (name) => (name === "count" ? "game.count" : "game.text"),
     import: async () => ({ "": new Uint8Array(), count: new Uint8Array() }),
-  };
+  });
   const { browser } = await browse({ "notes.md": "{}", "a.both": "ab" }, [both]);
   await browser.select("a.both");
   expect(browser.importer()?.id).toBe("game.both");
@@ -349,14 +338,14 @@ test("a file that imports to several kinds lists each of its Assets with its kin
 });
 
 test("each file shows the Thumbnail of its first Asset a Thumbnailer draws, requesting it first, and again after it reloads", async () => {
-  const both = {
+  const both = defineImporter({
     ...upper,
     id: "game.both",
     extensions: [".both"],
     produces: ["game.count", "game.text"],
-    kindOf: (name: string) => (name === "" ? "game.count" : "game.text"),
+    kindOf: (name) => (name === "" ? "game.count" : "game.text"),
     import: async () => ({ "": new Uint8Array(), words: new TextEncoder().encode("BOTH") }),
-  };
+  });
   const { app, client, browser } = await browse(
     { "a.txt": "ab", "b.both": "", "main.iscene": "{}" },
     [both],
@@ -559,17 +548,15 @@ test("a rename in the asset changes leaves the Thumbnails as they are", async ()
 /** Authored `.note` files, whose Asset is their text, with a Thumbnailer. */
 const Notes = definePlugin({
   name: "game.notes",
-  build: (app) =>
-    void app
-      .add(AssetKindKind, {
-        id: "game.note",
-        extensions: [".note"],
-        decode: (bytes: Uint8Array) => new TextDecoder().decode(bytes),
-        author: (json: unknown) => new TextEncoder().encode(JSON.stringify(json)),
-      })
-      .add(ThumbnailerKind, {
-        id: "game.note",
-      }),
+  register: [
+    defineAssetKind({
+      id: "game.note",
+      extensions: [".note"],
+      decode: (bytes) => new TextDecoder().decode(bytes),
+      author: (json) => new TextEncoder().encode(JSON.stringify(json)),
+    }),
+    ThumbnailerKind.define({ id: "game.note" }),
+  ],
 });
 
 test("a new file takes its name, or the first number after it that no file in its folder has, and is listed", async () => {
@@ -676,10 +663,10 @@ test("files the asset file changes tell of are listed again, and the selected fi
   expect(browser.file()?.settings).toEqual({ suffix: "!", loud: true });
 });
 
-const Label = component("game.Label", 1, { text: asset("game.text") });
+const Label = defineComponent("game.Label", { text: asset("game.text") });
 const Labels = definePlugin({
   name: "game.labels",
-  build: (app) => void app.add(ComponentKind, Label),
+  register: [Label],
 });
 
 test("a file leaving view releases the Asset the browser requested for it, unless another client requested it first or something refers to it", async () => {
@@ -704,31 +691,27 @@ test("a file leaving view releases the Asset the browser requested for it, unles
 });
 
 /** Loads with it the Assets its lines name. */
-const list: AssetKind<string> = {
+const list = defineAssetKind<string>({
   id: "game.list",
   decode(bytes, ctx) {
     const text = new TextDecoder().decode(bytes);
     for (const ref of text.split(" ")) ctx.load(ref);
     return text;
   },
-};
+});
 const Lists = definePlugin({
   name: "game.lists",
-  build: (app) =>
-    void app
-      .add(AssetKindKind, list)
-      .add(ImporterKind, {
-        ...upper,
-        id: "game.lister",
-        extensions: [".list"],
-        produces: ["game.list"],
-        import: async (ctx: { path: string; read(path: string): Promise<Uint8Array> }) => ({
-          "": await ctx.read(ctx.path),
-        }),
-      } as unknown as typeof upper)
-      .add(ThumbnailerKind, {
-        id: "game.list",
-      }),
+  register: [
+    list,
+    defineImporter({
+      ...upper,
+      id: "game.lister",
+      extensions: [".list"],
+      produces: ["game.list"],
+      import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
+    }),
+    ThumbnailerKind.define({ id: "game.list" }),
+  ],
 });
 
 test("a file leaving view also releases what only its Asset loaded, but not the Assets of files still in view", async () => {
@@ -793,14 +776,15 @@ test("a file in view whose Asset loaded another shows its Thumbnail drawn again 
   const decoded = Promise.withResolvers<void>();
   const Slow = definePlugin({
     name: "game.slow",
-    build: (app) =>
-      void app.replace(AssetKindKind, text.id, {
+    register: [
+      replace(text, {
         ...text,
         decode: async (bytes, ctx) => {
           await decoded.promise;
           return text.decode(bytes, ctx);
         },
       }),
+    ],
   });
   const { browser } = await browse(
     { "x.list": "game.text:a.txt", "a.txt": "a" },

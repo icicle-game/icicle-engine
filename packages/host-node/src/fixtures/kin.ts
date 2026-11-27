@@ -1,51 +1,46 @@
 import { threadId } from "node:worker_threads";
 import {
-  type Component,
-  ComponentKind,
-  component,
+  type ComponentOf,
+  defineComponent,
   definePlugin,
-  type Field,
+  defineSystem,
   hierarchy,
   type Plugin,
+  parallelQuery,
   query,
   read,
-  system,
   Update,
   u32,
   write,
 } from "@icicle-engine/core";
 
-export const Age: Component<{ years: Field<number> }> = component("kin.Age", 1, { years: u32 });
+export const Age: ComponentOf<{ years: number }> = defineComponent("kin.Age", { years: u32 });
 /** On a parent: the sum of its children's Ages. */
-export const Brood: Component<{ years: Field<number> }> = component("kin.Brood", 1, {
-  years: u32,
-});
+export const Brood: ComponentOf<{ years: number }> = defineComponent("kin.Brood", { years: u32 });
 /** The thread that last ran the Slice holding this parent; the main thread is 0. */
-export const Counted: Component<{ thread: Field<number> }> = component(
+export const Counted: ComponentOf<{ thread: number }> = defineComponent(
   "kin.Counted",
-  1,
   { thread: u32 },
   { derived: true },
 );
 
-const count = system(
-  "kin.count",
-  { parents: query([write(Brood), write(Counted)]), ages: query([read(Age)]), h: hierarchy() },
-  ({ parents, ages, h }) =>
+const count = defineSystem({
+  id: "kin.count",
+  on: Update,
+  params: {
+    parents: parallelQuery([write(Brood), write(Counted)]),
+    ages: query([read(Age)]),
+    h: hierarchy(),
+  },
+  run: ({ parents, ages, h }) =>
     parents.forEach((brood, counted, e) => {
       brood.years = h.children(e).reduce((n, c) => n + (ages.get(c)?.[0].years ?? 0), 0);
       counted.thread = threadId;
     }),
-  { parallel: "parents" },
-);
+});
 
 /** Sums each parent's children's Ages in Slices of `kin.count`, recording where each Slice ran. */
 export const KinPlugin: Plugin = definePlugin({
   name: "kin",
-  build: (app) =>
-    void app
-      .add(ComponentKind, Age)
-      .add(ComponentKind, Brood)
-      .add(ComponentKind, Counted)
-      .addSystems(Update, [count]),
+  register: [Age, Brood, Counted, count],
 });

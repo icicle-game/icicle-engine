@@ -1,6 +1,5 @@
 import { fileURLToPath } from "node:url";
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -63,7 +62,7 @@ async function twoFaces(preset: object, left: SkinTexture, right: SkinTexture) {
   };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const images = new Map<string, RgbaImage>();
   const app = createApp({

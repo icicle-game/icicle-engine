@@ -7,23 +7,21 @@ import { pausedOf, RedrawRequest } from "./driver.ts";
 import {
   type AnyMethod,
   type Connection,
-  type InspectionMethod,
+  defineMethod,
   InspectionMethodKind,
-  inspectionMethod,
 } from "./inspection-method.ts";
 import { logRead } from "./log.ts";
 import { MessageKind } from "./message.ts";
-import { entityCount, PerfCounterKind, perfProfile, perfProfiles, perfRead } from "./perf.ts";
+import { entityCount, perfProfile, perfProfiles, perfRead } from "./perf.ts";
 import { type AddressedPlugin, definePlugin, type Plugin } from "./plugin.ts";
 import {
   IcicleError,
-  type InspectionMethods,
   type OpenRpcDocument,
   type RegistryReport,
   type ScheduleReport,
   type Send,
 } from "./protocol-client.ts";
-import { closest, type Kind } from "./registry.ts";
+import { closest, type Kind, type Verb } from "./registry.ts";
 import { ResourceKind } from "./resource.ts";
 import { sceneMethods } from "./scene.ts";
 import { schema } from "./schema.ts";
@@ -32,39 +30,38 @@ import { worldMethods } from "./world-methods.ts";
 
 export {
   type Connection,
+  type DefinedMethod,
+  defineMethod,
   type Effect,
   type InspectionMethod,
   InspectionMethodKind,
-  inspectionMethod,
+  type MethodOf,
+  type MethodSpec,
+  replaceMethod,
 } from "./inspection-method.ts";
 export { closest } from "./registry.ts";
 
 /** The Inspection Protocol itself; an App answers requests only when it has this Plugin. */
 export const InspectionPlugin: Plugin = definePlugin({
   name: "icicle.inspection",
-  build(app) {
-    app
-      .add(InspectionMethodKind, discover)
-      .add(InspectionMethodKind, appInfo)
-      .add(InspectionMethodKind, logRead)
-      .add(InspectionMethodKind, perfRead)
-      .add(InspectionMethodKind, perfProfile)
-      .add(InspectionMethodKind, perfProfiles)
-      .add(PerfCounterKind, entityCount);
-    for (const m of [
-      registrySchema,
-      registryReport,
-      scheduleReport,
-      subscribe,
-      unsubscribe,
-      ...worldMethods,
-      ...sceneMethods,
-      ...componentSnippetMethods,
-      ...assetMethods,
-    ]) {
-      app.add(InspectionMethodKind, m);
-    }
-  },
+  register: () => [
+    discover,
+    appInfo,
+    logRead,
+    perfRead,
+    perfProfile,
+    perfProfiles,
+    entityCount,
+    registrySchema,
+    registryReport,
+    scheduleReport,
+    subscribe,
+    unsubscribe,
+    worldMethods,
+    sceneMethods,
+    componentSnippetMethods,
+    assetMethods,
+  ],
 });
 
 /** InspectionPlugin by address, so Task Pool Workers can import it again. */
@@ -74,11 +71,11 @@ export const addressedInspectionPlugin: AddressedPlugin = {
   plugin: InspectionPlugin,
 };
 
-const discover = inspectionMethod({
+const discover = defineMethod({
   id: "rpc.discover",
   summary: "Describes every Inspection Method of this App as an OpenRPC document.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.raw<OpenRpcDocument>({ $ref: "https://meta.open-rpc.org/" }),
   handle: (_, app) => ({
     openrpc: "1.3.2",
@@ -114,12 +111,12 @@ export function describeMethod(
   };
 }
 
-const appInfo = inspectionMethod({
+const appInfo = defineMethod({
   id: "app.info",
   summary:
     "Describes the App: its Instance Id, new for every App built, so a rebuilt App under the same appId has another; its mode, edit or play, the seed it was built with, the Host it runs on, such as browser or node, the Executor it was built with, such as single or parallel, the threads that Executor runs Systems on, and whether its Driver has paused it (absent when nothing drives it).",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.object({
     instance: schema.string(),
     mode: schema.enum("edit", "play"),
@@ -155,18 +152,15 @@ const schemas = schema.raw<Record<string, JsonObject>>({
   type: "object",
   additionalProperties: { type: "object" },
 });
-const registrySchema: InspectionMethod<
-  InspectionMethods["registry.schema"]["params"],
-  InspectionMethods["registry.schema"]["result"]
-> = {
+const registrySchema = defineMethod({
   id: "registry.schema",
   summary: "Gives the JSON Schema of every registered Component, Resource and Message by name.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.object({ components: schemas, resources: schemas, messages: schemas }),
   handle(_, app) {
-    const byId = <T extends { readonly id: string }>(
-      kind: Kind<T>,
+    const byId = <T extends { readonly id: string }, V extends Verb>(
+      kind: Kind<T, V>,
       of: (x: T, plugin: string) => JsonObject,
     ) => Object.fromEntries(app.registry.entries(kind).map((e) => [e.id, of(e.value, e.plugin)]));
     return {
@@ -183,27 +177,26 @@ const registrySchema: InspectionMethod<
       messages: byId(MessageKind, (m) => fieldsSchema(m.id, m.fields)),
     };
   },
-};
+});
 
-const report = schema.raw<never>({ type: "object" });
-const registryReport: InspectionMethod<Record<never, never>, RegistryReport> = {
+const registryReport = defineMethod({
   id: "registry.report",
   summary:
     "Gives the Registry Report: resolved Plugins and their configs, and every Registry Entry.",
   effect: "read",
-  params: schema.object({}),
-  result: report,
+  params: schema.empty(),
+  result: schema.raw<RegistryReport>({ type: "object" }),
   handle: (_, app) => app.registryReport(),
-};
-const scheduleReport: InspectionMethod<Record<never, never>, ScheduleReport> = {
+});
+const scheduleReport = defineMethod({
   id: "schedule.report",
   summary:
     "Gives the Schedule Report: each Schedule's Systems in order, their Access and conflicts.",
   effect: "read",
-  params: schema.object({}),
-  result: report,
+  params: schema.empty(),
+  result: schema.raw<ScheduleReport>({ type: "object" }),
   handle: (_, app) => app.scheduleReport(),
-};
+});
 
 /** Answers JSON-RPC 2.0 messages for `app`; every transport passes its messages through this. */
 export function serveInspection(app: App, { readOnly = false, notify }: ServeOptions = {}): Send {

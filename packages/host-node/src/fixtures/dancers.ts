@@ -2,18 +2,17 @@ import {
   AnimationPlayer,
   AnimationPlugin,
   AnimationTarget,
-  AssetSourceKind,
   AssetsResource,
   ChildOf,
   commands,
   definePlugin,
+  defineSystem,
   encodeAnimationClip,
   MorphWeights,
   memoryAssetSource,
   type Plugin,
   res,
   Startup,
-  system,
   Transform,
   targetId,
 } from "@icicle-engine/core";
@@ -65,10 +64,11 @@ export const strideClip: Uint8Array = encodeAnimationClip({
   ],
 });
 
-const seed = system(
-  "dancers.seed",
-  { assets: res(AssetsResource), cmd: commands() },
-  ({ assets, cmd }) => {
+const seed = defineSystem({
+  id: "dancers.seed",
+  on: Startup,
+  params: { assets: res(AssetsResource), cmd: commands() },
+  run({ assets, cmd }) {
     const clips = ["walk.clip", "wave.clip"].map((f) => assets.load(`icicle.animationClip:${f}`));
     for (let i = 0; i < 400; i++) {
       const player = cmd.spawn([
@@ -90,17 +90,13 @@ const seed = system(
       cmd.insert(face, ChildOf, { parent: hips });
     }
   },
-);
+});
 
 export const DancersPlugin: Plugin = definePlugin({
   name: "dancers",
   requires: [AnimationPlugin],
-  build(app) {
-    app
-      .add(
-        AssetSourceKind,
-        memoryAssetSource("dancers.clips", { "walk.clip": walk, "wave.clip": wave }),
-      )
-      .addSystems(Startup, [seed]);
-  },
+  register: () => [
+    memoryAssetSource("dancers.clips", { "walk.clip": walk, "wave.clip": wave }),
+    seed,
+  ],
 });

@@ -1,9 +1,11 @@
-import type {
-  JsonObject,
-  JsonValue,
-  MaterialMapContext,
-  MaterialMapper,
-  Optional,
+import {
+  type DefinedEntry,
+  type JsonObject,
+  type JsonValue,
+  type MaterialMapContext,
+  type MaterialMapper,
+  MaterialMapperKind,
+  type Optional,
 } from "@icicle-engine/core";
 
 const objectOf = (v: unknown): JsonObject =>
@@ -50,7 +52,8 @@ function baseParams(m: JsonObject, ctx: MaterialMapContext): JsonObject {
 }
 
 /** glTF metallic-roughness materials, and those no other Mapper claims, as `icicle.pbr`. */
-export const gltfPbrMapper: MaterialMapper = {
+export const gltfPbrMapper: MaterialMapper &
+  DefinedEntry<MaterialMapper, "add" | "replace" | "disable"> = MaterialMapperKind.define({
   id: "icicle.gltf.pbr",
   version: 1,
   extension: "",
@@ -68,10 +71,11 @@ export const gltfPbrMapper: MaterialMapper = {
     });
     return { shadingModel: "icicle.pbr@1", params, renderState: renderState(m, ctx) };
   },
-};
+});
 
 /** `KHR_materials_unlit` materials as `icicle.unlit`. */
-export const gltfUnlitMapper: MaterialMapper = {
+export const gltfUnlitMapper: MaterialMapper &
+  DefinedEntry<MaterialMapper, "add" | "replace" | "disable"> = MaterialMapperKind.define({
   id: "icicle.gltf.unlit",
   version: 1,
   extension: "KHR_materials_unlit",
@@ -84,7 +88,7 @@ export const gltfUnlitMapper: MaterialMapper = {
     });
     return { shadingModel: "icicle.unlit@1", params, renderState: renderState(m, ctx) };
   },
-};
+});
 
 // MToon 1.0 fields that `icicle.toon` takes by the same name.
 const mtoonValues = [
@@ -115,7 +119,8 @@ const mtoonTextures: Record<string, "srgb" | "linear"> = {
 };
 
 /** VRM 1.0 `VRMC_materials_mtoon` materials as `icicle.toon`, field for field. */
-export const vrmMToonMapper: MaterialMapper = {
+export const vrmMToonMapper: MaterialMapper &
+  DefinedEntry<MaterialMapper, "add" | "replace" | "disable"> = MaterialMapperKind.define({
   id: "icicle.vrm.mtoon",
   version: 1,
   extension: "VRMC_materials_mtoon",
@@ -137,4 +142,4 @@ export const vrmMToonMapper: MaterialMapper = {
       renderState: renderState(m, ctx),
     };
   },
-};
+});

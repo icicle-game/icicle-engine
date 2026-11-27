@@ -21,7 +21,7 @@ import {
   scanRefs,
 } from "./asset-refs.ts";
 import { importSettingsSuffix } from "./importer.ts";
-import type { InspectionMethod } from "./inspection.ts";
+import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
 import type { HostFiles } from "./plugin.ts";
 import { projectManifestFile } from "./project.ts";
 import {
@@ -489,16 +489,16 @@ async function extract(
   };
 }
 
-export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
-  {
+export const assetMethods: readonly DefinedMethod[] = [
+  defineMethod({
     id: "asset.list",
     summary: "Lists the Asset Paths of the source files under a prefix, sorted.",
     effect: "read",
     params: schema.object({ prefix: schema.optional(schema.string()) }),
     result: schema.object({ paths: schema.array(schema.string()) }),
     handle: async ({ prefix = "" }, app) => ({ paths: await storeOf(app).list(prefix) }),
-  } satisfies InspectionMethod<Params<"asset.list">, Result<"asset.list">>,
-  {
+  }),
+  defineMethod({
     id: "asset.info",
     summary:
       "Describes a requested Asset: its Handle, its state, why it failed, and the import that made it.",
@@ -530,8 +530,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       const details = info.state === "ready" ? describe?.(store.get(handle)) : undefined;
       return { handle, ...info, ...(details !== undefined && { details }) };
     },
-  } satisfies InspectionMethod<Params<"asset.info">, Result<"asset.info">>,
-  {
+  }),
+  defineMethod({
     id: "asset.referrers",
     summary:
       "Lists what refers to a requested Asset: Entity fields, Scene Instance subtrees included, Resource fields, and the Assets whose data loaded it.",
@@ -552,8 +552,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       ),
     }),
     handle: ({ ref }, app) => ({ referrers: assetReferrers(app.world, requested(app, ref)) }),
-  } satisfies InspectionMethod<Params<"asset.referrers">, Result<"asset.referrers">>,
-  {
+  }),
+  defineMethod({
     id: "asset.unreferenced",
     summary:
       "Lists, sorted, the ready Assets nothing refers to, of one Asset Kind if given; releasing them leaves no referrer without its Asset.",
@@ -573,8 +573,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       }
       return { refs: unreferencedAssets(app.world, kind) };
     },
-  } satisfies InspectionMethod<Params<"asset.unreferenced">, Result<"asset.unreferenced">>,
-  {
+  }),
+  defineMethod({
     id: "asset.changes",
     summary:
       "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed, reloaded or was released; and each rename asset.move made, with the reference it had before.",
@@ -594,8 +594,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       cursor: schema.integer(),
     }),
     handle: ({ since = 0 }, app) => storeOf(app).changes(since),
-  } satisfies InspectionMethod<Params<"asset.changes">, Result<"asset.changes">>,
-  {
+  }),
+  defineMethod({
     id: "asset.file_changes",
     summary:
       "Reads, from a cursor, the Asset Paths of the files added, changed or removed, as the Asset Sources told of them or the App wrote them.",
@@ -603,8 +603,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     params: schema.object({ since: schema.optional(schema.integer()) }),
     result: schema.object({ paths: schema.array(schema.string()), cursor: schema.integer() }),
     handle: ({ since = 0 }, app) => storeOf(app).fileChanges(since),
-  } satisfies InspectionMethod<Params<"asset.file_changes">, Result<"asset.file_changes">>,
-  {
+  }),
+  defineMethod({
     id: "asset.file",
     summary:
       "Imports a source file afresh: the Importer that claims it, its Import Settings, why the import failed, and its Assets, those it imports to and those requested of it, with kind and state. For a file an Asset Kind claims, that kind, and the file as its Asset.",
@@ -663,13 +663,13 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         }),
       };
     },
-  } satisfies InspectionMethod<Params<"asset.file">, Result<"asset.file">>,
-  {
+  }),
+  defineMethod({
     id: "asset.importers",
     summary:
       "Lists the Importers: the file endings each claims, the Asset Kinds it produces, and its Import Settings schema and defaults.",
     effect: "read",
-    params: schema.object({}),
+    params: schema.empty(),
     result: schema.object({
       importers: schema.array(
         schema.object({
@@ -694,12 +694,12 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
           defaults: i.defaults as JsonValue,
         })),
     }),
-  } satisfies InspectionMethod<Params<"asset.importers">, Result<"asset.importers">>,
-  {
+  }),
+  defineMethod({
     id: "asset.kinds",
     summary: "Lists the Asset Kinds and the file endings of the authored files each claims.",
     effect: "read",
-    params: schema.object({}),
+    params: schema.empty(),
     result: schema.object({
       kinds: schema.array(
         schema.object({ id: schema.string(), extensions: schema.array(schema.string()) }),
@@ -711,8 +711,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
         .filter((e) => e.enabled)
         .map((e) => ({ id: e.id, extensions: [...(e.value.extensions ?? [])] })),
     }),
-  } satisfies InspectionMethod<Params<"asset.kinds">, Result<"asset.kinds">>,
-  {
+  }),
+  defineMethod({
     id: "asset.load",
     summary:
       "Requests an Asset unless it has been already; its data takes effect at the start of a Step.",
@@ -723,8 +723,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       const handle = param("ref", () => app.assets.load(ref));
       return { handle, generation: app.assets.info(handle).generation };
     },
-  } satisfies InspectionMethod<Params<"asset.load">, Result<"asset.load">>,
-  {
+  }),
+  defineMethod({
     id: "asset.reload",
     summary:
       "Reads an Asset again; the new data replaces the old under the same Handle at the start of a Step.",
@@ -735,8 +735,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       const handle = param("ref", () => app.assets.reload(ref));
       return { handle, generation: app.assets.info(handle).generation };
     },
-  } satisfies InspectionMethod<Params<"asset.reload">, Result<"asset.reload">>,
-  {
+  }),
+  defineMethod({
     id: "asset.release",
     summary:
       "Drops a requested Asset's data at the start of a Step; its Handle stays, and a load before then undoes the release. With cascade, also releases each dependency its data loaded, transitively, that nothing but Assets of this release refers to, and lists the releases it queued.",
@@ -767,8 +767,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       const released = cascadeRelease(app.world, ref);
       return { handle, generation: store.info(handle).generation, released };
     },
-  } satisfies InspectionMethod<Params<"asset.release">, Result<"asset.release">>,
-  {
+  }),
+  defineMethod({
     id: "asset.write",
     summary:
       "Writes a source file, given as JSON or base64 bytes, through the Asset Source that mounts its path; the requested Assets it feeds reload, taking effect at the start of a Step. JSON for a file an Asset Kind authors, such as .iscene or .imaterial, or for the .iimport of a file an Importer claims, is written as its canonical TOML, unchecked. With create, fails when the file exists. Lists the reloads it queued.",
@@ -800,8 +800,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       }
       return { reloaded: await write(app, path, bytes) };
     },
-  } satisfies InspectionMethod<Params<"asset.write">, Result<"asset.write">>,
-  {
+  }),
+  defineMethod({
     id: "asset.preview",
     summary:
       "Gives an authored Asset, such as a Material of a .imaterial file, data decoded from JSON in place of its file's, requesting it if it was not; it takes effect at the start of a Step as a reload does, the file stays as it is, and asset.info marks it previewed. Any later reload reads the file again.",
@@ -809,8 +809,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     params: schema.object({ ref: schema.string(), json }),
     result: schema.object({ handle: schema.integer(), generation: schema.integer() }),
     handle: (params, app) => preview(app, params),
-  } satisfies InspectionMethod<Params<"asset.preview">, Result<"asset.preview">>,
-  {
+  }),
+  defineMethod({
     id: "asset.read",
     summary:
       "Reads an authored Asset, such as a .iscene or .imaterial, an Import Settings file or a .json file, parsed into JSON: a .json file as JSON, any other as TOML, or as JSON when it starts with {.",
@@ -818,8 +818,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     params: schema.object({ path: schema.string() }),
     result: schema.object({ json }),
     handle: async (params, app) => ({ json: await readDocument(app, filePath(params.path)) }),
-  } satisfies InspectionMethod<Params<"asset.read">, Result<"asset.read">>,
-  {
+  }),
+  defineMethod({
     id: "asset.configure",
     summary:
       "Changes a source file's Import Settings by a JSON Merge Patch of those in effect and writes them to its .iimport; an object patches an array item by item, keyed by index. Calls apply one at a time, each over what the one before wrote. The file's requested Assets reload with them, taking effect at the start of a Step; it lists the reloads it queued.",
@@ -832,8 +832,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
     }),
     result: schema.object({ settings: json, reloaded: reloadedSchema }),
     handle: (params, app) => configure(app, filePath(params.path), params.patch),
-  } satisfies InspectionMethod<Params<"asset.configure">, Result<"asset.configure">>,
-  {
+  }),
+  defineMethod({
     id: "asset.move",
     summary:
       "Moves a file, with its Import Settings, or a directory, then rewrites in place the references to what moved in every authored Asset, Import Settings and the Project Manifest, keeping their formatting; running Assets keep their Handles under the new references. Lists the lines of the Game's code that mention an old path, which it never changes.",
@@ -846,8 +846,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       mentions: schema.array(schema.object({ file: schema.string(), line: schema.integer() })),
     }),
     handle: (params, app) => move(app, params),
-  } satisfies InspectionMethod<Params<"asset.move">, Result<"asset.move">>,
-  {
+  }),
+  defineMethod({
     id: "asset.extract",
     summary:
       "Writes an imported Asset, such as a model's Material or #scene, as the authored file `to` of its kind, in canonical form, and rewrites in place the references to it in every authored Asset, Import Settings and the Project Manifest. When the source file's Importer can remap the Asset, as the glTF Importer does a Material, also writes that remap to its Import Settings. The requested Assets the written files feed reload, so the model's import refers to the new file from the start of a Step.",
@@ -859,8 +859,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       settings: schema.optional(json),
     }),
     handle: (params, app) => extract(app, params),
-  } satisfies InspectionMethod<Params<"asset.extract">, Result<"asset.extract">>,
-  {
+  }),
+  defineMethod({
     id: "asset.delete",
     summary:
       "Deletes a file, with its Import Settings, or a directory, and lists the references to what it deleted left in the other authored Assets, Import Settings and the Project Manifest, and the lines of the Game's code that mention a deleted path, which it never changes. With dryRun, only lists. Requested Assets of the deleted files reload, and so fail, at the start of a Step.",
@@ -873,8 +873,8 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       reloaded: reloadedSchema,
     }),
     handle: (params, app) => remove(app, params),
-  } satisfies InspectionMethod<Params<"asset.delete">, Result<"asset.delete">>,
-  {
+  }),
+  defineMethod({
     id: "asset.broken_refs",
     summary:
       "Lists the references, in authored Assets, Import Settings and the Project Manifest (under a prefix if given), that name a file that is missing, an Asset its file does not make, or an Asset Kind none registered.",
@@ -890,5 +890,5 @@ export const assetMethods: readonly InspectionMethod<never, unknown>[] = [
       ),
     }),
     handle: ({ prefix = "" }, app) => brokenRefs(app, prefix),
-  } satisfies InspectionMethod<Params<"asset.broken_refs">, Result<"asset.broken_refs">>,
+  }),
 ] as never;

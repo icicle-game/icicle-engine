@@ -1,15 +1,16 @@
 import {
+  defineObjectResource,
+  defineSystem,
   type Entity,
+  Extract,
   GlobalTransform,
   Joint,
   MorphWeights,
   type ObjectResource,
-  objectResource,
+  type PlacedSystem,
   query,
   read,
   SkinnedMesh,
-  type System,
-  system,
   world,
 } from "@icicle-engine/core";
 import type { Deformer as DeformerInstance, DeformPose } from "../deform/deformer.ts";
@@ -17,9 +18,10 @@ import type { Deformer as DeformerInstance, DeformPose } from "../deform/deforme
 export type Deformer = DeformerInstance;
 
 /** The Deformer the default 3D Render Path poses deformed MeshRenderers with. */
-export const Deformer: ObjectResource<Deformer> = objectResource<Deformer>("icicle.Deformer", 1, {
-  state: false,
-});
+export const Deformer: ObjectResource<Deformer> = defineObjectResource<Deformer>(
+  "icicle.Deformer",
+  { state: false },
+);
 
 const joints = query([read(Joint), read(GlobalTransform)]);
 
@@ -27,10 +29,12 @@ const joints = query([read(Joint), read(GlobalTransform)]);
  * Hands the Deformer this frame's Joint Pool, each Skeleton's joints by index with Skeletons in the
  * order their first joint comes, the Morph weight table, and each deformed Entity's pose.
  */
-export const extractDeform: System = system(
-  "icicle.deform.extract",
-  { world: world() },
-  ({ world }) => {
+export const extractDeform: PlacedSystem = defineSystem({
+  id: "icicle.deform.extract",
+  on: Extract,
+  after: ["icicle.meshRenderer.extract"],
+  params: { world: world() },
+  run({ world }) {
     const deformer = world.resource(Deformer);
     if (!deformer) return;
     const bases = new Map<Entity, number>();
@@ -61,4 +65,4 @@ export const extractDeform: System = system(
     }
     deformer.pose({ joints: pool, weights: new Float32Array(weights), instances });
   },
-);
+});

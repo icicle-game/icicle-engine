@@ -3,7 +3,6 @@
 
 import { Document, Format, type TypedArray, WebIO } from "@gltf-transform/core";
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -131,7 +130,7 @@ test("two imported skinned Meshes share a Skeleton whose Joints have Scene Ids",
   const game = definePlugin({
     name: "test.rig",
     requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+    register: [memoryAssetSource("test.files", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -259,7 +258,7 @@ test("asset.file and asset.info expose an imported Clip with each Channel's Targ
   const game = definePlugin({
     name: "test.clip",
     requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+    register: [memoryAssetSource("test.files", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -412,7 +411,7 @@ test("an animated mesh stores sparse deltas by vertex and spawns with its node's
   const game = definePlugin({
     name: "test.morph",
     requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+    register: [memoryAssetSource("test.files", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -466,7 +465,7 @@ test("discarded Morph Targets are removed from each cubic spline sample as well 
   const game = definePlugin({
     name: "test.morphLimit",
     requires: [ImportersPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+    register: [memoryAssetSource("test.files", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -801,7 +800,7 @@ test("with the toon Plugin, a VRM's Material loads checked against icicle.toon",
   const game = definePlugin({
     name: "game",
     requires: [ImportersPlugin, RenderAssetsPlugin, ToonPlugin],
-    build: (app) => app.add(AssetSourceKind, memoryAssetSource("game.files", files)),
+    register: [memoryAssetSource("game.files", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -908,7 +907,7 @@ test("on a Scene Instance of a VRM, an agent's Expression weight drives the Morp
   const game = definePlugin({
     name: "test.vrm",
     requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+    register: [memoryAssetSource("test.files", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -990,8 +989,7 @@ async function lookAtApp(type: "bone" | "expression") {
   const game = definePlugin({
     name: "test.lookAt",
     requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
-    build: (app) =>
-      void app.add(AssetSourceKind, memoryAssetSource("test.files", { "hero.vrm": bytes })),
+    register: [memoryAssetSource("test.files", { "hero.vrm": bytes })],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -1209,7 +1207,7 @@ async function hairApp(files: Record<string, Uint8Array>, mode: "edit" | "play" 
   const game = definePlugin({
     name: "test.hair",
     requires: [ImportersPlugin, InspectionPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("test.files", files)),
+    register: [memoryAssetSource("test.files", files)],
   });
   const app = createApp({ plugins: [game], mode });
   await app.start();

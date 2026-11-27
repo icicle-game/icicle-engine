@@ -5,15 +5,15 @@ import {
   array,
   ComponentKind,
   type ComponentValue,
-  component,
+  defineComponent,
+  defineObjectComponent,
+  defineTag,
   type Entity,
   entity,
   enumOf,
   f32,
   i32,
   mat2x2f,
-  objectComponent,
-  tag,
   u32,
   vec3f,
 } from "./component.ts";
@@ -26,7 +26,7 @@ function registryOf(...components: AnyComponent[]) {
   return builder.build();
 }
 
-const Path = component("game.Path", 1, {
+const Path = defineComponent("game.Path", {
   speed: f32,
   offset: i32,
   ids: array(u32, 2),
@@ -54,9 +54,9 @@ test("a spawned Entity reads back every field it was given", () => {
   expect(world.get(e, Path)).toEqual(value);
 });
 
-const Velocity = component("game.Velocity", 1, { v: vec3f });
-const Player = tag("game.Player");
-const Brain = objectComponent<{ mood: string }>("game.Brain", 1);
+const Velocity = defineComponent("game.Velocity", { v: vec3f });
+const Player = defineTag("game.Player");
+const Brain = defineObjectComponent<{ mood: string }>("game.Brain");
 
 const pathOf = (speed: number, mode: "idle" | "run") => ({
   ...{ speed, offset: 0, ids: [0, 0], xform: [0, 0, 0, 0], target: 0, mode },
@@ -208,9 +208,9 @@ test("a Chunk exposes each Component as typed views over its WGSL-laid-out words
   ]);
 });
 
-const Slot = component("game.Slot", 1, { slot: u32 });
-const Global = component("game.Global", 1, { x: f32 }, { requires: [Slot] });
-const Local = component("game.Local", 1, { x: f32 }, { requires: [Global] });
+const Slot = defineComponent("game.Slot", { slot: u32 });
+const Global = defineComponent("game.Global", { x: f32 }, { requires: [Slot] });
+const Local = defineComponent("game.Local", { x: f32 }, { requires: [Global] });
 
 test("Required Components come along with their defaults in the same move, unless already given", () => {
   const world = createWorld(registryOf(Slot, Global, Local, Player));

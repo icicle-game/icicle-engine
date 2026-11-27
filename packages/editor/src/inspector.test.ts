@@ -1,12 +1,10 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
-  AssetSourceKind,
   type Changes,
-  ComponentKind,
   type ComponentValues,
-  component,
   createApp,
   createInspectionClient,
+  defineComponent,
   definePlugin,
   f32,
   InspectionPlugin,
@@ -126,10 +124,7 @@ test("a Scene Instance's subtree spawned again by a reload keeps the Selection o
   const files = memoryAssetSource("game.files", { "crate.iscene": crate(5) });
   const game = definePlugin({
     name: "game",
-    build(app) {
-      app.add(ComponentKind, component("game.Health", 1, { hp: f32 }));
-      app.add(AssetSourceKind, files);
-    },
+    register: [defineComponent("game.Health", { hp: f32 }), files],
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
   await app.start();

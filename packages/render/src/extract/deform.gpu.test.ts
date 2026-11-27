@@ -1,6 +1,5 @@
 import {
   type App,
-  AssetSourceKind,
   type ComponentValue,
   createApp,
   createInspectionClient,
@@ -71,8 +70,8 @@ async function start(morph = false) {
   const Scene = definePlugin({
     name: "acme",
     requires: [ForwardPlusPlugin],
-    build(app) {
-      const files = {
+    register: [
+      memoryAssetSource("acme.files", {
         "square.mesh": encodeBakedMesh(square),
         "morphed.mesh": encodeBakedMesh(morphed),
         "both.mesh": encodeBakedMesh(both),
@@ -80,9 +79,8 @@ async function start(morph = false) {
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
         }),
-      };
-      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
-    },
+      }),
+    ],
   });
   const app: App = createApp({
     plugins: [InspectionPlugin, Scene],
@@ -312,8 +310,8 @@ test.each(["skin", "morph"] as const)(
     const Puppets = definePlugin({
       name: "acme",
       requires: [ForwardPlusPlugin],
-      build(app) {
-        const files = {
+      register: [
+        memoryAssetSource("acme.files", {
           "square.mesh": encodeBakedMesh(square),
           "morphed.mesh": encodeBakedMesh(morphed),
           "grey.imaterial": JSON.stringify({
@@ -322,9 +320,8 @@ test.each(["skin", "morph"] as const)(
           }),
           "puppet.iscene": puppetScene(variant),
           "pull.clip": pull,
-        };
-        app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
-      },
+        }),
+      ],
     });
     const app: App = createApp({
       plugins: [InspectionPlugin, Puppets],

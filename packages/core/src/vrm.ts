@@ -9,31 +9,26 @@ import {
 import {
   type AssetContext,
   type AssetHandle,
-  type AssetKind,
-  AssetKindKind,
   type AssetStore,
   AssetsResource,
   asset,
+  type DefinedAssetKind,
+  defineAssetKind,
 } from "./asset.ts";
 import {
-  animatable,
   array,
-  bounds,
-  type Component,
-  ComponentKind,
-  component,
+  type ComponentOf,
+  defineComponent,
   type Entity,
   entity,
   enumOf,
-  type Field,
   f32,
-  slider,
   type Tuple,
   vec3f,
 } from "./component.ts";
 import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { type InspectionMethod, InspectionMethodKind } from "./inspection-method.ts";
+import { defineMethod } from "./inspection-method.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import {
   type ExpressionLayer,
@@ -42,12 +37,7 @@ import {
   previews,
   repose,
 } from "./pose-preview-state.ts";
-import {
-  type ExpressionState,
-  IcicleError,
-  type InspectionMethods,
-  type JsonObject,
-} from "./protocol-client.ts";
+import { type ExpressionState, IcicleError, type JsonObject } from "./protocol-client.ts";
 import { query, read, write } from "./query.ts";
 import { spawnSceneInstances } from "./scene-instance.ts";
 import { First, PostUpdate } from "./schedule.ts";
@@ -59,7 +49,7 @@ import {
   SpringJoint,
   springBoneSystems,
 } from "./spring-bone.ts";
-import { commands, hierarchy, res, type System, system } from "./system.ts";
+import { commands, defineSystem, hierarchy, res } from "./system.ts";
 import {
   GlobalTransform,
   globalMatrix,
@@ -203,7 +193,7 @@ function readEyeRest(value: Raw): Optional<EyeRest> {
   return local && parent && { local, parent };
 }
 
-export const VrmKind: AssetKind<Vrm> = {
+export const VrmKind: DefinedAssetKind<Vrm> = defineAssetKind<Vrm>({
   id: "icicle.vrm",
   decode(bytes: Uint8Array, ctx: AssetContext): Vrm {
     const raw: Raw = JSON.parse(new TextDecoder().decode(bytes));
@@ -320,50 +310,56 @@ export const VrmKind: AssetKind<Vrm> = {
     humanoid,
     lookAt: lookAt as unknown as JsonObject,
   }),
-};
+});
+
+export interface Expressions {
+  weights: Tuple<number, 128>;
+}
 
 /** The weight of each Expression of a VRM root, by its index in the `icicle.vrm` Asset. */
-export const Expressions: Component<{ readonly weights: Field<Tuple<number, 128>> }> = component(
-  "icicle.vrm.Expressions",
-  1,
-  {
-    weights: animatable(
-      array(slider(bounds(f32, { min: 0, max: 1 }), { min: 0, max: 1 }), MAX_EXPRESSIONS),
-    ),
-  },
-);
+export const Expressions: ComponentOf<Expressions> = defineComponent("icicle.vrm.Expressions", {
+  weights: array(
+    f32.bounds({ min: 0, max: 1 }).slider({ min: 0, max: 1 }),
+    MAX_EXPRESSIONS,
+  ).animatable(),
+});
+
+export interface VrmModel {
+  vrm: AssetHandle;
+}
 
 /** Makes its Entity the root of a VRM model: Expressions and Look At find its nodes in its subtree by Target Id. */
-export const VrmModel: Component<{ readonly vrm: Field<AssetHandle> }> = component(
+export const VrmModel: ComponentOf<VrmModel> = defineComponent(
   "icicle.vrm.Model",
-  1,
   { vrm: asset(VrmKind.id) },
   { requires: [Expressions] },
 );
+
+export interface ExpressionPreview {
+  weights: Tuple<number, 128>;
+}
 
 /**
  * The input weights of a VRM root's Expressions, by index, while the Edit Mode pose preview has an
  * Expression layer on it; the renderer blends the bound Materials by them.
  */
-export const ExpressionPreview: Component<{ readonly weights: Field<Tuple<number, 128>> }> =
-  component(
-    "icicle.vrm.ExpressionPreview",
-    1,
-    { weights: array(f32, MAX_EXPRESSIONS) },
-    {
-      derived: true,
-    },
-  );
+export const ExpressionPreview: ComponentOf<ExpressionPreview> = defineComponent(
+  "icicle.vrm.ExpressionPreview",
+  { weights: array(f32, MAX_EXPRESSIONS) },
+  { derived: true },
+);
+
+export interface LookAt {
+  mode: "off" | "entity" | "point";
+  target: Entity;
+  point: Tuple<number, 3>;
+}
 
 /**
  * Where a VRM root's eyes look: at `target`'s position, at `point` in world space, or `off` to
  * leave the eyes to Clips and gameplay.
  */
-export const LookAt: Component<{
-  readonly mode: Field<"off" | "entity" | "point">;
-  readonly target: Field<Entity>;
-  readonly point: Field<Tuple<number, 3>>;
-}> = component("icicle.vrm.LookAt", 1, {
+export const LookAt: ComponentOf<LookAt> = defineComponent("icicle.vrm.LookAt", {
   mode: enumOf("off", "entity", "point"),
   target: entity,
   point: vec3f,
@@ -450,16 +446,20 @@ function morphBinds(model: Vrm, weights: readonly number[]): Map<number, Map<num
   return sums;
 }
 
-const expressionsSystem: System = system(
-  "icicle.vrm.expressions",
-  {
+// After Look At, which writes the look Expressions; Clips, whose bound Morph Targets it overrides, run earlier still.
+const expressionsSystem = defineSystem({
+  id: "icicle.vrm.expressions",
+  on: PostUpdate,
+  after: [POSE],
+  edit: "skip",
+  params: {
     roots: query([read(VrmModel), read(Expressions)]),
     targets: query([read(AnimationTarget)]),
     morphs: query([write(MorphWeights)]),
     hierarchy: hierarchy(),
     assets: res(AssetsResource),
   },
-  ({ roots, targets, morphs, hierarchy, assets }) => {
+  run({ roots, targets, morphs, hierarchy, assets }) {
     roots.forEach((model, expressions, root) => {
       const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Optional<Vrm>);
       if (!data) return;
@@ -474,8 +474,7 @@ const expressionsSystem: System = system(
       }
     });
   },
-  { edit: "skip" },
-);
+});
 
 /** A range map applied to the size of an angle in degrees. */
 function mapRange(angle: number, { inputMaxValue, outputScale }: RangeMap): number {
@@ -500,9 +499,12 @@ const groupBits = (groups: readonly number[]) =>
  * are missing: a chain on each spring's first Joint, a Joint on each but the last, which is only
  * its Head's tail, and a child Entity per collider.
  */
-const spawnSprings: System = system(
-  "icicle.vrm.springBone.spawn",
-  {
+const spawnSprings = defineSystem({
+  id: "icicle.vrm.springBone.spawn",
+  on: First,
+  after: [spawnSceneInstances],
+  edit: "skip",
+  params: {
     roots: query([read(VrmModel)]),
     targets: query([read(AnimationTarget)]),
     joints: query([read(SpringJoint)]),
@@ -512,7 +514,7 @@ const spawnSprings: System = system(
     assets: res(AssetsResource),
     commands: commands(),
   },
-  ({ roots, targets, joints, chains, colliders, hierarchy, assets, commands }) => {
+  run({ roots, targets, joints, chains, colliders, hierarchy, assets, commands }) {
     roots.forEach((model, root) => {
       const sb: Raw = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Vrm)?.springBone;
       if (!sb) return;
@@ -569,15 +571,16 @@ const spawnSprings: System = system(
       }
     });
   },
-  { edit: "skip" },
-);
+});
 
 const LOOK_UP = PRESETS.indexOf("lookUp");
-const [prepareSprings, springBone] = springBoneSystems;
 
-const lookAtSystem: System = system(
-  "icicle.vrm.lookAt",
-  {
+const lookAtSystem = defineSystem({
+  id: "icicle.vrm.lookAt",
+  on: PostUpdate,
+  in: [POSE],
+  edit: "skip",
+  params: {
     roots: query([read(VrmModel), read(LookAt), write(Expressions)]),
     targets: query([read(AnimationTarget)]),
     globals: query([read(GlobalTransform)]),
@@ -586,7 +589,7 @@ const lookAtSystem: System = system(
     hierarchy: hierarchy(),
     assets: res(AssetsResource),
   },
-  ({ roots, targets, globals, nodes, parents, hierarchy, assets }) => {
+  run({ roots, targets, globals, nodes, parents, hierarchy, assets }) {
     roots.forEach((model, look, expressions, root) => {
       const data = model.vrm === 0 ? undefined : (assets.get(model.vrm) as Optional<Vrm>);
       if (!data || look.mode === "off") return;
@@ -661,13 +664,7 @@ const lookAtSystem: System = system(
       }
     });
   },
-  { edit: "skip" },
-);
-
-type Method<M extends keyof InspectionMethods> = InspectionMethod<
-  InspectionMethods[M]["params"],
-  InspectionMethods[M]["result"]
->;
+});
 
 const invalid = (path: string, message: string): IcicleError =>
   new IcicleError("icicle.invalid_params", `Invalid params: "${path}" ${message}.`, { path });
@@ -752,7 +749,7 @@ const expressionStateSchema = schema.object({
   ),
 });
 
-const previewExpressions: Method<"vrm.preview_expressions"> = {
+const previewExpressions = defineMethod({
   id: "vrm.preview_expressions",
   summary:
     "In Edit Mode, sets the Expression layer of the pose preview on a VRM root that is a Scene Instance: the bound Morph weights of its subtree become what Expressions with these input weights give. Expressions left out weigh 0; an empty list ends the layer and keeps the pose layer.",
@@ -799,9 +796,9 @@ const previewExpressions: Method<"vrm.preview_expressions"> = {
     repose(world, root, kept?.pose, layer);
     return expressionState(world, true, root) as ExpressionState;
   },
-};
+});
 
-const expressionStateMethod: Method<"vrm.expression_state"> = {
+const expressionStateMethod = defineMethod({
   id: "vrm.expression_state",
   summary:
     "Reads each Expression of a VRM root: its input weight, from the Edit Mode preview or from icicle.vrm.Expressions in Play Mode, and its weight after isBinary and the overrides; with the cursor of an earlier read, only when they changed. Subscribe to follow them.",
@@ -809,7 +806,7 @@ const expressionStateMethod: Method<"vrm.expression_state"> = {
   params: schema.object({ entity: entityRef, since: schema.optional(schema.string()) }),
   result: schema.object({
     cursor: schema.string(),
-    updates: schema.array(schema.union(expressionStateSchema, schema.literal(null))),
+    updates: schema.array(schema.union(expressionStateSchema, schema.null())),
   }),
   handle({ entity, since }, app) {
     const { world } = app;
@@ -820,30 +817,27 @@ const expressionStateMethod: Method<"vrm.expression_state"> = {
     const cursor = hash64(JSON.stringify(state));
     return { cursor, updates: cursor === since ? [] : [state] };
   },
-};
+});
 
 /** The `icicle.vrm` Asset Kind, the VRM Components, and Expression evaluation in postUpdate. */
 export const VrmPlugin: Plugin = definePlugin({
   name: "icicle.vrm",
   requires: [AnimationPlugin],
-  build(app) {
-    app
-      .add(AssetKindKind, VrmKind as AssetKind)
-      .add(ComponentKind, VrmModel)
-      .add(ComponentKind, Expressions)
-      .add(ComponentKind, LookAt)
-      .add(ComponentKind, ExpressionPreview)
-      .add(InspectionMethodKind, previewExpressions)
-      .add(InspectionMethodKind, expressionStateMethod)
-      .add(ComponentKind, SpringJoint)
-      .add(ComponentKind, SpringChain)
-      .add(ComponentKind, SpringColliderWorld)
-      .add(ComponentKind, SpringCollider)
-      .addSystems(First, [spawnSprings], { after: [spawnSceneInstances.id] })
-      .addSystems(PostUpdate, [lookAtSystem], { in: [POSE] })
-      .addSystems(PostUpdate, [prepareSprings], { in: [POSE], after: [lookAtSystem.id] })
-      .addSystems(PostUpdate, [springBone], { in: [POSE], after: [prepareSprings.id] })
-      // After Look At, which writes the look Expressions; Clips, whose bound Morph Targets it overrides, run earlier still.
-      .addSystems(PostUpdate, [expressionsSystem], { after: [POSE] });
-  },
+  register: [
+    VrmKind,
+    VrmModel,
+    Expressions,
+    LookAt,
+    ExpressionPreview,
+    previewExpressions,
+    expressionStateMethod,
+    SpringJoint,
+    SpringChain,
+    SpringColliderWorld,
+    SpringCollider,
+    spawnSprings,
+    lookAtSystem,
+    springBoneSystems,
+    expressionsSystem,
+  ],
 });

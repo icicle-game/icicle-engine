@@ -1,9 +1,12 @@
 import {
   AppBuildError,
+  createApp,
   createRegistryBuilder,
+  definePlugin,
   enumOf,
   type Fields,
   f32,
+  replace,
   vec3f,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -96,4 +99,31 @@ test("Material Passes are only ever added", () => {
   builder.replace("game", MaterialPassKind, "acme.outline", pass);
 
   expect(() => builder.build()).toThrow(/cannot replace icicle.materialPass "acme.outline"/);
+});
+
+test("defineShadingModel defaults version to 1 and self-registers and replaces via Plugin.register", () => {
+  const simple = defineShadingModel({
+    id: "acme.simple",
+    shader: { library, module: "acme_hair" },
+    schema: { tint: vec3f },
+  });
+  expect(simple.version).toBe(1);
+
+  const upgraded = defineShadingModel<Fields>({
+    ...simple,
+    shader: { library, module: "game::simple" },
+    schema: { ...simple.schema, glow: f32 },
+  });
+  const base = definePlugin({ name: "acme.simple", register: [simple] });
+  const game = definePlugin({
+    name: "game",
+    requires: [base],
+    register: [replace(simple, upgraded)],
+  });
+  const app = createApp({ plugins: [game] });
+
+  const [entry] = app.registry.entries(ShadingModelKind);
+  expect(entry?.id).toBe("acme.simple");
+  expect(entry?.value).toBe(upgraded);
+  expect(entry?.overriddenBy).toBe("game");
 });

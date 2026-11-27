@@ -12,6 +12,7 @@ import {
   type AnyComponent,
   type Component,
   ComponentKind,
+  defineObjectComponent,
   type Entity,
   type Field,
   type Fields,
@@ -19,20 +20,13 @@ import {
   type JsonObject,
   type JsonValue,
   type ObjectComponent,
-  objectComponent,
   type Words,
 } from "./component.ts";
 import { createHasher } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
-import type { InspectionMethod } from "./inspection.ts";
+import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
 import type { HostFiles } from "./plugin.ts";
-import {
-  IcicleError,
-  type InspectionMethods,
-  type Scene,
-  type SceneEntity,
-  type WorldDetail,
-} from "./protocol-client.ts";
+import { IcicleError, type Scene, type SceneEntity, type WorldDetail } from "./protocol-client.ts";
 import { closest, type Registry } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import { schema } from "./schema.ts";
@@ -425,7 +419,7 @@ export function worldDetail(world: World): WorldDetail {
  * An Entity's stable name, valid across runs, made of `[A-Za-z0-9_.:/-]`.
  * Unique within a World; Scenes refer to Entities by it.
  */
-export const SceneId: ObjectComponent<string> = objectComponent<string>("icicle.SceneId", 1, {
+export const SceneId: ObjectComponent<string> = defineObjectComponent<string>("icicle.SceneId", {
   serialize: { save: (id) => id, load: (json) => json as string },
 });
 
@@ -971,8 +965,6 @@ export function sceneSchema(registry: Registry): JsonObject {
 export const sceneText = (scene: Scene, registry: Registry): string =>
   tomlText(scene as unknown as JsonObject, sceneSchema(registry));
 
-type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
-type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
 const sceneJson = schema.raw<Scene>({ type: "object" }, (v, path) =>
   isObject(v) ? undefined : { path, message: "must be an object" },
 );
@@ -996,16 +988,16 @@ async function readSceneFile(app: App, path: string): Promise<Scene> {
 }
 
 /** The `scene.*` Inspection Methods. */
-export const sceneMethods: readonly InspectionMethod<never, unknown>[] = [
-  {
+export const sceneMethods: readonly DefinedMethod[] = [
+  defineMethod({
     id: "scene.schema",
     summary: "Gives the JSON Schema of this App's Scene files.",
     effect: "read",
-    params: schema.object({}),
-    result: schema.raw({ type: "object" }),
+    params: schema.empty(),
+    result: schema.raw<JsonObject>({ type: "object" }),
     handle: (_, app) => sceneSchema(app.registry),
-  } satisfies InspectionMethod<Params<"scene.schema">, Result<"scene.schema">>,
-  {
+  }),
+  defineMethod({
     id: "scene.save",
     summary:
       "Saves the World as a Scene, covering what the World Hash covers, and lists what it cannot cover.",
@@ -1032,8 +1024,8 @@ export const sceneMethods: readonly InspectionMethod<never, unknown>[] = [
       await filesOf(app).write(path, new TextEncoder().encode(text));
       return { path, uncovered: saved.uncovered };
     },
-  } satisfies InspectionMethod<Params<"scene.save">, Result<"scene.save">>,
-  {
+  }),
+  defineMethod({
     id: "scene.load",
     summary:
       "Loads a Scene: replace despawns every Entity first, additive fails on a Scene Id already in use.",
@@ -1064,5 +1056,5 @@ export const sceneMethods: readonly InspectionMethod<never, unknown>[] = [
         throw new IcicleError("icicle.invalid_params", message, { path });
       }
     },
-  } satisfies InspectionMethod<Params<"scene.load">, Result<"scene.load">>,
+  }),
 ] as never;

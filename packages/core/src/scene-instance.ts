@@ -1,9 +1,17 @@
 import type { Optional } from "@icicle-engine/types";
-import { AssetEvent, type AssetHandle, type AssetKind, AssetsResource, asset } from "./asset.ts";
 import {
-  type Component,
+  AssetEvent,
+  type AssetHandle,
+  AssetsResource,
+  applyAssetLoads,
+  asset,
+  type DefinedAssetKind,
+  defineAssetKind,
+} from "./asset.ts";
+import {
   ComponentKind,
-  component,
+  type ComponentOf,
+  defineComponent,
   type Entity,
   type Field,
   type JsonObject,
@@ -11,7 +19,8 @@ import {
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { isObject, loadScene, type Scene, sceneText } from "./scene.ts";
-import { logger, readMessages, type System, system, world } from "./system.ts";
+import { First } from "./schedule.ts";
+import { defineSystem, logger, type PlacedSystem, readMessages, world } from "./system.ts";
 import { parseDocument } from "./toml.ts";
 import type { WorldData } from "./world.ts";
 
@@ -24,7 +33,7 @@ export const sceneInlineAsset = (json: JsonObject): Optional<AssetHandle> => inl
  * The Asset Kind `icicle.scene`: a Scene, as TOML or JSON text. It loads the Assets its Entities'
  * fields refer to, so they are ready with it.
  */
-export const SceneAssetKind: AssetKind<Scene> = {
+export const SceneAssetKind: DefinedAssetKind<Scene> = defineAssetKind<Scene>({
   id: "icicle.scene",
   extensions: [".iscene"],
   author: (json, registry) =>
@@ -55,32 +64,40 @@ export const SceneAssetKind: AssetKind<Scene> = {
     }
     return scene;
   },
-};
+});
+
+export interface SceneInstance {
+  scene: number;
+}
 
 /**
  * Spawns a Scene's Entities as the Entity's subtree once the Scene has loaded. The subtree is
  * derived: saved Scenes and the World Hash leave it out. Its Entities get the instance's Scene Id
  * and `/` before their own, or no Scene Id when the instance has none.
  */
-export const SceneInstance: Component<{ readonly scene: Field<number> }> = component(
+export const SceneInstance: ComponentOf<SceneInstance> = defineComponent(
   "icicle.SceneInstance",
-  1,
   { scene: asset("icicle.scene") },
   { sceneInstance: true },
 );
+
+export interface SpawnedScene {
+  scene: number;
+  spawn: number;
+}
 
 /**
  * The Scene a Scene Instance's subtree was spawned from, and which spawn in the World made it,
  * counting from 1; `spawn` is 0 when the instance has no Scene or spawning it failed.
  */
-export const SpawnedScene: Component<{
-  readonly scene: Field<number>;
-  readonly spawn: Field<number>;
-}> = component(
+export const SpawnedScene: ComponentOf<SpawnedScene> = defineComponent(
   "icicle.SpawnedScene",
-  2,
   { scene: u32, spawn: u32 },
-  { derived: true, migrate: { 1: (old: { scene: number }) => ({ scene: old.scene, spawn: 0 }) } },
+  {
+    version: 2,
+    derived: true,
+    migrate: { 1: (old: { scene: number }) => ({ scene: old.scene, spawn: 0 }) },
+  },
 );
 
 /** Each World's count of the subtrees it spawned. */
@@ -98,10 +115,12 @@ const insideSame = (w: WorldData, e: Entity, scene: number): boolean => {
  * Spawns each Scene Instance's subtree once its Scene is ready, and again when it refers to another
  * Scene or its Scene's data takes effect anew. A failed reload or a Release keeps the subtree.
  */
-export const spawnSceneInstances: System = system(
-  "icicle.spawnSceneInstances",
-  { w: world(), log: logger(), events: readMessages(AssetEvent) },
-  ({ w, log, events }) => {
+export const spawnSceneInstances: PlacedSystem = defineSystem({
+  id: "icicle.spawnSceneInstances",
+  on: First,
+  after: [applyAssetLoads],
+  params: { w: world(), log: logger(), events: readMessages(AssetEvent) },
+  run({ w, log, events }) {
     const data = w as WorldData;
     const assets = data.resource(AssetsResource);
     const renewed = new Set<number>();
@@ -140,4 +159,4 @@ export const spawnSceneInstances: System = system(
       }
     }
   },
-);
+});

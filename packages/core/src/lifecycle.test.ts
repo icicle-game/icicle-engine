@@ -1,14 +1,14 @@
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
-import { ComponentKind, component, type Entity, f32, tag } from "./component.ts";
+import { ComponentKind, defineComponent, defineTag, type Entity, f32 } from "./component.ts";
 import { added, removed } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { FixedUpdate, PostUpdate, Update } from "./schedule.ts";
-import { commands, readMessages, type System, system } from "./system.ts";
+import { commands, defineSystem, readMessages, type System } from "./system.ts";
 
-const Health = component("game.Health", 1, { hp: f32 }, { track: true });
-const Armor = tag("game.Armor", { requires: [Health] });
-const Position = component("game.Position", 1, { x: f32 });
+const Health = defineComponent("game.Health", { hp: f32 }, { track: true });
+const Armor = defineTag("game.Armor", { requires: [Health] });
+const Position = defineComponent("game.Position", { x: f32 });
 
 async function appWith(
   schedules: Readonly<Record<string, readonly System[]>>,
@@ -28,38 +28,42 @@ async function appWith(
 }
 
 const log = (seen: string[]) =>
-  system(
-    "game.log",
-    { added: readMessages(added(Health)), removed: readMessages(removed(Health)) },
-    (m) => {
+  defineSystem({
+    id: "game.log",
+    params: { added: readMessages(added(Health)), removed: readMessages(removed(Health)) },
+    run: (m) => {
       for (const { entity } of m.added) seen.push(`added ${entity}`);
       for (const { entity } of m.removed) seen.push(`removed ${entity}`);
     },
-  );
+  });
 
 test("replay writes added and removed Lifecycle Messages for tracked Components", async () => {
   let step = 0;
   const seen: string[] = [];
-  const script = system("game.script", { cmd: commands() }, ({ cmd }) => {
-    // The Entities step 1 spawns, in spawn order.
-    const a: Entity = 0;
-    const b: Entity = 1;
-    const c: Entity = 2;
-    seen.push(`step ${step}`);
-    if (step === 1) {
-      cmd.spawn([Health]);
-      cmd.spawn([Position]);
-      cmd.spawn([Armor]);
-    } else if (step === 2) {
-      cmd.insert(b, Health, { hp: 1 });
-      cmd.insert(a, Health, { hp: 2 });
-      cmd.insert(a, Position);
-    } else if (step === 3) {
-      cmd.remove(b, Health);
-      cmd.remove(b, Health);
-      cmd.despawn(c);
-      cmd.despawn(a);
-    }
+  const script = defineSystem({
+    id: "game.script",
+    params: { cmd: commands() },
+    run: ({ cmd }) => {
+      // The Entities step 1 spawns, in spawn order.
+      const a: Entity = 0;
+      const b: Entity = 1;
+      const c: Entity = 2;
+      seen.push(`step ${step}`);
+      if (step === 1) {
+        cmd.spawn([Health]);
+        cmd.spawn([Position]);
+        cmd.spawn([Armor]);
+      } else if (step === 2) {
+        cmd.insert(b, Health, { hp: 1 });
+        cmd.insert(a, Health, { hp: 2 });
+        cmd.insert(a, Position);
+      } else if (step === 3) {
+        cmd.remove(b, Health);
+        cmd.remove(b, Health);
+        cmd.despawn(c);
+        cmd.despawn(a);
+      }
+    },
   });
   const app = await appWith({ [Update]: [script], [PostUpdate]: [log(seen)] });
   for (step = 1; step <= 3; step++) app.step(0);
@@ -78,9 +82,13 @@ test("replay writes added and removed Lifecycle Messages for tracked Components"
 
 test("Lifecycle Messages from one fixed update iteration are read in the next", async () => {
   const seen: string[] = [];
-  const spawner = system("game.spawner", { cmd: commands() }, ({ cmd }) => {
-    seen.push("iteration");
-    cmd.spawn([Health]);
+  const spawner = defineSystem({
+    id: "game.spawner",
+    params: { cmd: commands() },
+    run: ({ cmd }) => {
+      seen.push("iteration");
+      cmd.spawn([Health]);
+    },
   });
   const app = await appWith(
     { [FixedUpdate]: [log(seen), spawner] },

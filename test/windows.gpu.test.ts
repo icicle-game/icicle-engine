@@ -1,5 +1,4 @@
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -80,7 +79,7 @@ async function start(presentationTargets?: ReadonlyMap<string, PresentationTarge
   const files = { "cube.glb": await cubeGlb() };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const app = createApp({
     plugins: [InspectionPlugin, RenderPlugins, ImportersPlugin, Files],

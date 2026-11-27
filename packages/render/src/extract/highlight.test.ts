@@ -2,7 +2,6 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
-  InspectionMethodKind,
   InspectionPlugin,
   serveInspection,
 } from "@icicle-engine/core";
@@ -17,7 +16,7 @@ async function start() {
   const Highlight = definePlugin({
     name: "icicle.highlight",
     requires: [RenderViewsPlugin],
-    build: (app) => void app.add(InspectionMethodKind, highlight(() => undefined).method),
+    register: [highlight(() => undefined).method],
   });
   const app = createApp({ plugins: [InspectionPlugin, Highlight] });
   await app.start();

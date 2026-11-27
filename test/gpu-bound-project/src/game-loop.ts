@@ -1,11 +1,5 @@
-import {
-  definePlugin,
-  InspectionMethodKind,
-  inspectionMethod,
-  type Plugin,
-  schema,
-} from "@icicle-engine/core";
-import { camera2d, RenderFeatureKind, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
+import { defineMethod, definePlugin, type Plugin, schema } from "@icicle-engine/core";
+import { camera2d, defineRenderFeature, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
 
 const shader = /* wgsl */ `
 override iterations: u32 = 1u;
@@ -48,33 +42,29 @@ function pipelineOf(device: GPUDevice): GPURenderPipeline {
 const game: Plugin = definePlugin({
   name: "acme",
   requires: [RenderPlugin],
-  build(app) {
-    app
-      .add(RenderFeatureKind, {
-        id: "acme.loop",
-        setup(graph, view) {
-          graph.rasterPass("loop", { color: [view.target] }, (pass, { device }) => {
-            pass.setPipeline(pipelineOf(device));
-            pass.draw(3);
-          });
-        },
-      })
-      .add(RenderPathKind, { id: "acme.path", features: ["acme.loop"] })
-      .add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "acme.set_iterations",
-          summary: "Sets how many times each pixel's fragment loops.",
-          effect: "control",
-          params: schema.object({ iterations: schema.integer() }),
-          result: schema.object({}),
-          handle(params) {
-            iterations = params.iterations;
-            return {};
-          },
-        }),
-      );
-  },
+  register: [
+    defineRenderFeature({
+      id: "acme.loop",
+      setup(graph, view) {
+        graph.rasterPass("loop", { color: [view.target] }, (pass, { device }) => {
+          pass.setPipeline(pipelineOf(device));
+          pass.draw(3);
+        });
+      },
+    }),
+    RenderPathKind.define({ id: "acme.path", features: ["acme.loop"] }),
+    defineMethod({
+      id: "acme.set_iterations",
+      summary: "Sets how many times each pixel's fragment loops.",
+      effect: "control",
+      params: schema.object({ iterations: schema.integer() }),
+      result: schema.empty(),
+      handle(params) {
+        iterations = params.iterations;
+        return {};
+      },
+    }),
+  ],
   start({ world }) {
     world.spawn(...camera2d({ path: "acme.path" }));
   },

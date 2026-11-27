@@ -1,50 +1,40 @@
 import {
   ChildOf,
   type Component,
-  ComponentKind,
   type ComponentValue,
-  component,
+  defineComponent,
+  defineMethod,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
   type Entity,
-  type EntityRef,
   entityRef,
   enumOf,
   type Field,
-  type InspectionMethod,
-  InspectionMethodKind,
-  inspectionMethod,
   type ObjectResource,
   type Optional,
-  objectResource,
   type Plugin,
   PostUpdate,
   query,
-  ResourceKind,
   read,
   readMessages,
   removed,
   resolveEntity,
-  type System,
   schema,
-  system,
   TransformPlugin,
   write,
 } from "@icicle-engine/core";
+import "../protocol.ts";
 
 /** Whether the Entity may be drawn: "hidden" hides it and its descendants. No Visibility reads as "inherited". */
-export const Visibility: Component<{ readonly mode: Field<"inherited" | "hidden"> }> = component(
-  "icicle.Visibility",
-  1,
-  { mode: enumOf("inherited", "hidden") },
-  { track: true },
-);
+export const Visibility: Component<{ readonly mode: Field<"inherited" | "hidden"> }> =
+  defineComponent("icicle.Visibility", { mode: enumOf("inherited", "hidden") }, { track: true });
 export type Visibility = ComponentValue<typeof Visibility>;
 
 /** Derived: "hidden" when the Entity or an ancestor along ChildOf has Visibility "hidden". */
 export const InheritedVisibility: Component<{ readonly state: Field<"visible" | "hidden"> }> =
-  component(
+  defineComponent(
     "icicle.InheritedVisibility",
-    1,
     { state: enumOf("visible", "hidden") },
     { derived: true },
   );
@@ -58,9 +48,8 @@ export interface RenderHidden {
   readonly version: number;
 }
 
-export const RenderHidden: ObjectResource<RenderHidden> = objectResource<RenderHidden>(
+export const RenderHidden: ObjectResource<RenderHidden> = defineObjectResource<RenderHidden>(
   "icicle.RenderHidden",
-  1,
   { state: false },
 );
 
@@ -79,9 +68,11 @@ export function drawn(
 
 const isEmpty = (chunks: Iterable<unknown>) => chunks[Symbol.iterator]().next().done;
 
-const propagate: System = system(
-  "icicle.visibility.propagate",
-  {
+const propagate = defineSystem({
+  id: "icicle.visibility.propagate",
+  on: PostUpdate,
+  after: ["icicle.transform"],
+  params: {
     states: query([read(InheritedVisibility)]),
     // Only `get` reaches this write Query, so only the Chunks of Entities whose value changes count as changed.
     inherited: query([write(InheritedVisibility)]),
@@ -95,7 +86,7 @@ const propagate: System = system(
     unset: readMessages(removed(Visibility)),
     orphaned: readMessages(removed(ChildOf)),
   },
-  ({ states, inherited, modes, parents, toggled, reparented, moved, unset, orphaned }) => {
+  run({ states, inherited, modes, parents, toggled, reparented, moved, unset, orphaned }) {
     const removals = [...unset].length + [...orphaned].length;
     if (removals === 0 && [toggled, reparented, moved].every((q) => isEmpty(q.chunks()))) return;
 
@@ -128,11 +119,9 @@ const propagate: System = system(
       if (row) row.state = state;
     });
   },
-);
+});
 
-type SetHiddenParams = { entities: EntityRef[]; only?: Optional<boolean> };
-
-const setHidden: InspectionMethod<SetHiddenParams, Record<never, never>> = inspectionMethod({
+const setHidden = defineMethod({
   id: "render.set_hidden",
   summary:
     "Sets Render Hiding: from the next frame on, no View draws, shadows, outlines or picks the given Entities, or with only every Entity but them; [] without only clears it. Descendants are not implied. The World is unchanged.",
@@ -141,7 +130,7 @@ const setHidden: InspectionMethod<SetHiddenParams, Record<never, never>> = inspe
     entities: schema.array(entityRef),
     only: schema.optional(schema.boolean()),
   }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle({ entities, only = false }, app) {
     const set = new Set(entities.map((r, i) => resolveEntity(app.world, r, `entities[${i}]`)));
     const { version } = app.world.resource(RenderHidden) as RenderHidden;
@@ -157,21 +146,8 @@ const setHidden: InspectionMethod<SetHiddenParams, Record<never, never>> = inspe
 export const VisibilityPlugin: Plugin = definePlugin({
   name: "icicle.visibility",
   requires: [TransformPlugin],
-  build(app) {
-    app
-      .add(ComponentKind, Visibility)
-      .add(ComponentKind, InheritedVisibility)
-      .add(ResourceKind, RenderHidden)
-      .add(InspectionMethodKind, setHidden)
-      .addSystems(PostUpdate, [propagate], { after: ["icicle.transform"] });
-  },
+  register: [Visibility, InheritedVisibility, RenderHidden, setHidden, propagate],
   start({ world }) {
     world.insertResource(RenderHidden, { entities: new Set<Entity>(), only: false, version: 0 });
   },
 });
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.set_hidden": { params: SetHiddenParams; result: Record<never, never> };
-  }
-}

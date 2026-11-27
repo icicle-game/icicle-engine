@@ -1,6 +1,5 @@
 import {
   type App,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -16,7 +15,7 @@ import {
   worldHash,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
-import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
+import { defineShadingModel } from "../materials/shading-model.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { sphere } from "../test/forward-plus-scene.ts";
 import { camera3d } from "./camera.ts";
@@ -71,19 +70,17 @@ async function start(size = 8) {
   const Scene = definePlugin({
     name: "acme",
     requires: [ForwardPlusPlugin],
-    build(app) {
-      const files = {
+    register: [
+      memoryAssetSource("acme.files", {
         "square.mesh": encodeBakedMesh(square),
         "grey.imaterial": JSON.stringify({
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [1, 1, 1] },
         }),
         "broken.imaterial": JSON.stringify({ shadingModel: "acme.broken@1" }),
-      };
-      app
-        .add(AssetSourceKind, memoryAssetSource("acme.files", files))
-        .add(ShadingModelKind, broken);
-    },
+      }),
+      broken,
+    ],
   });
   const app: App = createApp({
     plugins: [InspectionPlugin, Scene],
@@ -298,8 +295,8 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
   const Scene = definePlugin({
     name: "acme",
     requires: [ForwardPlusPlugin, ToonPlugin],
-    build(app) {
-      const files = {
+    register: [
+      memoryAssetSource("acme.files", {
         "ball.mesh": encodeBakedMesh({
           ...sphere,
           sections: [
@@ -310,9 +307,8 @@ test("render.pick on an outline pixel returns the outlined Entity", async () => 
           shadingModel: "icicle.toon@1",
           params: { outlineWidthMode: "screenCoordinates", outlineWidthFactor: 0.1 },
         }),
-      };
-      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
-    },
+      }),
+    ],
   });
   const app = createApp({
     plugins: [InspectionPlugin, Scene],

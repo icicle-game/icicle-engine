@@ -4,22 +4,20 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AssetEvent,
-  AssetKindKind,
-  AssetSourceKind,
   asset,
-  ComponentKind,
-  component,
+  defineAssetKind,
+  defineAssetSource,
+  defineComponent,
+  defineMethod,
   definePlugin,
+  defineSystem,
   type Host,
-  InspectionMethodKind,
-  inspectionMethod,
   logger,
   parseToml,
   query,
   readMessages,
   type Scene,
   schema,
-  system,
   Update,
   u32,
   write,
@@ -28,20 +26,24 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { type RunOptions, runHeadless } from "./headless.ts";
 import { encodePng } from "./png.ts";
 
-const Counter = component("game.Counter", 1, { n: u32 });
+const Counter = defineComponent("game.Counter", { n: u32 });
 
 const game = definePlugin({
   name: "game",
-  build: (app) => {
-    app.add(ComponentKind, Counter).addSystems(Update, [
-      system("game.count", { q: query([write(Counter)]), log: logger() }, ({ q, log }) => {
+  register: [
+    Counter,
+    defineSystem({
+      id: "game.count",
+      on: Update,
+      params: { q: query([write(Counter)]), log: logger() },
+      run({ q, log }) {
         q.forEach((c) => {
           c.n += 1;
         });
         log.info("counted");
-      }),
-    ]);
-  },
+      },
+    }),
+  ],
 });
 
 const scene: Scene = {
@@ -216,12 +218,15 @@ test("a missing Game module exits 2; a Game module loads by path", async () => {
 test("a System that throws exits 3", async () => {
   const broken = definePlugin({
     name: "broken",
-    build: (app) =>
-      void app.addSystems(Update, [
-        system("broken.fail", {}, () => {
+    register: [
+      defineSystem({
+        id: "broken.fail",
+        on: Update,
+        run() {
           throw new Error("boom");
-        }),
-      ]),
+        },
+      }),
+    ],
   });
   const result = await run({ game: broken });
   expect(result).toMatchObject({ exitCode: 3, errors: [{ kind: "icicle.runtime_error" }] });
@@ -229,23 +234,26 @@ test("a System that throws exits 3", async () => {
 });
 
 test("each Step waits for loading Assets, so a slow read still takes effect in the first Step", async () => {
-  const Label = component("game.Label", 1, { text: asset("game.text") });
+  const Label = defineComponent("game.Label", { text: asset("game.text") });
   const slow = definePlugin({
     name: "game",
-    build: (app) =>
-      void app
-        .add(ComponentKind, Label)
-        .add(AssetKindKind, { id: "game.text", decode: (bytes) => bytes })
-        .add(AssetSourceKind, {
-          id: "game.files",
-          prefix: "",
-          read: () => new Promise((done) => setTimeout(() => done(new Uint8Array()), 20)),
-        })
-        .addSystems(Update, [
-          system("game.seen", { events: readMessages(AssetEvent), log: logger() }, (p) => {
-            for (const e of p.events) p.log.info(e.event);
-          }),
-        ]),
+    register: [
+      Label,
+      defineAssetKind({ id: "game.text", decode: (bytes) => bytes }),
+      defineAssetSource({
+        id: "game.files",
+        prefix: "",
+        read: () => new Promise((done) => setTimeout(() => done(new Uint8Array()), 20)),
+      }),
+      defineSystem({
+        id: "game.seen",
+        on: Update,
+        params: { events: readMessages(AssetEvent), log: logger() },
+        run(p) {
+          for (const e of p.events) p.log.info(e.event);
+        },
+      }),
+    ],
   });
   const labelled: Scene = {
     format: "icicle.scene@1",
@@ -287,29 +295,27 @@ test("a shot without render.screenshot surfaces icicle.method_not_found", async 
 const fakeRender = (color: number[]) =>
   definePlugin({
     name: "icicle.fake_render",
-    build: (app) =>
-      void app.add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "render.screenshot",
-          summary: "Writes a solid 2×2 PNG.",
-          effect: "read",
-          params: schema.object({ name: schema.string(), path: schema.string() }),
-          result: schema.raw<object>({}),
-          async handle({ name, path }) {
-            const data = new Uint8Array(16);
-            for (let i = 0; i < 16; i += 4) data.set(color, i);
-            await writeFile(path, encodePng({ width: 2, height: 2, data }));
-            return { name, frame: 1, view: "main", path, width: 2, height: 2 };
-          },
-        }),
-      ),
+    register: [
+      defineMethod({
+        id: "render.screenshot",
+        summary: "Writes a solid 2×2 PNG.",
+        effect: "read",
+        params: schema.object({ name: schema.string(), path: schema.string() }),
+        result: schema.raw<object>({}),
+        async handle({ name, path }) {
+          const data = new Uint8Array(16);
+          for (let i = 0; i < 16; i += 4) data.set(color, i);
+          await writeFile(path, encodePng({ width: 2, height: 2, data }));
+          return { name, frame: 1, view: "main", path, width: 2, height: 2 };
+        },
+      }),
+    ],
   });
 
 test("shots are compared with their Golden Images", async () => {
   const golden = join(dir, "__golden__");
   const options = {
-    game: definePlugin({ name: "shooter", requires: [fakeRender([9, 9, 9, 255])], build() {} }),
+    game: definePlugin({ name: "shooter", requires: [fakeRender([9, 9, 9, 255])] }),
     shots: [{ frame: 1, name: "start" }],
     golden,
   };
@@ -335,7 +341,7 @@ test("shots are compared with their Golden Images", async () => {
   });
   const brighter = {
     ...options,
-    game: definePlugin({ name: "shooter", requires: [fakeRender([99, 9, 9, 255])], build() {} }),
+    game: definePlugin({ name: "shooter", requires: [fakeRender([99, 9, 9, 255])] }),
   };
   expect(await run(brighter)).toMatchObject({
     exitCode: 1,
@@ -350,21 +356,19 @@ test("a shot the Host writes under the run's root is compared from there", async
   let writeImage: Host["writeImage"];
   const shooter = definePlugin({
     name: "icicle.fake_render",
-    build: (app) =>
-      void app.add(
-        InspectionMethodKind,
-        inspectionMethod({
-          id: "render.screenshot",
-          summary: "Writes a solid 2×2 PNG through the Host.",
-          effect: "read",
-          params: schema.object({ name: schema.string(), path: schema.string() }),
-          result: schema.raw<object>({}),
-          async handle({ name, path }) {
-            await writeImage?.(path, { width: 2, height: 2, data: new Uint8Array(16).fill(9) });
-            return { name, path };
-          },
-        }),
-      ),
+    register: [
+      defineMethod({
+        id: "render.screenshot",
+        summary: "Writes a solid 2×2 PNG through the Host.",
+        effect: "read",
+        params: schema.object({ name: schema.string(), path: schema.string() }),
+        result: schema.raw<object>({}),
+        async handle({ name, path }) {
+          await writeImage?.(path, { width: 2, height: 2, data: new Uint8Array(16).fill(9) });
+          return { name, path };
+        },
+      }),
+    ],
     start({ host }) {
       writeImage = host.writeImage?.bind(host);
     },

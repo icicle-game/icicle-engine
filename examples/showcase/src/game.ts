@@ -1,15 +1,13 @@
 import {
-  type Component,
-  ComponentKind,
-  component,
+  type ComponentOf,
+  defineComponent,
   definePlugin,
-  type Field,
+  defineSystem,
   f32,
   type Plugin,
   query,
   read,
   res,
-  system,
   Time,
   Transform,
   Update,
@@ -20,22 +18,24 @@ import { JoltPhysicsPlugin } from "@icicle-engine/physics-jolt";
 import { ForwardPlus, RenderPlugin, RenderPlugins, ToonPlugin } from "@icicle-engine/render";
 
 /** Turns its Entity about the world Y axis at `speed` radians per second. */
-export const Spin: Component<{ readonly speed: Field<number> }> = component("showcase.Spin", 1, {
+export const Spin: ComponentOf<{ readonly speed: number }> = defineComponent("showcase.Spin", {
   speed: f32,
 });
 
-const spin = system(
-  "showcase.spin",
-  { q: query([read(Spin), write(Transform)]), time: res(Time) },
-  ({ q, time }) =>
+const spin = defineSystem({
+  id: "showcase.spin",
+  on: Update,
+  params: { q: query([read(Spin), write(Transform)]), time: res(Time) },
+  run({ q, time }) {
     q.forEach(({ speed }, t) => {
-      const [x, y, z, w] = t.rotation as [number, number, number, number];
+      const [x, y, z, w] = t.rotation;
       const half = (speed * time.dt) / 2;
       const [s, c] = [Math.sin(half), Math.cos(half)];
       // (0, s, 0, c) * rotation: a turn about world Y after the current one.
       t.rotation = [c * x + s * z, c * y + s * w, c * z - s * x, c * w - s * y];
-    }),
-);
+    });
+  },
+});
 
 /**
  * The showcase: PBR props, a toon mascot and a skinned toon dancer playing its Sway Clip, from
@@ -53,9 +53,7 @@ const game: Plugin = definePlugin({
     // Two Jolt worker threads even on a two-core machine, whose budget leaves none.
     [JoltPhysicsPlugin, { workerThreads: 2 }],
   ],
-  build(app) {
-    app.add(ComponentKind, Spin).addSystems(Update, [spin]);
-  },
+  register: [Spin, spin],
   start({ world }) {
     const forwardPlus = world.resource(ForwardPlus);
     if (forwardPlus) {

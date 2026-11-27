@@ -5,28 +5,26 @@ import {
   asset,
   type Chunk,
   type Component,
-  ComponentKind,
-  component,
+  defineComponent,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
+  defineTag,
   Extract,
   type Field,
   GlobalTransform,
   MorphWeights,
   type ObjectResource,
   type Optional,
-  objectResource,
   PerfCounterKind,
   type Plugin,
   query,
-  ResourceKind,
   read,
   readMessages,
   removed,
   SkinnedMesh,
-  type System,
-  system,
+  type Tag,
   Transform,
-  tag,
   VrmPlugin,
   type World,
   world,
@@ -43,9 +41,8 @@ import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./vi
 export const MeshRenderer: Component<{
   readonly mesh: Field<number>;
   readonly material: Field<number>;
-}> = component(
+}> = defineComponent(
   "icicle.MeshRenderer",
-  1,
   { mesh: asset("icicle.mesh"), material: asset("icicle.material") },
   { track: true, requires: [Transform, InheritedVisibility] },
 );
@@ -60,9 +57,8 @@ const MAX_OVERRIDES = 8;
 export const MaterialOverrides: Component<{
   readonly from: Field<number[]>;
   readonly to: Field<number[]>;
-}> = component(
+}> = defineComponent(
   "icicle.MaterialOverrides",
-  1,
   {
     from: array(asset("icicle.material"), MAX_OVERRIDES),
     to: array(asset("icicle.material"), MAX_OVERRIDES),
@@ -74,7 +70,7 @@ export const MaterialOverrides: Component<{
  * Gives a MeshRenderer's Entity an exclusive region that Deformers write its posed vertices into,
  * as SkinnedMesh and MorphWeights do.
  */
-export const Deformed: Component<Record<never, never>> = tag("icicle.Deformed", { track: true });
+export const Deformed: Tag = defineTag("icicle.Deformed", { track: true });
 
 /** A MeshRenderer's Mesh as it is resident on the GPU, and each Section's Material Table slot. */
 export interface ResolvedMesh {
@@ -101,11 +97,8 @@ export interface MeshExtractTarget {
   outlineReach?(material: number): Optional<OutlineReach>;
 }
 
-export const MeshExtract: ObjectResource<MeshExtractTarget> = objectResource<MeshExtractTarget>(
-  "icicle.MeshExtract",
-  1,
-  { state: false },
-);
+export const MeshExtract: ObjectResource<MeshExtractTarget> =
+  defineObjectResource<MeshExtractTarget>("icicle.MeshExtract", { state: false });
 
 const terms = [read(GlobalTransform), read(MeshRenderer), read(InheritedVisibility)] as const;
 
@@ -159,9 +152,10 @@ function place(
   });
 }
 
-const extractMeshRenderers: System = system(
-  "icicle.meshRenderer.extract",
-  {
+const extractMeshRenderers = defineSystem({
+  id: "icicle.meshRenderer.extract",
+  on: Extract,
+  params: {
     world: world(),
     loaded: readMessages(AssetEvent),
     added: readMessages(added(MeshRenderer)),
@@ -176,7 +170,7 @@ const extractMeshRenderers: System = system(
     swapped: query(terms, { changed: [MaterialOverrides] }),
     toggled: query(terms, { changed: [InheritedVisibility] }),
   },
-  ({
+  run({
     world,
     loaded,
     added,
@@ -190,7 +184,7 @@ const extractMeshRenderers: System = system(
     edited,
     swapped,
     toggled,
-  }) => {
+  }) {
     // No GPU, nothing resident: MeshRenderers stay unplaced.
     const target = world.resource(MeshExtract);
     if (!target) return;
@@ -245,24 +239,23 @@ const extractMeshRenderers: System = system(
     }
     target.instances.upload(target.session);
   },
-);
+});
 
 /** MeshRenderer and the Extract System that keeps the Instance Pool in step with it. */
 export const MeshRendererPlugin: Plugin = definePlugin({
   name: "icicle.meshRenderer",
   // VRM brings Animation, so imported VRM models' Expressions and Look At work on the 3D path.
   requires: [VrmPlugin, RenderAssetsPlugin, VisibilityPlugin],
-  build(app) {
-    app
-      .add(ComponentKind, MeshRenderer)
-      .add(ComponentKind, Deformed)
-      .add(ComponentKind, MaterialOverrides)
-      .add(ResourceKind, MeshExtract)
-      .add(PerfCounterKind, {
-        id: "icicle.render.instances",
-        // Before GPU culling: every drawn MeshRenderer whose Mesh and Materials are resident.
-        read: (app) => app.world.resource(MeshExtract)?.instances.entities ?? 0,
-      })
-      .addSystems(Extract, [extractMeshRenderers]);
-  },
+  register: [
+    MeshRenderer,
+    Deformed,
+    MaterialOverrides,
+    MeshExtract,
+    PerfCounterKind.define({
+      id: "icicle.render.instances",
+      // Before GPU culling: every drawn MeshRenderer whose Mesh and Materials are resident.
+      read: (app) => app.world.resource(MeshExtract)?.instances.entities ?? 0,
+    }),
+    extractMeshRenderers,
+  ],
 });

@@ -13,8 +13,16 @@ import {
   type Slice,
   type Term,
 } from "./query.ts";
-import { defineKind, type Kind } from "./registry.ts";
+import {
+  type Anchors,
+  attachEntry,
+  type DefinedEntry,
+  defineKind,
+  type IdRef,
+  type Kind,
+} from "./registry.ts";
 import type { AnyResource, ObjectResource, Resource, ResourceValue } from "./resource.ts";
+import type { Schedule } from "./schedule.ts";
 import type { Column, World, WorldData } from "./world.ts";
 
 /** Reads, or with `write` writes, one Resource. */
@@ -172,33 +180,79 @@ export interface System<P extends Params = Params> {
 /** `skip` makes a System a Simulation System: it does not run in Edit Mode. */
 export type EditPolicy = "run" | "skip";
 
-export interface SystemOptions {
-  readonly pinned?: boolean;
-  readonly edit?: EditPolicy;
-  /**
-   * A Query parameter to slice the System by: `run` sees only its Slice through it. Slices may run
-   * at once on the Task Pool, so writes must stay within the rows each Slice owns.
-   */
-  readonly parallel?: string;
-  /** Split each Chunk of `parallel` into up to this many row ranges. Its terms must be POD. */
-  readonly slicePartitions?: number;
+/** A System anchored to a Schedule; directly registrable in `Plugin.register`. */
+export interface PlacedSystem<P extends Params = Params>
+  extends System<P>,
+    DefinedEntry<System, "add" | "replace" | "disable" | "order"> {}
+
+interface SystemSpecBase<P extends Params> {
+  readonly id: string;
+  readonly params?: P;
+  run(params: ParamValues<P>): void;
+  readonly pinned?: Optional<boolean>;
+  readonly edit?: Optional<EditPolicy>;
 }
 
-export function system<const P extends Params>(
-  id: string,
-  params: P,
-  run: (params: ParamValues<P>) => void,
-  options: SystemOptions = {},
-): System<P> {
-  return {
-    id,
+/** A System placed into a Schedule (with optional System Sets and anchors). */
+export interface PlacedSystemSpec<P extends Params = Record<never, never>>
+  extends SystemSpecBase<P>,
+    Anchors {
+  /** The Schedule this System runs in (Schedule id string or `Schedule` object). */
+  readonly on: IdRef<Schedule>;
+  /** System Sets this System joins. */
+  readonly in?: Optional<readonly IdRef<SystemSet>[]>;
+}
+
+/** A standalone System without Schedule placement, for `replace(SystemKind, target, sys)`. */
+export interface StandaloneSystemSpec<P extends Params = Record<never, never>>
+  extends SystemSpecBase<P> {
+  readonly on?: undefined;
+  readonly in?: undefined;
+  readonly before?: undefined;
+  readonly after?: undefined;
+}
+
+export function defineSystem<const P extends Params = Record<never, never>>(
+  spec: PlacedSystemSpec<P>,
+): PlacedSystem<P>;
+export function defineSystem<const P extends Params = Record<never, never>>(
+  spec: StandaloneSystemSpec<P>,
+): System<P>;
+export function defineSystem<const P extends Params = Record<never, never>>(
+  spec: PlacedSystemSpec<P> | StandaloneSystemSpec<P>,
+): System<P> | PlacedSystem<P> {
+  const params = (spec.params ?? {}) as P;
+  let parallel: Optional<string>;
+  let slicePartitions: Optional<number>;
+  for (const [key, p] of Object.entries(params)) {
+    if ("parallel" in p && p.parallel === true) {
+      if (parallel !== undefined) {
+        throw new Error(
+          `System "${spec.id}" declares multiple parallelQuery parameters ("${parallel}" and "${key}"); at most one is allowed.`,
+        );
+      }
+      parallel = key;
+      slicePartitions = (p as { readonly slicePartitions?: Optional<number> }).slicePartitions;
+    }
+  }
+  const sys: System<P> = {
+    id: spec.id,
     params,
-    run,
-    pinned: options.pinned ?? false,
-    ...(options.edit && { edit: options.edit }),
-    ...(options.parallel && { parallel: options.parallel }),
-    ...(options.slicePartitions !== undefined && { slicePartitions: options.slicePartitions }),
+    run: spec.run,
+    pinned: spec.pinned ?? false,
+    ...(spec.edit && { edit: spec.edit }),
+    ...(parallel !== undefined && { parallel }),
+    ...(slicePartitions !== undefined && { slicePartitions }),
   };
+  if (spec.on === undefined) return sys;
+  const placement = {
+    ...(spec.in && { in: spec.in }),
+    ...(spec.before && { before: spec.before }),
+    ...(spec.after && { after: spec.after }),
+  };
+  return attachEntry(SystemKind, sys, (app) => {
+    app.addSystems(spec.on, [sys], placement);
+  }) as PlacedSystem<P>;
 }
 
 /** What a System reads and writes, by Component and Resource id, and where it must run. */
@@ -436,16 +490,26 @@ function assetDataOf<T>(w: WorldData, kind: AssetKind<T>): AssetData<T> {
 }
 
 /** A named group of Systems that constraints can target as one. */
-export interface SystemSet {
+export interface SystemSet extends DefinedEntry<SystemSet, "add" | "disable" | "order"> {
   readonly id: string;
 }
 
-export const SystemSetKind: Kind<SystemSet> = defineKind<SystemSet>("icicle.systemSet", {
+export const SystemSetKind: Kind<SystemSet, "add" | "disable" | "order"> = defineKind<
+  SystemSet,
+  "add" | "disable" | "order"
+>("icicle.systemSet", {
   verbs: ["add", "disable", "order"],
 });
 
+export function defineSystemSet(id: string, anchors?: Anchors): SystemSet {
+  return SystemSetKind.define({ id } as SystemSet, anchors);
+}
+
 /** Replacing a System keeps its Schedule, System Sets and anchors; its Access comes from the replacement. */
-export const SystemKind: Kind<System> = defineKind<System>("icicle.system", {
+export const SystemKind: Kind<System, "add" | "replace" | "disable" | "order"> = defineKind<
+  System,
+  "add" | "replace" | "disable" | "order"
+>("icicle.system", {
   verbs: ["add", "replace", "disable", "order"],
   anchorKinds: [SystemSetKind],
 });

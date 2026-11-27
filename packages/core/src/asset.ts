@@ -1,5 +1,12 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
-import { enumOf, type Field, type JsonObject, type JsonValue, u32 } from "./component.ts";
+import {
+  createField,
+  enumOf,
+  type Field,
+  type JsonObject,
+  type JsonValue,
+  u32,
+} from "./component.ts";
 import { createHasher, hash64 } from "./hash.ts";
 import { importCached } from "./import-cache.ts";
 import {
@@ -10,17 +17,19 @@ import {
   importSettingsSuffix,
   MaterialMapperKind,
 } from "./importer.ts";
-import { type Message, message } from "./message.ts";
+import { defineMessage, type MessageOf } from "./message.ts";
 import type { HostFiles } from "./plugin.ts";
 import {
   AppBuildError,
   type BuildIssue,
+  type DefinedEntry,
   defineKind,
   type Kind,
   type Registry,
 } from "./registry.ts";
-import { type ObjectResource, objectResource } from "./resource.ts";
-import { logger, resMut, type System, system, world, writeMessages } from "./system.ts";
+import { defineObjectResource, type ObjectResource } from "./resource.ts";
+import { First } from "./schedule.ts";
+import { defineSystem, logger, type PlacedSystem, resMut, world, writeMessages } from "./system.ts";
 import type { WorldData } from "./world.ts";
 
 /** Refers to an Asset within one run; 0 refers to none. Persisted as the Asset's reference string. */
@@ -98,9 +107,20 @@ export class NotFoundError extends Error {
   override name = "NotFoundError";
 }
 
-export const AssetKindKind: Kind<AssetKind> = defineKind<AssetKind>("icicle.assetKind", {
+export type DefinedAssetKind<T = unknown> = AssetKind<T> &
+  DefinedEntry<AssetKind, "add" | "replace" | "disable">;
+
+export const AssetKindKind: Kind<AssetKind, "add" | "replace" | "disable"> = defineKind<
+  AssetKind,
+  "add" | "replace" | "disable"
+>("icicle.assetKind", {
   verbs: ["add", "replace", "disable"],
 });
+
+/** Defines a self-registering Asset Kind while preserving its decoded data type `T`. */
+export function defineAssetKind<T>(spec: AssetKind<T>): DefinedAssetKind<T> {
+  return AssetKindKind.define(spec as AssetKind) as DefinedAssetKind<T>;
+}
 
 /**
  * The enabled Asset Kinds and Importers; throws AppBuildError when two of them claim one extension.
@@ -178,19 +198,32 @@ export function decodeInlineAsset(
   return { ref: `${kind}:#inline/${name}`, data, loads };
 }
 
-export const AssetSourceKind: Kind<AssetSource> = defineKind<AssetSource>("icicle.assetSource", {
+export type DefinedAssetSource = AssetSource &
+  DefinedEntry<AssetSource, "add" | "replace" | "disable">;
+
+export const AssetSourceKind: Kind<AssetSource, "add" | "replace" | "disable"> = defineKind<
+  AssetSource,
+  "add" | "replace" | "disable"
+>("icicle.assetSource", {
   verbs: ["add", "replace", "disable"],
   check: ({ prefix }) =>
     prefix === "" || prefix.endsWith("/") ? undefined : `its prefix "${prefix}" must end with "/"`,
 });
 
+/** Defines a self-registering Asset Source. */
+export function defineAssetSource(spec: AssetSource): DefinedAssetSource {
+  return AssetSourceKind.define(spec);
+}
+
 export type AssetEventKind = "loaded" | "failed" | "reloaded" | "released";
 
+export interface AssetEvent {
+  asset: AssetHandle;
+  event: AssetEventKind;
+}
+
 /** Written at the start of a Step for each load or release that took effect, in request order. */
-export const AssetEvent: Message<{
-  readonly asset: Field<AssetHandle>;
-  readonly event: Field<AssetEventKind>;
-}> = message("icicle.AssetEvent", {
+export const AssetEvent: MessageOf<AssetEvent> = defineMessage("icicle.AssetEvent", {
   asset: u32,
   event: enumOf("loaded", "failed", "reloaded", "released"),
 });
@@ -199,11 +232,11 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** A Component Schema field referring to an Asset of one kind: an Asset Handle in memory, a reference string in Scenes. */
 export function asset(kind: string): Field<AssetHandle> {
-  return {
+  return createField({
     ...u32,
     json: { type: ["string", "null"], pattern: `^(${escapeRegExp(kind)}:|$)` },
     asset: kind,
-  };
+  });
 }
 
 /**
@@ -247,14 +280,14 @@ export function memoryAssetSource(
   id: string,
   files: Readonly<Record<string, Uint8Array | string>>,
   prefix = "",
-): AssetSource {
+): DefinedAssetSource {
   const held = new Map(
     Object.entries(files).map(([path, file]) => [
       path,
       typeof file === "string" ? new TextEncoder().encode(file) : file.slice(),
     ]),
   );
-  return {
+  return defineAssetSource({
     id,
     prefix,
     read: async (path) => {
@@ -274,7 +307,7 @@ export function memoryAssetSource(
     remove: async (path) => {
       if (!held.delete(path)) throw new NotFoundError(`No file "${path}".`);
     },
-  };
+  });
 }
 
 /** What `icicle bake` writes beside its Baked Data files: the file of each Asset Path, `#` names included. */
@@ -299,13 +332,13 @@ export function parseAssetManifest(text: string): AssetManifest["assets"] {
 export function bakedAssetSource(
   id: string,
   read: (file: string) => Promise<Uint8Array>,
-): AssetSource {
+): DefinedAssetSource {
   let manifest: Optional<Promise<AssetManifest["assets"]>>;
   const assets = () =>
     (manifest ??= read("manifest.json").then((bytes) =>
       parseAssetManifest(new TextDecoder().decode(bytes)),
     ));
-  return {
+  return defineAssetSource({
     id,
     prefix: "",
     baked: true,
@@ -315,7 +348,7 @@ export function bakedAssetSource(
       return read(all[path] as string);
     },
     list: async () => Object.keys(await assets()).filter((p) => !p.includes("#")),
-  };
+  });
 }
 
 export interface AssetInfo {
@@ -1056,9 +1089,8 @@ export function createAssets(
 }
 
 /** Holds the App's Assets; not state, so the World Hash and Scenes leave it out. */
-export const AssetsResource: ObjectResource<AssetStore> = objectResource<AssetStore>(
+export const AssetsResource: ObjectResource<AssetStore> = defineObjectResource<AssetStore>(
   "icicle.Assets",
-  1,
   { state: false },
 );
 
@@ -1067,15 +1099,16 @@ export const AssetsResource: ObjectResource<AssetStore> = objectResource<AssetSt
  * the Pages' copies of the data of Asset Kinds with `encode`. Exclusive, so no System reads those
  * copies meanwhile and Task Pool Workers learn where the new ones are.
  */
-export const applyAssetLoads: System = system(
-  "icicle.applyAssetLoads",
-  {
+export const applyAssetLoads: PlacedSystem = defineSystem({
+  id: "icicle.applyAssetLoads",
+  on: First,
+  params: {
     assets: resMut(AssetsResource),
     events: writeMessages(AssetEvent),
     log: logger(),
     w: world(),
   },
-  ({ assets, events, log, w }) => {
+  run({ assets, events, log, w }) {
     const { registry, assetData } = w as WorldData;
     for (const e of assets.apply()) {
       events.write(e);
@@ -1096,4 +1129,4 @@ export const applyAssetLoads: System = system(
       });
     }
   },
-);
+});

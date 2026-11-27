@@ -2,12 +2,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  AssetKindKind,
-  AssetSourceKind,
   createApp,
+  defineAssetKind,
+  defineImporter,
   definePlugin,
-  type Importer,
-  ImporterKind,
+  schema,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { fileAssetSource } from "./file-asset-source.ts";
@@ -19,27 +18,27 @@ test("the Node Host keeps the Import Cache in .icicle/cache under its root, so a
   await mkdir(join(dir, "assets"));
   await writeFile(join(dir, "assets/a.txt"), "ab");
   let runs = 0;
-  const upper: Importer<object> = {
+  const upper = defineImporter({
     id: "game.upper",
     version: 1,
     extensions: [".txt"],
     produces: ["game.text"],
-    settings: { json: {}, check: () => undefined },
+    settings: schema.empty(),
     defaults: {},
     async import(ctx) {
       runs++;
       const text = new TextDecoder().decode(await ctx.read(ctx.path));
       return { "": new TextEncoder().encode(text.toUpperCase()) };
     },
-  };
+  });
   const load = async () => {
     const game = definePlugin({
       name: "game",
-      build: (app) =>
-        app
-          .add(AssetSourceKind, fileAssetSource("game.files", join(dir, "assets")))
-          .add(AssetKindKind, { id: "game.text", decode: (b) => new TextDecoder().decode(b) })
-          .add(ImporterKind, upper),
+      register: [
+        fileAssetSource("game.files", join(dir, "assets")),
+        defineAssetKind({ id: "game.text", decode: (b) => new TextDecoder().decode(b) }),
+        upper,
+      ],
     });
     const app = createApp({ plugins: [game], host: nodeHost({ root: dir, threads: false }) });
     await app.start();

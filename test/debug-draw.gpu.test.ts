@@ -9,9 +9,8 @@ import {
   Transform,
   worldHash,
 } from "@icicle-engine/core";
-import type { RenderFeature } from "@icicle-engine/gpu";
 import { expectGolden, type RgbaImage } from "@icicle-engine/host-node";
-import { camera3d, RenderFeatureKind, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
+import { camera3d, defineRenderFeature, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
 import { expect, test } from "vitest";
 
 const wallShader = /* wgsl */ `
@@ -33,7 +32,7 @@ struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f }
  * A black backdrop with a grey wall over the left half of the View, 0.2 m in front of the camera;
  * its depth is published as `icicle.sceneDepth` (reversed: 0 is far).
  */
-const wall: RenderFeature = {
+const wall = defineRenderFeature({
   id: "acme.wall",
   before: ["icicle.debug_draw"],
   publishes: ["icicle.sceneDepth"],
@@ -55,17 +54,16 @@ const wall: RenderFeature = {
     });
     graph.publish("icicle.sceneDepth", depth);
   },
-};
+});
 
 const Game = definePlugin({
   name: "acme",
   requires: [RenderPlugin],
-  build(app) {
-    app
-      .add(RenderFeatureKind, wall)
-      .add(RenderPathKind, { id: "acme.path", features: ["acme.wall", "icicle.debug_draw"] })
-      .add(RenderPathKind, { id: "acme.lines", features: ["icicle.debug_draw"] });
-  },
+  register: [
+    wall,
+    RenderPathKind.define({ id: "acme.path", features: ["acme.wall", "icicle.debug_draw"] }),
+    RenderPathKind.define({ id: "acme.lines", features: ["icicle.debug_draw"] }),
+  ],
 });
 
 async function start(path: string) {

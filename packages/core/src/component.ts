@@ -1,6 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
 import type { JsonObject, JsonValue } from "./protocol-client.ts";
-import { defineKind, type Kind } from "./registry.ts";
+import { type DefinedEntry, defineKind, type Kind } from "./registry.ts";
 
 export type { JsonObject, JsonValue } from "./protocol-client.ts";
 
@@ -11,8 +11,24 @@ export interface Words {
   readonly i32: Int32Array;
 }
 
-/** A Component Schema field type: its WGSL storage layout and the JS value it holds. */
-export interface Field<V> {
+export interface BoundsRange {
+  readonly min?: Optional<number>;
+  readonly max?: Optional<number>;
+}
+
+export interface SliderRange {
+  readonly min: number;
+  readonly max: number;
+  readonly step?: Optional<number>;
+}
+
+export interface ColorOptions {
+  readonly space?: Optional<"linear" | "srgb">;
+  readonly premultiplied?: Optional<boolean>;
+}
+
+/** Raw data shape of a Field before attaching fluent modifier methods. */
+export interface FieldSpec<V> {
   readonly align: number;
   readonly size: number;
   /** JSON Schema of the field's value. */
@@ -25,13 +41,30 @@ export interface Field<V> {
   readonly of?: Field<unknown>;
   /** The Asset Kind an `asset(kind)` field refers to. */
   readonly asset?: string;
-  /** Set by `animatable`: Animation Clips may drive it. */
-  readonly animatable?: "value" | "rotation";
+  /** Set by `.animatable()`: Animation Clips may drive it. */
+  readonly animate?: Optional<"value" | "rotation">;
   /** Type-only: the JS value of this field. */
   readonly value?: V;
 }
 
+/** A Component Schema field type: its WGSL storage layout, JS value and immutable modifier chain. */
+export interface Field<V> extends FieldSpec<V> {
+  /** All-zero words read as `fallback` via XOR encoding, so every value including zero round-trips. */
+  default(fallback: NoInfer<V>): Field<V>;
+  /** Marks this field in JSON Schema as drivable by Animation Clips (`"rotation"` for unit quaternions). */
+  animatable(as?: "value" | "rotation"): Field<V>;
+  /** Rejects values outside `[min, max]` in protocol writes and Scene loads. */
+  bounds(range: BoundsRange): Field<V>;
+  /** Field Hint: edit with a slider from `min` to `max`; values outside it remain valid. */
+  slider(range: SliderRange): Field<V>;
+  /** Field Hint: marks a 3- or 4-element `f32` vector as linear or sRGB RGB/RGBA color. */
+  color(this: Field<Tuple<number, 3>> | Field<Tuple<number, 4>>, options?: ColorOptions): Field<V>;
+}
+
 export type Fields = Readonly<Record<string, Field<unknown>>>;
+
+/** Maps a plain data interface `T` to its corresponding readonly `Field` record. */
+export type FieldsFor<T extends object> = { readonly [K in keyof T]: Field<T[K]> };
 
 /** Byte layout of one column element, following WGSL host-shareable struct rules. */
 export interface Layout {
@@ -59,11 +92,19 @@ export interface ComponentTraits {
   readonly migrate: Readonly<Record<number, Migration>>;
 }
 
-export interface Component<F extends Fields = Fields> extends ComponentTraits {
+export interface Component<F extends Fields = Fields>
+  extends ComponentTraits,
+    DefinedEntry<AnyComponent, "add"> {
   readonly object: false;
   readonly fields: F;
   readonly layout: Layout;
 }
+
+/** Shorthand for a Component whose fields match plain data interface `T`. */
+export type ComponentOf<T extends object> = Component<FieldsFor<T>>;
+
+/** A Component without fields: it takes no column. */
+export type Tag = Component<Record<never, never>>;
 
 /** Saves an Object Component value as JSON and loads it back. */
 export interface Serializer<T> {
@@ -72,7 +113,7 @@ export interface Serializer<T> {
 }
 
 /** A Component whose value is any JS object, kept only on the App Thread. */
-export interface ObjectComponent<T> extends ComponentTraits {
+export interface ObjectComponent<T> extends ComponentTraits, DefinedEntry<AnyComponent, "add"> {
   readonly object: true;
   /** Without it, the World Hash and Scenes list this Component as uncovered. */
   readonly serialize: Optional<Serializer<T>>;
@@ -81,16 +122,18 @@ export interface ObjectComponent<T> extends ComponentTraits {
 export type AnyComponent = Component | ObjectComponent<unknown>;
 
 export interface ComponentOptions {
-  readonly derived?: boolean;
-  readonly sceneInstance?: boolean;
-  readonly requires?: readonly AnyComponent[];
-  readonly track?: boolean;
-  readonly migrate?: Readonly<Record<number, Migration>>;
+  /** Schema version, 1 by default; raise with `migrate` when fields change. */
+  readonly version?: Optional<number>;
+  readonly derived?: Optional<boolean>;
+  readonly sceneInstance?: Optional<boolean>;
+  readonly requires?: Optional<readonly AnyComponent[]>;
+  readonly track?: Optional<boolean>;
+  readonly migrate?: Optional<Readonly<Record<number, Migration>>>;
 }
 
-const traits = (id: string, version: number, options: ComponentOptions): ComponentTraits => ({
+const traits = (id: string, options: ComponentOptions): ComponentTraits => ({
   id,
-  version,
+  version: options.version ?? 1,
   derived: options.derived ?? false,
   sceneInstance: options.sceneInstance ?? false,
   requires: options.requires ?? [],
@@ -99,7 +142,7 @@ const traits = (id: string, version: number, options: ComponentOptions): Compone
 });
 
 export interface ObjectComponentOptions<T> extends ComponentOptions {
-  readonly serialize?: Serializer<T>;
+  readonly serialize?: Optional<Serializer<T>>;
 }
 
 /** A fixed-length array type; plain `T[]` when the length is not a literal. */
@@ -116,15 +159,102 @@ export type ComponentValue<C extends { readonly fields: Fields }> = {
 
 const roundUp = (align: number, n: number): number => Math.ceil(n / align) * align;
 
-const scalar = (json: JsonObject, view: keyof Words): Field<number> => ({
-  align: 4,
-  size: 4,
-  json,
-  write: (words, at, value) => {
-    words[view][at] = value;
-  },
-  read: (words, at) => words[view][at] as number,
+const wordsOf = (n: number): Words => {
+  const bytes = new ArrayBuffer(Math.max(4, n * 4));
+  return { f32: new Float32Array(bytes), u32: new Uint32Array(bytes), i32: new Int32Array(bytes) };
+};
+
+/** `base` with `hint` applied to its JSON Schema, or to each item's of a vector or fixed-length array. */
+const eachItem = <V>(base: Field<V>, hint: (json: JsonObject) => JsonObject): Field<V> => {
+  if (!base.of) return createField({ ...base, json: hint(base.json) });
+  const of = eachItem(base.of, hint);
+  return createField({ ...base, of, json: { ...base.json, items: of.json } });
+};
+
+const withMeta = (json: JsonObject, meta: JsonObject): JsonObject => ({
+  ...json,
+  "x-icicle": { ...(json["x-icicle"] as JsonObject), ...meta },
 });
+
+function fieldDefault<V>(this: Field<V>, fallback: NoInfer<V>): Field<V> {
+  const n = this.size / 4;
+  const masks = wordsOf(n);
+  this.write(masks, 0, fallback);
+  const scratch = wordsOf(n);
+  return createField({
+    ...this,
+    json: { ...this.json, default: fallback as JsonValue },
+    write: (words, at, value) => {
+      this.write(words, at, value);
+      for (let i = 0; i < n; i++)
+        words.u32[at + i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
+    },
+    read: (words, at) => {
+      for (let i = 0; i < n; i++)
+        scratch.u32[i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
+      return this.read(scratch, 0);
+    },
+  });
+}
+
+function fieldAnimatable<V>(this: Field<V>, as: "value" | "rotation" = "value"): Field<V> {
+  const meta = { ...(this.json["x-icicle"] as JsonObject), animatable: true };
+  return createField({
+    ...this,
+    animate: as,
+    json: { ...this.json, "x-icicle": as === "rotation" ? { ...meta, rotation: true } : meta },
+  });
+}
+
+function fieldBounds<V>(this: Field<V>, range: BoundsRange): Field<V> {
+  return eachItem(this, (json) => ({
+    ...json,
+    ...(range.min !== undefined && { minimum: range.min }),
+    ...(range.max !== undefined && { maximum: range.max }),
+  }));
+}
+
+function fieldSlider<V>(this: Field<V>, range: SliderRange): Field<V> {
+  const slider: JsonObject = {
+    min: range.min,
+    max: range.max,
+    ...(range.step !== undefined && { step: range.step }),
+  };
+  return eachItem(this, (json) => withMeta(json, { slider }));
+}
+
+function fieldColor<V>(this: Field<V>, options: ColorOptions = {}): Field<V> {
+  const n = this.json.minItems;
+  if (this.of?.json.type !== "number" || this.of.of || (n !== 3 && n !== 4)) {
+    throw new RangeError("A color is 3 or 4 f32: an RGB or RGBA field.");
+  }
+  const { space = "linear", premultiplied = false } = options;
+  return createField({ ...this, json: withMeta(this.json, { color: { space, premultiplied } }) });
+}
+
+const fieldMethods = {
+  default: fieldDefault,
+  animatable: fieldAnimatable,
+  bounds: fieldBounds,
+  slider: fieldSlider,
+  color: fieldColor,
+};
+
+/** Wraps a raw `FieldSpec` with shared immutable modifier methods (zero per-field closure cost). */
+export function createField<V>(spec: FieldSpec<V>): Field<V> {
+  return { ...spec, ...fieldMethods } as Field<V>;
+}
+
+const scalar = (json: JsonObject, view: keyof Words): Field<number> =>
+  createField({
+    align: 4,
+    size: 4,
+    json,
+    write: (words, at, value) => {
+      words[view][at] = value;
+    },
+    read: (words, at) => words[view][at] as number,
+  });
 /** `n` items of one type; item `i` starts at word `word(i)`. */
 const fixed = <V>(
   item: Field<unknown>,
@@ -132,21 +262,22 @@ const fixed = <V>(
   align: number,
   size: number,
   word: (i: number) => number,
-): Field<V> => ({
-  align,
-  size,
-  json: { type: "array", items: item.json, minItems: n, maxItems: n },
-  of: item,
-  write: (words, at, value) => {
-    for (let i = 0; i < n; i++) item.write(words, at + word(i), (value as readonly unknown[])[i]);
-  },
-  read: (words, at) => {
-    // A plain loop: Array.from with a map function costs several times as much on this hot path.
-    const value: unknown[] = [];
-    for (let i = 0; i < n; i++) value.push(item.read(words, at + word(i)));
-    return value as V;
-  },
-});
+): Field<V> =>
+  createField({
+    align,
+    size,
+    json: { type: "array", items: item.json, minItems: n, maxItems: n },
+    of: item,
+    write: (words, at, value) => {
+      for (let i = 0; i < n; i++) item.write(words, at + word(i), (value as readonly unknown[])[i]);
+    },
+    read: (words, at) => {
+      // A plain loop: Array.from with a map function costs several times as much on this hot path.
+      const value: unknown[] = [];
+      for (let i = 0; i < n; i++) value.push(item.read(words, at + word(i)));
+      return value as V;
+    },
+  });
 const vec = <V>(item: Field<number>, n: number): Field<V> =>
   fixed(item, n, n === 2 ? 8 : 16, n * 4, (i) => i);
 
@@ -194,7 +325,7 @@ export const mat4x4f: Field<Tuple<number, 16>> = mat(4, 4);
  * Stored as two u32, laid out like a `vec2<u32>`. Its JSON Schema marks it `x-icicle.entity`, so
  * clients can tell it from a plain integer: writes also take a Scene Id in its place.
  */
-export const entity: Field<Entity> = {
+export const entity: Field<Entity> = createField({
   align: 8,
   size: 8,
   json: {
@@ -208,9 +339,9 @@ export const entity: Field<Entity> = {
     words.u32[at + 1] = Math.floor(value / 2 ** 32);
   },
   read: (words, at) => (words.u32[at] as number) + (words.u32[at + 1] as number) * 2 ** 32,
-};
+});
 
-/** Whether the field holds an Entity: `entity`, or a field made from it such as by `zeroReadsAs`. */
+/** Whether the field holds an Entity: `entity`, or a field made from it such as by `.default()`. */
 export const isEntity = (f: Field<unknown>): boolean =>
   (f.json["x-icicle"] as Optional<JsonObject>)?.entity === true;
 
@@ -222,7 +353,7 @@ export function array<V, const N extends number>(of: Field<V>, length: N): Field
 
 /** One of the given names, stored as its u32 index; zero reads as the first name. */
 export function enumOf<const N extends string>(...names: N[]): Field<N> {
-  return {
+  return createField({
     align: 4,
     size: 4,
     json: { enum: names },
@@ -232,7 +363,7 @@ export function enumOf<const N extends string>(...names: N[]): Field<N> {
       words.u32[at] = index;
     },
     read: (words, at) => names[words.u32[at] as number] as N,
-  };
+  });
 }
 
 const utf8 = new TextEncoder();
@@ -245,7 +376,7 @@ export function fixedString(bytes: number): Field<string> {
       `A fixed-length string takes a positive multiple of 4 bytes, not ${bytes}.`,
     );
   }
-  return {
+  return createField({
     align: 4,
     size: bytes,
     // maxLength counts code points, each at least one byte, so it is a looser bound than maxBytes.
@@ -262,94 +393,7 @@ export function fixedString(bytes: number): Field<string> {
       const end = buffer.indexOf(0);
       return fromUtf8.decode(buffer.slice(0, end < 0 ? bytes : end));
     },
-  };
-}
-
-const wordsOf = (n: number): Words => {
-  const bytes = new ArrayBuffer(Math.max(4, n * 4));
-  return { f32: new Float32Array(bytes), u32: new Uint32Array(bytes), i32: new Int32Array(bytes) };
-};
-
-/**
- * `base` whose all-zero words read as `fallback`: each word holds the value's bits XOR the
- * fallback's, so every value, including zero, round-trips exactly.
- */
-export function zeroReadsAs<V>(base: Field<V>, fallback: NoInfer<V>): Field<V> {
-  const n = base.size / 4;
-  const masks = wordsOf(n);
-  base.write(masks, 0, fallback);
-  const scratch = wordsOf(n);
-  return {
-    ...base,
-    json: { ...base.json, default: fallback as JsonValue },
-    write: (words, at, value) => {
-      base.write(words, at, value);
-      for (let i = 0; i < n; i++)
-        words.u32[at + i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
-    },
-    read: (words, at) => {
-      for (let i = 0; i < n; i++)
-        scratch.u32[i] = (words.u32[at + i] as number) ^ (masks.u32[i] as number);
-      return base.read(scratch, 0);
-    },
-  };
-}
-
-/**
- * `base`, marked in its JSON Schema as a field Animation Clips may drive. A `rotation` is a unit
- * quaternion `[x, y, z, w]`, which Channels slerp and blends renormalize.
- */
-export function animatable<V>(base: Field<V>, as: "value" | "rotation" = "value"): Field<V> {
-  const meta = { ...(base.json["x-icicle"] as JsonObject), animatable: true };
-  return {
-    ...base,
-    animatable: as,
-    json: { ...base.json, "x-icicle": as === "rotation" ? { ...meta, rotation: true } : meta },
-  };
-}
-
-/** `base` with `hint` applied to its JSON Schema, or to each item's of a vector or fixed-length array. */
-const eachItem = <V>(base: Field<V>, hint: (json: JsonObject) => JsonObject): Field<V> => {
-  if (!base.of) return { ...base, json: hint(base.json) };
-  const of = eachItem(base.of, hint);
-  return { ...base, of, json: { ...base.json, items: of.json } };
-};
-const withMeta = (json: JsonObject, meta: JsonObject): JsonObject => ({
-  ...json,
-  "x-icicle": { ...(json["x-icicle"] as JsonObject), ...meta },
-});
-
-/** `base` whose values outside [min, max] are invalid: protocol writes and Scene loads reject them. */
-export function bounds<V>(
-  base: Field<V>,
-  range: { readonly min?: number; readonly max?: number },
-): Field<V> {
-  return eachItem(base, (json) => ({
-    ...json,
-    ...(range.min !== undefined && { minimum: range.min }),
-    ...(range.max !== undefined && { maximum: range.max }),
-  }));
-}
-
-/** `base` edited with a slider from min to max; values outside it stay valid. */
-export function slider<V>(
-  base: Field<V>,
-  range: { readonly min: number; readonly max: number; readonly step?: number },
-): Field<V> {
-  return eachItem(base, (json) => withMeta(json, { slider: { ...range } }));
-}
-
-/** `base`, a vec3f or vec4f, as an RGB or RGBA color: linear unless `space` says sRGB, alpha straight unless premultiplied. */
-export function color<V>(
-  base: Field<V>,
-  options: { readonly space?: "linear" | "srgb"; readonly premultiplied?: boolean } = {},
-): Field<V> {
-  const n = base.json.minItems;
-  if (base.of?.json.type !== "number" || base.of.of || (n !== 3 && n !== 4)) {
-    throw new RangeError("A color is 3 or 4 f32: an RGB or RGBA field.");
-  }
-  const { space = "linear", premultiplied = false } = options;
-  return { ...base, json: withMeta(base.json, { color: { space, premultiplied } }) };
+  });
 }
 
 /** Lays the fields out in order as one WGSL host-shareable struct. */
@@ -365,36 +409,46 @@ export function layoutOf(fields: Fields): Layout {
   return { size: roundUp(align, end), align, offsets };
 }
 
-export function component<const F extends Fields>(
+/** Components are data contracts: only their owner changes them, by raising the version. */
+export const ComponentKind: Kind<AnyComponent, "add"> = defineKind<AnyComponent, "add">(
+  "icicle.component",
+  {
+    verbs: ["add"],
+    check: ({ version }) =>
+      Number.isInteger(version) && version >= 1
+        ? undefined
+        : `its version must be a positive integer, not ${version}`,
+  },
+);
+
+export function defineComponent<const F extends Fields>(
   id: string,
-  version: number,
   fields: F,
   options: ComponentOptions = {},
 ): Component<F> {
-  return { ...traits(id, version, options), object: false, fields, layout: layoutOf(fields) };
+  return ComponentKind.define({
+    ...traits(id, options),
+    object: false,
+    fields,
+    layout: layoutOf(fields),
+  } as unknown as Component<F>);
 }
 
 /** A Component without fields: it takes no column. */
-export function tag(id: string, options: ComponentOptions = {}): Component<Record<never, never>> {
-  return component(id, 1, {}, options);
+export function defineTag(id: string, options: ComponentOptions = {}): Tag {
+  return defineComponent(id, {}, options);
 }
 
-export function objectComponent<T>(
+export function defineObjectComponent<T>(
   id: string,
-  version: number,
   options: ObjectComponentOptions<T> = {},
 ): ObjectComponent<T> {
-  return { ...traits(id, version, options), object: true, serialize: options.serialize };
+  return ComponentKind.define({
+    ...traits(id, options),
+    object: true,
+    serialize: options.serialize,
+  } as unknown as ObjectComponent<T>);
 }
-
-/** Components are data contracts: only their owner changes them, by raising the version. */
-export const ComponentKind: Kind<AnyComponent> = defineKind<AnyComponent>("icicle.component", {
-  verbs: ["add"],
-  check: ({ version }) =>
-    Number.isInteger(version) && version >= 1
-      ? undefined
-      : `its version must be a positive integer, not ${version}`,
-});
 
 /** A value as JSON, with no Asset as null. */
 const asJson = (field: Field<unknown>, value: unknown): JsonValue => {

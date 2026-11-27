@@ -12,7 +12,7 @@ export interface MaterialPass {
   readonly positionOnly?: boolean;
 }
 
-export const MaterialPassKind: Kind<MaterialPass> = defineKind<MaterialPass>(
+export const MaterialPassKind: Kind<MaterialPass, "add"> = defineKind<MaterialPass, "add">(
   "icicle.materialPass",
   { verbs: ["add"] },
 );

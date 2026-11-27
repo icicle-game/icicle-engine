@@ -7,7 +7,7 @@ import {
   asset,
   memoryAssetSource,
 } from "./asset.ts";
-import { array, ComponentKind, component, type Entity, f32 } from "./component.ts";
+import { array, ComponentKind, defineComponent, type Entity, f32 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { loadScene, SceneId, saveScene, worldHash } from "./scene.ts";
@@ -15,7 +15,7 @@ import { SceneInstance } from "./scene-instance.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 import type { WorldData } from "./world.ts";
 
-const Health = component("game.Health", 1, { hp: f32 });
+const Health = defineComponent("game.Health", { hp: f32 });
 
 const crate = JSON.stringify({
   format: "icicle.scene@1",
@@ -236,8 +236,8 @@ test("a Release undone by a load before the next Step keeps the subtree without 
 
 test("a Scene loads the Assets its Entities' fields and array items refer to, before any Scene Instance spawns it", async () => {
   const text: AssetKind<string> = { id: "game.text", decode: (b) => new TextDecoder().decode(b) };
-  const Label = component("game.Label", 1, { text: asset("game.text") });
-  const Pages = component("game.Pages", 1, { pages: array(asset("game.text"), 2) });
+  const Label = defineComponent("game.Label", { text: asset("game.text") });
+  const Pages = defineComponent("game.Pages", { pages: array(asset("game.text"), 2) });
   const scene = JSON.stringify({
     format: "icicle.scene@1",
     components: { "game.Label": 1, "game.Pages": 1, "game.Unknown": 1 },

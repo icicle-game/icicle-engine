@@ -2,18 +2,16 @@
 import {
   type AnimationClipData,
   AnimationPlugin,
-  AssetKindKind,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
+  defineImporter,
   definePlugin,
   encodeAnimationClip,
-  type Importer,
-  ImporterKind,
   type InspectionMethods,
   InspectionPlugin,
   memoryAssetSource,
   type Optional,
+  replace,
   SceneAssetKind,
   schema,
   serveInspection,
@@ -48,7 +46,7 @@ const walk = (distance: number): AnimationClipData => ({
 });
 
 /** Imports a `.rig` file to its Scene and Animation Clips Walk, Run and one that fails to load, like a glTF. */
-const rigImporter: Importer = {
+const rigImporter = defineImporter({
   id: "game.rig",
   version: 1,
   extensions: [".rig"],
@@ -62,7 +60,7 @@ const rigImporter: Importer = {
     "animation/Run": encodeAnimationClip(walk(4)),
     "animation/Broken": new Uint8Array([1, 2, 3]),
   }),
-};
+});
 
 const WALK = "icicle.animationClip:hero.rig#animation/Walk";
 const RUN = "icicle.animationClip:hero.rig#animation/Run";
@@ -78,7 +76,7 @@ async function heroApp(plugins = [AnimationPlugin]) {
   });
   const game = definePlugin({
     name: "game",
-    build: (app) => void app.add(AssetSourceKind, source).add(ImporterKind, rigImporter),
+    register: [source, rigImporter],
   });
   const app = createApp({ plugins: [...plugins, InspectionPlugin, game], mode: "edit" });
   await app.start();
@@ -186,15 +184,15 @@ test("a Clip already ready waits for the selected Scene to load before posing it
   const release = Promise.withResolvers<void>();
   const SlowScene = definePlugin({
     name: "game.slowScene",
-    build(app) {
-      app.replace(AssetKindKind, SceneAssetKind.id, {
+    register: [
+      replace(SceneAssetKind, {
         ...SceneAssetKind,
         async decode(bytes, ctx) {
           if (ctx.path === "slow.rig#scene") await release.promise;
           return SceneAssetKind.decode(bytes, ctx);
         },
-      });
-    },
+      }),
+    ],
   });
   const { client, preview: makePreview } = await heroApp([AnimationPlugin, SlowScene]);
   const scene = "icicle.scene:slow.rig#scene";
@@ -497,15 +495,15 @@ test("an external preview lasts while the selected instance's next Scene is load
   const decoder = Promise.withResolvers<void>();
   const SlowScene = definePlugin({
     name: "game.slowScene",
-    build(app) {
-      app.replace(AssetKindKind, SceneAssetKind.id, {
+    register: [
+      replace(SceneAssetKind, {
         ...SceneAssetKind,
         async decode(bytes, ctx) {
           if (ctx.path === "slow.rig#scene") await decoder.promise;
           return SceneAssetKind.decode(bytes, ctx);
         },
-      });
-    },
+      }),
+    ],
   });
   const { client, preview: makePreview } = await heroApp([AnimationPlugin, SlowScene]);
   const preview = makePreview();

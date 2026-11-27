@@ -53,14 +53,14 @@ test("physics methods query and describe the Jolt Physics World", async () => {
     }),
   ).toEqual({ entities: [ground, box] });
 
-  const body = (await client.call("physics.body", { entity: box })) as Record<string, unknown>;
+  const body = await client.call("physics.body", { entity: box });
   expect(body).toMatchObject({
     entity: box,
     handle: app.world.get(box, PhysicsHandle)?.handle,
     sleeping: false,
     mass: expect.closeTo(2, 4),
   });
-  expect((body.translation as number[])[1]).toBeLessThan(3);
+  expect(body.translation[1]).toBeLessThan(3);
   expect(await client.call("physics.stats")).toEqual({
     bodies: 2,
     activeBodies: 1,

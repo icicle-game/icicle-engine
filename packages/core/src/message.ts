@@ -5,27 +5,33 @@ import {
   entity,
   type Field,
   type Fields,
+  type FieldsFor,
   type Layout,
   layoutOf,
   type Words,
 } from "./component.ts";
-import { defineKind, type Kind } from "./registry.ts";
+import { type DefinedEntry, defineKind, type Kind } from "./registry.ts";
 
 /** A type of data that Systems pass on through a buffer; its values have a Component Schema. */
-export interface Message<F extends Fields = Fields> {
+export interface Message<F extends Fields = Fields> extends DefinedEntry<Message, "add"> {
   readonly id: string;
   readonly fields: F;
   readonly layout: Layout;
 }
 
+/** Shorthand for a Message whose fields match plain data interface `T`. */
+export type MessageOf<T extends object> = Message<FieldsFor<T>>;
+
 export type MessageValue<M extends Message> = ComponentValue<M>;
 
-export function message<const F extends Fields>(id: string, fields: F): Message<F> {
-  return { id, fields, layout: layoutOf(fields) };
-}
-
 /** Messages are data contracts: they can only be added. */
-export const MessageKind: Kind<Message> = defineKind<Message>("icicle.message", { verbs: ["add"] });
+export const MessageKind: Kind<Message, "add"> = defineKind<Message, "add">("icicle.message", {
+  verbs: ["add"],
+});
+
+export function defineMessage<const F extends Fields>(id: string, fields: F): Message<F> {
+  return MessageKind.define({ id, fields, layout: layoutOf(fields) } as unknown as Message<F>);
+}
 
 /** A Lifecycle Message: the Entity that gained or lost a tracked Component. */
 export type LifecycleMessage = Message<{ readonly entity: Field<Entity> }>;
@@ -37,7 +43,10 @@ const lifecycleOf = (c: AnyComponent): readonly [LifecycleMessage, LifecycleMess
   }
   let pair = lifecycle.get(c);
   if (!pair) {
-    pair = [message(`added(${c.id})`, { entity }), message(`removed(${c.id})`, { entity })];
+    pair = [
+      defineMessage(`added(${c.id})`, { entity }),
+      defineMessage(`removed(${c.id})`, { entity }),
+    ];
     lifecycle.set(c, pair);
   }
   return pair;

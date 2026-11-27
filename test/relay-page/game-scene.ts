@@ -1,5 +1,4 @@
 import {
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
   definePlugin,
@@ -35,16 +34,15 @@ const square: BakedMesh = {
 const game: Plugin = definePlugin({
   name: "acme",
   requires: [RenderPlugins],
-  build(app) {
-    const files = {
+  register: () => [
+    memoryAssetSource("acme.files", {
       "square.mesh": encodeBakedMesh(square),
       "red.imaterial": JSON.stringify({
         shadingModel: "icicle.pbr@1",
         params: { baseColorFactor: [0.8, 0.1, 0.1, 1] },
       }),
-    };
-    app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
-  },
+    }),
+  ],
   start({ world }) {
     const mesh = (world.resource(AssetsResource) as AssetStore).load("icicle.mesh:square.mesh");
     world.spawn(...camera3d(), [Transform, { translation: [0, 0, 3] }]);

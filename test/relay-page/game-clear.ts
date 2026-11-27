@@ -1,7 +1,6 @@
 import {
+  defineMethod,
   definePlugin,
-  InspectionMethodKind,
-  inspectionMethod,
   type Optional,
   type Plugin,
   type PresentationTarget,
@@ -14,43 +13,40 @@ let target: Optional<PresentationTarget>;
 /** A Game that clears its Host's presentation target to a color and reads the first pixel back. */
 const game: Plugin = definePlugin({
   name: "fixture",
-  build(app) {
-    app.add(
-      InspectionMethodKind,
-      inspectionMethod({
-        id: "fixture.clear",
-        summary: "Clears the presented frame to `color` and returns its first pixel as RGBA bytes.",
-        effect: "write",
-        params: schema.object({ color: schema.array(schema.number()) }),
-        result: schema.array(schema.integer()),
-        async handle({ color: [r = 0, g = 0, b = 0, a = 1] }) {
-          if (!(device && target)) throw new Error("The Host has no GPU or presentation target.");
-          const texture = target.getCurrentTexture();
-          const readback = device.createBuffer({
-            size: 256,
-            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-          });
-          const encoder = device.createCommandEncoder();
-          encoder
-            .beginRenderPass({
-              colorAttachments: [
-                {
-                  view: texture.createView(),
-                  loadOp: "clear",
-                  storeOp: "store",
-                  clearValue: { r, g, b, a },
-                },
-              ],
-            })
-            .end();
-          encoder.copyTextureToBuffer({ texture }, { buffer: readback }, [1, 1]);
-          device.queue.submit([encoder.finish()]);
-          await readback.mapAsync(GPUMapMode.READ);
-          return [...new Uint8Array(readback.getMappedRange(0, 4))];
-        },
-      }),
-    );
-  },
+  register: [
+    defineMethod({
+      id: "fixture.clear",
+      summary: "Clears the presented frame to `color` and returns its first pixel as RGBA bytes.",
+      effect: "write",
+      params: schema.object({ color: schema.array(schema.number()) }),
+      result: schema.array(schema.integer()),
+      async handle({ color: [r = 0, g = 0, b = 0, a = 1] }) {
+        if (!(device && target)) throw new Error("The Host has no GPU or presentation target.");
+        const texture = target.getCurrentTexture();
+        const readback = device.createBuffer({
+          size: 256,
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+        const encoder = device.createCommandEncoder();
+        encoder
+          .beginRenderPass({
+            colorAttachments: [
+              {
+                view: texture.createView(),
+                loadOp: "clear",
+                storeOp: "store",
+                clearValue: { r, g, b, a },
+              },
+            ],
+          })
+          .end();
+        encoder.copyTextureToBuffer({ texture }, { buffer: readback }, [1, 1]);
+        device.queue.submit([encoder.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+        return [...new Uint8Array(readback.getMappedRange(0, 4))];
+      },
+    }),
+  ],
   async start({ host }) {
     const adapter = await host.gpu?.requestAdapter();
     const presented = host.presentationTargets?.get("main");

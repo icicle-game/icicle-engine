@@ -1,10 +1,9 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
   type Changes,
-  ComponentKind,
-  component,
   createApp,
   createInspectionClient,
+  defineComponent,
   definePlugin,
   enumOf,
   InspectionPlugin,
@@ -141,12 +140,7 @@ test("the tree follows another client's spawns, reparents and despawns through t
 /** Stands in for the render Plugin that owns Visibility. */
 const Visibility = definePlugin({
   name: "icicle.visibility",
-  build(app) {
-    app.add(
-      ComponentKind,
-      component("icicle.Visibility", 1, { mode: enumOf("inherited", "hidden") }),
-    );
-  },
+  register: [defineComponent("icicle.Visibility", { mode: enumOf("inherited", "hidden") })],
 });
 
 test("an Entity whose Visibility, or an ancestor's, is hidden is hidden at run time, as the Change Feed follows", async () => {

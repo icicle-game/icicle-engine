@@ -1,30 +1,30 @@
 import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
-import { ComponentKind, component, type Entity, f32 } from "./component.ts";
+import { ComponentKind, defineComponent, type Entity, f32 } from "./component.ts";
 import type { ExecutorContext, ExecutorFactory, ScheduleRun, SystemRun } from "./executor.ts";
-import { MessageKind, message } from "./message.ts";
+import { defineMessage, MessageKind } from "./message.ts";
 import { definePlugin, type Host, importPlugin } from "./plugin.ts";
-import { query, read, write } from "./query.ts";
+import { parallelQuery, query, read, write } from "./query.ts";
 import type { AppBuildError } from "./registry.ts";
-import { ResourceKind, resource } from "./resource.ts";
+import { defineResource, ResourceKind } from "./resource.ts";
 import { worldHash } from "./scene.ts";
 import { FixedUpdate, PostUpdate, Startup, Update } from "./schedule.ts";
 import {
   commands,
+  defineSystem,
   type Params,
   readMessages,
   res,
   resMut,
   type System,
-  system,
   world,
   writeMessages,
 } from "./system.ts";
 import { Time } from "./time.ts";
 import { TransformPlugin } from "./transform.ts";
 
-const Position = component("game.Position", 1, { x: f32 });
+const Position = defineComponent("game.Position", { x: f32 });
 
 function appWith(systems: readonly System[]) {
   const game = definePlugin({
@@ -38,10 +38,10 @@ function appWith(systems: readonly System[]) {
 
 test("a sliced System runs once per Chunk of its sliced Query, each run seeing only that Chunk", async () => {
   const runs: number[] = [];
-  const move = system(
-    "game.move",
-    { q: query([write(Position)]) },
-    ({ q }) => {
+  const move = defineSystem({
+    id: "game.move",
+    params: { q: parallelQuery([write(Position)]) },
+    run: ({ q }) => {
       let rows = 0;
       q.forEach((p) => {
         p.x += 1;
@@ -49,8 +49,7 @@ test("a sliced System runs once per Chunk of its sliced Query, each run seeing o
       });
       runs.push(rows);
     },
-    { parallel: "q" },
-  );
+  });
   const app = appWith([move]);
   await app.start();
   for (let i = 0; i < 600; i++) app.world.spawn([Position, { x: i }]);
@@ -60,18 +59,17 @@ test("a sliced System runs once per Chunk of its sliced Query, each run seeing o
 });
 
 test("each slice records into its own Commands, replayed in slice order", async () => {
-  const spawner = system(
-    "game.spawner",
-    { q: query([write(Position)]), cmd: commands() },
-    ({ q, cmd }) => {
+  const spawner = defineSystem({
+    id: "game.spawner",
+    params: { q: parallelQuery([write(Position)]), cmd: commands() },
+    run: ({ q, cmd }) => {
       for (const chunk of q.chunks()) {
         const first = chunk.entities[0] as number;
         const temp = cmd.spawn([Position, { x: -1 - first }]);
         cmd.insert(temp, Position, { x: 1000 + first + temp });
       }
     },
-    { parallel: "q" },
-  );
+  });
   const app = appWith([spawner]);
   await app.start();
   for (let i = 0; i < 300; i++) app.world.spawn([Position, { x: i }]);
@@ -247,9 +245,11 @@ test("a third-party Executor that first takes the Task Pool after the App is bui
 });
 
 test("a sliced System that names no Query, writes a Resource or takes the World fails the build", () => {
-  const Score = resource("game.Score", 1, { value: f32 });
-  const sliced = (id: string, params: Params, parallel: string) =>
-    system(id, params, () => {}, { parallel });
+  const Score = defineResource("game.Score", { value: f32 });
+  const sliced = (id: string, params: Params, parallel: string): System => ({
+    ...defineSystem({ id, params, run: () => {} }),
+    parallel,
+  });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -288,17 +288,16 @@ test("a sliced System that names no Query, writes a Resource or takes the World 
 });
 
 test("a third-party Executor given in the App options reaches the Single-Thread Executor's World Hash and shows in the Registry Report", async () => {
-  const move = system(
-    "game.move",
-    { q: query([write(Position)]), cmd: commands() },
-    ({ q, cmd }) => {
+  const move = defineSystem({
+    id: "game.move",
+    params: { q: parallelQuery([write(Position)]), cmd: commands() },
+    run: ({ q, cmd }) => {
       q.forEach((p) => {
         p.x += 1;
       });
       for (const chunk of q.chunks()) cmd.spawn([Position, { x: -(chunk.entities[0] as number) }]);
     },
-    { parallel: "q" },
-  );
+  });
   const game = definePlugin({
     name: "game",
     build: (app) => void app.add(ComponentKind, Position).addSystems(Update, [move]),
@@ -331,30 +330,34 @@ test("a third-party Executor given in the App options reaches the Single-Thread 
   expect(ran.filter((s) => s === Update)).toHaveLength(3);
 });
 
-const Velocity = component("game.Velocity", 1, { v: f32 });
-const Spin = component("game.Spin", 1, { a: f32 });
-const Crossed = message("game.Crossed", { at: f32 });
-const Tally = resource("game.Tally", 1, { crossed: f32, changed: f32, culled: f32 });
+const Velocity = defineComponent("game.Velocity", { v: f32 });
+const Spin = defineComponent("game.Spin", { a: f32 });
+const Crossed = defineMessage("game.Crossed", { at: f32 });
+const Tally = defineResource("game.Tally", { crossed: f32, changed: f32, culled: f32 });
 
 /** Startup, Commands with temporary Entities, Messages, a `changed` filter, an Exclusive System and two sliced Systems. */
 const scenario = definePlugin({
   name: "game",
   build(app) {
-    const seed = system("game.seed", { cmd: commands() }, ({ cmd }) => {
-      for (let i = 0; i < 700; i++) {
-        const e = cmd.spawn([Position, { x: i % 90 }]);
-        cmd.insert(e, Velocity, { v: (i % 7) - 3 });
-        if (i % 2) cmd.insert(e, Spin, { a: i });
-      }
+    const seed = defineSystem({
+      id: "game.seed",
+      params: { cmd: commands() },
+      run: ({ cmd }) => {
+        for (let i = 0; i < 700; i++) {
+          const e = cmd.spawn([Position, { x: i % 90 }]);
+          cmd.insert(e, Velocity, { v: (i % 7) - 3 });
+          if (i % 2) cmd.insert(e, Spin, { a: i });
+        }
+      },
     });
-    const integrate = system(
-      "game.integrate",
-      {
-        q: query([write(Position), read(Velocity)]),
+    const integrate = defineSystem({
+      id: "game.integrate",
+      params: {
+        q: parallelQuery([write(Position), read(Velocity)]),
         crossed: writeMessages(Crossed),
         cmd: commands(),
       },
-      ({ q, crossed, cmd }) => {
+      run: ({ q, crossed, cmd }) => {
         q.forEach((p, v) => {
           const x = p.x + v.v;
           if (x > 100 !== p.x > 100) {
@@ -365,61 +368,63 @@ const scenario = definePlugin({
           p.x = x;
         });
       },
-      { parallel: "q" },
-    );
-    const spin = system(
-      "game.spin",
-      { q: query([write(Spin)], { changed: [Velocity] }) },
-      ({ q }) => {
+    });
+    const spin = defineSystem({
+      id: "game.spin",
+      params: { q: parallelQuery([write(Spin)], { changed: [Velocity] }) },
+      run: ({ q }) => {
         q.forEach((s) => {
           s.a = (s.a * 1.5) % 1000;
         });
       },
-      { parallel: "q" },
-    );
-    const steer = system(
-      "game.steer",
-      { q: query([write(Velocity), read(Position)], { without: [Spin] }) },
-      ({ q }) => {
+    });
+    const steer = defineSystem({
+      id: "game.steer",
+      params: { q: query([write(Velocity), read(Position)], { without: [Spin] }) },
+      run: ({ q }) => {
         q.forEach((v, p) => {
           if (Math.abs(p.x) > 120) v.v = -v.v;
         });
       },
-    );
-    const tally = system(
-      "game.tally",
-      { crossed: readMessages(Crossed), t: resMut(Tally) },
-      ({ crossed, t }) => {
+    });
+    const tally = defineSystem({
+      id: "game.tally",
+      params: { crossed: readMessages(Crossed), t: resMut(Tally) },
+      run: ({ crossed, t }) => {
         for (const { at } of crossed) t.crossed += at > 0 ? 1 : 2;
       },
-    );
-    const cull = system("game.cull", { w: world(), t: resMut(Tally) }, ({ w, t }) => {
-      const doomed: Entity[] = [];
-      w.query(query([read(Position)], { without: [Velocity] })).forEach((p, e) => {
-        if (p.x < -100) doomed.push(e);
-      });
-      for (const e of doomed) w.despawn(e);
-      t.culled += doomed.length;
     });
-    const boost = system(
-      "game.boost",
-      { q: query([write(Velocity)], { with: [Spin] }), time: res(Time) },
-      ({ q, time }) => {
+    const cull = defineSystem({
+      id: "game.cull",
+      params: { w: world(), t: resMut(Tally) },
+      run: ({ w, t }) => {
+        const doomed: Entity[] = [];
+        w.query(query([read(Position)], { without: [Velocity] })).forEach((p, e) => {
+          if (p.x < -100) doomed.push(e);
+        });
+        for (const e of doomed) w.despawn(e);
+        t.culled += doomed.length;
+      },
+    });
+    const boost = defineSystem({
+      id: "game.boost",
+      params: { q: query([write(Velocity)], { with: [Spin] }), time: res(Time) },
+      run: ({ q, time }) => {
         if (time.frame % 3 === 0)
           q.forEach((v) => {
             v.v *= 1.25;
           });
       },
-    );
-    const watch = system(
-      "game.watch",
-      { q: query([read(Position)], { changed: [Velocity] }), t: resMut(Tally) },
-      ({ q, t }) => {
+    });
+    const watch = defineSystem({
+      id: "game.watch",
+      params: { q: query([read(Position)], { changed: [Velocity] }), t: resMut(Tally) },
+      run: ({ q, t }) => {
         q.forEach(() => {
           t.changed += 1;
         });
       },
-    );
+    });
     app
       .add(ComponentKind, Position)
       .add(ComponentKind, Velocity)
@@ -488,12 +493,20 @@ test("a third-party Executor written from scratch, running System Runs back to f
   ]);
 });
 
-const writer = system("game.writer", { q: query([write(Position)]) }, ({ q }) => {
-  q.forEach((p) => {
-    p.x += 1;
-  });
+const writer = defineSystem({
+  id: "game.writer",
+  params: { q: query([write(Position)]) },
+  run: ({ q }) => {
+    q.forEach((p) => {
+      p.x += 1;
+    });
+  },
 });
-const reader = system("game.reader", { q: query([read(Position)]) }, () => {});
+const reader = defineSystem({
+  id: "game.reader",
+  params: { q: query([read(Position)]) },
+  run: () => {},
+});
 
 /** A started App whose Executor runs Update with `update`, and every other Schedule as the Single-Thread Executor does. */
 async function appRunningUpdate(
@@ -532,16 +545,15 @@ test("starting a System Run before an earlier one it conflicts with finished fai
 });
 
 test("running a System Run's Slices out of order on the App Thread, or finishing it before all ran, fails the Step, naming the Executor and the System", async () => {
-  const move = system(
-    "game.move",
-    { q: query([write(Position)]) },
-    ({ q }) => {
+  const move = defineSystem({
+    id: "game.move",
+    params: { q: parallelQuery([write(Position)]) },
+    run: ({ q }) => {
       q.forEach((p) => {
         p.x += 1;
       });
     },
-    { parallel: "q" },
-  );
+  });
   let misstep = (_r: SystemRun): void => {};
   const app = await appRunningUpdate(
     (ctx) => {
@@ -639,7 +651,7 @@ test("an Executor can only open the Schedule Run its App requested during the St
 });
 
 test("in Edit Mode a Schedule Run has no System Runs of Simulation Systems", async () => {
-  const gizmo = system("game.gizmo", {}, () => {}, { edit: "run" });
+  const gizmo = defineSystem({ id: "game.gizmo", edit: "run", run: () => {} });
   const game = definePlugin({
     name: "game",
     build: (app) => void app.add(ComponentKind, Position).addSystems(Update, [writer, gizmo]),

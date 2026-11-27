@@ -3,14 +3,9 @@ import { decodeInlineAsset } from "./asset.ts";
 import { changeFeed } from "./change-feed.ts";
 import { type AnyComponent, ComponentKind, type Entity, type JsonValue } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import type { InspectionMethod } from "./inspection.ts";
+import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
 import { restoreInvalidPreview } from "./pose-preview-state.ts";
-import {
-  type ComponentValues,
-  IcicleError,
-  type InspectionMethods,
-  type WorldOp,
-} from "./protocol-client.ts";
+import { type ComponentValues, IcicleError, type WorldOp } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
 import {
   assetsOf,
@@ -33,9 +28,6 @@ import { parseDocument, TomlValueError, tomlText } from "./toml.ts";
 import type { WorldData } from "./world.ts";
 import { applyOps, entityRef, resolveEntity, worldOp } from "./world-methods.ts";
 
-type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
-type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
-
 const snippetFormat = "icicle.components@1";
 
 const invalid = (
@@ -54,10 +46,7 @@ const fromSceneError = (e: SceneError): IcicleError =>
     ...(e.hint !== undefined && { hint: e.hint }),
   });
 
-const copyComponents: InspectionMethod<
-  Params<"scene.copy_components">,
-  Result<"scene.copy_components">
-> = {
+const copyComponents = defineMethod({
   id: "scene.copy_components",
   summary:
     "Writes an Entity's Components as a Component Snippet, Scene-encoded text that scene.paste_components reads; by default every Component a Scene saves but icicle.SceneId and icicle.ChildOf.",
@@ -135,7 +124,7 @@ const copyComponents: InspectionMethod<
       });
     }
   },
-};
+});
 
 /**
  * The snippet's values to insert, as `world.apply` takes them, by Component id in id order;
@@ -202,10 +191,7 @@ function snippetValues(
   });
 }
 
-const pasteComponents: InspectionMethod<
-  Params<"scene.paste_components">,
-  Result<"scene.paste_components">
-> = {
+const pasteComponents = defineMethod({
   id: "scene.paste_components",
   summary:
     "Inserts a Component Snippet's Components, or the named ones, into every given Entity in one all-or-nothing write; each replaces the whole value, so fields the snippet leaves out go back to their default.",
@@ -253,10 +239,10 @@ const pasteComponents: InspectionMethod<
     restoreInvalidPreview(w);
     return { inverse, cursor: changeFeed(w).cursor(), unresolved };
   },
-};
+});
 
 /** `scene.copy_components` and `scene.paste_components`. */
-export const componentSnippetMethods: readonly InspectionMethod<never, unknown>[] = [
+export const componentSnippetMethods: readonly DefinedMethod[] = [
   copyComponents,
   pasteComponents,
 ] as never;

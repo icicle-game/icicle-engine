@@ -4,6 +4,7 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  defineSystem,
   type Entity,
   Extract,
   InspectionPlugin,
@@ -12,7 +13,6 @@ import {
   SceneId,
   saveScene,
   serveInspection,
-  system,
   Transform,
   worldHash,
 } from "@icicle-engine/core";
@@ -80,17 +80,18 @@ test("moving under a hidden parent hides, and removing Visibility or setting it 
 
 test("a Step that changes no Inherited Visibility leaves its Chunks unchanged", async () => {
   let changed = 0;
-  const probe = system(
-    "acme.probe",
-    { q: query([], { changed: [InheritedVisibility] }) },
-    ({ q }) => {
+  const probe = defineSystem({
+    id: "acme.probe",
+    on: Extract,
+    params: { q: query([], { changed: [InheritedVisibility] }) },
+    run({ q }) {
       changed = [...q.chunks()].length;
     },
-  );
+  });
   const Probe = definePlugin({
     name: "acme.probe",
     requires: [VisibilityPlugin],
-    build: (app) => void app.addSystems(Extract, [probe]),
+    register: [probe],
   });
   const app = createApp({ plugins: [Probe] });
   await app.start();

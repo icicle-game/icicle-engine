@@ -1,4 +1,4 @@
-import { type AssetSource, NotFoundError } from "@icicle-engine/core";
+import { type DefinedAssetSource, defineAssetSource, NotFoundError } from "@icicle-engine/core";
 
 /**
  * The bytes of the file at `url`, named `path` in errors; a missing file fails the read with a
@@ -20,6 +20,10 @@ export async function fetchFile(url: URL, path: string, init?: RequestInit): Pro
 }
 
 /** A read-only Asset Source mounted at the root that fetches each path relative to `base`, which ends with `/`. */
-export function fetchAssetSource(id: string, base: string | URL): AssetSource {
-  return { id, prefix: "", read: (path) => fetchFile(new URL(path, base), path) };
+export function fetchAssetSource(id: string, base: string | URL): DefinedAssetSource {
+  return defineAssetSource({
+    id,
+    prefix: "",
+    read: (path) => fetchFile(new URL(path, base), path),
+  });
 }

@@ -1,4 +1,5 @@
 import {
+  type DefinedEntry,
   defineKind,
   type Fields,
   type Kind,
@@ -25,17 +26,17 @@ export interface OutlineReach {
 export interface ShadingModelOptions<S extends Fields> {
   /** `<namespace>.<name>`, e.g. `icicle.pbr`. */
   readonly id: string;
-  /** Raised, with a params migration, whenever the Material Schema changes its layout. */
-  readonly version: number;
+  /** Raised, with a params migration, whenever the Material Schema changes its layout; 1 by default. */
+  readonly version?: Optional<number>;
   /** Turns the params of Material JSON at a version into those of the next, keyed by the older version. */
-  readonly migrate?: Readonly<Record<number, Migration>>;
+  readonly migrate?: Optional<Readonly<Record<number, Migration>>>;
   /** The module defining `surface`, `direct`, `indirect`, `resolve` and any optional shading functions. */
   readonly shader: { readonly library: ShaderLibrary; readonly module: string };
   readonly schema: S;
   /** Boolean link conditions a Material picks values for; each combination is its own Shader Variant. */
-  readonly switches?: readonly string[];
+  readonly switches?: Optional<readonly string[]>;
   /** Optional shading functions the module defines, such as `coverage` or `deform`. */
-  readonly functions?: readonly string[];
+  readonly functions?: Optional<readonly string[]>;
   /** Whether a Material with these params takes part in a Material Pass; all do when left out. */
   participates?(pass: string, params: MaterialParams<S>): boolean;
   /**
@@ -46,6 +47,7 @@ export interface ShadingModelOptions<S extends Fields> {
 }
 
 export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOptions<S> {
+  readonly version: number;
   readonly migrate: Readonly<Record<number, Migration>>;
   readonly switches: readonly string[];
   readonly functions: readonly string[];
@@ -55,37 +57,11 @@ export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOpt
   readonly params: ShaderLibrary;
 }
 
-const maxSwitchCombinations = 8;
+/** A self-registering Shading Model carrying its Kind tag. */
+export type DefinedShadingModel<S extends Fields = Fields> = ShadingModel<S> &
+  DefinedEntry<ShadingModel, "add" | "replace">;
 
-/** Throws when the Material Schema holds a type a Material cannot store, or switches exceed the limit. */
-export function defineShadingModel<const S extends Fields>(
-  options: ShadingModelOptions<S>,
-): ShadingModel<S> {
-  const { id, schema, switches = [], functions = [], migrate = {} } = options;
-  const byWgslName = new Map<string, string>();
-  for (const [name, field] of Object.entries(schema)) {
-    if (!wgslTypeOf(field)) {
-      throw new Error(
-        `Param "${name}" of ${id} must be a scalar, vector, enum or texture field to fit a Material Schema.`,
-      );
-    }
-    const other = byWgslName.get(snakeCase(name));
-    if (other) {
-      throw new Error(
-        `Params "${other}" and "${name}" of ${id} both become "${snakeCase(name)}" in WGSL.`,
-      );
-    }
-    byWgslName.set(snakeCase(name), name);
-  }
-  if (2 ** switches.length > maxSwitchCombinations) {
-    throw new Error(
-      `${id} declares ${switches.length} switches, which make ${2 ** switches.length} combinations; at most ${maxSwitchCombinations} are allowed.`,
-    );
-  }
-  const layout = layoutOf(schema);
-  const params = paramsLibrary(id, schema, layout);
-  return { ...options, switches, functions, migrate, layout, params };
-}
+const maxSwitchCombinations = 8;
 
 /** Why `next` cannot shade the Materials written for `old`, or nothing when it can. */
 function replacementProblem(old: ShadingModel, next: ShadingModel): Optional<string> {
@@ -118,14 +94,53 @@ function replacementProblem(old: ShadingModel, next: ShadingModel): Optional<str
 }
 
 /** Materials reference Shading Models by id, so one can be replaced but never disabled. */
-export const ShadingModelKind: Kind<ShadingModel> = defineKind<ShadingModel>(
-  "icicle.shadingModel",
-  {
-    verbs: ["add", "replace"],
-    check: ({ version }) =>
-      Number.isInteger(version) && version >= 1
-        ? undefined
-        : `its version must be a positive integer, not ${version}`,
-    checkReplace: replacementProblem,
-  },
-);
+export const ShadingModelKind: Kind<ShadingModel, "add" | "replace"> = defineKind<
+  ShadingModel,
+  "add" | "replace"
+>("icicle.shadingModel", {
+  verbs: ["add", "replace"],
+  check: ({ version }) =>
+    Number.isInteger(version) && version >= 1
+      ? undefined
+      : `its version must be a positive integer, not ${version}`,
+  checkReplace: replacementProblem,
+});
+
+/** Throws when the Material Schema holds a type a Material cannot store, or switches exceed the limit. */
+export function defineShadingModel<const S extends Fields>(
+  options: ShadingModelOptions<S>,
+): DefinedShadingModel<S> {
+  const { id, version = 1, schema, switches = [], functions = [], migrate = {} } = options;
+  const byWgslName = new Map<string, string>();
+  for (const [name, field] of Object.entries(schema)) {
+    if (!wgslTypeOf(field)) {
+      throw new Error(
+        `Param "${name}" of ${id} must be a scalar, vector, enum or texture field to fit a Material Schema.`,
+      );
+    }
+    const other = byWgslName.get(snakeCase(name));
+    if (other) {
+      throw new Error(
+        `Params "${other}" and "${name}" of ${id} both become "${snakeCase(name)}" in WGSL.`,
+      );
+    }
+    byWgslName.set(snakeCase(name), name);
+  }
+  if (2 ** switches.length > maxSwitchCombinations) {
+    throw new Error(
+      `${id} declares ${switches.length} switches, which make ${2 ** switches.length} combinations; at most ${maxSwitchCombinations} are allowed.`,
+    );
+  }
+  const layout = layoutOf(schema);
+  const params = paramsLibrary(id, schema, layout);
+  const model: ShadingModel<S> = {
+    ...options,
+    version,
+    switches,
+    functions,
+    migrate,
+    layout,
+    params,
+  };
+  return ShadingModelKind.define(model as ShadingModel) as DefinedShadingModel<S>;
+}

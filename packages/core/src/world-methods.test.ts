@@ -4,9 +4,8 @@ import { createApp } from "./app.ts";
 import { AssetKindKind, AssetSourceKind, asset, memoryAssetSource } from "./asset.ts";
 import {
   array,
-  bounds,
   ComponentKind,
-  component,
+  defineComponent,
   entity,
   enumOf,
   f32,
@@ -15,7 +14,7 @@ import {
   vec3f,
 } from "./component.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
-import { MessageKind, message } from "./message.ts";
+import { defineMessage, MessageKind } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import {
   createInspectionClient,
@@ -26,20 +25,20 @@ import {
   type WorldOp,
 } from "./protocol-client.ts";
 import { Update } from "./schedule.ts";
-import { readMessages, system } from "./system.ts";
+import { defineSystem, readMessages } from "./system.ts";
 import { TransformPlugin } from "./transform.ts";
 
-const Health = component("game.Health", 1, { hp: f32, max: u32 });
-const Mood = component("game.Mood", 1, { mood: enumOf("calm", "angry") });
-const Target = component("game.Target", 1, { of: entity });
-const Body = component("game.Body", 1, { at: vec3f }, { requires: [Health] });
-const Label = component("game.Label", 1, { text: fixedString(8) });
-const Seen = component("game.Seen", 1, { n: u32 }, { derived: true });
-const Bouncy = component("game.Bouncy", 1, {
-  restitution: bounds(f32, { min: 0, max: 1 }),
-  friction: bounds(f32, { min: 0 }),
-  drag: bounds(f32, { max: 2 }),
-  weights: bounds(array(f32, 2), { min: 0, max: 1 }),
+const Health = defineComponent("game.Health", { hp: f32, max: u32 });
+const Mood = defineComponent("game.Mood", { mood: enumOf("calm", "angry") });
+const Target = defineComponent("game.Target", { of: entity });
+const Body = defineComponent("game.Body", { at: vec3f }, { requires: [Health] });
+const Label = defineComponent("game.Label", { text: fixedString(8) });
+const Seen = defineComponent("game.Seen", { n: u32 }, { derived: true });
+const Bouncy = defineComponent("game.Bouncy", {
+  restitution: f32.bounds({ min: 0, max: 1 }),
+  friction: f32.bounds({ min: 0 }),
+  drag: f32.bounds({ max: 2 }),
+  weights: array(f32, 2).bounds({ min: 0, max: 1 }),
 });
 
 function connect() {
@@ -800,15 +799,19 @@ test("world.query with names gives each match's every Component name, sorted, be
 });
 
 test("messages written between Steps reach Systems in the next Step", async () => {
-  const Hit = message("game.Hit", { damage: u32 });
+  const Hit = defineMessage("game.Hit", { damage: u32 });
   const seen: number[] = [];
   const game = definePlugin({
     name: "game",
     build(app) {
       app.add(MessageKind, Hit);
       app.addSystems(Update, [
-        system("game.read", { hits: readMessages(Hit) }, ({ hits }) => {
-          for (const hit of hits) seen.push(hit.damage);
+        defineSystem({
+          id: "game.read",
+          params: { hits: readMessages(Hit) },
+          run: ({ hits }) => {
+            for (const hit of hits) seen.push(hit.damage);
+          },
         }),
       ]);
     },
@@ -829,7 +832,7 @@ test("messages written between Steps reach Systems in the next Step", async () =
 });
 
 test("asset fields travel as reference strings, which load the Asset", async () => {
-  const Label = component("game.Label", 1, { text: asset("game.text") });
+  const Label = defineComponent("game.Label", { text: asset("game.text") });
   const game = definePlugin({
     name: "game",
     build(app) {

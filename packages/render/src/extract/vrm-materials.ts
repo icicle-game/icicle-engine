@@ -5,6 +5,7 @@ import {
   AssetsResource,
   commands,
   definePlugin,
+  defineSystem,
   type Entity,
   ExpressionPreview,
   Expressions,
@@ -19,8 +20,6 @@ import {
   query,
   read,
   resMut,
-  type System,
-  system,
   type Vrm,
   type VrmExpression,
   VrmModel,
@@ -165,26 +164,32 @@ function blendRoot(
   for (const e of from) visit(e);
 }
 
-const vrmMaterials: System = system(
-  "icicle.vrm.materials",
-  { roots: query([read(VrmModel), read(Expressions)]), ...blending() },
-  (params) => {
+const vrmMaterials = defineSystem({
+  id: "icicle.vrm.materials",
+  on: PostUpdate,
+  // After Look At, which writes the look Expressions.
+  after: [POSE],
+  edit: "skip",
+  params: { roots: query([read(VrmModel), read(Expressions)]), ...blending() },
+  run(params) {
     const { roots, assets } = params;
     const clones = clonesIn(assets, (root) => roots.get(root) !== undefined);
     roots.forEach((model, expressions, root) => {
       blendRoot(params, clones, root, model.vrm, expressions.weights, [root]);
     });
   },
-  { edit: "skip" },
-);
+});
 
 /** Each App's VRM roots the Edit Mode preview blended last Step. */
 const previewedOf = new WeakMap<AssetStore, Set<Entity>>();
 
-const vrmMaterialsPreview: System = system(
-  "icicle.vrm.materials.preview",
-  { roots: query([read(VrmModel), opt(ExpressionPreview)]), ...blending() },
-  (params) => {
+const vrmMaterialsPreview = defineSystem({
+  id: "icicle.vrm.materials.preview",
+  on: PostUpdate,
+  after: [POSE],
+  edit: "run",
+  params: { roots: query([read(VrmModel), opt(ExpressionPreview)]), ...blending() },
+  run(params) {
     const { roots, assets, hierarchy } = params;
     const clones = clonesIn(assets, (root) => roots.get(root) !== undefined);
     const previewed = previewedOf.get(assets) ?? new Set<Entity>();
@@ -198,8 +203,7 @@ const vrmMaterialsPreview: System = system(
       else previewed.delete(root);
     });
   },
-  { edit: "run" },
-);
+});
 
 /**
  * VRM Material color and texture transform binds, the latter moving `uvScale` and `uvOffset`:
@@ -212,8 +216,5 @@ const vrmMaterialsPreview: System = system(
 export const VrmMaterialsPlugin: Plugin = definePlugin({
   name: "icicle.vrm.materials",
   requires: [MeshRendererPlugin],
-  build(app) {
-    // After Look At, which writes the look Expressions.
-    app.addSystems(PostUpdate, [vrmMaterials, vrmMaterialsPreview], { after: [POSE] });
-  },
+  register: [vrmMaterials, vrmMaterialsPreview],
 });

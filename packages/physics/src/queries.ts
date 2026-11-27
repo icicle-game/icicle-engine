@@ -1,8 +1,8 @@
 import {
+  defineObjectResource,
   type Entity,
   type Nullable,
   type ObjectResource,
-  objectResource,
 } from "@icicle-engine/core";
 
 type XY = readonly [number, number];
@@ -84,8 +84,7 @@ export interface PhysicsQueries {
 }
 
 /** The Backend inserts its PhysicsQueries here at start; Systems that use it are Pinned. */
-export const PhysicsQueries: ObjectResource<PhysicsQueries> = objectResource<PhysicsQueries>(
+export const PhysicsQueries: ObjectResource<PhysicsQueries> = defineObjectResource<PhysicsQueries>(
   "icicle.PhysicsQueries",
-  1,
   { state: false },
 );

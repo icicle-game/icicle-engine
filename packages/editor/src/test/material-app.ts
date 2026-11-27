@@ -2,20 +2,17 @@
 // Asset Kind, stepped in real time and served to the Editor's client.
 import {
   type App,
-  type AssetKind,
-  AssetKindKind,
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
   createApp,
   createInspectionClient,
+  defineAssetKind,
+  defineMethod,
   definePlugin,
   drive,
   IcicleError,
   type InspectionClient,
-  InspectionMethodKind,
   InspectionPlugin,
-  inspectionMethod,
   type JsonObject,
   memoryAssetSource,
   type Optional,
@@ -28,7 +25,7 @@ import {
 import type { Session } from "../app-sessions.ts";
 
 /** Decodes JSON or TOML; a `params.bad` param is an issue, as a Material's bad param is. */
-const material: AssetKind<JsonObject> = {
+const material = defineAssetKind<JsonObject>({
   id: "icicle.material",
   extensions: [".imaterial"],
   decode(bytes) {
@@ -41,10 +38,10 @@ const material: AssetKind<JsonObject> = {
     return json;
   },
   author: (json) => new TextEncoder().encode(tomlText(json as JsonObject)),
-};
+});
 
 /** Stands in for RenderPlugin's `render.thumbnail`: a ready Material's Thumbnail is its JSON. */
-const thumbnail = inspectionMethod({
+const thumbnail = defineMethod({
   id: "render.thumbnail",
   summary: "Draws a ready Asset as a Thumbnail.",
   effect: "read",
@@ -99,7 +96,7 @@ const model = (id: string, params: JsonObject, switches: string[]): JsonObject =
 });
 
 /** Stands in for RenderPlugin's `render.shading_models`: pbr, toon and the depth-only model. */
-const shadingModels = inspectionMethod({
+const shadingModels = defineMethod({
   id: "render.shading_models",
   summary: "Lists the Shading Models.",
   effect: "read",
@@ -171,12 +168,7 @@ export async function materialApp(
 ): Promise<MaterialApp> {
   const game = definePlugin({
     name: "icicle.test_material",
-    build: (app) =>
-      void app
-        .add(AssetKindKind, material)
-        .add(AssetSourceKind, memoryAssetSource("icicle.test_files", files))
-        .add(InspectionMethodKind, thumbnail)
-        .add(InspectionMethodKind, shadingModels),
+    register: [material, memoryAssetSource("icicle.test_files", files), thumbnail, shadingModels],
   });
   const app = createApp({ plugins: [InspectionPlugin, game] });
   await app.start();

@@ -1,5 +1,5 @@
 import type { JsonValue } from "./component.ts";
-import type { InspectionMethod } from "./inspection.ts";
+import { defineMethod, type MethodOf } from "./inspection-method.ts";
 import type { InspectionMethods, LogLevel, LogRecord } from "./protocol-client.ts";
 import { schema } from "./schema.ts";
 
@@ -52,7 +52,7 @@ export function createLog(frame: () => number): Log {
 
 const level = schema.enum(...levels);
 
-export const logRead: InspectionMethod<ReadParams, ReadResult> = {
+export const logRead: MethodOf<"log.read"> = defineMethod({
   id: "log.read",
   summary:
     "Reads log records from a cursor, optionally only from one source or at a level and above.",
@@ -70,10 +70,10 @@ export const logRead: InspectionMethod<ReadParams, ReadResult> = {
         level,
         source: schema.string(),
         msg: schema.string(),
-        data: schema.optional(schema.raw<unknown>({})),
+        data: schema.optional(schema.raw<JsonValue>({})),
       }),
     ),
     cursor: schema.integer(),
   }),
   handle: (params, app) => app.log.read(params),
-};
+});

@@ -1,8 +1,8 @@
 import type { App } from "./app.ts";
-import type { InspectionMethod } from "./inspection.ts";
-import { IcicleError, type InspectionMethods } from "./protocol-client.ts";
-import { closest, defineKind, type Kind } from "./registry.ts";
-import { type ObjectResource, objectResource } from "./resource.ts";
+import { defineMethod, type MethodOf } from "./inspection-method.ts";
+import { IcicleError } from "./protocol-client.ts";
+import { closest, type DefinedEntry, defineKind, type Kind } from "./registry.ts";
+import { defineObjectResource, type ObjectResource } from "./resource.ts";
 import { schema } from "./schema.ts";
 import { Time } from "./time.ts";
 
@@ -10,9 +10,8 @@ import { Time } from "./time.ts";
 export interface StepNumber {
   value: number;
 }
-export const StepNumber: ObjectResource<StepNumber> = objectResource<StepNumber>(
+export const StepNumber: ObjectResource<StepNumber> = defineObjectResource<StepNumber>(
   "icicle.StepNumber",
-  1,
   { state: false },
 );
 
@@ -22,20 +21,22 @@ export interface PerfCounter {
   read(app: App): number;
 }
 
-export const PerfCounterKind: Kind<PerfCounter> = defineKind<PerfCounter>("icicle.perf_counter", {
+export const PerfCounterKind: Kind<PerfCounter, "add" | "replace" | "disable"> = defineKind<
+  PerfCounter,
+  "add" | "replace" | "disable"
+>("icicle.perf_counter", {
   verbs: ["add", "replace", "disable"],
 });
 
 /** How many Entities are alive. */
-export const entityCount: PerfCounter = {
-  id: "icicle.entities",
-  read: (app) =>
-    app.world.archetypes.reduce((n, a) => a.chunks.reduce((m, chunk) => m + chunk.length, n), 0),
-};
+export const entityCount: PerfCounter & DefinedEntry<PerfCounter, "add" | "replace" | "disable"> =
+  PerfCounterKind.define({
+    id: "icicle.entities",
+    read: (app) =>
+      app.world.archetypes.reduce((n, a) => a.chunks.reduce((m, chunk) => m + chunk.length, n), 0),
+  });
 
-type ReadParams = InspectionMethods["perf.read"]["params"];
-type ReadResult = InspectionMethods["perf.read"]["result"];
-const numbers = { type: "object", additionalProperties: { type: "number" } } as const;
+const numbers = schema.record(schema.number());
 
 const spans = schema.array(
   schema.object({
@@ -59,22 +60,16 @@ const schedules = schema.array(
   }),
 );
 
-export const perfProfile: InspectionMethod<
-  InspectionMethods["perf.profile"]["params"],
-  InspectionMethods["perf.profile"]["result"]
-> = {
+export const perfProfile: MethodOf<"perf.profile"> = defineMethod({
   id: "perf.profile",
   summary: "Reads spans and Schedule summaries from the last completed Step.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.object({ spans, schedules }),
   handle: (_, app) => app.profile,
-};
+});
 
-export const perfProfiles: InspectionMethod<
-  InspectionMethods["perf.profiles"]["params"],
-  InspectionMethods["perf.profiles"]["result"]
-> = {
+export const perfProfiles: MethodOf<"perf.profiles"> = defineMethod({
   id: "perf.profiles",
   summary:
     "Reads the Step Profiles of the last 300 Steps from a cursor, numbered by Step, Edit Mode Steps included; spans only when asked for.",
@@ -107,9 +102,9 @@ export const perfProfiles: InspectionMethod<
       profiles: given.map(({ spans: s, ...entry }) => (spans ? { ...entry, spans: s } : entry)),
     };
   },
-};
+});
 
-export const perfRead: InspectionMethod<ReadParams, ReadResult> = {
+export const perfRead: MethodOf<"perf.read"> = defineMethod({
   id: "perf.read",
   summary:
     "Reads the perf counters, all or by name, and the last Step's timings by the Host's clock.",
@@ -117,11 +112,8 @@ export const perfRead: InspectionMethod<ReadParams, ReadResult> = {
   params: schema.object({ names: schema.optional(schema.array(schema.string())) }),
   result: schema.object({
     frame: schema.integer(),
-    counters: schema.raw<Record<string, number>>(numbers),
-    timings: schema.raw<Record<string, Record<string, number>>>({
-      type: "object",
-      additionalProperties: numbers,
-    }),
+    counters: numbers,
+    timings: schema.record(numbers),
   }),
   handle({ names }, app) {
     const all = app.registry.entries(PerfCounterKind).filter((e) => e.enabled);
@@ -140,4 +132,4 @@ export const perfRead: InspectionMethod<ReadParams, ReadResult> = {
     }
     return { frame: app.world.resource(Time).frame, counters, timings: app.timings };
   },
-};
+});

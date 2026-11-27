@@ -1,6 +1,5 @@
 import {
   type AnyPlugin,
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
   createApp,
@@ -10,6 +9,7 @@ import {
   InspectionPlugin,
   memoryAssetSource,
   type Optional,
+  replace,
   serveInspection,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
@@ -52,7 +52,7 @@ async function start(...plugins: AnyPlugin[]) {
   const files = memoryAssetSource("acme.files", { "halves.texture": halves });
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, files),
+    register: [files],
   });
   const app = createApp({
     plugins: [InspectionPlugin, RenderPlugin, RenderAssetsPlugin, Files, ...plugins],
@@ -164,11 +164,12 @@ test("a Plugin replaces the Thumbnailer of an Asset Kind through the Registry", 
   const green = [0, 255, 0, 255];
   const Flat = definePlugin({
     name: "acme.flat",
-    build: (app) =>
-      void app.replace(ThumbnailerKind, "icicle.texture", {
+    register: [
+      replace(ThumbnailerKind, "icicle.texture", {
         id: "icicle.texture",
         draw: async () => ({ width: 1, height: 1, data: new Uint8Array(green) }),
       }),
+    ],
   });
   const { app, client, written } = await start(Flat);
   app.assets.load(ref);

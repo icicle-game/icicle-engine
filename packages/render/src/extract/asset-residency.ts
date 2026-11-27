@@ -7,25 +7,22 @@ import {
   assetReferences,
   closest,
   defineKind,
+  defineMethod,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
   type Entry,
   Extract,
   IcicleError,
-  InspectionMethodKind,
-  inspectionMethod,
   type Kind,
   type Logger,
   logger,
   type ObjectResource,
   type Optional,
-  objectResource,
   type Plugin,
-  ResourceKind,
   readMessages,
   type Schema,
-  type System,
   schema,
-  system,
   world,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
@@ -33,8 +30,9 @@ import { deformData } from "../deform/deformer.ts";
 import type { Material } from "../materials/material.ts";
 import type { MaterialTable } from "../materials/material-table.ts";
 import type { BakedMesh } from "../pools/baked-mesh.ts";
-import { type GeometryMesh, GeometryPool, type GeometryPoolStats } from "../pools/geometry-pool.ts";
+import { type GeometryMesh, GeometryPool } from "../pools/geometry-pool.ts";
 import type { InstancePool } from "../pools/instance-pool.ts";
+import type { AssetPlacement, ResidencyReport } from "../protocol.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
 import {
   defaultTexturePageGroups,
@@ -52,38 +50,12 @@ import {
   RenderPlugin,
 } from "./render-plugin.ts";
 
+export type { AssetPlacement, ResidencyReport };
+
 /** A Mesh as it is resident in the Geometry Pool, and each Section's default Material. */
 export interface ResidentMesh {
   readonly mesh: GeometryMesh;
   readonly materials: readonly AssetHandle[];
-}
-
-/** Where a Mesh, Texture or Material is resident, as `render.residency` lists it. */
-export interface AssetPlacement {
-  readonly ref: string;
-  /**
-   * `downgraded`: a Texture resident a Size Tier or more down; `refused`: no room for it;
-   * `placeholder`: it failed or was released, so its Texture samples as magenta or white, and its
-   * Mesh, or what draws with its Material, draws nothing.
-   */
-  readonly placement: "resident" | "downgraded" | "refused" | "placeholder";
-  /** A resident Texture's Texture Page Group, by its `texturePageGroupKey`, and page there. */
-  readonly group?: string;
-  readonly layer?: number;
-  /** A downgraded Texture's edge length, and its own. */
-  readonly size?: number;
-  readonly from?: number;
-  /** Why it is downgraded or refused. */
-  readonly reason?: string;
-}
-
-/** What an asset residency holds on the GPU, against its Residency Budgets. */
-export interface ResidencyReport {
-  /** Each asset Texture Page Group, by Texture Table group index. */
-  readonly groups: TexturePageGroupStats[];
-  readonly geometry: GeometryPoolStats;
-  /** Each Mesh, Texture and Material a load or release took effect for, sorted by reference. */
-  readonly assets: AssetPlacement[];
 }
 
 /**
@@ -116,9 +88,8 @@ export interface AssetResidency {
   report?(): ResidencyReport;
 }
 
-export const AssetResidency: ObjectResource<AssetResidency> = objectResource<AssetResidency>(
+export const AssetResidency: ObjectResource<AssetResidency> = defineObjectResource<AssetResidency>(
   "icicle.AssetResidency",
-  1,
   { state: false },
 );
 
@@ -368,15 +339,16 @@ export interface AssetResidencyFactory {
 }
 
 /** The asset residency AssetResidencyPlugin makes, the entry `icicle.assetResidency`. */
-export const AssetResidencyKind: Kind<AssetResidencyFactory> = defineKind<AssetResidencyFactory>(
-  "icicle.assetResidency",
-  { verbs: ["add", "replace"] },
-);
+export const AssetResidencyKind: Kind<AssetResidencyFactory, "add" | "replace"> = defineKind<
+  AssetResidencyFactory,
+  "add" | "replace"
+>("icicle.assetResidency", { verbs: ["add", "replace"] });
 
-const applyAssets: System = system(
-  "icicle.assetResidency",
-  { world: world(), loaded: readMessages(AssetEvent), log: logger() },
-  ({ world, loaded, log }) => {
+const applyAssets = defineSystem({
+  id: "icicle.assetResidency",
+  on: Extract,
+  params: { world: world(), loaded: readMessages(AssetEvent), log: logger() },
+  run({ world, loaded, log }) {
     const events = [...loaded];
     if (events.length === 0) return;
     // Releasing an Asset something still refers to is allowed; the log says so, to find the mistake.
@@ -394,7 +366,7 @@ const applyAssets: System = system(
     }
     world.resource(AssetResidency)?.apply(events, log);
   },
-);
+});
 
 const residentKinds = ["icicle.mesh:", "icicle.texture:", "icicle.material:"];
 
@@ -450,7 +422,7 @@ const streamSchema = schema.object({
   largestFree: schema.integer(),
 });
 
-const residencyMethod = inspectionMethod({
+const residencyMethod = defineMethod({
   id: "render.residency",
   summary:
     "What the asset residency holds on the GPU. Each asset Texture Page Group's pages and bytes in use and made, its Residency Budget, and an atlas's hole area in pixels. The Geometry Pool's bytes and budget, and per stream (vertices a Deformer may rewrite, static vertices, Clusters, Cluster vertex slots, Cluster triangle words) how many are in use and made and the largest free run a Mesh fits in without growing, and the exclusive regions of deformed instances: how many, their vertices and bytes. Each Mesh, Texture and Material whose load took effect: resident, downgraded a Size Tier, refused for want of room, or a placeholder; only those of `ref` if given. The Assets themselves stay ready whatever the placement.",
@@ -473,6 +445,7 @@ const residencyMethod = inspectionMethod({
         clusters: streamSchema,
         slots: streamSchema,
         triangleWords: streamSchema,
+        deformWords: streamSchema,
       }),
       regions: schema.object({
         count: schema.integer(),
@@ -563,7 +536,7 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
     name: "icicle.assetResidency",
     requires: [RenderPlugin, RenderAssetsPlugin],
     defaults: { budgets: {} },
-    build(app, config) {
+    register(config) {
       const problem = configSchema.check(config, "");
       if (problem) {
         const name = "icicle.assetResidency";
@@ -577,9 +550,9 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
           },
         ]);
       }
-      app
-        .add(ResourceKind, AssetResidency)
-        .add(AssetResidencyKind, {
+      return [
+        AssetResidency,
+        AssetResidencyKind.define({
           id: "icicle.assetResidency",
           create: ({ session, world }) => {
             const { pages, textures } = world.resource(Renderer) as Renderer;
@@ -592,9 +565,10 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
               budgets: config.budgets,
             });
           },
-        })
-        .add(InspectionMethodKind, residencyMethod)
-        .addSystems(Extract, [applyAssets]);
+        }),
+        residencyMethod,
+        applyAssets,
+      ];
     },
     async start({ world, registry }) {
       const renderer = world.resource(Renderer);
@@ -611,9 +585,3 @@ export const AssetResidencyPlugin: Plugin<AssetResidencyConfig> =
       });
     },
   });
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.residency": { params: { ref?: string }; result: ResidencyReport };
-  }
-}

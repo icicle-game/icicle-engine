@@ -1,26 +1,26 @@
 import type { Optional } from "@icicle-engine/types";
 import {
-  type Component,
-  component,
+  type ComponentOf,
+  defineComponent,
   type Entity,
   entity,
   enumOf,
-  type Field,
   f32,
   type Tuple,
   u32,
   vec3f,
   vec4f,
-  zeroReadsAs,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import { query, read, write } from "./query.ts";
-import { hierarchy, logger, res, type System, system } from "./system.ts";
+import { parallelQuery, query, read, write } from "./query.ts";
+import { PostUpdate } from "./schedule.ts";
+import { defineSystem, hierarchy, logger, type PlacedSystem, res } from "./system.ts";
 import { Time } from "./time.ts";
 import {
   GlobalTransform,
   globalMatrix,
   multiplyRotations,
+  POSE,
   placeSubtree,
   Transform,
 } from "./transform.ts";
@@ -29,32 +29,43 @@ type Vec3 = Tuple<number, 3>;
 type Mat = Readonly<Tuple<number, 12>>;
 type ChainStatus = "active" | "duplicate" | "nested" | "invalid";
 
+export interface SpringJoint {
+  next: Entity;
+  stiffness: number;
+  gravityPower: number;
+  gravityDir: Vec3;
+  dragForce: number;
+  hitRadius: number;
+  tail: Vec3;
+  prevTail: Vec3;
+  rest: Tuple<number, 4>;
+}
+
 /**
  * A Joint of a Spring Bone chain, swung toward `next`, the descendant that is its tail. `tail` and
  * `prevTail` are where the tail is and was, in the chain's center space; `rest` is the local rotation
  * the Joint swings from. A `rest` of zeros starts the Joint over from its current pose.
  */
-export const SpringJoint: Component<{
-  readonly next: Field<Entity>;
-  readonly stiffness: Field<number>;
-  readonly gravityPower: Field<number>;
-  readonly gravityDir: Field<Vec3>;
-  readonly dragForce: Field<number>;
-  readonly hitRadius: Field<number>;
-  readonly tail: Field<Vec3>;
-  readonly prevTail: Field<Vec3>;
-  readonly rest: Field<Tuple<number, 4>>;
-}> = component("icicle.vrm.SpringJoint", 1, {
+export const SpringJoint: ComponentOf<SpringJoint> = defineComponent("icicle.vrm.SpringJoint", {
   next: entity,
   stiffness: f32,
   gravityPower: f32,
-  gravityDir: zeroReadsAs(vec3f, [0, -1, 0]),
+  gravityDir: vec3f.default([0, -1, 0]),
   dragForce: f32,
   hitRadius: f32,
   tail: vec3f,
   prevTail: vec3f,
   rest: vec4f,
 });
+
+export interface SpringChain {
+  root: Entity;
+  model: Entity;
+  space: "world" | "center";
+  center: Entity;
+  colliderGroups: number;
+  status: ChainStatus;
+}
 
 /**
  * A Spring Bone chain: its Joints from `root` along each Joint's `next`. It collides with the
@@ -63,14 +74,7 @@ export const SpringJoint: Component<{
  * chain with a Joint of an earlier chain, or under one, is disabled. An invalid chain stops at
  * its first target outside the Joint's subtree.
  */
-export const SpringChain: Component<{
-  readonly root: Field<Entity>;
-  readonly model: Field<Entity>;
-  readonly space: Field<"world" | "center">;
-  readonly center: Field<Entity>;
-  readonly colliderGroups: Field<number>;
-  readonly status: Field<ChainStatus>;
-}> = component("icicle.vrm.SpringChain", 1, {
+export const SpringChain: ComponentOf<SpringChain> = defineComponent("icicle.vrm.SpringChain", {
   root: entity,
   model: entity,
   space: enumOf("world", "center"),
@@ -79,29 +83,31 @@ export const SpringChain: Component<{
   status: enumOf("active", "duplicate", "nested", "invalid"),
 });
 
+export interface SpringColliderWorld {
+  from: Vec3;
+  to: Vec3;
+  radius: number;
+}
+
 /** Where a collider is this Step, in world space: a sphere at `from`, or a capsule from `from` to `to`. */
-export const SpringColliderWorld: Component<{
-  readonly from: Field<Vec3>;
-  readonly to: Field<Vec3>;
-  readonly radius: Field<number>;
-}> = component(
+export const SpringColliderWorld: ComponentOf<SpringColliderWorld> = defineComponent(
   "icicle.vrm.SpringColliderWorld",
-  1,
   { from: vec3f, to: vec3f, radius: f32 },
   { derived: true },
 );
 
+export interface SpringCollider {
+  model: Entity;
+  groups: number;
+  shape: "sphere" | "capsule";
+  offset: Vec3;
+  tail: Vec3;
+  radius: number;
+}
+
 /** A Spring Bone collider of `model` in the `groups` bits, placed in its Entity's space. */
-export const SpringCollider: Component<{
-  readonly model: Field<Entity>;
-  readonly groups: Field<number>;
-  readonly shape: Field<"sphere" | "capsule">;
-  readonly offset: Field<Vec3>;
-  readonly tail: Field<Vec3>;
-  readonly radius: Field<number>;
-}> = component(
+export const SpringCollider: ComponentOf<SpringCollider> = defineComponent(
   "icicle.vrm.SpringCollider",
-  1,
   {
     model: entity,
     groups: u32,
@@ -173,16 +179,20 @@ function segmentsOf(
 }
 
 /** Snapshots the colliders in world space and disables chains that would write another chain's Joints. */
-const prepare: System = system(
-  "icicle.vrm.springBone.prepare",
-  {
+const prepare = defineSystem({
+  id: "icicle.vrm.springBone.prepare",
+  on: PostUpdate,
+  in: [POSE],
+  after: ["icicle.vrm.lookAt"],
+  edit: "skip",
+  params: {
     colliders: query([read(SpringCollider), read(GlobalTransform), write(SpringColliderWorld)]),
     chains: query([write(SpringChain)]),
     joints: query([read(SpringJoint)]),
     parents: query([read(ChildOf)]),
     log: logger(),
   },
-  ({ colliders, chains, joints, parents, log }) => {
+  run({ colliders, chains, joints, parents, log }) {
     colliders.forEach((c, { matrix: m }, shape) => {
       shape.from = apply(m, c.offset);
       shape.to = c.shape === "capsule" ? apply(m, c.tail) : shape.from;
@@ -241,14 +251,17 @@ const prepare: System = system(
       );
     }
   },
-  { edit: "skip" },
-);
+});
 
 /** Swings each active chain's Joints toward their tails in substeps of at most 1/60 s, a chain per Slice. */
-const springBone: System = system(
-  "icicle.vrm.springBone",
-  {
-    chains: query([read(SpringChain)]),
+const springBone = defineSystem({
+  id: "icicle.vrm.springBone",
+  on: PostUpdate,
+  in: [POSE],
+  after: [prepare],
+  edit: "skip",
+  params: {
+    chains: parallelQuery([read(SpringChain)]),
     joints: query([write(SpringJoint)]),
     nodes: query([write(Transform), write(GlobalTransform)]),
     globals: query([read(GlobalTransform)]),
@@ -257,7 +270,7 @@ const springBone: System = system(
     hierarchy: hierarchy(),
     time: res(Time),
   },
-  ({ chains, joints, nodes, globals, colliders, parents, hierarchy, time }) => {
+  run({ chains, joints, nodes, globals, colliders, parents, hierarchy, time }) {
     // Time.dt is an f32, so 1/20 s reads a hair over 3/60 s.
     const n = Math.ceil(time.dt * 60 - 1e-3);
     if (!(n > 0)) return;
@@ -356,7 +369,6 @@ const springBone: System = system(
       if (list.length > 0) placeSubtree(chain.root, nodes, hierarchy, top);
     });
   },
-  { parallel: "chains", edit: "skip" },
-);
+});
 
-export const springBoneSystems: readonly [System, System] = [prepare, springBone];
+export const springBoneSystems: readonly [PlacedSystem, PlacedSystem] = [prepare, springBone];

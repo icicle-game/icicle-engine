@@ -1,87 +1,90 @@
 import { threadId } from "node:worker_threads";
 import {
-  type Component,
-  ComponentKind,
+  type ComponentOf,
   commands,
-  component,
+  defineComponent,
   definePlugin,
+  defineResource,
+  defineSystem,
   type Entity,
-  type Field,
   type Plugin,
-  query,
-  type Resource,
-  ResourceKind,
+  parallelQuery,
+  type ResourceOf,
   read,
   resMut,
-  resource,
   SceneId,
   Startup,
-  system,
   Update,
   u32,
   write,
 } from "@icicle-engine/core";
 
 /** The thread that last ran the Slice holding this Entity; the main thread is 0. */
-export const Where: Component<{ thread: Field<number> }> = component("where.Where", 1, {
+export const Where: ComponentOf<{ thread: number }> = defineComponent("where.Where", {
   thread: u32,
 });
 
-const record = system(
-  "where.record",
-  { q: query([write(Where)]) },
-  ({ q }) =>
+const record = defineSystem({
+  id: "where.record",
+  on: Update,
+  params: { q: parallelQuery([write(Where)]) },
+  run: ({ q }) =>
     q.forEach((w) => {
       w.thread = threadId;
     }),
-  { parallel: "q" },
-);
-const pinned = system("where.pinned", { q: query([read(Where)]) }, () => {}, {
-  parallel: "q",
+});
+const pinned = defineSystem({
+  id: "where.pinned",
+  on: Update,
+  params: { q: parallelQuery([read(Where)]) },
   pinned: true,
+  run() {},
 });
 /** Put on Entity 0 by every Slice of `where.last`: the first Entity of the Slice whose Commands replayed last. */
-export const Last: Component<{ by: Field<number> }> = component("where.Last", 1, { by: u32 });
-const last = system(
-  "where.last",
-  { q: query([read(Where)]), cmd: commands() },
-  ({ q, cmd }) => {
+export const Last: ComponentOf<{ by: number }> = defineComponent("where.Last", { by: u32 });
+const last = defineSystem({
+  id: "where.last",
+  on: Update,
+  params: { q: parallelQuery([read(Where)]), cmd: commands() },
+  run({ q, cmd }) {
     let first = true;
     q.forEach((_w, e) => {
       if (first) cmd.insert(0 as Entity, Last, { by: e });
       first = false;
     });
   },
-  { parallel: "q" },
-);
+});
 
 /** The thread `where.whole` last ran on. */
-export const Whole: Resource<{ thread: Field<number> }> = resource("where.Whole", 1, {
+export const Whole: ResourceOf<{ thread: number }> = defineResource("where.Whole", {
   thread: u32,
 });
-const whole = system("where.whole", { at: resMut(Whole) }, ({ at }) => {
-  at.thread = threadId;
+const whole = defineSystem({
+  id: "where.whole",
+  on: Update,
+  params: { at: resMut(Whole) },
+  run({ at }) {
+    at.thread = threadId;
+  },
 });
 
 /** The thread `where.named` ran on. */
-export const Named: Resource<{ thread: Field<number> }> = resource("where.Named", 1, {
+export const Named: ResourceOf<{ thread: number }> = defineResource("where.Named", {
   thread: u32,
 });
 /** Not sliced: spawns an Entity named "named" through Commands. */
-const named = system("where.named", { at: resMut(Named), cmd: commands() }, ({ at, cmd }) => {
-  at.thread = threadId;
-  cmd.spawn([SceneId, "named"]);
+const named = defineSystem({
+  id: "where.named",
+  on: Startup,
+  params: { at: resMut(Named), cmd: commands() },
+  run({ at, cmd }) {
+    at.thread = threadId;
+    cmd.spawn([SceneId, "named"]);
+  },
 });
 
 /** Records where each Slice of `where.record` ran and, through `where.last`, which Slice's Commands replayed last; `where.pinned` is Pinned and `where.whole`, not sliced, records where it ran. */
 export const WherePlugin: Plugin = definePlugin({
   name: "where",
-  build: (app) =>
-    void app
-      .add(ComponentKind, Where)
-      .add(ComponentKind, Last)
-      .add(ResourceKind, Whole)
-      .add(ResourceKind, Named)
-      .addSystems(Startup, [named])
-      .addSystems(Update, [record, pinned, whole, last]),
+  register: [Where, Last, Whole, Named, named, record, pinned, whole, last],
 });

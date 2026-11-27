@@ -1,13 +1,14 @@
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
-import { ComponentKind, component, f32 } from "./component.ts";
-import { MessageKind, message } from "./message.ts";
+import { ComponentKind, defineComponent, f32 } from "./component.ts";
+import { defineMessage, MessageKind } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { AppBuildError, type BuildIssue } from "./registry.ts";
-import { ResourceKind, resource } from "./resource.ts";
+import { defineResource, ResourceKind } from "./resource.ts";
 import { worldHash } from "./scene.ts";
 import {
+  defineSchedule,
   Extract,
   First,
   FixedUpdate,
@@ -19,19 +20,20 @@ import {
   Update,
 } from "./schedule.ts";
 import {
+  defineSystem,
+  defineSystemSet,
   readMessages,
   res,
   resMut,
   SystemKind,
   SystemSetKind,
-  system,
   world,
   writeMessages,
 } from "./system.ts";
 import { FixedTime, Rng, random, Time } from "./time.ts";
 
-const Position = component("game.Position", 1, { x: f32 });
-const Speed = resource("game.Speed", 1, { v: f32 });
+const Position = defineComponent("game.Position", { x: f32 });
+const Speed = defineResource("game.Speed", { v: f32 });
 
 async function started(options: AppOptions) {
   const app = createApp(options);
@@ -40,15 +42,15 @@ async function started(options: AppOptions) {
 }
 
 test("a System added to a Schedule runs once per Step with its Query and Resources bound", async () => {
-  const move = system(
-    "game.move",
-    { q: query([write(Position)]), speed: res(Speed) },
-    ({ q, speed }) => {
+  const move = defineSystem({
+    id: "game.move",
+    params: { q: query([write(Position)]), speed: res(Speed) },
+    run: ({ q, speed }) => {
       q.forEach((p) => {
         p.x += speed.v;
       });
     },
-  );
+  });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -71,8 +73,12 @@ test("a System added to a Schedule runs once per Step with its Query and Resourc
 
 test("fixed update runs once per whole fixed step accumulated, at most maxFixedSteps times, and sees the fixed step as dt", async () => {
   const seen: number[][] = [];
-  const fixed = system("game.fixed", { time: res(Time) }, ({ time }) => {
-    seen.at(-1)?.push(time.dt);
+  const fixed = defineSystem({
+    id: "game.fixed",
+    params: { time: res(Time) },
+    run: ({ time }) => {
+      seen.at(-1)?.push(time.dt);
+    },
   });
   const game = definePlugin({
     name: "game",
@@ -105,8 +111,12 @@ test("fixed update runs once per whole fixed step accumulated, at most maxFixedS
 test("every System run gets a strictly greater World tick, so its Queries see changes since their last run", async () => {
   const ticks: number[] = [];
   const stamp = (id: string) =>
-    system(id, { w: world() }, ({ w }) => {
-      ticks.push(w.tick);
+    defineSystem({
+      id,
+      params: { w: world() },
+      run: ({ w }) => {
+        ticks.push(w.tick);
+      },
     });
   const game = definePlugin({
     name: "game",
@@ -129,12 +139,16 @@ test("a write between Steps is seen as changed by the next run of the last Syste
     name: "game",
     build: (app) => {
       app.add(ComponentKind, Position).addSystems(Last, [
-        system("game.watch", { q: query([read(Position)], { changed: [Position] }) }, ({ q }) => {
-          let n = 0;
-          q.forEach(() => {
-            n++;
-          });
-          seen.push(n);
+        defineSystem({
+          id: "game.watch",
+          params: { q: query([read(Position)], { changed: [Position] }) },
+          run: ({ q }) => {
+            let n = 0;
+            q.forEach(() => {
+              n++;
+            });
+            seen.push(n);
+          },
         }),
       ]);
     },
@@ -155,15 +169,23 @@ test("change detection keeps working when the u32 World tick wraps around", asyn
     name: "game",
     build: (app) => {
       app.add(ComponentKind, Position).addSystems(Update, [
-        system("game.touch", { q: query([write(Position)]), time: res(Time) }, ({ q, time }) => {
-          if (time.frame % 2 === 0) for (const _ of q.chunks());
+        defineSystem({
+          id: "game.touch",
+          params: { q: query([write(Position)]), time: res(Time) },
+          run: ({ q, time }) => {
+            if (time.frame % 2 === 0) for (const _ of q.chunks());
+          },
         }),
-        system("game.watch", { q: query([read(Position)], { changed: [Position] }) }, ({ q }) => {
-          let n = 0;
-          q.forEach(() => {
-            n++;
-          });
-          seen.push(n);
+        defineSystem({
+          id: "game.watch",
+          params: { q: query([read(Position)], { changed: [Position] }) },
+          run: ({ q }) => {
+            let n = 0;
+            q.forEach(() => {
+              n++;
+            });
+            seen.push(n);
+          },
         }),
       ]);
     },
@@ -183,12 +205,16 @@ test("a column untouched for most of the u32 tick range is still not seen as cha
     name: "game",
     build: (app) => {
       app.add(ComponentKind, Position).addSystems(Update, [
-        system("game.watch", { q: query([read(Position)], { changed: [Position] }) }, ({ q }) => {
-          let n = 0;
-          q.forEach(() => {
-            n++;
-          });
-          seen.push(n);
+        defineSystem({
+          id: "game.watch",
+          params: { q: query([read(Position)], { changed: [Position] }) },
+          run: ({ q }) => {
+            let n = 0;
+            q.forEach(() => {
+              n++;
+            });
+            seen.push(n);
+          },
         }),
       ]);
     },
@@ -211,7 +237,10 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
     defaults: { level: 1 },
     provides: "acme.thing",
     build: (app) => {
-      app.addSystems(Update, [system("acme.tick", {}, nop), system("acme.tock", {}, nop)]);
+      app.addSystems(Update, [
+        defineSystem({ id: "acme.tick", run: nop }),
+        defineSystem({ id: "acme.tock", run: nop }),
+      ]);
     },
   });
   const game = definePlugin({
@@ -220,7 +249,7 @@ test("Registry Report lists the resolved Plugins, kinds and entries, with a hash
     build: (app) => {
       app
         .add(ComponentKind, Position)
-        .replace(SystemKind, "acme.tick", system("game.tick", {}, nop))
+        .replace(SystemKind, "acme.tick", defineSystem({ id: "game.tick", run: nop }))
         .disable(SystemKind, "acme.tock");
     },
   });
@@ -587,20 +616,24 @@ test("the same seed, inputs and dt sequence give the same World twice; another s
       app
         .add(ComponentKind, Position)
         .addSystems(Update, [
-          system("game.spawn", { w: world(), rng: resMut(Rng) }, ({ w, rng }) => {
-            if (random(rng) < 0.5) w.spawn([Position, { x: random(rng) }]);
+          defineSystem({
+            id: "game.spawn",
+            params: { w: world(), rng: resMut(Rng) },
+            run: ({ w, rng }) => {
+              if (random(rng) < 0.5) w.spawn([Position, { x: random(rng) }]);
+            },
           }),
         ])
         .addSystems(FixedUpdate, [
-          system(
-            "game.drift",
-            { q: query([write(Position)]), rng: resMut(Rng), time: res(Time) },
-            ({ q, rng, time }) => {
+          defineSystem({
+            id: "game.drift",
+            params: { q: query([write(Position)]), rng: resMut(Rng), time: res(Time) },
+            run: ({ q, rng, time }) => {
               q.forEach((p) => {
                 p.x += random(rng) * time.dt;
               });
             },
-          ),
+          }),
         ]);
     },
   });
@@ -622,8 +655,11 @@ test("the same seed, inputs and dt sequence give the same World twice; another s
 
 /** A System that only records that it ran. */
 const note = (id: string, log: string[]) =>
-  system(id, {}, () => {
-    log.push(id);
+  defineSystem({
+    id,
+    run: () => {
+      log.push(id);
+    },
   });
 
 function issuesOf(build: () => unknown): readonly BuildIssue[] {
@@ -684,8 +720,8 @@ test("a System Set is an anchor for all its members, and Sets order against each
     name: "game",
     build(app) {
       app
-        .add(SystemSetKind, { id: "game.physics" })
-        .add(SystemSetKind, { id: "game.input" })
+        .add(SystemSetKind, defineSystemSet("game.physics"))
+        .add(SystemSetKind, defineSystemSet("game.input"))
         .order(SystemSetKind, "game.input", { before: ["game.physics"] })
         .addSystems(Update, [note("game.late", log)], { after: ["game.physics"] })
         .addSystems(Update, [note("game.step", log), note("game.sync", log)], {
@@ -741,7 +777,7 @@ test("a Step runs the main sequence in order, startup only in the first Step, an
     name: "game",
     build(app) {
       app
-        .add(ScheduleKind, { id: "game.late" })
+        .add(ScheduleKind, defineSchedule("game.late"))
         .order(ScheduleKind, "game.late", { after: [Update], before: [PostUpdate] })
         .addSystems("game.late", [note("game.inLate", log)]);
       for (const id of main) app.addSystems(id, [note(`game.in.${id.split(".")[1]}`, log)]);
@@ -774,13 +810,21 @@ test("a Step runs the main sequence in order, startup only in the first Step, an
 });
 
 test("in Edit Mode, Steps leave the World Hash unchanged: startup, fixed update and update Systems are skipped and time stands still", async () => {
-  const spawn = system("game.spawn", { w: world(), rng: resMut(Rng) }, ({ w, rng }) => {
-    w.spawn([Position, { x: random(rng) }]);
+  const spawn = defineSystem({
+    id: "game.spawn",
+    params: { w: world(), rng: resMut(Rng) },
+    run: ({ w, rng }) => {
+      w.spawn([Position, { x: random(rng) }]);
+    },
   });
-  const move = system("game.move", { q: query([write(Position)]) }, ({ q }) => {
-    q.forEach((p) => {
-      p.x += 1;
-    });
+  const move = defineSystem({
+    id: "game.move",
+    params: { q: query([write(Position)]) },
+    run: ({ q }) => {
+      q.forEach((p) => {
+        p.x += 1;
+      });
+    },
   });
   const game = definePlugin({
     name: "game",
@@ -789,7 +833,9 @@ test("in Edit Mode, Steps leave the World Hash unchanged: startup, fixed update 
         .add(ComponentKind, Position)
         .addSystems(Startup, [spawn])
         .addSystems(FixedUpdate, [move])
-        .addSystems(Update, [system("game.spawnMore", spawn.params, spawn.run)]);
+        .addSystems(Update, [
+          defineSystem({ id: "game.spawnMore", params: spawn.params, run: spawn.run }),
+        ]);
     },
     start({ world }) {
       world.spawn([Position, { x: 1 }]);
@@ -809,12 +855,20 @@ test("in Edit Mode, a System's edit option overrides its Schedule's default: run
       app
         .addSystems(Startup, [
           note("game.setup", log),
-          system("game.setupRender", {}, () => log.push("game.setupRender"), { edit: "run" }),
+          defineSystem({
+            id: "game.setupRender",
+            edit: "run",
+            run: () => log.push("game.setupRender"),
+          }),
         ])
         .addSystems(Update, [note("game.play", log)])
         .addSystems(PostUpdate, [
           note("game.derive", log),
-          system("game.animate", {}, () => log.push("game.animate"), { edit: "skip" }),
+          defineSystem({
+            id: "game.animate",
+            edit: "skip",
+            run: () => log.push("game.animate"),
+          }),
         ]);
     },
   });
@@ -843,7 +897,7 @@ test("a Redraw of a Play App runs once what an Edit Mode Step runs, and leaves T
         app.addSystems(id, [note(`game.in.${id.split(".")[1]}`, log)]);
       }
       app.addSystems(PostUpdate, [
-        system("game.animate", {}, () => log.push("game.animate"), { edit: "skip" }),
+        defineSystem({ id: "game.animate", edit: "skip", run: () => log.push("game.animate") }),
       ]);
     },
   });
@@ -870,13 +924,16 @@ test("a Redraw before the first Step runs nothing, and one from inside a System 
     name: "game",
     build(b) {
       b.addSystems(Render, [
-        system("game.redraw", {}, () => {
-          log.push("game.redraw");
-          try {
-            app.redraw();
-          } catch (e) {
-            failure = e;
-          }
+        defineSystem({
+          id: "game.redraw",
+          run: () => {
+            log.push("game.redraw");
+            try {
+              app.redraw();
+            } catch (e) {
+              failure = e;
+            }
+          },
         }),
       ]);
     },
@@ -891,17 +948,25 @@ test("a Redraw before the first Step runs nothing, and one from inside a System 
 });
 
 test("Messages written in a Step are still read by the next Step after Redraws", async () => {
-  const Ping = message("game.Ping", { n: f32 });
+  const Ping = defineMessage("game.Ping", { n: f32 });
   const read: number[] = [];
   const game = definePlugin({
     name: "game",
     build(app) {
       app.add(MessageKind, Ping).addSystems(Update, [
-        system("game.hear", { pings: readMessages(Ping) }, ({ pings }) => {
-          for (const { n } of pings) read.push(n);
+        defineSystem({
+          id: "game.hear",
+          params: { pings: readMessages(Ping) },
+          run: ({ pings }) => {
+            for (const { n } of pings) read.push(n);
+          },
         }),
-        system("game.say", { pings: writeMessages(Ping), time: res(Time) }, ({ pings, time }) => {
-          if (time.frame === 0) pings.write({ n: 7 });
+        defineSystem({
+          id: "game.say",
+          params: { pings: writeMessages(Ping), time: res(Time) },
+          run: ({ pings, time }) => {
+            if (time.frame === 0) pings.write({ n: 7 });
+          },
         }),
       ]);
     },
