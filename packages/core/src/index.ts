@@ -301,6 +301,7 @@ export {
   type ResourceValue,
 } from "./resource.ts";
 export {
+  createScriptRunner,
   type Difference,
   type RunScript,
   type RunScriptOptions,
@@ -308,6 +309,8 @@ export {
   readRunScript,
   runScript,
   runScriptText,
+  type ScriptRunner,
+  type ScriptRunnerHooks,
   type StepOutcome,
 } from "./run-script.ts";
 export {
