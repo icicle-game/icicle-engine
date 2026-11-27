@@ -417,14 +417,14 @@ const renderFrame = defineSystem({
     if (!(renderer && views)) return;
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
     const step = world.resource(StepNumber)?.value ?? -1;
-    // A Redraw keeps the Step's number, and timing it would keep a second profile under that number.
+    // A Redraw keeps the Step's number, so omit `step` to avoid keeping a duplicate GPU Frame Profile.
     const redraw = step === renderer.gpuProfiles.rendered;
     renderer.gpuProfiles.rendered = step;
     if (down(renderer) || !renderer.enabled) return;
     for (const w of renderer.windows.values()) w.target = views.targets.windows.get(w.id);
     renderer.graph.render(
       withImageCopies(views.views, renderer.images),
-      redraw ? undefined : renderer.frameStats.frame(step),
+      redraw ? { stats: renderer.frameStats } : { stats: renderer.frameStats, step },
     );
     renderer.frames++;
     renderer.draws = renderer.graph.snapshot().passes.reduce((n, p) => n + p.draws, 0);

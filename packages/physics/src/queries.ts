@@ -4,6 +4,7 @@ import {
   type Nullable,
   type ObjectResource,
 } from "@icicle-engine/core";
+import type { PhysicsBody, PhysicsStats } from "./protocol.ts";
 
 type XY = readonly [number, number];
 type XYZ = readonly [number, number, number];
@@ -81,6 +82,10 @@ export interface PhysicsQueries {
   ): Nullable<QueryHit2D>;
   overlap2d(shape: QueryShape2D, pose: Pose2D, filter?: QueryFilter): Entity[];
   pointQuery2d(point: XY, filter?: QueryFilter): Entity[];
+  /** Describes an Entity's Rigid Body as the Physics World has it, or null if it has no body. */
+  body(entity: Entity): Nullable<PhysicsBody>;
+  /** Counts bodies, active bodies, reported contacts, dropped events, heap use, build and workers. */
+  stats(): PhysicsStats;
 }
 
 /** The Backend inserts its PhysicsQueries here at start; Systems that use it are Pinned. */
