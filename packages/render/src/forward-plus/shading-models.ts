@@ -1,4 +1,5 @@
 import { enumOf, f32, u32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
+import { globalSdfWesl } from "../gi/global-sdf.wesl.ts";
 import { param, texture } from "../materials/material-schema.ts";
 import { type DefinedShadingModel, defineShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
@@ -99,6 +100,7 @@ fn set_time(seconds: f32) {
   elapsed = seconds;
 }
 `,
+    "./global_sdf.wesl": globalSdfWesl,
     "./pbr.wesl": /* wgsl */ `
 import icicle_pbr_params::Params;
 import icicle::shading::{SurfaceInput, LightSample};

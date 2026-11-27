@@ -1,5 +1,6 @@
 import type { Optional } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
+import { GiMaterialTable } from "../gi/gi-material-table.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { uploadWords } from "../storage-words.ts";
 import type { Material } from "./material.ts";
@@ -80,6 +81,8 @@ fn draw_bucket(table: ptr<storage, array<vec4u>, read>, slot: u32, pass_index: u
  * then the params records grouped by Shading Model.
  */
 export class MaterialTable {
+  /** Compact 48B/slot GI material table aligned 1:1 with this Material Table's slots. */
+  readonly giMaterials: GiMaterialTable;
   readonly #models = new Map<string, ShadingModel>();
   readonly #passes: readonly MaterialPass[];
   readonly #textures: MaterialTableOptions["textures"];
@@ -107,6 +110,7 @@ export class MaterialTable {
     }
     this.#passes = passes;
     this.#textures = textures;
+    this.giMaterials = new GiMaterialTable(textures);
   }
 
   /** The images each slot's Material samples, by slot; slots sampling none are left out. */
@@ -176,7 +180,9 @@ export class MaterialTable {
 
   /** Replaces the Material in a slot; only that record changes. */
   set(slot: number, material: Material): void {
-    this.#slots[slot] = this.#slot(material);
+    const entry = this.#slot(material);
+    this.#slots[slot] = entry;
+    this.giMaterials.set(slot, material, entry.model.giSurface);
     const images = Object.values(material.params).flatMap((v) =>
       typeof v === "string" && v.startsWith("icicle.image:") ? [Number(v.slice(13))] : [],
     );
@@ -188,6 +194,7 @@ export class MaterialTable {
 
   remove(slot: number): void {
     this.#slots[slot] = undefined;
+    this.giMaterials.remove(slot);
     this.#images.delete(slot);
     this.#free.push(slot);
     this.#bucketsVersion++;

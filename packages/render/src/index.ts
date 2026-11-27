@@ -140,6 +140,20 @@ export {
   unlitShadingModel,
 } from "./forward-plus/shading-models.ts";
 export {
+  extractGiMaterial,
+  GiMaterialTable,
+  type GiSurfaceMaterial,
+  giMaterialLibrary,
+} from "./gi/gi-material-table.ts";
+export {
+  createGlobalSdf,
+  type GlobalSdf,
+  type GlobalSdfGraphHandles,
+  type GlobalSdfOptions,
+  type GlobalSdfUpdateParams,
+} from "./gi/global-sdf.ts";
+export { globalSdfWesl } from "./gi/global-sdf.wesl.ts";
+export {
   type Material,
   MaterialError,
   type MaterialIssue,

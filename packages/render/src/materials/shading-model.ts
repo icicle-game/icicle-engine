@@ -8,6 +8,7 @@ import {
   type Migration,
   type Optional,
 } from "@icicle-engine/core";
+import type { GiSurfaceMaterial } from "../gi/gi-material-table.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import {
   baseOf,
@@ -44,6 +45,8 @@ export interface ShadingModelOptions<S extends Fields> {
    * it, the Hull Outline of a Shading Model with `outline_extent` may reach anywhere on screen.
    */
   outlineReach?(params: MaterialParams<S>): OutlineReach;
+  /** Optional GI surface summary extractor for Global SDF voxel injection. */
+  giSurface?(params: MaterialParams<S>): Partial<GiSurfaceMaterial>;
 }
 
 export interface ShadingModel<S extends Fields = Fields> extends ShadingModelOptions<S> {
