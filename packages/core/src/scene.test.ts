@@ -4,6 +4,7 @@ import { createApp } from "./app.ts";
 import {
   type AnyComponent,
   ComponentKind,
+  createField,
   defineComponent,
   defineObjectComponent,
   defineTag,
@@ -19,6 +20,7 @@ import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin, type Host, type HostFiles } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
+import { defineResource } from "./resource.ts";
 import { loadScene, saveScene, worldHash } from "./scene.ts";
 import { Rng } from "./time.ts";
 import { parseToml } from "./toml.ts";
@@ -617,4 +619,43 @@ test("scene.save and scene.load take a Project path and go through the Host's fi
   await expect(serve(Health).call("scene.save", { path })).rejects.toMatchObject({
     kind: "icicle.bad_state",
   });
+});
+
+test("boolean fields load from Scenes, round-trip, and reject non-boolean values", () => {
+  const flag = createField<boolean>({
+    size: 4,
+    align: 4,
+    json: { type: "boolean", default: false },
+    read: (words, at) => words.u32[at] !== 0,
+    write: (words, at, value) => {
+      words.u32[at] = value ? 1 : 0;
+    },
+  }).default(false);
+  const Flags = defineResource("game.Flags", { enabled: flag });
+  const game = definePlugin({ name: "game", register: [Flags] });
+
+  const a = createApp({ plugins: [game] }).world;
+  loadScene(a, {
+    format: "icicle.scene@1",
+    components: {},
+    resourceVersions: { "game.Flags": 1 },
+    resources: { "game.Flags": { enabled: true } },
+    entities: [],
+  });
+  expect(a.resource(Flags).enabled).toBe(true);
+
+  const { scene } = saveScene(a);
+  const b = createApp({ plugins: [game] }).world;
+  loadScene(b, scene);
+  expect(b.resource(Flags).enabled).toBe(true);
+
+  expect(() =>
+    loadScene(b, {
+      format: "icicle.scene@1",
+      components: {},
+      resourceVersions: { "game.Flags": 1 },
+      resources: { "game.Flags": { enabled: 1 } },
+      entities: [],
+    }),
+  ).toThrow(/must be a boolean/);
 });

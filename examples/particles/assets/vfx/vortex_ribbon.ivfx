@@ -1,0 +1,99 @@
+format = "icicle.vfx@1"
+boundsHalfExtent = [4.0, 4.0, 4.0]
+
+[[emitters]]
+name = "curl_swirl"
+capacity = 512
+simulationSpace = "world"
+duration = 4.0
+looping = true
+prewarm = true
+
+[emitters.spawn]
+rate = 95.0
+
+[emitters.shape]
+kind = "ring"
+radius = 0.65
+thickness = 0.15
+
+[emitters.init]
+lifetime = [1.4, 2.2]
+speed = [0.8, 1.8]
+velocityBias = [0.0, 1.4, 0.0]
+size = [0.14, 0.24]
+color = [0.25, 0.85, 1.0, 1.0]
+colorB = [0.55, 0.45, 1.0, 1.0]
+
+[emitters.update]
+gravity = [0.0, 0.4, 0.0]
+drag = 0.6
+sizeOverLife = [[0.0, 0.4], [0.4, 1.0], [1.0, 0.0]]
+colorOverLife = [[0.0, 0.5, 1.8, 2.4, 1.0], [1.0, 0.4, 0.2, 1.6, 0.0]]
+
+[emitters.update.turbulence]
+strength = 3.0
+frequency = 1.2
+scrollSpeed = 0.85
+
+[emitters.update.localForce]
+kind = "vortex"
+axis = [0.0, 1.0, 0.0]
+strength = 4.2
+falloff = 0.8
+
+[emitters.render]
+mode = "billboard"
+blend = "additive"
+texture = "icicle.texture:textures/spark.png"
+softParticleFade = 0.3
+lit = false
+sortMode = "none"
+
+[[emitters]]
+name = "ribbon_trail"
+capacity = 128
+simulationSpace = "world"
+duration = 4.0
+looping = true
+prewarm = true
+
+[emitters.spawn]
+rate = 40.0
+
+[emitters.shape]
+kind = "ring"
+radius = 0.45
+
+[emitters.init]
+lifetime = [1.2, 1.5]
+speed = [0.8, 1.2]
+velocityBias = [0.0, 1.6, 0.0]
+size = [0.14, 0.18]
+color = [0.35, 0.9, 1.0, 0.95]
+
+[emitters.update]
+gravity = [0.0, 0.2, 0.0]
+drag = 0.35
+sizeOverLife = [[0.0, 0.3], [0.5, 1.0], [1.0, 0.1]]
+colorOverLife = [[0.0, 0.6, 1.8, 2.5, 0.9], [1.0, 0.2, 0.6, 1.8, 0.0]]
+
+[emitters.update.localForce]
+kind = "vortex"
+axis = [0.0, 1.0, 0.0]
+strength = 5.0
+falloff = 0.5
+
+[emitters.render]
+mode = "ribbon"
+blend = "additive"
+texture = "icicle.texture:textures/ribbon.png"
+softParticleFade = 0.2
+lit = false
+sortMode = "none"
+
+[emitters.render.ribbon]
+width = 0.14
+uvMode = "stretch"
+uvTileLength = 1.0
+minVertexDistance = 0.04

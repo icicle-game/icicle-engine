@@ -1,0 +1,98 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 5
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.visibilityBuffer" }]
+passes = [
+  { id = "camera-0/cull_instances", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass1", culled = { "$null" = true } },
+  { id = "camera-0/visShadow", culled = { "$null" = true } },
+  { id = "camera-0/visRaster", culled = { "$null" = true } },
+  { id = "camera-0/hzb_mid", culled = { "$null" = true } },
+  { id = "camera-0/cull_prep2", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass2", culled = { "$null" = true } },
+  { id = "camera-0/visRaster_pass2", culled = { "$null" = true } },
+  { id = "camera-0/hzb_final", culled = { "$null" = true } },
+  { id = "camera-0/visClassify", culled = { "$null" = true } },
+  { id = "camera-0/visResolve", culled = { "$null" = true } },
+  { id = "camera-0/visOutline", culled = { "$null" = true } },
+  { id = "camera-0/composite", culled = { "$null" = true } },
+]
+
+[[steps]]
+frame = 10
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances"]
+
+[steps.expect.counters]
+"icicle.render.instances" = 12
+
+[[steps]]
+frame = 10
+call = "render.screenshot"
+
+[steps.params]
+name = "vg-lit"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 15
+call = "render.set_view_mode"
+
+[steps.params]
+mode = "clusters"
+
+[[steps]]
+frame = 16
+call = "render.screenshot"
+
+[steps.params]
+name = "vg-clusters"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 20
+call = "render.set_view_mode"
+
+[steps.params]
+mode = "lod"
+
+[[steps]]
+frame = 21
+call = "render.screenshot"
+
+[steps.params]
+name = "vg-lod"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 25
+call = "render.set_view_mode"
+
+[steps.params]
+mode = "triangles"
+
+[[steps]]
+frame = 26
+call = "render.screenshot"
+
+[steps.params]
+name = "vg-triangles"
+
+[steps.expect]
+likelyBlank = false
