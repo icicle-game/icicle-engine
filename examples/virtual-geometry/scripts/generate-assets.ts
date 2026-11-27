@@ -143,7 +143,7 @@ function torusKnotPart(material: Material): GeometryPart {
     for (let j = 0; j < vSteps; j++) {
       const a = i * (vSteps + 1) + j;
       const b = a + vSteps + 1;
-      indices.push(a, b, a + 1, a + 1, b, b + 1);
+      indices.push(a, a + 1, b, a + 1, b + 1, b);
     }
   }
   return { positions, normals, uvs, indices, material };
