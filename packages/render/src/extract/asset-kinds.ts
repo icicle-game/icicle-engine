@@ -3,6 +3,7 @@ import {
   defineAssetKind,
   definePlugin,
   type JsonObject,
+  type JsonValue,
   type Optional,
   type Plugin,
   parseDocument,
@@ -18,6 +19,12 @@ import {
 } from "../materials/material.ts";
 import { baseOf, defaultOf, texture } from "../materials/material-schema.ts";
 import { type ShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
+import {
+  readVfxEffect,
+  type VfxEffect,
+  vfxJsonSchema,
+  writeVfxEffect,
+} from "../particles/vfx-asset.ts";
 import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
 import { type BakedTexture, decodeBakedTexture } from "../textures/baked-texture.ts";
 import { textureThumbnailer } from "./thumbnails.ts";
@@ -125,13 +132,32 @@ export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Mat
   },
 });
 
-/** The Asset Kinds of Meshes, Textures and Materials, the Shading Models `icicle.pbr` and `icicle.unlit`, and the Texture Thumbnailer. */
+/** Authored `.ivfx` TOML/JSON Asset Kind (`icicle.vfx`), loading referenced textures and meshes. */
+export const VfxAssetKind: DefinedAssetKind<VfxEffect> = defineAssetKind<VfxEffect>({
+  id: "icicle.vfx",
+  extensions: [".ivfx"],
+  inline: (effect) => writeVfxEffect(effect),
+  author: (json: JsonValue) =>
+    utf8Encode.encode(tomlText(writeVfxEffect(readVfxEffect(json)), vfxJsonSchema)),
+  decode(bytes, ctx) {
+    const effect = readVfxEffect(parseDocument(utf8Decode.decode(bytes)));
+    for (const emitter of effect.emitters) {
+      const { texture, mesh } = emitter.render;
+      if (texture?.startsWith("icicle.texture:")) ctx.load(texture);
+      if (mesh?.startsWith("icicle.mesh:")) ctx.load(mesh);
+    }
+    return effect;
+  },
+});
+
+/** The Asset Kinds of Meshes, Textures, Materials and VFX Effects, the Shading Models `icicle.pbr` and `icicle.unlit`, and the Texture Thumbnailer. */
 export const RenderAssetsPlugin: Plugin = definePlugin({
   name: "icicle.renderAssets",
   register: [
     MeshAssetKind,
     TextureAssetKind,
     MaterialAssetKind,
+    VfxAssetKind,
     textureThumbnailer,
     pbrShadingModel,
     unlitShadingModel,
