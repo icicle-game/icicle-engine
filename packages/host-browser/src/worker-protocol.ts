@@ -1,0 +1,63 @@
+/** The discriminated message protocol between the Page Bridge and each App Worker. */
+import type { AppMode, ExecutorAddress, Optional } from "@icicle-engine/core";
+
+export type Executor = "auto" | "single" | "parallel" | ExecutorAddress;
+
+/** What an App Worker or the Page Bridge asks of the Project's files under the Project root. */
+export type FileRequest =
+  | { readonly op: "write"; readonly path: string; readonly base64: string }
+  | { readonly op: "move"; readonly path: string; readonly to: string }
+  | { readonly op: "remove"; readonly path: string }
+  | { readonly op: "list"; readonly path: string };
+
+/** The page's or dev server's answer to one FileRequest. */
+export interface FileReply {
+  readonly id: number;
+  readonly paths?: Optional<readonly string[]>;
+  readonly error?: Optional<string>;
+  /** "NotFoundError" when the file is missing. */
+  readonly name?: Optional<string>;
+}
+
+export interface StartMessage {
+  readonly kind: "start";
+  /** An absolute URL, so Task Pool Workers import the same module. */
+  readonly game: string;
+  readonly inspect: boolean;
+  readonly mode: AppMode;
+  /** The URL of the Project root, which Host IO paths are relative to. */
+  readonly root: string;
+  /** The Project's asset root, served as the Asset Source `icicle.project`. */
+  readonly assets?: Optional<string>;
+  /** Whether the Project was baked: its `baked/` is served instead of the asset root. */
+  readonly baked?: Optional<boolean>;
+  readonly canvas?: Optional<OffscreenCanvas>;
+  readonly workers?: Optional<number>;
+  readonly paused?: Optional<boolean>;
+  /** An address's module is an absolute URL. */
+  readonly executor?: Optional<Executor>;
+}
+
+/** Every message the Page Bridge sends to an App Worker. */
+export type PageToWorker =
+  | StartMessage
+  | { readonly kind: "open-port"; readonly readOnly: boolean; readonly push: boolean }
+  | { readonly kind: "add-window"; readonly window: string; readonly canvas: OffscreenCanvas }
+  | { readonly kind: "remove-window"; readonly window: string }
+  | ({ readonly kind: "file-reply" } & FileReply)
+  | { readonly kind: "files-changed"; readonly paths: readonly string[] };
+
+/** Every message an App Worker sends to the Page Bridge. */
+export type WorkerToPage =
+  | { readonly kind: "started"; readonly executor: string; readonly instance: string }
+  | {
+      readonly kind: "start-failed";
+      readonly error: string;
+      readonly badExecutor?: Optional<boolean>;
+    }
+  | {
+      readonly kind: "status";
+      readonly paused?: Optional<boolean>;
+      readonly lastError?: Optional<string>;
+    }
+  | { readonly kind: "file-request"; readonly id: number; readonly request: FileRequest };

@@ -141,7 +141,13 @@ export {
   type RenderState,
   readMaterial,
 } from "./materials/material.ts";
-export { drawBucket, type MaterialPass, MaterialPassKind } from "./materials/material-pass.ts";
+export {
+  type DrawBucketSpec,
+  drawBucket,
+  drawBucketSpec,
+  type MaterialPass,
+  MaterialPassKind,
+} from "./materials/material-pass.ts";
 export {
   type MaterialParams,
   type ParamOptions,
@@ -178,6 +184,7 @@ export {
   type MeshData,
 } from "./pools/geometry-pool.ts";
 export { InstancePool, type InstanceRecord, instancePoolLibrary } from "./pools/instance-pool.ts";
+export { decodeOctahedral, encodeOctahedral } from "./pools/octahedral.ts";
 export type {
   LinkedShader,
   ShaderLibrary,

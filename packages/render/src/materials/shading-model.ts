@@ -106,10 +106,24 @@ export const ShadingModelKind: Kind<ShadingModel, "add" | "replace"> = defineKin
   checkReplace: replacementProblem,
 });
 
-/** Throws when the Material Schema holds a type a Material cannot store, or switches exceed the limit. */
+/** Throws when the Shading Model's module declares a binding: it reaches data only through its params and `icicle_texture`. */
+export function checkBindings({
+  id,
+  shader: { library, module },
+}: Pick<ShadingModel, "id" | "shader">): void {
+  const path = module.split("::").slice(1).join("/") || "lib";
+  if (/@(group|binding)\s*\(/.test(library.modules[`./${path}.wesl`] ?? "")) {
+    throw new Error(
+      `Shading Model ${id} declares a binding in ${module}; it may only read its params and textures through icicle_texture.`,
+    );
+  }
+}
+
+/** Throws when the Material Schema holds a type a Material cannot store, its module declares a binding, or switches exceed the limit. */
 export function defineShadingModel<const S extends Fields>(
   options: ShadingModelOptions<S>,
 ): DefinedShadingModel<S> {
+  checkBindings(options);
   const { id, version = 1, schema, switches = [], functions = [], migrate = {} } = options;
   const byWgslName = new Map<string, string>();
   for (const [name, field] of Object.entries(schema)) {

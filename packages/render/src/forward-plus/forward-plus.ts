@@ -14,7 +14,7 @@ import type {
 } from "@icicle-engine/gpu";
 import type { CameraView } from "../extract/camera.ts";
 import { imageReads } from "../extract/image-targets.ts";
-import type { MaterialPass } from "../materials/material-pass.ts";
+import type { DrawBucketSpec, MaterialPass } from "../materials/material-pass.ts";
 import { snakeCase } from "../materials/material-schema.ts";
 import { MaterialTable, materialTableLibrary } from "../materials/material-table.ts";
 import type { ShadingModel } from "../materials/shading-model.ts";
@@ -24,7 +24,7 @@ import { type ViewMode, viewModes } from "../protocol.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 import { ShaderLibraries } from "../shaders/shader-libraries.ts";
 import type { TexturePages } from "../textures/texture-pages.ts";
-import { samplerKinds, type TextureTable } from "../textures/texture-table.ts";
+import type { TextureTable } from "../textures/texture-table.ts";
 import { icicleLibrary, positionOnlyShadingModel } from "./shading-models.ts";
 import { fitCascade, fromAffine, frustumPlanes, invert, multiply } from "./view-math.ts";
 
@@ -524,16 +524,6 @@ function forwardPlusLibrary(models: Iterable<ShadingModel>): ShaderLibrary {
   return { name: "icicle_forward_plus", edition: "2026_pre", modules };
 }
 
-/** Throws when the Shading Model's module declares a binding: it reaches data only through its params and `icicle_texture`. */
-function checkBindings({ id, shader: { library, module } }: ShadingModel): void {
-  const path = module.split("::").slice(1).join("/") || "lib";
-  if (/@(group|binding)\s*\(/.test(library.modules[`./${path}.wesl`] ?? "")) {
-    throw new Error(
-      `Shading Model ${id} declares a binding in ${module}; it may only read its params and textures through icicle_texture.`,
-    );
-  }
-}
-
 /** The default 3D Render Path: cull, shadow, prepass, opaque, then the shared `icicle.tonemap`. */
 export const forwardPlusPath: RenderPath = {
   id: "icicle.forwardPlus",
@@ -560,10 +550,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   const shadowMapSize = options.shadowMapSize ?? 2048;
   const shadowDistance = options.shadowDistance ?? 50;
   const models = new Map<string, ShadingModel>();
-  for (const model of [positionOnlyShadingModel, ...options.models]) {
-    checkBindings(model);
-    models.set(model.id, model);
-  }
+  for (const model of [positionOnlyShadingModel, ...options.models]) models.set(model.id, model);
   const materials = new MaterialTable({
     models: models.values(),
     passes: materialPasses,
@@ -603,22 +590,6 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         : []),
     ],
   });
-  const pagesLayout = device.createBindGroupLayout({
-    label: "icicle.forwardPlus.texturePages",
-    entries: [
-      storage(0, fragmentStage),
-      ...samplerKinds.map((_, i) => ({
-        binding: 1 + i,
-        visibility: fragmentStage,
-        sampler: { type: "filtering" as const },
-      })),
-      ...pages.groups.map((_, i) => ({
-        binding: 1 + samplerKinds.length + i,
-        visibility: fragmentStage,
-        texture: { sampleType: "float" as const, viewDimension: "2d-array" as const },
-      })),
-    ],
-  });
   const shadowLayout = device.createBindGroupLayout({
     label: "icicle.forwardPlus.shadow",
     entries: [
@@ -643,16 +614,16 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   });
   const passLayouts: Record<string, GPUPipelineLayout> = {
     [prepassMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pagesLayout],
+      bindGroupLayouts: [drawLayout, pages.layout],
     }),
     [shadowMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pagesLayout],
+      bindGroupLayouts: [drawLayout, pages.layout],
     }),
     [opaqueMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pagesLayout, shadowLayout],
+      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout],
     }),
     [outlineMaterialPass.id]: device.createPipelineLayout({
-      bindGroupLayouts: [drawLayout, pagesLayout, shadowLayout],
+      bindGroupLayouts: [drawLayout, pages.layout, shadowLayout],
     }),
   };
   const shadowSampler = device.createSampler({
@@ -675,16 +646,14 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
   const culling = [cullPipeline("reset"), cullPipeline("cull")] as const;
 
   const pipelines = new Map<string, CachedPipeline<GPURenderPipeline>>();
-  function pipelineOf(key: string): CachedPipeline<GPURenderPipeline> {
-    let cached = pipelines.get(key);
+  function pipelineOf(spec: DrawBucketSpec): CachedPipeline<GPURenderPipeline> {
+    let cached = pipelines.get(spec.key);
     if (cached) return cached;
-    const [passId = "", program = "", state = ""] = key.split("/");
-    const [modelId = "", ...on] = program.split("+");
-    const model = models.get(modelId) as ShadingModel;
-    const pass = materialPasses.find((p) => p.id === passId) as MaterialPass;
-    const conditions: Record<string, boolean> = { icicle_alpha_mask: state.startsWith("mask") };
+    const model = models.get(spec.modelId) as ShadingModel;
+    const pass = materialPasses.find((p) => p.id === spec.passId) as MaterialPass;
+    const conditions: Record<string, boolean> = { icicle_alpha_mask: spec.alphaMode === "mask" };
     for (const name of model.switches) {
-      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = on.includes(name);
+      conditions[`${snakeCase(model.id)}_${snakeCase(name)}`] = spec.switches.includes(name);
     }
     const root = (m: ShadingModel) => `icicle_forward_plus::${passName(pass)}::${snakeCase(m.id)}`;
     const opaque = pass === opaqueMaterialPass;
@@ -694,18 +663,18 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
       : pass === prepassMaterialPass || outline
         ? [{ format: "rgba16float" }, { format: "r32uint" }]
         : [];
-    cached = session.pipelines.render(`${key}/${tier}`, {
+    cached = session.pipelines.render(`${spec.key}/${tier}`, {
       shader: () => link(root(model), conditions),
       // A failed opaque Draw Bucket still draws, in the error color.
       ...(opaque && { fallback: link(root(positionOnlyShadingModel)) }),
       descriptor: {
-        label: key,
-        layout: passLayouts[passId] as GPUPipelineLayout,
+        label: spec.key,
+        layout: passLayouts[spec.passId] as GPUPipelineLayout,
         vertex: { entryPoint: "vs" },
         fragment: { entryPoint: "fs", targets },
         // The hull shows only its back faces, double-sided or not.
         primitive: {
-          cullMode: outline ? "front" : state.endsWith("doubleSided") ? "none" : "back",
+          cullMode: outline ? "front" : spec.doubleSided ? "none" : "back",
         },
         depthStencil: {
           format: "depth32float",
@@ -714,7 +683,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         },
       },
     });
-    pipelines.set(key, cached);
+    pipelines.set(spec.key, cached);
     return cached;
   }
 
@@ -836,12 +805,12 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     ],
     setup(graph, context) {
       const view = cameraView(views, context.id);
-      const keys = materials.drawBuckets;
-      const buckets = keys.length;
+      const specs = materials.drawBucketSpecs;
+      const buckets = specs.length;
       // Pipelines are requested as soon as a Material brings a new Draw Bucket, not when first drawn.
       if (buckets !== cachedBucketCount) {
         drawOrder = [
-          ...Map.groupBy(keys.keys(), (b) => pipelineOf(keys[b] as string)).values(),
+          ...Map.groupBy(specs.keys(), (b) => pipelineOf(specs[b] as DrawBucketSpec)).values(),
         ].flat();
         cachedBucketCount = buckets;
         basesDirty = true;
@@ -913,8 +882,8 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     const index = materialPasses.indexOf(pass);
     const sampling = new Map(
       [...materials.images].filter(([slot]) => {
-        const key = materials.drawBuckets[materials.drawBucketOf(slot, index) ?? -1];
-        return key !== undefined && !key.startsWith(`${pass.id}/icicle.positionOnly/`);
+        const spec = materials.drawBucketSpecs[materials.drawBucketOf(slot, index) ?? -1];
+        return spec !== undefined && !spec.positionOnly;
       }),
     );
     if (sampling.size === 0) return [];
@@ -968,13 +937,13 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
           ...(offsets ? [{ binding: 5, resource: { buffer: r.buffer(offsets), size: 16 } }] : []),
         ],
       });
-      encoder.setBindGroup(1, pages.bindGroup(pagesLayout, r.buffer(table)));
-      const keys = drawOrder.map((b) => materials.drawBuckets[b] as string);
-      const ready = keys.map((key) =>
-        key.startsWith(`${pass.id}/`) ? (pipeline ?? pipelineOf(key)).pipeline : undefined,
+      encoder.setBindGroup(1, pages.bindGroup(r.buffer(table)));
+      const specs = drawOrder.map((b) => materials.drawBucketSpecs[b] as DrawBucketSpec);
+      const ready = specs.map((spec) =>
+        spec.passId === pass.id ? (pipeline ?? pipelineOf(spec)).pipeline : undefined,
       );
       const args = r.buffer(draws);
-      for (let slot = 0; slot < keys.length; ) {
+      for (let slot = 0; slot < specs.length; ) {
         const current = ready[slot];
         if (!current) {
           slot++;
@@ -984,7 +953,7 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
         // the tier has it; below T2 that is a draw each, so each is counted on its own.
         let count = 1;
         while (tier === "T2" && ready[slot + count] === current) count++;
-        for (const key of keys.slice(slot, slot + count)) r.drawBucket(key);
+        for (const spec of specs.slice(slot, slot + count)) r.drawBucket(spec.key);
         encoder.setPipeline(current);
         const base = offsetAlignment * (drawOrder[slot] as number);
         encoder.setBindGroup(0, group, offsets ? [base] : []);
@@ -1162,9 +1131,9 @@ export function createForwardPlus(options: ForwardPlusOptions): ForwardPlus {
     time: 0,
     drawBuckets() {
       const room = capacities();
-      return materials.drawBuckets.map((key, b) => {
-        const { status, diagnostics } = pipelineOf(key);
-        return { drawBucket: key, status, diagnostics, capacity: room[b] ?? 0 };
+      return materials.drawBucketSpecs.map((spec, b) => {
+        const { status, diagnostics } = pipelineOf(spec);
+        return { drawBucket: spec.key, status, diagnostics, capacity: room[b] ?? 0 };
       });
     },
     async ready() {

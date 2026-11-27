@@ -1,27 +1,33 @@
 /** The App Worker: the App Thread of one mounted App. */
 import {
   type App,
-  type AppMode,
   type AppOptions,
   addressedDriver,
   addressedInspectionPlugin,
   createApp,
   drive,
-  type ExecutorAddress,
   importExecutor,
   importPlugin,
   type Optional,
   serveInspection,
 } from "@icicle-engine/core";
 import { describe, located } from "./errors.ts";
-import { bakedAssets, projectAssets, workerFiles } from "./files.ts";
+import { bakedAssets, projectAssets, type WorkerMessageScope, workerFiles } from "./files.ts";
 import { browserHost } from "./host.ts";
+import type { PageToWorker, StartMessage, WorkerToPage } from "./worker-protocol.ts";
 
 // A dedicated worker's global scope talks to the page like a MessagePort.
-const scope = globalThis as unknown as MessagePort;
+const scope = globalThis as unknown as WorkerMessageScope;
 
 /** Set once the App has started; until then an error nothing catches fails the start. */
 let started: Optional<App>;
+let targets: Optional<Map<string, GPUCanvasContext>>;
+let inspect = false;
+let startRequested = false;
+
+function post(message: WorkerToPage): void {
+  scope.postMessage(message);
+}
 
 /**
  * Writes an error nothing caught to the App's log and tells the page, instead of only the console;
@@ -31,7 +37,7 @@ function uncaught(message: string): boolean {
   if (!started) return false;
   console.error(message);
   started.log.write("error", "host", message);
-  scope.postMessage({ lastError: message });
+  post({ kind: "status", lastError: message });
   return true;
 }
 addEventListener("error", (e) => {
@@ -41,31 +47,9 @@ addEventListener("unhandledrejection", (e) => {
   if (uncaught(`Unhandled rejection: ${describe(e.reason)}`)) e.preventDefault();
 });
 
-interface Start {
-  /** An absolute URL, so Task Pool Workers import the same module. */
-  readonly game: string;
-  readonly inspect: boolean;
-  readonly mode: AppMode;
-  /** The URL of the Project root, which Host IO paths are relative to. */
-  readonly root: string;
-  /** The Project's asset root, served as the Asset Source `icicle.project`. */
-  readonly assets?: string;
-  /** Whether the Project was baked: its `baked/` is served instead of the asset root. */
-  readonly baked?: boolean;
-  readonly canvas?: OffscreenCanvas;
-  readonly workers?: number;
-  readonly paused?: boolean;
-  /** An address's module is an absolute URL. */
-  readonly executor?: "auto" | "single" | "parallel" | ExecutorAddress;
-}
-
-type Later =
-  | { readonly readOnly: boolean; readonly push: boolean }
-  | { readonly addWindow: string; readonly canvas: OffscreenCanvas }
-  | { readonly removeWindow: string };
-
-scope.onmessage = async ({ data }: MessageEvent<Start>) => {
-  if (!("game" in data)) return;
+async function handleStart(data: StartMessage): Promise<void> {
+  if (startRequested) return;
+  startRequested = true;
   try {
     // Every root by address, so the Parallel Executor's Task Pool Workers can rebuild the App.
     const game = await importPlugin({ module: data.game });
@@ -76,12 +60,12 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
         typeof data.executor === "object" ? await importExecutor(data.executor) : data.executor;
     } catch (e) {
       // The address is at fault, not the Game: the page reports this message as it is.
-      scope.postMessage({ badExecutor: (e as Error).message });
+      post({ kind: "start-failed", error: (e as Error).message, badExecutor: true });
       return;
     }
-    const targets = new Map<string, GPUCanvasContext>();
+    const appTargets = new Map<string, GPUCanvasContext>();
     const context = data.canvas?.getContext("webgpu");
-    if (context) targets.set("main", context);
+    if (context) appTargets.set("main", context);
     const app = createApp({
       plugins: [
         ...(data.inspect ? [addressedInspectionPlugin] : []),
@@ -91,7 +75,7 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
           : [data.baked ? bakedAssets(root) : projectAssets(root, assets)]),
         game,
       ],
-      host: browserHost(globalThis, targets, workerFiles(root), uncaught),
+      host: browserHost(globalThis, appTargets, workerFiles(root, scope), uncaught),
       mode: data.mode,
       ...(data.workers && { workers: data.workers }),
       ...(executor && { executor }),
@@ -101,30 +85,11 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
       app.log.write("warn", "host", warning);
     }
     await app.start();
-    // Every later message hands over a port: a client's, whose client may want notifications, or
-    // one to answer once the App has taken or dropped a Window's canvas.
-    const inspect = data.inspect;
-    scope.onmessage = ({ data, ports: [port] }: MessageEvent<Later>) => {
-      if (!port) return;
-      if ("addWindow" in data) {
-        targets.set(data.addWindow, data.canvas.getContext("webgpu") as GPUCanvasContext);
-        return port.postMessage({});
-      }
-      if ("removeWindow" in data) {
-        targets.delete(data.removeWindow);
-        return port.postMessage({});
-      }
-      if (!inspect) return;
-      const notify = data.push
-        ? (notification: string) => port.postMessage({ notification })
-        : undefined;
-      const send = serveInspection(app, { readOnly: data.readOnly, notify });
-      port.onmessage = async ({ data }: MessageEvent<{ seq: number; message: string }>) =>
-        port.postMessage({ seq: data.seq, response: await send(data.message) });
-    };
+    targets = appTargets;
+    inspect = data.inspect;
     started = app;
-    scope.postMessage({
-      ok: true,
+    post({
+      kind: "started",
       executor: app.registryReport().executor.kind,
       instance: app.instance,
     });
@@ -132,12 +97,58 @@ scope.onmessage = async ({ data }: MessageEvent<Start>) => {
     drive(app, requestAnimationFrame, {
       paused: data.paused ?? false,
       onPausedChange: (paused, lastError) =>
-        scope.postMessage(lastError === undefined ? { paused } : { paused, lastError }),
+        post(
+          lastError === undefined
+            ? { kind: "status", paused }
+            : { kind: "status", paused, lastError },
+        ),
     });
   } catch (e) {
-    scope.postMessage({ error: describe(e) });
+    post({ kind: "start-failed", error: describe(e) });
   }
-};
+}
+
+scope.addEventListener("message", (event: MessageEvent<PageToWorker>) => {
+  const data = event.data;
+  if (!data || typeof data !== "object") return;
+  switch (data.kind) {
+    case "start":
+      void handleStart(data);
+      break;
+    case "add-window": {
+      const port = event.ports[0];
+      if (!port || !targets) return;
+      targets.set(data.window, data.canvas.getContext("webgpu") as GPUCanvasContext);
+      port.postMessage({});
+      break;
+    }
+    case "remove-window": {
+      const port = event.ports[0];
+      if (!port || !targets) return;
+      targets.delete(data.window);
+      port.postMessage({});
+      break;
+    }
+    case "open-port": {
+      const port = event.ports[0];
+      if (!port || !started || !inspect) return;
+      const notify = data.push
+        ? (notification: string) => port.postMessage({ notification })
+        : undefined;
+      const send = serveInspection(started, { readOnly: data.readOnly, notify });
+      port.addEventListener(
+        "message",
+        async ({ data: request }: MessageEvent<{ seq: number; message: string }>) =>
+          port.postMessage({ seq: request.seq, response: await send(request.message) }),
+      );
+      port.start();
+      break;
+    }
+    case "file-reply":
+    case "files-changed":
+      break;
+  }
+});
 
 /** What the page's Content Security Policy forbids that engine threads rely on, as warnings. */
 async function blockedByPolicy(): Promise<string[]> {

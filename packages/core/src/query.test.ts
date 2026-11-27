@@ -10,7 +10,7 @@ import {
   f32,
   vec3f,
 } from "./component.ts";
-import { opt, query, read, write } from "./query.ts";
+import { opt, type QueryData, query, type RowLocation, read, write } from "./query.ts";
 import { createRegistryBuilder } from "./registry.ts";
 import { createWorld } from "./world.ts";
 
@@ -216,4 +216,105 @@ test("row values are typed by the terms: write is mutable, read is readonly, opt
   expect(() => {
     vel.x = 2;
   }).toThrow(TypeError);
+});
+
+test("forEachChunk visits matched Chunks and Slice ranges, honoring changed filters and write ticks", () => {
+  const world = createWorld(registryOf(Position, Velocity, Frozen), { chunkRows: 4 });
+  const es = Array.from({ length: 6 }, (_, i) =>
+    world.spawn([Position, { p: [i, 0, 0] }], [Velocity, { x: i * 2 }]),
+  );
+  world.spawn([Position], [Velocity], [Frozen]);
+
+  const writerSpec = query([write(Position), read(Velocity)], { without: [Frozen] });
+  const writer = world.query(writerSpec) as QueryData<typeof writerSpec.terms>;
+  const changed = world.query(query([read(Position)], { changed: [Position] }));
+
+  world.tick = 1;
+  const seen: [Entity, number, number][] = [];
+  writer.forEachChunk((chunk, from, to) => {
+    const pos = chunk.column(Position);
+    const vel = chunk.column(Velocity);
+    if (!pos || !vel) throw new Error("matched Chunk lacks a column");
+    for (let row = from; row < to; row++) {
+      seen.push([
+        chunk.entities[row] as Entity,
+        pos.f32[row * pos.stride + (pos.at.p as number)] as number,
+        vel.f32[row * vel.stride + (vel.at.x as number)] as number,
+      ]);
+    }
+  });
+  expect(seen).toEqual(es.map((e, i) => [e, i, i * 2]));
+
+  // Consume initial changed state on tick 2, then visit only the first half of chunk 0 via a Slice.
+  world.tick = 2;
+  changed.forEachChunk(() => {});
+  world.tick = 3;
+  const slices = writer.slices(2);
+  expect(slices.length).toBeGreaterThanOrEqual(3);
+  writer.only = slices[0];
+  const sliceRows: Entity[] = [];
+  writer.forEachChunk((chunk, from, to) => {
+    for (let row = from; row < to; row++) sliceRows.push(chunk.entities[row] as Entity);
+  });
+  writer.only = undefined;
+  expect(sliceRows).toEqual(es.slice(0, 2));
+
+  // Only the first Chunk (containing es[0..3]) was stamped on tick 3.
+  world.tick = 4;
+  const changedRows: Entity[] = [];
+  changed.forEachChunk((chunk, from, to) => {
+    for (let row = from; row < to; row++) changedRows.push(chunk.entities[row] as Entity);
+  });
+  expect(changedRows).toEqual(es.slice(0, 4));
+});
+
+test("locate fills a RowLocation for matched Entities, respects Slices and changed, and stamps write ticks", () => {
+  const world = createWorld(registryOf(Position, Velocity, Frozen), { chunkRows: 4 });
+  const es = Array.from({ length: 6 }, (_, i) =>
+    world.spawn([Position, { p: [i, 0, 0] }], [Velocity, { x: i * 10 }]),
+  );
+  const frozen = world.spawn([Position], [Velocity], [Frozen]);
+  const dead = world.spawn([Position], [Velocity]);
+  world.despawn(dead);
+
+  const writerSpec = query([write(Position), read(Velocity)], { without: [Frozen] });
+  const writer = world.query(writerSpec) as QueryData<typeof writerSpec.terms>;
+  const changed = world.query(query([read(Position)], { changed: [Position] }));
+
+  // Prime changed on tick 1.
+  world.tick = 1;
+  changed.forEachChunk(() => {});
+
+  const loc: RowLocation = { chunk: undefined, row: -1 };
+  world.tick = 2;
+  // Locate es[4] in the second Chunk; only the second Chunk's Position tick should be stamped.
+  expect(writer.locate(es[4] as Entity, loc)).toBe(true);
+  expect(loc.chunk).toBeDefined();
+  expect(loc.row).toBe(0);
+  const velCol = loc.chunk?.column(Velocity);
+  expect(velCol?.f32[loc.row * velCol.stride + (velCol.at.x as number)]).toBe(40);
+
+  // Unmatched or dead Entities return false and leave `loc` untouched.
+  const prevChunk = loc.chunk;
+  expect(writer.locate(frozen, loc)).toBe(false);
+  expect(writer.locate(dead, loc)).toBe(false);
+  expect(loc.chunk).toBe(prevChunk);
+  expect(loc.row).toBe(0);
+
+  // Verify write tick stamping and changed filtering through locate.
+  world.tick = 3;
+  const changedLoc: RowLocation = { chunk: undefined, row: -1 };
+  expect(changed.locate(es[0] as Entity, changedLoc)).toBe(false);
+  expect(changedLoc.chunk).toBeUndefined();
+  expect(changed.locate(es[5] as Entity, changedLoc)).toBe(true);
+  expect(changedLoc.row).toBe(1);
+
+  // Slice boundary: only Entities inside [from, to) of the active Slice match locate.
+  const slices = writer.slices(2);
+  writer.only = slices[0]; // rows [0, 2) of chunk 0
+  expect(writer.locate(es[1] as Entity, loc)).toBe(true);
+  expect(loc.row).toBe(1);
+  expect(writer.locate(es[2] as Entity, loc)).toBe(false);
+  expect(loc.row).toBe(1);
+  writer.only = undefined;
 });
