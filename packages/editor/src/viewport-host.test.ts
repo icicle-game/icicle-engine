@@ -11,6 +11,7 @@ import type { Session } from "./app-sessions.ts";
 import type { TreeEntity } from "./entity-tree.ts";
 import { defaultGameSettings, type GameSettings } from "./game-view.ts";
 import { defaultViewportLayout } from "./layout.ts";
+import { renderHiding } from "./render-hiding.ts";
 import { defaultSnap } from "./snap.ts";
 import { state } from "./state.ts";
 import { createViewportHost, type ViewportHost } from "./viewport-host.ts";
@@ -102,6 +103,7 @@ function fakeSession(
       },
       schemas: { "icicle.SceneInstance": {} },
       scene: { path: () => "scenes/main.iscene" },
+      hiding: renderHiding(),
       report,
     } as unknown as Session,
   };

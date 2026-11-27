@@ -13,12 +13,12 @@ import { flush } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { Session } from "./app-sessions.ts";
-import { type CommandContext, createEditorCommands } from "./editor-commands.ts";
+import { createEditorCommands } from "./editor-commands.ts";
 import { entityTree } from "./entity-tree.ts";
 import { inspector } from "./inspector.ts";
 import { attachKeymap } from "./keymap.ts";
 import type { CommandUi } from "./menu.tsx";
-import { state } from "./state.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 import { themeCss } from "./theme/tokens.ts";
 import { TreePanel } from "./tree-panel.tsx";
 import { undoStack } from "./undo-stack.ts";
@@ -77,13 +77,12 @@ async function showTree() {
   } as unknown as Session;
   await session.tree.load();
   await client.call("rpc.subscribe", { method: "world.changes" });
-  const commands = createEditorCommands({
-    apps: { session: () => session, edit: () => session, shown: () => "edit", apps: () => [] },
-    dock: {},
-    mac: false,
-    keyOverrides: state({}),
-    report: session.report,
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: { session: () => session, edit: () => session },
+      ui: { report: session.report },
+    }),
+  );
   const ui: CommandUi = { commands, mac: false };
   render(() => (
     <div

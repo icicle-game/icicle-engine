@@ -23,7 +23,7 @@ import { componentClipboard, focusedComponent } from "./component-clipboard.ts";
 import { consoleLog } from "./console-log.ts";
 import { ConsoleActions, ConsoleCounts, ConsolePanel } from "./console-panel.tsx";
 import { createDock, type Dock } from "./dock.tsx";
-import { createEditorCommands, download } from "./editor-commands.ts";
+import { createEditorCommands, download, type PickScene } from "./editor-commands.ts";
 import { GameActions } from "./game-panel.tsx";
 import { defaultGameSettings } from "./game-view.ts";
 import { locale, m } from "./i18n/i18n.ts";
@@ -36,8 +36,7 @@ import { CommandButton, type CommandUi, MenuBar } from "./menu.tsx";
 import { namedLayouts } from "./named-layouts.ts";
 import { profiler } from "./profiler.ts";
 import { ProfilerActions, ProfilerPanel, type ProfilerTab } from "./profiler-panel.tsx";
-import { renderHidingOf } from "./render-hiding.ts";
-import { type PickScene, SceneName, ScenePrompts } from "./scene-bar.tsx";
+import { SceneName, ScenePrompts } from "./scene-bar.tsx";
 import { state } from "./state.ts";
 import {
   Gamepad2,
@@ -62,8 +61,8 @@ import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
 import { createViewportHost } from "./viewport-host.ts";
 
 export { type LoggedCall, logCalls } from "./call-log.ts";
+export type { PickScene } from "./editor-commands.ts";
 export type { LayoutStore } from "./layout.ts";
-export type { PickScene } from "./scene-bar.tsx";
 export {
   type ProjectTemplate,
   projectTemplates,
@@ -313,47 +312,31 @@ export function startEditor(
   );
   const commands = createEditorCommands({
     apps,
-    // The commands that work the Dock do nothing until it is laid out.
-    dock: {
-      showPanel: (id) => dock.get()?.showPanel(id),
-      applyPreset: (preset) => dock.get()?.applyPreset(preset),
-      layout: () => dock.get()?.layout(),
-      restore: (text) => dock.get()?.restore(text) ?? false,
-      toggleMaximize: () => dock.get()?.toggleMaximize(),
-      maximized: () => dock.get()?.maximized() ?? false,
-      hasActiveGroup: () => dock.get()?.hasActiveGroup() ?? false,
-      togglePopout: () => dock.get()?.togglePopout(),
-      popped: () => dock.get()?.popped() ?? false,
-      canPopOut: () => dock.get()?.canPopOut() ?? false,
-    },
-    axes: viewports.axes,
-    gizmo: viewports.gizmo,
-    stats: viewports.stats,
-    viewMode: viewports.viewMode,
-    viewportLayout: viewports.layout,
-    viewport: () => (viewports.ready() ? viewports : undefined),
+    dock: dock.get,
+    viewport: viewports,
+    settings,
     console: log,
     profiler: profiling,
-    palette: { open: () => paletteOpen.set({ doc: activeDocument }) },
-    quickPick: { open: (pick) => paletteOpen.set({ doc: activeDocument, pick }) },
     layouts,
-    notify,
-    saveFile: (name, data) => download(root.ownerDocument, name, data),
-    menuBar: {
-      focus: () => root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
-    },
-    settings,
-    pickScene,
-    shell:
-      toggleDevTools || pickProject || openProject
-        ? { toggleDevTools, pickProject, openProject }
-        : undefined,
-    mac,
-    keyOverrides: keymap.overrides,
     clipboard,
-    focusedComponent: () => focusedComponent(activeDocument),
-    focusedMaterial: () => focusedMaterialEditor(activeDocument),
-    report,
+    keymap: { mac, overrides: keymap.overrides },
+    ui: {
+      openQuickPick: (pick) =>
+        paletteOpen.set(pick ? { doc: activeDocument, pick } : { doc: activeDocument }),
+      notify,
+      focusMenuBar: () =>
+        root.querySelector<HTMLElement>("[role=menubar] > [role=menuitem]")?.focus(),
+      focusedComponent: () => focusedComponent(activeDocument),
+      focusedMaterial: () => focusedMaterialEditor(activeDocument),
+      report,
+    },
+    shell: {
+      saveFile: (name, data) => download(root.ownerDocument, name, data),
+      pickScene,
+      toggleDevTools,
+      pickProject,
+      openProject,
+    },
   });
   const ui: CommandUi = { commands, mac };
   /** Takes the key chords pressed in `doc`, and follows the focus into it; the result stops both. */
@@ -461,13 +444,7 @@ export function startEditor(
     panels = editorPanels({
       tree: () => (
         <Show when={session()} keyed>
-          {(s) => (
-            <TreePanel
-              session={s}
-              ui={ui}
-              hiding={s === edit() ? renderHidingOf(s.undo) : undefined}
-            />
-          )}
+          {(s) => <TreePanel session={s} ui={ui} hiding={s.hiding} />}
         </Show>
       ),
       viewport: () => (

@@ -3,12 +3,13 @@ import type { Optional } from "@icicle-engine/core/protocol-client";
 import { cleanup, render, screen } from "@solidjs/testing-library";
 import { createRoot, flush } from "solid-js";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
-import type { AppSessions, Session } from "./app-sessions.ts";
-import { type CommandContext, createEditorCommands, download } from "./editor-commands.ts";
+import type { Session } from "./app-sessions.ts";
+import { createEditorCommands, download } from "./editor-commands.ts";
 import type { CommandUi } from "./menu.tsx";
 import { profiler } from "./profiler.ts";
 import { ProfilerActions, ProfilerPanel, type ProfilerTab } from "./profiler-panel.tsx";
 import { state } from "./state.ts";
+import { createTestCommandContext } from "./test/command-context.ts";
 
 afterEach(cleanup);
 
@@ -83,15 +84,13 @@ async function recorded(profiles: unknown[]) {
     onTestFinished(dispose);
     return profiler(() => session);
   });
-  const commands = createEditorCommands({
-    apps: { session: () => session, shown: () => "play" } as unknown as AppSessions,
-    dock: {},
-    profiler: p,
-    saveFile: (name: string, data: Blob) => download(document, name, data),
-    mac: false,
-    keyOverrides: state({}),
-    report: vi.fn(),
-  } as unknown as CommandContext);
+  const commands = createEditorCommands(
+    createTestCommandContext({
+      apps: { session: () => session, shown: () => "play" },
+      profiler: p,
+      shell: { saveFile: (name, data) => download(document, name, data) },
+    }),
+  );
   const ui: CommandUi = { commands, mac: false };
   p.recording.set(true);
   flush();
