@@ -142,3 +142,18 @@ test("a texture param stores no texture as handle 0 and leaves references to the
   expect(texture.read(words, 1)).toBeNull();
   expect(() => texture.write(words, 1, "icicle.texture:rocks.png")).toThrow(/Texture Handle/);
 });
+
+test("a Shading Model whose module declares its own binding is rejected", () => {
+  const boundLibrary = {
+    name: "acme_bound",
+    edition: "2026_pre" as const,
+    modules: { "./bound.wesl": "@group(3) @binding(0) var<uniform> extra: vec4f;" },
+  };
+  expect(() =>
+    defineShadingModel({
+      id: "acme.bound",
+      shader: { library: boundLibrary, module: "acme_bound::bound" },
+      schema: {},
+    }),
+  ).toThrow(/acme\.bound declares a binding in acme_bound::bound/);
+});

@@ -44,7 +44,7 @@ import {
 import { IcicleError, type PosePreviewState } from "./protocol-client.ts";
 import { parallelQuery, query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
-import { SceneInstance, SpawnedScene, spawnSceneInstances } from "./scene-instance.ts";
+import { instanceState, readyInstance, spawnSceneInstances } from "./scene-instance.ts";
 import { First, PostUpdate } from "./schedule.ts";
 import { schema } from "./schema.ts";
 import {
@@ -808,48 +808,6 @@ const clearPreviewFor = defineMethod({
     return null;
   },
 });
-
-/** The state of the Scene Instance `e`, or null when it is not one. */
-function ownInstanceState(world: World, e: Entity): PosePreviewState["instance"] {
-  const scene = world.get(e, SceneInstance)?.scene;
-  if (scene === undefined) return null;
-  const unavailable = (reason: string) => ({ entity: e, state: "unavailable" as const, reason });
-  if (scene === 0) return unavailable(`Scene Instance ${e} has no Scene.`);
-  const spawned = world.get(e, SpawnedScene);
-  // A failed reload or a Release keeps the subtree spawned from the Scene.
-  if (spawned?.scene === scene && spawned.spawn !== 0) return { entity: e, state: "ready" };
-  const { ref, state, pending, error } = (world.resource(AssetsResource) as AssetStore).info(scene);
-  if (state === "failed" && !pending) return unavailable(`Scene ${ref} failed: ${error}`);
-  if (state === "released" && !pending) return unavailable(`Scene ${ref} is released.`);
-  if (spawned?.scene === scene && !pending) {
-    return unavailable(`Spawning Scene ${ref} failed; the log says why.`);
-  }
-  return { entity: e, state: "loading" };
-}
-
-/** Throws unless `root` is a Scene Instance that has spawned its Scene. */
-export function readyInstance(world: World, root: Entity): void {
-  const instance = instanceState(world, root);
-  if (!instance) throw invalid("entity", `is Entity ${root}, which is not a Scene Instance`);
-  if (instance.state !== "ready") {
-    throw new IcicleError(
-      "icicle.bad_state",
-      instance.reason ?? `Scene Instance ${root} has not spawned its Scene.`,
-      { path: "entity", hint: "Step the App until its Scene is ready, then call again." },
-    );
-  }
-}
-
-function instanceState(world: World, root: Entity): PosePreviewState["instance"] {
-  let state = ownInstanceState(world, root);
-  if (state?.state !== "ready") return state;
-  for (const child of descendants(world, root)) {
-    const nested = ownInstanceState(world, child);
-    if (nested?.state === "unavailable") return { ...nested, entity: root };
-    if (nested?.state === "loading") state = { entity: root, state: "loading" };
-  }
-  return state;
-}
 
 const previewState = defineMethod({
   id: "animation.preview_state",

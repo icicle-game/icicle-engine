@@ -115,7 +115,7 @@ import icicle_texture::sample;
     code: libraries.link({ root: "acme_copy::main", tier: session.tier }).code,
   });
   const pipeline = await device.createRenderPipelineAsync({
-    layout: "auto",
+    layout: device.createPipelineLayout({ bindGroupLayouts: [pages.layout] }),
     vertex: { module },
     fragment: { module, targets: [{ format: group.format }] },
   });
@@ -131,12 +131,7 @@ import icicle_texture::sample;
     ],
   });
   pass.setPipeline(pipeline);
-  pass.setBindGroup(
-    0,
-    pages.bindGroup(pipeline.getBindGroupLayout(0), table.upload(session), {
-      sampleRenderTargets: false,
-    }),
-  );
+  pass.setBindGroup(0, pages.bindGroup(table.upload(session), { sampleRenderTargets: false }));
   pass.draw(3);
   pass.end();
   device.queue.submit([encoder.finish()]);
@@ -260,5 +255,74 @@ test("removing an atlas image records its region with its border as a hole of it
   expect(next).toMatchObject({ layer: 0, rect: { x: 1 / 8, y: 5 / 8 } });
   expect(pages.holes(0)).toEqual([]);
   expect(pages.groups[0]?.depthOrArrayLayers).toBe(1);
+  session.device.destroy();
+});
+
+test("TexturePages exposes a bind group layout and caches bind groups until table, sampleRenderTargets, or backing textures change", async () => {
+  const session = await createGpuSession(navigator.gpu);
+  const pages = new TexturePages(session, {
+    groups: [
+      { format: "rgba8unorm", size: 4, layers: 1 },
+      { format: "rgba8unorm", size: 8, layers: 1, usage: "atlas" },
+    ],
+    renderTargets: { format: "rgba8unorm", size: 4, layers: 1 },
+    bindGroup: 0,
+  });
+  expect(pages.layout).toBeDefined();
+
+  const tableA = new TextureTable();
+  const tableB = new TextureTable();
+  const bufA = tableA.upload(session);
+  const bufB = tableB.upload(session);
+
+  const initial = pages.bindGroup(bufA);
+  expect(pages.bindGroup(bufA)).toBe(initial);
+
+  const withoutRt = pages.bindGroup(bufA, { sampleRenderTargets: false });
+  expect(withoutRt).not.toBe(initial);
+  expect(pages.bindGroup(bufA, { sampleRenderTargets: false })).toBe(withoutRt);
+  expect(pages.bindGroup(bufA)).toBe(initial);
+
+  const otherTable = pages.bindGroup(bufB);
+  expect(otherTable).not.toBe(initial);
+  expect(pages.bindGroup(bufB)).toBe(otherTable);
+
+  // First allocation in a group creates its backing texture (#reserve) and invalidates the cache.
+  const wrapTex = () => baked("wrap", "nearest-clamp", [4, 4], () => [255, 255, 255, 255]);
+  pages.add(wrapTex());
+  const afterFirstReserve = pages.bindGroup(bufA);
+  expect(afterFirstReserve).not.toBe(initial);
+  expect(pages.bindGroup(bufA)).toBe(afterFirstReserve);
+
+  // Growing the wrap group replaces its backing texture and invalidates the cache.
+  pages.add(wrapTex());
+  const afterGrow = pages.bindGroup(bufA);
+  expect(afterGrow).not.toBe(afterFirstReserve);
+
+  // Atlas first allocation invalidates, second shelf on the same page keeps the cached bind group.
+  const atlasTex = () => baked("atlas", "nearest-clamp", [4, 2], () => [9, 9, 9, 255]);
+  const top = pages.add(atlasTex());
+  const afterAtlasReserve = pages.bindGroup(bufA);
+  expect(afterAtlasReserve).not.toBe(afterGrow);
+
+  pages.add(atlasTex());
+  expect(pages.bindGroup(bufA)).toBe(afterAtlasReserve);
+
+  // Removing and adding triggers an atlas #repack into a fresh texture, invalidating the cache.
+  pages.remove(top);
+  pages.add(atlasTex());
+  const afterRepack = pages.bindGroup(bufA);
+  expect(afterRepack).not.toBe(afterAtlasReserve);
+
+  // placeImages within current size/layers reuses the render-target texture, keeping the cache.
+  pages.placeImages([[4, 4]]);
+  expect(pages.bindGroup(bufA)).toBe(afterRepack);
+
+  // Growing render targets replaces the texture and invalidates the cache.
+  pages.placeImages([[8, 8]]);
+  const afterRenderTargetGrow = pages.bindGroup(bufA);
+  expect(afterRenderTargetGrow).not.toBe(afterRepack);
+  expect(pages.bindGroup(bufA)).toBe(afterRenderTargetGrow);
+
   session.device.destroy();
 });
