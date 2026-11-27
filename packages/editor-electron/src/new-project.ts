@@ -1,30 +1,11 @@
-import { cp, mkdir, readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Optional } from "@icicle-engine/core";
+import { copyProjectTemplate, listProjectTemplates } from "@icicle-engine/node-io";
 import { engineRoot } from "./engine-resolve.ts";
 
 const isDirectory = async (path: string): Promise<boolean> =>
   (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
-
-/**
- * Whether a file is the template's own, by its path within the template: not what the Editor or a
- * release build left there. Only within it counts, as the templates may lie under such a directory.
- */
-const templateFile = (within: string): boolean =>
-  !within
-    .split(sep)
-    .some((part) => part === ".icicle" || part === "dist" || part === "node_modules");
-
-/**
- * The directory of the Project Template `name` under `templates`, which `name` names directly:
- * undefined for any other, such as one that would lead out of the templates.
- */
-async function templateDir(templates: URL, name: string): Promise<Optional<string>> {
-  if (name === "" || name === "." || name === ".." || /[\\/]/.test(name)) return undefined;
-  const path = join(fileURLToPath(templates), name);
-  return (await isDirectory(path)) ? path : undefined;
-}
 
 /**
  * Whether `name`, trimmed, is a folder name on Windows too: 1 to 64 characters, none a Windows
@@ -58,25 +39,21 @@ export async function createProject(
   request: { parent: string; name: string; template: string },
   templates: URL = new URL("templates/", engineRoot),
 ): Promise<CreateProjectResult> {
-  const template = await templateDir(templates, request.template);
-  if (template === undefined) return { error: "bad-template" };
+  const templatesDir = fileURLToPath(templates);
+  if (!(await listProjectTemplates(templatesDir)).includes(request.template)) {
+    return { error: "bad-template" };
+  }
   const name = request.name.trim();
   if (!isFolderName(name)) return { error: "bad-name" };
   const { parent } = request;
   if (!isAbsolute(parent) || !(await isDirectory(parent))) return { error: "bad-parent" };
   const dir = join(parent, name);
-  if ((await readdir(dir).catch(() => [])).length > 0) return { error: "exists" };
   try {
-    await mkdir(dir, { recursive: true });
-    // Never overwrites: the directory was empty a moment ago.
-    await cp(template, dir, {
-      recursive: true,
-      force: false,
-      filter: (src) => templateFile(relative(template, src)),
-    });
+    const result = await copyProjectTemplate(templatesDir, request.template, dir);
+    if (!result.ok) return { error: result.reason === "bad-template" ? "bad-template" : "exists" };
+    return { dir: result.dir };
   } catch (e) {
     // What was written stays: the directory was new, or empty.
     return { error: "failed", message: (e as Error).message };
   }
-  return { dir };
 }

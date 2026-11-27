@@ -9,7 +9,7 @@ import {
 } from "@icicle-engine/core/protocol-client";
 import { assetRef, baseName, fileOf, nameOf, parentOf, splitExt } from "./asset-path.ts";
 import { morePatch } from "./field-editor.ts";
-import { keptWith, type State, state } from "./state.ts";
+import { state } from "./state.ts";
 
 export type AssetFile = InspectionMethods["asset.file"]["result"];
 export type MoveResult = InspectionMethods["asset.move"]["result"];
@@ -47,80 +47,6 @@ export function folderTree(paths: readonly string[], folders: Iterable<string> =
   for (const path of paths) add(path, true);
   return root;
 }
-
-/** The names of the files and folders right in the folder `at` ("" for the root), of these paths. */
-export function namesIn(paths: Iterable<string>, at: string): Set<string> {
-  const dir = at === "" ? "" : `${at}/`;
-  const names = new Set<string>();
-  for (const path of paths) {
-    if (path.startsWith(dir)) names.add(path.slice(dir.length).split("/")[0] as string);
-  }
-  return names;
-}
-
-/** What a file or folder name may not hold: `#` would part it as a sub-Asset's. */
-export const forbiddenChars = '/ \\ : " #';
-
-/** Why `name` cannot name a file or folder beside those named `taken`; undefined when it can. */
-export function nameProblem(
-  name: string,
-  taken: ReadonlySet<string>,
-): Optional<"empty" | "invalid" | "taken"> {
-  if (name === "") return "empty";
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
-  if (name === "." || name === ".." || /[/\\:"#\u0000-\u001f\u007f]/.test(name)) return "invalid";
-  return taken.has(name) ? "taken" : undefined;
-}
-
-/**
- * A row of the asset panel: a file, a folder, the open folder's empty space, or an Asset the
- * selected file imports to.
- */
-export interface AssetTarget {
-  readonly kind: "file" | "folder" | "background" | "asset";
-  /** The file's, folder's or Asset's Asset Path; "" for the root. */
-  readonly path: string;
-  /** An `asset` row's Asset Kind. */
-  readonly assetKind?: string;
-}
-
-/** How the asset panel shows the files, and what its commands act on. */
-export interface AssetView {
-  /** The folder open, "" for the root. */
-  readonly folder: State<string>;
-  readonly query: State<string>;
-  readonly display: State<"list" | "grid">;
-  scroll: number;
-  /** Folders made in the panel that hold no file yet; they last as long as the browser. */
-  readonly folders: State<ReadonlySet<string>>;
-  /** The row the panel's commands act on: the one with the focus, or whose context menu is open. */
-  readonly target: State<Optional<AssetTarget>>;
-  /** The file or folder whose name is being edited. */
-  readonly renaming: State<Optional<AssetTarget>>;
-  /** What a deletion waiting for the user to confirm it deletes, as its dry run listed it. */
-  readonly deleting: State<Optional<AssetTarget & DeleteResult>>;
-  /** The file or folder cut, which a paste moves. */
-  readonly cut: State<Optional<AssetTarget>>;
-  /** Whether the details list the broken references, in place of the selected file. */
-  readonly showingBroken: State<boolean>;
-}
-
-// Kept with the browser, so the panel made again after the App's rebuild, or reopened, shows the
-// files as it left them.
-export const assetView: (browser: AssetBrowser) => AssetView = keptWith<AssetBrowser, AssetView>(
-  () => ({
-    folder: state(""),
-    query: state(""),
-    display: state("list"),
-    scroll: 0,
-    folders: state<ReadonlySet<string>>(new Set()),
-    target: state<Optional<AssetTarget>>(undefined),
-    renaming: state<Optional<AssetTarget>>(undefined),
-    deleting: state<Optional<AssetTarget & DeleteResult>>(undefined),
-    cut: state<Optional<AssetTarget>>(undefined),
-    showingBroken: state(false),
-  }),
-);
 
 export interface AssetBrowser {
   /** The Asset Paths of the source files, sorted; Import Settings files are left out. */

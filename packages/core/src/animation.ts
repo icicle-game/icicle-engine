@@ -44,7 +44,6 @@ import {
 import { IcicleError, type PosePreviewState } from "./protocol-client.ts";
 import { parallelQuery, query, read, write } from "./query.ts";
 import type { Registry } from "./registry.ts";
-import { NO_ENTITY } from "./scene.ts";
 import { SceneInstance, SpawnedScene, spawnSceneInstances } from "./scene-instance.ts";
 import { First, PostUpdate } from "./schedule.ts";
 import { schema } from "./schema.ts";
@@ -59,6 +58,7 @@ import {
 } from "./system.ts";
 import { Time } from "./time.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
+import { NO_ENTITY } from "./value-codec.ts";
 import type { World } from "./world.ts";
 import { entityRef, resolveEntity } from "./world-methods.ts";
 

@@ -11,7 +11,7 @@ import {
   type ExpressionState,
   type IcicleError,
 } from "./protocol-client.ts";
-import { sceneIds } from "./scene.ts";
+import { sceneIds } from "./value-codec.ts";
 import { Expressions, VrmPlugin } from "./vrm.ts";
 
 const FACE = targetId("Face");

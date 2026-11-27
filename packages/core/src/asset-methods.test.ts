@@ -13,7 +13,7 @@ import { importSettingsSuffix } from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient, type IcicleError, type JsonValue } from "./protocol-client.ts";
-import { SceneId } from "./scene.ts";
+import { SceneId } from "./value-codec.ts";
 
 const Label = defineComponent("game.Label", { text: asset("game.text") });
 const Skin = defineComponent("game.Skin", { surface: asset("game.surface") });

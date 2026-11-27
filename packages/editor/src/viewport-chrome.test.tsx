@@ -16,8 +16,8 @@ import { state } from "./state.ts";
 import { userFiles } from "./user-files.ts";
 import type { ViewMode } from "./viewport.ts";
 import { ViewportHeaderActions, ViewportOverlay } from "./viewport-chrome.tsx";
+import type { ViewportState } from "./viewport-host.ts";
 import { viewportSettings } from "./viewport-settings.ts";
-import type { ViewportState } from "./viewport-state.ts";
 import type { ViewportStats } from "./viewport-stats.ts";
 
 afterEach(async () => {

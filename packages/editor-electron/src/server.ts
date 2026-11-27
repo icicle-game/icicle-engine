@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Optional, projectManifestFile } from "@icicle-engine/core";
+import { writeWhole } from "@icicle-engine/node-io";
 import { icicle } from "@icicle-engine/vite";
 import solid from "@solidjs/vite-plugin";
 import {
@@ -22,7 +23,6 @@ import { engineModule, engineRoot, engineTsconfig } from "./engine-resolve.ts";
 import { createProject } from "./new-project.ts";
 import { forgetProject, recentProjects, rememberProject } from "./recent-projects.ts";
 import { userConfigDir } from "./user-dir.ts";
-import { writeWhole } from "./write-whole.ts";
 
 /** Where the Editor page reads and writes the user's own Editor files, by name. */
 const userPath = `${editorPath}user/`;

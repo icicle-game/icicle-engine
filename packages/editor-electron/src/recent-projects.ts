@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Optional } from "@icicle-engine/core";
+import { writeWhole } from "@icicle-engine/node-io";
 import { parse, stringify } from "smol-toml";
-import { writeWhole } from "./write-whole.ts";
 
 /** The recent Projects kept, the oldest beyond them dropped. */
 const maxProjects = 10;
