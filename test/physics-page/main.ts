@@ -11,7 +11,9 @@ export interface PhysicsRun {
   readonly workerThreads: number;
   readonly entities: readonly { entity: number; sceneId?: string; translation: number[] }[];
   /** A raycast straight down the y axis from y = 10. */
-  readonly ray: { hits: { entity: number; distance: number }[] };
+  readonly ray: {
+    readonly hits: readonly { readonly entity: number; readonly distance: number }[];
+  };
 }
 
 /** Two runs of each Game, on Task Pools of one and two Workers when the App has one. */

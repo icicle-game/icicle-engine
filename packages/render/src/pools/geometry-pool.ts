@@ -72,7 +72,11 @@ export interface GeometryStreamStats {
 
 /** How much of the Geometry Pool's GPU storage is in use, made, and allowed. */
 export interface GeometryPoolStats {
-  readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
+  readonly bytes: {
+    readonly used: number;
+    readonly capacity: number;
+    readonly budget?: Optional<number>;
+  };
   readonly streams: Readonly<Record<Counter, GeometryStreamStats>>;
   /** The exclusive regions: how many, their vertices together, and the bytes those take. */
   readonly regions: { readonly count: number; readonly vertices: number; readonly bytes: number };

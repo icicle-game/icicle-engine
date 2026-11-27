@@ -95,6 +95,22 @@ function union<const S extends readonly Schema<unknown>[]>(
   };
 }
 
+function record<T>(values: Schema<T>): Schema<Record<string, T>> {
+  return {
+    json: { type: "object", additionalProperties: values.json },
+    check(value, path) {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return { path, message: "must be an object" };
+      }
+      for (const [key, item] of Object.entries(value)) {
+        const problem = values.check(item, join(path, key));
+        if (problem) return problem;
+      }
+      return undefined;
+    },
+  };
+}
+
 type Scalar = string | number | boolean | null;
 
 /** Builds the Schemas of Inspection Method params and results. */
@@ -102,6 +118,11 @@ export const schema = {
   object: object as typeof object,
   array: array as typeof array,
   union: union as typeof union,
+  record: record as typeof record,
+  /** Empty object `{}` Schema, matching `Record<never, never>`. */
+  empty: (): Schema<Record<never, never>> => object({}),
+  /** Literal `null` Schema. */
+  null: (): Schema<null> => typed({ const: null }, (v) => v === null, "null"),
   string: (): Schema<string> => typed({ type: "string" }, (v) => typeof v === "string", "a string"),
   number: (): Schema<number> =>
     typed({ type: "number" }, (v) => typeof v === "number" && Number.isFinite(v), "a number"),

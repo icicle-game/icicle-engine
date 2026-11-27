@@ -1,13 +1,13 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { ComponentKind, component, type Entity, entity, f32 } from "./component.ts";
+import { ComponentKind, defineComponent, type Entity, entity, f32 } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read } from "./query.ts";
 import { PostUpdate, Update } from "./schedule.ts";
-import { commands, type System, system, world } from "./system.ts";
+import { commands, defineSystem, type System, world } from "./system.ts";
 
-const Position = component("game.Position", 1, { x: f32 });
-const Target = component("game.Target", 1, { of: entity });
+const Position = defineComponent("game.Position", { x: f32 });
+const Target = defineComponent("game.Target", { of: entity });
 
 async function appWith(schedules: Readonly<Record<string, readonly System[]>>) {
   const game = definePlugin({
@@ -33,12 +33,20 @@ const positions = (q: { forEach(fn: (p: { x: number }) => void): void }): number
 
 test("Entities spawned through Commands appear at the end of the Schedule, not within it", async () => {
   const seen: string[] = [];
-  const spawner = system("game.spawner", { cmd: commands() }, ({ cmd }) => {
-    cmd.spawn([Position, { x: 1 }]);
+  const spawner = defineSystem({
+    id: "game.spawner",
+    params: { cmd: commands() },
+    run: ({ cmd }) => {
+      cmd.spawn([Position, { x: 1 }]);
+    },
   });
   const look = (id: string) =>
-    system(id, { q: query([read(Position)]) }, ({ q }) => {
-      seen.push(`${id}: ${positions(q).join(",")}`);
+    defineSystem({
+      id,
+      params: { q: query([read(Position)]) },
+      run: ({ q }) => {
+        seen.push(`${id}: ${positions(q).join(",")}`);
+      },
     });
   const app = await appWith({
     [Update]: [spawner, look("game.sameSchedule")],
@@ -50,12 +58,16 @@ test("Entities spawned through Commands appear at the end of the Schedule, not w
 
 test("a temporary Entity from spawn is replaced at replay, as a target and inside entity fields", async () => {
   const spawned: Entity[] = [];
-  const spawner = system("game.spawner", { cmd: commands() }, ({ cmd }) => {
-    const a = cmd.spawn([Position, { x: 1 }]);
-    const b = cmd.spawn([Target, { of: a }]);
-    cmd.insert(a, Target, { of: b });
-    cmd.insert(b, Position, { x: 2 });
-    spawned.push(a, b);
+  const spawner = defineSystem({
+    id: "game.spawner",
+    params: { cmd: commands() },
+    run: ({ cmd }) => {
+      const a = cmd.spawn([Position, { x: 1 }]);
+      const b = cmd.spawn([Target, { of: a }]);
+      cmd.insert(a, Target, { of: b });
+      cmd.insert(b, Position, { x: 2 });
+      spawned.push(a, b);
+    },
   });
   const app = await appWith({ [Update]: [spawner] });
   app.step(0);
@@ -75,15 +87,19 @@ test("a temporary Entity from spawn is replaced at replay, as a target and insid
 
 test("replay follows the Systems' linear order, then record order", async () => {
   const spawnAt = (id: string, xs: number[]) =>
-    system(id, { cmd: commands() }, ({ cmd }) => {
-      for (const x of xs) cmd.spawn([Position, { x }]);
+    defineSystem({
+      id,
+      params: { cmd: commands() },
+      run: ({ cmd }) => {
+        for (const x of xs) cmd.spawn([Position, { x }]);
+      },
     });
   const run = async () => {
     let steps = 0;
-    const despawnAll = system(
-      "game.despawnAll",
-      { cmd: commands(), q: query([read(Position)]) },
-      ({ cmd, q }) => {
+    const despawnAll = defineSystem({
+      id: "game.despawnAll",
+      params: { cmd: commands(), q: query([read(Position)]) },
+      run: ({ cmd, q }) => {
         if (steps++ > 0) return;
         // Despawning twice is harmless: the second record finds its target gone and is skipped.
         q.forEach((_, e) => {
@@ -91,7 +107,7 @@ test("replay follows the Systems' linear order, then record order", async () => 
           cmd.despawn(e);
         });
       },
-    );
+    });
     const app = await appWith({
       [Update]: [spawnAt("game.first", [1, 2]), spawnAt("game.second", [3])],
       [PostUpdate]: [despawnAll],
@@ -117,17 +133,29 @@ test("replay follows the Systems' linear order, then record order", async () => 
 test("an Exclusive System has a Sync Point before and after it", async () => {
   const seen: string[] = [];
   const count = (id: string) =>
-    system(id, { q: query([read(Position)]) }, ({ q }) => {
-      seen.push(`${id}: ${positions(q).join(",")}`);
+    defineSystem({
+      id,
+      params: { q: query([read(Position)]) },
+      run: ({ q }) => {
+        seen.push(`${id}: ${positions(q).join(",")}`);
+      },
     });
-  const exclusive = system("game.exclusive", { w: world(), cmd: commands() }, ({ w, cmd }) => {
-    seen.push(`game.exclusive: ${positions(w.query(query([read(Position)]))).join(",")}`);
-    cmd.spawn([Position, { x: 2 }]);
+  const exclusive = defineSystem({
+    id: "game.exclusive",
+    params: { w: world(), cmd: commands() },
+    run: ({ w, cmd }) => {
+      seen.push(`game.exclusive: ${positions(w.query(query([read(Position)]))).join(",")}`);
+      cmd.spawn([Position, { x: 2 }]);
+    },
   });
   const app = await appWith({
     [Update]: [
-      system("game.spawner", { cmd: commands() }, ({ cmd }) => {
-        cmd.spawn([Position, { x: 1 }]);
+      defineSystem({
+        id: "game.spawner",
+        params: { cmd: commands() },
+        run: ({ cmd }) => {
+          cmd.spawn([Position, { x: 1 }]);
+        },
       }),
       count("game.before"),
       exclusive,
@@ -140,15 +168,23 @@ test("an Exclusive System has a Sync Point before and after it", async () => {
 
 test("the next Step does not replay Commands left by a failed Schedule Run", async () => {
   const count: number[] = [];
-  const exclusive = system("game.exclusive", { w: world() }, ({ w }) => {
-    count.push(positions(w.query(query([read(Position)]))).length);
+  const exclusive = defineSystem({
+    id: "game.exclusive",
+    params: { w: world() },
+    run: ({ w }) => {
+      count.push(positions(w.query(query([read(Position)]))).length);
+    },
   });
   let first = true;
-  const flaky = system("game.flaky", { cmd: commands() }, ({ cmd }) => {
-    if (!first) return;
-    first = false;
-    cmd.spawn([Position, { x: 1 }]);
-    throw new Error("System interrupted");
+  const flaky = defineSystem({
+    id: "game.flaky",
+    params: { cmd: commands() },
+    run: ({ cmd }) => {
+      if (!first) return;
+      first = false;
+      cmd.spawn([Position, { x: 1 }]);
+      throw new Error("System interrupted");
+    },
   });
   const app = await appWith({ [Update]: [exclusive, flaky] });
   expect(() => app.step(0)).toThrow("System interrupted");
@@ -157,8 +193,12 @@ test("the next Step does not replay Commands left by a failed Schedule Run", asy
 });
 
 test("an unknown temporary Entity fails replay", async () => {
-  const bad = system("game.bad", { cmd: commands() }, ({ cmd }) => {
-    cmd.despawn(-5);
+  const bad = defineSystem({
+    id: "game.bad",
+    params: { cmd: commands() },
+    run: ({ cmd }) => {
+      cmd.despawn(-5);
+    },
   });
   const app = await appWith({ [Update]: [bad] });
   expect(() => app.step(0)).toThrow(

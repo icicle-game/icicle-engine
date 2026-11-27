@@ -1,33 +1,37 @@
 import { expect, test } from "vitest";
 import { type App, type AppOptions, createApp } from "./app.ts";
-import { ComponentKind, component, f32, objectComponent } from "./component.ts";
-import { MessageKind, message } from "./message.ts";
+import { ComponentKind, defineComponent, defineObjectComponent, f32 } from "./component.ts";
+import { defineMessage, MessageKind } from "./message.ts";
 import { type AppBuilder, definePlugin } from "./plugin.ts";
-import { query, read, write } from "./query.ts";
+import { parallelQuery, query, read, write } from "./query.ts";
 import { AppBuildError } from "./registry.ts";
-import { objectResource, ResourceKind, resource } from "./resource.ts";
+import { defineObjectResource, defineResource, ResourceKind } from "./resource.ts";
 import { Extract, FixedUpdate, Update } from "./schedule.ts";
 import {
+  defineSystem,
+  defineSystemSet,
   logger,
   readMessages,
   res,
   resMut,
   SystemKind,
   SystemSetKind,
-  system,
   world,
   writeMessages,
 } from "./system.ts";
 
-const Position = component("game.Position", 1, { x: f32 });
-const Velocity = component("game.Velocity", 1, { x: f32 });
-const Brain = objectComponent<{ plan: string }>("game.Brain", 1);
-const Score = resource("game.Score", 1, { value: f32 });
-const Audio = objectResource<{ volume: number }>("game.Audio", 1);
+const Position = defineComponent("game.Position", { x: f32 });
+const Velocity = defineComponent("game.Velocity", { x: f32 });
+const Brain = defineObjectComponent<{ plan: string }>("game.Brain");
+const Score = defineResource("game.Score", { value: f32 });
+const Audio = defineObjectResource<{ volume: number }>("game.Audio");
 
 const note = (id: string, log: string[]) =>
-  system(id, {}, () => {
-    log.push(id);
+  defineSystem({
+    id,
+    run: () => {
+      log.push(id);
+    },
   });
 
 async function run(build: (app: AppBuilder) => void, options: Partial<AppOptions> = {}) {
@@ -51,14 +55,24 @@ test("a replaced System runs in the original's slot with the original's anchors,
         .addSystems(Update, [note("game.first", log)])
         .addSystems(
           Update,
-          [system("game.propagate", { q: query([write(Position)]) }, () => log.push("old"))],
+          [
+            defineSystem({
+              id: "game.propagate",
+              params: { q: query([write(Position)]) },
+              run: () => log.push("old"),
+            }),
+          ],
           { after: ["game.last"] },
         )
         .addSystems(Update, [note("game.last", log)]);
     },
   });
-  const mine = system("game.myPropagate", { q: query([read(Position), write(Velocity)]) }, () => {
-    log.push("new");
+  const mine = defineSystem({
+    id: "game.myPropagate",
+    params: { q: query([read(Position), write(Velocity)]) },
+    run: () => {
+      log.push("new");
+    },
   });
   const game = definePlugin({
     name: "game",
@@ -102,7 +116,7 @@ test("disabling a System Set disables every member", async () => {
   const log: string[] = [];
   await run((app) => {
     app
-      .add(SystemSetKind, { id: "game.debug" })
+      .add(SystemSetKind, defineSystemSet("game.debug"))
       .addSystems(Update, [note("game.draw", log), note("game.log", log)], { in: ["game.debug"] })
       .addSystems(Update, [note("game.play", log)])
       .disable(SystemSetKind, "game.debug");
@@ -112,8 +126,12 @@ test("disabling a System Set disables every member", async () => {
 
 test("a System gets an Object Resource itself, and fails clearly when it was never inserted", async () => {
   const volumes: number[] = [];
-  const listen = system("game.listen", { a: res(Audio) }, ({ a }) => {
-    volumes.push(a.volume);
+  const listen = defineSystem({
+    id: "game.listen",
+    params: { a: res(Audio) },
+    run: ({ a }) => {
+      volumes.push(a.volume);
+    },
   });
   const build = (app: AppBuilder) => {
     app.add(ResourceKind, Audio).addSystems(Update, [listen]);
@@ -130,7 +148,7 @@ test("a System gets an Object Resource itself, and fails clearly when it was nev
 
 test("Pinned is inferred from Object Components, Object Resources, the World and the Extract Schedule; Message readers and loggers are not Pinned", () => {
   const nop = () => {};
-  const Hit = message("game.Hit", { damage: f32 });
+  const Hit = defineMessage("game.Hit", { damage: f32 });
   const built = createApp({
     plugins: [
       definePlugin({
@@ -143,16 +161,26 @@ test("Pinned is inferred from Object Components, Object Resources, the World and
             .add(ResourceKind, Score)
             .add(MessageKind, Hit)
             .addSystems(Update, [
-              system("game.pod", { q: query([write(Position)]), s: resMut(Score) }, nop),
-              system("game.think", { q: query([read(Brain)]) }, nop),
-              system("game.sound", { a: res(Audio) }, nop),
-              system("game.declared", {}, nop, { pinned: true }),
-              system("game.spawner", { w: world() }, nop),
-              system("game.hit", { m: writeMessages(Hit) }, nop),
-              system("game.hurt", { m: readMessages(Hit) }, nop),
-              system("game.say", { log: logger() }, nop),
+              defineSystem({
+                id: "game.pod",
+                params: { q: query([write(Position)]), s: resMut(Score) },
+                run: nop,
+              }),
+              defineSystem({ id: "game.think", params: { q: query([read(Brain)]) }, run: nop }),
+              defineSystem({ id: "game.sound", params: { a: res(Audio) }, run: nop }),
+              defineSystem({ id: "game.declared", pinned: true, run: nop }),
+              defineSystem({ id: "game.spawner", params: { w: world() }, run: nop }),
+              defineSystem({ id: "game.hit", params: { m: writeMessages(Hit) }, run: nop }),
+              defineSystem({ id: "game.hurt", params: { m: readMessages(Hit) }, run: nop }),
+              defineSystem({ id: "game.say", params: { log: logger() }, run: nop }),
             ])
-            .addSystems(Extract, [system("game.extract", { q: query([read(Position)]) }, nop)]);
+            .addSystems(Extract, [
+              defineSystem({
+                id: "game.extract",
+                params: { q: query([read(Position)]) },
+                run: nop,
+              }),
+            ]);
         },
       }),
     ],
@@ -181,12 +209,18 @@ test("the Schedule Report names the Query a sliced System is sliced by", () => {
       definePlugin({
         name: "game",
         build(app) {
-          app
-            .add(ComponentKind, Position)
-            .addSystems(Update, [
-              system("game.move", { q: query([write(Position)]) }, () => {}, { parallel: "q" }),
-              system("game.stay", { q: query([write(Position)]) }, () => {}),
-            ]);
+          app.add(ComponentKind, Position).addSystems(Update, [
+            defineSystem({
+              id: "game.move",
+              params: { q: parallelQuery([write(Position)]) },
+              run: () => {},
+            }),
+            defineSystem({
+              id: "game.stay",
+              params: { q: query([write(Position)]) },
+              run: () => {},
+            }),
+          ]);
         },
       }),
     ],
@@ -200,13 +234,23 @@ const contested = (app: AppBuilder, ordered: boolean) => {
     .add(ComponentKind, Position)
     .add(ResourceKind, Score)
     .addSystems(Update, [
-      system("game.readA", { q: query([read(Position)]) }, nop),
-      system("game.readB", { q: query([read(Position)]), s: res(Score) }, nop),
-      system("game.writeA", { s: resMut(Score) }, nop),
+      defineSystem({ id: "game.readA", params: { q: query([read(Position)]) }, run: nop }),
+      defineSystem({
+        id: "game.readB",
+        params: { q: query([read(Position)]), s: res(Score) },
+        run: nop,
+      }),
+      defineSystem({ id: "game.writeA", params: { s: resMut(Score) }, run: nop }),
     ])
     .addSystems(
       Update,
-      [system("game.writeB", { q: query([write(Position)]), s: resMut(Score) }, nop)],
+      [
+        defineSystem({
+          id: "game.writeB",
+          params: { q: query([write(Position)]), s: resMut(Score) },
+          run: nop,
+        }),
+      ],
       ordered ? { after: ["game.writeA", "game.readA"] } : {},
     );
 };
@@ -236,12 +280,22 @@ test("a changed filter reads its Component, so a writer and a changed-only reade
       .add(ComponentKind, Position)
       .add(ComponentKind, Velocity)
       .addSystems(Update, [
-        system("game.push", { q: query([write(Velocity)]) }, nop),
-        system("game.watch", { q: query([read(Position)], { changed: [Velocity] }) }, nop),
+        defineSystem({ id: "game.push", params: { q: query([write(Velocity)]) }, run: nop }),
+        defineSystem({
+          id: "game.watch",
+          params: { q: query([read(Position)], { changed: [Velocity] }) },
+          run: nop,
+        }),
       ])
       .addSystems(
         Update,
-        [system("game.react", { q: query([read(Position)], { changed: [Velocity] }) }, nop)],
+        [
+          defineSystem({
+            id: "game.react",
+            params: { q: query([read(Position)], { changed: [Velocity] }) },
+            run: nop,
+          }),
+        ],
         {
           after: ["game.push"],
         },
@@ -283,13 +337,13 @@ test("Schedule Report", async () => {
   const app = await run((app) => {
     contested(app, true);
     app
-      .add(SystemSetKind, { id: "game.physics" })
-      .addSystems(FixedUpdate, [system("game.step", {}, () => {}, { edit: "run" })], {
+      .add(SystemSetKind, defineSystemSet("game.physics"))
+      .addSystems(FixedUpdate, [defineSystem({ id: "game.step", edit: "run", run: () => {} })], {
         in: ["game.physics"],
       })
       .addSystems(Extract, [
         note("game.extract", []),
-        system("game.debug", {}, () => {}, { edit: "skip" }),
+        defineSystem({ id: "game.debug", edit: "skip", run: () => {} }),
       ]);
   });
   expect(app.scheduleReport()).toMatchInlineSnapshot(`

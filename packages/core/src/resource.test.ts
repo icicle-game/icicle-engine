@@ -1,11 +1,11 @@
 import { expect, test } from "vitest";
 import { f32, u32, vec2f } from "./component.ts";
 import { createRegistryBuilder } from "./registry.ts";
-import { objectResource, ResourceKind, resource } from "./resource.ts";
+import { defineObjectResource, defineResource, ResourceKind } from "./resource.ts";
 import { createWorld } from "./world.ts";
 
-const Score = resource("game.Score", 1, { value: u32, scale: f32, at: vec2f });
-const Brain = objectResource<{ plan: string }>("game.Brain", 1);
+const Score = defineResource("game.Score", { value: u32, scale: f32, at: vec2f });
+const Brain = defineObjectResource<{ plan: string }>("game.Brain");
 
 function worldWith() {
   const builder = createRegistryBuilder();
@@ -39,14 +39,14 @@ test("an Object Resource is undefined until inserted, then is the object itself"
 
 test("an unregistered Resource is an error", () => {
   const world = worldWith();
-  const Other = resource("game.Other", 1, { n: u32 });
+  const Other = defineResource("game.Other", { n: u32 });
   expect(() => world.resource(Other)).toThrow('Resource "game.Other" is not registered.');
 });
 
 test("Resources are data contracts: they can only be added, with a positive version", () => {
   const builder = createRegistryBuilder();
-  builder.add("game", ResourceKind, resource("game.Bad", 0, {}));
-  builder.replace("game", ResourceKind, "game.Bad", resource("game.Bad", 1, {}));
+  builder.add("game", ResourceKind, defineResource("game.Bad", {}, { version: 0 }));
+  builder.replace("game", ResourceKind, "game.Bad", defineResource("game.Bad", {}));
   expect(() => builder.build()).toThrow("its version must be a positive integer");
   expect(() => builder.build()).toThrow("cannot replace icicle.resource");
 });

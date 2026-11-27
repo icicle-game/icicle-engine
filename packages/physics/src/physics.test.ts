@@ -3,6 +3,7 @@ import {
   ChildOf,
   createApp,
   definePlugin,
+  defineSystem,
   type Entity,
   type Fields,
   FixedUpdate,
@@ -15,10 +16,10 @@ import {
   query,
   read,
   readMessages,
+  replace,
   res,
   SystemKind,
   saveScene,
-  system,
   Transform,
   TransformPlugin,
   Update,
@@ -54,7 +55,6 @@ const stub = definePlugin({
   name: "acme.stub",
   provides: "icicle.physics",
   requires: [PhysicsPlugin],
-  build() {},
 });
 
 async function started() {
@@ -79,23 +79,27 @@ test("an App with the physics contract but no Backend fails to build with missin
 
 test("a Backend fills the prepare, step and writeback slots, which run in that order each fixed update", async () => {
   const runs: string[] = [];
-  const stamp = (id: string) => system(id, {}, () => runs.push(id));
+  const stamp = (id: string) => defineSystem({ id, run: () => void runs.push(id) });
   const backend = definePlugin({
     name: "acme.physics",
     provides: "icicle.physics",
     requires: [PhysicsPlugin],
-    build(app) {
-      for (const slot of ["prepare", "step", "writeback"])
-        app.replace(SystemKind, `icicle.physics.${slot}`, stamp(`acme.physics.${slot}`));
-    },
+    register: ["prepare", "step", "writeback"].map((slot) =>
+      replace(SystemKind, `icicle.physics.${slot}`, stamp(`acme.physics.${slot}`)),
+    ),
   });
   const game = definePlugin({
     name: "game",
     requires: [backend],
-    build(app) {
+    register: [
       // Registered after the physics slots, so only the anchor puts it first.
-      app.addSystems(FixedUpdate, [stamp("game.jump")], { before: [PhysicsSet] });
-    },
+      defineSystem({
+        id: "game.jump",
+        on: FixedUpdate,
+        before: [PhysicsSet],
+        run: () => void runs.push("game.jump"),
+      }),
+    ],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -199,30 +203,39 @@ test("collisions the Backend reports at writeback reach gameplay as CollisionSta
     name: "acme.physics",
     provides: "icicle.physics",
     requires: [PhysicsPlugin],
-    build(app) {
-      const writeback = system(
-        "acme.physics.writeback",
-        { started: writeMessages(CollisionStarted), ended: writeMessages(CollisionEnded) },
-        ({ started, ended }) => {
-          started.write({ a: 1, b: 2, point: [0, 0.5, 0], normal: [0, 1, 0] });
-          ended.write({ a: 3, b: 4, flags: ColliderFlags.sensor });
-        },
-      );
-      app.replace(SystemKind, "icicle.physics.writeback", writeback);
-    },
+    register: [
+      replace(
+        SystemKind,
+        "icicle.physics.writeback",
+        defineSystem({
+          id: "acme.physics.writeback",
+          params: {
+            started: writeMessages(CollisionStarted),
+            ended: writeMessages(CollisionEnded),
+          },
+          run({ started, ended }) {
+            started.write({ a: 1, b: 2, point: [0, 0.5, 0], normal: [0, 1, 0] });
+            ended.write({ a: 3, b: 4, flags: ColliderFlags.sensor });
+          },
+        }),
+      ),
+    ],
   });
   const seen: unknown[] = [];
   const game = definePlugin({
     name: "game",
     requires: [backend],
-    build(app) {
-      const hits = system(
-        "game.hits",
-        { started: readMessages(CollisionStarted), ended: readMessages(CollisionEnded) },
-        ({ started, ended }) => seen.push(...started, ...ended),
-      );
-      app.addSystems(Update, [hits]);
-    },
+    register: [
+      defineSystem({
+        id: "game.hits",
+        on: Update,
+        params: {
+          started: readMessages(CollisionStarted),
+          ended: readMessages(CollisionEnded),
+        },
+        run: ({ started, ended }) => void seen.push(...started, ...ended),
+      }),
+    ],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -238,7 +251,6 @@ test("the Backend inserts PhysicsQueries at start; Systems that use it run on th
     name: "acme.physics",
     provides: "icicle.physics",
     requires: [PhysicsPlugin],
-    build() {},
     start({ world }) {
       const raycast: PhysicsQueries["raycast"] = (origin, dir, maxDistance, filter) =>
         filter?.mask === 0
@@ -251,15 +263,19 @@ test("the Backend inserts PhysicsQueries at start; Systems that use it run on th
   const game = definePlugin({
     name: "game",
     requires: [backend],
-    build(app) {
-      const aim = system("game.aim", { pq: res(PhysicsQueries) }, ({ pq }) => {
-        hits.push(
-          pq.raycast([0, 1, 0], [0, 0, -1], 50),
-          pq.raycast([0, 1, 0], [0, 0, -1], 50, { mask: 0 }),
-        );
-      });
-      app.addSystems(Update, [aim]);
-    },
+    register: [
+      defineSystem({
+        id: "game.aim",
+        on: Update,
+        params: { pq: res(PhysicsQueries) },
+        run({ pq }) {
+          hits.push(
+            pq.raycast([0, 1, 0], [0, 0, -1], 50),
+            pq.raycast([0, 1, 0], [0, 0, -1], 50, { mask: 0 }),
+          );
+        },
+      }),
+    ],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -310,20 +326,24 @@ test("between Physics Steps, a moving body's GlobalTransform shows its pose inte
     name: "acme.physics",
     provides: "icicle.physics",
     requires: [PhysicsPlugin],
-    build(app) {
-      const writeback = system(
-        "acme.physics.writeback",
-        { bodies: query([read(RigidBody), write(Transform)]) },
-        ({ bodies }) =>
-          bodies.forEach((body, t) => {
-            const [x, y, z] = t.translation;
-            if (body.kind !== "dynamic" || y <= 5) return;
-            t.translation = [x, y - 1, z];
-            t.rotation = turn(t.rotation);
-          }),
-      );
-      app.replace(SystemKind, "icicle.physics.writeback", writeback);
-    },
+    register: [
+      replace(
+        SystemKind,
+        "icicle.physics.writeback",
+        defineSystem({
+          id: "acme.physics.writeback",
+          params: { bodies: query([read(RigidBody), write(Transform)]) },
+          run({ bodies }) {
+            bodies.forEach((body, t) => {
+              const [x, y, z] = t.translation;
+              if (body.kind !== "dynamic" || y <= 5) return;
+              t.translation = [x, y - 1, z];
+              t.rotation = turn(t.rotation);
+            });
+          },
+        }),
+      ),
+    ],
   });
   const app = createApp({ plugins: [TransformPlugin, backend] });
   await app.start();
@@ -370,10 +390,16 @@ test("between Physics Steps, a moving body's GlobalTransform shows its pose inte
 
 test("Systems ordered after the Transform propagation also run after the interpolation", () => {
   // Like the Sort Key System: it reads GlobalTransform and only knows about icicle.transform.
-  const reader = system("acme.read", { q: query([read(GlobalTransform)]) }, () => {});
+  const reader = defineSystem({
+    id: "acme.read",
+    on: PostUpdate,
+    after: ["icicle.transform"],
+    params: { q: query([read(GlobalTransform)]) },
+    run() {},
+  });
   const game = definePlugin({
     name: "acme.game",
-    build: (app) => void app.addSystems(PostUpdate, [reader], { after: ["icicle.transform"] }),
+    register: [reader],
   });
   const app = createApp({ plugins: [TransformPlugin, game, stub], ambiguity: "error" });
   const systems = app.scheduleReport().schedules.find((s) => s.id === PostUpdate)?.systems ?? [];
@@ -382,14 +408,16 @@ test("Systems ordered after the Transform propagation also run after the interpo
 });
 
 test("Pose Modifiers run after the Transform propagation and before the interpolation, which then moves their subtrees too", () => {
-  const modifier = system(
-    "acme.ik",
-    { q: query([write(Transform), write(GlobalTransform)]) },
-    () => {},
-  );
+  const modifier = defineSystem({
+    id: "acme.ik",
+    on: PostUpdate,
+    in: [POSE],
+    params: { q: query([write(Transform), write(GlobalTransform)]) },
+    run() {},
+  });
   const game = definePlugin({
     name: "acme.game",
-    build: (app) => void app.addSystems(PostUpdate, [modifier], { in: [POSE] }),
+    register: [modifier],
   });
   const app = createApp({ plugins: [TransformPlugin, game, stub], ambiguity: "error" });
   const systems = app.scheduleReport().schedules.find((s) => s.id === PostUpdate)?.systems ?? [];

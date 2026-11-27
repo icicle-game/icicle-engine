@@ -23,7 +23,6 @@ function connect({ queries = true, mode = "play" as AppMode } = {}) {
     name: "acme.physics",
     provides: "icicle.physics",
     requires: [PhysicsPlugin],
-    build() {},
     start({ world }) {
       if (!queries) return;
       const record =
@@ -124,10 +123,7 @@ test("physics methods ask the Backend's Physics Queries, 3D unless asked for 2D"
     hits: [{ entity: 7, distance: 1, point: [0, 0, 0], normal: [1, 1, 1] }],
   });
   expect(await client.call("physics.raycast", { ...ray, mask: 0 })).toEqual({ hits: [] });
-  expect((await client.call("physics.raycast", { ...ray, all: true })) as object).toHaveProperty(
-    "hits.length",
-    2,
-  );
+  expect((await client.call("physics.raycast", { ...ray, all: true })).hits).toHaveLength(2);
   await client.call("physics.raycast", {
     dim: "2d",
     origin: [0, 1],

@@ -1,13 +1,16 @@
 import {
   type App,
-  type Entity,
+  defineMethod,
   IcicleError,
-  type InspectionMethod,
-  inspectionMethod,
+  type MethodOf,
   type Optional,
+  type Registrable,
   schema,
 } from "@icicle-engine/core";
+import type { PhysicsQueryPose, PhysicsQueryShape } from "./protocol.ts";
 import { PhysicsQueries, type QueryFilter, type QueryHit, type QueryHit2D } from "./queries.ts";
+
+export type { PhysicsBody, PhysicsStats } from "./protocol.ts";
 
 const numbers = schema.array(schema.number());
 const dim = schema.optional(schema.enum("3d", "2d"));
@@ -45,7 +48,7 @@ const hits = schema.object({
 type Dim = Optional<"3d" | "2d">;
 
 const plain = (h: QueryHit | QueryHit2D) => ({ ...h, point: [...h.point], normal: [...h.normal] });
-type Filter = { mask?: Optional<number>; exclude?: Optional<number[]> };
+type Filter = { mask?: Optional<number>; exclude?: Optional<readonly number[]> };
 
 /** The Backend's Physics Queries, which answer only in Play Mode once a Backend has started. */
 function queriesOf(app: App): PhysicsQueries {
@@ -73,10 +76,7 @@ const filterOf = ({ mask = 2 ** 32 - 1, exclude }: Filter): QueryFilter =>
   exclude ? { mask, exclude } : { mask };
 
 /** A query shape of the dimension; sizes left out are a Collider's defaults. */
-const shapeOf = (
-  s: { shape: string; halfExtents?: Optional<number[]>; vertices?: Optional<number[][]> },
-  d: Dim,
-): never => {
+const shapeOf = (s: PhysicsQueryShape, d: Dim): never => {
   const shapes =
     d === "2d" ? ["circle", "box", "capsule", "polygon"] : ["box", "sphere", "capsule", "cylinder"];
   if (!shapes.includes(s.shape)) throw invalid("shape.shape", `be one of ${shapes.join(", ")}`);
@@ -88,10 +88,7 @@ const shapeOf = (
   return { radius: 0.5, halfHeight: 0.5, ...s, halfExtents } as never;
 };
 
-const poseOf = (
-  p: { translation: number[]; rotation?: Optional<number[]>; angle?: Optional<number> },
-  d: Dim,
-): never => {
+const poseOf = (p: PhysicsQueryPose, d: Dim): never => {
   const translation = vec(p.translation, d, "pose.translation");
   if (d === "2d") return { translation, angle: p.angle ?? 0 } as never;
   const rotation = p.rotation ?? [0, 0, 0, 1];
@@ -99,7 +96,7 @@ const poseOf = (
   return { translation, rotation } as never;
 };
 
-const raycast = inspectionMethod({
+const raycast = defineMethod({
   id: "physics.raycast",
   summary:
     "Casts a ray through the Physics World; gives the nearest hit, or with `all` every hit by distance.",
@@ -130,7 +127,7 @@ const raycast = inspectionMethod({
   },
 });
 
-const shapeCast = inspectionMethod({
+const shapeCast = defineMethod({
   id: "physics.shape_cast",
   summary: "Sweeps a shape through the Physics World; gives the first hit, if any.",
   effect: "read",
@@ -155,7 +152,7 @@ const shapeCast = inspectionMethod({
   },
 });
 
-const overlap = inspectionMethod({
+const overlap = defineMethod({
   id: "physics.overlap",
   summary: "Gives the Entities whose Colliders overlap a shape, in ascending order.",
   effect: "read",
@@ -173,41 +170,13 @@ const overlap = inspectionMethod({
 });
 
 const xyz = schema.array(schema.number());
-/** A Rigid Body as the Physics World has it. */
-export interface PhysicsBody {
-  readonly entity: Entity;
-  /** Its PhysicsHandle. */
-  readonly handle: number;
-  readonly sleeping: boolean;
-  /** Kilograms; 0 for static and kinematic bodies. */
-  readonly mass: number;
-  readonly translation: readonly number[];
-  readonly rotation: readonly number[];
-  readonly linear: readonly number[];
-  readonly angular: readonly number[];
-}
-
-/** Counts that show how loaded the Physics World is. */
-export interface PhysicsStats {
-  readonly bodies: number;
-  readonly activeBodies: number;
-  /** Pairs of bodies in contact whose collisions are reported. */
-  readonly contacts: number;
-  /** Contact records a Physics Step had no room for, since start. */
-  readonly droppedEvents: number;
-  readonly heapBytes: number;
-  /** Which build of the Backend runs, such as `multithread`. */
-  readonly build: string;
-  /** The Backend's worker threads that are running, besides the App Thread. */
-  readonly workerThreads: number;
-}
 
 const undescribed = (what: string) => () => {
   throw new IcicleError("icicle.bad_state", `The physics Backend does not describe ${what}.`);
 };
 
 /** `physics.body`; a Backend replaces it with one whose handler describes its bodies. */
-export const physicsBody: InspectionMethod<{ entity: number }, PhysicsBody> = {
+export const physicsBody: MethodOf<"physics.body"> = defineMethod({
   id: "physics.body",
   summary:
     "Describes an Entity's Rigid Body as the Physics World has it: handle, sleep, mass, pose and velocity.",
@@ -224,15 +193,15 @@ export const physicsBody: InspectionMethod<{ entity: number }, PhysicsBody> = {
     angular: xyz,
   }),
   handle: undescribed("bodies"),
-};
+});
 
 /** `physics.stats`; a Backend replaces it with one whose handler counts its Physics World. */
-export const physicsStats: InspectionMethod<Record<never, never>, PhysicsStats> = {
+export const physicsStats: MethodOf<"physics.stats"> = defineMethod({
   id: "physics.stats",
   summary:
     "Counts bodies, active bodies, reported contacts and dropped events, and gives heap use, build and worker threads.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.object({
     bodies: schema.integer(),
     activeBodies: schema.integer(),
@@ -243,12 +212,12 @@ export const physicsStats: InspectionMethod<Record<never, never>, PhysicsStats> 
     workerThreads: schema.integer(),
   }),
   handle: undescribed("its Physics World"),
-};
+});
 
-export const physicsMethods: readonly InspectionMethod<never, unknown>[] = [
+export const physicsMethods: readonly Registrable[] = [
   raycast,
   shapeCast,
   overlap,
   physicsBody,
   physicsStats,
-] as never;
+];

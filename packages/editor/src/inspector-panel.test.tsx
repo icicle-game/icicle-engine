@@ -1,11 +1,8 @@
 // The test stands in for the Host: it builds an App and serves it to the Editor's client.
 import {
-  bounds,
-  ComponentKind,
-  color,
-  component,
   createApp,
   createInspectionClient,
+  defineComponent,
   definePlugin,
   entity,
   enumOf,
@@ -13,7 +10,6 @@ import {
   fixedString,
   InspectionPlugin,
   serveInspection,
-  slider,
   Transform,
   TransformPlugin,
   vec3f,
@@ -67,11 +63,11 @@ async function inspectWheel(
 ) {
   const game = definePlugin({
     name: "game",
-    build: (app) =>
-      void app
-        .add(ComponentKind, component("game.Spin", 1, { speed: f32 }))
-        .add(ComponentKind, component("game.Aim", 1, { target: entity }))
-        .add(ComponentKind, component("game.Follow", 1, {}, { requires: [Transform] })),
+    register: [
+      defineComponent("game.Spin", { speed: f32 }),
+      defineComponent("game.Aim", { target: entity }),
+      defineComponent("game.Follow", {}, { requires: [Transform] }),
+    ],
   });
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
   await app.start();
@@ -132,15 +128,13 @@ const release = () => dispatchEvent(new PointerEvent("pointerup"));
 async function inspectBall() {
   const game = definePlugin({
     name: "game",
-    build: (app) =>
-      void app.add(
-        ComponentKind,
-        component("game.Ball", 1, {
-          friction: slider(bounds(f32, { min: 0 }), { min: 0, max: 1 }),
-          restitution: slider(bounds(f32, { min: 0, max: 1 }), { min: 0, max: 1 }),
-          tint: color(vec4f, { premultiplied: true }),
-        }),
-      ),
+    register: [
+      defineComponent("game.Ball", {
+        friction: f32.bounds({ min: 0 }).slider({ min: 0, max: 1 }),
+        restitution: f32.bounds({ min: 0, max: 1 }).slider({ min: 0, max: 1 }),
+        tint: vec4f.color({ premultiplied: true }),
+      }),
+    ],
   });
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
   await app.start();
@@ -551,19 +545,16 @@ test("the color picker picks from the screen only where the browser can", async 
 async function inspectThree() {
   const game = definePlugin({
     name: "game",
-    build: (app) => {
-      app.add(ComponentKind, component("game.Spin", 1, { speed: f32 }));
-      app.add(
-        ComponentKind,
-        component("game.Look", 1, {
-          speed: f32,
-          mode: enumOf("calm", "angry"),
-          name: fixedString(8),
-          fade: slider(f32, { min: 0, max: 1 }),
-          tint: color(vec3f, { space: "srgb" }),
-        }),
-      );
-    },
+    register: [
+      defineComponent("game.Spin", { speed: f32 }),
+      defineComponent("game.Look", {
+        speed: f32,
+        mode: enumOf("calm", "angry"),
+        name: fixedString(8),
+        fade: f32.slider({ min: 0, max: 1 }),
+        tint: vec3f.color({ space: "srgb" }),
+      }),
+    ],
   });
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
   await app.start();

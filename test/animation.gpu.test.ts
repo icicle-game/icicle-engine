@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -28,7 +27,7 @@ async function dancerShots(gpu: GPU, times: readonly number[]) {
   const Scene = definePlugin({
     name: "acme",
     requires: [RenderPlugins, ToonPlugin, ImportersPlugin],
-    build: (app) => app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const images = new Map<string, RgbaImage>();
   const app = createApp({

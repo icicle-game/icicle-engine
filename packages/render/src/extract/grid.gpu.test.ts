@@ -1,5 +1,4 @@
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -23,8 +22,8 @@ async function start(width = 8, height = 8) {
   const Scene = definePlugin({
     name: "acme",
     requires: [RenderPlugins],
-    build(app) {
-      const files = {
+    register: [
+      memoryAssetSource("acme.files", {
         "ball.mesh": encodeBakedMesh({
           ...sphere,
           sections: [
@@ -35,9 +34,8 @@ async function start(width = 8, height = 8) {
           shadingModel: "icicle.pbr@1",
           params: { emissiveFactor: [0.2, 0.2, 0.2] },
         }),
-      };
-      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
-    },
+      }),
+    ],
   });
   const app = createApp({
     plugins: [InspectionPlugin, Scene],

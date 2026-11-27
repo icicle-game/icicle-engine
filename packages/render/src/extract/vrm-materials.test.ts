@@ -1,6 +1,5 @@
 import {
   type AppMode,
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
   createApp,
@@ -61,7 +60,7 @@ async function started(mode: AppMode = "play", more: Record<string, string> = {}
   };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const app = createApp({ plugins: [VrmMaterialsPlugin, InspectionPlugin, Files], mode });
   await app.start();

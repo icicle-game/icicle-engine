@@ -1,4 +1,10 @@
-import { type Importer, type Optional, type Schema, schema } from "@icicle-engine/core";
+import {
+  type DefinedImporter,
+  defineImporter,
+  type Optional,
+  type Schema,
+  schema,
+} from "@icicle-engine/core";
 import {
   encodeBakedTexture,
   type SamplerKind,
@@ -222,7 +228,7 @@ export function bakeWrappedTexture(
 }
 
 /** PNG and JPEG images, decoded in pure JS so every Host imports the same pixels. */
-export const imageImporter: Importer<ImageSettings> = {
+export const imageImporter: DefinedImporter<ImageSettings> = defineImporter({
   id: "icicle.image",
   version: 1,
   extensions: [".png", ".jpg", ".jpeg"],
@@ -298,4 +304,4 @@ export const imageImporter: Importer<ImageSettings> = {
     }
     return assets;
   },
-};
+});

@@ -1,9 +1,7 @@
 import {
   type Component,
-  ComponentKind,
   type ComponentValue,
-  color,
-  component,
+  defineComponent,
   definePlugin,
   type Entity,
   enumOf,
@@ -24,7 +22,6 @@ import {
   u32,
   vec4f,
   type World,
-  zeroReadsAs,
 } from "@icicle-engine/core";
 import type { RenderPath, View } from "@icicle-engine/gpu";
 
@@ -41,19 +38,19 @@ export const Projection: Component<{
   readonly pixelsPerUnit: Field<number>;
   readonly height: Field<number>;
   readonly matrix: Field<Tuple<number, 16>>;
-}> = component("icicle.Projection", 1, {
+}> = defineComponent("icicle.Projection", {
   kind: enumOf("perspective", "orthographic", "custom"),
   /** Perspective: the vertical field of view in radians. */
-  fovY: zeroReadsAs(f32, Math.PI / 4),
-  near: zeroReadsAs(f32, 0.1),
-  far: zeroReadsAs(f32, 1000),
+  fovY: f32.default(Math.PI / 4),
+  near: f32.default(0.1),
+  far: f32.default(1000),
   /** Orthographic: whether `pixelsPerUnit` or `height` sets the visible size. */
   scaling: enumOf("pixelsPerUnit", "fixedHeight"),
-  pixelsPerUnit: zeroReadsAs(f32, 100),
+  pixelsPerUnit: f32.default(100),
   /** Orthographic with `fixedHeight`: meters visible vertically. */
-  height: zeroReadsAs(f32, 10),
+  height: f32.default(10),
   /** Custom: the clip-from-view matrix, column-major. */
-  matrix: zeroReadsAs(mat4x4f, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+  matrix: mat4x4f.default([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
 });
 export type Projection = ComponentValue<typeof Projection>;
 
@@ -69,9 +66,8 @@ export const Camera: Component<{
   readonly clearColor: Field<Tuple<number, 4>>;
   readonly layers: Field<number>;
   readonly path: Field<string>;
-}> = component(
+}> = defineComponent(
   "icicle.Camera",
-  1,
   {
     /** Views on one target run in ascending order. */
     order: i32,
@@ -82,12 +78,12 @@ export const Camera: Component<{
     width: u32,
     height: u32,
     /** x, y, width and height as fractions of the target, from its top-left corner. */
-    viewport: zeroReadsAs(vec4f, [0, 0, 1, 1]),
+    viewport: vec4f.default([0, 0, 1, 1]),
     /** `none` keeps what earlier Views drew, so the View overlays them. */
     clear: enumOf("color", "none"),
-    clearColor: color(zeroReadsAs(vec4f, [0, 0, 0, 1]), { premultiplied: true }),
+    clearColor: vec4f.default([0, 0, 0, 1]).color({ premultiplied: true }),
     /** The render layers it sees, one bit each. */
-    layers: zeroReadsAs(u32, 1),
+    layers: u32.default(1),
     /** The registered id of the Render Path its View runs. */
     path: fixedString(64),
   },
@@ -119,9 +115,7 @@ export function camera2d(
 export const CameraPlugin: Plugin = definePlugin({
   name: "icicle.camera",
   requires: [TransformPlugin],
-  build(app) {
-    app.add(ComponentKind, Projection).add(ComponentKind, Camera);
-  },
+  register: [Projection, Camera],
 });
 
 /** The clip-from-view matrix, column-major like a WGSL `mat4x4f`, for a viewport of this many pixels. */

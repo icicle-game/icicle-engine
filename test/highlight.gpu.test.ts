@@ -1,14 +1,15 @@
 import { fileURLToPath } from "node:url";
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
+  disable,
   type Host,
   InspectionPlugin,
   memoryAssetSource,
   type Optional,
   type PluginRef,
+  replace,
   SceneInstance,
   serveInspection,
   Transform,
@@ -24,7 +25,6 @@ import {
   RenderPlugin,
   RenderPlugins,
   type ShadingModel,
-  ShadingModelKind,
   Sorting,
   Sprite,
   ToonPlugin,
@@ -50,7 +50,7 @@ async function start(plugins: readonly PluginRef[] = []) {
   const files = { "cube.glb": await cubeGlb() };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const app = createApp({
     plugins: [InspectionPlugin, RenderPlugins, ImportersPlugin, Files, ...plugins],
@@ -205,7 +205,7 @@ test("a Plugin that disables icicle.highlight through the Registry turns the out
   const NoHighlight = definePlugin({
     name: "acme",
     requires: [RenderPlugin],
-    build: (app) => void app.disable(RenderFeatureKind, "icicle.highlight"),
+    register: [disable(RenderFeatureKind, "icicle.highlight")],
   });
   const { app, client, shot, features } = await start([NoHighlight]);
   const plain = await shot();
@@ -284,10 +284,7 @@ async function cubes(model?: ShadingModel) {
   const Scene = definePlugin({
     name: "acme",
     requires: [RenderPlugins, ToonPlugin],
-    build(app) {
-      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
-      if (model) app.replace(ShadingModelKind, "icicle.toon", model);
-    },
+    register: [memoryAssetSource("acme.files", files), model && replace(toonShadingModel, model)],
   });
   const app = createApp({
     plugins: [InspectionPlugin, ImportersPlugin, Scene],

@@ -1,5 +1,4 @@
 import {
-  AssetSourceKind,
   assetReferrers,
   createApp,
   createInspectionClient,
@@ -11,7 +10,7 @@ import {
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import { param, texture } from "../materials/material-schema.ts";
-import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
+import { defineShadingModel } from "../materials/shading-model.ts";
 import { encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { RenderAssetsPlugin } from "./asset-kinds.ts";
 
@@ -26,9 +25,7 @@ async function appWith(files: Record<string, string | Uint8Array>) {
   const acme = definePlugin({
     name: "acme",
     requires: [RenderAssetsPlugin],
-    build(app) {
-      app.add(ShadingModelKind, flat).add(AssetSourceKind, memoryAssetSource("acme.files", files));
-    },
+    register: [flat, memoryAssetSource("acme.files", files)],
   });
   const app = createApp({ plugins: [acme] });
   await app.start();
@@ -141,7 +138,7 @@ test("asset.write of a .imaterial writes the canonical TOML of its Shading Model
       definePlugin({
         name: "acme",
         requires: [RenderAssetsPlugin],
-        build: (app) => void app.add(AssetSourceKind, files),
+        register: [files],
       }),
     ],
   });

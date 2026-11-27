@@ -1,8 +1,8 @@
 import {
-  ComponentKind,
   commands,
-  component,
+  defineComponent,
   definePlugin,
+  defineSystem,
   f32,
   type Plugin,
   query,
@@ -12,13 +12,21 @@ import {
   resMut,
   SceneId,
   Startup,
-  system,
   Time,
   Update,
   write,
 } from "@icicle-engine/core";
 
-const Walker = component("game.Walker", 1, { x: f32 });
+const Walker = defineComponent("game.Walker", { x: f32 });
+
+const place = defineSystem({
+  id: "game.place",
+  on: Startup,
+  params: { cmd: commands() },
+  run({ cmd }) {
+    cmd.spawn([SceneId, "walker"], [Walker, { x: 0 }]);
+  },
+});
 
 /**
  * A Game for CLI tests: the Entity `walker` moves by a random amount every Step. Config `diverge`
@@ -27,27 +35,21 @@ const Walker = component("game.Walker", 1, { x: f32 });
 const game: Plugin<{ diverge: number }> = definePlugin({
   name: "game",
   defaults: { diverge: 0 },
-  build(app, { diverge }) {
-    app
-      .add(ComponentKind, Walker)
-      .addSystems(Startup, [
-        system("game.place", { cmd: commands() }, ({ cmd }) => {
-          cmd.spawn([SceneId, "walker"], [Walker, { x: 0 }]);
-        }),
-      ])
-      .addSystems(Update, [
-        system(
-          "game.walk",
-          { q: query([write(Walker)]), rng: resMut(Rng), time: res(Time) },
-          ({ q, rng, time }) => {
-            // Time.frame counts the Steps before this one.
-            const source = time.frame + 1 === diverge ? { state: 7 } : rng;
-            q.forEach((w) => {
-              w.x += random(source);
-            });
-          },
-        ),
-      ]);
-  },
+  register: ({ diverge }) => [
+    Walker,
+    place,
+    defineSystem({
+      id: "game.walk",
+      on: Update,
+      params: { q: query([write(Walker)]), rng: resMut(Rng), time: res(Time) },
+      run({ q, rng, time }) {
+        // Time.frame counts the Steps before this one.
+        const source = time.frame + 1 === diverge ? { state: 7 } : rng;
+        q.forEach((w) => {
+          w.x += random(source);
+        });
+      },
+    }),
+  ],
 });
 export default game;

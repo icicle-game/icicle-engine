@@ -1,6 +1,6 @@
 import {
-  type AssetKind,
-  AssetKindKind,
+  type DefinedAssetKind,
+  defineAssetKind,
   definePlugin,
   type JsonObject,
   type Optional,
@@ -20,10 +20,10 @@ import { baseOf, defaultOf, texture } from "../materials/material-schema.ts";
 import { type ShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
 import { type BakedMesh, decodeBakedMesh } from "../pools/baked-mesh.ts";
 import { type BakedTexture, decodeBakedTexture } from "../textures/baked-texture.ts";
-import { ThumbnailerKind, textureThumbnailer } from "./thumbnails.ts";
+import { textureThumbnailer } from "./thumbnails.ts";
 
 /** The Asset Kind `icicle.mesh`: a Baked Mesh; it loads each Section's default Material with it. */
-export const MeshAssetKind: AssetKind<BakedMesh> = {
+export const MeshAssetKind: DefinedAssetKind<BakedMesh> = defineAssetKind<BakedMesh>({
   id: "icicle.mesh",
   decode(bytes, ctx) {
     const mesh = decodeBakedMesh(bytes);
@@ -35,13 +35,13 @@ export const MeshAssetKind: AssetKind<BakedMesh> = {
       morphTargets: morphTargets.map(({ name, weight }) => ({ name, weight })),
     }),
   }),
-};
+});
 
 /** The Asset Kind `icicle.texture`: a Baked Texture. */
-export const TextureAssetKind: AssetKind<BakedTexture> = {
+export const TextureAssetKind: DefinedAssetKind<BakedTexture> = defineAssetKind<BakedTexture>({
   id: "icicle.texture",
   decode: (bytes) => decodeBakedTexture(bytes),
-};
+});
 
 const shadingModels = (registry: Registry): ShadingModel[] =>
   registry
@@ -54,7 +54,7 @@ const shadingModels = (registry: Registry): ShadingModel[] =>
  * Schema; it loads the texture Assets it refers to with it. Scenes hold an anonymous Material
  * inline as its Material JSON.
  */
-export const MaterialAssetKind: AssetKind<Material> = {
+export const MaterialAssetKind: DefinedAssetKind<Material> = defineAssetKind<Material>({
   id: "icicle.material",
   extensions: [".imaterial"],
   inline: (material, registry) => writeMaterial(material, shadingModels(registry)),
@@ -91,18 +91,17 @@ export const MaterialAssetKind: AssetKind<Material> = {
     }
     return material;
   },
-};
+});
 
 /** The Asset Kinds of Meshes, Textures and Materials, the Shading Models `icicle.pbr` and `icicle.unlit`, and the Texture Thumbnailer. */
 export const RenderAssetsPlugin: Plugin = definePlugin({
   name: "icicle.renderAssets",
-  build(app) {
-    for (const kind of [MeshAssetKind, TextureAssetKind, MaterialAssetKind]) {
-      app.add(AssetKindKind, kind as AssetKind);
-    }
-    app.add(ThumbnailerKind, textureThumbnailer);
-    for (const model of [pbrShadingModel, unlitShadingModel] as ShadingModel[]) {
-      app.add(ShadingModelKind, model);
-    }
-  },
+  register: [
+    MeshAssetKind,
+    TextureAssetKind,
+    MaterialAssetKind,
+    textureThumbnailer,
+    pbrShadingModel,
+    unlitShadingModel,
+  ],
 });

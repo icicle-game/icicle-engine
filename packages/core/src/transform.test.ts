@@ -1,12 +1,12 @@
 import type { Optional } from "@icicle-engine/types";
 import { expect, test } from "vitest";
 import { type App, createApp } from "./app.ts";
-import { ComponentKind, type Entity, tag } from "./component.ts";
+import { ComponentKind, defineTag, type Entity } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { definePlugin } from "./plugin.ts";
 import { query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
-import { SystemKind, system } from "./system.ts";
+import { defineSystem, SystemKind } from "./system.ts";
 import {
   angle2d,
   GlobalTransform,
@@ -147,8 +147,12 @@ test("Systems after the icicle.transform Set in postUpdate see this Step's Globa
       app.addSystems(
         PostUpdate,
         [
-          system("game.read", { q: query([read(GlobalTransform)]) }, ({ q }) => {
-            q.forEach((g) => void seen.push(g.matrix));
+          defineSystem({
+            id: "game.read",
+            params: { q: query([read(GlobalTransform)]) },
+            run: ({ q }) => {
+              q.forEach((g) => void seen.push(g.matrix));
+            },
           }),
         ],
         { after: ["icicle.transform"] },
@@ -175,7 +179,7 @@ test("another Plugin can replace the propagation System by name", async () => {
       app.replace(
         SystemKind,
         "icicle.transform.propagate",
-        system("game.noPropagate", {}, () => {}),
+        defineSystem({ id: "game.noPropagate", run: () => {} }),
       );
     },
   });
@@ -247,8 +251,8 @@ test("transformUnder gives back the Transform a world matrix was placed from und
 });
 
 test("moving a parent rewrites only the GlobalTransforms of its subtree's Chunks", async () => {
-  const Red = tag("game.Red");
-  const Blue = tag("game.Blue");
+  const Red = defineTag("game.Red");
+  const Blue = defineTag("game.Blue");
   const seen: Entity[][] = [];
   const watch = definePlugin({
     name: "game",
@@ -260,15 +264,15 @@ test("moving a parent rewrites only the GlobalTransforms of its subtree's Chunks
         .addSystems(
           PostUpdate,
           [
-            system(
-              "game.watch",
-              { q: query([read(GlobalTransform)], { changed: [GlobalTransform] }) },
-              ({ q }) => {
+            defineSystem({
+              id: "game.watch",
+              params: { q: query([read(GlobalTransform)], { changed: [GlobalTransform] }) },
+              run: ({ q }) => {
                 const changed: Entity[] = [];
                 q.forEach((_, e) => void changed.push(e));
                 seen.push(changed.sort());
               },
-            ),
+            }),
           ],
           { after: ["icicle.transform"] },
         );
@@ -290,8 +294,8 @@ test("moving a parent rewrites only the GlobalTransforms of its subtree's Chunks
 });
 
 test("propagating only changed subtrees gives the same bits as propagating everything", async () => {
-  const Red = tag("game.Red");
-  const Blue = tag("game.Blue");
+  const Red = defineTag("game.Red");
+  const Blue = defineTag("game.Blue");
   const tags = [Red, Blue];
   const tagged = definePlugin({
     name: "game",
@@ -308,8 +312,12 @@ test("propagating only changed subtrees gives the same bits as propagating every
       app.addSystems(
         PostUpdate,
         [
-          system("game.touch", { q: query([write(Transform)]) }, ({ q }) => {
-            for (const _ of q.chunks());
+          defineSystem({
+            id: "game.touch",
+            params: { q: query([write(Transform)]) },
+            run: ({ q }) => {
+              for (const _ of q.chunks());
+            },
           }),
         ],
         { before: ["icicle.transform"] },

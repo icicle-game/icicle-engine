@@ -1,6 +1,6 @@
 import {
-  type InspectionMethod,
-  inspectionMethod,
+  defineMethod,
+  type MethodOf,
   type Nullable,
   type Optional,
   type Schema,
@@ -8,19 +8,16 @@ import {
 } from "@icicle-engine/core";
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
 import { invert } from "../forward-plus/view-math.ts";
+import type { GridSettings } from "../protocol.ts";
 import { clipFromWorld } from "./camera.ts";
-import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
+import {
+  type DefinedRenderFeature,
+  defineRenderFeature,
+  type RenderFeatureContext,
+} from "./render-feature.ts";
 import { knownWindow, RenderViews, viewsOf, windowParam } from "./views.ts";
 
-/** A Window's Ground Grid. */
-export interface GridSettings {
-  /** The world plane through the origin it lies in. */
-  readonly plane: "xz" | "xy" | "yz";
-  /** Meters between the finest lines that can show; 1 by default. */
-  readonly cell?: Optional<number>;
-  /** How many cells one coarser level spans; 10 by default. */
-  readonly subdivisions?: Optional<number>;
-}
+export type { GridSettings };
 
 const gridObject = schema.object({
   plane: schema.enum("xz", "xy", "yz"),
@@ -46,16 +43,14 @@ export const gridSchema: Schema<Nullable<GridSettings>> = schema.raw(
   (v, path) => (v === null ? undefined : gridObject.check(v, path)),
 );
 
-type SetGridParams = { window?: Optional<string>; grid: Nullable<GridSettings> };
-
 /** `render.set_grid`: sets or clears a Window's Ground Grid, kept in RenderViews' `grids`. */
-export const setGrid: InspectionMethod<SetGridParams, Record<never, never>> = inspectionMethod({
+export const setGrid: MethodOf<"render.set_grid"> = defineMethod({
   id: "render.set_grid",
   summary:
     "Sets or clears a Window's ground grid, the `main` Window by default: lines on a world plane through the origin every `cell` meters and every `cell·subdivisions^k`, fading by distance and pixel spacing, the axes through the origin in their axis colors, hidden behind the scene. Every View on that Window whose Render Path runs icicle.grid draws it from the next frame on; it changes neither the World nor any Camera; screenshots show it. null clears it.",
   effect: "control",
   params: schema.object({ ...windowParam, grid: gridSchema }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle({ window, grid }, app) {
     const views = viewsOf(app);
     const id = knownWindow(views, window ?? "main");
@@ -177,7 +172,7 @@ const planeAxes = { xz: [0, 2, 1], xy: [0, 1, 2], yz: [1, 2, 0] } as const;
  * `icicle.grid`: after `icicle.view_mode`, draws the Ground Grid of a View's Window over its target
  * in one full-screen pass. Adds no pass for a Window without one.
  */
-export const gridFeature: RenderFeatureFactory = {
+export const gridFeature: DefinedRenderFeature = defineRenderFeature({
   id: "icicle.grid",
   create: ({ session, world }: RenderFeatureContext) => {
     // Stands in for `icicle.sceneDepth` in Views whose Render Path has none: it hides nothing.
@@ -275,10 +270,4 @@ export const gridFeature: RenderFeatureFactory = {
       },
     } satisfies ViewFeature;
   },
-};
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.set_grid": { params: SetGridParams; result: Record<never, never> };
-  }
-}
+});

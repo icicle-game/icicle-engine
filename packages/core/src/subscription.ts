@@ -4,17 +4,13 @@ import type { JsonObject } from "./component.ts";
 import {
   type AnyMethod,
   type Connection,
-  type InspectionMethod,
+  defineMethod,
   InspectionMethodKind,
+  type MethodOf,
 } from "./inspection-method.ts";
-import { IcicleError, type InspectionMethods } from "./protocol-client.ts";
+import { IcicleError } from "./protocol-client.ts";
 import { closest } from "./registry.ts";
 import { schema } from "./schema.ts";
-
-type Of<M extends keyof InspectionMethods> = InspectionMethod<
-  InspectionMethods[M]["params"],
-  InspectionMethods[M]["result"]
->;
 
 interface Subscription {
   readonly connection: Connection;
@@ -63,7 +59,7 @@ const invalid = (path: string, message: string, hint?: string) =>
     ...(hint !== undefined && { hint }),
   });
 
-export const subscribe: Of<"rpc.subscribe"> = {
+export const subscribe: MethodOf<"rpc.subscribe"> = defineMethod({
   id: "rpc.subscribe",
   summary:
     "Reads a method that takes `since` now, and again after every Step and write; each read that returns something new comes as an rpc.notify notification.",
@@ -116,14 +112,14 @@ export const subscribe: Of<"rpc.subscribe"> = {
     all.set(subscription, s);
     return { subscription, result };
   },
-};
+});
 
-export const unsubscribe: Of<"rpc.unsubscribe"> = {
+export const unsubscribe: MethodOf<"rpc.unsubscribe"> = defineMethod({
   id: "rpc.unsubscribe",
   summary: "Ends one of this client's subscriptions; no rpc.notify for it follows.",
   effect: "read",
   params: schema.object({ subscription: schema.integer() }),
-  result: schema.literal(null),
+  result: schema.null(),
   handle({ subscription }, app, connection) {
     const all = subscriptions.get(app);
     if (all?.get(subscription)?.connection !== connection) {
@@ -132,4 +128,4 @@ export const unsubscribe: Of<"rpc.unsubscribe"> = {
     all.delete(subscription);
     return null;
   },
-};
+});

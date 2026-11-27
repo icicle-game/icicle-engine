@@ -2,18 +2,17 @@ import {
   createApp,
   createInspectionClient,
   definePlugin,
+  defineSystem,
   drive,
   Extract,
   FramePacing,
   type Host,
   type InspectionClient,
   InspectionPlugin,
-  ResourceKind,
   res,
   SceneId,
   StepNumber,
   serveInspection,
-  system,
   Time,
   worldHash,
 } from "@icicle-engine/core";
@@ -22,7 +21,7 @@ import { expect, test, vi } from "vitest";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { Camera, camera3d } from "./camera.ts";
 import { MeshExtract, type MeshExtractTarget } from "./mesh-renderer.ts";
-import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import { defineRenderFeature, Renderer, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 import { SpritePool } from "./sprites.ts";
 
 const shader = /* wgsl */ `
@@ -80,26 +79,30 @@ const sceneIds: RenderFeature = {
   },
 };
 
-const extractTint = system("acme.tint", { time: res(Time) }, ({ time }) => {
-  tint = [(time.frame + 1) / 10, 0.5, 0, 1];
+const extractTint = defineSystem({
+  id: "acme.tint",
+  on: Extract,
+  params: { time: res(Time) },
+  run({ time }) {
+    tint = [(time.frame + 1) / 10, 0.5, 0, 1];
+  },
 });
 
 /** Where Pick IDs point, without the Plugins that fill these pools. */
 const Pools = definePlugin({
   name: "icicle.test_pools",
-  build: (app) => void app.add(ResourceKind, MeshExtract).add(ResourceKind, SpritePool),
+  register: [MeshExtract, SpritePool],
 });
 
 const Game = definePlugin({
   name: "acme",
   requires: [RenderPlugin, Pools],
-  build(app) {
-    app
-      .add(RenderFeatureKind, fill)
-      .add(RenderFeatureKind, sceneIds)
-      .add(RenderPathKind, { id: "acme.path", features: ["acme.fill", "acme.ids"] })
-      .addSystems(Extract, [extractTint]);
-  },
+  register: [
+    defineRenderFeature(fill),
+    defineRenderFeature(sceneIds),
+    RenderPathKind.define({ id: "acme.path", features: ["acme.fill", "acme.ids"] }),
+    extractTint,
+  ],
 });
 
 interface Image {

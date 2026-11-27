@@ -2,47 +2,40 @@ import {
   type App,
   changeFeed,
   closest,
-  defineKind,
+  defineMethod,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
   type Entity,
   Extract,
   FramePacing,
   type Host,
   IcicleError,
-  type InspectionMethod,
-  InspectionMethodKind,
-  inspectionMethod,
   type JsonObject,
   type JsonValue,
-  type Kind,
   type LogLevel,
   logger,
   type Nullable,
   type ObjectResource,
   type Optional,
-  objectResource,
   PerfCounterKind,
   type Plugin,
   type PresentationTarget,
   query,
   RedrawRequest,
   Render,
-  ResourceKind,
   read,
   SceneId,
   StepNumber,
   schema,
-  system,
   Time,
   type World,
   world,
 } from "@icicle-engine/core";
 import {
-  type CapabilityTier,
   createFrameStats,
   createGpuSession,
   createRenderGraph,
-  type FrameStats,
   type FrameStatsCollector,
   type GpuFrameProfile,
   type GpuSession,
@@ -59,15 +52,33 @@ import { compositeFeature } from "../features/composite.ts";
 import { fromAffine, invert, multiply, project } from "../forward-plus/view-math.ts";
 import { materialJsonSchema } from "../materials/material.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
+import type {
+  GpuProfiles,
+  Picked,
+  RenderFrameStats,
+  RenderPathData,
+  Screenshot,
+  ShadingModels,
+  StalePick,
+} from "../protocol.ts";
 import { TexturePages } from "../textures/texture-pages.ts";
 import { TextureTable, type TextureTableEntry } from "../textures/texture-table.ts";
 import { Camera, type CameraView } from "./camera.ts";
-import { type DebugShape, debugDraw } from "./debug-draw.ts";
+import { debugDraw } from "./debug-draw.ts";
 import { gridFeature, setGrid } from "./grid.ts";
 import { highlight } from "./highlight.ts";
 import { imageCopyFeature, withImageCopies } from "./image-targets.ts";
 import { MeshExtract } from "./mesh-renderer.ts";
 import { fnv1a, pngBase64, previewSize, type Rgba, shrink } from "./preview.ts";
+import {
+  type DefinedRenderFeature,
+  defineRenderFeature,
+  defineRenderFeaturesFrom,
+  type RenderFeatureContext,
+  type RenderFeatureFactory,
+  RenderFeatureKind,
+  RenderPathKind,
+} from "./render-feature.ts";
 import { SpritePool } from "./sprites.ts";
 import { thumbnailMethod } from "./thumbnails.ts";
 import { forgetWindowMode, ViewModePlugin } from "./view-mode.ts";
@@ -75,30 +86,20 @@ import { viewModeFeature } from "./view-mode-feature.ts";
 import { ViewOverridePlugin, viewOverrides } from "./view-override.ts";
 import { knownWindow, RenderViews, RenderViewsPlugin, viewsOf, windowParam } from "./views.ts";
 
-/** What a Render Feature factory makes its feature from. */
-export interface RenderFeatureContext {
-  readonly session: GpuSession;
-  readonly world: World;
-}
-
-/**
- * A Render Feature that needs the App's GPU Session: RenderPlugin calls `create` once, when the
- * first frame builds the Render Graph, after every Plugin's `start`.
- */
-export interface RenderFeatureFactory {
-  readonly id: string;
-  create(context: RenderFeatureContext): RenderFeature;
-}
-
-/** Render Features: Plugins add, replace, disable and order them by id. */
-export const RenderFeatureKind: Kind<RenderFeature | RenderFeatureFactory> = defineKind<
-  RenderFeature | RenderFeatureFactory
->("icicle.renderFeature", { verbs: ["add", "replace", "disable", "order"] });
-
-/** Render Paths by the name Cameras run them under; `render.set_path` changes them at run time. */
-export const RenderPathKind: Kind<RenderPath> = defineKind<RenderPath>("icicle.renderPath", {
-  verbs: ["add", "replace"],
-});
+export {
+  type DefinedRenderFeature,
+  defineRenderFeature,
+  defineRenderFeaturesFrom,
+  type Picked,
+  type RenderFeatureContext,
+  type RenderFeatureFactory,
+  RenderFeatureKind,
+  type RenderFrameStats,
+  RenderPathKind,
+  type Screenshot,
+  type ShadingModels,
+  type StalePick,
+};
 
 /** The GPU Frame Profiles `render.gpu_profiles` reads, and whether `render.set_pass_timing` turned pass timing on. */
 export interface GpuProfileLog {
@@ -346,9 +347,10 @@ const pickFeature = (renderer: () => Optional<Renderer>): ViewFeature => ({
   },
 });
 
-export const Renderer: ObjectResource<Renderer> = objectResource<Renderer>("icicle.Renderer", 1, {
-  state: false,
-});
+export const Renderer: ObjectResource<Renderer> = defineObjectResource<Renderer>(
+  "icicle.Renderer",
+  { state: false },
+);
 
 const cameras = query([read(Camera)]);
 
@@ -357,53 +359,60 @@ const cameras = query([read(Camera)]);
  * images and the Render Paths as they are now. A Window other than `main` has Views only with a
  * View Override.
  */
-const extractTargets = system("icicle.render.targets", { world: world() }, ({ world }) => {
-  const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
-  if (!renderer || !views) return;
-  if (down(renderer) || !renderer.enabled) {
-    views.enabled = false;
-    return;
-  }
-  views.enabled = true;
-  const overrides = viewOverrides(world);
-  const windows = new Map<string, GPUTexture>();
-  for (const w of renderer.windows.values()) {
-    if (w.enabled && (w.id === "main" || overrides.has(w.id))) {
-      windows.set(w.id, renderer.texture(w));
+const extractTargets = defineSystem({
+  id: "icicle.render.targets",
+  on: Extract,
+  before: ["icicle.views.extract"],
+  params: { world: world() },
+  run({ world }) {
+    const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
+    if (!renderer || !views) return;
+    if (down(renderer) || !renderer.enabled) {
+      views.enabled = false;
+      return;
     }
-  }
-  const main = renderer.windows.get("main") as RenderWindow;
-  const fallback = main.resize ?? main.size;
-  const max = renderer.session.device.limits.maxTextureDimension2D;
-  const sizes = new Map<number, { camera: Entity; width: number; height: number }>();
-  world.query(cameras).forEach(({ target, image, width: w, height: h }, camera) => {
-    if (target !== "image") return;
-    const [width, height] = [w || fallback.width, h || fallback.height];
-    const other = sizes.get(image);
-    if (other && (other.width !== width || other.height !== height)) {
-      throw new Error(
-        `Cameras ${other.camera} and ${camera} give image ${image} different sizes: ${other.width}×${other.height} and ${width}×${height}.`,
-      );
+    views.enabled = true;
+    const overrides = viewOverrides(world);
+    const windows = new Map<string, GPUTexture>();
+    for (const w of renderer.windows.values()) {
+      if (w.enabled && (w.id === "main" || overrides.has(w.id))) {
+        windows.set(w.id, renderer.texture(w));
+      }
     }
-    if (width > max || height > max) {
-      throw new Error(
-        `Camera ${camera} gives image ${image} a size of ${width}×${height}, past the device's largest texture of ${max}.`,
-      );
-    }
-    sizes.set(image, { camera, width, height });
-  });
-  // By image number, so the pages are the same however the Cameras are stored.
-  const ordered = [...sizes].sort(([a], [b]) => a - b);
-  const images = renderer.placeImages(
-    new Map(ordered.map(([image, { width, height }]) => [image, [width, height]])),
-  );
-  views.targets = { windows, images, paths: [...renderer.paths.values()] };
+    const main = renderer.windows.get("main") as RenderWindow;
+    const fallback = main.resize ?? main.size;
+    const max = renderer.session.device.limits.maxTextureDimension2D;
+    const sizes = new Map<number, { camera: Entity; width: number; height: number }>();
+    world.query(cameras).forEach(({ target, image, width: w, height: h }, camera) => {
+      if (target !== "image") return;
+      const [width, height] = [w || fallback.width, h || fallback.height];
+      const other = sizes.get(image);
+      if (other && (other.width !== width || other.height !== height)) {
+        throw new Error(
+          `Cameras ${other.camera} and ${camera} give image ${image} different sizes: ${other.width}×${other.height} and ${width}×${height}.`,
+        );
+      }
+      if (width > max || height > max) {
+        throw new Error(
+          `Camera ${camera} gives image ${image} a size of ${width}×${height}, past the device's largest texture of ${max}.`,
+        );
+      }
+      sizes.set(image, { camera, width, height });
+    });
+    // By image number, so the pages are the same however the Cameras are stored.
+    const ordered = [...sizes].sort(([a], [b]) => a - b);
+    const images = renderer.placeImages(
+      new Map(ordered.map(([image, { width, height }]) => [image, [width, height]])),
+    );
+    views.targets = { windows, images, paths: [...renderer.paths.values()] };
+  },
 });
 
-const renderFrame = system(
-  "icicle.render.frame",
-  { world: world(), log: logger() },
-  ({ world, log }) => {
+const renderFrame = defineSystem({
+  id: "icicle.render.frame",
+  on: Render,
+  params: { world: world(), log: logger() },
+  run({ world, log }) {
     const [renderer, views] = [world.resource(Renderer), world.resource(RenderViews)];
     if (!(renderer && views)) return;
     for (const [level, msg, data] of renderer.notices.splice(0)) log[level](msg, data);
@@ -426,7 +435,7 @@ const renderFrame = system(
       void pipelines.ready().then(() => world.resource(RedrawRequest)?.request());
     }
   },
-);
+});
 
 function rendererOf(app: App): Renderer {
   const renderer = app.world.resource(Renderer);
@@ -638,50 +647,9 @@ async function mapped(buffer: GPUBuffer): Promise<void> {
   }
 }
 
-/** What `render.screenshot` wrote, and statistics of its pixels. */
-export interface Screenshot {
-  readonly name: string;
-  /** The Step that rendered the frame, as `app.step` counts. */
-  readonly frame: number;
-  readonly view: string;
-  /** The Window it shows; null for a View onto an image. */
-  readonly window: Nullable<string>;
-  readonly path: string;
-  readonly width: number;
-  readonly height: number;
-  readonly pixelHash: string;
-  /** Every pixel is the same color. */
-  readonly likelyBlank: boolean;
-  /** Mean RGBA, each 0 to 255. */
-  readonly meanColor: readonly number[];
-  /**
-   * The pipelines requested so far that failed, by Graph Snapshot key, with why; absent when none
-   * did. What they draw is missing from the frame or drawn in the error color.
-   */
-  readonly failedPipelines?: Optional<Readonly<Record<string, readonly ShaderDiagnostic[]>>>;
-  /** The World changed since the frame; absent when it did not. */
-  readonly stale?: Optional<true>;
-  /** What to do to see the World as it is now; given with `stale`. */
-  readonly hint?: Optional<string>;
-  /** With `inline: "preview"`: the image scaled down to fit `previewSize`, as a base64 PNG. */
-  readonly preview?: Optional<{
-    readonly width: number;
-    readonly height: number;
-    readonly base64: string;
-  }>;
-}
-
-type ScreenshotParams = {
-  name?: Optional<string>;
-  path?: Optional<string>;
-  view?: Optional<string>;
-  window?: Optional<string>;
-  inline?: Optional<"preview">;
-};
-
 const previewSide = schema.raw<number>({ type: "integer", minimum: 1, maximum: previewSize });
 
-const screenshot: InspectionMethod<ScreenshotParams, Screenshot> = inspectionMethod({
+const screenshot = defineMethod({
   id: "render.screenshot",
   summary:
     'Writes the last frame, of a Step or a Redraw, as a PNG file and returns its path and pixel statistics: the whole of a Window, the `main` Window by default, or with view, the viewport of that View, whether it renders to a Window or an image. With inline "preview", the result also carries the image as a base64 PNG scaled down to at most 256 pixels a side. A paused App renders that frame again without changing the World, with render-side state set since, once every pipeline it requests has compiled or failed; failedPipelines names the failed ones.',
@@ -780,25 +748,6 @@ async function preview(image: Rgba): Promise<NonNullable<Screenshot["preview"]>>
   return { width: small.width, height: small.height, base64: await pngBase64(small) };
 }
 
-/**
- * The Entity a Pick ID points to, its Scene Id if it has one, and the world-space point hit where
- * the View has depth.
- */
-export interface Picked {
-  readonly entity: Entity;
-  readonly sceneId?: Optional<string>;
-  readonly point?: Optional<[number, number, number]>;
-}
-
-/** A pick on a frame the World changed since: what the frame shows, `entity` null for nothing. */
-export interface StalePick {
-  readonly entity: Nullable<Entity>;
-  readonly sceneId?: Optional<string>;
-  readonly point?: Optional<[number, number, number]>;
-  readonly stale: true;
-  readonly hint: string;
-}
-
 /** The Entity whose slot `id` names, alive and still in that pool slot since the last Extract. */
 function pickedEntity(world: World, id: number): Nullable<Picked> {
   const slot = (id & ~spriteBit) - 1;
@@ -810,8 +759,6 @@ function pickedEntity(world: World, id: number): Nullable<Picked> {
   const sceneId = world.get(entity, SceneId);
   return sceneId === undefined ? { entity } : { entity, sceneId };
 }
-
-type Pick = Nullable<Picked | StalePick>;
 
 /** x, y and z in meters, world space. */
 const hitPoint = schema.optional(
@@ -830,7 +777,7 @@ type PickParams = {
   view?: Optional<string>;
 };
 
-const pick: InspectionMethod<PickParams, Pick> = inspectionMethod({
+const pick = defineMethod({
   id: "render.pick",
   summary:
     "The Entity drawn at pixel (x, y) of a Window, the `main` Window by default, in the last frame, of a Step or a Redraw, from the topmost View there that writes icicle.sceneId; with view, only from that View, (x, y) a pixel of its target; and, where the View has depth, point: the world-space point hit. Null for none. When the World changed since that frame, an object with stale, a hint and entity null for none.",
@@ -938,34 +885,28 @@ function checkSize(renderer: Renderer, size: WindowSize): WindowSize {
   return size;
 }
 
-type SetWindowSizeParams = WindowSize & { window?: Optional<string> };
-
-const setWindowSize: InspectionMethod<SetWindowSizeParams, Record<never, never>> = inspectionMethod(
-  {
-    id: "render.set_window_size",
-    summary:
-      "Resizes a Window, the `main` Window by default, in pixels, from the next frame; the Views on it get viewports and projections for the new size. The World is unchanged.",
-    effect: "control",
-    params: schema.object({ ...windowParam, width: schema.integer(), height: schema.integer() }),
-    result: schema.object({}),
-    handle({ window, width, height }, app) {
-      const renderer = rendererOf(app);
-      const size = checkSize(renderer, { width, height });
-      windowOf(app, renderer, window).resize = size;
-      return {};
-    },
+const setWindowSize = defineMethod({
+  id: "render.set_window_size",
+  summary:
+    "Resizes a Window, the `main` Window by default, in pixels, from the next frame; the Views on it get viewports and projections for the new size. The World is unchanged.",
+  effect: "control",
+  params: schema.object({ ...windowParam, width: schema.integer(), height: schema.integer() }),
+  result: schema.empty(),
+  handle({ window, width, height }, app) {
+    const renderer = rendererOf(app);
+    const size = checkSize(renderer, { width, height });
+    windowOf(app, renderer, window).resize = size;
+    return {};
   },
-);
+});
 
-type SetEnabledParams = { enabled: boolean; window?: Optional<string> };
-
-const setEnabled: InspectionMethod<SetEnabledParams, Record<never, never>> = inspectionMethod({
+const setEnabled = defineMethod({
   id: "render.set_enabled",
   summary:
     "Stops or restarts rendering. While disabled, Steps run as before but render no frame and submit no GPU work, and render.screenshot, render.pick and render.graph_snapshot fail with icicle.bad_state; enabled again, the next Step renders. With window, stops or restarts only that Window: while disabled it has no View and leaves its canvas showing its last frame, and render.screenshot and render.pick of it fail with icicle.bad_state. The World is unchanged.",
   effect: "control",
   params: schema.object({ enabled: schema.boolean(), ...windowParam }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle({ enabled, window }, app) {
     const renderer = rendererOf(app);
     if (window === undefined) renderer.enabled = enabled;
@@ -974,13 +915,7 @@ const setEnabled: InspectionMethod<SetEnabledParams, Record<never, never>> = ins
   },
 });
 
-type AddWindowParams = {
-  window: string;
-  width?: Optional<number>;
-  height?: Optional<number>;
-};
-
-const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspectionMethod({
+const addWindow = defineMethod({
   id: "render.add_window",
   summary: `Adds a Window: it presents to the canvas the Host gives that id, else renders to a texture of its own, sized width by height pixels, by default the canvas's size, else the main Window's. It has no View until render.set_view_override gives it one, and every render.* method that takes window reaches it. Does nothing when the App has a Window by that id. An App has at most ${maxWindows} Windows, main among them. The World is unchanged.`,
   effect: "control",
@@ -990,7 +925,7 @@ const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspe
     width: schema.optional(schema.integer()),
     height: schema.optional(schema.integer()),
   }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle({ window: id, width, height }, app) {
     const renderer = liveRenderer(app);
     const { windows, host } = renderer;
@@ -1026,13 +961,13 @@ const addWindow: InspectionMethod<AddWindowParams, Record<never, never>> = inspe
   },
 });
 
-const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> = inspectionMethod({
+const removeWindow = defineMethod({
   id: "render.remove_window",
   summary:
     "Removes a Window that render.add_window added, with its View Override, View Mode and ground grid; the main Window stays. The World is unchanged.",
   effect: "control",
   params: schema.object({ window: schema.string() }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle({ window: id }, app) {
     const renderer = rendererOf(app);
     if (id === "main") {
@@ -1053,31 +988,24 @@ const removeWindow: InspectionMethod<{ window: string }, Record<never, never>> =
   },
 });
 
-const ready: InspectionMethod<Record<never, never>, Record<never, never>> = inspectionMethod({
+const ready = defineMethod({
   id: "render.ready",
   summary: "Resolves once every pipeline requested so far has compiled or failed.",
   effect: "read",
-  params: schema.object({}),
-  result: schema.object({}),
+  params: schema.empty(),
+  result: schema.empty(),
   async handle(_, app) {
     await rendererOf(app).session.pipelines.ready();
     return {};
   },
 });
 
-export interface ShadingModels {
-  /** Every enabled Shading Model, in Registry order, with the JSON Schema of a Material of it. */
-  readonly models: { readonly id: string; readonly schema: JsonObject }[];
-  /** The Shading Model a new Material starts with. */
-  readonly default: string;
-}
-
-const shadingModels: InspectionMethod<Record<never, never>, ShadingModels> = inspectionMethod({
+const shadingModels = defineMethod({
   id: "render.shading_models",
   summary:
     'Lists every enabled Shading Model as "<id>@<version>" with the JSON Schema of a Material of it, and the one a new Material starts with: icicle.pbr where the App has the forward+ Render Path, else icicle.unlit. Answers without a GPU.',
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.object({
     models: schema.array(
       schema.object({ id: schema.string(), schema: schema.raw<JsonObject>({ type: "object" }) }),
@@ -1100,12 +1028,12 @@ const shadingModels: InspectionMethod<Record<never, never>, ShadingModels> = ins
   },
 });
 
-const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = inspectionMethod({
+const graphSnapshot = defineMethod({
   id: "render.graph_snapshot",
   summary:
     "The Graph Snapshot of the last frame, of a Step or a Redraw: its Views, passes with draw, dispatch and per-Draw-Bucket counts, resources, and each pipeline's status with why it failed.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.raw<GraphSnapshot>({ type: "object" }),
   handle(_, app) {
     const renderer = rendererOf(app);
@@ -1115,15 +1043,12 @@ const graphSnapshot: InspectionMethod<Record<never, never>, GraphSnapshot> = ins
   },
 });
 
-/** Frame Stats together with the active GPU Session's Capability Tier. */
-export type RenderFrameStats = FrameStats & { readonly tier: CapabilityTier };
-
-const frameStats: InspectionMethod<Record<never, never>, RenderFrameStats> = inspectionMethod({
+const frameStats = defineMethod({
   id: "render.frame_stats",
   summary:
     "Frame rate, GPU frame time over the last second of window frames, and the GPU Session's Capability Tier: frames completed per second by the GPU, Driver frames requested per second, frames in flight, and the mean GPU time of a frame when the device can time it.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.raw<RenderFrameStats>({ type: "object" }),
   handle(_, app) {
     const renderer = liveRenderer(app);
@@ -1131,19 +1056,8 @@ const frameStats: InspectionMethod<Record<never, never>, RenderFrameStats> = ins
   },
 });
 
-type GpuProfilesParams = { since?: Optional<number>; limit?: Optional<number> };
-type GpuProfiles = {
-  /** Counts every GPU Frame Profile kept since the App started, across device losses. */
-  cursor: number;
-  profiles: GpuFrameProfile[];
-  /** Whether `render.set_pass_timing` turned pass timing on. */
-  passTiming: boolean;
-  /** Present when the device lacks timestamp-query, so no frame is ever timed. */
-  gpuUnavailable?: "unsupported";
-};
-
 // Neither fails while the render side rebuilds: a failed read would end an rpc.subscribe subscription.
-const readGpuProfiles: InspectionMethod<GpuProfilesParams, GpuProfiles> = inspectionMethod({
+const readGpuProfiles = defineMethod({
   id: "render.gpu_profiles",
   summary:
     "Reads the GPU times of the last 300 timed window frames from a cursor, each with its Step number, and each pass's time while pass timing is on; a frame's times come a few Steps after it.",
@@ -1170,16 +1084,13 @@ const readGpuProfiles: InspectionMethod<GpuProfilesParams, GpuProfiles> = inspec
   },
 });
 
-const setPassTiming: InspectionMethod<
-  { enabled: boolean },
-  Record<never, never>
-> = inspectionMethod({
+const setPassTiming = defineMethod({
   id: "render.set_pass_timing",
   summary:
     "Turns per-pass GPU timing of window frames on or off; off at first. Each timed pass costs two timestamp queries.",
   effect: "control",
   params: schema.object({ enabled: schema.boolean() }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle({ enabled }, app) {
     rendererOf(app).gpuProfiles.passTiming = enabled;
     return {};
@@ -1192,14 +1103,8 @@ const pathSchema = {
   options: schema.optional(schema.raw<Record<string, unknown>>({ type: "object" })),
 };
 
-type PathParams = {
-  id: string;
-  features: string[];
-  options?: Optional<Record<string, unknown>>;
-};
-
 /** The Render Path `id` as `render.set_path` last left it, as JSON. */
-function pathOf(renderer: Renderer, id: string): PathParams {
+function pathOf(renderer: Renderer, id: string): RenderPathData {
   const path = renderer.paths.get(id);
   if (!path) {
     throw new IcicleError("icicle.unknown_name", `No Render Path "${id}" is registered.`, {
@@ -1211,7 +1116,7 @@ function pathOf(renderer: Renderer, id: string): PathParams {
   return { id, features: [...features], ...(options && { options }) };
 }
 
-const getPath: InspectionMethod<{ id: string }, PathParams> = inspectionMethod({
+const getPath = defineMethod({
   id: "render.get_path",
   summary: "A Render Path as data: the Render Features it enables and their options.",
   effect: "read",
@@ -1220,7 +1125,7 @@ const getPath: InspectionMethod<{ id: string }, PathParams> = inspectionMethod({
   handle: ({ id }, app) => pathOf(rendererOf(app), id),
 });
 
-const setPath: InspectionMethod<PathParams, PathParams> = inspectionMethod({
+const setPath = defineMethod({
   id: "render.set_path",
   summary:
     "Replaces a registered Render Path's features and options; every View running it renders with them from the next frame.",
@@ -1257,52 +1162,53 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
   name: "icicle.render",
   requires: [RenderViewsPlugin, ViewOverridePlugin, ViewModePlugin],
   defaults: { width: 1280, height: 720 },
-  build(app) {
+  register() {
     const debug = debugDraw(rendererOf);
     const outline = highlight(rendererOf);
-    app
-      .add(ResourceKind, Renderer)
-      .add(RenderFeatureKind, debug.feature)
-      .add(InspectionMethodKind, debug.method)
-      .add(RenderFeatureKind, outline.feature)
-      .add(InspectionMethodKind, outline.method)
-      .add(RenderFeatureKind, viewModeFeature)
-      .add(RenderFeatureKind, gridFeature)
-      .add(InspectionMethodKind, setGrid)
-      .add(InspectionMethodKind, screenshot)
-      .add(InspectionMethodKind, pick)
-      .add(InspectionMethodKind, ready)
-      .add(InspectionMethodKind, graphSnapshot)
-      .add(InspectionMethodKind, frameStats)
-      .add(InspectionMethodKind, readGpuProfiles)
-      .add(InspectionMethodKind, setPassTiming)
-      .add(InspectionMethodKind, thumbnailMethod)
-      .add(InspectionMethodKind, shadingModels)
-      .add(InspectionMethodKind, getPath)
-      .add(InspectionMethodKind, setPath)
-      .add(RenderFeatureKind, {
+    return [
+      Renderer,
+      debug.feature,
+      debug.method,
+      outline.feature,
+      outline.method,
+      viewModeFeature,
+      gridFeature,
+      setGrid,
+      screenshot,
+      pick,
+      ready,
+      graphSnapshot,
+      frameStats,
+      readGpuProfiles,
+      setPassTiming,
+      thumbnailMethod,
+      shadingModels,
+      getPath,
+      setPath,
+      defineRenderFeature({
         id: "icicle.image",
         create: ({ world }) => imageCopyFeature(() => (world.resource(Renderer) as Renderer).pages),
-      })
-      .add(RenderFeatureKind, {
+      }),
+      defineRenderFeature({
         id: "icicle.tonemap",
         create: ({ session, world }) =>
           compositeFeature(session, world.resource(RenderViews) as RenderViews),
-      })
-      .add(InspectionMethodKind, setWindowSize)
-      .add(InspectionMethodKind, setEnabled)
-      .add(InspectionMethodKind, addWindow)
-      .add(InspectionMethodKind, removeWindow)
-      .add(PerfCounterKind, {
+      }),
+      setWindowSize,
+      setEnabled,
+      addWindow,
+      removeWindow,
+      PerfCounterKind.define({
         id: "icicle.render.frames",
         read: (app) => app.world.resource(Renderer)?.frames ?? 0,
-      })
-      .add(PerfCounterKind, {
+      }),
+      PerfCounterKind.define({
         id: "icicle.render.draws",
         read: (app) => app.world.resource(Renderer)?.draws ?? 0,
-      })
-      .addSystems(Extract, [extractTargets], { before: ["icicle.views.extract"] })
-      .addSystems(Render, [renderFrame]);
+      }),
+      extractTargets,
+      renderFrame,
+    ];
   },
   async start({ registry, world, host, onStep }, { width, height }) {
     const { gpu } = host;
@@ -1507,26 +1413,3 @@ export const RenderPlugin: Plugin<RenderConfig> = definePlugin<RenderConfig>({
 const disposed = new WeakSet<World>();
 /** Devices that were lost. */
 const lostDevices = new WeakSet<GPUDevice>();
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.screenshot": { params: ScreenshotParams; result: Screenshot };
-    "render.pick": { params: PickParams; result: Pick };
-    "render.ready": { params: Record<never, never>; result: Record<never, never> };
-    "render.shading_models": { params: Record<never, never>; result: ShadingModels };
-    "render.graph_snapshot": { params: Record<never, never>; result: GraphSnapshot };
-    "render.frame_stats": { params: Record<never, never>; result: RenderFrameStats };
-    "render.gpu_profiles": { params: GpuProfilesParams; result: GpuProfiles };
-    "render.set_pass_timing": { params: { enabled: boolean }; result: Record<never, never> };
-    "render.get_path": { params: { id: string }; result: PathParams };
-    "render.set_path": { params: PathParams; result: PathParams };
-    "render.set_window_size": { params: SetWindowSizeParams; result: Record<never, never> };
-    "render.set_enabled": { params: SetEnabledParams; result: Record<never, never> };
-    "render.add_window": { params: AddWindowParams; result: Record<never, never> };
-    "render.remove_window": { params: { window: string }; result: Record<never, never> };
-    "render.debug_draw": {
-      params: { layer: string; shapes: Nullable<DebugShape[]>; windows?: Optional<string[]> };
-      result: Record<never, never>;
-    };
-  }
-}

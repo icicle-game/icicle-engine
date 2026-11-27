@@ -1,12 +1,10 @@
 // The test stands in for the Host: it builds an App with files in memory and serves it.
 import {
-  AssetKindKind,
-  AssetSourceKind,
   asset,
-  ComponentKind,
-  component,
   createApp,
   createInspectionClient,
+  defineAssetKind,
+  defineComponent,
   definePlugin,
   InspectionPlugin,
   memoryAssetSource,
@@ -113,14 +111,14 @@ test("reads of the Change Feed that leave the World Hash as it was, like a Step 
   expect(files.has(recoveryPath("assets/main.iscene"))).toBe(true);
 });
 
-const Label = component("game.Label", 1, { text: asset("game.text") });
+const Label = defineComponent("game.Label", { text: asset("game.text") });
 const Texts = definePlugin({
   name: "game.texts",
-  build: (app) =>
-    void app
-      .add(AssetKindKind, { id: "game.text", decode: (bytes) => new TextDecoder().decode(bytes) })
-      .add(AssetSourceKind, memoryAssetSource("game.files", { "models/a.txt": "a" }))
-      .add(ComponentKind, Label),
+  register: [
+    defineAssetKind({ id: "game.text", decode: (bytes) => new TextDecoder().decode(bytes) }),
+    memoryAssetSource("game.files", { "models/a.txt": "a" }),
+    Label,
+  ],
 });
 
 test("a Scene with no unsaved change stays saved as the files it refers to move; one with changes stays unsaved", async () => {

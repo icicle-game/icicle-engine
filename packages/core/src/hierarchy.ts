@@ -1,12 +1,15 @@
-import { type Component, component, type Entity, entity, type Field } from "./component.ts";
+import { type ComponentOf, defineComponent, type Entity, entity } from "./component.ts";
+
+export interface ChildOf {
+  parent: Entity;
+}
 
 /**
  * Makes its Entity a child of `parent`. Change it with insert and remove, not a write Query:
  * the Hierarchy follows only those. Attaching to a parent that is gone despawns the child.
  */
-export const ChildOf: Component<{ readonly parent: Field<Entity> }> = component(
+export const ChildOf: ComponentOf<ChildOf> = defineComponent(
   "icicle.ChildOf",
-  1,
   { parent: entity },
   { track: true },
 );

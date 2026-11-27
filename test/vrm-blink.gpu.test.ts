@@ -1,6 +1,5 @@
 import { fileURLToPath } from "node:url";
 import {
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -23,7 +22,7 @@ test("a VRM's blink Expression closes its eyes on screen, through the Morph Targ
   const files = { "face.vrm": await faceVrm({ blink }) };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const images = new Map<string, RgbaImage>();
   const app = createApp({

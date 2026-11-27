@@ -10,9 +10,9 @@ import {
   memoryAssetSource,
 } from "./asset.ts";
 import { assetReferrers, cascadeRelease, unreferencedAssets } from "./asset-referrers.ts";
-import { array, ComponentKind, component, f32 } from "./component.ts";
+import { array, ComponentKind, defineComponent, f32 } from "./component.ts";
 import { definePlugin } from "./plugin.ts";
-import { ResourceKind, resource } from "./resource.ts";
+import { defineResource, ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene.ts";
 import { SceneInstance } from "./scene-instance.ts";
 
@@ -21,9 +21,9 @@ const text: AssetKind<string> = {
   decode: (bytes) => new TextDecoder().decode(bytes),
 };
 
-const Label = component("game.Label", 1, { text: asset("game.text") });
-const Pages = component("game.Pages", 1, { size: f32, pages: array(asset("game.text"), 3) });
-const Theme = resource("game.Theme", 1, { font: asset("game.text") });
+const Label = defineComponent("game.Label", { text: asset("game.text") });
+const Pages = defineComponent("game.Pages", { size: f32, pages: array(asset("game.text"), 3) });
+const Theme = defineResource("game.Theme", { font: asset("game.text") });
 
 /** Lists, a line each, the references of the Assets it loads with it. */
 const list: AssetKind<string[]> = {

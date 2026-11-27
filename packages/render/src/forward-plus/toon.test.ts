@@ -2,7 +2,6 @@ import {
   AnimationPlayer,
   AnimationPlugin,
   AnimationTarget,
-  AssetSourceKind,
   animation,
   createApp,
   definePlugin,
@@ -23,7 +22,7 @@ async function appWith(files: Record<string, string>) {
   const game = definePlugin({
     name: "game",
     requires: [RenderAssetsPlugin, ToonPlugin],
-    build: (app) => app.add(AssetSourceKind, memoryAssetSource("game.files", files)),
+    register: [memoryAssetSource("game.files", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -205,8 +204,7 @@ test("an Animation Clip drives ToonLight's direction and weight by Property Path
   const game = definePlugin({
     name: "game",
     requires: [AnimationPlugin, ToonPlugin],
-    build: (app) =>
-      app.add(AssetSourceKind, memoryAssetSource("game.files", { "shot.clip": shot })),
+    register: [memoryAssetSource("game.files", { "shot.clip": shot })],
   });
   const app = createApp({ plugins: [game] });
   await app.start();

@@ -1,12 +1,11 @@
 import {
+  defineObjectResource,
   definePlugin,
   type ObjectResource,
-  objectResource,
+  order,
   type Plugin,
-  ResourceKind,
   SystemKind,
 } from "@icicle-engine/core";
-import type { RenderFeature } from "@icicle-engine/gpu";
 import {
   createPath2d,
   type Path2d as Path2dInstance,
@@ -16,7 +15,13 @@ import {
 import { MaterialPassKind } from "../materials/material-pass.ts";
 import { ShadingModelKind } from "../materials/shading-model.ts";
 import { AssetResidency, AssetResidencyPlugin } from "./asset-residency.ts";
-import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import {
+  defineRenderFeaturesFrom,
+  Renderer,
+  RenderFeatureKind,
+  RenderPathKind,
+  RenderPlugin,
+} from "./render-plugin.ts";
 import { SpritePlugin, SpritePool } from "./sprites.ts";
 import { StudioThumbnailersPlugin } from "./thumbnail-studio.ts";
 import { RenderViews } from "./views.ts";
@@ -26,7 +31,7 @@ export type Path2d = Path2dInstance;
 const noSlot = 0xffffffff;
 
 /** The `icicle.2d` an App renders with, made by Path2dPlugin once the GPU Session exists. */
-export const Path2d: ObjectResource<Path2d> = objectResource<Path2d>("icicle.Path2d", 1, {
+export const Path2d: ObjectResource<Path2d> = defineObjectResource<Path2d>("icicle.Path2d", {
   state: false,
 });
 
@@ -38,22 +43,18 @@ export const Path2d: ObjectResource<Path2d> = objectResource<Path2d>("icicle.Pat
 export const Path2dPlugin: Plugin = definePlugin({
   name: "icicle.2d",
   requires: [RenderPlugin, SpritePlugin, AssetResidencyPlugin, StudioThumbnailersPlugin],
-  build(app) {
-    app
-      .add(MaterialPassKind, transparent2dMaterialPass)
-      .add(ResourceKind, Path2d)
-      .add(RenderPathKind, path2d);
-    for (const id of ["icicle.spritePool", "icicle.sprite.cull", "icicle.transparent2d"]) {
-      app.add(RenderFeatureKind, {
-        id,
-        create: ({ world }) =>
-          world.resource(Path2d)?.features.find((f) => f.id === id) as RenderFeature,
-      });
-    }
-    app
-      .order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.transparent2d"] })
-      .order(SystemKind, "icicle.sprite.extract", { after: ["icicle.assetResidency"] });
-  },
+  register: [
+    MaterialPassKind.define(transparent2dMaterialPass),
+    Path2d,
+    RenderPathKind.define(path2d),
+    defineRenderFeaturesFrom(Path2d, [
+      "icicle.spritePool",
+      "icicle.sprite.cull",
+      "icicle.transparent2d",
+    ]),
+    order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.transparent2d"] }),
+    order(SystemKind, "icicle.sprite.extract", { after: ["icicle.assetResidency"] }),
+  ],
   async start({ world, registry }) {
     await world.resource(Renderer)?.onSession(({ session, pages, textures }) => {
       const pool = world.resource(SpritePool) as SpritePool;

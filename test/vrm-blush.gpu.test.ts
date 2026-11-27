@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import {
   type AppMode,
-  AssetSourceKind,
   ChildOf,
   createApp,
   createInspectionClient,
@@ -41,7 +40,7 @@ async function faces(mode: AppMode) {
   const files = { "face.vrm": await faceVrm({ happy }) };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const images = new Map<string, RgbaImage>();
   const app = createApp({

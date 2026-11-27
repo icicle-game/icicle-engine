@@ -1,15 +1,14 @@
 import {
   ChildOf,
-  ComponentKind,
   createApp,
   definePlugin,
+  defineSystem,
+  defineTag,
   type Entity,
   type Optional,
   query,
-  system,
   Transform,
   type Tuple,
-  tag,
   Update,
   write,
 } from "@icicle-engine/core";
@@ -34,19 +33,22 @@ const mesh = (sections: number): MeshData => ({
   attributes: new Uint32Array(9),
 });
 
-const Red = tag("acme.Red");
-const Blue = tag("acme.Blue");
+const Red = defineTag("acme.Red");
+const Blue = defineTag("acme.Blue");
 let moving: Optional<Entity>;
-const move = system("acme.move", { q: query([write(Transform)]) }, ({ q }) => {
-  const row = moving === undefined ? undefined : q.get(moving);
-  if (row) row[0].translation = [9, 9, 9];
+const move = defineSystem({
+  id: "acme.move",
+  on: Update,
+  params: { q: query([write(Transform)]) },
+  run({ q }) {
+    const row = moving === undefined ? undefined : q.get(moving);
+    if (row) row[0].translation = [9, 9, 9];
+  },
 });
 const TestPlugin = definePlugin({
   name: "acme.test",
   requires: [MeshRendererPlugin],
-  build(app) {
-    app.add(ComponentKind, Red).add(ComponentKind, Blue).addSystems(Update, [move]);
-  },
+  register: [Red, Blue, move],
 });
 
 const at = (x: number): Tuple<number, 12> => [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0];

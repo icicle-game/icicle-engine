@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import {
   type App,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -93,7 +92,7 @@ async function boot(): Promise<Booted> {
   };
   const Files = definePlugin({
     name: "acme.files",
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)),
+    register: [memoryAssetSource("acme.files", files)],
   });
   const app = createApp({
     plugins: [InspectionPlugin, RenderPlugins, Files],

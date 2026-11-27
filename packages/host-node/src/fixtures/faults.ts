@@ -1,19 +1,18 @@
 import {
-  type Component,
-  ComponentKind,
+  type ComponentOf,
   commands,
-  component,
+  defineComponent,
   definePlugin,
-  type Field,
+  defineResource,
+  defineSystem,
+  defineTag,
   type Plugin,
+  parallelQuery,
   query,
-  type Resource,
-  ResourceKind,
+  type ResourceOf,
   read,
   resMut,
-  resource,
-  system,
-  tag,
+  type Tag,
   Update,
   u32,
 } from "@icicle-engine/core";
@@ -37,12 +36,12 @@ export const FaultKind = {
 } as const;
 
 type Kind = (typeof FaultKind)[keyof typeof FaultKind];
-type FaultComponent = Component<{ kind: Field<number> }>;
+type FaultComponent = ComponentOf<{ kind: number }>;
 
 /** Goes wrong on the App Thread. */
-export const AppFault: FaultComponent = component("faults.AppFault", 1, { kind: u32 });
+export const AppFault: FaultComponent = defineComponent("faults.AppFault", { kind: u32 });
 /** Goes wrong on a Task Pool Worker: its System is sliced. */
-export const TaskFault: FaultComponent = component("faults.TaskFault", 1, { kind: u32 });
+export const TaskFault: FaultComponent = defineComponent("faults.TaskFault", { kind: u32 });
 
 function goWrong(kind: Kind, where: string): void {
   if (kind === FaultKind.throwLater) {
@@ -67,43 +66,45 @@ function goWrong(kind: Kind, where: string): void {
   }
 }
 
-const onApp = system(
-  "faults.app",
-  { q: query([read(AppFault)]), cmd: commands() },
-  ({ q, cmd }) =>
+const onApp = defineSystem({
+  id: "faults.app",
+  on: Update,
+  params: { q: query([read(AppFault)]), cmd: commands() },
+  pinned: true,
+  run: ({ q, cmd }) =>
     q.forEach((f, e) => {
       cmd.despawn(e);
       goWrong(f.kind as Kind, "the App Thread");
     }),
-  { pinned: true },
-);
+});
 
-const onTask = system(
-  "faults.task",
-  { q: query([read(TaskFault)]), cmd: commands() },
-  ({ q, cmd }) =>
+const onTask = defineSystem({
+  id: "faults.task",
+  on: Update,
+  params: { q: parallelQuery([read(TaskFault)]), cmd: commands() },
+  run: ({ q, cmd }) =>
     q.forEach((f, e) => {
       cmd.despawn(e);
       goWrong(f.kind as Kind, "a Task Pool Worker");
     }),
-  { parallel: "q" },
-);
+});
 
 /** Each Entity with it makes `faults.slow`, which is not sliced, take half a second and count it in `Slowed`. */
-export const SlowFault: Component<Record<never, never>> = tag("faults.SlowFault");
-export const Slowed: Resource<{ count: Field<number> }> = resource("faults.Slowed", 1, {
+export const SlowFault: Tag = defineTag("faults.SlowFault");
+export const Slowed: ResourceOf<{ count: number }> = defineResource("faults.Slowed", {
   count: u32,
 });
 
-const slow = system(
-  "faults.slow",
-  { q: query([read(SlowFault)]), slowed: resMut(Slowed) },
-  ({ q, slowed }) =>
+const slow = defineSystem({
+  id: "faults.slow",
+  on: Update,
+  params: { q: query([read(SlowFault)]), slowed: resMut(Slowed) },
+  run: ({ q, slowed }) =>
     q.forEach(() => {
       for (const until = Date.now() + 500; Date.now() < until; );
       slowed.count += 1;
     }),
-);
+});
 
 /**
  * Goes wrong on demand: spawn an Entity with `AppFault` or `TaskFault` and step. Only `faults.task`
@@ -111,17 +112,12 @@ const slow = system(
  */
 export const FaultsPlugin: Plugin = definePlugin({
   name: "faults",
-  build: (app) =>
-    void app
-      .add(ComponentKind, AppFault)
-      .add(ComponentKind, TaskFault)
-      .addSystems(Update, [onApp, onTask]),
+  register: [AppFault, TaskFault, onApp, onTask],
 });
 
 /** Adds `faults.slow`, after the faults' Systems. */
 export const SlowFaultsPlugin: Plugin = definePlugin({
   name: "faults.slow",
   requires: [FaultsPlugin],
-  build: (app) =>
-    void app.add(ComponentKind, SlowFault).add(ResourceKind, Slowed).addSystems(Update, [slow]),
+  register: [SlowFault, Slowed, slow],
 });

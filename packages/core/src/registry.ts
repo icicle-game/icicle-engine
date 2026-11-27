@@ -1,29 +1,199 @@
 import type { Nullable, Optional } from "@icicle-engine/types";
+import type { AppBuilder } from "./plugin.ts";
 
 export type Verb = "add" | "replace" | "disable" | "order";
 
-interface Identified {
+export interface Identified {
   readonly id: string;
 }
 
-export interface KindOptions<T extends Identified> {
+/** An entry's id string, or the entry object itself. */
+export type IdRef<T extends Identified = Identified> = string | T;
+
+/** Resolves an id string or Identified entry object to its string id. */
+export const idOf = (ref: IdRef): string => (typeof ref === "string" ? ref : ref.id);
+
+export declare const registrableBrand: unique symbol;
+export declare const entryKindBrand: unique symbol;
+
+const REGISTER = Symbol.for("icicle.register");
+const ENTRY_KIND = Symbol.for("icicle.kind");
+
+/** Anything a Plugin's `register` list or `app.register(...)` accepts. */
+export interface Registrable {
+  readonly [registrableBrand]: true;
+}
+
+/** A Registry Entry value that carries its own Kind and self-registration hook. */
+export interface DefinedEntry<T extends Identified, V extends Verb = Verb> extends Registrable {
+  readonly [entryKindBrand]: Kind<T, V>;
+}
+
+/** One item in a Plugin's `register` list: an entry, a nested list, or a falsy conditional skip. */
+export type RegisterItem = Optional<Nullable<Registrable | readonly RegisterItem[] | false>>;
+
+type RegisterFn = (app: AppBuilder) => void;
+
+/** Attaches a non-enumerable registration hook to `target`, leaving enumeration and spread untouched. */
+export function attachRegistrable<T extends object>(target: T, apply: RegisterFn): T & Registrable {
+  Object.defineProperty(target, REGISTER, { value: apply, enumerable: false, configurable: true });
+  return target as T & Registrable;
+}
+
+/** Attaches both the Kind tag and registration hook to a Registry Entry value. */
+export function attachEntry<T extends Identified, V extends Verb, U extends T>(
+  kind: Kind<T, V>,
+  value: U,
+  apply: RegisterFn,
+): U & DefinedEntry<T, V> {
+  Object.defineProperty(value, ENTRY_KIND, { value: kind, enumerable: false, configurable: true });
+  Object.defineProperty(value, REGISTER, { value: apply, enumerable: false, configurable: true });
+  return value as U & DefinedEntry<T, V>;
+}
+
+/** Runs the registration hook attached to a `Registrable`. */
+export function applyRegistrable(item: Registrable, app: AppBuilder): void {
+  const fn = (item as unknown as Record<symbol, Optional<RegisterFn>>)[REGISTER];
+  if (typeof fn !== "function") {
+    throw new TypeError("Register item is not Registrable.");
+  }
+  fn(app);
+}
+
+/** Recovers the Kind attached to a `DefinedEntry`. */
+function kindOfEntry<T extends Identified, V extends Verb>(entry: DefinedEntry<T, V>): Kind<T, V> {
+  const kind = (entry as unknown as Record<symbol, Optional<Kind<T, V>>>)[ENTRY_KIND];
+  if (!kind) throw new TypeError("Target entry does not carry a Kind.");
+  return kind;
+}
+
+export interface KindOptions<T extends Identified, V extends Verb = Verb> {
   /** What Plugins may do with entries of this kind. */
-  readonly verbs: readonly Verb[];
+  readonly verbs: readonly V[];
   /** Returns why an added value is invalid, or nothing when it is valid. */
   check?(value: T): Optional<string>;
   /** Returns why `next` cannot stand in for `old`, or nothing when it can. */
   checkReplace?(old: T, next: T): Optional<string>;
   /** Other kinds whose ids this kind's anchors may name, besides its own. */
-  readonly anchorKinds?: readonly Kind<never>[];
+  readonly anchorKinds?: readonly AnyKind[];
 }
 
 /** A kind of Registry Entry, such as Component or System; every Plugin defines kinds through this same API. */
-export interface Kind<T extends Identified> extends KindOptions<T> {
+export interface Kind<T extends Identified, V extends Verb = Verb> extends KindOptions<T, V> {
   readonly id: string;
+  /** Creates a self-registering entry of this Kind; accepts anchors when this Kind allows `order`. */
+  define<U extends T>(
+    value: U,
+    ...anchors: "order" extends V ? [anchors?: Anchors] : []
+  ): U & DefinedEntry<T, V>;
 }
 
-export function defineKind<T extends Identified>(id: string, options: KindOptions<T>): Kind<T> {
-  return { ...options, id };
+// biome-ignore lint/suspicious/noExplicitAny: a Kind of any entry type and verb subset.
+export type AnyKind = Kind<any, any>;
+
+/** Normalizes anchor refs to plain string arrays, omitting empty sides. */
+export function normalizeAnchors(anchors?: Anchors): {
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
+} {
+  if (!anchors) return {};
+  return {
+    ...(anchors.before && { before: anchors.before.map(idOf) }),
+    ...(anchors.after && { after: anchors.after.map(idOf) }),
+  };
+}
+
+export function defineKind<T extends Identified, const V extends Verb = Verb>(
+  id: string,
+  options: KindOptions<T, V>,
+): Kind<T, V> {
+  const kind: Kind<T, V> = {
+    ...options,
+    id,
+    define<U extends T>(
+      value: U,
+      ...rest: "order" extends V ? [anchors?: Anchors] : []
+    ): U & DefinedEntry<T, V> {
+      const anchors = (rest as [Optional<Anchors>])[0];
+      return attachEntry(kind, value, (app) => {
+        app.add(kind, value);
+        if (anchors?.before || anchors?.after) app.order(kind, value.id, anchors);
+      });
+    },
+  };
+  return kind;
+}
+
+/** Override: replaces an existing entry, keeping its id (and for Systems, its Schedule, Sets and anchors). */
+export function replace<T extends Identified, V extends Verb>(
+  kind: "replace" extends V ? Kind<T, V> : never,
+  id: IdRef<T>,
+  value: T,
+): Registrable;
+export function replace<T extends Identified, V extends Verb>(
+  target: "replace" extends V ? DefinedEntry<T, V> & Identified : never,
+  value: T,
+): Registrable;
+export function replace(
+  kindOrTarget: AnyKind | (DefinedEntry<Identified, Verb> & Identified),
+  idOrValue: IdRef | Identified,
+  maybeValue?: Identified,
+): Registrable {
+  if (maybeValue !== undefined) {
+    const kind = kindOrTarget as AnyKind;
+    const id = idOf(idOrValue as IdRef);
+    return attachRegistrable({}, (app) => void app.replace(kind, id, maybeValue));
+  }
+  const target = kindOrTarget as DefinedEntry<Identified, Verb> & Identified;
+  const kind = kindOfEntry(target);
+  return attachRegistrable({}, (app) => void app.replace(kind, target.id, idOrValue as Identified));
+}
+
+/** Override: disables an existing entry while keeping its id and anchors intact. */
+export function disable<T extends Identified, V extends Verb>(
+  kind: "disable" extends V ? Kind<T, V> : never,
+  id: IdRef<T>,
+): Registrable;
+export function disable<T extends Identified, V extends Verb>(
+  target: "disable" extends V ? DefinedEntry<T, V> & Identified : never,
+): Registrable;
+export function disable(
+  kindOrTarget: AnyKind | (DefinedEntry<Identified, Verb> & Identified),
+  maybeId?: IdRef,
+): Registrable {
+  if (maybeId !== undefined) {
+    const kind = kindOrTarget as AnyKind;
+    const id = idOf(maybeId);
+    return attachRegistrable({}, (app) => void app.disable(kind, id));
+  }
+  const target = kindOrTarget as DefinedEntry<Identified, Verb> & Identified;
+  const kind = kindOfEntry(target);
+  return attachRegistrable({}, (app) => void app.disable(kind, target.id));
+}
+
+/** Adds ordering anchors to an existing entry; anchors from all Plugins accumulate. */
+export function order<T extends Identified, V extends Verb>(
+  kind: "order" extends V ? Kind<T, V> : never,
+  id: IdRef<T>,
+  anchors: Anchors,
+): Registrable;
+export function order<T extends Identified, V extends Verb>(
+  target: "order" extends V ? DefinedEntry<T, V> & Identified : never,
+  anchors: Anchors,
+): Registrable;
+export function order(
+  kindOrTarget: AnyKind | (DefinedEntry<Identified, Verb> & Identified),
+  idOrAnchors: IdRef | Anchors,
+  maybeAnchors?: Anchors,
+): Registrable {
+  if (maybeAnchors !== undefined) {
+    const kind = kindOrTarget as AnyKind;
+    const id = idOf(idOrAnchors as IdRef);
+    return attachRegistrable({}, (app) => void app.order(kind, id, maybeAnchors));
+  }
+  const target = kindOrTarget as DefinedEntry<Identified, Verb> & Identified;
+  const kind = kindOfEntry(target);
+  return attachRegistrable({}, (app) => void app.order(kind, target.id, idOrAnchors as Anchors));
 }
 
 /** A resolved Registry Entry. */
@@ -43,27 +213,45 @@ export interface Entry<T> {
 /** The frozen Registry of one App. */
 export interface Registry {
   /** Entries of one kind in registration order; an entry's position is its dense index. */
-  entries<T extends Identified>(kind: Kind<T>): readonly Entry<T>[];
+  entries<T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>): readonly Entry<T>[];
   /** Kinds that have entries, in the order of their first entry. */
-  kinds(): readonly Kind<never>[];
+  kinds(): readonly AnyKind[];
 }
 
-/** Ids an entry must come before or after; how they apply is up to the kind's consumer. */
+/** Ids or entry refs an entry must come before or after; how they apply is up to the kind's consumer. */
 export interface Anchors {
-  readonly before?: readonly string[];
-  readonly after?: readonly string[];
+  readonly before?: Optional<readonly IdRef[]>;
+  readonly after?: Optional<readonly IdRef[]>;
 }
 
 /** Records what Plugins register, then resolves it all at once into a frozen Registry. */
 export interface RegistryBuilder {
   /** Adds an entry under its own id, which must be in the Plugin's Namespace. */
-  add<T extends Identified>(plugin: string, kind: Kind<T>, value: T): void;
+  add<T extends Identified, V extends Verb = Verb>(
+    plugin: string,
+    kind: Kind<T, V>,
+    value: T,
+  ): void;
   /** Override: the entry keeps its id but holds `value`. */
-  replace<T extends Identified>(plugin: string, kind: Kind<T>, id: string, value: T): void;
+  replace<T extends Identified, V extends Verb = Verb>(
+    plugin: string,
+    kind: Kind<T, V>,
+    id: IdRef<T>,
+    value: T,
+  ): void;
   /** Override: the entry stays registered but disabled. */
-  disable<T extends Identified>(plugin: string, kind: Kind<T>, id: string): void;
+  disable<T extends Identified, V extends Verb = Verb>(
+    plugin: string,
+    kind: Kind<T, V>,
+    id: IdRef<T>,
+  ): void;
   /** Adds anchors to an entry; anchors from all Plugins accumulate. */
-  order<T extends Identified>(plugin: string, kind: Kind<T>, id: string, anchors: Anchors): void;
+  order<T extends Identified, V extends Verb = Verb>(
+    plugin: string,
+    kind: Kind<T, V>,
+    id: IdRef<T>,
+    anchors: Anchors,
+  ): void;
   /** Resolves every recorded operation; throws one AppBuildError listing all problems. */
   build(): Registry;
 }
@@ -147,15 +335,15 @@ export function editDistance(a: string, b: string): number {
   return row[b.length] as number;
 }
 
-type AnyKind = Kind<Identified>;
-
-interface Op extends Anchors {
+interface Op {
   readonly verb: Verb;
   readonly plugin: string;
   readonly kind: AnyKind;
   readonly id: string;
   /** The added or replacing value. */
   readonly value?: Identified;
+  readonly before?: readonly string[];
+  readonly after?: readonly string[];
 }
 
 interface MutableEntry {
@@ -185,10 +373,17 @@ export function createRegistryBuilder(options: RegistryOptions = {}): RegistryBu
     add: (plugin, kind, value) =>
       record({ verb: "add", plugin, kind: kind as AnyKind, id: value.id, value }),
     replace: (plugin, kind, id, value) =>
-      record({ verb: "replace", plugin, kind: kind as AnyKind, id, value }),
-    disable: (plugin, kind, id) => record({ verb: "disable", plugin, kind: kind as AnyKind, id }),
+      record({ verb: "replace", plugin, kind: kind as AnyKind, id: idOf(id), value }),
+    disable: (plugin, kind, id) =>
+      record({ verb: "disable", plugin, kind: kind as AnyKind, id: idOf(id) }),
     order: (plugin, kind, id, anchors) =>
-      record({ verb: "order", plugin, kind: kind as AnyKind, id, ...anchors }),
+      record({
+        verb: "order",
+        plugin,
+        kind: kind as AnyKind,
+        id: idOf(id),
+        ...normalizeAnchors(anchors),
+      }),
     build: () => resolve(ops, requires),
   };
 }
@@ -348,8 +543,8 @@ function resolve(
 
   if (issues.length > 0) throw new AppBuildError(issues);
   return {
-    kinds: () => [...byKind.keys()] as Kind<never>[],
-    entries: <T extends Identified>(kind: Kind<T>) =>
+    kinds: () => [...byKind.keys()],
+    entries: <T extends Identified, V extends Verb = Verb>(kind: Kind<T, V>) =>
       [...known(kind as AnyKind).values()] as unknown as Entry<T>[],
   };
 }

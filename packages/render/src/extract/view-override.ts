@@ -1,36 +1,39 @@
 import {
   ComponentKind,
+  defineMethod,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
   type Entity,
-  type EntityRef,
   Extract,
   entityRef,
   GlobalTransform,
   globalMatrix,
   IcicleError,
-  type InspectionMethod,
-  InspectionMethodKind,
-  inspectionMethod,
   type Nullable,
   type ObjectResource,
   type Optional,
-  objectResource,
   type Plugin,
-  ResourceKind,
   resolveEntity,
   type Schema,
   schema,
-  system,
   type Tuple,
   type World,
   world,
 } from "@icicle-engine/core";
 import { fromAffine, invert } from "../forward-plus/view-math.ts";
+import {
+  type Bounds,
+  type ViewInfo,
+  type ViewOverride,
+  viewModes,
+  type WindowInfo,
+} from "../protocol.ts";
 import { type CameraView, projectionMatrix, type ViewTargets } from "./camera.ts";
-import { type GridSettings, gridSchema } from "./grid.ts";
+import { gridSchema } from "./grid.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
-import { type ViewMode, viewModeOf, viewModes } from "./view-mode.ts";
+import { viewModeOf } from "./view-mode.ts";
 import {
   knownWindow,
   RenderViews,
@@ -41,22 +44,7 @@ import {
   windowsOf,
 } from "./views.ts";
 
-/** A View Override: where the overridden View looks from and how it projects. */
-export interface ViewOverride {
-  /** The Camera whose View it replaces; the Window's lowest-order View's by default. */
-  readonly camera?: Optional<EntityRef>;
-  /** World from view; scale is 1. */
-  readonly transform: { readonly translation: number[]; readonly rotation: number[] };
-  readonly projection: {
-    readonly kind: "perspective" | "orthographic";
-    /** Perspective: vertical field of view in radians; π/4 by default. */
-    readonly fovY?: Optional<number>;
-    /** Orthographic: meters visible vertically; 10 by default. */
-    readonly height?: Optional<number>;
-    readonly near: number;
-    readonly far: number;
-  };
-}
+export type { Bounds, ViewInfo, ViewOverride, WindowInfo };
 
 type Override = Omit<ViewOverride, "camera"> & { readonly camera: Optional<Entity> };
 
@@ -66,11 +54,8 @@ interface ViewOverrideState {
   extracted: readonly CameraView[];
 }
 
-const ViewOverrideState: ObjectResource<ViewOverrideState> = objectResource<ViewOverrideState>(
-  "icicle.ViewOverride",
-  1,
-  { state: false },
-);
+const ViewOverrideState: ObjectResource<ViewOverrideState> =
+  defineObjectResource<ViewOverrideState>("icicle.ViewOverride", { state: false });
 
 /** The View Overrides in effect by Window id, which the owner of the Windows reads and prunes. */
 export function viewOverrides(world: World): Map<string, unknown> {
@@ -155,36 +140,18 @@ function withOverride(view: CameraView, { transform, projection: p }: Override):
   return { ...view, transform: world, projection };
 }
 
-const applyOverride = system("icicle.viewOverride.apply", { world: world() }, ({ world }) => {
-  const [views, state] = [world.resource(RenderViews), world.resource(ViewOverrideState)];
-  if (!(views && state)) return;
-  state.extracted = views.views;
-  views.views = overridden(state, views.targets);
+const applyOverride = defineSystem({
+  id: "icicle.viewOverride.apply",
+  on: Extract,
+  after: ["icicle.views.extract"],
+  params: { world: world() },
+  run({ world }) {
+    const [views, state] = [world.resource(RenderViews), world.resource(ViewOverrideState)];
+    if (!(views && state)) return;
+    state.extracted = views.views;
+    views.views = overridden(state, views.targets);
+  },
 });
-
-/** One View of the last frame, of a Step or a Redraw, for a client that projects and unprojects points. */
-export interface ViewInfo {
-  readonly id: string;
-  /** Null for the View a View Override adds when no Camera renders to its Window. */
-  readonly camera: Nullable<Entity>;
-  readonly target: "window" | "image";
-  /** The Window it renders to; null for a View onto an image. */
-  readonly window: Nullable<string>;
-  /** The Render Path it runs. */
-  readonly path: string;
-  /** The target's width and height in pixels. */
-  readonly size: readonly number[];
-  /** x, y, width and height in pixels, from the target's top-left corner. */
-  readonly viewport: readonly number[];
-  /** Whether a View Override set its matrices. */
-  readonly override: boolean;
-  /** View from world, column-major like a WGSL `mat4x4f`. */
-  readonly view: readonly number[];
-  /** Clip from view, column-major. */
-  readonly projection: readonly number[];
-  /** The View Mode it renders in. */
-  readonly mode: ViewMode;
-}
 
 const numbers = schema.array(schema.number());
 
@@ -197,27 +164,12 @@ const vector = (length: number): Schema<number[]> =>
         : { path, message: `must be an array of ${length} numbers` },
   );
 
-/** One Window of the App, as `render.view_info` lists it. */
-export interface WindowInfo {
-  readonly id: string;
-  /** Width and height in pixels. */
-  readonly size: readonly number[];
-  /** As `render.set_enabled {window}` last left it; a disabled Window has no View. */
-  readonly enabled: boolean;
-  /** Whether it presents to a canvas rather than a texture of its own. */
-  readonly presented: boolean;
-  /** As `render.set_grid` last left it, its defaults filled in. */
-  readonly grid: Nullable<GridSettings>;
-}
-
-type ViewInfoResult = { views: ViewInfo[]; windows: WindowInfo[] };
-
-const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspectionMethod({
+const viewInfo = defineMethod({
   id: "render.view_info",
   summary:
     "Every View of the last frame, of a Step or a Redraw, in the order they ran: its Camera, target, Window and the target's size, Render Path, pixel viewport, view and projection matrices, and View Mode (a Window disabled with render.set_enabled has none, as when the Editor hides its panel); and every Window, enabled or not, with its size, whether it presents to a canvas, and its ground grid.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.object({
     views: schema.array(
       schema.object({
@@ -273,12 +225,7 @@ const viewInfo: InspectionMethod<Record<never, never>, ViewInfoResult> = inspect
   },
 });
 
-type SetViewOverrideParams = { window?: Optional<string>; override: Nullable<ViewOverride> };
-
-const setViewOverride: InspectionMethod<
-  SetViewOverrideParams,
-  Record<never, never>
-> = inspectionMethod({
+const setViewOverride = defineMethod({
   id: "render.set_view_override",
   summary:
     "Sets or, with null, clears a Window's View Override, the `main` Window's by default: one View's pose and projection, the Window's lowest-order View's unless `camera` names a Camera, which only the `main` Window has. A Window without Cameras gets a View of its own for it. It applies to the last frame at once and to every later one, and changes neither the World nor any Camera.",
@@ -300,7 +247,7 @@ const setViewOverride: InspectionMethod<
       schema.literal(null),
     ),
   }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle(params, app) {
     const { override } = params;
     const views = viewsOf(app);
@@ -322,13 +269,7 @@ const setViewOverride: InspectionMethod<
   },
 });
 
-/** A world-space axis-aligned box. */
-export interface Bounds {
-  readonly min: number[];
-  readonly max: number[];
-}
-
-const bounds: InspectionMethod<{ entities: EntityRef[] }, Nullable<Bounds>> = inspectionMethod({
+const bounds = defineMethod({
   id: "render.bounds",
   summary:
     "The world-space axis-aligned box around the resident Meshes and the Sprites the given Entities draw, as of their GlobalTransforms now; null when none draws one.",
@@ -378,23 +319,8 @@ const bounds: InspectionMethod<{ entities: EntityRef[] }, Nullable<Bounds>> = in
 export const ViewOverridePlugin: Plugin = definePlugin({
   name: "icicle.viewOverride",
   requires: [RenderViewsPlugin],
-  build(app) {
-    app
-      .add(ResourceKind, ViewOverrideState)
-      .add(InspectionMethodKind, viewInfo)
-      .add(InspectionMethodKind, setViewOverride)
-      .add(InspectionMethodKind, bounds)
-      .addSystems(Extract, [applyOverride], { after: ["icicle.views.extract"] });
-  },
+  register: [ViewOverrideState, viewInfo, setViewOverride, bounds, applyOverride],
   start({ world }) {
     world.insertResource(ViewOverrideState, { overrides: new Map(), extracted: [] });
   },
 });
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.view_info": { params: Record<never, never>; result: ViewInfoResult };
-    "render.set_view_override": { params: SetViewOverrideParams; result: Record<never, never> };
-    "render.bounds": { params: { entities: EntityRef[] }; result: Nullable<Bounds> };
-  }
-}

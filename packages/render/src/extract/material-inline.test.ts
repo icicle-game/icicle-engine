@@ -1,22 +1,20 @@
 import {
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
   asset,
   createApp,
   createInspectionClient,
   definePlugin,
+  defineResource,
   InspectionPlugin,
   memoryAssetSource,
-  ResourceKind,
-  resource,
   serveInspection,
 } from "@icicle-engine/core";
 import { expect, test } from "vitest";
 import type { Material } from "../materials/material.ts";
 import { MeshRendererPlugin } from "./mesh-renderer.ts";
 
-const Look = resource("acme.Look", 1, { material: asset("icicle.material") });
+const Look = defineResource("acme.Look", { material: asset("icicle.material") });
 const skin = "icicle.material:skin.imaterial";
 
 async function started() {
@@ -30,8 +28,7 @@ async function started() {
   const acme = definePlugin({
     name: "acme",
     requires: [MeshRendererPlugin],
-    build: (app) =>
-      void app.add(AssetSourceKind, memoryAssetSource("acme.files", files)).add(ResourceKind, Look),
+    register: [memoryAssetSource("acme.files", files), Look],
   });
   const app = createApp({ plugins: [InspectionPlugin, acme] });
   await app.start();

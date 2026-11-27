@@ -3,11 +3,11 @@ import { expect, expectTypeOf, test } from "vitest";
 import {
   type AnyComponent,
   ComponentKind,
-  component,
+  defineComponent,
+  defineObjectComponent,
+  defineTag,
   type Entity,
   f32,
-  objectComponent,
-  tag,
   vec3f,
 } from "./component.ts";
 import { opt, query, read, write } from "./query.ts";
@@ -20,9 +20,9 @@ function registryOf(...components: AnyComponent[]) {
   return builder.build();
 }
 
-const Position = component("game.Position", 1, { p: vec3f });
-const Velocity = component("game.Velocity", 1, { x: f32 });
-const Health = component("game.Health", 1, { hp: f32 });
+const Position = defineComponent("game.Position", { p: vec3f });
+const Velocity = defineComponent("game.Velocity", { x: f32 });
+const Health = defineComponent("game.Health", { hp: f32 });
 
 test("forEach visits each Entity that has every read and write Component, and writes stick", () => {
   const world = createWorld(registryOf(Position, Velocity, Health));
@@ -44,8 +44,8 @@ test("forEach visits each Entity that has every read and write Component, and wr
   expect(world.get(b, Position)).toEqual({ p: [5, 0, 1] });
 });
 
-const Player = tag("game.Player");
-const Frozen = tag("game.Frozen");
+const Player = defineTag("game.Player");
+const Frozen = defineTag("game.Frozen");
 
 test("with needs the Component without reading it, and without excludes Entities that have it", () => {
   const world = createWorld(registryOf(Velocity, Player, Frozen));
@@ -61,7 +61,7 @@ test("with needs the Component without reading it, and without excludes Entities
   expect(seen).toEqual([player]);
 });
 
-const Brain = objectComponent<{ mood: string }>("game.Brain", 1);
+const Brain = defineObjectComponent<{ mood: string }>("game.Brain");
 
 test("opt reads the Component when the Entity has it and gives undefined when not, without narrowing the match", () => {
   const world = createWorld(registryOf(Velocity, Health, Brain));

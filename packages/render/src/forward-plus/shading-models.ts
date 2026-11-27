@@ -1,6 +1,6 @@
-import { color, enumOf, f32, u32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
+import { enumOf, f32, u32, vec2f, vec3f, vec4f } from "@icicle-engine/core";
 import { param, texture } from "../materials/material-schema.ts";
-import { defineShadingModel, type ShadingModel } from "../materials/shading-model.ts";
+import { type DefinedShadingModel, defineShadingModel } from "../materials/shading-model.ts";
 import type { ShaderLibrary } from "../shaders/link-shader.ts";
 
 /**
@@ -343,13 +343,13 @@ const uvTransform = {
 const migrateFrom1 = { 1: (params: object) => params };
 
 /** glTF metallic-roughness: params named as in glTF, with glTF's defaults. */
-export const pbrShadingModel: ShadingModel = defineShadingModel({
+export const pbrShadingModel: DefinedShadingModel = defineShadingModel({
   id: "icicle.pbr",
   version: 2,
   migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::pbr" },
   schema: {
-    baseColorFactor: param(color(vec4f), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorFactor: param(vec4f.color(), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
     baseColorTextureTexCoord: texCoord,
     metallicFactor: param(f32, { default: 1, ...unit }),
@@ -362,7 +362,7 @@ export const pbrShadingModel: ShadingModel = defineShadingModel({
     occlusionTexture: texture,
     occlusionTextureTexCoord: texCoord,
     occlusionStrength: param(f32, { default: 1, ...unit }),
-    emissiveFactor: param(color(vec3f), { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
+    emissiveFactor: param(vec3f.color(), { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
     emissiveTexture: texture,
     emissiveTextureTexCoord: texCoord,
     ...uvTransform,
@@ -371,13 +371,13 @@ export const pbrShadingModel: ShadingModel = defineShadingModel({
 });
 
 /** Base color only, untouched by light. */
-export const unlitShadingModel: ShadingModel = defineShadingModel({
+export const unlitShadingModel: DefinedShadingModel = defineShadingModel({
   id: "icicle.unlit",
   version: 2,
   migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::unlit" },
   schema: {
-    baseColorFactor: param(color(vec4f), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorFactor: param(vec4f.color(), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
     baseColorTextureTexCoord: texCoord,
     ...uvTransform,
@@ -392,22 +392,22 @@ const rgb = { min: 0, max: 1, doc: "Linear RGB." };
  * Toon shading as a superset of VRM MToon 1.0: MToon's params by MToon's names and defaults,
  * plus the engine's extensions; params it does not evaluate yet are stored and validated.
  */
-export const toonShadingModel: ShadingModel = defineShadingModel({
+export const toonShadingModel: DefinedShadingModel = defineShadingModel({
   id: "icicle.toon",
   version: 2,
   migrate: migrateFrom1,
   shader: { library: icicleLibrary, module: "icicle::toon" },
   schema: {
-    baseColorFactor: param(color(vec4f), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
+    baseColorFactor: param(vec4f.color(), { default: [1, 1, 1, 1], ...unit, doc: "Linear RGBA." }),
     baseColorTexture: texture,
     baseColorTextureTexCoord: texCoord,
     normalTexture: param(texture, later),
     normalTextureTexCoord: param(u32, { default: 0, min: 0, max: 1, ...later }),
     normalTextureScale: param(f32, { default: 1, ...later }),
-    emissiveFactor: param(color(vec3f), { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
+    emissiveFactor: param(vec3f.color(), { default: [0, 0, 0], min: 0, doc: "Linear RGB." }),
     emissiveTexture: texture,
     emissiveTextureTexCoord: texCoord,
-    shadeColorFactor: param(color(vec3f), { default: [0, 0, 0], ...rgb }),
+    shadeColorFactor: param(vec3f.color(), { default: [0, 0, 0], ...rgb }),
     shadeMultiplyTexture: texture,
     shadeMultiplyTextureTexCoord: texCoord,
     shadingShiftFactor: param(f32, { default: 0 }),
@@ -425,9 +425,9 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
       doc: "How far cast shadow pulls the surface to its shade color.",
     }),
     giEqualizationFactor: param(f32, { default: 0.9, ...unit }),
-    matcapFactor: param(color(vec3f), { default: [1, 1, 1], ...rgb, ...later }),
+    matcapFactor: param(vec3f.color(), { default: [1, 1, 1], ...rgb, ...later }),
     matcapTexture: param(texture, later),
-    parametricRimColorFactor: param(color(vec3f), { default: [0, 0, 0], ...rgb, ...later }),
+    parametricRimColorFactor: param(vec3f.color(), { default: [0, 0, 0], ...rgb, ...later }),
     parametricRimFresnelPowerFactor: param(f32, { default: 5, min: 0, ...later }),
     parametricRimLiftFactor: param(f32, { default: 0, ...later }),
     rimMultiplyTexture: param(texture, later),
@@ -438,7 +438,7 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
     }),
     outlineWidthFactor: param(f32, { default: 0, min: 0 }),
     outlineWidthMultiplyTexture: param(texture, later),
-    outlineColorFactor: param(color(vec3f), { default: [0, 0, 0], ...rgb }),
+    outlineColorFactor: param(vec3f.color(), { default: [0, 0, 0], ...rgb }),
     outlineLightingMixFactor: param(f32, { default: 1, ...unit }),
     uvAnimationMaskTexture: param(texture, later),
     uvAnimationScrollXSpeedFactor: param(f32, { default: 0, ...later }),
@@ -466,7 +466,7 @@ export const toonShadingModel: ShadingModel = defineShadingModel({
  * The program prepass and shadow share for Materials that neither deform nor alpha-test; drawn
  * with color, it is the error color of a Draw Bucket whose own pipeline failed.
  */
-export const positionOnlyShadingModel: ShadingModel = defineShadingModel({
+export const positionOnlyShadingModel: DefinedShadingModel = defineShadingModel({
   id: "icicle.positionOnly",
   version: 1,
   shader: { library: icicleLibrary, module: "icicle::position_only" },

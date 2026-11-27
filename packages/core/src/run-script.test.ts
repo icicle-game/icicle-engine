@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { type AppMode, createApp } from "./app.ts";
 import type { JsonObject, JsonValue } from "./component.ts";
-import { InspectionMethodKind, InspectionPlugin, inspectionMethod } from "./inspection.ts";
+import { defineMethod, InspectionMethodKind, InspectionPlugin } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { type RunScript, readRunScript, runScript, runScriptText } from "./run-script.ts";
 import { schema } from "./schema.ts";
@@ -9,7 +9,7 @@ import { Time } from "./time.ts";
 
 async function started(mode: AppMode = "play") {
   let calls = 0;
-  const frame = inspectionMethod({
+  const frame = defineMethod({
     id: "game.frame",
     summary: "Says how many Steps ran and how many calls came before.",
     effect: "read",
@@ -251,7 +251,7 @@ test('a Run Script file writes null as { "$null" = true } and reads it back as n
 });
 
 test("a null read from a Run Script file reaches the method as null, and an expected null demands null", async () => {
-  const echo = inspectionMethod({
+  const echo = defineMethod({
     id: "game.echo",
     summary: "Returns its params.",
     effect: "read",

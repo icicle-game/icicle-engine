@@ -8,14 +8,14 @@ import {
   asset,
   memoryAssetSource,
 } from "./asset.ts";
-import { ComponentKind, component } from "./component.ts";
+import { ComponentKind, defineComponent } from "./component.ts";
 import { type Importer, ImporterKind, importSettingsSuffix } from "./importer.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin, type HostFiles } from "./plugin.ts";
 import { createInspectionClient, type IcicleError } from "./protocol-client.ts";
 import { schema } from "./schema.ts";
 
-const Label = component("game.Label", 1, { text: asset("game.text") });
+const Label = defineComponent("game.Label", { text: asset("game.text") });
 
 const text: AssetKind<string> = {
   id: "game.text",

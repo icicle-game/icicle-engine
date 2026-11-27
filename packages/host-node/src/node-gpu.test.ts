@@ -14,7 +14,6 @@ test("a Dawn that fails to load is an icicle.gpu error, so the run exits 4", asy
   try {
     const game = definePlugin({
       name: "game",
-      build: () => {},
       start: ({ host }) => void host.gpu,
     });
     const result = await runHeadless({ game, log: { write: () => {} } });

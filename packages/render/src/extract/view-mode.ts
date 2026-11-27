@@ -1,21 +1,18 @@
 import {
+  defineMethod,
+  defineObjectResource,
   definePlugin,
-  type EntityRef,
+  defineSystem,
   Extract,
   entityRef,
-  type InspectionMethod,
-  InspectionMethodKind,
-  inspectionMethod,
   type ObjectResource,
   type Optional,
-  objectResource,
   type Plugin,
-  ResourceKind,
   schema,
-  system,
   type World,
   world,
 } from "@icicle-engine/core";
+import { type ViewMode, viewModes } from "../protocol.ts";
 import { Camera } from "./camera.ts";
 import {
   knownWindow,
@@ -26,20 +23,7 @@ import {
   windowParam,
 } from "./views.ts";
 
-/** Every View Mode, in menu order; a mode's index is its number in the View uniform's `counts.z`. */
-export const viewModes = [
-  "lit",
-  "unlit",
-  "lighting",
-  "wireframe",
-  "litWireframe",
-  "normals",
-  "depth",
-  "instances",
-] as const;
-
-/** What a View renders instead of its lit image; `lit` is the normal image. */
-export type ViewMode = (typeof viewModes)[number];
+export { type ViewMode, viewModes };
 
 /** The View Mode of View `id`. */
 export function viewModeOf(
@@ -57,9 +41,8 @@ interface ViewModeState {
   modes: Map<string, ViewMode>;
 }
 
-const ViewModeState: ObjectResource<ViewModeState> = objectResource<ViewModeState>(
+const ViewModeState: ObjectResource<ViewModeState> = defineObjectResource<ViewModeState>(
   "icicle.ViewMode",
-  1,
   { state: false },
 );
 
@@ -80,26 +63,27 @@ function resolve({ modes }: ViewModeState, { views }: RenderViews): Map<string, 
   return out;
 }
 
-const apply = system("icicle.viewMode.apply", { world: world() }, ({ world }) => {
-  const [views, state] = [world.resource(RenderViews), world.resource(ViewModeState)];
-  if (!(views && state)) return;
-  // A Camera's mode goes with it, so an Entity given a Camera again starts lit.
-  for (const key of state.modes.keys()) {
-    const entity = key.startsWith("camera:") ? Number(key.slice(7)) : undefined;
-    if (entity !== undefined && !(world.alive(entity) && world.get(entity, Camera))) {
-      state.modes.delete(key);
+const apply = defineSystem({
+  id: "icicle.viewMode.apply",
+  on: Extract,
+  // After a View Override, which may add the window View this resolves the default mode for.
+  after: ["icicle.views.extract", "icicle.viewOverride.apply"],
+  params: { world: world() },
+  run({ world }) {
+    const [views, state] = [world.resource(RenderViews), world.resource(ViewModeState)];
+    if (!(views && state)) return;
+    // A Camera's mode goes with it, so an Entity given a Camera again starts lit.
+    for (const key of state.modes.keys()) {
+      const entity = key.startsWith("camera:") ? Number(key.slice(7)) : undefined;
+      if (entity !== undefined && !(world.alive(entity) && world.get(entity, Camera))) {
+        state.modes.delete(key);
+      }
     }
-  }
-  views.modes = resolve(state, views);
+    views.modes = resolve(state, views);
+  },
 });
 
-type SetViewModeParams = {
-  window?: Optional<string>;
-  camera?: Optional<EntityRef>;
-  mode: ViewMode;
-};
-
-const setViewMode: InspectionMethod<SetViewModeParams, Record<never, never>> = inspectionMethod({
+const setViewMode = defineMethod({
   id: "render.set_view_mode",
   summary:
     'Sets the View Mode of one View, the lowest-order View of a Window, the `main` Window by default, unless `camera` names a Camera, which only the `main` Window has: what it renders instead of its lit image, from the next frame on, a screenshot\'s included; "lit" clears it. A mode its Render Path cannot show leaves the View lit: the 2D path shows only "unlit" (its normal look) and "instances". "normals" shows interpolated vertex normals without normal maps; "lighting" shows toon Materials physically lit, without their shade boundary. The World is unchanged.',
@@ -109,7 +93,7 @@ const setViewMode: InspectionMethod<SetViewModeParams, Record<never, never>> = i
     camera: schema.optional(entityRef),
     mode: schema.enum(...viewModes),
   }),
-  result: schema.object({}),
+  result: schema.empty(),
   handle({ camera, mode, ...params }, app) {
     const views = viewsOf(app);
     const window = knownWindow(views, params.window ?? "main");
@@ -129,22 +113,8 @@ const setViewMode: InspectionMethod<SetViewModeParams, Record<never, never>> = i
 export const ViewModePlugin: Plugin = definePlugin({
   name: "icicle.viewMode",
   requires: [RenderViewsPlugin],
-  build(app) {
-    app
-      .add(ResourceKind, ViewModeState)
-      .add(InspectionMethodKind, setViewMode)
-      // After a View Override, which may add the window View this resolves the default mode for.
-      .addSystems(Extract, [apply], {
-        after: ["icicle.views.extract", "icicle.viewOverride.apply"],
-      });
-  },
+  register: [ViewModeState, setViewMode, apply],
   start({ world }) {
     world.insertResource(ViewModeState, { modes: new Map() });
   },
 });
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.set_view_mode": { params: SetViewModeParams; result: Record<never, never> };
-  }
-}

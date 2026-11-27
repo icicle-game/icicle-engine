@@ -152,7 +152,8 @@
                   "@icicle-engine/core": {
                     "message": "Render code reads the World only in Extract and the Plugin entry; elsewhere it may use only the schema and Registry vocabulary of core.",
                     "allowImportNames": [
-                      "color",
+                      "createField",
+                      "DefinedEntry",
                       "defineKind",
                       "enumOf",
                       "f32",

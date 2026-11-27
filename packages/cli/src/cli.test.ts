@@ -609,10 +609,10 @@ async function jsonNamedProject() {
   await writeFile(
     join(dir, "src", "game.ts"),
     [
-      `import { array, asset, ComponentKind, component, definePlugin } from ${src("core")};`,
+      `import { array, asset, defineComponent, definePlugin } from ${src("core")};`,
       `import { RenderAssetsPlugin } from ${src("render")};`,
-      'const Look = component("game.Look", 1, { material: asset("icicle.material"), scene: asset("icicle.scene"), layers: array(asset("icicle.material"), 2) });',
-      'export default definePlugin({ name: "game", requires: [RenderAssetsPlugin], build: (app) => void app.add(ComponentKind, Look) });',
+      'const Look = defineComponent("game.Look", { material: asset("icicle.material"), scene: asset("icicle.scene"), layers: array(asset("icicle.material"), 2) });',
+      'export default definePlugin({ name: "game", requires: [RenderAssetsPlugin], register: [Look] });',
       "",
     ].join("\n"),
   );
@@ -744,7 +744,7 @@ test("migrate turns .import.json files into canonical .iimport ones by the claim
     [
       `import { definePlugin } from ${core};`,
       `import { ImportersPlugin } from ${importers};`,
-      'export default definePlugin({ name: "game", requires: [ImportersPlugin], build() {} });',
+      'export default definePlugin({ name: "game", requires: [ImportersPlugin] });',
       'export const sprite = "sprites/m.png.import.json";',
       "",
     ].join("\n"),

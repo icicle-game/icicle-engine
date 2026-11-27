@@ -1,18 +1,15 @@
 import {
-  type AssetKind,
-  AssetKindKind,
   AssetsResource,
   asset,
-  ComponentKind,
-  component,
+  defineAssetKind,
+  defineComponent,
+  defineImporter,
   definePlugin,
-  type Importer,
-  ImporterKind,
+  defineSystem,
   type Plugin,
   query,
   res,
   schema,
-  system,
   Update,
   u32,
   write,
@@ -21,13 +18,13 @@ import {
 /** How many times the Importer ran in this process. */
 export const imports = { count: 0 };
 
-const text: AssetKind<string> = {
+const text = defineAssetKind<string>({
   id: "game.text",
   decode: (bytes) => new TextDecoder().decode(bytes),
-};
+});
 
 /** A `.pair` file `a|b` imports to `#left` (`a`) and `#right` (`b`); `fail` makes it throw. */
-const pair: Importer<{ fail: boolean }> = {
+const pair = defineImporter({
   id: "game.pair",
   version: 1,
   extensions: [".pair"],
@@ -41,31 +38,26 @@ const pair: Importer<{ fail: boolean }> = {
     const utf8 = new TextEncoder();
     return { left: utf8.encode(left), right: utf8.encode(right) };
   },
-};
+});
 
 /** Holds a text Asset and, once it is ready, its length, so the World Hash covers its data. */
-const Label = component("game.Label", 1, { text: asset("game.text"), length: u32 });
+const Label = defineComponent("game.Label", { text: asset("game.text"), length: u32 });
+
+const measure = defineSystem({
+  id: "game.measure",
+  on: Update,
+  params: { labels: query([write(Label)]), assets: res(AssetsResource) },
+  run({ labels, assets }) {
+    labels.forEach((label) => {
+      if (label.text === 0 || assets.info(label.text).state !== "ready") return;
+      label.length = (assets.get(label.text) as string).length;
+    });
+  },
+});
 
 /** A Game for bake tests: `.pair` files import to text Assets that Labels measure. */
 const game: Plugin = definePlugin({
   name: "game",
-  build(app) {
-    app
-      .add(AssetKindKind, text)
-      .add(ImporterKind, pair)
-      .add(ComponentKind, Label)
-      .addSystems(Update, [
-        system(
-          "game.measure",
-          { labels: query([write(Label)]), assets: res(AssetsResource) },
-          ({ labels, assets }) => {
-            labels.forEach((label) => {
-              if (label.text === 0 || assets.info(label.text).state !== "ready") return;
-              label.length = (assets.get(label.text) as string).length;
-            });
-          },
-        ),
-      ]);
-  },
+  register: [text, pair, Label, measure],
 });
 export default game;

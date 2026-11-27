@@ -14,7 +14,7 @@ import { RenderPathKind, RenderPlugin } from "./render-plugin.ts";
 const Game = definePlugin({
   name: "acme",
   requires: [RenderPlugin],
-  build: (app) => void app.add(RenderPathKind, { id: "acme.path", features: [] }),
+  register: [RenderPathKind.define({ id: "acme.path", features: [] })],
 });
 
 async function start() {

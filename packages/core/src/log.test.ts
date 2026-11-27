@@ -4,11 +4,15 @@ import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { definePlugin } from "./plugin.ts";
 import { createInspectionClient } from "./protocol-client.ts";
 import { Update } from "./schedule.ts";
-import { logger, system } from "./system.ts";
+import { defineSystem, logger } from "./system.ts";
 
-const greet = system("game.greet", { log: logger() }, ({ log }) => {
-  log.info("hello", { n: 1 });
-  log.debug("details");
+const greet = defineSystem({
+  id: "game.greet",
+  params: { log: logger() },
+  run: ({ log }) => {
+    log.info("hello", { n: 1 });
+    log.debug("details");
+  },
 });
 
 async function connect() {

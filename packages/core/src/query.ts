@@ -66,11 +66,36 @@ export interface QuerySpec<T extends readonly Term[] = readonly Term[]> {
   readonly filters: Filters;
 }
 
+/** A Query that slices its System across Task Pool Workers; its key name becomes `System.parallel`. */
+export interface ParallelQuerySpec<T extends readonly Term[] = readonly Term[]>
+  extends QuerySpec<T> {
+  readonly parallel: true;
+  readonly slicePartitions?: Optional<number>;
+}
+
+export interface ParallelQueryOptions extends Filters {
+  /** Split each Chunk into up to this many row ranges, 1 by default. Its terms must be POD. */
+  readonly slicePartitions?: Optional<number>;
+}
+
 export function query<const T extends readonly Term[]>(
   terms: T,
   filters: Filters = {},
 ): QuerySpec<T> {
   return { terms, filters };
+}
+
+export function parallelQuery<const T extends readonly Term[]>(
+  terms: T,
+  options: ParallelQueryOptions = {},
+): ParallelQuerySpec<T> {
+  const { slicePartitions, ...filters } = options;
+  return {
+    terms,
+    filters,
+    parallel: true,
+    ...(slicePartitions !== undefined && { slicePartitions }),
+  };
 }
 
 /** A Query bound to a World. */

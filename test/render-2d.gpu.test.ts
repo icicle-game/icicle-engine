@@ -206,7 +206,6 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return s.color; }
 /** Inks the luminance of the Sprite's texel times its tint. */
 const mono = defineShadingModel({
   id: "acme.mono",
-  version: 1,
   shader: { library: acme, module: "acme::mono" },
   schema: { ink: vec3f },
 });

@@ -1,4 +1,5 @@
 import {
+  createField,
   type Field,
   type Fields,
   f32,
@@ -40,7 +41,7 @@ const notEvaluated = "Not evaluated yet: stored and validated, but it changes no
 
 // The field a param() wraps, which decides the stored type.
 const bases = new WeakMap<Field<unknown>, Field<unknown>>();
-/** The field that decides the stored type, seen through param() and core's hints such as color(), which keep its write. */
+/** The field that decides the stored type, seen through param() and core's hints such as .color(), which keep its write. */
 export const baseOf = (field: Field<unknown>): Field<unknown> =>
   bases.get(field) ?? [...wgslTypes.keys()].find((base) => base.write === field.write) ?? field;
 
@@ -62,7 +63,7 @@ export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Fi
       "x-icicle": { ...(field.json["x-icicle"] as JsonObject), evaluated },
     }),
   };
-  const wrapped = { ...field, json };
+  const wrapped = createField({ ...field, json });
   bases.set(wrapped, baseOf(field));
   return wrapped;
 }
@@ -71,7 +72,7 @@ export function param<V>(field: Field<V>, options: ParamOptions<NoInfer<V>>): Fi
  * A texture as an asset reference such as `"icicle.texture:rocks.png"`, an image Cameras render to
  * as `"icicle.image:<image>"`, or null for none; stored as a u32 Texture Handle.
  */
-export const texture: Field<Nullable<string>> = {
+export const texture: Field<Nullable<string>> = createField({
   align: 4,
   size: 4,
   json: {
@@ -89,7 +90,7 @@ export const texture: Field<Nullable<string>> = {
   },
   // A Texture Handle does not lead back to its asset reference.
   read: () => null,
-};
+});
 
 const wgslTypes = new Map<Field<unknown>, string>([
   [f32, "f32"],

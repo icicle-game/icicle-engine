@@ -1,17 +1,15 @@
 import {
+  defineObjectResource,
   definePlugin,
+  defineSystem,
   Extract,
   type ObjectResource,
-  objectResource,
+  order,
   type Plugin,
-  ResourceKind,
-  type System,
   SystemKind,
-  system,
   Time,
   world,
 } from "@icicle-engine/core";
-import type { FrameFeature, ViewFeature } from "@icicle-engine/gpu";
 import { createDeformer } from "../deform/deformer.ts";
 import {
   createForwardPlus,
@@ -26,25 +24,34 @@ import { InstancePool } from "../pools/instance-pool.ts";
 import { AssetResidency, AssetResidencyPlugin, meshExtractTarget } from "./asset-residency.ts";
 import { Deformer, extractDeform } from "./deform-extract.ts";
 import { MeshExtract, MeshRendererPlugin } from "./mesh-renderer.ts";
-import { Renderer, RenderFeatureKind, RenderPathKind, RenderPlugin } from "./render-plugin.ts";
+import {
+  defineRenderFeaturesFrom,
+  Renderer,
+  RenderFeatureKind,
+  RenderPathKind,
+  RenderPlugin,
+} from "./render-plugin.ts";
 import { meshThumbnailer, StudioThumbnailersPlugin } from "./thumbnail-studio.ts";
-import { ThumbnailerKind } from "./thumbnails.ts";
 import { RenderViews } from "./views.ts";
 import { VrmMaterialsPlugin } from "./vrm-materials.ts";
 
 export type ForwardPlus = ForwardPlusInstance;
 
 /** The forward+ an App renders with, made by ForwardPlusPlugin once the GPU Session exists. */
-export const ForwardPlus: ObjectResource<ForwardPlus> = objectResource<ForwardPlus>(
+export const ForwardPlus: ObjectResource<ForwardPlus> = defineObjectResource<ForwardPlus>(
   "icicle.ForwardPlus",
-  1,
   { state: false },
 );
 
 /** Hands forward+ the elapsed time of the Step it renders, for `icicle::frame::time()`. */
-const extractTime: System = system("icicle.forwardPlus.time", { world: world() }, ({ world }) => {
-  const forwardPlus = world.resource(ForwardPlus);
-  if (forwardPlus) forwardPlus.time = world.resource(Time).elapsed;
+const extractTime = defineSystem({
+  id: "icicle.forwardPlus.time",
+  on: Extract,
+  params: { world: world() },
+  run({ world }) {
+    const forwardPlus = world.resource(ForwardPlus);
+    if (forwardPlus) forwardPlus.time = world.resource(Time).elapsed;
+  },
 });
 
 /**
@@ -63,38 +70,27 @@ export const ForwardPlusPlugin: Plugin = definePlugin({
     AssetResidencyPlugin,
     StudioThumbnailersPlugin,
   ],
-  build(app) {
-    app.add(ShadingModelKind, positionOnlyShadingModel);
-    for (const pass of materialPasses) app.add(MaterialPassKind, pass);
-    app.add(ResourceKind, ForwardPlus).add(RenderPathKind, forwardPlusPath);
-    app.add(ThumbnailerKind, meshThumbnailer);
-    for (const id of [
+  register: [
+    positionOnlyShadingModel,
+    ...materialPasses.map((pass) => MaterialPassKind.define(pass)),
+    ForwardPlus,
+    RenderPathKind.define(forwardPlusPath),
+    meshThumbnailer,
+    defineRenderFeaturesFrom(ForwardPlus, [
       "icicle.cull",
       "icicle.shadow",
       "icicle.prepass",
       "icicle.opaque",
       "icicle.wireframe",
       "icicle.outline",
-    ]) {
-      app.add(RenderFeatureKind, {
-        id,
-        create: ({ world }) =>
-          world.resource(ForwardPlus)?.features.find((f) => f.id === id) as ViewFeature,
-      });
-    }
-    for (const [i, id] of ["icicle.deform", "icicle.deform.bounds"].entries()) {
-      app.add(RenderFeatureKind, {
-        id,
-        create: ({ world }) => world.resource(Deformer)?.features[i] as FrameFeature,
-      });
-    }
-    app
-      .add(ResourceKind, Deformer)
-      .order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.opaque"] })
-      .order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] })
-      .addSystems(Extract, [extractTime])
-      .addSystems(Extract, [extractDeform], { after: ["icicle.meshRenderer.extract"] });
-  },
+    ]),
+    defineRenderFeaturesFrom(Deformer, ["icicle.deform", "icicle.deform.bounds"]),
+    Deformer,
+    order(RenderFeatureKind, "icicle.tonemap", { after: ["icicle.opaque"] }),
+    order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] }),
+    extractTime,
+    extractDeform,
+  ],
   async start({ world, registry }) {
     await world.resource(Renderer)?.onSession(({ session, pages, textures }) => {
       const residency = world.resource(AssetResidency) as AssetResidency;

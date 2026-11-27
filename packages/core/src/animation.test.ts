@@ -15,7 +15,7 @@ import {
 } from "./animation.ts";
 import { type App, type AppMode, createApp } from "./app.ts";
 import { AssetSourceKind, type AssetStore, memoryAssetSource } from "./asset.ts";
-import { animatable, ComponentKind, component, type Entity, f32, u32, vec3f } from "./component.ts";
+import { ComponentKind, defineComponent, type Entity, f32, u32, vec3f } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { InspectionPlugin, serveInspection } from "./inspection.ts";
 import { type AnyPlugin, definePlugin } from "./plugin.ts";
@@ -23,7 +23,7 @@ import { createInspectionClient } from "./protocol-client.ts";
 import { query, write } from "./query.ts";
 import { SceneId, saveScene, worldHash } from "./scene.ts";
 import { Last, PostUpdate } from "./schedule.ts";
-import { readMessages, SystemKind, system } from "./system.ts";
+import { defineSystem, readMessages, SystemKind } from "./system.ts";
 import { Transform } from "./transform.ts";
 
 const HIPS = targetId("Hips");
@@ -334,8 +334,12 @@ test("a once slot stops on the clip's last keyframe and writes AnimationFinished
     name: "watch",
     build(app) {
       app.addSystems(Last, [
-        system("watch.finished", { m: readMessages(AnimationFinished) }, ({ m }) => {
-          for (const value of m) finished.push({ ...value });
+        defineSystem({
+          id: "watch.finished",
+          params: { m: readMessages(AnimationFinished) },
+          run: ({ m }) => {
+            for (const value of m) finished.push({ ...value });
+          },
         }),
       ]);
     },
@@ -426,10 +430,10 @@ test("crossfade fades the playing clip out and the new one in over its duration,
   ]);
 });
 
-const Lamp = component("game.Lamp", 1, {
-  color: animatable(vec3f),
-  power: animatable(f32),
-  level: animatable(u32),
+const Lamp = defineComponent("game.Lamp", {
+  color: vec3f.animatable(),
+  power: f32.animatable(),
+  level: u32.animatable(),
   serial: u32,
 });
 const lamps = definePlugin({
@@ -462,14 +466,14 @@ test("a Plugin replaces a generated apply System by name, like any other System"
       app.replace(
         SystemKind,
         "icicle.animation.apply.icicle.Transform",
-        system(
-          "pinned.apply",
-          { q: query([write(Transform)], { with: [AnimationTarget] }) },
-          ({ q }) =>
+        defineSystem({
+          id: "pinned.apply",
+          params: { q: query([write(Transform)], { with: [AnimationTarget] }) },
+          run: ({ q }) =>
             q.forEach((t) => {
               t.translation = [5, 5, 5];
             }),
-        ),
+        }),
       );
     },
   });

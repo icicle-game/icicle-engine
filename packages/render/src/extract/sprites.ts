@@ -2,11 +2,11 @@ import {
   added,
   asset,
   type Component,
-  ComponentKind,
   type ComponentValue,
-  color,
-  component,
+  defineComponent,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
   type Entity,
   Extract,
   enumOf,
@@ -18,18 +18,14 @@ import {
   mat3x4f,
   type ObjectResource,
   type Optional,
-  objectResource,
   PerfCounterKind,
   type Plugin,
   PostUpdate,
   query,
-  ResourceKind,
   read,
   readMessages,
   removed,
   res,
-  type System,
-  system,
   Transform,
   TransformPlugin,
   type Tuple,
@@ -38,7 +34,6 @@ import {
   vec4f,
   type Words,
   write,
-  zeroReadsAs,
 } from "@icicle-engine/core";
 import type { GpuSession } from "@icicle-engine/gpu";
 import { sortKey } from "../sprites/sort-key.ts";
@@ -49,12 +44,12 @@ import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./vi
 
 /** The Sort Key of the Entity's Sorting and position; derived each Step. */
 export const SortKey: Component<{ readonly hi: Field<number>; readonly lo: Field<number> }> =
-  component("icicle.SortKey", 1, { hi: u32, lo: u32 }, { derived: true });
+  defineComponent("icicle.SortKey", { hi: u32, lo: u32 }, { derived: true });
 export type SortKey = ComponentValue<typeof SortKey>;
 
 /** Where the Entity draws in 2D: its Sorting Layer, by index into SortingLayers, and its order within it. */
 export const Sorting: Component<{ readonly layer: Field<number>; readonly order: Field<number> }> =
-  component("icicle.Sorting", 1, { layer: u32, order: i32 }, { requires: [SortKey] });
+  defineComponent("icicle.Sorting", { layer: u32, order: i32 }, { requires: [SortKey] });
 export type Sorting = ComponentValue<typeof Sorting>;
 
 /**
@@ -75,17 +70,16 @@ export const Sprite: Component<{
   readonly anchor: Field<Tuple<number, 2>>;
   readonly flags: Field<number>;
   readonly material: Field<number>;
-}> = component(
+}> = defineComponent(
   "icicle.Sprite",
-  1,
   {
     source: enumOf("texture", "image"),
     texture: asset("icicle.texture"),
     image: u32,
-    rect: zeroReadsAs(vec4f, [0, 0, 1, 1]),
-    color: color(zeroReadsAs(vec4f, [1, 1, 1, 1])),
+    rect: vec4f.default([0, 0, 1, 1]),
+    color: vec4f.default([1, 1, 1, 1]).color(),
     size: vec2f,
-    anchor: zeroReadsAs(vec2f, [0.5, 0.5]),
+    anchor: vec2f.default([0.5, 0.5]),
     flags: u32,
     material: asset("icicle.material"),
   },
@@ -100,9 +94,9 @@ export interface SortingLayer {
 }
 
 /** The Sorting Layers in draw order; `Sorting.layer` indexes into it. One `default` layer sorts along +z. */
-export const SortingLayers: ObjectResource<readonly SortingLayer[]> = objectResource<
+export const SortingLayers: ObjectResource<readonly SortingLayer[]> = defineObjectResource<
   readonly SortingLayer[]
->("icicle.SortingLayers", 1, {
+>("icicle.SortingLayers", {
   serialize: {
     save: (layers) => layers.map(({ name, axis }) => ({ name, axis: [...axis] })),
     load: (json) => json as unknown as readonly SortingLayer[],
@@ -123,15 +117,17 @@ export function spriteSortKey(
   );
 }
 
-const keys: System = system(
-  "icicle.sort2d.keys",
-  {
+const keys = defineSystem({
+  id: "icicle.sort2d.keys",
+  on: PostUpdate,
+  after: ["icicle.transform"],
+  params: {
     sprites: query([read(Sorting), read(GlobalTransform), read(SortKey)]),
     // Only `get` reaches this write Query, so a still sprite does not count as changed.
     keys: query([write(SortKey)]),
     layers: res(SortingLayers),
   },
-  ({ sprites, keys, layers }) => {
+  run({ sprites, keys, layers }) {
     sprites.forEach((sorting, global, key, e) => {
       const { hi, lo } = spriteSortKey(sorting, global.matrix, layers);
       if (key.hi === hi && key.lo === lo) return;
@@ -139,7 +135,7 @@ const keys: System = system(
       if (written) Object.assign(written, { hi, lo });
     });
   },
-);
+});
 
 /** One Sprite Pool record as the GPU reads it; `transform` is the GlobalTransform's rows. */
 export const spriteRecord: Fields = {
@@ -325,15 +321,15 @@ export class Pool implements SpritePool {
   }
 }
 
-export const SpritePool: ObjectResource<SpritePool> = objectResource<SpritePool>(
+export const SpritePool: ObjectResource<SpritePool> = defineObjectResource<SpritePool>(
   "icicle.SpritePool",
-  1,
   { state: false },
 );
 
-const extract: System = system(
-  "icicle.sprite.extract",
-  {
+const extract = defineSystem({
+  id: "icicle.sprite.extract",
+  on: Extract,
+  params: {
     sprites: query([read(Sprite), read(GlobalTransform), read(SortKey), read(InheritedVisibility)]),
     alive: query([read(Sprite)]),
     added: readMessages(added(Sprite)),
@@ -341,7 +337,7 @@ const extract: System = system(
     pool: res(SpritePool),
     hidden: res(RenderHidden),
   },
-  ({ sprites, alive, added, removed, pool, hidden }) => {
+  run({ sprites, alive, added, removed, pool, hidden }) {
     const p = pool as Pool;
     // Checking the Entity still has a Sprite makes the result independent of message order.
     for (const { entity } of added) if (alive.get(entity)) p.allocate(entity);
@@ -356,27 +352,26 @@ const extract: System = system(
     });
     p.sort();
   },
-);
+});
 
 /** Sprites and their Sort Keys, and the Sprite Pool that Extract keeps in step with them. */
 export const SpritePlugin: Plugin = definePlugin({
   name: "icicle.sprite",
   requires: [TransformPlugin, RenderAssetsPlugin, VisibilityPlugin],
-  build(app) {
-    app
-      .add(ComponentKind, SortKey)
-      .add(ComponentKind, Sorting)
-      .add(ComponentKind, Sprite)
-      .add(ResourceKind, SortingLayers)
-      .add(ResourceKind, SpritePool)
-      .add(PerfCounterKind, {
-        id: "icicle.render.sprites",
-        // Before GPU culling: every drawn Sprite, those in the Sprite Pool.
-        read: (app) => app.world.resource(SpritePool)?.sorted.slots.length ?? 0,
-      })
-      .addSystems(PostUpdate, [keys], { after: ["icicle.transform"] })
-      .addSystems(Extract, [extract]);
-  },
+  register: [
+    SortKey,
+    Sorting,
+    Sprite,
+    SortingLayers,
+    SpritePool,
+    PerfCounterKind.define({
+      id: "icicle.render.sprites",
+      // Before GPU culling: every drawn Sprite, those in the Sprite Pool.
+      read: (app) => app.world.resource(SpritePool)?.sorted.slots.length ?? 0,
+    }),
+    keys,
+    extract,
+  ],
   start({ world }) {
     world.insertResource(SortingLayers, [{ name: "default", axis: [0, 0, 1] }]);
     world.insertResource(SpritePool, new Pool());

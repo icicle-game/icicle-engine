@@ -1,17 +1,16 @@
 import { Document, WebIO } from "@gltf-transform/core";
 import {
-  AssetKindKind,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
+  defineAssetKind,
   definePlugin,
   type Entity,
   InspectionPlugin,
   importAsset,
   type MaterialMapper,
-  MaterialMapperKind,
   memoryAssetSource,
   parseToml,
+  replace,
   SceneInstance,
   serveInspection,
   Transform,
@@ -33,10 +32,10 @@ test("loading an image imports the same bytes as importing it offline", async ()
   };
   const textures = definePlugin({
     name: "icicle.testTextures",
-    build: (app) =>
-      app
-        .add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files))
-        .add(AssetKindKind, { id: "icicle.texture", decode: (bytes) => bytes }),
+    register: [
+      memoryAssetSource("icicle.testFiles", files),
+      defineAssetKind({ id: "icicle.texture", decode: (bytes) => bytes }),
+    ],
   });
   const app = createApp({ plugins: [ImportersPlugin, textures] });
   await app.start();
@@ -64,11 +63,11 @@ test("a Plugin that replaces a Material Mapper changes the Materials a glTF impo
   const game = definePlugin({
     name: "icicle.testMaterials",
     requires: [ImportersPlugin],
-    build: (app) =>
-      app
-        .add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files))
-        .add(AssetKindKind, { id: "icicle.material", decode: (bytes) => JSON.parse(utf8(bytes)) })
-        .replace(MaterialMapperKind, "icicle.gltf.pbr", flat),
+    register: [
+      memoryAssetSource("icicle.testFiles", files),
+      defineAssetKind({ id: "icicle.material", decode: (bytes) => JSON.parse(utf8(bytes)) }),
+      replace(gltfPbrMapper, flat),
+    ],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -97,7 +96,7 @@ test("a glTF's #scene spawns under a Scene Instance, its MeshRenderers referring
   const game = definePlugin({
     name: "icicle.testScene",
     requires: [ImportersPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files)),
+    register: [memoryAssetSource("icicle.testFiles", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -135,7 +134,7 @@ test("asset.file lists a glTF's Assets, #scene first, each of the kind its name 
   const game = definePlugin({
     name: "icicle.testScene",
     requires: [InspectionPlugin, ImportersPlugin, RenderAssetsPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files)),
+    register: [memoryAssetSource("icicle.testFiles", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -161,7 +160,7 @@ test("asset.file lists a glTF whose Scene draws no Mesh with its Materials first
   const game = definePlugin({
     name: "icicle.testScene",
     requires: [InspectionPlugin, ImportersPlugin, RenderAssetsPlugin],
-    build: (app) => void app.add(AssetSourceKind, memoryAssetSource("icicle.testFiles", files)),
+    register: [memoryAssetSource("icicle.testFiles", files)],
   });
   const app = createApp({ plugins: [game] });
   await app.start();
@@ -194,7 +193,7 @@ async function extractApp(files: Record<string, Uint8Array | string>) {
   const game = definePlugin({
     name: "icicle.testExtract",
     requires: [InspectionPlugin, ImportersPlugin, MeshRendererPlugin],
-    build: (app) => void app.add(AssetSourceKind, source),
+    register: [source],
   });
   const hostFiles = {
     read: source.read,

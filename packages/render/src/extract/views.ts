@@ -1,21 +1,19 @@
 import {
   type App,
   closest,
+  defineObjectResource,
   definePlugin,
+  defineSystem,
   type Entity,
   type EntityRef,
   Extract,
   IcicleError,
   type ObjectResource,
   type Optional,
-  objectResource,
   type Plugin,
-  ResourceKind,
   resolveEntity,
   type Schema,
-  type System,
   schema,
-  system,
   type World,
   world,
 } from "@icicle-engine/core";
@@ -101,9 +99,8 @@ export function windowCamera(
   return entity;
 }
 
-export const RenderViews: ObjectResource<RenderViews> = objectResource<RenderViews>(
+export const RenderViews: ObjectResource<RenderViews> = defineObjectResource<RenderViews>(
   "icicle.RenderViews",
-  1,
   { state: false },
 );
 
@@ -116,16 +113,19 @@ export function viewsOf(app: App): RenderViews {
   return views;
 }
 
-const extract: System = system("icicle.views.extract", { world: world() }, ({ world }) => {
-  const views = world.resource(RenderViews);
-  if (views && views.enabled !== false) views.views = extractViews(world, views.targets);
+const extract = defineSystem({
+  id: "icicle.views.extract",
+  on: Extract,
+  params: { world: world() },
+  run({ world }) {
+    const views = world.resource(RenderViews);
+    if (views && views.enabled !== false) views.views = extractViews(world, views.targets);
+  },
 });
 
 /** Lists every Camera's View into RenderViews during Extract. */
 export const RenderViewsPlugin: Plugin = definePlugin({
   name: "icicle.renderViews",
   requires: [CameraPlugin],
-  build(app) {
-    app.add(ResourceKind, RenderViews).addSystems(Extract, [extract]);
-  },
+  register: [RenderViews, extract],
 });

@@ -1,6 +1,10 @@
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
 import { invert } from "../forward-plus/view-math.ts";
-import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
+import {
+  type DefinedRenderFeature,
+  defineRenderFeature,
+  type RenderFeatureContext,
+} from "./render-feature.ts";
 import { viewModeOf } from "./view-mode.ts";
 import { RenderViews } from "./views.ts";
 
@@ -104,7 +108,7 @@ function distanceAt(viewFromClip: readonly number[], d: number): number {
  * View Mode with that debug image, read from what its Render Path published. Adds no pass in any
  * other mode, or when the path publishes nothing the mode reads.
  */
-export const viewModeFeature: RenderFeatureFactory = {
+export const viewModeFeature: DefinedRenderFeature = defineRenderFeature({
   id: "icicle.view_mode",
   create: ({ session, world }: RenderFeatureContext) =>
     ({
@@ -183,4 +187,4 @@ export const viewModeFeature: RenderFeatureFactory = {
         );
       },
     }) satisfies ViewFeature,
-};
+});

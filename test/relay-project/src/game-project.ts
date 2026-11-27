@@ -1,10 +1,4 @@
-import {
-  definePlugin,
-  InspectionMethodKind,
-  inspectionMethod,
-  type Plugin,
-  schema,
-} from "@icicle-engine/core";
+import { defineMethod, definePlugin, type Plugin, schema } from "@icicle-engine/core";
 import { ImportersPlugin } from "@icicle-engine/importers";
 import { CameraPlugin, RenderAssetsPlugin } from "@icicle-engine/render";
 import { version } from "./version.ts";
@@ -16,17 +10,15 @@ import { version } from "./version.ts";
 const game: Plugin = definePlugin({
   name: "fixture",
   requires: [CameraPlugin, RenderAssetsPlugin, ImportersPlugin],
-  build: (app) =>
-    void app.add(
-      InspectionMethodKind,
-      inspectionMethod({
-        id: "fixture.version",
-        summary: "Reports the Game code's version.",
-        effect: "read",
-        params: schema.object({}),
-        result: schema.number(),
-        handle: () => version,
-      }),
-    ),
+  register: [
+    defineMethod({
+      id: "fixture.version",
+      summary: "Reports the Game code's version.",
+      effect: "read",
+      params: schema.empty(),
+      result: schema.number(),
+      handle: () => version,
+    }),
+  ],
 });
 export default game;

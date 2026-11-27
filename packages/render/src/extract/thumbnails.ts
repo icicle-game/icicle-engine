@@ -4,18 +4,22 @@ import {
   type AssetStore,
   AssetsResource,
   closest,
+  type DefinedEntry,
   defineKind,
+  defineMethod,
   IcicleError,
-  type InspectionMethod,
-  inspectionMethod,
   type Kind,
+  type MethodOf,
   type Optional,
   parseAssetRef,
   type Schema,
   schema,
 } from "@icicle-engine/core";
+import type { Thumbnail } from "../protocol.ts";
 import type { BakedTexture } from "../textures/baked-texture.ts";
 import { fnv1a, pngBase64, previewSize, type Rgba, resize } from "./preview.ts";
+
+export type { Thumbnail };
 
 /**
  * Draws the Thumbnails of one Asset Kind, its id. Plugins add one for an Asset Kind of their own,
@@ -31,14 +35,18 @@ export interface Thumbnailer {
 }
 
 /** Thumbnailers by the Asset Kind they draw. */
-export const ThumbnailerKind: Kind<Thumbnailer> = defineKind<Thumbnailer>("icicle.thumbnailer", {
+export const ThumbnailerKind: Kind<Thumbnailer, "add" | "replace" | "disable"> = defineKind<
+  Thumbnailer,
+  "add" | "replace" | "disable"
+>("icicle.thumbnailer", {
   verbs: ["add", "replace", "disable"],
 });
 
 const storeOf = (app: App): AssetStore => app.world.resource(AssetsResource) as AssetStore;
 
 /** A Texture scaled down, its aspect that of the source image, to fit `size`. */
-export const textureThumbnailer: Thumbnailer = {
+export const textureThumbnailer: Thumbnailer &
+  DefinedEntry<Thumbnailer, "add" | "replace" | "disable"> = ThumbnailerKind.define({
   id: "icicle.texture",
   async draw(app, asset, size) {
     const store = storeOf(app);
@@ -54,38 +62,7 @@ export const textureThumbnailer: Thumbnailer = {
     const level = { width: baked.width, height: baked.height, data: baked.levels[0] as Uint8Array };
     return resize(level, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)));
   },
-};
-
-/** What `render.thumbnail` drew. */
-export interface Thumbnail {
-  readonly ref: string;
-  /** The Asset's generation the image shows, as `asset.info` counts. */
-  readonly generation: number;
-  /** The PNG file written; absent with `file: false`. */
-  readonly path?: Optional<string>;
-  readonly width: number;
-  readonly height: number;
-  readonly pixelHash: string;
-  /**
-   * Drawn by an earlier call for the same size and generations of the Asset and the Assets it
-   * depends on; absent when drawn now.
-   */
-  readonly cached?: Optional<true>;
-  /** With `inline: "preview"`: the image as a base64 PNG. */
-  readonly preview?: Optional<{
-    readonly width: number;
-    readonly height: number;
-    readonly base64: string;
-  }>;
-}
-
-type ThumbnailParams = {
-  ref: string;
-  size?: Optional<number>;
-  path?: Optional<string>;
-  inline?: Optional<"preview">;
-  file?: Optional<false>;
-};
+});
 
 const side: Schema<number> = schema.raw(
   { type: "integer", minimum: 1, maximum: previewSize },
@@ -139,7 +116,7 @@ function readyAsset(store: AssetStore, ref: string): AssetHandle {
   });
 }
 
-export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = inspectionMethod({
+export const thumbnailMethod: MethodOf<"render.thumbnail"> = defineMethod({
   id: "render.thumbnail",
   summary:
     'Draws a ready Asset as a Thumbnail at most size pixels a side, writes it as a PNG file and returns its path and pixel hash: a Texture scaled down; a Mesh or a Material in a fixed scene of its own; a Material only the 2D Render Path draws on a white Sprite filling the image. A Scene Thumbnail frames the MeshRenderers of the Scene and its Scene Instances when forward+ can draw them, or their Sprites when the 2D Render Path is available. The Thumbnailer of the Asset Kind draws it without changing the World. A Thumbnail is drawn once per size and generation of the Asset and of the Assets it depends on; with inline "preview", the result also carries it as a base64 PNG, and file false then skips the file and its path. For icicle.thumbnail_pending, retry once asset.changes reports the generations in error.data.details.waitingFor (a list of {ref, generation}) or later ones.',
@@ -232,9 +209,3 @@ export const thumbnailMethod: InspectionMethod<ThumbnailParams, Thumbnail> = ins
     };
   },
 });
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.thumbnail": { params: ThumbnailParams; result: Thumbnail };
-  }
-}

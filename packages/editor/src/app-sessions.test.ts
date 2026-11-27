@@ -3,21 +3,19 @@ import {
   AnimationPlugin,
   type App,
   type AppMode,
-  AssetKindKind,
-  type AssetSource,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
+  defineAssetKind,
+  defineAssetSource,
+  defineImporter,
+  defineMethod,
   definePlugin,
   encodeAnimationClip,
   type Host,
   type HostApp,
   hostMethods,
   IcicleError,
-  ImporterKind,
-  InspectionMethodKind,
   InspectionPlugin,
-  inspectionMethod,
   type JsonValue,
   type LogLevel,
   memoryAssetSource,
@@ -40,21 +38,19 @@ const rendering = new WeakMap<App, boolean>();
 /** Stands in for RenderPlugin's `render.set_enabled`. */
 const RenderSwitch = definePlugin({
   name: "icicle.test_render_switch",
-  build: (app) =>
-    void app.add(
-      InspectionMethodKind,
-      inspectionMethod({
-        id: "render.set_enabled",
-        summary: "Stops or restarts rendering.",
-        effect: "control",
-        params: schema.object({ enabled: schema.boolean() }),
-        result: schema.object({}),
-        handle: ({ enabled }, app) => {
-          rendering.set(app, enabled);
-          return {};
-        },
-      }),
-    ),
+  register: [
+    defineMethod({
+      id: "render.set_enabled",
+      summary: "Stops or restarts rendering.",
+      effect: "control",
+      params: schema.object({ enabled: schema.boolean() }),
+      result: schema.object({}),
+      handle: ({ enabled }, app) => {
+        rendering.set(app, enabled);
+        return {};
+      },
+    }),
+  ],
 });
 
 /** A Host with a Project whose start Scene holds the Entity `crate`, like the Page Bridge's. */
@@ -439,19 +435,19 @@ test("in Play the asset browser changes Import Settings through the Edit App", a
   const files = memoryAssetSource("fixture.files", { "a.txt": "ab" });
   const game = definePlugin({
     name: "fixture",
-    build: (app) =>
-      void app
-        .add(AssetKindKind, { id: "fixture.text", decode: (bytes: Uint8Array) => bytes })
-        .add(AssetSourceKind, files)
-        .add(ImporterKind, {
-          id: "fixture.copy",
-          version: 1,
-          extensions: [".txt"],
-          produces: ["fixture.text"],
-          settings: schema.object({ suffix: schema.string() }),
-          defaults: { suffix: "" },
-          import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
-        }),
+    register: [
+      defineAssetKind({ id: "fixture.text", decode: (bytes) => bytes }),
+      files,
+      defineImporter({
+        id: "fixture.copy",
+        version: 1,
+        extensions: [".txt"],
+        produces: ["fixture.text"],
+        settings: schema.object({ suffix: schema.string() }),
+        defaults: { suffix: "" },
+        import: async (ctx) => ({ "": await ctx.read(ctx.path) }),
+      }),
+    ],
   });
   const host = await fakeHost([game]);
   const configured: Optional<string>[] = [];
@@ -613,7 +609,7 @@ function rigFixture() {
       }),
     ],
   ]);
-  const source: AssetSource = {
+  const source = defineAssetSource({
     id: "fixture.files",
     prefix: "",
     read: async (path) => {
@@ -621,10 +617,10 @@ function rigFixture() {
       if (!data) throw new Error(`No file ${path}.`);
       return data;
     },
-  };
+  });
   const game = definePlugin({
     name: "fixture",
-    build: (app) => void app.add(AssetSourceKind, source),
+    register: [source],
   });
   return { game, scene, clip };
 }

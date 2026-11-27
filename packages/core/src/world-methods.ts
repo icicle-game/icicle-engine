@@ -9,7 +9,7 @@ import {
   type JsonValue,
 } from "./component.ts";
 import { ChildOf } from "./hierarchy.ts";
-import type { InspectionMethod } from "./inspection.ts";
+import { type DefinedMethod, defineMethod } from "./inspection-method.ts";
 import { MessageKind } from "./message.ts";
 import { restoreInvalidPreview } from "./pose-preview-state.ts";
 import {
@@ -18,10 +18,9 @@ import {
   type EntityInfo,
   type EntityRef,
   IcicleError,
-  type InspectionMethods,
   type WorldOp,
 } from "./protocol-client.ts";
-import { closest, type Kind } from "./registry.ts";
+import { closest, type Kind, type Verb } from "./registry.ts";
 import { type AnyResource, ResourceKind } from "./resource.ts";
 import {
   assetsOf,
@@ -40,9 +39,6 @@ import { type Schema, schema } from "./schema.ts";
 import { Time } from "./time.ts";
 import { globalMatrix, Transform, transformUnder } from "./transform.ts";
 import type { World, WorldData } from "./world.ts";
-
-type Params<M extends keyof InspectionMethods> = InspectionMethods[M]["params"];
-type Result<M extends keyof InspectionMethods> = InspectionMethods[M]["result"];
 
 const join = (path: string, key: string): string => (path ? `${path}.${key}` : key);
 
@@ -73,9 +69,9 @@ export function resolveEntity(w: World, ref: EntityRef, path: string): Entity {
 }
 
 /** The registered value of a kind by name; fails with icicle.unknown_name and close names. */
-function named<T extends { readonly id: string }>(
+function named<T extends { readonly id: string }, V extends Verb>(
   w: WorldData,
-  kind: Kind<T>,
+  kind: Kind<T, V>,
   what: string,
   name: string,
   path: string,
@@ -679,25 +675,22 @@ const applied = {
 };
 
 /** `world.apply` with the one op that a single-write method stands for. */
-const single = <K extends OpName>(
-  op: K,
-  id: string,
-  summary: string,
-): InspectionMethod<Params<"world.spawn_entity">, Result<"world.spawn_entity">> => ({
-  id,
-  summary,
-  effect: "write",
-  params: schema.object(opShapes[op]) as Schema<never>,
-  result: schema.object({ ...entityShape, ...applied }) as never,
-  handle(params, app) {
-    const w = app.world as WorldData;
-    const { results, inverse } = applyOps(w, [{ op, ...params } as WorldOp], () => "");
-    restoreInvalidPreview(w);
-    return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
-  },
-});
+const single = <K extends OpName>(op: K, id: string, summary: string): DefinedMethod =>
+  defineMethod({
+    id,
+    summary,
+    effect: "write",
+    params: schema.object(opShapes[op]) as Schema<Record<string, unknown>>,
+    result: schema.object({ ...entityShape, ...applied }) as never,
+    handle(params, app) {
+      const w = app.world as WorldData;
+      const { results, inverse } = applyOps(w, [{ op, ...params } as WorldOp], () => "");
+      restoreInvalidPreview(w);
+      return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
+    },
+  }) as unknown as DefinedMethod;
 
-const worldHashMethod: InspectionMethod<Params<"world.hash">, Result<"world.hash">> = {
+const worldHashMethod = defineMethod({
   id: "world.hash",
   summary: "Hashes the World's state; Entities count by rank, so a Scene round trip keeps it.",
   effect: "read",
@@ -723,16 +716,16 @@ const worldHashMethod: InspectionMethod<Params<"world.hash">, Result<"world.hash
     ...worldHash(app.world),
     ...(detail && worldDetail(app.world)),
   }),
-};
+});
 
-const worldApply: InspectionMethod<Params<"world.apply">, Result<"world.apply">> = {
+const worldApply = defineMethod({
   id: "world.apply",
   summary:
     "Applies writes in order, all or nothing, and returns the ops that undo them; an op with expect fails with icicle.conflict unless the World holds those values.",
   effect: "write",
   params: schema.object({ ops: schema.array(worldOp) }),
   result: schema.object({
-    results: schema.array(schema.union(entityInfo, schema.literal(null))),
+    results: schema.array(schema.union(entityInfo, schema.null())),
     ...applied,
   }),
   handle({ ops }, app) {
@@ -740,7 +733,7 @@ const worldApply: InspectionMethod<Params<"world.apply">, Result<"world.apply">>
     restoreInvalidPreview(app.world);
     return { ...done, cursor: changeFeed(app.world).cursor() };
   },
-};
+});
 
 const worldSpawnEntity = single(
   "spawn",
@@ -800,7 +793,7 @@ function duplicateOps(w: WorldData, root: Entity): WorldOp[] {
   return [...spawns, ...inserts, place];
 }
 
-const worldDuplicate: InspectionMethod<Params<"world.duplicate">, Result<"world.duplicate">> = {
+const worldDuplicate = defineMethod({
   id: "world.duplicate",
   summary:
     "Copies an Entity and its subtree right after it, under the same parent, and returns the copy and the ops that undo it. Entity fields that point into the subtree point into the copy; each copy with a Scene Id gets <id>-<lowest free n>; derived Components and a Scene Instance's subtree are left to the engine.",
@@ -814,7 +807,7 @@ const worldDuplicate: InspectionMethod<Params<"world.duplicate">, Result<"world.
     restoreInvalidPreview(w);
     return { ...(results[0] as EntityInfo), inverse, cursor: changeFeed(w).cursor() };
   },
-};
+});
 
 /** The values of the Entity's Components, all or the named ones it has. */
 function readComponents(
@@ -830,10 +823,7 @@ function readComponents(
   return out;
 }
 
-const worldGetComponents: InspectionMethod<
-  Params<"world.get_components">,
-  Result<"world.get_components">
-> = {
+const worldGetComponents = defineMethod({
   id: "world.get_components",
   summary: "Reads an Entity's Components, all or the named ones it has, with every field.",
   effect: "read",
@@ -845,9 +835,9 @@ const worldGetComponents: InspectionMethod<
     const only = components?.map((name, i) => componentNamed(w, name, `components[${i}]`));
     return { ...describe(w, e), components: readComponents(w, e, only) };
   },
-};
+});
 
-const worldQuery: InspectionMethod<Params<"world.query">, Result<"world.query">> = {
+const worldQuery = defineMethod({
   id: "world.query",
   summary:
     "Lists the Entities that have every `with` Component and no `without` one, a page at a time, with the selected Components and, with `names`, every Component name each has.",
@@ -897,12 +887,9 @@ const worldQuery: InspectionMethod<Params<"world.query">, Result<"world.query">>
       ? { total: matches.length, entities, next: String(to) }
       : { total: matches.length, entities };
   },
-};
+});
 
-const worldGetResources: InspectionMethod<
-  Params<"world.get_resources">,
-  Result<"world.get_resources">
-> = {
+const worldGetResources = defineMethod({
   id: "world.get_resources",
   summary: "Reads Resources, all or the named ones, with every field.",
   effect: "read",
@@ -919,12 +906,9 @@ const worldGetResources: InspectionMethod<
       ),
     };
   },
-};
+});
 
-const worldInsertResources: InspectionMethod<
-  Params<"world.insert_resources">,
-  Result<"world.insert_resources">
-> = {
+const worldInsertResources = defineMethod({
   id: "world.insert_resources",
   summary: "Sets Resource values; omitted fields are zero.",
   effect: "write",
@@ -937,17 +921,14 @@ const worldInsertResources: InspectionMethod<
     const { inverse } = applyOps(app.world as WorldData, ops, () => "resources");
     return { inverse, cursor: changeFeed(app.world).cursor() };
   },
-};
+});
 
-const worldWriteMessages: InspectionMethod<
-  Params<"world.write_messages">,
-  Result<"world.write_messages">
-> = {
+const worldWriteMessages = defineMethod({
   id: "world.write_messages",
   summary: "Writes Messages that Systems read in the next Step; omitted fields are zero.",
   effect: "write",
   params: schema.object({ message: schema.string(), values: schema.array(values) }),
-  result: schema.literal(null),
+  result: schema.null(),
   handle(params, app) {
     const w = app.world as WorldData;
     const m = named(w, MessageKind, "Message", params.message, "message");
@@ -956,14 +937,14 @@ const worldWriteMessages: InspectionMethod<
     for (const value of all) w.messages.write(m, value);
     return null;
   },
-};
+});
 
-const worldHierarchy: InspectionMethod<Params<"world.hierarchy">, Result<"world.hierarchy">> = {
+const worldHierarchy = defineMethod({
   id: "world.hierarchy",
   summary:
     "Lists every live Entity in Hierarchy order: each root in root order, then its subtree depth first, children in sibling order.",
   effect: "read",
-  params: schema.object({}),
+  params: schema.empty(),
   result: schema.object({ order: schema.array(schema.integer()) }),
   handle(_, app) {
     const w = app.world;
@@ -975,9 +956,9 @@ const worldHierarchy: InspectionMethod<Params<"world.hierarchy">, Result<"world.
     }
     return { order };
   },
-};
+});
 
-const worldChanges: InspectionMethod<Params<"world.changes">, Result<"world.changes">> = {
+const worldChanges = defineMethod({
   id: "world.changes",
   summary:
     "Reads the Change Feed since a cursor: Entities spawned and despawned, Components inserted and removed, and Components that may hold new values. A spawn or despawn gives the Entity's Scene Id when it has one, so an Entity spawned again under a Scene Id, as when a Scene Instance's subtree is spawned again, pairs with the one gone.",
@@ -1005,10 +986,10 @@ const worldChanges: InspectionMethod<Params<"world.changes">, Result<"world.chan
     if (since === undefined) return { cursor: feed.cursor(), structural: [], changed: [] };
     return feed.read(since, only, "since");
   },
-};
+});
 
 /** The `world.*` Inspection Methods. */
-export const worldMethods: readonly InspectionMethod<never, unknown>[] = [
+export const worldMethods: readonly DefinedMethod[] = [
   worldHashMethod,
   worldApply,
   worldSpawnEntity,

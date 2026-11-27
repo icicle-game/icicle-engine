@@ -1,14 +1,14 @@
 import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
-import { ComponentKind, component, entity, f32, u32 } from "./component.ts";
-import { MessageKind, message } from "./message.ts";
+import { ComponentKind, defineComponent, entity, f32, u32 } from "./component.ts";
+import { defineMessage, MessageKind } from "./message.ts";
 import { definePlugin } from "./plugin.ts";
-import { query, write } from "./query.ts";
+import { parallelQuery, write } from "./query.ts";
 import { First, PostUpdate, Update } from "./schedule.ts";
-import { readMessages, type System, system, writeMessages } from "./system.ts";
+import { defineSystem, readMessages, type System, writeMessages } from "./system.ts";
 import type { WorldData } from "./world.ts";
 
-const Hit = message("game.Hit", { target: entity, damage: f32 });
+const Hit = defineMessage("game.Hit", { target: entity, damage: f32 });
 
 async function appWith(schedules: Readonly<Record<string, readonly System[]>>) {
   const game = definePlugin({
@@ -30,14 +30,22 @@ test("a Message is readable from its write until the end of the next Step, once 
   /** A reader that only looks during the given Steps; messages it does not look at stay unread. */
   const reader = (id: string, schedule: string, steps: number[]) => [
     schedule,
-    system(id, { hits: readMessages(Hit) }, ({ hits }) => {
-      if (!steps.includes(step)) return;
-      for (const h of hits) seen.push(`step ${step} ${id}: ${h.target} ${h.damage}`);
+    defineSystem({
+      id,
+      params: { hits: readMessages(Hit) },
+      run: ({ hits }) => {
+        if (!steps.includes(step)) return;
+        for (const h of hits) seen.push(`step ${step} ${id}: ${h.target} ${h.damage}`);
+      },
     }),
   ];
-  const writer = system("game.writer", { hits: writeMessages(Hit) }, ({ hits }) => {
-    if (step === 1) hits.write({ target: 7, damage: 1.5 });
-    if (step === 2) hits.write({ damage: 2 });
+  const writer = defineSystem({
+    id: "game.writer",
+    params: { hits: writeMessages(Hit) },
+    run: ({ hits }) => {
+      if (step === 1) hits.write({ target: 7, damage: 1.5 });
+      if (step === 2) hits.write({ damage: 2 });
+    },
   });
   const readers = [
     reader("game.everyStep", PostUpdate, [1, 2, 3]),
@@ -70,10 +78,10 @@ test("Systems that write a Message type conflict with each other and with its re
   const nop = () => {};
   const app = await appWith({
     [Update]: [
-      system("game.a", { hits: writeMessages(Hit) }, nop),
-      system("game.b", { hits: writeMessages(Hit) }, nop),
-      system("game.c", { hits: readMessages(Hit) }, nop),
-      system("game.d", { hits: readMessages(Hit) }, nop),
+      defineSystem({ id: "game.a", params: { hits: writeMessages(Hit) }, run: nop }),
+      defineSystem({ id: "game.b", params: { hits: writeMessages(Hit) }, run: nop }),
+      defineSystem({ id: "game.c", params: { hits: readMessages(Hit) }, run: nop }),
+      defineSystem({ id: "game.d", params: { hits: readMessages(Hit) }, run: nop }),
     ],
   });
   const update = app.scheduleReport().schedules.find((s) => s.id === Update);
@@ -93,32 +101,37 @@ test("Systems that write a Message type conflict with each other and with its re
 });
 
 test("an unregistered Message fails the build", () => {
-  const Stray = message("game.Stray", {});
+  const Stray = defineMessage("game.Stray", {});
   const game = definePlugin({
     name: "game",
     build(app) {
-      app.addSystems(Update, [system("game.s", { m: readMessages(Stray) }, () => {})]);
+      app.addSystems(Update, [
+        defineSystem({ id: "game.s", params: { m: readMessages(Stray) }, run: () => {} }),
+      ]);
     },
   });
   expect(() => createApp({ plugins: [game] })).toThrow('Message "game.Stray" is not registered.');
 });
 
 test("every Slice of a sliced reader sees the same Messages", async () => {
-  const Seen = component("game.Seen", 1, { hits: u32 });
-  const writer = system("game.writer", { hits: writeMessages(Hit) }, ({ hits }) => {
-    for (let i = 0; i < 3; i++) hits.write({ damage: i });
+  const Seen = defineComponent("game.Seen", { hits: u32 });
+  const writer = defineSystem({
+    id: "game.writer",
+    params: { hits: writeMessages(Hit) },
+    run: ({ hits }) => {
+      for (let i = 0; i < 3; i++) hits.write({ damage: i });
+    },
   });
-  const reader = system(
-    "game.reader",
-    { q: query([write(Seen)]), hits: readMessages(Hit) },
-    ({ q, hits }) => {
+  const reader = defineSystem({
+    id: "game.reader",
+    params: { q: parallelQuery([write(Seen)]), hits: readMessages(Hit) },
+    run: ({ q, hits }) => {
       const n = [...hits].length;
       q.forEach((s) => {
         s.hits += n;
       });
     },
-    { parallel: "q" },
-  );
+  });
   const game = definePlugin({
     name: "game",
     build(app) {
@@ -141,14 +154,14 @@ test("every Slice of a sliced reader sees the same Messages", async () => {
 test("a System that reads and writes a Message type reads its own writes in its next run", async () => {
   const seen: number[][] = [];
   let run = 0;
-  const echo = system(
-    "game.echo",
-    { out: writeMessages(Hit), in: readMessages(Hit) },
-    ({ out, in: hits }) => {
+  const echo = defineSystem({
+    id: "game.echo",
+    params: { out: writeMessages(Hit), in: readMessages(Hit) },
+    run: ({ out, in: hits }) => {
       out.write({ damage: ++run });
       seen.push([...hits].map((h) => h.damage));
     },
-  );
+  });
   const app = await appWith({ [Update]: [echo] });
   for (let i = 0; i < 3; i++) app.step(0);
   expect(seen).toEqual([[], [1], [2]]);
@@ -157,14 +170,22 @@ test("a System that reads and writes a Message type reads its own writes in its 
 test("thousands of Messages a Step read back as written, and the memory of expired ones is used again", async () => {
   let step = 0;
   const seen: number[][] = [];
-  const writer = system("game.writer", { hits: writeMessages(Hit) }, ({ hits }) => {
-    for (let i = 0; i < 5000; i++) hits.write({ target: step, damage: i });
+  const writer = defineSystem({
+    id: "game.writer",
+    params: { hits: writeMessages(Hit) },
+    run: ({ hits }) => {
+      for (let i = 0; i < 5000; i++) hits.write({ target: step, damage: i });
+    },
   });
-  const reader = system("game.reader", { hits: readMessages(Hit) }, ({ hits }) => {
-    let wrong = 0;
-    let i = 0;
-    for (const h of hits) if (h.target !== step || h.damage !== i++) wrong++;
-    seen.push([i, wrong]);
+  const reader = defineSystem({
+    id: "game.reader",
+    params: { hits: readMessages(Hit) },
+    run: ({ hits }) => {
+      let wrong = 0;
+      let i = 0;
+      for (const h of hits) if (h.target !== step || h.damage !== i++) wrong++;
+      seen.push([i, wrong]);
+    },
   });
   const app = await appWith({ [Update]: [writer], [PostUpdate]: [reader] });
   const pages = () => (app.world as WorldData).layout().pages;
@@ -177,12 +198,20 @@ test("thousands of Messages a Step read back as written, and the memory of expir
 
 test("spreading a reader gives each Message as an object of its own", async () => {
   let spread: unknown[] = [];
-  const writer = system("game.writer", { hits: writeMessages(Hit) }, ({ hits }) => {
-    hits.write({ target: 1, damage: 1 });
-    hits.write({ target: 2, damage: 2 });
+  const writer = defineSystem({
+    id: "game.writer",
+    params: { hits: writeMessages(Hit) },
+    run: ({ hits }) => {
+      hits.write({ target: 1, damage: 1 });
+      hits.write({ target: 2, damage: 2 });
+    },
   });
-  const reader = system("game.reader", { hits: readMessages(Hit) }, ({ hits }) => {
-    spread = [...hits];
+  const reader = defineSystem({
+    id: "game.reader",
+    params: { hits: readMessages(Hit) },
+    run: ({ hits }) => {
+      spread = [...hits];
+    },
   });
   const app = await appWith({ [Update]: [writer, reader] });
   app.step(0);

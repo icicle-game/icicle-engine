@@ -21,9 +21,10 @@ import {
 import {
   AnimationClipKind,
   type ChannelData,
+  type DefinedImporter,
+  defineImporter,
   encodeAnimationClip,
   type ImportContext,
-  type Importer,
   type JsonObject,
   type MaterialMapContext,
   multiplyRotations,
@@ -504,7 +505,7 @@ function appendPrimitive(
 }
 
 /** glTF 2.0 and VRM 1.0: Meshes, Materials, Textures, Animation Clips, `#scene` and `#vrm`. */
-export const gltfImporter: Importer<GltfSettings> = {
+export const gltfImporter: DefinedImporter<GltfSettings> = defineImporter({
   id: "icicle.gltf",
   version: 5,
   extensions: [".gltf", ".glb", ".vrm"],
@@ -772,4 +773,4 @@ export const gltfImporter: Importer<GltfSettings> = {
     // The whole file first when it draws a Mesh: the asset browser shows a file's first Asset it can draw.
     return renderers.size > 0 ? { scene: assets.scene, ...assets } : assets;
   },
-};
+});

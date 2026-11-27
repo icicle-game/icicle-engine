@@ -1,8 +1,8 @@
 /** Host IO in the browser: the Project's files on the dev server. */
 import {
   type AddressedPlugin,
-  AssetSourceKind,
   bakedAssetSource,
+  defineAssetSource,
   definePlugin,
   type HostFiles,
   NotFoundError,
@@ -96,34 +96,36 @@ export function workerFiles(root: string): HostFiles & {
 export const ProjectAssetsPlugin: Plugin<{ root: string; dir: string }> = definePlugin({
   name: "icicle.project",
   defaults: { root: "/", dir: "assets" },
-  build(app, { root, dir }) {
+  register({ root, dir }) {
     const files = workerFiles(root);
     const under = (path: string) => `${dir}/${path}`;
-    app.add(AssetSourceKind, {
-      id: "icicle.project",
-      prefix: "",
-      read: (path) => files.read(under(path)),
-      write: (path, bytes) => files.write(under(path), bytes),
-      list: () => files.list(dir),
-      move: (from, to) => files.move(under(from), under(to)),
-      watch(onChange) {
-        // The page passes on the dev server's file changes, relative to the Project root.
-        const scope = globalThis as unknown as MessagePort;
-        const prefix = `${dir
-          .split("/")
-          .filter((s) => s !== "" && s !== ".")
-          .join("/")}/`;
-        const listener = ({ data }: MessageEvent<{ filesChanged?: readonly string[] }>) => {
-          const paths = data?.filesChanged
-            ?.filter((p) => p.startsWith(prefix))
-            .map((p) => p.slice(prefix.length));
-          if (paths?.length) onChange(paths);
-        };
-        scope.addEventListener("message", listener);
-        return () => scope.removeEventListener("message", listener);
-      },
-      remove: (path) => files.remove(under(path)),
-    });
+    return [
+      defineAssetSource({
+        id: "icicle.project",
+        prefix: "",
+        read: (path) => files.read(under(path)),
+        write: (path, bytes) => files.write(under(path), bytes),
+        list: () => files.list(dir),
+        move: (from, to) => files.move(under(from), under(to)),
+        watch(onChange) {
+          // The page passes on the dev server's file changes, relative to the Project root.
+          const scope = globalThis as unknown as MessagePort;
+          const prefix = `${dir
+            .split("/")
+            .filter((s) => s !== "" && s !== ".")
+            .join("/")}/`;
+          const listener = ({ data }: MessageEvent<{ filesChanged?: readonly string[] }>) => {
+            const paths = data?.filesChanged
+              ?.filter((p) => p.startsWith(prefix))
+              .map((p) => p.slice(prefix.length));
+            if (paths?.length) onChange(paths);
+          };
+          scope.addEventListener("message", listener);
+          return () => scope.removeEventListener("message", listener);
+        },
+        remove: (path) => files.remove(under(path)),
+      }),
+    ];
   },
 });
 
@@ -139,10 +141,10 @@ export const projectAssets = (root: string, dir: string): AddressedPlugin => ({
 export const BakedAssetsPlugin: Plugin<{ root: string }> = definePlugin({
   name: "icicle.baked",
   defaults: { root: "/" },
-  build(app, { root }) {
+  register({ root }) {
     const base = new URL("baked/", root);
     const read = (file: string) => fetchFile(new URL(file, base), file);
-    app.add(AssetSourceKind, bakedAssetSource("icicle.baked", read));
+    return [bakedAssetSource("icicle.baked", read)];
   },
 });
 

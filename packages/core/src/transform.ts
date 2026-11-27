@@ -1,28 +1,26 @@
 import type { Optional } from "@icicle-engine/types";
 import {
-  animatable,
-  type Component,
-  ComponentKind,
-  type ComponentValue,
-  component,
+  type ComponentOf,
+  defineComponent,
   type Entity,
-  type Field,
   mat3x4f,
   type Tuple,
   vec3f,
   vec4f,
-  zeroReadsAs,
 } from "./component.ts";
 import { ChildOf, type Hierarchy } from "./hierarchy.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
-import { opt, query, read, write } from "./query.ts";
+import { opt, parallelQuery, query, read, write } from "./query.ts";
 import { PostUpdate } from "./schedule.ts";
-import { hierarchy, type System, SystemSetKind, system } from "./system.ts";
+import { defineSystem, defineSystemSet, hierarchy } from "./system.ts";
+
+export interface GlobalTransform {
+  matrix: Tuple<number, 12>;
+}
 
 /** World-space affine transform, derived from the Transforms along the Hierarchy. */
-export const GlobalTransform: Component<{ readonly matrix: Field<Tuple<number, 12>> }> = component(
+export const GlobalTransform: ComponentOf<GlobalTransform> = defineComponent(
   "icicle.GlobalTransform",
-  1,
   // Row-major 3x4: three rows of [x y z | translation].
   { matrix: mat3x4f },
   { derived: true },
@@ -35,21 +33,21 @@ const unitScale: Tuple<number, 3> = [1, 1, 1];
  * Translation, rotation and scale relative to the parent Entity, in meters; 2D and 3D alike.
  * `rotation` is a unit quaternion `[x, y, z, w]`. With no value it is the identity.
  */
-export const Transform: Component<{
-  readonly translation: Field<Tuple<number, 3>>;
-  readonly rotation: Field<Tuple<number, 4>>;
-  readonly scale: Field<Tuple<number, 3>>;
-}> = component(
+export interface Transform {
+  translation: Tuple<number, 3>;
+  rotation: Tuple<number, 4>;
+  scale: Tuple<number, 3>;
+}
+
+export const Transform: ComponentOf<Transform> = defineComponent(
   "icicle.Transform",
-  1,
   {
-    translation: animatable(vec3f),
-    rotation: animatable(zeroReadsAs(vec4f, identityRotation), "rotation"),
-    scale: animatable(zeroReadsAs(vec3f, unitScale)),
+    translation: vec3f.animatable(),
+    rotation: vec4f.default(identityRotation).animatable("rotation"),
+    scale: vec3f.default(unitScale).animatable(),
   },
   { requires: [GlobalTransform] },
 );
-export type Transform = ComponentValue<typeof Transform>;
 
 /** Composes unit quaternions, applying `b` followed by `a`. */
 export function multiplyRotations(
@@ -218,10 +216,25 @@ export function placeSubtree(
   }
 }
 
-const propagate: System = system(
-  "icicle.transform.propagate",
-  {
-    candidates: query([opt(ChildOf)], { with: [Transform, GlobalTransform] }),
+/**
+ * The System Set of Pose Modifiers in postUpdate: after propagation, so they see world-space poses.
+ * A Pose Modifier that changes Transforms places the affected subtrees again with `placeSubtree`.
+ */
+export const POSE = "icicle.pose";
+
+const TransformSet = defineSystemSet("icicle.transform");
+const PoseSet = defineSystemSet(POSE);
+
+const propagate = defineSystem({
+  id: "icicle.transform.propagate",
+  on: PostUpdate,
+  in: [TransformSet],
+  before: [PoseSet],
+  params: {
+    candidates: parallelQuery([opt(ChildOf)], {
+      with: [Transform, GlobalTransform],
+      slicePartitions: 8,
+    }),
     // Only `get` reaches this write Query, so only the Chunks of placed Entities count as changed.
     transforms: query([read(Transform), write(GlobalTransform)]),
     nodes: query([read(GlobalTransform)], { with: [Transform] }),
@@ -231,7 +244,7 @@ const propagate: System = system(
     orphaning: query([], { without: [Transform], changed: [GlobalTransform] }),
     hierarchy: hierarchy(),
   },
-  ({ candidates, transforms, nodes, moved, reparented, orphaning, hierarchy }) => {
+  run({ candidates, transforms, nodes, moved, reparented, orphaning, hierarchy }) {
     if ([moved, reparented, orphaning].every((q) => q.chunks()[Symbol.iterator]().next().done))
       return;
 
@@ -267,24 +280,10 @@ const propagate: System = system(
       }
     });
   },
-  { parallel: "candidates", slicePartitions: 8 },
-);
-
-/**
- * The System Set of Pose Modifiers in postUpdate: after propagation, so they see world-space poses.
- * A Pose Modifier that changes Transforms places the affected subtrees again with `placeSubtree`.
- */
-export const POSE = "icicle.pose";
+});
 
 /** Transform, GlobalTransform, the `icicle.transform` System Set in postUpdate that propagates them, and `icicle.pose`. */
 export const TransformPlugin: Plugin = definePlugin({
   name: "icicle.transform",
-  build(app) {
-    app
-      .add(ComponentKind, GlobalTransform)
-      .add(ComponentKind, Transform)
-      .add(SystemSetKind, { id: "icicle.transform" })
-      .add(SystemSetKind, { id: POSE })
-      .addSystems(PostUpdate, [propagate], { in: ["icicle.transform"], before: [POSE] });
-  },
+  register: [GlobalTransform, Transform, TransformSet, PoseSet, propagate],
 });

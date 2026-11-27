@@ -1,10 +1,10 @@
 import {
   createApp,
   definePlugin,
+  defineSystem,
   type Entity,
   type Host,
   readMessages,
-  system,
   Time,
   Transform,
   TransformPlugin,
@@ -37,22 +37,23 @@ type Event =
 /** An App with Jolt whose `events` collects every collision Message, with the frame it was read in. */
 async function recording(host: Host) {
   const events: Event[] = [];
-  const recorder = system(
-    "test.record",
-    { started: readMessages(CollisionStarted), ended: readMessages(CollisionEnded) },
-    ({ started, ended }) => {
+  const recorder = defineSystem({
+    id: "test.record",
+    on: Update,
+    params: { started: readMessages(CollisionStarted), ended: readMessages(CollisionEnded) },
+    run({ started, ended }) {
       const frame = app.world.resource(Time).frame;
       for (const { a, b, point, normal, flags } of started)
         events.push({ frame, started: [a, b], point, normal, flags });
       for (const { a, b, flags } of ended) events.push({ frame, ended: [a, b], flags });
     },
-  );
+  });
   const app = createApp({
     host,
     plugins: [
       TransformPlugin,
       JoltPhysicsPlugin,
-      definePlugin({ name: "test", build: (b) => void b.addSystems(Update, [recorder]) }),
+      definePlugin({ name: "test", register: [recorder] }),
     ],
   });
   await app.start();

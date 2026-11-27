@@ -1,11 +1,10 @@
 // The test serves a real App to the commands' Session and stands in for the Host and the UI.
 import {
-  AssetKindKind,
   asset,
-  ComponentKind,
-  component,
   createApp,
   createInspectionClient,
+  defineAssetKind,
+  defineComponent,
   definePlugin,
   type Host,
   type HostApp,
@@ -53,17 +52,14 @@ import { snapPresets, viewportSettings } from "./viewport-settings.ts";
 /** Stands in for the Plugin that owns Materials and the Components that take them. */
 const Materials = definePlugin({
   name: "icicle.materials",
-  build(app) {
-    app.add(AssetKindKind, {
+  register: [
+    defineAssetKind({
       id: "icicle.material",
       extensions: [".imaterial"],
       decode: () => ({}),
-    });
-    app.add(
-      ComponentKind,
-      component("icicle.MeshRenderer", 1, { material: asset("icicle.material") }),
-    );
-  },
+    }),
+    defineComponent("icicle.MeshRenderer", { material: asset("icicle.material") }),
+  ],
 });
 
 /** Commands on a Session of a real App, whose calls land in `calls`, beside a stand-in Host. */

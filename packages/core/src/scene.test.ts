@@ -3,16 +3,15 @@ import { expect, test } from "vitest";
 import { createApp } from "./app.ts";
 import {
   type AnyComponent,
-  bounds,
   ComponentKind,
-  component,
+  defineComponent,
+  defineObjectComponent,
+  defineTag,
   type Entity,
   entity,
   enumOf,
   f32,
   fixedString,
-  objectComponent,
-  tag,
   u32,
   vec3f,
 } from "./component.ts";
@@ -25,8 +24,8 @@ import { Rng } from "./time.ts";
 import { parseToml } from "./toml.ts";
 import { Transform, TransformPlugin } from "./transform.ts";
 
-const Health = component("game.Health", 1, { hp: f32, max: u32 });
-const Target = component("game.Target", 1, { of: entity });
+const Health = defineComponent("game.Health", { hp: f32, max: u32 });
+const Target = defineComponent("game.Target", { of: entity });
 
 function appWith(...components: AnyComponent[]) {
   const game = definePlugin({
@@ -124,8 +123,8 @@ test("unnamed Entities that differ only in which one is a parent or a target has
 });
 
 test("the World Hash covers ChildOf and state Resources but not derived data", () => {
-  const Cache = component("game.Cache", 1, { v: f32 }, { derived: true });
-  const Brain = objectComponent<{ mood: string }>("game.Brain", 1);
+  const Cache = defineComponent("game.Cache", { v: f32 }, { derived: true });
+  const Brain = defineObjectComponent<{ mood: string }>("game.Brain");
   const { world } = appWith(Health, Cache, Brain);
   const e = world.spawn([Health, { hp: 1 }]);
   const start = worldHash(world);
@@ -145,9 +144,13 @@ test("the World Hash covers ChildOf and state Resources but not derived data", (
   expect(worldHash(world).hash).not.toBe(parented);
 });
 
-const Velocity = component("game.Velocity", 1, { v: vec3f });
-const Mover = component("game.Mover", 1, { mode: enumOf("walk", "fly") }, { requires: [Velocity] });
-const Player = tag("game.Player");
+const Velocity = defineComponent("game.Velocity", { v: vec3f });
+const Mover = defineComponent(
+  "game.Mover",
+  { mode: enumOf("walk", "fly") },
+  { requires: [Velocity] },
+);
+const Player = defineTag("game.Player");
 
 /** A child allocated before its parent, references both ways, and an Entity without a Scene Id. */
 function sampleWorld() {
@@ -285,7 +288,7 @@ test("a Scene gives one World Hash loaded into an empty World, replacing a used 
 });
 
 test("a Scene Instance's subtree is left out, while the instance Entity itself is saved", () => {
-  const Instance = component("game.Instance", 1, { variant: u32 }, { sceneInstance: true });
+  const Instance = defineComponent("game.Instance", { variant: u32 }, { sceneInstance: true });
   const { world } = appWith(Health, Instance);
   const hero = world.spawn([SceneId, "hero"], [Instance, { variant: 1 }], [Health, { hp: 2 }]);
   const alone = worldHash(world).hash;
@@ -322,11 +325,10 @@ test("a Transform saves only what differs from identity and loads back to the sa
 });
 
 test("loading upgrades older Component versions through their migrations", () => {
-  const HealthV2 = component(
+  const HealthV2 = defineComponent(
     "game.Health",
-    2,
     { hp: f32, max: u32 },
-    { migrate: { 1: (old: { hp: number }) => ({ hp: old.hp, max: 100 }) } },
+    { version: 2, migrate: { 1: (old: { hp: number }) => ({ hp: old.hp, max: 100 }) } },
   );
   const { world } = appWith(HealthV2);
   const [e] = loadScene(world, {
@@ -445,7 +447,7 @@ test("scene.load fails with the path into the Scene and leaves the World as it w
 });
 
 test("a fixed-length string field saves as its text and loads back to the same World Hash; an overlong one fails at its path", async () => {
-  const Label = component("game.Label", 1, { text: fixedString(8), size: f32 });
+  const Label = defineComponent("game.Label", { text: fixedString(8), size: f32 });
   const client = serve(Label);
   await client.call("world.spawn_entity", {
     sceneId: "sign",
@@ -487,7 +489,7 @@ test("a fixed-length string field saves as its text and loads back to the same W
 });
 
 test("a Scene with a number outside its field's hard range fails to load at that field's path", async () => {
-  const Bouncy = component("game.Bouncy", 1, { restitution: bounds(f32, { min: 0, max: 1 }) });
+  const Bouncy = defineComponent("game.Bouncy", { restitution: f32.bounds({ min: 0, max: 1 }) });
   const client = serve(Bouncy);
   const before = await client.call("world.hash");
   const load = (restitution: number) =>

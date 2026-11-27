@@ -1,16 +1,22 @@
 import {
   type App,
-  type InspectionMethod,
-  inspectionMethod,
-  type Nullable,
+  defineMethod,
+  type MethodOf,
   type Optional,
   type Schema,
   schema,
 } from "@icicle-engine/core";
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
+import type { DebugShape } from "../protocol.ts";
 import { clipFromWorld } from "./camera.ts";
-import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
+import {
+  type DefinedRenderFeature,
+  defineRenderFeature,
+  type RenderFeatureContext,
+} from "./render-feature.ts";
 import { knownWindow, RenderViews, viewsOf } from "./views.ts";
+
+export type { DebugShape };
 
 const vec = (n: number): Schema<number[]> =>
   schema.raw<number[]>(
@@ -27,27 +33,6 @@ const style = {
   /** Hidden where the scene's `icicle.sceneDepth` is nearer; true by default. */
   depthTest: schema.optional(schema.boolean()),
 };
-
-interface ShapeStyle {
-  readonly color: number[];
-  readonly depthTest?: Optional<boolean>;
-}
-
-/** A line shape of Debug Draw, in world space. */
-export type DebugShape =
-  | (ShapeStyle & {
-      readonly kind: "polyline";
-      readonly points: number[][];
-      readonly closed?: Optional<boolean>;
-    })
-  | (ShapeStyle & {
-      readonly kind: "arc";
-      readonly center: number[];
-      readonly x: number[];
-      readonly y: number[];
-      readonly start?: Optional<number>;
-      readonly end?: Optional<number>;
-    });
 
 const shapeSchema: Schema<DebugShape> = schema.union(
   schema.object({
@@ -70,12 +55,6 @@ const shapeSchema: Schema<DebugShape> = schema.union(
     ...style,
   }),
 );
-
-type DebugDrawParams = {
-  layer: string;
-  shapes: Nullable<DebugShape[]>;
-  windows?: Optional<string[]>;
-};
 
 /** A layer's shapes, and the Windows whose Views draw them; every View's without. */
 interface Layer {
@@ -178,8 +157,8 @@ const shader: ShaderSource = {
  * render-side state: they stay until their layer is set again and never touch the World.
  */
 export function debugDraw(check: (app: App) => unknown): {
-  readonly feature: RenderFeatureFactory;
-  readonly method: InspectionMethod<DebugDrawParams, Record<never, never>>;
+  readonly feature: DefinedRenderFeature;
+  readonly method: MethodOf<"render.debug_draw">;
 } {
   const layers = new Map<string, Layer>();
   /** Counts the changes to `layers`. */
@@ -300,7 +279,7 @@ export function debugDraw(check: (app: App) => unknown): {
     };
   };
 
-  const method: InspectionMethod<DebugDrawParams, Record<never, never>> = inspectionMethod({
+  const method = defineMethod({
     id: "render.debug_draw",
     summary:
       "Sets the line shapes of one Debug Draw layer, or clears it with null. Every View whose Render Path runs icicle.debug_draw draws the layer over its frame from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do. The World is unchanged.",
@@ -311,7 +290,7 @@ export function debugDraw(check: (app: App) => unknown): {
       /** Ids of Windows `render.view_info` lists; every View, an image's too, draws it without. */
       windows: schema.optional(schema.array(schema.string())),
     }),
-    result: schema.object({}),
+    result: schema.empty(),
     handle({ layer, shapes, windows }, app) {
       check(app);
       windows?.forEach((w, i) => void knownWindow(viewsOf(app), w, `windows.${i}`));
@@ -322,5 +301,5 @@ export function debugDraw(check: (app: App) => unknown): {
     },
   });
 
-  return { feature: { id: "icicle.debug_draw", create }, method };
+  return { feature: defineRenderFeature({ id: "icicle.debug_draw", create }), method };
 }

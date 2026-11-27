@@ -1,13 +1,6 @@
 import type { Optional } from "@icicle-engine/types";
-import {
-  AssetEvent,
-  AssetKindKind,
-  type Assets,
-  AssetsResource,
-  applyAssetLoads,
-  createAssets,
-} from "./asset.ts";
-import { ComponentKind, type JsonObject } from "./component.ts";
+import { AssetEvent, type Assets, AssetsResource, applyAssetLoads, createAssets } from "./asset.ts";
+import type { JsonObject } from "./component.ts";
 import { FramePacing, RedrawRequest } from "./driver.ts";
 import {
   builtInExecutor,
@@ -20,7 +13,6 @@ import {
 import { hash64 } from "./hash.ts";
 import { ChildOf } from "./hierarchy.ts";
 import { createLog, type Log } from "./log.ts";
-import { MessageKind } from "./message.ts";
 import { StepNumber } from "./perf.ts";
 import {
   type AddressedPlugin,
@@ -44,11 +36,14 @@ import type {
 } from "./protocol-client.ts";
 import {
   AppBuildError,
+  applyRegistrable,
   type BuildIssue,
   createRegistryBuilder,
+  idOf,
+  type RegisterItem,
+  type Registrable,
   type Registry,
 } from "./registry.ts";
-import { ResourceKind } from "./resource.ts";
 import { SceneId } from "./scene.ts";
 import {
   SceneAssetKind,
@@ -59,12 +54,11 @@ import {
 import {
   type AmbiguityPolicy,
   buildSchedules,
-  First,
+  defineSchedule,
   FixedUpdate,
   type FrozenSchedule,
   mainSchedules,
   type Placement,
-  ScheduleKind,
   type ScheduleReport,
   Startup,
   Update,
@@ -149,34 +143,50 @@ export interface App {
 
 type AppConfig = { seed: number; fixedStep: number; maxFixedSteps: number };
 
+const mainScheduleEntries = mainSchedules.map((id, i) => {
+  const simulation = id === Startup || id === FixedUpdate || id === Update;
+  const previous = mainSchedules[i - 1];
+  return defineSchedule(id, {
+    ...(simulation && { edit: "skip" }),
+    ...(previous && { after: [previous] }),
+  });
+});
+
 /** Registers what every App has: the Step's main sequence and the time and random Resources. */
 const AppPlugin: Plugin<AppConfig> = definePlugin({
   name: "icicle.app",
   defaults: { seed: 0, fixedStep: 1 / 60, maxFixedSteps: 4 },
-  build(app) {
-    mainSchedules.forEach((id, i) => {
-      const simulation = id === Startup || id === FixedUpdate || id === Update;
-      app.add(ScheduleKind, simulation ? { id, edit: "skip" } : { id });
-      const previous = mainSchedules[i - 1];
-      if (previous) app.order(ScheduleKind, id, { after: [previous] });
-    });
-    app.add(ResourceKind, Time).add(ResourceKind, FixedTime).add(ResourceKind, Rng);
-    app
-      .add(ResourceKind, FramePacing)
-      .add(ResourceKind, StepNumber)
-      .add(ResourceKind, RedrawRequest);
-    app.add(ComponentKind, ChildOf).add(ComponentKind, SceneId);
-    app.add(ResourceKind, AssetsResource).add(MessageKind, AssetEvent);
-    app.add(AssetKindKind, SceneAssetKind);
-    app.add(ComponentKind, SceneInstance).add(ComponentKind, SpawnedScene);
-    app.addSystems(First, [applyAssetLoads]);
-    app.addSystems(First, [spawnSceneInstances], { after: [applyAssetLoads.id] });
-  },
+  register: [
+    mainScheduleEntries,
+    Time,
+    FixedTime,
+    Rng,
+    FramePacing,
+    StepNumber,
+    RedrawRequest,
+    ChildOf,
+    SceneId,
+    AssetsResource,
+    AssetEvent,
+    SceneAssetKind,
+    SceneInstance,
+    SpawnedScene,
+    applyAssetLoads,
+    spawnSceneInstances,
+  ],
 });
 
 const noHost: Host = { sharedMemory: false, threads: false, canBlock: true, coreBudget: 1 };
 /** The App options a Task Pool Worker rebuilds the Registry and schedules with. */
 export type AssembleOptions = Pick<AppOptions, "without" | "configure" | "ambiguity">;
+
+function expandItems(app: AppBuilder, items: readonly RegisterItem[]): void {
+  for (const item of items) {
+    if (!item) continue;
+    if (Array.isArray(item)) expandItems(app, item);
+    else applyRegistrable(item as Registrable, app);
+  }
+}
 
 /** Resolves the Plugins, runs every `build`, and freezes the Registry and schedules. */
 export function assemble(
@@ -214,11 +224,17 @@ export function assemble(
         return app;
       },
       addSystems(schedule, systems, { in: sets = [], ...anchors } = {}) {
+        const scheduleId = idOf(schedule);
+        const setIds = sets.map(idOf);
         for (const s of systems) {
           builder.add(name, SystemKind, s);
-          if (!placements.has(s.id)) placements.set(s.id, { schedule, sets });
+          if (!placements.has(s.id)) placements.set(s.id, { schedule: scheduleId, sets: setIds });
           if (anchors.before || anchors.after) builder.order(name, SystemKind, s.id, anchors);
         }
+        return app;
+      },
+      register(...items) {
+        expandItems(app, items);
         return app;
       },
     };

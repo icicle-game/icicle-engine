@@ -1,6 +1,5 @@
 import {
   type AnyPlugin,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -82,9 +81,7 @@ test("with the forward+ Plugin, a Material asset of icicle.pbr loads", async () 
   const acme = definePlugin({
     name: "acme",
     requires: [RenderAssetsPlugin, ForwardPlusPlugin],
-    build(app) {
-      app.add(AssetSourceKind, files);
-    },
+    register: [files],
   });
   const app = createApp({ plugins: [acme] });
   await app.start();

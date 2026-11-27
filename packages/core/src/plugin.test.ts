@@ -1,9 +1,15 @@
 import { expect, test } from "vitest";
 import { type AppOptions, createApp } from "./app.ts";
-import { type AnyPlugin, definePlugin, type Host, type PluginRef, pluginGroup } from "./plugin.ts";
+import {
+  type AnyPlugin,
+  definePlugin,
+  definePluginGroup,
+  type Host,
+  type PluginRef,
+} from "./plugin.ts";
 import { AppBuildError, type BuildIssue } from "./registry.ts";
 import { Update } from "./schedule.ts";
-import { SystemKind, system, world } from "./system.ts";
+import { defineSystem, SystemKind, world } from "./system.ts";
 
 const plain = (name: string, requires: PluginRef[] = []): AnyPlugin =>
   definePlugin({ name, requires, build: () => {} });
@@ -183,13 +189,17 @@ test("a Step is marked in progress, and a System cannot start another Step of it
         name: "game",
         build: (b) => {
           b.addSystems(Update, [
-            system("game.reenter", { w: world() }, () => {
-              flags.push(app.stepping);
-              try {
-                app.step(0);
-              } catch (error) {
-                inner = error;
-              }
+            defineSystem({
+              id: "game.reenter",
+              params: { w: world() },
+              run: () => {
+                flags.push(app.stepping);
+                try {
+                  app.step(0);
+                } catch (error) {
+                  inner = error;
+                }
+              },
             }),
           ]);
         },
@@ -264,7 +274,7 @@ test("one Plugin per Backend contract; requiring a contract id needs a provider"
 test("Plugin Groups expand in order and can drop, swap, configure and insert members", () => {
   const configurable = (name: string) =>
     definePlugin({ name, defaults: { level: 0 }, build: () => {} });
-  const group = pluginGroup("RenderPlugins", [
+  const group = definePluginGroup("RenderPlugins", [
     configurable("icicle.gpu"),
     configurable("icicle.shadow"),
     configurable("icicle.cull"),
@@ -294,7 +304,7 @@ test("Plugin Groups expand in order and can drop, swap, configure and insert mem
 
 test("a Plugin removed by a group or by the App's without fails the build if a remaining Plugin requires it", () => {
   const shadow = plain("icicle.shadow");
-  const group = pluginGroup("RenderPlugins", [plain("icicle.gpu"), shadow]);
+  const group = definePluginGroup("RenderPlugins", [plain("icicle.gpu"), shadow]);
   const toon = plain("acme.toonShadow", [shadow]);
   expect(issuesOf({ plugins: [group.without("icicle.shadow"), toon] })).toEqual([
     ["plugin/removed-but-required", "icicle.shadow"],
@@ -316,7 +326,7 @@ test("Overrides resolve along the requires graph: the outer Plugin wins and unre
   const base = definePlugin({
     name: "icicle.base",
     build: (app) => {
-      app.addSystems(Update, [system("icicle.propagate", {}, nop)]);
+      app.addSystems(Update, [defineSystem({ id: "icicle.propagate", run: nop })]);
     },
   });
   const replacing = (name: string, requires: PluginRef[]) =>
@@ -324,7 +334,11 @@ test("Overrides resolve along the requires graph: the outer Plugin wins and unre
       name,
       requires,
       build: (app) => {
-        app.replace(SystemKind, "icicle.propagate", system(`${name}.propagate`, {}, nop));
+        app.replace(
+          SystemKind,
+          "icicle.propagate",
+          defineSystem({ id: `${name}.propagate`, run: nop }),
+        );
       },
     });
   const hiz = replacing("acme.hiz", [base]);
@@ -345,7 +359,7 @@ test("a Backend can replace entries of the Plugin that requires its contract and
     name: "icicle.physics",
     requires: ["icicle.physics"],
     build: (app) => {
-      app.addSystems(Update, [system("icicle.physics.step", {}, nop)]);
+      app.addSystems(Update, [defineSystem({ id: "icicle.physics.step", run: nop })]);
     },
   });
   const backend = definePlugin({
@@ -353,7 +367,11 @@ test("a Backend can replace entries of the Plugin that requires its contract and
     provides: "icicle.physics",
     requires: [contract],
     build: (app) => {
-      app.replace(SystemKind, "icicle.physics.step", system("icicle.jolt.step", {}, nop));
+      app.replace(
+        SystemKind,
+        "icicle.physics.step",
+        defineSystem({ id: "icicle.jolt.step", run: nop }),
+      );
     },
   });
   const entry = createApp({ plugins: [backend] })

@@ -1,5 +1,5 @@
 import { definePlugin, type Plugin } from "@icicle-engine/core";
-import { camera2d, RenderFeatureKind, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
+import { camera2d, defineRenderFeature, RenderPathKind, RenderPlugin } from "@icicle-engine/render";
 
 const shader = /* wgsl */ `
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
@@ -16,27 +16,26 @@ const shader = /* wgsl */ `
 const game: Plugin = definePlugin({
   name: "acme",
   requires: [RenderPlugin],
-  build(app) {
-    app
-      .add(RenderFeatureKind, {
-        id: "acme.half",
-        setup(graph, view) {
-          graph.rasterPass("half", { color: [view.target] }, (pass, { device }) => {
-            const module = device.createShaderModule({ code: shader });
-            pass.setPipeline(
-              device.createRenderPipeline({
-                layout: "auto",
-                vertex: { module },
-                fragment: { module, targets: [{ format: "rgba8unorm" }] },
-              }),
-            );
-            pass.setScissorRect(0, 0, view.width / 2, view.height);
-            pass.draw(3);
-          });
-        },
-      })
-      .add(RenderPathKind, { id: "acme.path", features: ["acme.half"] });
-  },
+  register: [
+    defineRenderFeature({
+      id: "acme.half",
+      setup(graph, view) {
+        graph.rasterPass("half", { color: [view.target] }, (pass, { device }) => {
+          const module = device.createShaderModule({ code: shader });
+          pass.setPipeline(
+            device.createRenderPipeline({
+              layout: "auto",
+              vertex: { module },
+              fragment: { module, targets: [{ format: "rgba8unorm" }] },
+            }),
+          );
+          pass.setScissorRect(0, 0, view.width / 2, view.height);
+          pass.draw(3);
+        });
+      },
+    }),
+    RenderPathKind.define({ id: "acme.path", features: ["acme.half"] }),
+  ],
   start({ world }) {
     world.spawn(...camera2d({ path: "acme.path" }));
   },

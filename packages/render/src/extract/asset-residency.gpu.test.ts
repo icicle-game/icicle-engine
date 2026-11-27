@@ -1,21 +1,21 @@
 import {
-  AssetSourceKind,
   type AssetStore,
   AssetsResource,
   createApp,
   createInspectionClient,
   definePlugin,
+  defineResource,
+  defineSystem,
   type Host,
   InspectionPlugin,
   type JsonObject,
   memoryAssetSource,
   type Optional,
+  order,
   type PluginRef,
-  ResourceKind,
-  resource,
+  replace,
   SystemKind,
   serveInspection,
-  system,
   Transform,
   Update,
   u32,
@@ -27,7 +27,7 @@ import { createGpuSession } from "@icicle-engine/gpu";
 import { expect, test } from "vitest";
 import { param, texture } from "../materials/material-schema.ts";
 import { MaterialTable } from "../materials/material-table.ts";
-import { defineShadingModel, ShadingModelKind } from "../materials/shading-model.ts";
+import { defineShadingModel } from "../materials/shading-model.ts";
 import { type BakedMesh, encodeBakedMesh } from "../pools/baked-mesh.ts";
 import { InstancePool } from "../pools/instance-pool.ts";
 import { readInstances, readWords } from "../test/decode.ts";
@@ -124,10 +124,7 @@ const files: Record<string, string | Uint8Array> = {
 async function start(plugins: readonly PluginRef[], models = [flat], budgets: JsonObject = {}) {
   const acme = definePlugin({
     name: "acme.files",
-    build(app) {
-      for (const m of models) app.add(ShadingModelKind, m);
-      app.add(AssetSourceKind, memoryAssetSource("acme.files", files));
-    },
+    register: [...models, memoryAssetSource("acme.files", files)],
   });
   const app = createApp({
     plugins: [...plugins, acme],
@@ -146,9 +143,9 @@ test("a Mesh's Entities are drawn once it is resident, a Section to a slot, in c
   const Meshes = definePlugin({
     name: "acme.meshes",
     requires: [AssetResidencyPlugin, MeshRendererPlugin],
-    build(app) {
-      app.order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] });
-    },
+    register: [
+      order(SystemKind, "icicle.meshRenderer.extract", { after: ["icicle.assetResidency"] }),
+    ],
     start({ world }) {
       const residency = world.resource(AssetResidency) as AssetResidency;
       const renderer = world.resource(Renderer) as Renderer;
@@ -342,15 +339,20 @@ const big: BakedMesh = {
 };
 
 /** How many requested Assets are ready, written into the World each Step. */
-const Ready = resource("acme.Ready", 1, { count: u32 });
-const countReady = system("acme.countReady", { world: world() }, ({ world }) => {
-  const assets = world.resource(AssetsResource) as AssetStore;
-  const count = assets.refs().filter((_, i) => assets.info(i + 1).state === "ready").length;
-  world.insertResource(Ready, { count });
+const Ready = defineResource("acme.Ready", { count: u32 });
+const countReady = defineSystem({
+  id: "acme.countReady",
+  on: Update,
+  params: { world: world() },
+  run({ world }) {
+    const assets = world.resource(AssetsResource) as AssetStore;
+    const count = assets.refs().filter((_, i) => assets.info(i + 1).state === "ready").length;
+    world.insertResource(Ready, { count });
+  },
 });
 const CountReady = definePlugin({
   name: "acme.countReady",
-  build: (app) => void app.add(ResourceKind, Ready).addSystems(Update, [countReady]),
+  register: [Ready, countReady],
 });
 
 test("an Asset its Residency Budget has no room for is not resident: its Texture samples as magenta, its Mesh draws nothing, and the Asset and World are as without budgets", async () => {
@@ -589,8 +591,8 @@ test("a Texture past the device's layer limit is not resident and samples as mag
   const Small = definePlugin({
     name: "acme.small",
     requires: [AssetResidencyPlugin],
-    build(app) {
-      app.replace(AssetResidencyKind, "icicle.assetResidency", {
+    register: [
+      replace(AssetResidencyKind, "icicle.assetResidency", {
         id: "acme.small",
         create({ session, world }) {
           pages = new TexturePages(session, {
@@ -605,8 +607,8 @@ test("a Texture past the device's layer limit is not resident and samples as mag
           const assets = world.resource(AssetsResource) as AssetStore;
           return createAssetResidency({ session, assets, pages, textures });
         },
-      });
-    },
+      }),
+    ],
   });
   const tile = encodeBakedTexture({
     colorSpace: "linear",
@@ -761,8 +763,8 @@ test("render.residency reports the page an atlas image moved to when its group r
   const Small = definePlugin({
     name: "acme.small",
     requires: [AssetResidencyPlugin],
-    build(app) {
-      app.replace(AssetResidencyKind, "icicle.assetResidency", {
+    register: [
+      replace(AssetResidencyKind, "icicle.assetResidency", {
         id: "acme.small",
         create({ session, world }) {
           const pages = new TexturePages(session, {
@@ -774,8 +776,8 @@ test("render.residency reports the page an atlas image moved to when its group r
           const assets = world.resource(AssetsResource) as AssetStore;
           return createAssetResidency({ session, assets, pages, textures });
         },
-      });
-    },
+      }),
+    ],
   });
   // 6×2, so 8×4 with its 1-pixel border.
   const strip = encodeBakedTexture({
@@ -875,8 +877,8 @@ test("a third-party Plugin replaces the asset residency that forward+ and 2D bot
   const Acme = definePlugin({
     name: "acme",
     requires: [RenderPlugins],
-    build(app) {
-      app.replace(AssetResidencyKind, "icicle.assetResidency", {
+    register: [
+      replace(AssetResidencyKind, "icicle.assetResidency", {
         id: "acme.residency",
         create({ session, world }) {
           const { pages, textures } = world.resource(Renderer) as Renderer;
@@ -896,8 +898,8 @@ test("a third-party Plugin replaces the asset residency that forward+ and 2D bot
             },
           };
         },
-      });
-    },
+      }),
+    ],
   });
   const app = await start([InspectionPlugin, Acme]);
   app.assets.load("icicle.material:red.imaterial");

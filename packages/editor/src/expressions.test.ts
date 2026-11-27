@@ -1,7 +1,6 @@
 // The test stands in for the Host: it builds an App with VRM roots and serves it to the Editor's client.
 import {
   type AppMode,
-  AssetSourceKind,
   createApp,
   createInspectionClient,
   definePlugin,
@@ -49,7 +48,7 @@ async function faceApp(mode: AppMode) {
   });
   const game = definePlugin({
     name: "game",
-    build: (app) => void app.add(AssetSourceKind, source),
+    register: [source],
   });
   const app = createApp({ plugins: [VrmPlugin, InspectionPlugin, game], mode });
   await app.start();

@@ -83,9 +83,13 @@ export interface TexturePageGroupStats {
   /** `used`: pages a `wrap` Texture holds, or `atlas` pages with any image; `capacity`: pages made. */
   readonly layers: { readonly used: number; readonly capacity: number };
   /** The layers' bytes, and the Residency Budget when it has one. */
-  readonly bytes: { readonly used: number; readonly capacity: number; readonly budget?: number };
+  readonly bytes: {
+    readonly used: number;
+    readonly capacity: number;
+    readonly budget?: Optional<number>;
+  };
   /** `atlas`: how many pixels of its pages removed images left as holes. */
-  readonly holeArea?: number;
+  readonly holeArea?: Optional<number>;
 }
 
 const firstPageBinding = 1 + samplerKinds.length;

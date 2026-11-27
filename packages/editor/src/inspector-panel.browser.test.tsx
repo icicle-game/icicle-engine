@@ -1,17 +1,13 @@
 // The inspector laid out by Chromium and driven by its pointer: its vector rows follow its width,
 // and its sliders and color picker are dragged for real.
 import {
-  bounds,
-  ComponentKind,
-  color,
-  component,
   createApp,
   createInspectionClient,
+  defineComponent,
   definePlugin,
   f32,
   InspectionPlugin,
   serveInspection,
-  slider,
   TransformPlugin,
   vec4f,
 } from "@icicle-engine/core";
@@ -101,14 +97,12 @@ test("in a wide inspector a vector's numbers sit beside its name", async () => {
 async function inspectBall() {
   const game = definePlugin({
     name: "game",
-    build: (app) =>
-      void app.add(
-        ComponentKind,
-        component("game.Ball", 1, {
-          friction: slider(bounds(f32, { min: 0 }), { min: 0, max: 1 }),
-          tint: color(vec4f, { premultiplied: true }),
-        }),
-      ),
+    register: [
+      defineComponent("game.Ball", {
+        friction: f32.bounds({ min: 0 }).slider({ min: 0, max: 1 }),
+        tint: vec4f.color({ premultiplied: true }),
+      }),
+    ],
   });
   const app = createApp({ plugins: [InspectionPlugin, TransformPlugin, game] });
   await app.start();

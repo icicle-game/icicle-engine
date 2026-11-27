@@ -1,26 +1,25 @@
 import {
   type App,
+  defineMethod,
   type Entity,
   GlobalTransform,
-  type InspectionMethod,
-  inspectionMethod,
+  type MethodOf,
   type ObjectResource,
   type Optional,
   schema,
   type World,
 } from "@icicle-engine/core";
 import type { GraphTexture, ShaderSource, ViewFeature } from "@icicle-engine/gpu";
+import "../protocol.ts";
 import { type CameraView, clipFromWorld } from "./camera.ts";
 import { MeshExtract, MeshRenderer } from "./mesh-renderer.ts";
-import type { RenderFeatureContext, RenderFeatureFactory } from "./render-plugin.ts";
+import {
+  type DefinedRenderFeature,
+  defineRenderFeature,
+  type RenderFeatureContext,
+} from "./render-feature.ts";
 import { Sprite, SpritePool, spriteSize } from "./sprites.ts";
 import { knownWindow, RenderViews, viewsOf } from "./views.ts";
-
-type HighlightParams = {
-  entities: Entity[];
-  color?: Optional<number[]>;
-  windows?: Optional<string[]>;
-};
 
 const spriteBit = 0x80000000;
 const orange = [1, 0.5, 0, 1];
@@ -160,8 +159,8 @@ function reach(
  * the World, and while it is empty the Feature adds no pass.
  */
 export function highlight(check: (app: App) => unknown): {
-  readonly feature: RenderFeatureFactory;
-  readonly method: InspectionMethod<HighlightParams, Record<never, never>>;
+  readonly feature: DefinedRenderFeature;
+  readonly method: MethodOf<"render.set_highlight">;
 } {
   let entities: readonly Entity[] = [];
   let color = orange;
@@ -278,7 +277,7 @@ export function highlight(check: (app: App) => unknown): {
       },
     }) satisfies ViewFeature;
 
-  const method: InspectionMethod<HighlightParams, Record<never, never>> = inspectionMethod({
+  const method = defineMethod({
     id: "render.set_highlight",
     summary:
       "Sets the Highlight: the Entities every View whose Render Path runs icicle.highlight outlines from the next frame on, a screenshot's included; with windows, only the Views onto those Windows do, an image's never; [] clears it. Each call replaces the entities, color and windows. The World is unchanged.",
@@ -298,7 +297,7 @@ export function highlight(check: (app: App) => unknown): {
       /** Ids of Windows `render.view_info` lists; every View, an image's too, outlines without. */
       windows: schema.optional(schema.array(schema.string())),
     }),
-    result: schema.object({}),
+    result: schema.empty(),
     handle(params, app) {
       check(app);
       params.windows?.forEach((w, i) => void knownWindow(viewsOf(app), w, `windows.${i}`));
@@ -309,11 +308,5 @@ export function highlight(check: (app: App) => unknown): {
     },
   });
 
-  return { feature: { id: "icicle.highlight", create }, method };
-}
-
-declare module "@icicle-engine/core/protocol-client" {
-  interface InspectionMethods {
-    "render.set_highlight": { params: HighlightParams; result: Record<never, never> };
-  }
+  return { feature: defineRenderFeature({ id: "icicle.highlight", create }), method };
 }
