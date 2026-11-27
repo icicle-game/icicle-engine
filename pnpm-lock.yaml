@@ -413,6 +413,9 @@ importers:
       '@icicle-engine/host-node':
         specifier: workspace:^
         version: link:../host-node
+      '@icicle-engine/node-io':
+        specifier: workspace:^
+        version: link:../node-io
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -485,6 +488,9 @@ importers:
       '@icicle-engine/host-browser':
         specifier: workspace:^
         version: link:../host-browser
+      '@icicle-engine/node-io':
+        specifier: workspace:^
+        version: link:../node-io
       '@icicle-engine/vite':
         specifier: workspace:^
         version: link:../vite
@@ -548,6 +554,9 @@ importers:
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:../core
+      '@icicle-engine/node-io':
+        specifier: workspace:^
+        version: link:../node-io
       webgpu:
         specifier: 'catalog:'
         version: 0.6.2
@@ -615,6 +624,19 @@ importers:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
 
+  packages/node-io:
+    dependencies:
+      '@icicle-engine/core':
+        specifier: workspace:^
+        version: link:../core
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.2))
+
   packages/physics:
     dependencies:
       '@icicle-engine/core':
@@ -671,6 +693,9 @@ importers:
       '@icicle-engine/core':
         specifier: workspace:^
         version: link:../core
+      '@icicle-engine/node-io':
+        specifier: workspace:^
+        version: link:../node-io
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

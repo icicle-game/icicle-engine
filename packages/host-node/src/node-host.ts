@@ -1,9 +1,9 @@
-import { mkdir } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { MessageChannel, type MessagePort, type ResourceLimits, Worker } from "node:worker_threads";
 import type { Host, Optional, TaskWorkerLifeline } from "@icicle-engine/core";
-import { nodeFiles, writeWhole } from "./file-asset-source.ts";
+import { writeWhole } from "@icicle-engine/node-io";
+import { nodeFiles } from "./file-asset-source.ts";
 import { createNodeGpu, type NodeGpuOptions } from "./node-gpu.ts";
 import { encodePng } from "./png.ts";
 
@@ -81,7 +81,6 @@ export function nodeHost(options: NodeHostOptions = {}): Host {
     // Node is local and trusted, so an image may go anywhere, like a Headless run's `out`.
     async writeImage(path, image) {
       const target = resolve(root, path);
-      await mkdir(dirname(target), { recursive: true });
       // Another run may read it back right now, e.g. to compare it with its Golden Image.
       await writeWhole(target, encodePng(image));
     },

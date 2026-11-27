@@ -264,5 +264,68 @@ test("HTTP lists its one App, with its Instance Id, at GET /__icicle/apps and se
   expect(JSON.parse(body).result.methods.map((m: { name: string }) => m.name)).toContain(
     "game.poke",
   );
-  expect((await post(`${url}/other`, discover)).status).toBe(404);
+  const unknown = await post(`${url}/other`, discover);
+  expect(unknown.status).toBe(404);
+  expect(JSON.parse(unknown.body)).toMatchObject({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32001, data: { kind: "icicle.unknown_name", candidates: ["main"] } },
+  });
+});
+
+test("HTTP decodes multi-byte UTF-8 JSON-RPC bodies split across chunks", async () => {
+  const echo = definePlugin({
+    name: "echo",
+    register: [
+      defineMethod({
+        id: "echo.say",
+        summary: "Echoes a string.",
+        effect: "read",
+        params: schema.object({ text: schema.string() }),
+        result: schema.string(),
+        handle: ({ text }) => text,
+      }),
+    ],
+  });
+  serving = await serve({ game: echo, http: { port: 0 } });
+  const payload = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "echo.say",
+    params: { text: "你好世界😀🚀" },
+  });
+  const bytes = Buffer.from(payload, "utf8");
+  const answer = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request(
+      serving?.url as string,
+      { method: "POST", headers: { "Transfer-Encoding": "chunked" } },
+      async (res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of res) chunks.push(chunk as Buffer);
+        resolve({
+          status: res.statusCode as number,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+      },
+    );
+    req.on("error", reject);
+    req.on("socket", (socket) => socket.setNoDelay(true));
+    void (async () => {
+      for (let i = 0; i < bytes.length; i++) {
+        req.write(bytes.subarray(i, i + 1));
+        await new Promise((done) => setTimeout(done, 1));
+      }
+      req.end();
+    })();
+  });
+  expect(answer.status).toBe(200);
+  expect(JSON.parse(answer.body)).toEqual({ jsonrpc: "2.0", id: 1, result: "你好世界😀🚀" });
+});
+
+test("closing a server whose Endpoint File was corrupted completes without throwing", async () => {
+  const root = await project();
+  serving = await serve({ game: root, http: { port: 0 } });
+  await writeFile(join(root, ".icicle", "endpoint.json"), "{corrupt", "utf8");
+  await expect(serving.close()).resolves.toBeUndefined();
+  serving = undefined;
 });

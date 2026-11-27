@@ -1,22 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import {
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
-  type EndpointFile,
-  endpointFile,
+  NotFoundError,
   noProjectManifestHint,
   type Optional,
   type ProjectManifest,
@@ -24,6 +10,12 @@ import {
   projectManifestOf,
   projectText,
 } from "@icicle-engine/core";
+import {
+  createEndpointFile,
+  isWriteTemp,
+  localInspectionMiddleware,
+  rootFs,
+} from "@icicle-engine/node-io";
 import {
   type EnvironmentModuleNode,
   normalizePath,
@@ -270,9 +262,11 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
         pending.get(reply.id)?.done(reply);
         pending.delete(reply.id);
       });
+      const files = rootFs(root, { label: "Project root", pruneStop: () => assetRoot(root) });
+
       server.ws.on("icicle:write", async ({ id, path, base64 }: WriteRequest, page: PageClient) => {
         try {
-          await writeInside(root, path, Buffer.from(base64, "base64"));
+          await files.write(path, Buffer.from(base64, "base64"));
           page.send("icicle:write", { id });
         } catch (e) {
           page.send("icicle:write", { id, error: (e as Error).message });
@@ -281,7 +275,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
 
       server.ws.on("icicle:move", async ({ id, from, to }: MoveRequest, page: PageClient) => {
         try {
-          await moveInside(root, from, to);
+          await files.move(from, to);
           page.send("icicle:move", { id });
         } catch (e) {
           page.send("icicle:move", { id, ...failure(e) });
@@ -290,7 +284,7 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
 
       server.ws.on("icicle:remove", async ({ id, path }: RemoveRequest, page: PageClient) => {
         try {
-          await removeInside(root, path);
+          await files.remove(path);
           page.send("icicle:remove", { id });
         } catch (e) {
           page.send("icicle:remove", { id, ...failure(e) });
@@ -299,71 +293,71 @@ export function icicle({ readOnly = false, timeout = 30_000 }: IcicleOptions = {
 
       server.ws.on("icicle:list", async ({ id, dir }: ListRequest, page: PageClient) => {
         try {
-          page.send("icicle:list", { id, paths: await listInside(root, dir) });
+          page.send("icicle:list", { id, paths: await files.list(dir) });
         } catch (e) {
           page.send("icicle:list", { id, error: (e as Error).message });
         }
       });
 
-      server.middlewares.use(async (req, res, next_) => {
-        const path = new URL(req.url ?? "/", "http://localhost").pathname;
-        const rpc = /^\/__icicle\/rpc(?:\/([^/]+))?$/.exec(path);
-        if (!rpc && path !== "/__icicle/apps") return next_();
-        if (!isLocal(req))
-          return reply(res, 403, { error: "Only local clients may use the Relay." });
-        if (!rpc) {
-          if (req.method !== "GET") return reply(res, 405, { error: "Use GET." });
-          return reply(
-            res,
-            200,
-            [...apps].map(([appId, { instance }]) => ({ appId, instance })),
-          );
-        }
-        if (req.method !== "POST") return reply(res, 405, { error: "POST a JSON-RPC message." });
-        const appId = rpc[1] ?? [...apps.keys()].at(-1);
-        const page = appId === undefined ? [...hosts].at(-1) : apps.get(appId)?.page;
-        if (!page) {
-          const message =
-            appId === undefined ? "No page has an App open to the Relay." : `No App "${appId}".`;
-          return reply(
-            res,
-            404,
-            rpcError(-32001, "icicle.unknown_name", message, [...apps.keys()]),
-          );
-        }
-        const message = await body(req);
-        const id = ++next;
-        const answer = await new Promise<Optional<RpcReply>>((done) => {
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            done(undefined);
-          }, timeout);
-          pending.set(id, {
-            page,
-            done(answer) {
-              clearTimeout(timer);
-              done(answer);
-            },
+      const inspection = localInspectionMiddleware({
+        apps: () => [...apps].map(([appId, { instance }]) => ({ appId, instance })),
+        async rpc(requestedAppId, message) {
+          const appId = requestedAppId ?? [...apps.keys()].at(-1);
+          const page = appId === undefined ? [...hosts].at(-1) : apps.get(appId)?.page;
+          if (!page) {
+            const detail =
+              appId === undefined ? "No page has an App open to the Relay." : `No App "${appId}".`;
+            return {
+              kind: "error",
+              status: 404,
+              code: -32001,
+              errorKind: "icicle.unknown_name",
+              message: detail,
+              candidates: [...apps.keys()],
+            };
+          }
+          const id = ++next;
+          const answer = await new Promise<Optional<RpcReply>>((done) => {
+            const timer = setTimeout(() => {
+              pending.delete(id);
+              done(undefined);
+            }, timeout);
+            pending.set(id, {
+              page,
+              done(reply) {
+                clearTimeout(timer);
+                done(reply);
+              },
+            });
+            page.send("icicle:rpc", { id, appId, message, readOnly });
           });
-          page.send("icicle:rpc", { id, appId, message, readOnly });
-        });
-        if (answer === undefined) {
-          const message = `The App "${appId ?? "host"}" did not answer within ${timeout} ms; it may be stuck in a Step.`;
-          return reply(res, 504, rpcError(-32010, "icicle.timeout", message, []));
-        }
-        if (answer.error !== undefined) {
-          return reply(res, 502, rpcError(-32010, "icicle.method_failed", answer.error, []));
-        }
-        if (answer.response === undefined) return reply(res, 204);
-        res.setHeader("Content-Type", "application/json");
-        res.end(answer.response);
+          if (answer === undefined) {
+            return {
+              kind: "error",
+              status: 504,
+              code: -32010,
+              errorKind: "icicle.timeout",
+              message: `The App "${appId ?? "host"}" did not answer within ${timeout} ms; it may be stuck in a Step.`,
+            };
+          }
+          if (answer.error !== undefined) {
+            return {
+              kind: "error",
+              status: 502,
+              code: -32010,
+              errorKind: "icicle.method_failed",
+              message: answer.error,
+            };
+          }
+          return { kind: "response", response: answer.response };
+        },
+      });
+      server.middlewares.use((req, res, next_) => {
+        void inspection(req, res, next_).catch(next_);
       });
     },
   };
 }
-
-/** The temporary file `writeInside` renames into place. */
-const writeTemp = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/;
 
 /**
  * Sends pages `icicle:files-changed {paths}` for the files added, changed or removed under the
@@ -381,7 +375,7 @@ function tellFilesChanged(server: ViteDevServer): void {
     if (paths.length > 0) server.ws.send("icicle:files-changed", { paths });
   };
   const onFile = (file: string) => {
-    if (writeTemp.test(file)) return;
+    if (isWriteTemp(file)) return;
     changed.add(normalizePath(relative(root, file)));
     clearTimeout(timer);
     timer = setTimeout(flush, 50);
@@ -395,18 +389,12 @@ function tellFilesChanged(server: ViteDevServer): void {
  * removes it, unless another server of the Project has written its own since.
  */
 function endpointRecord(server: ViteDevServer, apps: () => string[]) {
-  const root = server.config.root;
+  const handle = createEndpointFile(server.config.root, {
+    onError: (e) => server.config.logger.warn(`Cannot write the Endpoint File: ${e.message}`),
+  });
   let url: Optional<string>;
-  let writes = Promise.resolve();
   const write = () => {
-    if (url === undefined) return;
-    const record: EndpointFile = { format: "icicle.endpoint@1", url, apps: apps() };
-    const bytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
-    writes = writes
-      .then(() => writeInside(root, endpointFile, bytes))
-      .catch((e: Error) =>
-        server.config.logger.warn(`Cannot write the Endpoint File: ${e.message}`),
-      );
+    if (url !== undefined) void handle.write(url, apps());
   };
   const http = server.httpServer;
   http?.once("listening", () => {
@@ -422,14 +410,7 @@ function endpointRecord(server: ViteDevServer, apps: () => string[]) {
   });
   return {
     write,
-    async close() {
-      const ours = url;
-      url = undefined;
-      await writes;
-      const file = join(root, endpointFile);
-      const now = await readFile(file, "utf8").catch(() => "{}");
-      if (ours !== undefined && JSON.parse(now).url === ours) await rm(file, { force: true });
-    },
+    close: () => handle.close(),
   };
 }
 
@@ -517,123 +498,8 @@ interface ListRequest {
   readonly dir: string;
 }
 
-const localNames = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** Rejects other sites' pages and DNS rebinding: both Host and any Origin must name this machine. */
-function isLocal(req: IncomingMessage): boolean {
-  const local = (url: string) => {
-    try {
-      const { hostname } = new URL(url);
-      return localNames.has(hostname) || hostname.endsWith(".localhost");
-    } catch {
-      return false;
-    }
-  };
-  const { host, origin } = req.headers;
-  return host !== undefined && local(`http://${host}`) && (origin === undefined || local(origin));
-}
-
 /** A failed file request's answer: its message, named NotFoundError when the file is missing. */
 const failure = (e: unknown) => ({
   error: (e as Error).message,
-  ...((e as NodeJS.ErrnoException).code === "ENOENT" && { name: "NotFoundError" }),
+  ...(e instanceof NotFoundError && { name: "NotFoundError" }),
 });
-
-function reply(res: ServerResponse, status: number, json?: unknown): void {
-  res.statusCode = status;
-  if (json === undefined) return void res.end();
-  res.setHeader("Content-Type", "application/json");
-  res.end(JSON.stringify(json));
-}
-
-function rpcError(code: number, kind: string, message: string, candidates: string[]): object {
-  return { jsonrpc: "2.0", id: null, error: { code, message, data: { kind, candidates } } };
-}
-
-async function body(req: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-const within = (root: string, path: string) => {
-  const r = relative(root, path);
-  return r !== ".." && !r.startsWith(`..${sep}`) && !isAbsolute(r);
-};
-
-/** `path` (relative to `root`) resolved, unless it, or a symlink on the way, leads outside `root`. */
-async function inside(root: string, path: string): Promise<string> {
-  const target = resolve(root, path);
-  const outside = new Error(`"${path}" is outside the Project root.`);
-  if (target === root || !within(root, target)) throw outside;
-  // The nearest part of the path that exists, resolved through symlinks, must still be inside.
-  let existing = target;
-  while (!(await lstat(existing).catch(() => undefined))) existing = dirname(existing);
-  const real = await realpath(existing).catch(() => undefined);
-  if (real === undefined || !within(await realpath(root), real)) throw outside;
-  return target;
-}
-
-/**
- * Moves the file `from` to `to` (both relative to `root`, which neither may leave), creating
- * directories on the way and removing those it leaves empty; fails when `to` exists.
- */
-async function moveInside(root: string, from: string, to: string): Promise<void> {
-  const [source, target] = [await inside(root, from), await inside(root, to)];
-  // shortcut: a file made at `to` between this check and the rename is replaced; link + unlink if that race matters.
-  if (await lstat(target).catch(() => undefined)) throw new Error(`"${to}" already exists.`);
-  await mkdir(dirname(target), { recursive: true });
-  await rename(source, target);
-  await pruneEmpty(assetRoot(root), dirname(source));
-}
-
-/** Deletes the file `path` (relative to `root`, which it may not leave), then the directories it leaves empty. */
-async function removeInside(root: string, path: string): Promise<void> {
-  const file = await inside(root, path);
-  await rm(file);
-  await pruneEmpty(assetRoot(root), dirname(file));
-}
-
-/** Removes `dir` and each parent of it that is empty, up to and without `root`; none outside `root`. */
-async function pruneEmpty(root: string, dir: string): Promise<void> {
-  const top = resolve(root);
-  for (let d = dir; d !== top && within(top, d); d = dirname(d)) {
-    if (
-      !(await rmdir(d).then(
-        () => true,
-        () => false,
-      ))
-    )
-      return;
-  }
-}
-
-/** Writes `path` (relative to `root`) unless it, or a symlink on the way, leads outside `root`. */
-async function writeInside(root: string, path: string, bytes: Uint8Array): Promise<void> {
-  const target = await inside(root, path);
-  await mkdir(dirname(target), { recursive: true });
-  // Whole or not at all, so writes of one file at once never mix: a temporary file, then renamed.
-  const temp = `${target}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temp, bytes);
-    await rename(temp, target);
-  } catch (e) {
-    await rm(temp, { force: true });
-    throw e;
-  }
-}
-
-/** Every file under `dir` (relative to `root`, which it must not leave), relative to `dir`, sorted. */
-async function listInside(root: string, dir: string): Promise<string[]> {
-  const target = resolve(root, dir);
-  const outside = new Error(`"${dir}" is outside the Project root.`);
-  if (target !== root && !within(root, target)) throw outside;
-  const real = await realpath(target).catch(() => undefined);
-  if (real === undefined) return [];
-  const realRoot = await realpath(root);
-  if (real !== realRoot && !within(realRoot, real)) throw outside;
-  return (await readdir(real, { recursive: true, withFileTypes: true }))
-    .filter((e) => e.isFile())
-    .map((e) => relative(real, join(e.parentPath, e.name)).split(sep).join("/"))
-    .sort();
-}

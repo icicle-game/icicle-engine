@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type AssetManifest,
@@ -12,7 +12,8 @@ import {
   importSettingsSuffix,
   serveInspection,
 } from "@icicle-engine/core";
-import { assetDirectory, fileAssetSource, writeWhole } from "./file-asset-source.ts";
+import { writeWhole } from "@icicle-engine/node-io";
+import { assetDirectory, fileAssetSource } from "./file-asset-source.ts";
 import { loadGame, openProject } from "./headless.ts";
 import { nodeHost } from "./node-host.ts";
 
@@ -65,10 +66,9 @@ export async function bake(
       return { problems, assets: 0 };
     }
     const store = app.world.resource(AssetsResource) as AssetStore;
-    const files = (await (fileAssetSource("icicle.files", assets).list?.() ?? [])).sort();
+    const files = (await fileAssetSource("icicle.files", assets).list?.()) ?? [];
     const written: Record<string, string> = {};
     const problems: string[] = [];
-    await mkdir(baked, { recursive: true });
     const put = async (path: string, bytes: Uint8Array) => {
       const name = `${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}.bin`;
       written[path] = name;
